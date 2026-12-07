@@ -144,11 +144,7 @@ it("lands Watch on the picture again after the person opened New tab in the same
   await watchAgain();
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   await act(async () =>
-    document
-      .querySelector<HTMLButtonElement>(
-        '.side-section--tabs .side-head__action[aria-label="New tab"]',
-      )!
-      .click(),
+    document.querySelector<HTMLButtonElement>(".side-section--tabs .side-new__main")!.click(),
   );
   await vi.waitFor(() => expect(launcher()).not.toBeNull());
   // The same task, its start page open: the person's Watch click lands on the picture.
@@ -259,11 +255,7 @@ it("keeps New tab a start page on a task whose agent is using an app", async () 
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   const asked = taskSessionAsks(connect).length;
   await act(async () =>
-    document
-      .querySelector<HTMLButtonElement>(
-        '.side-section--tabs .side-head__action[aria-label="New tab"]',
-      )!
-      .click(),
+    document.querySelector<HTMLButtonElement>(".side-section--tabs .side-new__main")!.click(),
   );
   await vi.waitFor(() => expect(launcher()).not.toBeNull());
   expect(pane()).toBeNull();

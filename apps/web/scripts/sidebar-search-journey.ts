@@ -624,95 +624,107 @@ try {
     return { empty: found.empty };
   });
 
-  await check("Tabs runs to the footer's line at every height; Tasks scrolls freely", async () => {
-    const observed: Record<string, unknown> = {};
-    for (const height of [1000, 800, 640]) {
-      await page.setViewportSize({ width: 1440, height });
-      await page.waitForTimeout(500);
-      const edge = await page.evaluate(() => {
-        const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
-        const tasks = document.querySelector<HTMLElement>(".side-section--tasks .side-list")!;
-        const footer = document.querySelector<HTMLElement>(".sidebar__footer")!;
-        const box = list.getBoundingClientRect();
-        return {
-          overflows: list.scrollHeight > list.clientHeight + 0.5,
-          band: footer.getBoundingClientRect().top - box.bottom,
-          listLine: getComputedStyle(list).borderBottomWidth,
-          footerLine: getComputedStyle(footer).borderTopWidth,
-          tasksSnap: getComputedStyle(tasks).scrollSnapType,
-        };
-      });
-      // Scrolled to its end, its last row stands whole on the footer's line.
-      await page.evaluate(() => {
-        const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
-        list.scrollTop = list.scrollHeight;
-      });
-      await page.waitForTimeout(500);
-      const end = await page.evaluate(() => {
-        const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
-        const rows = [...list.children].filter((row) => row.getBoundingClientRect().height >= 2);
-        return {
-          lastFoot: rows.at(-1)!.getBoundingClientRect().bottom,
-          footer: document.querySelector(".sidebar__footer")!.getBoundingClientRect().top,
-        };
-      });
-      observed[height] = { ...edge, end };
-      await shot(page, `08-edge-${height}.png`);
-      expectThat(
-        { height, end },
-        Math.abs(end.lastFoot - end.footer) < 1,
-        `at ${height}px Tabs' end does not stand its last row whole on the footer's line`,
-      );
-      expectThat(
-        { height, edge },
-        edge.overflows &&
-          Math.abs(edge.band) < 0.5 &&
-          edge.listLine === "0px" &&
-          edge.footerLine === "1px",
-        `at ${height}px Tabs stops short of the footer's line, or draws its own`,
-      );
-      // Tasks' rows differ in height, so no snap could land on them without moving the list
-      // after the person lets go: Tasks scrolls freely, a row may show in part at its edges,
-      // and it stays where a scroll stops.
-      const tasks = page.locator(".side-section--tasks .side-list");
-      const toTop = () =>
-        tasks.evaluate(
+  await check(
+    "Tabs runs to New tab on the footer's line at every height; Tasks scrolls freely",
+    async () => {
+      const observed: Record<string, unknown> = {};
+      for (const height of [1000, 800, 640]) {
+        await page.setViewportSize({ width: 1440, height });
+        await page.waitForTimeout(500);
+        const edge = await page.evaluate(() => {
+          const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
+          const tasks = document.querySelector<HTMLElement>(".side-section--tasks .side-list")!;
+          const footer = document.querySelector<HTMLElement>(".sidebar__footer")!;
+          const newTab = document.querySelector<HTMLElement>(".side-section--tabs .side-new")!;
+          const box = list.getBoundingClientRect();
+          return {
+            overflows: list.scrollHeight > list.clientHeight + 0.5,
+            // The list runs to New tab, and New tab stands on the footer's line.
+            band: newTab.getBoundingClientRect().top - box.bottom,
+            foot: footer.getBoundingClientRect().top - newTab.getBoundingClientRect().bottom,
+            listLine: getComputedStyle(list).borderBottomWidth,
+            footerLine: getComputedStyle(footer).borderTopWidth,
+            tasksSnap: getComputedStyle(tasks).scrollSnapType,
+          };
+        });
+        // Scrolled to its end, its last row stands whole on the list's foot, over New tab.
+        await page.evaluate(() => {
+          const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
+          list.scrollTop = list.scrollHeight;
+        });
+        await page.waitForTimeout(500);
+        const end = await page.evaluate(() => {
+          const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
+          const rows = [...list.children].filter((row) => row.getBoundingClientRect().height >= 2);
+          return {
+            lastFoot: rows.at(-1)!.getBoundingClientRect().bottom,
+            listFoot:
+              list.getBoundingClientRect().bottom -
+              parseFloat(getComputedStyle(list).borderBottomWidth),
+          };
+        });
+        observed[height] = { ...edge, end };
+        await shot(page, `08-edge-${height}.png`);
+        expectThat(
+          { height, end },
+          Math.abs(end.lastFoot - end.listFoot) < 1,
+          `at ${height}px Tabs' end does not stand its last row whole over New tab`,
+        );
+        expectThat(
+          { height, edge },
+          edge.overflows &&
+            Math.abs(edge.band) < 0.5 &&
+            Math.abs(edge.foot) < 0.5 &&
+            edge.listLine === "1px" &&
+            edge.footerLine === "1px",
+          `at ${height}px Tabs stops short of New tab, or New tab of the footer's line`,
+        );
+        // Tasks' rows differ in height, so no snap could land on them without moving the list
+        // after the person lets go: Tasks scrolls freely, a row may show in part at its edges,
+        // and it stays where a scroll stops.
+        const tasks = page.locator(".side-section--tasks .side-list");
+        const toTop = () =>
+          tasks.evaluate(
+            (node) =>
+              new Promise<void>((resolve) => {
+                if (node.scrollTop === 0) return resolve();
+                node.addEventListener("scrollend", () => resolve(), { once: true });
+                setTimeout(resolve, 2000);
+                node.scrollTop = 0;
+              }),
+          );
+        await toTop();
+        const tasksBox = (await tasks.boundingBox())!;
+        await page.mouse.move(tasksBox.x + tasksBox.width / 2, tasksBox.y + tasksBox.height / 2);
+        const ended = tasks.evaluate(
           (node) =>
-            new Promise<void>((resolve) => {
-              if (node.scrollTop === 0) return resolve();
-              node.addEventListener("scrollend", () => resolve(), { once: true });
-              setTimeout(resolve, 2000);
-              node.scrollTop = 0;
+            new Promise<boolean>((resolve) => {
+              node.addEventListener("scrollend", () => resolve(true), { once: true });
+              setTimeout(() => resolve(false), 2000);
             }),
         );
-      await toTop();
-      const tasksBox = (await tasks.boundingBox())!;
-      await page.mouse.move(tasksBox.x + tasksBox.width / 2, tasksBox.y + tasksBox.height / 2);
-      const ended = tasks.evaluate(
-        (node) =>
-          new Promise<boolean>((resolve) => {
-            node.addEventListener("scrollend", () => resolve(true), { once: true });
-            setTimeout(() => resolve(false), 2000);
-          }),
-      );
-      // Part of a row's pitch, so the scroll stops between rows.
-      await page.mouse.wheel(0, 50);
-      const scrollEnded = await ended;
-      const stopped = await tasks.evaluate((node) => node.scrollTop);
-      // Well past any settling a script could do once the scroll is still.
-      await page.waitForTimeout(500);
-      const later = await tasks.evaluate((node) => node.scrollTop);
-      await toTop();
-      observed[height] = { ...edge, end, tasksScroll: { scrollEnded, stopped, later } };
-      expectThat(
-        { height, tasksSnap: edge.tasksSnap, scrollEnded, stopped, later },
-        edge.tasksSnap === "none" && scrollEnded && stopped > 0 && Math.abs(later - stopped) < 0.5,
-        `at ${height}px Tasks snaps, or moves after its scroll stopped`,
-      );
-    }
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    return observed;
-  });
+        // Part of a row's pitch, so the scroll stops between rows.
+        await page.mouse.wheel(0, 50);
+        const scrollEnded = await ended;
+        const stopped = await tasks.evaluate((node) => node.scrollTop);
+        // Well past any settling a script could do once the scroll is still.
+        await page.waitForTimeout(500);
+        const later = await tasks.evaluate((node) => node.scrollTop);
+        await toTop();
+        observed[height] = { ...edge, end, tasksScroll: { scrollEnded, stopped, later } };
+        expectThat(
+          { height, tasksSnap: edge.tasksSnap, scrollEnded, stopped, later },
+          edge.tasksSnap === "none" &&
+            scrollEnded &&
+            stopped > 0 &&
+            Math.abs(later - stopped) < 0.5,
+          `at ${height}px Tasks snaps, or moves after its scroll stopped`,
+        );
+      }
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      return observed;
+    },
+  );
 
   expectThat({ errors }, errors.length === 0, `page errors: ${errors.join("; ")}`);
   await context.close();

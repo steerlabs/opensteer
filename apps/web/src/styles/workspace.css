@@ -83,10 +83,6 @@
   padding-right: 0;
 }
 
-.workspace--work > .pane-resize-handle {
-  margin-inline: 3px;
-}
-
 /* Put away without unmounting the draft, scroll or selection. */
 .workspace--work.workspace--dock-closed .workspace__conversation {
   margin-right: calc(-1 * (var(--dock-width) + 7px));
@@ -575,9 +571,15 @@
 }
 
 /* Tabs rises from the footer's line with a sheet's rim, rounded and lit
-   along its top and open at its foot. It has no fill of its own. */
+   along its top and open at its foot. It has no fill of its own. Its list
+   fits its rows and New tab follows the last one; once the rows outrun Tabs'
+   height the list scrolls and New tab stays at Tabs' foot. New tab's row
+   comes on top of the rows Tabs shows by default and keeps at its floor. */
 .side-section--tabs {
-  flex: 0 1 var(--side-tabs-height, calc(var(--side-head) + 6 * var(--side-pitch)));
+  flex: 0 1 var(--side-tabs-height, calc(var(--side-head) + 7 * var(--side-pitch)));
+  grid-template-rows: auto minmax(0, max-content) auto;
+  align-content: start;
+  min-height: calc(var(--side-head) + (var(--side-floor-rows) + 1) * var(--side-pitch) + 1px);
   max-height: var(--side-tabs-height, max-content);
   margin: var(--space-4) var(--space-6) 0;
   padding: 0 var(--space-2);
@@ -587,17 +589,14 @@
   box-shadow: var(--edge-sheet);
 }
 
-/* The line along Tabs' top takes no height of its own: its grip reaches a
-   little over the pane above and into Tabs' heading, and it lights only
-   where it can move. */
-.side-split {
-  position: relative;
+/* The seam along Tabs' top takes no height of its own: its grip reaches a
+   little over the pane above and into Tabs' heading. Where Tabs can move, a
+   grabber sits on Tabs' rim, the whole rim brightens, and a light along it
+   follows the pointer (the pill's states are the seam's own, in shell.css). */
+.seam.side-split {
   z-index: 1;
-  flex: none;
   height: 0;
   cursor: row-resize;
-  touch-action: none;
-  outline: none;
 }
 
 .side-split::before {
@@ -606,22 +605,51 @@
   content: "";
 }
 
-.side-split[data-fixed] {
+.seam.side-split[data-fixed] {
   cursor: default;
 }
 
-/* Where the line can move, it lights Tabs' top edge. */
+.side-split[data-fixed] > * {
+  display: none;
+}
+
+.side-split > .seam__pill {
+  top: var(--space-4);
+  left: 50%;
+  width: 30px;
+  height: 4px;
+  translate: -50% -50%;
+}
+
+.side-split[data-resizing] > .seam__pill {
+  width: 40px;
+  height: 5px;
+}
+
+.side-split[data-edge="strain"] > .seam__pill {
+  scale: 0.82 1.35;
+}
+
+.side-split > .seam__light {
+  top: var(--space-4);
+  left: 0;
+  width: 160px;
+  height: 10px;
+  translate: calc(var(--seam-at) - 50%) -50%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--ember) 42%, transparent),
+    transparent
+  );
+}
+
 .side-split + .side-section--tabs {
-  transition: border-top-color var(--duration-fast) var(--ease-out);
+  transition: border-color var(--duration-fast) var(--ease-out);
 }
 
-.side-split:not([data-fixed]):hover + .side-section--tabs,
-.side-split[data-resizing] + .side-section--tabs {
-  border-top-color: color-mix(in srgb, var(--ember) 36%, transparent);
-}
-
-.side-split:not([data-fixed]):focus-visible + .side-section--tabs {
-  border-top-color: color-mix(in srgb, var(--ember) 58%, transparent);
+.side-split:not([data-fixed]):is(:hover, [data-resizing], :focus-visible) + .side-section--tabs {
+  border-color: rgb(var(--light) / 16%);
+  transition-delay: 90ms;
 }
 
 .is-resizing-split,
@@ -887,11 +915,9 @@
 
 /* Tasks scrolls freely: its rows differ in height (an ask line, a day), so no
    snap could land on them without moving the list after the person lets go.
-   Tabs' list snaps its rows to its top and runs to its sheet's foot: a row in
-   part under it says there is more. */
+   Tabs' list snaps its rows to its top; a row in part over New tab, and the
+   hairline between them, say there is more. */
 .side-section--tabs .side-list {
-  height: 100%;
-  border-bottom-width: 0;
   scroll-snap-type: y mandatory;
 }
 
@@ -1476,20 +1502,58 @@
   opacity: 0.48;
 }
 
+/* New tab, at the foot of Tabs' list: a row like a tab's, quieter. It stands
+   on the sidebar's own ground, so rows passing under it as the list glides
+   never show through, and keeps the list's scrollbar gutter, so it is exactly
+   as wide as the rows over it on every platform. Its shortcut shows while it
+   is pointed at. */
+.side-new {
+  z-index: 1;
+  overflow: hidden;
+  background-color: var(--ground);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
 .side-new__main {
   gap: var(--space-10);
   color: var(--muted);
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
+  line-height: 1.32;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
 }
 
 .side-new__main:hover {
   color: var(--text);
+  background-color: var(--fill-quiet);
 }
 
 .side-new__main svg {
+  flex: none;
   width: 16px;
   height: 16px;
+}
+
+.side-new__keys {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.side-new__main:is(:hover, :focus-visible) .side-new__keys {
+  opacity: 1;
+}
+
+@media (any-pointer: coarse) {
+  .side-new__keys {
+    display: none;
+  }
 }
 
 .place-mark {

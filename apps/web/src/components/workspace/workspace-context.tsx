@@ -85,26 +85,37 @@ export interface LocalMachine {
 }
 
 /**
- * How the place's size is moving: `settling` while the dock opens or closes,
- * `dragging` while its divider is held, `settled` otherwise. A page sized to
- * the place waits out `settling`, slows down while `dragging`, and follows
- * once more when it settles. Kept outside React state: nothing re-renders
- * for it.
+ * How the place's size is moving: `dragging` while a seam beside it (the
+ * sidebar's or the dock's) is held or springs to rest, else `settling` while
+ * the dock opens or closes, `settled` otherwise. A page sized to the place
+ * waits out `settling`, slows down while `dragging`, and follows once more
+ * when it settles. The dock's motion and the seams are told apart, so neither
+ * ends the other's. Kept outside React state: nothing re-renders for it.
  */
 export type LayoutPhase = "settled" | "settling" | "dragging";
 export class LayoutPhaseStore {
-  #phase: LayoutPhase = "settled";
+  #dock: "settled" | "settling" = "settled";
+  #seams = 0;
   readonly #listeners = new Set<() => void>();
-  readonly get = (): LayoutPhase => this.#phase;
+  readonly get = (): LayoutPhase => (this.#seams > 0 ? "dragging" : this.#dock);
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   };
-  readonly set = (phase: LayoutPhase): void => {
-    if (phase === this.#phase) return;
-    this.#phase = phase;
-    for (const listener of this.#listeners) listener();
+  /** The dock began or finished opening or closing. */
+  readonly set = (phase: "settled" | "settling"): void => {
+    this.#change(() => (this.#dock = phase));
   };
+  /** A seam began (`true`) or stopped (`false`) moving the place's size. */
+  readonly hold = (moving: boolean): void => {
+    this.#change(() => (this.#seams = Math.max(0, this.#seams + (moving ? 1 : -1))));
+  };
+  #change(apply: () => void): void {
+    const before = this.get();
+    apply();
+    if (this.get() === before) return;
+    for (const listener of this.#listeners) listener();
+  }
 }
 
 /**

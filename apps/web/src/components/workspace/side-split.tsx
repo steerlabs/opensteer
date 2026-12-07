@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { followSeamPointer, SeamGrip } from "../pane-resize-handle.js";
 
 const tabsHeightKey = "opensteer.sidebar-tabs-height";
 
@@ -65,6 +66,7 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
     if (!current) return;
     cancelAnimationFrame(current.frame);
     if (ref.current) follow(ref.current, current);
+    ref.current?.removeAttribute("data-edge");
     // Once it has moved Tabs, what it shows is kept, even back where it started: a window
     // that holds Tabs under the height kept is no start to return to.
     if (current.moved) commit.current(current.latest);
@@ -100,7 +102,7 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
       aria-orientation="horizontal"
       aria-valuemax={100}
       aria-valuemin={0}
-      className="side-split"
+      className="seam side-split"
       onDoubleClick={() => onCommit(null)}
       onFocus={(event) => probe(event.currentTarget)}
       onKeyDown={(event) => {
@@ -120,6 +122,7 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
         event.currentTarget.setAttribute("data-resizing", "");
+        followSeamPointer(event.currentTarget, event, "x");
         document.documentElement.classList.add("is-resizing-split");
         drag.current = {
           anchor: reach.start + event.clientY,
@@ -130,8 +133,12 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
           y: event.clientY,
         };
       }}
-      onPointerEnter={(event) => probe(event.currentTarget)}
+      onPointerEnter={(event) => {
+        probe(event.currentTarget);
+        followSeamPointer(event.currentTarget, event, "x");
+      }}
       onPointerMove={(event) => {
+        followSeamPointer(event.currentTarget, event, "x");
         const current = drag.current;
         if (current?.pointerId !== event.pointerId) return;
         current.y = event.clientY;
@@ -150,7 +157,9 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
       role="separator"
       tabIndex={0}
       title="Drag to resize. Double-click to reset."
-    />
+    >
+      <SeamGrip />
+    </div>
   );
 }
 
@@ -170,7 +179,12 @@ interface Drag {
 function follow(divider: HTMLElement, drag: Drag): void {
   const reach = reachOf(divider);
   if (!reach) return;
-  const height = within(reach, drag.anchor - drag.y);
+  const asked = drag.anchor - drag.y;
+  // Pulled past where Tabs can go, the pill strains: the floors hold, so nothing gives.
+  if (asked < reach.least - 1 || asked > reach.most + 1)
+    divider.setAttribute("data-edge", "strain");
+  else divider.removeAttribute("data-edge");
+  const height = within(reach, asked);
   if (height === reach.start) return;
   place(reach, height);
   drag.latest = height;

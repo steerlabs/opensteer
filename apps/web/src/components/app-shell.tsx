@@ -38,6 +38,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import {
@@ -365,10 +366,12 @@ export function AppShell({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem(sidebarCollapsedKey) === "true",
   );
-  const [sidebarWidth, setSidebarWidth, commitSidebarWidth] = usePersistedPaneSize(
+  const [sidebarWidth, commitSidebarWidth] = usePersistedPaneSize(
     sidebarWidthKey,
     sidebarWidthRange,
   );
+  // The shell carries the sidebar's width; its seam writes the width it is held at straight here.
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
   const [needsYouNotification, setNeedsYouNotification] = useState<{
     deploymentId: string;
@@ -1112,7 +1115,13 @@ export function AppShell({
             <TabCloserProvider hostClient={hostClient}>
               <div
                 className={shellClassName}
-                style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
+                ref={shellRef}
+                // Put away, the sidebar has no width: one hidden mid-drag comes back at the width kept.
+                style={
+                  sidebarCollapsed
+                    ? undefined
+                    : ({ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties)
+                }
               >
                 {!fullWindow && mobileNavigation && mobileNavigationOpen && drawerReady ? (
                   <button
@@ -1150,15 +1159,10 @@ export function AppShell({
                   />
                 ) : null}
                 {!fullWindow && !mobileNavigation && !sidebarCollapsed ? (
-                  <PaneResizeHandle
-                    ariaControls="app-sidebar"
-                    ariaLabel="Resize navigation sidebar"
-                    max={sidebarWidthRange.max}
-                    min={sidebarWidthRange.min}
+                  <SidebarSeam
                     onCommit={commitSidebarWidth}
-                    onResize={setSidebarWidth}
-                    range={sidebarWidthRange}
-                    side="left"
+                    onHide={toggleSidebar}
+                    shell={shellRef}
                     value={sidebarWidth}
                   />
                 ) : null}
@@ -1445,6 +1449,39 @@ function ShellRouteOutlet() {
     <ShellScope live={pathname === "/"}>
       <Outlet />
     </ShellScope>
+  );
+}
+
+/**
+ * The seam between the sidebar and the page beside it. While it moves the sidebar, the place
+ * beside it is moving too, so a page sized to the place slows down until it lands.
+ */
+function SidebarSeam({
+  onCommit,
+  onHide,
+  shell,
+  value,
+}: {
+  readonly onCommit: (width: number) => void;
+  readonly onHide: () => void;
+  readonly shell: RefObject<HTMLDivElement | null>;
+  readonly value: number;
+}) {
+  const { layout } = useWorkspace();
+  return (
+    <PaneResizeHandle
+      ariaControls="app-sidebar"
+      ariaLabel="Resize navigation sidebar"
+      max={sidebarWidthRange.max}
+      min={sidebarWidthRange.min}
+      onCommit={onCommit}
+      onHide={onHide}
+      onMovingChange={layout.hold}
+      range={sidebarWidthRange}
+      show={(width) => shell.current?.style.setProperty("--sidebar-width", `${width}px`)}
+      side="left"
+      value={value}
+    />
   );
 }
 
