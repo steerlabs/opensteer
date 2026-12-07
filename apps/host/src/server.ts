@@ -139,6 +139,7 @@ import {
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
   OpensteerError,
+  opensteerMovedReason,
   threadAccessModeAtMost,
   TriggerRevisionIdSchema,
   type AuthenticatedSession,
@@ -607,6 +608,29 @@ function recordHostRoutes(app: FastifyInstance): void {
   });
 }
 
+/** What a superseded Host still answers: that Opensteer moved, and who it was. */
+const supersededHostAnswers = new Set(["/healthz", "/ready", "/.well-known/opensteer"]);
+
+/**
+ * Once Opensteer moved to another computer, this Host is nobody's Opensteer: every request but
+ * the moved descriptor (`/healthz` says `superseded`, the signed discovery names this Host) is
+ * refused here, before any route runs. MCP, session exchange and checks, Runner sockets, apps
+ * and the app API all go through this one hook; a client that is refused reads its Opensteer's
+ * listing again and finds the computer it moved to.
+ */
+function installSupersededGate(app: FastifyInstance, superseded: (() => boolean) | undefined) {
+  if (!superseded) return;
+  app.addHook("onRequest", async (request) => {
+    if (!superseded()) return;
+    if (supersededHostAnswers.has((request.url ?? "").split("?", 1)[0] ?? "")) return;
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Opensteer moved to another computer.",
+      reason: opensteerMovedReason,
+    });
+  });
+}
+
 /** The routes this Host server registered: none if it was not made by `createHostServer`. */
 export function registeredHostRoutes(
   app: FastifyInstance,
@@ -646,6 +670,7 @@ export async function createHostServer(
   });
   installTrustedProxy(app, dependencies.trustedProxy ?? "loopback-cloudflared");
   installClientAddress(app);
+  installSupersededGate(app, dependencies.superseded);
   recordHostRoutes(app);
   const noSendKeys: ReadonlyMap<string, string> = new Map();
   const readSendKeys =

@@ -5016,8 +5016,9 @@ export async function createHostRuntime(
       store: triggerStore,
     });
     wakeTriggerSchedules = () => triggerScheduleLoop.wake();
-    // Superseded: the Home's outward connections for work close for good. Runners stay connected
-    // so what already ran can deliver its result and settle; reads keep working.
+    // Superseded: the Home's outward connections for work close for good. The server refuses
+    // every new request but the moved descriptor (`installSupersededGate`); a Runner already
+    // connected stays so what already ran can deliver its result and settle.
     stopWorkConnections = () => {
       agentSessions.stop();
       void Promise.allSettled([
