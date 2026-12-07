@@ -547,7 +547,11 @@ export const makeWorkflowRuns = (
               yield* storedAccount(db, account);
             }
             if (lifecycle?.beforeResourceWrite)
-              yield* lifecycle.beforeResourceWrite(input.app, "workflow");
+              yield* lifecycle.beforeResourceWrite(input.app, "workflow", {
+                run: id,
+                key,
+                inherited: inherited !== undefined,
+              });
             yield* query(() =>
               db.create("workflowRuns", {
                 id,

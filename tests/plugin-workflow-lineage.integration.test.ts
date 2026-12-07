@@ -553,7 +553,7 @@ test("a schedule's firing reads its enabler's task as it stands now: narrowed, t
   expect(await runIds()).toEqual([]);
 });
 
-test("the person's own start records no starter and runs as it always has", async () => {
+test("the person's own start records its starter and runs as it always has", async () => {
   beforeFirstStep = async () => {
     // Nothing an agent holds narrows the person's own run.
     const caller = await run("approval-required");
@@ -569,5 +569,18 @@ test("the person's own start records no starter and runs as it always has", asyn
   );
   const runId = z.object({ runId: z.string() }).parse(started).runId;
   expect(await settled(runId)).toMatchObject({ status: "complete", output: "first second" });
-  expect(await database.selectFrom("pluginWorkflowAuthority").selectAll().execute()).toEqual([]);
+  expect(await database.selectFrom("pluginWorkflowAuthority").selectAll().execute()).toEqual([
+    expect.objectContaining({ runId, starterConnectionId: null, starterThreadId: null }),
+  ]);
+});
+
+test("a saved run with no starter is refused when the engine tries its next step", async () => {
+  const caller = await run("full-access");
+  beforeFirstStep = async () => {
+    await database.deleteFrom("pluginWorkflowAuthority").where("pluginId", "=", plugin).execute();
+  };
+  const answer = await send(caller, startCommand());
+  if (answer.status !== "done") throw new Error("The start asked");
+  const runId = z.object({ runId: z.string() }).parse(answer.result).runId;
+  expect(await settled(runId)).toMatchObject(refused);
 });

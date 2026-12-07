@@ -137,7 +137,7 @@ export interface PluginOwnerApiOptions {
   readonly changed: (owner: UserId, change?: PluginChange) => void;
   /** A published version has a page: counted, anonymously, as the `app_publish` feature. */
   readonly pagePublished?: () => void;
-  /** Records who an agent's workflow start runs under, by its key, before the engine makes it. */
+  /** Records who a workflow start runs under, by its key, before the engine makes it. */
   readonly recordWorkflowStart?: (
     owner: UserId,
     subject: CommandAuthority["subject"],
@@ -683,9 +683,12 @@ export class PluginOwnerApi {
         return { type: command.type };
       case "plugins.workflow.start": {
         const key = workflowStartKey(userId, command);
-        // An agent's start, admitted now or approved by the person, runs under that agent.
-        if (subject)
-          await this.#options.recordWorkflowStart?.(userId, subject, command.pluginId, key);
+        await this.#options.recordWorkflowStart?.(
+          userId,
+          subject ?? { kind: "person" },
+          command.pluginId,
+          key,
+        );
         const run = EngineWorkflowRunSchema.parse(
           await manage("workflowRuns.start", {
             app: command.pluginId,
