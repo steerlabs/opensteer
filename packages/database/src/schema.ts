@@ -1584,7 +1584,6 @@ interface BrowserSessionUseTable {
 
 interface BrowserSourceTable {
   deviceId: Generated<DeviceId | null>;
-  liveTabsOnly: Generated<boolean>;
   id: BrowserSourceId;
   ownerId: UserId;
   name: string;
@@ -1928,7 +1927,6 @@ export interface AppVersionTable {
 }
 
 export interface AgentConnectionTable {
-  sharedChromeAttempts: Generated<Readonly<Record<string, unknown>>>;
   id: string;
   userId: UserId;
   label: string;

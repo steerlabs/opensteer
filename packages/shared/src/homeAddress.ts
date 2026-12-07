@@ -50,8 +50,7 @@ export function isThisHomeAddress(value: unknown, home: ThisHomeAddresses): bool
  * Doors where a tab an agent drives meets it (the same doors as an extension's page, listed at
  * `isExtensionUrl`):
  * 1. The Home: rule 1's `authorizePageAddress` (for any agent's work, a connected agent's or the
- *    person's own agent's), called by `tab-authority.ts` for every page target and tab open, and by
- *    `chrome-shared-tabs.ts` for a shared Chrome tab's listing and every command to it.
+ *    person's own agent's), called by `tab-authority.ts` for every page target and tab open.
  * 2. The router (`portable-session-cdp-router.ts`): an agent's `Page.navigate`,
  *    `Target.createTarget` and history navigation are refused as an unsafe address; a target on a
  *    Home address is not listed, attached or named; a channel whose main frame commits one ends.
@@ -59,9 +58,7 @@ export function isThisHomeAddress(value: unknown, home: ThisHomeAddresses): bool
  *    and the agent's picture answer as for a tab that is not there.
  * 4. The browsers: Electron (`electron-browser-launcher.ts`) refuses an agent-controlled page's
  *    navigation, frame navigation, redirect and window open to a Home address and sends no cookie
- *    from it to one (`browser-session-policy.ts`); the Chrome extension (`tab-debugger.ts`) does
- *    not debug a shared tab on one and keeps a session rule per shared tab that blocks requests
- *    to the Home's origins.
+ *    from it to one (`browser-session-policy.ts`).
  */
 export class ThisHomeAddressSet {
   readonly #origins: ReadonlySet<string>;

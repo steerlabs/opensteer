@@ -35,6 +35,7 @@ import {
 import { bridgeConnectionsMigrationName } from "../packages/database/src/bridge-connections-migration.js";
 import { chatRoutesEndMigrationName } from "../packages/database/src/chat-routes-end-migration.js";
 import { appUnifiedHostedPublishingMigrationName } from "../packages/database/src/app-unified-hosted-migration.js";
+import { removeChromeTabsMigrationName } from "../packages/database/src/remove-chrome-tabs-migration.js";
 import { OpensteerStore } from "../packages/database/src/store.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
 import { TabStore } from "../packages/database/src/tab-store.js";
@@ -310,6 +311,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0148_tab_previews",
       "0149_strip_retired_harness_config_keys",
       "0150_agent_home_instructions",
+      removeChromeTabsMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

@@ -392,7 +392,7 @@ export interface OpensteerConnectionOperation {
   readonly tool: string;
   readonly effect: "read" | "write";
   readonly target: {
-    /** What it was granted to act on: "browser-profile", "chrome-tabs", "computer-app", "plugin", "device". */
+    /** What it was granted to act on: "browser-profile", "computer-app", "plugin", "device". */
     readonly kind: string;
     readonly name: string;
     /** The device it ran on, by name; null when none. */

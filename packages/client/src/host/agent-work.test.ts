@@ -473,9 +473,6 @@ describe("a tab a connected agent uses", () => {
       ],
       stop: { sessionId: slot("working").sessionId },
     });
-    expect(tabAgentLine({ occupant, slot: slot("working"), sharedFromChrome: true })?.line).toBe(
-      "You and “Claude” are using this page, for “Find flights to Lisbon”",
-    );
     expect(
       tabAgentLine({ occupant: { ...occupant, title: " " }, slot: slot("working") })?.line,
     ).toBe("“Claude” is using this page");

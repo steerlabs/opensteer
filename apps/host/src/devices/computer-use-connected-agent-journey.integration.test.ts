@@ -271,9 +271,7 @@ integration.sequential("Computer use for a connected agent, through its session"
         opensteer_task_list: async () => ({ threads: [], hasMore: false, nextBefore: null }),
       },
       {
-        store: world.store,
         tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
-        browserSources: { grantableChromeTabs: async () => [] },
       },
     );
     const listApps = (

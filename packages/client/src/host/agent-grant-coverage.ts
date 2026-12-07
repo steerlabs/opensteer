@@ -138,7 +138,6 @@ export function namedThing(
         target: resource.target,
         deviceId: facts.pluginDevices.get(agentGrantPluginTargetKey(resource.target)) ?? null,
       };
-    case "chrome-tabs":
     case "device":
     case "device-apps":
     case "guest-browser":

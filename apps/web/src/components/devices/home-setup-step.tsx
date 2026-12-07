@@ -242,7 +242,7 @@ export function HomeSetupStep({
         />
         {/* Optional: nothing about Chrome runs unless the person opens it. */}
         <SetupRow
-          detail="Share tabs from the Chrome you already use."
+          detail="Use sign-ins from the Chrome you already use."
           title="Connect your Chrome"
           trailing={
             <button

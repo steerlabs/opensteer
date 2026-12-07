@@ -41,7 +41,6 @@ export interface BrowserSourceRecord {
   readonly createdAt: Date;
   readonly revokedAt: Date | null;
   readonly lastSeenAt: Date | null;
-  readonly liveTabsOnly?: boolean;
   readonly deviceId?: DeviceId | null;
   readonly pairedOrigin: string | null;
   readonly pairedRouteGeneration: number | null;
@@ -88,7 +87,6 @@ const sourceColumns = [
   "browserSources.createdAt",
   "browserSources.revokedAt",
   "browserSources.lastSeenAt",
-  "browserSources.liveTabsOnly",
   "browserSources.deviceId",
   "browserSources.pairedOrigin",
   "browserSources.pairedRouteGeneration",
@@ -211,7 +209,6 @@ export class BrowserSourceStore {
     readonly name: string;
     readonly origin: string;
     readonly routeGeneration: number | null;
-    readonly liveTabsOnly?: boolean;
     readonly replaces: { readonly sourceId: BrowserSourceId; readonly tokenHash: string } | null;
   }): Promise<BrowserSourceRecord & { readonly replacedSourceIds: readonly BrowserSourceId[] }> {
     return commitPersonalMutation(this.#database, async (transaction, mutation) => {
@@ -257,7 +254,6 @@ export class BrowserSourceStore {
             .where("id", "=", input.replaces.sourceId)
             .where("ownerId", "=", pairing.ownerId)
             .where("tokenHash", "=", input.replaces.tokenHash)
-            .where("liveTabsOnly", "=", input.liveTabsOnly ?? false)
             .forNoKeyUpdate()
             .executeTakeFirst()
         : undefined;
@@ -332,8 +328,7 @@ export class BrowserSourceStore {
           lastSeenAt: null,
           pairedOrigin: input.origin,
           pairedRouteGeneration: input.routeGeneration,
-          liveTabsOnly: input.liveTabsOnly ?? false,
-          deviceId: input.liveTabsOnly && input.routeGeneration === null ? pairing.deviceId : null,
+          deviceId: null,
           extensionVersion: null,
           extensionInstallType: null,
           unsupportedVersionAt: null,
@@ -347,7 +342,6 @@ export class BrowserSourceStore {
           "createdAt",
           "revokedAt",
           "lastSeenAt",
-          "liveTabsOnly",
           "deviceId",
           "pairedOrigin",
           "pairedRouteGeneration",

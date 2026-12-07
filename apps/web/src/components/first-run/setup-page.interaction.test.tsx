@@ -1118,7 +1118,7 @@ describe("Connect your Chrome, on Your agent on this Mac", () => {
     await mount();
     expect(container.textContent).toContain("Your agent on this Mac");
     expect(container.textContent).toContain("Connect your Chrome");
-    expect(container.textContent).toContain("Share tabs from the Chrome you already use.");
+    expect(container.textContent).toContain("Use sign-ins from the Chrome you already use.");
     expect(document.querySelector('[data-testid="add-chrome"]')).toBeNull();
     expect(chromeCalls()).toEqual([]);
     await act(async () => button("Connect").click());

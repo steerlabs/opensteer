@@ -107,13 +107,8 @@ export const agentWorkCopy = {
   "cmd.closed": "Closed",
   "op.calls": "What it ran",
 
-  "tab.chromeTitle": "Chrome · {title}",
-  "tab.chromeDetail": "Shared from {device}",
-  "tab.chromeUsedBy": "Used by {names}",
   "tab.using": "{agent} is using this page for {task}",
   "tab.usingNoTask": "{agent} is using this page",
-  "tab.shared": "You and {agent} are using this page, for {task}",
-  "tab.sharedNoTask": "You and {agent} are using this page",
   "tab.stopped": "Stopped by you",
   "tab.stop": "Stop",
   "tab.needsYou": "{agent} needs you",

@@ -137,14 +137,6 @@ export const connectedAgentsCopy = {
   "consent.browser.device.online": "{device} · Online",
   "consent.browser.device.offline": "{device} · Offline",
   "consent.browser.device.unknown": "Not opened on a device yet",
-  "consent.chromeTabs.label": "Tabs you share from Chrome on {device}",
-  "consent.chromeTabs.detail":
-    "It can act in a tab only while you share it from Chrome’s toolbar. In that tab it can navigate anywhere, use sites that Chrome is signed in to and read that tab’s own cookies. In this tab it can use what you already allowed the site in Chrome, such as the camera, microphone, location and notifications.",
-  "consent.chromeTabs.repair": "To share tabs with a connected agent, pair Chrome again.",
-  "consent.chromeTabs.repairOn": "To share tabs from Chrome on {device}, pair it again.",
-  "consent.chromeTabs.repairOnMultiple":
-    "To share tabs from Chrome on {devices}, pair Chrome again on each device.",
-  "agents.row.chromeTabs": "Shared Chrome tabs",
   "consent.apps.title": "Apps and phone screens",
   "consent.apps.none": "None",
   "consent.apps.phoneThrough": "through {device}",
@@ -483,8 +475,6 @@ export const connectedAgentsCopy = {
   "grant.accounts.none": "No plugins installed.",
   "grant.level.label": "Access for {thing}",
   "grant.level.readOnly": "Read only",
-  "grant.chromeTabs.title": "Chrome tabs you share",
-  "grant.chromeTabs.caption": "Tabs you share one at a time from Chrome, on any computer.",
   "grant.tasks.title": "Tasks",
 } as const;
 

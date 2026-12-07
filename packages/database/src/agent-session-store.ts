@@ -907,12 +907,7 @@ export async function askForAgentOperation(
       : "";
     const { title, summary } = input.copy(connection.label);
     const { untrustedTitle: suppliedTitle, ...target } = operation.target;
-    const titleLabel =
-      target.grant.kind === "computer-app"
-        ? "The app calls itself"
-        : target.grant.kind === "chrome-tabs"
-          ? "The page's title"
-          : null;
+    const titleLabel = target.grant.kind === "computer-app" ? "The app calls itself" : null;
     const untrustedTitle = suppliedTitle
       ?.replace(/[\r\n\t\u0085\p{Zl}\p{Zp}]+/gu, " ")
       .replace(/[\p{Cc}\p{Cf}]/gu, "")

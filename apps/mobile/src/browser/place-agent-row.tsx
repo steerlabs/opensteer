@@ -33,21 +33,16 @@ export const PlaceAgentRow = memo(function PlaceAgentRow(props: {
 }): ReactNode {
   const { agent, hostClient, tabId } = props;
   const threads = useHostSelector(hostClient, selectThreads);
-  const sharedFromChrome = useHostSelector(
-    hostClient,
-    (snapshot) => snapshot.tabs.get(tabId)?.sharedByPerson !== undefined,
-  );
   const session = useMemo(
     () =>
       placeSessionLine(
         { threads },
         {
           occupants: [{ threadId: agent.threadId, title: agent.title }],
-          sharedFromChrome,
           tabId,
         },
       ),
-    [agent.threadId, agent.title, sharedFromChrome, tabId, threads],
+    [agent.threadId, agent.title, tabId, threads],
   );
   const [failed, setFailed] = useState(false);
   const said = failed ? "Couldn’t stop" : standingWords(agent.standing);

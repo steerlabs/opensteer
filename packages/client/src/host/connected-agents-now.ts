@@ -178,8 +178,6 @@ function placeResourceKey(grant: AgentOperationTarget["grant"]): string {
   switch (grant.kind) {
     case "browser-profile":
       return `browser-profile:${grant.profileId}`;
-    case "chrome-tabs":
-      return `chrome-tabs:${grant.sourceId}`;
     case "computer-app":
       return `computer-app:${grant.approvalId}`;
     case "plugin":

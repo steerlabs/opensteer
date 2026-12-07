@@ -5,6 +5,9 @@ import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import {
   AgentEventSchema,
   AgentEventViewSchema,
+  AgentGrantSchema,
+  AgentOperationViewSchema,
+  RequestSchema,
   createId,
   createToolOutput,
   parseReferenceHref,
@@ -46,7 +49,21 @@ import {
 } from "./retired-harness-config-migration.js";
 import { AccountDirectoryStore } from "./account-directory-store.js";
 import { resolvePersonalReferences } from "./reference-store.js";
-import { connectionAttempts, outstandingAttempts } from "./connection-disconnect.js";
+import {
+  claimConnectionCleanup,
+  completeCleanupIfSettled,
+  connectionAttempts,
+  outstandingAttempts,
+} from "./connection-disconnect.js";
+import {
+  admitAgentOperation,
+  askForAgentOperation,
+  beginAgentSession,
+  listAgentOperations,
+} from "./agent-session-store.js";
+import { BrowserSourceStore } from "./browser-source-store.js";
+import { RequestStore } from "./request-store.js";
+import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 
 let clone: TestDatabase;
@@ -2332,4 +2349,289 @@ it("normalizes nonterminal runs.background_deadline_at on upgrade while leaving 
   // Terminal runs are untouched in both phases.
   expect(rows.get("run_term_fg_interrupted" as never)?.backgroundDeadlineAt).toEqual(pastDeadline);
   expect(rows.get("run_term_bg_completed" as never)?.backgroundDeadlineAt).toEqual(pastDeadline);
+});
+
+it("migrates Chrome tab sharing data and preserves sign-ins and remaining authority", async () => {
+  await migrateToLatest(database, migrationsBefore(removeChromeTabsMigrationName));
+  const { userId, deploymentId } = await seedPersonalFixture(database, "/fixture/agent-home");
+  const sources = new BrowserSourceStore(database);
+  const connections = new AgentConnectionStore(database);
+  const requests = new RequestStore(database);
+  const origin = "http://127.0.0.1:4315";
+  const liveSource = createId("browserSource");
+  const signInSource = createId("browserSource");
+  const deviceId = createId("device");
+  const profileId = createId("browserProfile");
+  const profile = { kind: "browser-profile", profileId } as const;
+  const chrome = { kind: "chrome-tabs", sourceId: liveSource };
+  const selected = { scope: "selected", tasks: true, resources: [chrome, profile] };
+  const chromeOnly = { scope: "selected", tasks: false, resources: [chrome] };
+  const connection = async (label: string) => {
+    const { connection: row } = await connections.createToken({
+      connectionId: `mcn_${crypto.randomUUID()}`,
+      tokenHash: crypto.randomUUID(),
+      userId,
+      label,
+      grant: { scope: "everything" },
+      accessMode: "full-access",
+    });
+    return row;
+  };
+  const mixed = await connection("Mixed grant");
+  const stopping = await connection("Stopping Chrome");
+  const confirmed = await connection("Already detached");
+  const acknowledged = await connection("Already checked");
+  const unrelated = await connection("All access");
+
+  const lineage = { userId, agentConnectionId: mixed.id };
+  const { session } = await beginAgentSession(database, lineage);
+  const { grantRevision } = await database
+    .selectFrom("agentConnections")
+    .select("grantRevision")
+    .where("id", "=", mixed.id)
+    .executeTakeFirstOrThrow();
+  const operation = async (key: string) => {
+    const result = await admitAgentOperation(database, {
+      ...lineage,
+      sessionId: session.id,
+      operationKey: key,
+      tool: "browser_use",
+      argumentDigest: crypto.randomUUID(),
+      target: { grant: profile, name: "Work browser", device: null },
+      targetGeneration: null,
+      grantRevision,
+      mode: "full-access",
+      effect: "write",
+      calls: "print(1)",
+      agentReason: null,
+    });
+    return result.operation;
+  };
+  const pending = await askForAgentOperation(database, requests, {
+    operation: await operation("pending"),
+    threadId: session.threadId,
+    copy: () => ({ title: "Run a script?", summary: "Run a script in Chrome" }),
+  });
+  const handedOff = await operation("handed-off");
+  const remaining = await operation("remaining");
+  const requestId = pending.requestId!;
+  const proposal = await requests.create({
+    callId: "legacy-proposal",
+    kind: "person.question",
+    mode: "durable",
+    originatingAgentSessionId: session.id,
+    originatingThreadId: session.threadId,
+    requestedBy: userId,
+    requiredActor: "owner",
+    payload: { kind: "person.question" },
+    presentation: {
+      kind: "form",
+      title: "Update access?",
+      detail: "",
+      fields: [
+        {
+          id: "decision",
+          prompt: "Update access?",
+          choices: [{ label: "Decline", value: "decline" }],
+          custom: false,
+          multiSelect: false,
+          secret: false,
+        },
+      ],
+    },
+  } as never);
+  const retainedTarget = { grant: chrome, name: "Browser on Work Mac", device: null };
+  const attemptId = crypto.randomUUID();
+  const confirmedAt = "2026-01-01T00:00:00.000Z";
+  const attachment = { threadId: session.threadId, sourceId: liveSource, grantRevision: 1 };
+  const signInPairing = crypto.randomUUID();
+  const retiredPairing = crypto.randomUUID();
+
+  const seed = async (statement: ReturnType<typeof sql>) => statement.execute(database);
+  await seed(sql`insert into browser_sources (id, owner_id, name, token_hash, paired_origin, pairing_id, device_id, live_tabs_only)
+    values
+      (${liveSource}, ${userId}, 'Live source', 'old-token', ${origin}, ${retiredPairing}, ${deviceId}, true),
+      (${signInSource}, ${userId}, 'Sign-in source', 'sign-in-token', ${origin}, ${signInPairing}, null, false)`);
+  await seed(sql`insert into browser_source_pairings
+    (code_hash, owner_id, expires_at, consumed_at, canonical_origin, pairing_id, device_id, replace_source_id)
+    values
+      ('live', ${userId}, now() + interval '1 minute', now(), ${origin}, ${retiredPairing}, ${deviceId}, null),
+      ('replace-live', ${userId}, now() + interval '1 minute', null, ${origin}, null, ${deviceId}, ${liveSource}),
+      ('sign-in', ${userId}, now() + interval '1 minute', now(), ${origin}, ${signInPairing}, ${deviceId}, null),
+      ('new', ${userId}, now() + interval '1 minute', null, ${origin}, null, ${deviceId}, null)`);
+  await seed(sql`insert into browser_site_grants (id, owner_id, deployment_id, site, preferred_source_id)
+    values
+      (${crypto.randomUUID()}, ${userId}, ${deploymentId}, 'https://retired.example', ${liveSource}),
+      (${crypto.randomUUID()}, ${userId}, ${deploymentId}, 'https://kept.example', ${signInSource})`);
+  await seed(sql`insert into browser_sign_ins (id, owner_id, site, source_id, source_name, session_id, actor)
+    values
+      ('retired-receipt', ${userId}, 'https://retired.example', ${liveSource}, 'Live source', 'browser', 'owner'),
+      ('sign-in-receipt', ${userId}, 'https://kept.example', ${signInSource}, 'Sign-in source', 'browser', 'owner')`);
+  await seed(
+    sql`update agent_connections set "grant" = ${JSON.stringify(selected)}::jsonb where id = ${mixed.id}`,
+  );
+  await seed(sql`update agent_connections set "grant" = ${JSON.stringify(chromeOnly)}::jsonb,
+    revoked_at = now(), cleanup_reason = 'revoked', cleanup_requested_at = now(),
+    cleanup_claim_token = ${crypto.randomUUID()}::uuid, cleanup_claim_expires_at = now() + interval '1 hour',
+    shared_chrome_attempts = ${JSON.stringify({ [attemptId]: attachment })}::jsonb
+    where id = ${stopping.id}`);
+  await seed(sql`update agent_connections set shared_chrome_attempts =
+    ${JSON.stringify({ detached: { ...attachment, terminalEvidenceAt: confirmedAt } })}::jsonb
+    where id = ${confirmed.id}`);
+  await seed(sql`update agent_connections set acknowledged_uncertainty_at = ${confirmedAt}::timestamptz,
+    shared_chrome_attempts = ${JSON.stringify({ acknowledged: { ...attachment, contactLostAt: confirmedAt } })}::jsonb
+    where id = ${acknowledged.id}`);
+  await seed(sql`update agent_operations set target = ${JSON.stringify(retainedTarget)}::jsonb
+    where id in (${pending.id}, ${handedOff.id})`);
+  await seed(sql`update agent_operations set state = 'handed-off', handed_off_at = now()
+    where id = ${handedOff.id}`);
+  await seed(sql`update requests set agent_operation = jsonb_set(agent_operation, '{target}', ${JSON.stringify(retainedTarget)}::jsonb)
+    where id = ${requestId}`);
+  const proposedCommand = {
+    type: "connection.update",
+    connectionId: mixed.id,
+    expectedRevision: grantRevision,
+    grant: chromeOnly,
+  };
+  const proposalPart = {
+    type: proposedCommand.type,
+    family: "connections",
+    face: "widen-other",
+    summary: "Update access",
+    gives: null,
+    command: proposedCommand,
+    secretPaths: [],
+    governs: { kind: "connection", id: mixed.id },
+    askKey: "a".repeat(64),
+    argumentsDigest: "b".repeat(64),
+    proposer: { kind: "connection", key: mixed.id, name: mixed.label, taskTitle: null },
+    agentReason: null,
+    editor: null,
+  };
+  await seed(
+    sql`update requests set command = ${JSON.stringify(proposalPart)}::jsonb where id = ${proposal.request.id}`,
+  );
+  const commandId = createId("command");
+  const recorded = {
+    request: { decision: { kind: "approve", grant: selected } },
+    result: { connection: { grant: chromeOnly } },
+    output: { connection: { grant: selected } },
+  };
+  await seed(sql`insert into commands
+    (id, requested_by, actor_principal_id, authority_source, idempotency_key, type, payload, status)
+    select ${commandId}, ${userId}, id, '{"kind":"person"}'::jsonb, 'approve-chrome', 'connection.authorize',
+      ${JSON.stringify(recorded)}::jsonb, 'succeeded'
+    from principals where user_id = ${userId}`);
+  await seed(sql`insert into command_attempts
+    (id, requested_by, caller_key, type, idempotency_key, state, settled_at, outcome)
+    values ('legacy-attempt', ${userId}, 'person', 'connection.authorize', 'approve-chrome', 'done', now(),
+      ${JSON.stringify({ status: "done", result: recorded.result })}::jsonb)`);
+
+  await migrateToLatest(database);
+
+  const rows = await database.selectFrom("agentConnections").selectAll().execute();
+  const view = (id: string) => rows.find((row) => row.id === id)!;
+  for (const row of rows) AgentGrantSchema.parse(row.grant);
+  expect(view(mixed.id).grant).toEqual({ ...selected, resources: [profile] });
+  expect(view(stopping.id).grant).toEqual({ ...chromeOnly, resources: [] });
+  expect(view(unrelated.id).grant).toEqual({ scope: "everything" });
+  expect(view(confirmed.id).lastActionUncertainAt).toBeNull();
+  expect(view(acknowledged.id).lastActionUncertainAt).toBeNull();
+  expect(view(mixed.id).lastActionUncertain).toMatchObject({
+    attemptId: handedOff.id,
+    generation: grantRevision,
+    ending: "contact-lost",
+  });
+  expect(view(stopping.id)).toMatchObject({
+    cleanupCompletedAt: null,
+    cleanupClaimToken: null,
+    lastActionUncertainAt: expect.any(Date),
+    lastActionUncertain: { attemptId, taskId: session.threadId },
+  });
+  const claim = await claimConnectionCleanup(database, stopping.id);
+  expect(await completeCleanupIfSettled(database, claim!)).toBe(true);
+  const stopped = await database
+    .selectFrom("agentConnections")
+    .select(["cleanupCompletedAt", "lastActionUncertainAt"])
+    .where("id", "=", stopping.id)
+    .executeTakeFirstOrThrow();
+  expect(stopped.cleanupCompletedAt).toBeInstanceOf(Date);
+  expect(stopped.lastActionUncertainAt).toBeInstanceOf(Date);
+
+  const savedRequest = RequestSchema.parse(await requests.get(requestId));
+  expect(savedRequest).toMatchObject({
+    status: "cancelled",
+    cancellationReason: "resource-deleted",
+  });
+  expect(savedRequest.agentOperation).toBeUndefined();
+  const savedProposal = RequestSchema.parse(await requests.get(proposal.request.id));
+  expect(savedProposal).toMatchObject({
+    status: "cancelled",
+    command: { command: { grant: { ...chromeOnly, resources: [] } } },
+  });
+  const activity = await listAgentOperations(database, { userId, limit: 20 });
+  expect(activity.operations.map((item) => AgentOperationViewSchema.parse(item).id)).toEqual([
+    remaining.id,
+  ]);
+  const receipt = await database
+    .selectFrom("commands")
+    .select("payload")
+    .where("id", "=", commandId)
+    .executeTakeFirstOrThrow();
+  expect(receipt.payload).toEqual({
+    request: { decision: { kind: "approve", grant: { ...selected, resources: [profile] } } },
+    result: { connection: { grant: { ...chromeOnly, resources: [] } } },
+    output: { connection: { grant: { ...selected, resources: [profile] } } },
+  });
+  const commandAttempt = await database
+    .selectFrom("commandAttempts")
+    .select("outcome")
+    .where("id", "=", "legacy-attempt")
+    .executeTakeFirstOrThrow();
+  expect(commandAttempt.outcome).toMatchObject({
+    status: "done",
+    result: { connection: { grant: { ...chromeOnly, resources: [] } } },
+  });
+
+  expect(await sources.list(userId)).toMatchObject([{ id: signInSource, deviceId: null }]);
+  await expect(
+    sources.getSignIn({ ownerId: userId, invocationId: "retired-receipt" }),
+  ).resolves.toBe(null);
+  await expect(
+    sources.getSignIn({ ownerId: userId, invocationId: "sign-in-receipt" }),
+  ).resolves.toMatchObject({ sourceId: signInSource });
+  expect(
+    await database
+      .selectFrom("browserSourcePairings")
+      .select(["codeHash", "deviceId"])
+      .orderBy("codeHash")
+      .execute(),
+  ).toEqual([
+    { codeHash: "new", deviceId },
+    { codeHash: "sign-in", deviceId },
+  ]);
+  expect(await sources.listGrants(userId)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ preferredSourceId: signInSource }),
+      expect.objectContaining({ preferredSourceId: null }),
+    ]),
+  );
+  await expect(
+    sources.consumePairing({
+      codeHash: "new",
+      tokenHash: "new-sign-in-token",
+      name: "New sign-in source",
+      origin,
+      routeGeneration: null,
+      replaces: null,
+    }),
+  ).resolves.toMatchObject({ deviceId: null });
+  expect(
+    (
+      await sql`select column_name from information_schema.columns
+      where table_schema='public' and column_name in ('live_tabs_only', 'shared_chrome_attempts')`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([]);
 });

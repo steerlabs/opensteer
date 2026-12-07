@@ -28,7 +28,6 @@ import {
   type HostClient,
 } from "@opensteer/client/host";
 import {
-  useChromeTabGrantCatalog,
   useConnectedAgents,
   useConnectedAgentWork,
   useConnectedAgentHistory,
@@ -73,7 +72,6 @@ export function ConnectedAgentPage({
   const work = useConnectedAgentWork(chatHost, connectionId);
   const history = useConnectedAgentHistory(chatHost, connectionId);
   const liveTasks = useLiveTasks(client);
-  const chromeTabs = useChromeTabGrantCatalog(client, true);
   const { snapshot } = shell;
   const connection = agents.connections?.find((row) => row.id === connectionId) ?? null;
   // A chat's tasks as the Home's live task updates say they are now; its list is read again
@@ -305,7 +303,6 @@ export function ConnectedAgentPage({
               chat={chatShape}
               agent={{ name: agent }}
               browser={browser}
-              chromeTabs={chromeTabs}
               client={client}
               disabled={busy}
               draft={draft}

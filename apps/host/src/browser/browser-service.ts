@@ -8725,7 +8725,6 @@ export class BrowserService {
       (sessionId, tabId, holder) =>
         held.get(sessionId)?.get(tabId) === holder && !allowed.has(tabId),
     );
-    // A shared Chrome tab is outside the workspace tab store and has its own cleanup.
     return (
       watchedTab !== null &&
       !allowed.has(watchedTab) &&

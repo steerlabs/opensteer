@@ -1,5 +1,4 @@
 import {
-  chromeTabUsedBy,
   matchSearch,
   placeFilterList,
   placeHasAgents,
@@ -1264,9 +1263,6 @@ const TabCard = memo(function TabCard(
     enabled: props.shown,
     stamp: `${tab.updatedAt}|${acting ? "acting" : "idle"}|${props.visit}`,
   });
-  const sharedUsers = tab.sharedByPerson
-    ? chromeTabUsedBy(agents.agents.map((agent) => agent.connectedAgentName ?? agent.title))
-    : null;
   const detail = tabDetail(tab, props);
   const unavailable = tab.state === "unavailable";
   const movingThis =
@@ -1292,9 +1288,7 @@ const TabCard = memo(function TabCard(
   const marks = agents.agents.slice(0, shownMarks);
   // Which computer, where the grid spans several and it is not this one.
   const elsewhere =
-    props.showComputer && !tab.sharedByPerson && tab.computer.computerId !== props.hereId
-      ? tab.computer.name
-      : null;
+    props.showComputer && tab.computer.computerId !== props.hereId ? tab.computer.name : null;
   const site = tab.kind === "page" ? tabSiteLabel(tab.url ?? null) : null;
   const open = () => props.onOpen(tab.tabId);
   return (
@@ -1352,7 +1346,7 @@ const TabCard = memo(function TabCard(
               ? `Opens this ${tabKindNoun[tab.kind].toLowerCase()}`
               : "Puts the tab being moved before this one"
           }
-          accessibilityLabel={[title, ...detail, sharedUsers, props.needsYou ? "needs you" : null]
+          accessibilityLabel={[title, ...detail, props.needsYou ? "needs you" : null]
             .filter((part) => part !== null)
             .join(", ")}
           accessibilityRole="button"

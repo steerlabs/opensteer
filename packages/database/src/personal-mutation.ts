@@ -24,7 +24,7 @@ import {
   runDatabaseTransactionOnce,
   withDatabaseTransaction,
 } from "./connection.js";
-import { inheritExecutionClock } from "./personal-transaction.js";
+import { inheritExecutionClock, runOfflineSettlement } from "./personal-transaction.js";
 import type {
   ClientChangeOperation,
   ClientEntityKind,
@@ -679,6 +679,60 @@ export function activePersonalMutation(
   return active.get(tx);
 }
 
+function lockMutationState(tx: PersonalMutationTransaction) {
+  return tx
+    .selectFrom("clientSyncState")
+    .selectAll()
+    .select(sql<Date>`clock_timestamp()`.as("now"))
+    .forNoKeyUpdate()
+    .limit(1)
+    .executeTakeFirst();
+}
+
+async function writePersonalMutation<Result>(
+  tx: PersonalMutationTransaction,
+  mutation: Mutation,
+  action: (tx: PersonalMutationTransaction, mutation: PersonalMutation) => Promise<Result>,
+) {
+  active.set(tx, mutation);
+  const result = await action(tx, mutation);
+  for (const id of [...mutation.touchedThreads].sort())
+    if (await recountPendingRequests(tx, id)) {
+      await publishThreadSummary(tx, id);
+      await refreshAssignmentWorkerSummaries(tx, id);
+    }
+  // Each task's queue and summary are published once, from the commit's final rows.
+  for (;;) {
+    const queues = mutation.takeQueues();
+    for (const [id, left] of queues) await writeThreadQueues(tx, id, [...left]);
+    const summaries = mutation.takeSummaries();
+    for (const id of summaries) await writeThreadSummary(tx, id);
+    if (!queues.length && !summaries.length) break;
+  }
+  const notice = await mutation.write(tx);
+  return { result, notice, mutation };
+}
+
+/** Repairs stored projections inside the migrator's existing transaction. On an unconverted
+ * Home, the subsequent conversion derives them from the repaired rows. */
+export async function repairPersonalStateInMigration(
+  tx: PersonalMutationTransaction,
+  repair: (projectionsReady: boolean) => Promise<void>,
+): Promise<void> {
+  const state = await lockMutationState(tx);
+  if (!state?.ready) {
+    await runOfflineSettlement(tx, () => repair(false));
+    return;
+  }
+  try {
+    const { mutation } = await writePersonalMutation(tx, new Mutation(state), () => repair(true));
+    if (mutation.authorityScopes.size)
+      throw new Error("Migration projection repair cannot dispatch authority changes");
+  } finally {
+    active.delete(tx);
+  }
+}
+
 export async function commitPersonalMutation<Result>(
   database: TargetDb,
   action: (tx: PersonalMutationTransaction, mutation: PersonalMutation) => Promise<Result>,
@@ -700,36 +754,15 @@ export async function commitPersonalMutation<Result>(
   let suspended: ReturnType<NonNullable<PersonalMutationHooks["suspend"]>> | undefined;
   const actionUnderFence = async (tx: PersonalMutationTransaction) => {
     inheritExecutionClock(database, tx);
-    const state = await tx
-      .selectFrom("clientSyncState")
-      .selectAll()
-      .select(sql<Date>`clock_timestamp()`.as("now"))
-      .forNoKeyUpdate()
-      .limit(1)
-      .executeTakeFirstOrThrow();
-    if (!state.ready) throw new Error("Personal current state is unready");
-    const mutation = new Mutation(state);
-    active.set(tx, mutation);
-    const result = await action(tx, mutation);
-    for (const id of [...mutation.touchedThreads].sort())
-      if (await recountPendingRequests(tx, id)) {
-        await publishThreadSummary(tx, id);
-        await refreshAssignmentWorkerSummaries(tx, id);
-      }
-    // Each task's queue and summary are published once, from the commit's final rows.
-    for (;;) {
-      const queues = mutation.takeQueues();
-      for (const [id, left] of queues) await writeThreadQueues(tx, id, [...left]);
-      const summaries = mutation.takeSummaries();
-      for (const id of summaries) await writeThreadSummary(tx, id);
-      if (!queues.length && !summaries.length) break;
-    }
-    const notice = await mutation.write(tx);
+    const state = await lockMutationState(tx);
+    if (!state?.ready) throw new Error("Personal current state is unready");
+    const committed = await writePersonalMutation(tx, new Mutation(state), action);
+    const { mutation } = committed;
     if (mutation.authorityScopes.size) {
       if (!listener?.suspend) throw new Error("Personal authority mutation has no dispatch fence");
       suspended = listener.suspend(mutation.authorityScopes);
     }
-    return { result, notice, mutation };
+    return committed;
   };
   const rollback = (error: unknown) => {
     if (suspended)

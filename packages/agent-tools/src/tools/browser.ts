@@ -128,7 +128,7 @@ export const browser_use = defineAgentTool({
   name: "browser_use",
   title: "Run a browser script",
   description:
-    "Run a browser script in a granted profile or a Chrome tab the person shared (pass its tabId; its popups and signed-in sites are reachable, but creating or closing tabs needs a separate browser context). await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
+    "Run a browser script in a granted profile. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
   input: z.strictObject({
     code: z.string().min(1).max(65_536),
     ...browserPlace,
@@ -145,7 +145,7 @@ export const browser_connect = defineAgentTool({
   name: "browser_connect",
   title: "Connect to a browser profile",
   description:
-    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes) or a Chrome tab the person shared (pass its tabId; covers the tab and its popups). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
+    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
   input: z.strictObject({ ...browserPlace, ...directInput }),
   output: z
     .object({

@@ -23,14 +23,14 @@ or phone.
 ## What works with it
 
 - **Connected agents.** Connect Claude, ChatGPT, Cursor, or any MCP client that supports OAuth
-  sign-in to use your browser profiles, shared Chrome tabs, Mac apps, phones, plugins and tasks.
+  sign-in to use your browser profiles, Mac apps, phones, plugins and tasks.
   A Home serves MCP over Streamable HTTP at `<home-origin>/mcp`; clients discover sign-in from
   there. See [Connecting an agent](docs/connecting-an-agent.md).
 - **Coding agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity and Muse Code,
   signed in with the subscriptions you already have, plus models on your own hardware. See
   [AI engines](docs/ai-engines.md).
-- **Real browser.** Signed-in browser profiles on your Home, plus tabs you share from your own
-  Chrome with the Opensteer tab sharing extension. Work side by side in the same tab.
+- **Real browser.** Signed-in browser profiles on your Home. Approve a site to copy its
+  sign-in from Chrome into Opensteer.
 - **Desktop apps and phones.** Drive approved Mac apps, an Android Agent Phone, or an iPhone screen
   through your Mac—including apps with no API.
 - **Chats.** Connect Slack and iMessage to give Opensteer work right from your messages.

@@ -151,7 +151,6 @@ async function fixture(liveWork?: StandardCdpLiveWork) {
   registerStandardCdpRoute(
     app,
     { standardCdpTickets: tickets, attachStandardCdpForAgent: attach },
-    undefined,
     liveWork,
   );
   const address = await app.listen({ port: 0, host: "127.0.0.1" });

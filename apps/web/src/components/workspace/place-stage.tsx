@@ -420,7 +420,6 @@ function SelectedPlace({
             threadId: sessionOccupant.threadId,
             title: directory.rows.get(sessionOccupant.threadId)?.title ?? "",
           }}
-          tabId={tabId}
         />
       ) : null}
       {place?.kind === "window" || place?.kind === "phone" ? (

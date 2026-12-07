@@ -1,6 +1,10 @@
 import { DEVICE_DRIVERS_SQL, deviceDriversMigrationName } from "./device-model-migration.js";
 export { deviceDriversMigrationName } from "./device-model-migration.js";
 import {
+  applyRemoveChromeTabs,
+  removeChromeTabsMigrationName,
+} from "./remove-chrome-tabs-migration.js";
+import {
   APP_HOSTED_DEPLOYMENTS_SQL,
   appHostedDeploymentsMigrationName,
 } from "./app-hosted-migration.js";
@@ -1347,6 +1351,7 @@ export function migrationProvider(options?: {
                 },
               },
               [agentHomeInstructionsMigrationName]: { up: applyAgentHomeInstructions },
+              [removeChromeTabsMigrationName]: { up: applyRemoveChromeTabs },
             }
           : {}),
       };

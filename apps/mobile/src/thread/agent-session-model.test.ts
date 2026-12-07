@@ -194,7 +194,7 @@ describe("a direct operation's Request on the phone", () => {
 });
 
 describe("a tab a connected agent uses, on the phone", () => {
-  it("says who and for which task, both of you on a shared tab, and stopped after Stop", () => {
+  it("says who and for which task, and stopped after Stop", () => {
     const snapshot = seeded();
     const working = { threadId: mockAgentWorkThreads.working, title: "Find flights to Lisbon" };
     expect(
@@ -203,14 +203,6 @@ describe("a tab a connected agent uses, on the phone", () => {
       line: "“Claude” is using this page for “Find flights to Lisbon”",
       stop: { sessionId: expect.any(String) },
     });
-    const waiting = { threadId: mockAgentWorkThreads.waiting, title: "Buy the phone case" };
-    expect(
-      placeSessionLine(snapshot, {
-        tabId: "mock-tab-0-0",
-        sharedFromChrome: true,
-        occupants: [waiting],
-      })?.line,
-    ).toBe("You and “Grok” are using this page, for “Buy the phone case”");
     const stopped = { threadId: mockAgentWorkThreads.stopped, title: "Renew" };
     expect(placeSessionLine(snapshot, { tabId: "x", occupants: [stopped] })).toMatchObject({
       line: "Stopped by you",

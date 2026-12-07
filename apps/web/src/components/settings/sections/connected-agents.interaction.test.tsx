@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createId, ThreadIdSchema } from "@opensteer/core";
+import { ThreadIdSchema } from "@opensteer/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -468,43 +468,6 @@ describe("one connected agent", () => {
     );
     expect(activity).toHaveBeenCalledTimes(2);
     expect(earlier.querySelector(".connected-agent__history-row")).not.toBeNull();
-  });
-
-  it.each([390, 1440])("reads and saves the paired Chrome grant at %d px", async (width) => {
-    const sourceId = createId("browserSource");
-    host = seeded();
-    const read = vi.fn(async () => ({
-      ok: true,
-      data: {
-        extensionDirectory: null,
-        sources: [],
-        sites: [],
-        chromeTabs: [{ paired: true, sourceId, computerName: "Work Mac" }],
-        chromeTabsRepairNames: ["Home Mac"],
-      },
-    }));
-    Object.defineProperty(host.rpc, "browser.sources.get", { value: read, configurable: true });
-    const dispatch = vi.spyOn(host, "dispatch");
-    vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
-    const page = await mount(host, `${base}/${grok}`);
-    page.style.width = `${width}px`;
-    await editAccess(page);
-    const option = page.querySelector<HTMLInputElement>(
-      '[aria-label="Tabs you share from Chrome on Work Mac"]',
-    )!;
-    expect(read).toHaveBeenCalled();
-    expect(option.checked).toBe(false);
-    expect(page.textContent).toContain("To share tabs from Chrome on Home Mac, pair it again.");
-    await act(async () => option.click());
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "connection.update",
-        grant: expect.objectContaining({
-          resources: expect.arrayContaining([{ kind: "chrome-tabs", sourceId }]),
-        }),
-      }),
-    );
   });
 
   it("shows what it can use, who it says it is, and the honest empty activity", async () => {
@@ -1019,7 +982,6 @@ describe("a chat, as a connected agent", () => {
       "consent.scope.everything.label",
       "grant.profiles.title",
       "grant.apps.all",
-      "grant.chromeTabs.title",
     ] as const)
       expect(text, id).not.toContain(agentWords(id));
     // No device as a whole, no profiles or apps: only plugins, and data on the devices that hold it.
@@ -1246,12 +1208,11 @@ describe("a chat, as a connected agent", () => {
     expect(page.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("offers no Chrome pairing note and no Plugins where the chat's shape does not", async () => {
+  it("offers no Plugins where the chat's shape does not", async () => {
     const scene = mockConnectedAgents("chats");
     host = new MockHostClient({
       latencyMs: 0,
       ...scene,
-      chromeTabs: { chromeTabs: [], chromeTabsNeedPairing: true },
       connections: scene.connections.map((row) =>
         row.id === chat(3)
           ? {
@@ -1268,7 +1229,6 @@ describe("a chat, as a connected agent", () => {
     await vi.waitFor(() => expect(team.textContent).toContain("Disconnect “Slack · #team”"));
     await editAccess(team);
     expect(team.textContent).toContain(agentWords("grant.accounts.title"));
-    expect(team.textContent).not.toContain(agentWords("consent.chromeTabs.repair"));
     act(() => root?.unmount());
     const tasksOnly = await mount(host, `${base}/${chat(3)}`);
     await vi.waitFor(() => expect(tasksOnly.textContent).toContain("Disconnect “iMessage”"));

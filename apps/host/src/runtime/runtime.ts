@@ -12,7 +12,6 @@ import {
   drainLegacyRunCdp,
   withLegacyRunCdpDrain,
 } from "../browser/trigger-cdp-bridge.js";
-import { ChromeSharedTabs } from "../browser/chrome-shared-tabs.js";
 import { ResourceRevisions } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
@@ -159,7 +158,6 @@ import {
   AttachmentStore,
   AutomationFailureStore,
   BrowserSourceStore,
-  sharedChromeAttempts,
   ChannelStore,
   createDatabase,
   databaseShutdownDetails,
@@ -1031,12 +1029,10 @@ export async function createHostRuntime(
           onAccountLinkChanged: () => {
             void ownerProfile.refresh().catch(reportOwnerProfileError);
           },
-          // A changed route reaches every browser the Home owns as its new state (G1), and a shared
-          // Chrome tab's agents attach again with it (G3).
+          // A changed route reaches every browser the Home owns as its new state (G1).
           onRouteChanged: (routeOrigin) => {
             if (!homeAddresses.publish(routeOrigin)) return;
             browser.sendHomeAddresses(homeAddresses.current().toJSON());
-            chromeTabs.endAgentAttachments();
           },
         })
       : undefined;
@@ -1712,51 +1708,13 @@ export async function createHostRuntime(
           })
         : passwordSignIns.validateLease(input),
     );
-    const chromeAttempts = sharedChromeAttempts(database);
-    await chromeAttempts.recover();
-    const chromeTabs = new ChromeSharedTabs(store, {
-      homeAddresses: () => homeAddresses.current(),
-      attempts: chromeAttempts,
-      changed: (ownerId) => {
-        tabs?.changed(ownerId);
-        announceResources("tab");
-      },
-      // A shared tab gone is no longer where any connected agent works.
-      removed: (ownerId, tabId) => agentSessionsLate?.liveWork.forgetTab(ownerId, tabId),
-      device: async (ownerId, deviceId, list, person) => {
-        const computer = await tabComputer(ownerId, deviceId, database);
-        if (computer.removed || !computer.selfRunnerId)
-          throw new OpensteerError({
-            code: "not_found",
-            message: "The Chrome computer is unavailable.",
-          });
-        const runnerId = computer.selfRunnerId;
-        if (!person)
-          await requireDeviceAccess(
-            database,
-            deviceId,
-            "browser",
-            list || runners.isRunnerConnected(runnerId),
-            {
-              asleep: runners.isRunnerAsleep(runnerId),
-              stopped: runners.agentsStoppedSince(runnerId) !== null,
-            },
-          );
-        return computer.name;
-      },
-    });
     const browserSources = new BrowserSourceService({
-      liveTabs: chromeTabs,
       pairingDevice: async (ownerId) => {
         if (!isLoopbackHostname(config.canonicalOrigin.hostname)) return undefined;
         const personal = await initializePersonal();
         return personal?.options.ownerId === ownerId
           ? store.requireSelfDeviceId(personal.options.hostingComputerId)
           : undefined;
-      },
-      computerName: async (ownerId, deviceId) => {
-        const computer = await tabComputer(ownerId, deviceId, database);
-        return computer.removed ? null : computer.name;
       },
       deploymentId: deployment.id,
       browser,
@@ -2008,27 +1966,6 @@ export async function createHostRuntime(
     });
     tabs = new TabService({
       store: tabStore,
-      sharedChromeTabs: (actor) => {
-        switch (actor.kind) {
-          case "person":
-            return chromeTabs.tabPlaces(actor.ownerId, { kind: "person" });
-          case "connection":
-            return chromeTabs.tabPlaces(actor.caller.userId, {
-              kind: "connection",
-              agentConnectionId: actor.caller.connectionId,
-            });
-          case "run":
-            return chromeTabs.tabPlaces(actor.claims.requestedBy, {
-              kind: "binding",
-              bindingId: `run:${actor.claims.runId}`,
-            });
-          case "browser-binding":
-            return chromeTabs.tabPlaces(actor.authority.ownerId, {
-              kind: "binding",
-              bindingId: actor.authority.agentBindingId,
-            });
-        }
-      },
       devices: store,
       pages: browser.pageTabs,
       nativeTargets: nativeTabs,
@@ -2413,9 +2350,6 @@ export async function createHostRuntime(
           void devices
             .endComputerRun(reaction.runId)
             .catch((error) => reportComputerUseTeardownError(reaction.runId, error));
-          void chromeTabs
-            .closeForBinding(`run:${reaction.runId}`, "The browser task ended.")
-            .catch(reportMutationFailure);
           void browser
             .detachAgentSessionsForBinding(`run:${reaction.runId}`)
             .catch(reportMutationFailure);
@@ -4229,7 +4163,6 @@ export async function createHostRuntime(
       browser,
       store,
       tabs: browserScriptConfinement.tabs(tabs),
-      sharedChromeTabs: chromeTabs,
       ...(options.replWorkerEntry ? { workerEntry: options.replWorkerEntry } : {}),
       workingIn: (bindingId, tabId) => agentSessions.liveWork.note(bindingId, tabId),
     });
@@ -4237,7 +4170,6 @@ export async function createHostRuntime(
       store,
       closeBinding: (bindingId, reason) => {
         browser.closeStandardCdpForBinding(bindingId, reason);
-        void chromeTabs.closeForBinding(bindingId, reason).catch(reportAgentSessionError);
         void pluginExecutions?.stopSession(bindingId).catch(reportAgentSessionError);
         void browserScripts
           .closeBrowserScriptsForBinding(bindingId)
@@ -4318,13 +4250,12 @@ export async function createHostRuntime(
         tabs: new TabToolHandlers(tabs, agentSessions, (owner, grant) =>
           grantedDeviceApprovals(store.database, owner, grant),
         ),
-        discoverSources: { tabs, browserSources, store },
+        discoverSources: { tabs },
         browser: new BrowserToolHandlers({
           sessions: agentSessions,
           tabs,
           scripts: browserScripts,
           confinement: browserScriptConfinement,
-          sharedChromeTabs: chromeTabs,
           profiles: (ownerId) => browser.listProfiles(ownerId),
           requireDevice: async (runnerId) => {
             const deviceId = await store.requireSelfDeviceId(runnerId);
@@ -4421,10 +4352,6 @@ export async function createHostRuntime(
         stopDirectOperation: (attempt, cleanup) =>
           agentSessions.stopDirectOperation(attempt.id, connectionCleanupEnding(cleanup.reason)),
         async stop(attempt, cleanup) {
-          if (attempt.kind === "shared-chrome") {
-            await chromeTabs.stopAttempt(attempt.id);
-            return;
-          }
           if (attempt.kind === "standard-cdp") {
             browser.stopStandardCdpAttempt(attempt.id);
             if (attempt.runnerId && attempt.standardCdpRecovery)

@@ -9,7 +9,6 @@ import {
   AgentConnectionConsentSchema,
   rpcSuccess,
   type AgentConnection,
-  type AgentConnectionConsent,
   type AgentConnectionRoute,
   type HostApiHandlers,
   type HostApiCommand,
@@ -435,11 +434,6 @@ function uniqueParameters(parameters: URLSearchParams): Record<string, string> {
 
 export function createConnectionRpcHandlers(
   oauth: ConnectionOAuth,
-  chromeTabGrantCatalog?: (
-    ownerId: UserId,
-  ) => Promise<
-    Pick<AgentConnectionConsent, "chromeTabs" | "chromeTabsNeedPairing" | "chromeTabsRepairNames">
-  >,
   /** The commands agents sent through the door: activity's second source (C5). */
   commandActivityOf?: (
     input: { readonly userId: UserId } & CommandActivityOf & CommandActivitySpan,
@@ -519,7 +513,6 @@ export function createConnectionRpcHandlers(
         AgentConnectionConsentSchema.parse({
           ...consent,
           grantsAvailable: true,
-          ...(await chromeTabGrantCatalog?.(ownerId)),
         }),
       );
     },

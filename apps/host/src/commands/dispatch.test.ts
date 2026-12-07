@@ -611,11 +611,6 @@ describe("dispatchCommand", () => {
           { kind: "browser-profile", profileId: "bpr_00000000-0000-4000-8000-000000000001" },
         ],
       },
-      chrome: {
-        scope: "selected",
-        tasks: false,
-        resources: [{ kind: "chrome-tabs", sourceId: "bsr_00000000-0000-4000-8000-000000000001" }],
-      },
       plugin: {
         scope: "selected",
         tasks: false,

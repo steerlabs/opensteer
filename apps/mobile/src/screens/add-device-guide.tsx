@@ -45,7 +45,7 @@ export function addDeviceGuideSections(input: {
           key: "instructions",
           kind: "text",
           label:
-            "Share tabs from your Chrome: connect it in Opensteer on your Mac, in Settings › Chrome.",
+            "To use your Chrome sign-ins, connect Chrome in Opensteer on your Mac under Settings › Chrome.",
         },
       ],
     },
