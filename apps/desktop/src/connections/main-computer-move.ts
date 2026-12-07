@@ -45,6 +45,8 @@ export const MoveRecordSchema = z.strictObject({
   hostInstanceId: z.string().min(1).max(200),
   /** This Mac as a device of that Opensteer: its Runner becomes the main one (change only). */
   promoteRunnerId: z.string().min(1).max(255).nullable(),
+  /** The epoch the claim moves from; the adopted Home takes the next one. Set once claimed. */
+  fromEpoch: z.number().int().min(1).optional(),
 });
 export type MoveRecord = z.infer<typeof MoveRecordSchema>;
 
@@ -104,6 +106,8 @@ export interface MoveAdoptInput {
   readonly dataKeyPath: string;
   readonly completionTokenPath: string;
   readonly promoteRunnerId: string | null;
+  /** The epoch the claim moves from; a restore's backup may be older. */
+  readonly fromEpoch: number;
 }
 
 /** The adopted Home on this Mac. */
@@ -553,7 +557,7 @@ export class MainComputerMove {
       claim.archive.sizeBytes,
       this.#abort.signal,
     );
-    await this.#advance(record, "adopting");
+    await this.#advance({ ...record, fromEpoch: claim.fromEpoch }, "adopting");
   }
 
   async #adopt(record: MoveRecord): Promise<void> {
@@ -570,6 +574,7 @@ export class MainComputerMove {
         dataKeyPath: files.path(record.transferId, "data-key"),
         completionTokenPath: files.path(record.transferId, "completion-token"),
         promoteRunnerId: record.promoteRunnerId,
+        fromEpoch: record.fromEpoch!,
       });
     } catch (error) {
       if (error instanceof MoveUpdateRequiredError) return this.#setProblem("update");

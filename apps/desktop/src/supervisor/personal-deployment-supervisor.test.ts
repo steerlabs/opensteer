@@ -2997,6 +2997,7 @@ describe("this Mac's own Opensteer moving", () => {
         archivePath: "/move/archive",
         dataKeyPath: "/move/data-key",
         completionTokenPath: "/move/completion-token",
+        fromEpoch: 4,
         runner: {
           runnerId: createId("runner"),
           environmentId: createId("environment"),
@@ -3031,6 +3032,8 @@ describe("this Mac's own Opensteer moving", () => {
         "dtr_1",
         "--completion-token-file",
         "/move/completion-token",
+        "--from-epoch",
+        "4",
         "--credential-key-out",
         path.join(directory, "tmp", "adopted-credential-key"),
         "--promote-runner",
@@ -3077,6 +3080,7 @@ describe("this Mac's own Opensteer moving", () => {
         archivePath: "/a",
         dataKeyPath: "/k",
         completionTokenPath: "/t",
+        fromEpoch: 1,
         runner: null,
       }),
     ).rejects.toBeInstanceOf(PersonalAdoptionNeedsUpdateError);

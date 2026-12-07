@@ -279,6 +279,8 @@ describe("a Change aimed at this Mac", () => {
       archivePath: "/private/move/dtr_change/archive",
       dataKeyPath: "/private/move/dtr_change/data-key",
       completionTokenPath: "/private/move/dtr_change/completion-token",
+      // The claim's epoch decides the adopted one, whatever epoch the archive is from.
+      fromEpoch: 3,
     });
     expect(state.activeHostInstanceId).toBe(state.adopted[0]!.hostInstanceId);
     expect(state.opened).toEqual([deploymentId]);
