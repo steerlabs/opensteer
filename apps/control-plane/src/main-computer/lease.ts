@@ -81,9 +81,10 @@ export class MainComputerLeaseStore {
   }
 
   /**
-   * Renews the lease of the current instance at the current epoch. A Host instance this
-   * Deployment moved away from is answered `superseded`, by the credential it held then; that is
-   * the only thing its old credential still does. Anything else is refused.
+   * Renews the lease of the current instance at the current epoch; this is the only way any Host,
+   * a newly adopted one included, comes to hold a lease. A Host instance this Deployment moved
+   * away from is answered `superseded`, by the credential it held then; that is the only thing its
+   * old credential still does. Anything else is refused, and a refused Host waits and asks again.
    */
   async renew(
     authorization: string | undefined,
@@ -144,6 +145,15 @@ export class MainComputerLeaseStore {
         })
         .where("id", "=", deployment.id)
         .executeTakeFirstOrThrow();
+      // Renewing with the credential a completed move handed over shows it is installed: the move
+      // need not answer it again.
+      await transaction
+        .updateTable("deploymentTransfers")
+        .set({ sealedResult: null })
+        .where("deploymentId", "=", deployment.id)
+        .where("state", "=", "completed")
+        .where("sealedResult", "is not", null)
+        .execute();
       const transferOpen =
         transfer.view !== null &&
         (transfer.view.state === "preparing" || transfer.view.state === "ready");

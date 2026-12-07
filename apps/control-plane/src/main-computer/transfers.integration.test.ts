@@ -182,6 +182,101 @@ integration("moving an Opensteer to another computer", () => {
     });
   });
 
+  it("answers a completion with the credential alone; the lease comes only from renewing", async () => {
+    const { owner, host, transferId } = await readyChange();
+    const claim = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      deviceId: device.deviceId,
+    });
+    const target = testHost(host.deploymentId);
+    const completed = await transfers.complete(transferId, completionRequest(claim, target));
+    expect(completed).toEqual({ deploymentCredential: expect.any(String), epoch: 2 });
+
+    // The answer was lost; the target retries after the Account's lease ran out and a restore
+    // opened. The replay hands back the credential, and no lease.
+    clock = new Date(clock.getTime() + 2 * 60 * 60 * 1_000);
+    const restore = await transfers.restore(owner, host.deploymentId);
+    expect(restore).toMatchObject({ status: "opened" });
+    const leaseEndsAt = (
+      await database
+        .selectFrom("deployments")
+        .select("leaseExpiresAt")
+        .where("id", "=", host.deploymentId)
+        .executeTakeFirstOrThrow()
+    ).leaseExpiresAt;
+    await expect(
+      transfers.complete(transferId, completionRequest(claim, target, { issuedAt: clock })),
+    ).resolves.toEqual(completed);
+    expect(
+      (
+        await database
+          .selectFrom("deployments")
+          .select("leaseExpiresAt")
+          .where("id", "=", host.deploymentId)
+          .executeTakeFirstOrThrow()
+      ).leaseExpiresAt,
+    ).toEqual(leaseEndsAt);
+    // The one lease decision refuses it while the restore is open.
+    await expect(
+      lease.renew(bearer(completed.deploymentCredential), leaseRequest(target, 2)),
+    ).rejects.toMatchObject({ reason: "main-computer-restore-open" });
+  });
+
+  it("keeps the credential recoverable for the pinned Host until its first renewal, however long it was away", async () => {
+    const { owner, host, transferId } = await readyChange();
+    const claim = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      deviceId: device.deviceId,
+    });
+    const target = testHost(host.deploymentId);
+    const completed = await transfers.complete(transferId, completionRequest(claim, target));
+
+    clock = new Date(clock.getTime() + 3 * 24 * 60 * 60 * 1_000);
+    await transfers.sweep();
+    await expect(
+      transfers.complete(transferId, completionRequest(claim, target, { issuedAt: clock })),
+    ).resolves.toEqual(completed);
+
+    // Its renewal acknowledges the credential; a later replay is refused without saying "moved".
+    await expect(
+      lease.renew(bearer(completed.deploymentCredential), leaseRequest(target, 2)),
+    ).resolves.toMatchObject({ status: "current", epoch: 2 });
+    const refused = await transfers
+      .complete(transferId, completionRequest(claim, target, { issuedAt: clock }))
+      .catch((error: unknown) => error);
+    expect(refused).toMatchObject({ code: "conflict" });
+    expect((refused as { reason?: string }).reason).toBeUndefined();
+  });
+
+  it("answers a repeated completion only to a fresh proof by the pinned Host key", async () => {
+    const { owner, host, transferId } = await readyChange();
+    const claim = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      deviceId: device.deviceId,
+    });
+    const target = testHost(host.deploymentId);
+    await transfers.complete(transferId, completionRequest(claim, target));
+
+    // The token and instance id alone, signed by another key, release nothing.
+    const impostor = testHost(host.deploymentId, undefined, target.hostInstanceId);
+    await expect(
+      transfers.complete(transferId, completionRequest(claim, impostor)),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-epoch-moved" });
+    // The pinned key with a proof that is not fresh, or not by its own key, releases nothing.
+    await expect(
+      transfers.complete(
+        transferId,
+        completionRequest(claim, target, { issuedAt: new Date(clock.getTime() - 10 * 60_000) }),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      transfers.complete(
+        transferId,
+        completionRequest(claim, target, { signer: generateKeyPairSync("ed25519").privateKey }),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
   it("revokes the former Mac's Connect tunnel at the flip, and the new Mac provisions its own", async () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);

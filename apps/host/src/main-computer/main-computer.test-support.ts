@@ -72,8 +72,6 @@ export class MemoryMainComputerState implements MainComputerState {
   async recordTransferCompleted(input: {
     readonly transferId: string;
     readonly deploymentCredential: string;
-    readonly leaseUntil: Date;
-    readonly renewedAt: Date;
     readonly issuer?: string;
   }) {
     this.writes.push(`transfer-completed:${input.transferId}`);
@@ -85,8 +83,8 @@ export class MemoryMainComputerState implements MainComputerState {
       return false;
     this.row.pendingCompletionTransferId = null;
     this.row.pendingCompletionToken = null;
-    this.row.leaseUntil = input.leaseUntil;
-    this.row.leaseRenewedAt = input.renewedAt;
+    this.row.leaseUntil = null;
+    this.row.leaseRenewedAt = null;
     this.credential = input.deploymentCredential;
     return true;
   }
@@ -264,7 +262,6 @@ export class FakeMainComputerAccount implements MainComputerAccount {
       this.completeResponse ?? {
         deploymentCredential: `cred_${transferId}`,
         epoch: request.proof.document.fromEpoch + 1,
-        leaseSeconds: this.leaseSeconds,
       }
     );
   }

@@ -4138,7 +4138,6 @@ integration("Cloud Computer Account service", () => {
       const completed = completeResp.json() as {
         deploymentCredential: string;
         epoch: number;
-        leaseSeconds: number;
       };
       expect(completed.epoch).toBe(2);
 

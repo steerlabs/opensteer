@@ -450,7 +450,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     }
   });
 
-  it("holds all work while a target transfer completion is pending, then installs the credential and first lease atomically", async ({
+  it("holds all work while a target transfer completion is pending, then installs the credential and starts work only once a lease is renewed", async ({
     storeFixture,
   }) => {
     const { database, store, createRunFixture, enqueueHumanTrigger } = storeFixture;
@@ -501,14 +501,15 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     const completed = await recordTransferCompleted(database, {
       transferId: "trf_target",
       deploymentCredential: "cred_new_target",
-      leaseUntil: new Date(now.getTime() + hour),
-      renewedAt: now,
     });
     expect(completed).toBe(true);
     const row = await readMainComputer(database);
     expect(row?.pendingCompletionTransferId).toBeNull();
     expect(row?.pendingCompletionToken).toBeNull();
-    expect(mainComputerStatus(row, now)?.state).toBe("ok");
+    // The credential is installed, but work starts only under a lease the Account renews.
+    expect(mainComputerStatus(row, now)?.state).toBe("waiting-to-confirm");
+    await recordLeaseRenewed(database, { leaseUntil: new Date(now.getTime() + hour), renewedAt: now });
+    expect(mainComputerStatus(await readMainComputer(database), now)?.state).toBe("ok");
     const link = await database
       .selectFrom("personalRemoteAccountLink")
       .select(["hostCredential", "state", "issuer", "subject"])

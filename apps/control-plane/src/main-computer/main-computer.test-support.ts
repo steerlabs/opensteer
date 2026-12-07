@@ -65,13 +65,14 @@ export interface TestHost {
 export function testHost(
   deploymentId: DeploymentId = createId("deployment") as DeploymentId,
   canonicalOrigin = "http://127.0.0.1:4310",
+  hostInstanceId: HostInstanceId = createId("hostInstance") as HostInstanceId,
 ): TestHost {
   const keys = generateKeyPairSync("ed25519");
   const spki = keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
   const document = PersonalHostAccountAuthoritySchema.parse({
     canonicalOrigin,
     deploymentId,
-    hostInstanceId: createId("hostInstance"),
+    hostInstanceId,
     hostKey: { algorithm: "Ed25519" },
     deploymentShape: { kind: "personal" },
   });

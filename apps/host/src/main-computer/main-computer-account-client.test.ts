@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { signHostDiscovery, signMainComputerTransferProof } from "../identity/host-keys.js";
 import {
   MainComputerAccountClient,
+  MainComputerAccountError,
   MainComputerAccountUnreachable,
   accountUnavailable,
 } from "./main-computer-account-client.js";
@@ -127,7 +128,7 @@ describe("MainComputerAccountClient", () => {
           auth: headers.get("authorization"),
           body: typeof init.body === "string" ? JSON.parse(init.body) : null,
         });
-        return json({ deploymentCredential, epoch: 2, leaseSeconds: 3600 });
+        return json({ deploymentCredential, epoch: 2 });
       }) as typeof globalThis.fetch,
     });
     const keys = generateKeyPairSync("ed25519");
@@ -151,7 +152,7 @@ describe("MainComputerAccountClient", () => {
       mainComputer: { kind: "mac" as const, name: "Studio Mac" },
     };
     const answer = await account.completeTransfer("trf/9", request);
-    expect(answer).toEqual({ deploymentCredential, epoch: 2, leaseSeconds: 3600 });
+    expect(answer).toEqual({ deploymentCredential, epoch: 2 });
     expect(requests).toEqual([
       {
         url: "https://account.example/v1/host/transfers/trf%2F9/complete",
@@ -160,5 +161,20 @@ describe("MainComputerAccountClient", () => {
         body: request,
       },
     ]);
+  });
+
+  it("reads a main-computer refusal reason only from a 409 conflict", async () => {
+    const refusal = (status: number, code: string) =>
+      client(() =>
+        json(
+          { error: { code, message: "moved", reason: "main-computer-epoch-moved" } },
+          status,
+        ),
+      ).account.abortBackup("bkp_1").catch((cause: unknown) => cause);
+    const moved = await refusal(409, "conflict");
+    expect(moved).toBeInstanceOf(MainComputerAccountError);
+    expect(moved).toMatchObject({ status: 409, reason: "main-computer-epoch-moved" });
+    expect(await refusal(403, "forbidden")).toMatchObject({ status: 403, reason: null });
+    expect(await refusal(409, "forbidden")).toMatchObject({ status: 409, reason: null });
   });
 });

@@ -60,7 +60,6 @@ describe("main-computer transfer completion protocol", () => {
       HostTransferCompleteResponseSchema.safeParse({
         deploymentCredential: `osc_${"c".repeat(43)}`,
         epoch: 1,
-        leaseSeconds: 3600,
       }).success,
     ).toBe(false);
   });
