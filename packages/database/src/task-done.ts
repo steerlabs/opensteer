@@ -279,12 +279,23 @@ export async function setThreadDone(
           transaction,
           await bindingAgentConnectionId(transaction, `run:${input.admission.runId}`),
         );
+      // Whoever acts below. A caller this Done's own effect would unseat is admitted first.
+      let actor: SetThreadDoneInput = input;
       if (sessions?.length && quietWithSessions !== false) {
-        if (input.authority)
+        if (input.authority) {
           await lockLineageConnection(
             transaction,
             await threadCallerLineageId(transaction, input.authority),
           );
+          // Admission before effect: the door admits the caller again here, while the session
+          // it may be acting in is still live, and the checks below read it as admitted. Done
+          // ends that session; admitted after, the caller would refuse its own act.
+          const { admit, ...admitted } = input.authority;
+          if (admit) {
+            await admit(transaction);
+            actor = { ...input, authority: admitted };
+          }
+        }
         const ended = await endAgentSessionRows(
           transaction,
           sessions.map(({ id }) => id),
@@ -294,7 +305,7 @@ export async function setThreadDone(
       }
       await lockThreadCaller(
         transaction,
-        input.authority,
+        actor.authority,
         scope.runs.map((run) => run.id),
       );
       const lockedRunIds = [
@@ -335,7 +346,7 @@ export async function setThreadDone(
             .forNoKeyUpdate()
             .execute()
         : [];
-      await admitThreadWrite(transaction, input);
+      await admitThreadWrite(transaction, actor);
       if (!observed)
         throw new OpensteerError({
           code: "not_found",
@@ -349,7 +360,7 @@ export async function setThreadDone(
         .forNoKeyUpdate()
         .execute();
       const thread = threads.find(({ id }) => id === input.threadId)!;
-      await requireThreadWriteAuthority(transaction, thread, input, input.done ? "done" : "reopen");
+      await requireThreadWriteAuthority(transaction, thread, actor, input.done ? "done" : "reopen");
       const triggers = scope.triggers.length
         ? await transaction
             .selectFrom("triggers")

@@ -103,7 +103,11 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       });
       const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
       await connections.connect(record.id, { accessHash: credentialHash(token) });
-      return { id: record.id, client: await mcp(new URL(mcpResourcePath, host.origin), token) };
+      return {
+        id: record.id,
+        token,
+        client: await mcp(new URL(mcpResourcePath, host.origin), token),
+      };
     };
     const call = async (client: Client, name: string, args: Record<string, unknown>) =>
       (await client.callTool({ name, arguments: args })) as {
@@ -614,39 +618,97 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ["approved", "done"],
     ]);
     for (const { sentence } of settled) expect(sentence).toMatch(/^Reviewed agent asked to /u);
-    // A connected agent proposes Done through the person's command and waits for approval.
+    // A connected agent marks its own session's task Done: a narrowing command, which the rule
+    // runs now even for a Supervised connection. The Done ends the session it was sent in.
     const { session } = await beginAgentSession(host.store.database, {
       userId: owner,
       agentConnectionId: reviewed.id,
     });
-    const doneAsk = await call(reviewed.client, "opensteer_command", {
-      taskId: session.threadId,
-      command: { type: "thread.done.set", threadId: session.threadId, done: true },
-    });
-    expect(doneAsk.structuredContent).toMatchObject({ status: "pending" });
-    const doneRequestId = RequestIdSchema.parse(doneAsk.structuredContent?.requestId);
     const sessionRow = () =>
       host.store.database
         .selectFrom("agentSessions")
         .select(["status", "endReason"])
         .where("id", "=", session.id)
         .executeTakeFirstOrThrow();
+    const markDone = { type: "thread.done.set", threadId: session.threadId, done: true };
+    const doneLedger = () =>
+      host.store.database
+        .selectFrom("commands")
+        .select(["status", "authoritySource"])
+        .where("type", "=", "thread.done.set")
+        .execute();
+    // Another connection, holding nothing of this task, gets the one not found for the same
+    // Done, and the session goes on.
+    const unrelated = await connect({ scope: "selected", tasks: true, resources: [] }, "Unrelated");
+    expect(
+      (await call(unrelated.client, "opensteer_command", { command: markDone })).structuredContent,
+    ).toEqual({ error: { code: "not_found", message: "That item is unavailable.", next: null } });
     expect(await sessionRow()).toEqual({ status: "active", endReason: null });
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "request.command.approve",
-        idempotencyKey: randomUUID(),
-        requestId: doneRequestId,
-        expectedRevision: (await host.store.requests.revision(doneRequestId))!,
+    expect((await host.store.getThreadForOwner(session.threadId, owner))?.doneAt).toBeNull();
+    expect(await doneLedger()).toEqual([]);
+    /** The call as a client sends it: the same session and request ID again is its own retry. */
+    const sendDone = async () => {
+      const response = await fetch(new URL(mcpResourcePath, host.origin), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${reviewed.token}`,
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-session-id": "own-session-done",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
+          params: {
+            name: "opensteer_command",
+            arguments: { taskId: session.threadId, command: markDone },
+          },
+        }),
+      });
+      const body = (await response.json()) as {
+        result?: { structuredContent?: { result?: Record<string, unknown> } };
+      };
+      return body.result?.structuredContent;
+    };
+    const ownDone = await sendDone();
+    expect(ownDone).toMatchObject({
+      status: "done",
+      result: {
+        type: "thread.done.set",
+        thread: { id: session.threadId, doneBy: "agent", doneAt: expect.any(String) },
+        wasDuplicate: false,
       },
-      { headers: host.ownerHeaders },
-    );
+    });
+    // The Home's record: one command, the connection's own, succeeded, and nothing was asked.
+    const recorded = [
+      {
+        status: "succeeded",
+        authoritySource: { kind: "connection", userId: owner, connectionId: reviewed.id },
+      },
+    ];
+    expect(await doneLedger()).toEqual(recorded);
+    expect(
+      (
+        await host.store.database
+          .selectFrom("requests")
+          .select("command")
+          .where("originatingThreadId", "=", session.threadId)
+          .execute()
+      ).filter(({ command }) => (command as { type?: string } | null)?.type === "thread.done.set"),
+    ).toEqual([]);
     expect((await host.store.getThreadForOwner(session.threadId, owner))?.doneAt).toEqual(
       expect.any(String),
     );
     expect(await sessionRow()).toEqual({ status: "ended", endReason: "done" });
+    // The client's retry, after the session it was sent in has ended: the same receipt, read as
+    // a duplicate, and nothing done a second time.
+    expect(await sendDone()).toEqual({
+      ...ownDone,
+      result: { ...ownDone?.result, wasDuplicate: true },
+    });
+    expect(await doneLedger()).toEqual(recorded);
     expect(
       await call(reviewed.client, "ask_person", {
         title: "Continue the finished task?",
@@ -746,40 +808,34 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     const renameTask = (threadId: ThreadId, title: string) => ({
       command: { type: "thread.rename", threadId, title },
     });
-    // Its own lineage's task is within its reach: the rename is the door's one Request (a task
-    // rename has no agents' handler yet, so even a `now` waits for the person), and it runs
-    // once the person approves.
+    // Its own lineage's task is within its reach, and the connection is at Full access: the rule
+    // runs the rename now, by the agents' task handler, and nothing is put to the person.
     const renaming = await call(
       selected.client,
       "opensteer_command",
       renameTask(lineageTask, "Renamed by it"),
     );
-    expect(renaming.structuredContent).toMatchObject({ status: "pending" });
-    const renameAsk = (await host.store.requests.get(
-      (renaming.structuredContent as { requestId: string }).requestId as never,
-    ))!;
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "request.command.approve",
-        idempotencyKey: randomUUID(),
-        requestId: renameAsk.id,
-        expectedRevision: (await host.store.requests.revision(renameAsk.id))!,
-      } as never,
-      { headers: host.ownerHeaders },
-    );
-    await waitForValue(async () =>
+    expect(renaming.structuredContent).toMatchObject({
+      status: "done",
+      result: { type: "thread.rename", thread: { id: lineageTask, title: "Renamed by it" } },
+    });
+    expect(
       (
         await host.store.database
           .selectFrom("threads")
           .select("title")
           .where("id", "=", lineageTask)
           .executeTakeFirstOrThrow()
-      ).title === "Renamed by it"
-        ? true
-        : undefined,
-    );
+      ).title,
+    ).toBe("Renamed by it");
+    expect(
+      await host.store.database
+        .selectFrom("requests")
+        .innerJoin("agentSessions", "agentSessions.id", "requests.originatingAgentSessionId")
+        .select("requests.id")
+        .where("agentSessions.connectionId", "=", selected.id)
+        .execute(),
+    ).toEqual([]);
     const theirs = await task("The person's lineageTask task", "full-access");
     const elsewhere = await call(
       selected.client,
@@ -878,6 +934,13 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       },
       "Renaming agent",
     );
+    // Supervised, so its rename of a profile it holds is put to the person: at Full access the
+    // rule runs it now (as `holdsA` did above), and there would be no proposal to take away.
+    await host.store.database
+      .updateTable("agentConnections")
+      .set({ accessMode: "approval-required" })
+      .where("id", "=", holdsAWithTasks.id)
+      .execute();
     const profileRenaming = await call(holdsAWithTasks.client, "opensteer_command", {
       command: { type: "browser.profile.rename", profileId: a.id, name: "Asked name" },
     });
