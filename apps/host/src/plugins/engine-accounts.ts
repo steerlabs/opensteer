@@ -19,6 +19,7 @@ import {
   StorageError,
   StorageHost,
   VersionBuildFailed,
+  appSlug,
   linkedRequirements,
   resolveLinkedAccounts,
   type AccountRequirement,
@@ -91,6 +92,25 @@ const engineNamespace = (slug: string) =>
   /^(local|plugin)-/u.test(slug)
     ? `plugin-${slug.slice(0, 45)}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}`
     : slug;
+
+/**
+ * The name a new app is made under. The engine keeps one app per name and per address
+ * (`tools.<address>`, derived from the name), so a name whose address one of the owner's apps
+ * already has takes the next free one (`notes-2`, `notes-3`, …). A publish that names no plugin
+ * therefore always makes a new plugin, and nobody learns from a refusal that another exists. The
+ * name keeps its own words when its numbered address still holds the number.
+ */
+export function freeAppName(name: string, taken: ReadonlySet<string>): string {
+  const base = appSlug(name);
+  if (!taken.has(base)) return name;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`;
+    const address = `${base.slice(0, 63 - suffix.length).replace(/-+$/u, "")}${suffix}`;
+    if (taken.has(address)) continue;
+    const numbered = `${name} ${n}`;
+    return appSlug(numbered) === address ? numbered : address;
+  }
+}
 
 /**
  * Writes an engine app's name into the plugin row the Host reserved for it. The engine never

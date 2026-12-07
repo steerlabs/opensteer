@@ -689,14 +689,49 @@ test("publishes a sandbox and static pages as one version and restores its selec
       .where("version", "=", first.version)
       .executeTakeFirstOrThrow(),
   ).toMatchObject({ sandbox: { hasPage: true }, pages, pageSource: "pages" });
-  await expect(
-    publisher.publish(person, {
+  // A publish that names no plugin always makes a new one. A name whose address
+  // (`tools.<namespace>`) the first plugin holds takes the next free address, and so does the
+  // very same name: no refusal tells a caller that another plugin exists.
+  const caller = { caller: "personal", mode: "automatic" } as const;
+  const read = async (namespace: string) =>
+    (
+      await service.call(
+        { calls: { path: `tools[${JSON.stringify(namespace)}].read`, input: { amount: 2 } } },
+        caller,
+      )
+    ).result;
+  const namesakes = [];
+  for (const [key, name, expected] of [
+    ["sandbox-namespace-collision", "Sandbox-and-Pages", "Sandbox-and-Pages 2"],
+    ["sandbox-name-collision", "Sandbox and Pages", "Sandbox and Pages 3"],
+  ] as const) {
+    const namesake = await publisher.publish(person, {
       ...command,
-      idempotencyKey: "sandbox-namespace-collision",
-      name: "Sandbox-and-Pages",
+      idempotencyKey: key,
+      name,
       pageSource: "pages",
-    }),
-  ).rejects.toThrow();
+    });
+    expect(namesake.version).toBe(1);
+    expect(await plugins.get(personal.userId, namesake.pluginId)).toMatchObject({
+      name: expected,
+      namespace: `sandbox-and-pages-${namesakes.length + 2}`,
+    });
+    expect(await read(`sandbox-and-pages-${namesakes.length + 2}`)).toMatchObject({
+      status: "completed",
+      execution: { value: { ok: true, value: 3 } },
+    });
+    namesakes.push(namesake.pluginId);
+  }
+  expect(new Set([first.pluginId, ...namesakes]).size).toBe(3);
+  // The first plugin is as it was, under its own address.
+  expect(await plugins.get(personal.userId, first.pluginId)).toMatchObject({
+    name: "Sandbox and Pages",
+    namespace: "sandbox-and-pages",
+  });
+  expect(await read("sandbox-and-pages")).toMatchObject({
+    status: "completed",
+    execution: { value: { ok: true, value: 3 } },
+  });
   const second = await publisher.publish(person, {
     ...command,
     idempotencyKey: "select-sandbox-page",

@@ -30,6 +30,7 @@ import {
   engineOAuthAttempt,
   scheduledRunPage,
   workflowRunPage,
+  engineAppAddresses,
 } from "./engine-storage.js";
 import { isLocalProviderId, pluginNamespace, slugify } from "./provider-names.js";
 import { holdEngineDirectory } from "./engine-ownership.js";
@@ -139,6 +140,7 @@ import {
 } from "@opensteer/plugin-engine-mcp";
 import {
   engineAccounts,
+  freeAppName,
   InstallAuthor,
   PublishSandbox,
   ActivateSandbox,
@@ -1220,34 +1222,54 @@ export async function startEngine(
                     error: { code: "invalid-skills", message: validSkills.failure.message },
                   };
                 // A catalog install keeps where it came from: the document's address and SHA-256.
-                const deployed = Effect.gen(function* () {
-                  return origin === undefined
-                    ? yield* app === undefined
-                      ? engine.apps.deployAs({ owner, id, name: name ?? "Plugin", files })
-                      : engine.apps.deploy({ owner, app, files })
-                    : yield* engine.apps
-                        .copyAs({
-                          owner,
-                          id,
-                          name: name ?? "Plugin",
-                          from: { files, origin, activation: "deploy" },
-                        })
-                        .pipe(
-                          Effect.flatMap(deployedCopy),
-                          Effect.flatMap((copied) =>
-                            engine.apps
-                              .version({ app: copied.id, owner, version: copied.activeVersion })
-                              .pipe(
-                                Effect.map(
-                                  ({ id, code, owner, sourceCommit, build, createdAt }) => ({
-                                    app: copied,
-                                    version: { id, code, owner, sourceCommit, build, createdAt },
-                                  }),
+                const deployNamed = (created: string) =>
+                  Effect.gen(function* () {
+                    return origin === undefined
+                      ? yield* app === undefined
+                          ? engine.apps.deployAs({ owner, id, name: created, files })
+                          : engine.apps.deploy({ owner, app, files })
+                      : yield* engine.apps
+                          .copyAs({
+                            owner,
+                            id,
+                            name: created,
+                            from: { files, origin, activation: "deploy" },
+                          })
+                          .pipe(
+                            Effect.flatMap(deployedCopy),
+                            Effect.flatMap((copied) =>
+                              engine.apps
+                                .version({ app: copied.id, owner, version: copied.activeVersion })
+                                .pipe(
+                                  Effect.map(
+                                    ({ id, code, owner, sourceCommit, build, createdAt }) => ({
+                                      app: copied,
+                                      version: { id, code, owner, sourceCommit, build, createdAt },
+                                    }),
+                                  ),
                                 ),
-                              ),
-                          ),
+                            ),
+                          );
+                  });
+                // A new plugin's address is chosen, never refused (`freeAppName`). The engine's own
+                // uniqueness is the guard: an install that lost a race for it takes the next one.
+                const deployed =
+                  app !== undefined
+                    ? deployNamed(name ?? "Plugin")
+                    : Effect.gen(function* () {
+                        const taken = yield* engineAppAddresses(composed.sql, owner).pipe(
+                          Effect.mapError(() => new StorageError()),
                         );
-                });
+                        return yield* deployNamed(
+                          freeAppName(name ?? "Plugin", new Set(taken.map(({ slug }) => slug))),
+                        );
+                      }).pipe(
+                        Effect.retry({
+                          while: (error) =>
+                            error._tag === "AppNameTaken" || error._tag === "AppSlugTaken",
+                          times: 5,
+                        }),
+                      );
                 // Whoever installs it is its author, recorded when it becomes active.
                 return yield* deployed.pipe(
                   Effect.provideService(

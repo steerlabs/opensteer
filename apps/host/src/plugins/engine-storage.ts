@@ -162,6 +162,10 @@ export const engineOAuthAttempt = (sql: SqlClient.SqlClient, connection: string)
     encrypted: Uint8Array;
   }>`select attempt.id, attempt.encrypted from plugin_engine_oauth_attempts attempt join plugin_engine_account_connections connection on connection.oauth_attempt = attempt.id where connection.id = ${connection}`;
 
+/** Every address (`tools.<address>`) the owner's apps hold. */
+export const engineAppAddresses = (sql: SqlClient.SqlClient, owner: string) =>
+  sql<{ slug: string }>`select slug from plugin_engine_apps where owner = ${owner}`;
+
 export const lockEngineApp = (sql: SqlClient.SqlClient, app: string) =>
   sql`select id from plugin_engine_apps where id = ${app} for no key update`;
 
