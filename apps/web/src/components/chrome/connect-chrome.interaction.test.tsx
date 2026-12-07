@@ -107,6 +107,42 @@ describe("ConnectChrome auto-connect guidance", () => {
     expect(container.textContent).toContain("Connected Chrome on Test Mac.");
     expect(onConnected).toHaveBeenCalledTimes(1);
   });
+
+  it("offers the legacy Connect Chrome handoff button when given an invitation for released extensions", async () => {
+    const openExtensionConnect = vi.fn(() => true);
+    const chromiumEnvironment: ChromeConnectEnvironment = {
+      copy: async () => true,
+      hostHere: true,
+      openExtensionConnect,
+      openInChrome: async () => "opened",
+      place: "chromium",
+      probeExtension: async () => true,
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <ConnectChrome
+          client={null}
+          environment={chromiumEnvironment}
+          invitation="opensteer-browser-source:legacy"
+        />,
+      ),
+    );
+
+    const button = await vi.waitFor(() => {
+      const candidate = container.querySelector<HTMLButtonElement>("button");
+      expect(candidate?.textContent).toBe("Connect Chrome");
+      return candidate!;
+    });
+    await act(async () => {
+      button.click();
+    });
+    expect(openExtensionConnect).toHaveBeenCalledExactlyOnceWith("opensteer-browser-source:legacy");
+  });
 });
 
 describe("the Mac app's way to Chrome", () => {
