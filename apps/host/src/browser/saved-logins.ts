@@ -19,6 +19,7 @@ import type { BrowserService, BrowserSignInTarget } from "./browser-service.js";
 import type { PasswordSignInService, SessionSignInScope } from "./password-sign-in-service.js";
 import {
   PasswordsOffers,
+  passwordsOfferKey,
   type PasswordsOffer,
   type PasswordsOfferOutcome,
 } from "./passwords-offers.js";
@@ -178,10 +179,11 @@ export class SavedLoginService {
             tabId: input.tabId,
           });
     if (input.tabId !== undefined && !target?.live) return unavailable(site, "session-closed");
-    const key = offerKey(input.threadId, site);
+    const vaultRunnerId =
+      target === null ? await this.#appVault(input.ownerId) : browserVault(target, "login");
+    // Sign-ins and their offers are one Mac's vault's: another Mac's never waits on or wakes them.
+    const key = offerKey(input.threadId, vaultRunnerId, site);
     const result = (this.#turns.get(key) ?? Promise.resolve()).then(async () => {
-      const vaultRunnerId =
-        target === null ? await this.#appVault(input.ownerId) : browserVault(target, "login");
       const result = await this.#signIn({ ...input, site }, target, vaultRunnerId);
       if (vaultRunnerId)
         this.#offers.note(
@@ -354,7 +356,7 @@ export class SavedLoginService {
 
   /** Wakes the agent an offer belongs to, unless the person stopped it or its Run still waits on them. */
   #wake(offer: PasswordsOffer): Promise<PasswordsOfferOutcome> {
-    const key = offerKey(offer.threadId, offer.site);
+    const key = passwordsOfferKey(offer);
     const signIns = this.#signIns.get(key);
     return this.#inTurn(key, async () => {
       await signIns;
@@ -406,8 +408,10 @@ async function asIfUnanswered(signal: AbortSignal): Promise<never> {
   return signal.throwIfAborted() as never;
 }
 
-function offerKey(threadId: ThreadId, site: string): string {
-  return `${threadId}\0${site}`;
+function offerKey(threadId: ThreadId, vaultRunnerId: RunnerId | null, site: string): string {
+  return vaultRunnerId
+    ? passwordsOfferKey({ threadId, vaultRunnerId, site })
+    : `${threadId}\0\0${site}`;
 }
 
 function unavailable(site: string, reason: SavedLoginUnavailableReason): SavedLoginResult {

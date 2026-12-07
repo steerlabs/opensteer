@@ -63,6 +63,34 @@ describe("PasswordsOffers", () => {
     offers.close();
   });
 
+  it("keeps one Thread's offers for one site on two Macs apart, and wakes the Mac that saved it", async () => {
+    const { input, offers, state } = watch();
+    const studio = { ...input, vaultRunnerId: createId("runner") };
+    offers.note(input, offered);
+    offers.note(studio, offered);
+    state.probed.length = 0;
+    const answers = new Map([
+      [input.vaultRunnerId, "has-login" as PasswordSignInAvailability],
+      [studio.vaultRunnerId, "no-login" as PasswordSignInAvailability],
+    ]);
+    state.beforeAnswer = () => {
+      state.answer = answers.get(state.probed.at(-1) as typeof input.vaultRunnerId)!;
+    };
+    await offers.sweep();
+    expect(state.probed.sort()).toEqual([input.vaultRunnerId, studio.vaultRunnerId].sort());
+    expect(state.woken.map((offer) => offer.vaultRunnerId)).toEqual([input.vaultRunnerId]);
+    expect(offers.isCurrent(state.woken[0]!)).toBe(false);
+    // A sign-in on one Mac ends only that Mac's offer.
+    offers.note(input, ready);
+    answers.set(studio.vaultRunnerId, "has-login");
+    await offers.sweep();
+    expect(state.woken.map((offer) => offer.vaultRunnerId)).toEqual([
+      input.vaultRunnerId,
+      studio.vaultRunnerId,
+    ]);
+    offers.close();
+  });
+
   it("forgets an offer nobody acted on, so a moved-on Thread is never woken", async () => {
     const { input, offers, state } = watch();
     offers.note(input, offered);
