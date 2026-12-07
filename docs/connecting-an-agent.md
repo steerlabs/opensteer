@@ -39,6 +39,28 @@ Scopes are `opensteer` and `offline_access`; every connection gets both.
 
 For a client that cannot do OAuth, the person creates an access token in **Settings → Connected
 agents** and gives it to the client. Send it the same way. It lasts until the connection ends.
+Showing the token asks the person to confirm it's them first (see below).
+
+## Changes only the person can make
+
+Some changes to Opensteer need the person present, not only signed in: removing a device other
+than the one in their hand, adding a computer or a phone, and showing an agent's access token.
+The Home itself checks for one of two things:
+
+- **A device proof.** The person's Mac (Touch ID) or phone (Face ID, fingerprint or the device
+  passcode) prompts, then that device's key signs `opensteer-presence-v1`, the Opensteer, the
+  sign-in, the command and a SHA-256 of its exact input, with the time. A proof lasts two minutes,
+  is used once, and counts only from a device still in Devices whose sign-in is bound to it.
+- **A recent sign-in.** A sign-in in the last five minutes counts in place of a device. A plain
+  browser uses this: it says "Sign in again to continue."
+
+Cancelling the prompt changes nothing and says nothing. Removing the device in your own hand
+needs neither: you are holding it.
+
+An agent never proves presence. `opensteer_commands` marks these commands `ask in person`, and
+`opensteer_command` turns each into a request the person answers; approving it asks the person to
+confirm it's them, and an approval without that is refused. Erase on the Mac app, for another
+account's Opensteer, asks for Touch ID before anything is moved.
 
 ## After connecting
 
