@@ -1087,16 +1087,22 @@ it("preserves direct servers through cutover, stop, rename and device removal", 
 
 it("moves a retained server and retires several placements in registry key order", async () => {
   const source = await legacyPackage("movable");
-  const pages = { sha256: otherSha, sizeBytes: 12 };
-  await historicalPluginSchema(database)
-    .updateTable("pluginVersions")
-    .set({ pages: jsonValue(pages) })
-    .where("pluginId", "=", source.id)
-    .execute();
   const first = await legacyServer(await legacyInstallation(source.id), source.id, "approved");
   const second = await legacyServer(await legacyInstallation(null), undefined, "approved");
   const third = await legacyServer(await legacyInstallation(null), undefined, "approved");
   const staging = await legacyServer(await legacyInstallation(null), undefined, "approved");
+  await migrateStage4();
+  const pages = { sha256: otherSha, sizeBytes: 12 };
+  await historicalPluginSchema(database)
+    .updateTable("pluginVersions")
+    .set({ pages: jsonValue(pages) })
+    .where("id", "=", source.currentVersionId)
+    .execute();
+  await sql`update plugin_registry_versions version
+    set pages = ${jsonValue(pages)}::jsonb, page_source = 'pages'
+    from plugin_registry_version_ids mapping
+    where (version.plugin_id, version.version) = (mapping.plugin_id, mapping.version)
+      and mapping.legacy_version_id = ${source.currentVersionId}`.execute(database);
   await migrateToLatest(database);
   const plugins = new PluginStore(database);
   const servers = new PluginServerStore(database);
