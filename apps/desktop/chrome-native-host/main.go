@@ -35,7 +35,8 @@ func main() {
 		}
 		return
 	}
-	if err := runHost(os.Args, os.Stdin, os.Stdout, resolveSocketPath); err != nil {
+	trust := hostTrust{caller: verifyCaller, server: verifySocketServer}
+	if err := runHost(os.Args, os.Stdin, os.Stdout, resolveSocketPath, trust); err != nil {
 		fmt.Fprintf(os.Stderr, "opensteer-chrome-native-host: %v\n", err)
 		os.Exit(1)
 	}
@@ -46,9 +47,15 @@ func runHost(
 	stdin io.Reader,
 	stdout io.Writer,
 	socketPathFor func() (string, error),
+	trust hostTrust,
 ) error {
 	if len(args) < 2 || args[1] != expectedExtensionOrigin {
 		return errors.New("unexpected caller origin")
+	}
+	// The origin argument is whatever the starting process passed; only a browser's word for it
+	// counts, so a process that starts this helper itself gets nothing.
+	if err := trust.caller(); err != nil {
+		return fmt.Errorf("unexpected caller: %w", err)
 	}
 	payload, err := readFrame(stdin, binary.NativeEndian, maxRequestBytes)
 	if err != nil {
@@ -66,6 +73,12 @@ func runHost(
 		return writeErrorResponse(stdout, "not-running")
 	}
 	defer conn.Close()
+	// Whoever holds the socket path is not trusted until it proves to be this helper's own app:
+	// nothing, not even the request, reaches another process.
+	if err := trust.server(conn); err != nil {
+		fmt.Fprintf(os.Stderr, "opensteer-chrome-native-host: %v\n", err)
+		return writeErrorResponse(stdout, "unavailable")
+	}
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
 	if err := writeFrame(conn, binary.BigEndian, payload); err != nil {
 		return writeErrorResponse(stdout, "unavailable")

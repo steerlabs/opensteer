@@ -43,13 +43,6 @@ function encodeChromeNativeFrame(value: unknown): Buffer {
   return Buffer.concat([header, body]);
 }
 
-function decodeChromeNativeFrame(buffer: Buffer): unknown {
-  if (buffer.byteLength < 4) throw new Error("truncated native frame");
-  const length = buffer.readUInt32LE(0);
-  if (buffer.byteLength !== 4 + length) throw new Error("unexpected native frame length");
-  return JSON.parse(buffer.subarray(4).toString("utf8")) as unknown;
-}
-
 describe("chrome native messaging manifests", () => {
   it("registers Chrome and present Chromium browsers idempotently with only Opensteer's extension origin", async () => {
     const home = await tempDir("os-nm-home-");
@@ -299,31 +292,32 @@ describe.skipIf(platform() !== "darwin")("ChromeNativeHostServer with real macOS
       expect(onConnect).not.toHaveBeenCalled();
       expect(rejected.length).toBe(1);
 
-      // 2. Connection through the real registered Go helper succeeds end-to-end.
-      const helperOutput = await new Promise<Buffer>((resolve, reject) => {
-        const child = spawn(helperPath!, [opensteerChromeExtensionOrigin], {
-          env: { ...process.env, OPENSTEER_CHROME_NATIVE_SOCKET: socketPath },
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        const stdoutChunks: Buffer[] = [];
-        let stderr = "";
-        child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-        child.stderr.on("data", (chunk: Buffer) => {
-          stderr += chunk.toString("utf8");
-        });
-        child.once("error", reject);
-        child.once("close", (code) => {
-          if (code !== 0) reject(new Error(`helper exited ${String(code)}: ${stderr}`));
-          else resolve(Buffer.concat(stdoutChunks));
-        });
-        child.stdin.end(encodeChromeNativeFrame({ type: "connect", version: 1 }));
-      });
-      expect(decodeChromeNativeFrame(helperOutput)).toEqual({
-        defaultName: "Chrome on Test Mac",
-        invitation: "opensteer-browser-source:real-helper-ok",
-        ok: true,
-      });
-      expect(onConnect).toHaveBeenCalledTimes(1);
+      // 2. The real helper, started by this Node process rather than a browser, relays nothing:
+      // a same-user process cannot obtain an invitation by launching it. (A browser-started
+      // helper is proved end to end by the Chrome journey test.)
+      const refusal = await new Promise<{ code: number | null; stderr: string; out: number }>(
+        (resolve, reject) => {
+          const child = spawn(helperPath!, [opensteerChromeExtensionOrigin], {
+            env: { ...process.env, OPENSTEER_CHROME_NATIVE_SOCKET: socketPath },
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          const stdoutChunks: Buffer[] = [];
+          let stderr = "";
+          child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+          child.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          child.once("error", reject);
+          child.once("close", (code) =>
+            resolve({ code, stderr, out: Buffer.concat(stdoutChunks).byteLength }),
+          );
+          child.stdin.end(encodeChromeNativeFrame({ type: "connect", version: 1 }));
+        },
+      );
+      expect(refusal.code).toBe(1);
+      expect(refusal.stderr).toContain("not a supported browser");
+      expect(refusal.out).toBe(0);
+      expect(onConnect).not.toHaveBeenCalled();
     } finally {
       await server.close();
     }
