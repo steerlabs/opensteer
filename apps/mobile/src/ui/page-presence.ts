@@ -2,7 +2,7 @@ import { useIsFocused, useNavigationState, useRoute } from "@react-navigation/na
 import { useMemo } from "react";
 import { Platform } from "react-native";
 import { routesAbove, routeShown } from "../navigation-presentations.js";
-import { useAppForeground } from "./foreground.js";
+import { useAppLifecyclePhase } from "./foreground.js";
 
 /**
  * How a screen's page is with the person. A sheet over it takes its input but
@@ -14,7 +14,7 @@ export interface PagePresence {
   readonly interactive: boolean;
   /** Drawn where the person can see it, under a sheet as well. */
   readonly shown: boolean;
-  /** Near the top of its stack in the foreground: it keeps its viewer and its last picture. */
+  /** Near the top of its stack while the app is visible: it keeps its viewer and its last picture. */
   readonly held: boolean;
 }
 
@@ -26,14 +26,13 @@ const heldDepth = 4;
 
 export function useScreenPresence(): PagePresence {
   const focused = useIsFocused();
-  const foreground = useAppForeground();
+  const phase = useAppLifecyclePhase();
+  const notBackground = phase !== "background";
   const { key } = useRoute();
   const drawn = useNavigationState((state) => routeShown(state, key, Platform.OS));
   const near = useNavigationState((state) => (routesAbove(state, key) ?? 0) <= heldDepth);
-  const shown = (focused || drawn) && foreground;
-  const held = foreground && (focused || near);
-  return useMemo(
-    () => ({ interactive: focused && foreground, shown, held }),
-    [focused, foreground, held, shown],
-  );
+  const shown = (focused || drawn) && notBackground;
+  const held = notBackground && (focused || near);
+  const interactive = focused && phase === "active";
+  return useMemo(() => ({ interactive, shown, held }), [interactive, shown, held]);
 }

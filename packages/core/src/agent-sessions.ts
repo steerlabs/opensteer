@@ -149,52 +149,6 @@ export type AgentOperationView = z.infer<typeof AgentOperationViewSchema>;
  */
 export const agentActingWindowMs = 15_000;
 
-/**
- * How long a connected agent's witnessed MCP activity remains calmly visible in the sidebar after
- * its last call settles, so multi-step LLM thinking between calls never flickers or drops controls.
- */
-export const agentRecentActivityWindowMs = 5 * 60_000;
-
-export const ConnectedAgentActivityDestinationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("task"), threadId: ThreadIdSchema }),
-  z.object({ kind: z.literal("agent"), connectionId: z.string().min(1).max(120) }),
-]);
-export type ConnectedAgentActivityDestination = z.infer<
-  typeof ConnectedAgentActivityDestinationSchema
->;
-
-export const ConnectedAgentActivityItemSchema = z.object({
-  key: z.string().min(1).max(200),
-  tool: z.string().min(1).max(100),
-  summary: z.string().min(1).max(300),
-  liveSummary: z.string().min(1).max(300).optional(),
-  inFlight: z.boolean(),
-  lastActivityAt: z.iso.datetime({ offset: true }),
-  destination: ConnectedAgentActivityDestinationSchema,
-});
-export type ConnectedAgentActivityItem = z.infer<typeof ConnectedAgentActivityItemSchema>;
-
-export const ConnectedAgentActivityAgentSchema = z.object({
-  id: z.string().min(1).max(120),
-  label: z.string().min(1).max(200),
-  clientName: z.string().min(1).max(200),
-  verificationStatus: z.enum(["verified", "unverified", "withdrawn"]).optional(),
-  verifiedProviderId: z.string().min(1).max(120).nullable().optional(),
-});
-export type ConnectedAgentActivityAgent = z.infer<typeof ConnectedAgentActivityAgentSchema>;
-
-/**
- * Witnessed MCP activity for one connected agent across all tools (tasks, commands, discovery,
- * plugins, browsers, apps), in the Home's memory only and sent only to the Home's owner.
- */
-export const ConnectedAgentActivitySchema = z.object({
-  connectionId: z.string().min(1).max(120),
-  agent: ConnectedAgentActivityAgentSchema,
-  items: z.array(ConnectedAgentActivityItemSchema).max(12),
-  cleared: z.literal(true).optional(),
-});
-export type ConnectedAgentActivity = z.infer<typeof ConnectedAgentActivitySchema>;
-
 /** One operation a connected agent's session is running now, as the Home describes it. */
 export const AgentLiveOperationSchema = z.object({
   id: AgentOperationIdSchema,

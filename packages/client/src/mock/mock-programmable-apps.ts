@@ -1,4 +1,5 @@
 import {
+  type AgentOperationView,
   type App,
   type AppApiAccess,
   type AppApiGrantAccess,
@@ -7,6 +8,7 @@ import {
   type AppVersionSummary,
   type UiSurfaceBinding,
 } from "@opensteer/core";
+import type { AgentConnection } from "@opensteer/protocol";
 import { prepareAppHtml, type AppTheme } from "@opensteer/shared/appFrame";
 import { HostClientRequestError, type HostSnapshot } from "../host/client.js";
 
@@ -161,6 +163,28 @@ function mockHtmlForApp(app: App, version: number): string {
   <p>Static Opensteer app preview.</p>
 </body>
 </html>`;
+}
+
+/**
+ * A task as an app may see it: one of the owner's listed tasks, never a connected agent's session
+ * task, which reads exactly as a task that does not exist (as the Home's bridge does).
+ */
+function appVisible(thread: HostSnapshot["threads"][number]): boolean {
+  return thread.listed !== false && !thread.externalWork;
+}
+
+function appTask(
+  threads: HostSnapshot["threads"],
+  taskId: string,
+): HostSnapshot["threads"][number] {
+  const thread = threads.find((t) => t.id === taskId);
+  if (!thread || !appVisible(thread))
+    throw new HostClientRequestError({
+      code: "not_found",
+      status: 404,
+      message: "Task not found.",
+    });
+  return thread;
 }
 
 export class MockProgrammableApps {
@@ -336,6 +360,16 @@ export class MockProgrammableApps {
     context: {
       readonly snapshot: Pick<HostSnapshot, "threads" | "tabs" | "waitingRequests">;
       readonly apps: readonly App[];
+      /** The owner's standing connected agents, as `connections.list` reads them. */
+      readonly connections?: () => readonly AgentConnection[];
+      /** One connection's stored operations, newest first. */
+      readonly connectionActivity?: (
+        connectionId: string,
+        before?: string,
+      ) => {
+        readonly operations: readonly AgentOperationView[];
+        readonly nextBefore: string | null;
+      };
       readonly nowIso: string;
       readonly renameTask?: (taskId: string, title: string) => void;
     },
@@ -400,7 +434,8 @@ export class MockProgrammableApps {
       const limit =
         typeof params.limit === "number" ? Math.min(200, Math.max(1, params.limit)) : 50;
       const tasks = context.snapshot.threads
-        .filter((t) => t.listed !== false && (includeDone || t.doneAt === null))
+        .filter(appVisible)
+        .filter((t) => includeDone || t.doneAt === null)
         .filter((t) => !query || t.title.toLowerCase().includes(query))
         .filter((t) => !folder || t.folder === folder)
         .slice(0, limit)
@@ -431,15 +466,79 @@ export class MockProgrammableApps {
       return { tabs, groups: [] };
     }
     if (method === "requests.list") {
+      // A connected agent's own ask names its connection, never its hidden session task.
+      const sessions = new Map(
+        context.snapshot.threads.flatMap((thread) =>
+          thread.externalWork
+            ? [[thread.externalWork.sessionId, thread.externalWork.connection.id] as const]
+            : [],
+        ),
+      );
       return {
-        requests: context.snapshot.waitingRequests.map((item) => ({
-          id: item.request.id,
-          threadId: item.presentation?.threadId ?? item.request.originatingThreadId,
-          kind: item.request.kind,
-          status: item.request.status,
-          title: item.request.kind,
-          createdAt: item.request.createdAt,
+        requests: context.snapshot.waitingRequests.map((item) => {
+          const sessionId = item.request.originatingAgentSessionId;
+          const connectionId = sessionId ? sessions.get(sessionId) : undefined;
+          return {
+            id: item.request.id,
+            threadId: sessionId
+              ? null
+              : (item.presentation?.threadId ?? item.request.originatingThreadId),
+            ...(connectionId ? { connectionId } : {}),
+            kind: item.request.kind,
+            status: item.request.status,
+            title: item.request.kind,
+            createdAt: item.request.createdAt,
+          };
+        }),
+      };
+    }
+    if (method === "connections.list") {
+      return {
+        connections: (context.connections?.() ?? []).map((connection) => ({
+          id: connection.id,
+          name: connection.label,
+          client: connection.clientName,
+          verified:
+            connection.identityAtConsent?.kind === "verified" &&
+            connection.verificationWithdrawnAt === undefined,
+          state: connection.state ?? "active",
+          connectedAt: connection.connectedAt ?? connection.createdAt,
+          lastOperationAt:
+            context.connectionActivity?.(connection.id).operations[0]?.createdAt ?? null,
         })),
+      };
+    }
+    if (method === "connections.activity") {
+      const connectionId = String(params.connectionId ?? "");
+      if (!(context.connections?.() ?? []).some(({ id }) => id === connectionId))
+        throw new HostClientRequestError({
+          code: "not_found",
+          status: 404,
+          message: "Connection not found.",
+        });
+      const before = typeof params.before === "string" ? params.before : undefined;
+      const page = context.connectionActivity?.(connectionId, before) ?? {
+        operations: [],
+        nextBefore: null,
+      };
+      return {
+        operations: page.operations.map((operation) => ({
+          id: operation.id,
+          tool: operation.tool,
+          effect: operation.effect,
+          target: {
+            kind: operation.target.grant.kind,
+            name: operation.target.name,
+            device: operation.target.device?.name ?? null,
+          },
+          state: operation.state,
+          outcome: operation.outcome,
+          decidedBy: operation.decision?.by ?? null,
+          requestId: operation.requestId,
+          at: operation.createdAt,
+          endedAt: operation.completedAt,
+        })),
+        nextBefore: page.nextBefore,
       };
     }
     if (method === "apps.list") {
@@ -468,14 +567,7 @@ export class MockProgrammableApps {
 
     if (method === "tasks.send") {
       const taskId = String(params.taskId ?? "");
-      const thread = context.snapshot.threads.find((t) => t.id === taskId);
-      if (!thread) {
-        throw new HostClientRequestError({
-          code: "not_found",
-          status: 404,
-          message: "Task not found.",
-        });
-      }
+      const thread = appTask(context.snapshot.threads, taskId);
       if (thread.accessMode !== "approval-required") {
         throw new HostClientRequestError({
           code: "forbidden",
@@ -492,6 +584,7 @@ export class MockProgrammableApps {
       typeof params.taskId === "string" &&
       typeof params.title === "string"
     ) {
+      appTask(context.snapshot.threads, params.taskId);
       context.renameTask?.(params.taskId, params.title);
       return { task: { id: params.taskId, title: params.title } };
     }

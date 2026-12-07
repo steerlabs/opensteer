@@ -39,6 +39,7 @@ test("every phone browser descriptor is one the Host reads in full", () => {
   const phones = Object.fromEntries(
     Object.entries(qualifications).map(([platform, qualification]) => {
       const browser = phoneBrowserDescriptor(qualification);
+      expect(browser, platform).toMatchObject({ actorClaim: 1, personTransportReattach: 1 });
       expect(RunnerBrowserModuleSchema.parse(browser), platform).toEqual(browser);
       return [platform, { qualification, browser }];
     }),

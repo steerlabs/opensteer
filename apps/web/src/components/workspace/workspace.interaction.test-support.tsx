@@ -222,6 +222,10 @@ async function mount(
                   />
                   <Route path="ai" element={<SettingsSectionRoute section="ai" />} />
                   <Route path="account" element={<SettingsSectionRoute section="account" />} />
+                  <Route
+                    path="external-agents/*"
+                    element={<SettingsSectionRoute section="external-agents" />}
+                  />
                   <Route path="plugins/*" element={<SettingsSectionRoute section="plugins" />} />
                   <Route path="devices" element={<SettingsSectionRoute section="devices" />} />
                   <Route path="devices/:deviceId" element={<DevicePage />} />

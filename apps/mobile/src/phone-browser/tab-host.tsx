@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { randomUUID } from "expo-crypto";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { BackHandler, type ViewProps } from "react-native";
@@ -21,9 +21,44 @@ export function PhoneBrowserTabHost(
 ) {
   const { manager, admission, onError, ...viewProps } = props;
   const [hostId] = useState(randomUUID);
+  // Once the native host is ready it never says so again for this mount: a replacement session
+  // adopted under the same surface detaches the page, so the new admission is presented here.
+  const readySurface = useRef<string | null>(null);
+  const latest = useRef({ admission, onError });
+  latest.current = { admission, onError };
   const ready = useCallback(() => {
+    readySurface.current = admission.surfaceId;
     void manager.presentTab(admission, hostId).catch(onError);
   }, [manager, admission, hostId, onError]);
+  const presented = useRef({
+    sessionId: admission.sessionId,
+    surfaceId: admission.surfaceId,
+    bindingId: admission.bindingId,
+  });
+  useEffect(() => {
+    const was = presented.current;
+    presented.current = {
+      sessionId: admission.sessionId,
+      surfaceId: admission.surfaceId,
+      bindingId: admission.bindingId,
+    };
+    // A new surface remounts the keyed native host, which says ready again on its own.
+    // If that remounted host already fired onReady before this effect ran, preserve its readiness.
+    if (was.surfaceId !== admission.surfaceId) {
+      if (readySurface.current !== admission.surfaceId) readySurface.current = null;
+      return;
+    }
+    if (readySurface.current !== admission.surfaceId) return;
+    if (was.sessionId === admission.sessionId && was.bindingId === admission.bindingId) return;
+    const { admission: current, onError: report } = latest.current;
+    void manager.presentTab(current, hostId).catch(report);
+  }, [manager, hostId, admission.sessionId, admission.surfaceId, admission.bindingId]);
+  useEffect(
+    () => () => {
+      readySurface.current = null;
+    },
+    [],
+  );
   useEffect(
     () => () => {
       void manager.hideTab(admission.surfaceId, hostId).catch(onError);

@@ -4,6 +4,7 @@ import type { WebContents } from "electron";
 import type { NativePresentationSource, PresentedSurface } from "@opensteer/browser-runtime-core";
 import { BrowserSessionIdSchema, BrowserSurfaceIdSchema } from "@opensteer/protocol";
 import type { ElectronAppWindow } from "../app/electron-window.js";
+import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import type { DesktopBrowserSocketObservation } from "../connections/host-transport.js";
 import type { DesktopAutofillScene } from "@opensteer/protocol/desktop";
 import type { NativePlacement } from "./electron-browser-launcher.js";
@@ -221,8 +222,20 @@ function fixture(
   const unregister = manager.registerSource(source as unknown as NativePresentationSource);
   const sender = contents as unknown as WebContents;
   const request = { sessionId, surfaceId, rect };
-  const socket = (type: "admitted" | "closed", connectionId = "control", ownerId = 1) =>
-    observe({ type, connectionId, ownerId, sessionId, mode: "control" });
+  const socket = (
+    type: "admitted" | "closed",
+    connectionId = "control",
+    ownerId = 1,
+    code?: number,
+  ) =>
+    observe({
+      type,
+      connectionId,
+      ownerId,
+      sessionId,
+      mode: "control",
+      ...(code !== undefined ? { code } : {}),
+    });
   const controlPresentation = (
     presentedSurfaceId: string | null,
     connectionId = "control",
@@ -1327,3 +1340,33 @@ it("P1-3: mounts already parked when initially unfocused with wider remote geome
     false,
   );
 });
+
+it.each([
+  [4003, "access-ended"],
+  [1006, "released"],
+] as const)(
+  "ends the native presentation with the reason for socket close %s",
+  async (code, reason) => {
+    const f = fixture();
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+
+    f.socket("closed", "control", f.contents.id, code);
+    expect(f.native.unmount).toHaveBeenCalledOnce();
+    expect(f.contents.send).toHaveBeenCalledWith(desktopBridgeChannels.browserPresentationEvent, {
+      type: "ended",
+      presentationId: target.presentationId,
+      reason,
+    });
+    await expect(f.manager.present(f.sender, f.request)).rejects.toMatchObject({
+      reason: "not-admitted",
+    });
+
+    if (code === 1006) {
+      f.socket("admitted", "replacement");
+      const replacement = await f.manager.present(f.sender, f.request);
+      expect(replacement.presentationId).not.toBe(target.presentationId);
+      expect(f.native.mount).toHaveBeenCalledTimes(2);
+    }
+  },
+);

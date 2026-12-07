@@ -26,6 +26,7 @@ export interface ClientFailure {
   readonly code: string;
   readonly reason: string;
   readonly retryable: boolean;
+  readonly outcomeUnknown?: true;
 }
 export interface ClientFailureOptions extends ErrorOptions {
   readonly code?: string;
@@ -33,6 +34,8 @@ export interface ClientFailureOptions extends ErrorOptions {
   readonly retryable?: boolean;
   readonly kind?: ClientFailureKind;
   readonly provenance?: ClientFailureProvenance;
+  /** Whether this boundary knows an effect may have happened without a usable reply. */
+  readonly outcomeUnknown?: boolean;
 }
 export class ClientOperationError extends Error {
   readonly classification: ClientOperationClassification;
@@ -100,6 +103,8 @@ export function classifyClientFailure(error: unknown): ClientFailure {
   const reason =
     observed.reason ?? stringField(error, "reason") ?? stringField(error, "code") ?? "unexpected";
   const code = observed.code ?? stringField(error, "code") ?? "unexpected";
+  const status = readField(error, "status");
+  const httpStatus = typeof status === "number" ? status : 0;
   const cancelled =
     stringField(error, "name") === "AbortError" ||
     reason === "cancelled" ||
@@ -110,7 +115,7 @@ export function classifyClientFailure(error: unknown): ClientFailure {
     failureProvenance(
       reason,
       stringField(error, "provenance"),
-      stringField(error, "code") !== null,
+      stringField(error, "code") !== null || httpStatus >= 400,
     );
   const retryable =
     !cancelled &&
@@ -136,10 +141,26 @@ export function classifyClientFailure(error: unknown): ClientFailure {
                 ].includes(reason)
               ? "session"
               : provenance === "host"
-                ? retryable || ["internal", "unavailable"].includes(code)
+                ? code === "runner_offline" ||
+                  (httpStatus >= 400 && transientHttpStatus(httpStatus)) ||
+                  (httpStatus === 0 && (retryable || ["internal", "unavailable"].includes(code)))
                   ? "service"
                   : "rejection"
-                : "unexpected"));
+                : reason === "invalid-payload"
+                  ? "local"
+                  : "unexpected"));
+  const outcomeUnknown =
+    !cancelled &&
+    (reason === "outcome-unknown" ||
+      code === "outcome-unknown" ||
+      (observed.outcomeUnknown ??
+        ((provenance === "transport" &&
+          (["transport-unreachable", "transport-timed-out"].includes(reason) ||
+            (code === "timed-out" && reason === "timed-out"))) ||
+          (kind === "service" &&
+            httpStatus >= 500 &&
+            ["internal", "unexpected"].includes(code) &&
+            reason === code))));
   return {
     classification: retryable ? "transient" : "blocked",
     kind,
@@ -147,6 +168,7 @@ export function classifyClientFailure(error: unknown): ClientFailure {
     code,
     reason,
     retryable,
+    ...(outcomeUnknown ? { outcomeUnknown: true } : {}),
   };
 }
 

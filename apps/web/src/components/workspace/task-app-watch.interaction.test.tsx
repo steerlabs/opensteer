@@ -87,6 +87,19 @@ const button = (label: string, parent: ParentNode = document) =>
   [...parent.querySelectorAll("button")].find(
     (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
   );
+/** A connected agent's page in Settings, where its sessions offer Watch and Stop. */
+const agentPage = (label: string) => {
+  const connection = mockConnectedAgents("seeded").connections.find(
+    (entry) => entry.label === label,
+  );
+  return `/settings/external-agents/${encodeURIComponent(connection!.id)}`;
+};
+/** Watch from the agent's own page, as the person does once it works somewhere. */
+async function watchFromAgentPage(label: string) {
+  await act(async () => goTo!(agentPage(label)));
+  await vi.waitFor(() => expect(button(`Watch ${label}`)).toBeDefined());
+  await act(async () => button(`Watch ${label}`)!.click());
+}
 const taskSessionAsks = (connect: MockInstance<MockHostClient["connectComputerDisplay"]>) =>
   connect.mock.calls.map(([source]) => source).filter((source) => source.kind === "task-session");
 
@@ -99,8 +112,7 @@ it("lands Watch in On your computer now on the live picture of the app the agent
     },
   });
   const { session, machine } = sessionOf(client, mockAgentWorkThreads.shopping)!;
-  const section = document.querySelector<HTMLElement>("section.agents-section")!;
-  await act(async () => button("Watch ChatGPT", section)!.click());
+  await watchFromAgentPage("ChatGPT");
   expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   expect(launcher()).toBeNull();
@@ -128,10 +140,7 @@ it("lands Watch on the picture again after the person opened New tab in the same
       source.mockComputerUseSessionTask(mockAgentWorkThreads.shopping);
     },
   });
-  const watchAgain = async () => {
-    const section = document.querySelector<HTMLElement>("section.agents-section")!;
-    await act(async () => button("Watch ChatGPT", section)!.click());
-  };
+  const watchAgain = () => watchFromAgentPage("ChatGPT");
   await watchAgain();
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   await act(async () =>
@@ -158,8 +167,7 @@ it("stops a connected agent's task from its Watch pane with the task's own Stop,
     },
   });
   const dispatch = vi.spyOn(client, "dispatch");
-  const section = document.querySelector<HTMLElement>("section.agents-section")!;
-  await act(async () => button("Watch ChatGPT", section)!.click());
+  await watchFromAgentPage("ChatGPT");
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   dispatch.mockClear();
   // One Stop in the pane, and it is the task's.

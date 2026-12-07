@@ -5,7 +5,7 @@ import java.util.concurrent.CompletableFuture
 
 class Admission(private val now: () -> Long, private val primaryCurrent: () -> Boolean = { true }) {
     private val lease = AuxiliaryLease(now)
-    var epoch: Int = 0; private set
+    @Volatile var epoch: Int = 0; private set
     var active = false
     var capability: JsonObject? = null; private set
     private var capabilityEnd = 0L
@@ -60,4 +60,60 @@ class Retirement(
         if (erased) forget()
         erased
     }
+}
+
+/**
+ * Tracks foreground Activity state and browser qualification readiness so an already-enrolled
+ * Android phone cold-starting in the foreground connects immediately once browser qualification
+ * succeeds, without requiring an extra pause/resume cycle.
+ */
+class ConnectionReadiness {
+    var activityForeground: Boolean = false
+        private set
+    var foreground: Boolean = false
+        private set
+
+    fun setActivityForeground(active: Boolean): Boolean {
+        activityForeground = active
+        if (!active) {
+            val wasForeground = foreground
+            foreground = false
+            return wasForeground
+        }
+        return false
+    }
+
+    fun setForeground(active: Boolean): Boolean {
+        if (!active && activityForeground) return false
+        Wire.requireThat(!active || activityForeground, "not-foreground")
+        if (foreground == active) return false
+        foreground = active
+        return true
+    }
+
+    fun onBrowserQualified(): Boolean {
+        if (activityForeground && !foreground) {
+            foreground = true
+        }
+        return foreground && activityForeground
+    }
+
+    fun clearForegroundOnFence() {
+        foreground = false
+    }
+
+    fun canConnect(
+        enrolledState: String?,
+        leaveRequested: Boolean,
+        hasPrimary: Boolean,
+        hasTransport: Boolean,
+        browserQualified: Boolean,
+    ): Boolean =
+        !leaveRequested &&
+            foreground &&
+            activityForeground &&
+            !hasPrimary &&
+            hasTransport &&
+            browserQualified &&
+            enrolledState in setOf("pending", "enrolled")
 }

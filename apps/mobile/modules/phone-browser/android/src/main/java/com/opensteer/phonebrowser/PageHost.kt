@@ -109,13 +109,27 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
 
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
     if (page != null) when (event.actionMasked) {
-      MotionEvent.ACTION_DOWN -> person.touched(true, event.eventTime)
+      MotionEvent.ACTION_DOWN -> {
+        person.touched(true, event.eventTime)
+        page?.interactionOrigin?.recordPersonTouch(SystemClock.uptimeMillis())
+      }
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> person.touched(false, event.eventTime)
     }
     return super.dispatchTouchEvent(event)
   }
 
   internal fun ready() { if (!notified) { notified = true; onReady(mapOf("hostId" to hostId)) } }
+
+  internal fun currentTabId(): String? = page?.id
+
+  internal fun isPresenting(tab: NativeTab, browser: WebView): Boolean =
+    page === tab && browser.parent === frame
+
+  internal fun ensurePresented(tab: NativeTab, browser: WebView) {
+    page = tab
+    tab.presented = this
+    attach()
+  }
 
   internal fun present(tab: NativeTab, browser: WebView) {
     page?.view?.let { if (it !== browser) (it.parent as? ViewGroup)?.removeView(it) }

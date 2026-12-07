@@ -8,7 +8,7 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   private let queue: DispatchQueue
   private let admission = PhoneBrowserAdmission()
   private let now: () -> Int64
-  private let onRetire: (Int, String) -> Void
+  private let onRetire: (Int, String) -> Bool
   private let onDetach: (Int, String) -> Void
   private let scheduleWriteTimeout: (Int, @escaping () -> Void) -> Void
   private let scheduleMedia: (Int, @escaping () -> Void) -> () -> Void
@@ -35,6 +35,7 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   private var closeTransport: (() -> Void)?
   private var pendingResults = 0
   private var streamRevision = UUID()
+  private var mediaGeneration = 0
   /// Pictures of this phone's tabs go only to the Host's media link (`packages/media`).
   public private(set) lazy var media = PhoneBrowserMediaUplink(open: { [weak self] ticket in self?.openMediaSocket(ticket) },
     requestTicket: { [weak self] in self?.requestMediaTicket() ?? false }, schedule: scheduleMedia)
@@ -64,7 +65,7 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
 
   public init(now: @escaping () -> Int64,
     queue: DispatchQueue = DispatchQueue(label: "com.opensteer.phone-browser.writer", qos: .userInitiated),
-    onRetire: @escaping (Int, String) -> Void = { _, _ in },
+    onRetire: @escaping (Int, String) -> Bool = { _, _ in true },
     onDetach: @escaping (Int, String) -> Void = { _, _ in },
     scheduleWriteTimeout: ((Int, @escaping () -> Void) -> Void)? = nil,
     scheduleMedia: ((Int, @escaping () -> Void) -> () -> Void)? = nil) {
@@ -85,11 +86,19 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   }
 
   public var epoch: Int { lock.lock(); defer { lock.unlock() }; return admission.epoch }
+  public var currentEpoch: Int { epoch }
+  public var hasActiveStream: Bool { lock.lock(); defer { lock.unlock() }; return admission.fence != nil }
 
   public func publishCurrent() -> Bool {
-    lock.lock(); defer { lock.unlock() }
-    guard let fence = admission.fence, admission.accepts(fence.fields, epoch: admission.epoch, now: now()) else { return false }
-    observer?(online(fence)); return true
+    lock.lock()
+    guard let fence = admission.fence, admission.accepts(fence.fields, epoch: admission.epoch, now: now()) else {
+      lock.unlock(); return false
+    }
+    let event = online(fence)
+    let listener = observer
+    lock.unlock()
+    listener?(event)
+    return true
   }
 
   public func configure(epoch: Int, runtimeId: String, ledger: PhoneBrowserReplayLedger) throws {
@@ -99,170 +108,269 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   }
 
   @discardableResult public func fence() -> Int {
-    lock.lock(); defer { lock.unlock() }
-    retireChannels()
-    return admission.advanceEpoch()
+    lock.lock()
+    let previousEpoch = admission.epoch
+    let detached = retireChannelsLocked()
+    let nextEpoch = admission.advanceEpoch()
+    lock.unlock()
+    for attachment in detached { onDetach(previousEpoch, attachment) }
+    return nextEpoch
   }
 
-  private func retireChannels() {
-    for attachment in agents.keys { onDetach(admission.epoch, attachment) }
+  private struct OfflineEffects {
+    let previousEpoch: Int
+    let nextEpoch: Int
+    let mediaGeneration: Int
+    let reason: String
+    let lost: AuxiliaryFence?
+    let closeTransport: (() -> Void)?
+    let detachedAgents: [String]
+    let observer: (([String: Any]) -> Void)?
+  }
+
+  private func retireChannelsLocked() -> [String] {
+    let detached = Array(agents.keys)
     tickets.removeAll(); permits.removeAll(); channels.removeAll(); agents.removeAll(); actions.removeAll()
+    return detached
+  }
+
+  private func detachAgentLocked(epoch: Int, attachmentId: String) throws -> String {
+    guard epoch == admission.epoch else { throw PhoneBrowserFailure.forbidden }
+    agents.removeValue(forKey: attachmentId)
+    actions = actions.filter { $0.value.attachmentId != attachmentId }
+    return attachmentId
+  }
+
+  private func offlineLocked(reason: String) -> OfflineEffects {
+    let lost = admission.fence
+    let previousEpoch = admission.epoch
+    leaseTimer?.cancel(); leaseTimer = nil
+    let nextEpoch = admission.advanceEpoch()
+    admission.release()
+    streamRevision = UUID()
+    mediaGeneration += 1
+    let releaseMediaGeneration = mediaGeneration
+    openMedia = nil
+    sender = nil
+    let close = closeTransport; closeTransport = nil
+    keys.removeAll()
+    let detached = retireChannelsLocked()
+    return OfflineEffects(
+      previousEpoch: previousEpoch,
+      nextEpoch: nextEpoch,
+      mediaGeneration: releaseMediaGeneration,
+      reason: reason,
+      lost: lost,
+      closeTransport: close,
+      detachedAgents: detached,
+      observer: observer
+    )
+  }
+
+  private func performOfflineEffects(_ effects: OfflineEffects) {
+    media.release(generation: effects.mediaGeneration)
+    effects.closeTransport?()
+    for attachment in effects.detachedAgents { onDetach(effects.previousEpoch, attachment) }
+    let parked = onRetire(effects.nextEpoch, effects.reason)
+    var event: [String: Any] = ["type": "connection", "state": "offline", "reason": effects.reason, "epoch": effects.nextEpoch, "parked": parked]
+    if let lost = effects.lost { event["fence"] = lost.fields }
+    effects.observer?(event)
   }
 
   /// Returns the adopted stream's identity, for `offline(reason:stream:)`. `openMedia` opens the
   /// Host's media uplink with the tickets this stream brings.
   @discardableResult public func adopt(_ welcome: [String: Any], sender: @escaping Sender, close: @escaping () -> Void,
     openMedia: ((String) -> PhoneBrowserMediaSocket?)? = nil) throws -> UUID {
-    lock.lock(); defer { lock.unlock() }
-    if admission.fence != nil { offline(reason: "stream-replaced") }
-    guard ledger != nil else { throw PhoneBrowserFailure.unavailable }
-    let keys = try Self.parseKeys(welcome)
-    _ = try WireField.int(welcome, "browserWireVersion", range: 2...2)
-    try admission.adopt(welcome, now: now())
-    streamRevision = UUID()
-    self.keys = keys; self.sender = sender; closeTransport = close; self.openMedia = openMedia
-    media.activate()
-    armLease()
-    observer?(online(admission.fence!))
-    return streamRevision
+    lock.lock()
+    let replacementEffects = admission.fence != nil ? offlineLocked(reason: "stream-replaced") : nil
+    let result: Result<(UUID, Int, [String: Any], (([String: Any]) -> Void)?), Error>
+    do {
+      guard ledger != nil else { throw PhoneBrowserFailure.unavailable }
+      let keys = try Self.parseKeys(welcome)
+      _ = try WireField.int(welcome, "browserWireVersion", range: 2...2)
+      try admission.adopt(welcome, now: now())
+      streamRevision = UUID()
+      self.keys = keys; self.sender = sender; closeTransport = close; self.openMedia = openMedia
+      mediaGeneration += 1
+      let activateMediaGeneration = mediaGeneration
+      armLease()
+      result = .success((streamRevision, activateMediaGeneration, online(admission.fence!), observer))
+    } catch {
+      result = .failure(error)
+    }
+    lock.unlock()
+    if let replacementEffects { performOfflineEffects(replacementEffects) }
+    switch result {
+    case .success(let (revision, activateMediaGeneration, event, listener)):
+      media.activate(generation: activateMediaGeneration)
+      listener?(event)
+      return revision
+    case .failure(let error):
+      throw error
+    }
   }
 
   /// Takes `stream` offline only while it is still the adopted one: a replaced
   /// stream's late failure must not end the stream that followed it.
   @discardableResult public func offline(reason: String, stream: UUID) -> Bool {
-    lock.lock(); defer { lock.unlock() }
-    guard stream == streamRevision, admission.fence != nil else { return false }
-    offline(reason: reason)
+    lock.lock()
+    guard stream == streamRevision, admission.fence != nil else { lock.unlock(); return false }
+    let effects = offlineLocked(reason: reason)
+    lock.unlock()
+    performOfflineEffects(effects)
     return true
   }
 
   public func offline(reason: String) {
-    lock.lock(); defer { lock.unlock() }
-    let lost = admission.fence
-    leaseTimer?.cancel(); leaseTimer = nil
-    admission.release()
-    streamRevision = UUID()
-    media.release(); openMedia = nil
-    sender = nil; closeTransport?(); closeTransport = nil
-    keys.removeAll(); retireChannels()
-    onRetire(admission.epoch, reason)
-    if let lost { observer?(["type": "connection", "state": "offline", "reason": reason, "fence": lost.fields]) }
+    lock.lock()
+    let effects = offlineLocked(reason: reason)
+    lock.unlock()
+    performOfflineEffects(effects)
   }
 
   public func receive(_ frame: [String: Any]) throws {
-    lock.lock(); defer { lock.unlock() }
+    lock.lock()
     if frame["type"] as? String == "host.auxiliary.rejected" {
-      offline(reason: "rejected"); throw PhoneBrowserFailure.unavailable
+      let effects = offlineLocked(reason: "rejected")
+      lock.unlock()
+      performOfflineEffects(effects)
+      throw PhoneBrowserFailure.unavailable
     }
-    guard admission.accepts(frame, epoch: admission.epoch, now: now()) else { throw PhoneBrowserFailure.forbidden }
-    let type = try WireField.string(frame, "type")
-    let fields: [String: [String]] = [
-      "host.auxiliary.lease-renewed": ["streamLeaseExpiresAt", "browserAttachPublicKeys"],
-      "capability.grant": ["requestId", "lease"], "capability.revoke": ["requestId", "capability"],
-      "browser.health.request": ["requestId"], "browser.attach": ["requestId", "attachTicket", "capability", "channelId"],
-      "browser.close": ["requestId", "capability", "channelId"], "browser.client-message": ["capability", "channelId", "message"],
-      "browser.profile.delete": ["requestId", "capability", "binding", "deletionId"],
-      "browser.media.uplink": ["ticket"],
-    ]
-    guard let extra = fields[type], let fence = admission.fence,
-      Set(frame.keys).isSubset(of: Set(Array(fence.fields.keys) + ["type"] + extra)) else { throw PhoneBrowserFailure.forbidden }
-    if type == "browser.media.uplink" {
-      // The ticket is a credential: it opens the media uplink here and never reaches JavaScript.
-      let ticket = try WireField.string(frame, "ticket")
-      guard ticket.utf8.count <= 16_384 else { throw PhoneBrowserFailure.forbidden }
-      media.connect(ticket: ticket)
-      return
-    }
-    if type == "host.auxiliary.lease-renewed" {
-      try admission.renew(until: PhoneBrowserAdmission.milliseconds(frame, "streamLeaseExpiresAt"), now: now())
-      if frame["browserAttachPublicKeys"] != nil { keys = try Self.parseKeys(frame) }
-      armLease(); observer?(online(admission.fence!)); return
-    }
-    var sanitized = frame
-    var event: [String: Any] = ["type": "relayCommand"]
-    if type == "capability.grant" {
-      let lease = try WireField.object(frame, "lease")
-      guard lease["runtimeId"] as? String == runtimeId else { throw PhoneBrowserFailure.forbidden }
-      let previous = admission.capability
-      let continuing = previous.map { (try? admission.check(epoch: admission.epoch, now: now(), capability: $0)) != nil } ?? false
-      try admission.grant(lease, now: now())
-      if let previous, !PhoneBrowserAdmission.sameCapability(previous, lease) {
-        if continuing {
-          let reference = lease.filter { $0.key != "expiresAt" }
-          for id in channels.keys { channels[id]?.capability = reference }
-        } else {
-          retireChannels(); onRetire(admission.epoch, "capability-replaced")
-        }
-      }
-      armLease()
-    } else if type == "capability.revoke" {
-      let capability = try WireField.object(frame, "capability")
-      try admission.check(epoch: admission.epoch, now: now(), capability: capability)
-      admission.revoke(capability)
-      retireChannels(); onRetire(admission.epoch, "capability-revoked")
-      armLease()
-    } else if type != "browser.health.request" {
-      let capability = try WireField.object(frame, "capability")
-      try admission.check(epoch: admission.epoch, now: now(), capability: capability)
-      if type == "browser.attach" {
-        let channelId = try WireField.string(frame, "channelId")
-        guard channels[channelId] == nil, channels.count < 128 else { throw PhoneBrowserFailure.forbidden }
-        channels[channelId] = Channel(capability: capability)
-        let handle = try saveTicket(WireField.string(frame, "attachTicket"), channelId: channelId, capability: capability)
-        sanitized.removeValue(forKey: "attachTicket"); sanitized["attachHandle"] = handle
-      } else if type == "browser.client-message" {
-        let channelId = try WireField.string(frame, "channelId")
-        guard var channel = channels[channelId], !channel.closing, PhoneBrowserAdmission.sameCapability(channel.capability, capability) else { throw PhoneBrowserFailure.forbidden }
-        var message = try WireField.object(frame, "message")
-        if message["type"] as? String == "agent.attach" {
-          guard channel.authorized, channel.claims?["access"] as? String == "read-write",
-            let session = message["sessionId"] as? String, session == channel.claims?["sessionId"] as? String,
-            message["backend"] as? String == "actions", let actor = message["actorToken"] as? String,
-            UUID(uuidString: actor) != nil, let id = message["attachmentId"] as? String,
-            UUID(uuidString: id) != nil, agents[id] == nil, agents.count < 128 else { throw PhoneBrowserFailure.forbidden }
-          agents[id] = (channelId, session, actor)
-        } else if message["type"] as? String == "agent.detach", let id = message["attachmentId"] as? String {
-          guard agents[id]?.channelId == channelId else { throw PhoneBrowserFailure.forbidden }
-          try detachAgent(epoch: admission.epoch, attachmentId: id)
-        } else if message["type"] as? String == "agent.action" {
-          let attachment = try WireField.string(message, "attachmentId")
-          let actor = try WireField.string(message, "actorToken")
-          let request = try WireField.object(message, "request")
-          let session = try WireField.string(request, "sessionId")
-          let requestId = try WireField.string(message, "requestId")
-          try checkAgent(epoch: admission.epoch, channelId: channelId, sessionId: session, attachmentId: attachment, actorToken: actor)
-          let timeout = try WireField.int(request, "timeoutMs", range: 1...30000)
-          if let previous = actions[requestId] {
-            guard previous.channelId == channelId, previous.message == message as NSDictionary else { throw PhoneBrowserFailure.forbidden }
-          } else {
-            actions = actions.filter { $0.value.deadline > now() }
-            guard actions.count < 128 else { throw PhoneBrowserFailure.full }
-            actions[requestId] = Action(channelId: channelId, attachmentId: attachment, sessionId: session,
-              actorToken: actor, deadline: now() + Int64(timeout), message: message as NSDictionary)
+    var detachedAgents: [(epoch: Int, attachmentId: String)] = []
+    var retireSignal: (epoch: Int, reason: String)?
+    var mediaTicketToConnect: (ticket: String, generation: Int, opener: ((String) -> PhoneBrowserMediaSocket?)?)?
+    var eventToEmit: [String: Any]?
+    var listenerToNotify: (([String: Any]) -> Void)?
+    do {
+      guard admission.accepts(frame, epoch: admission.epoch, now: now()) else { throw PhoneBrowserFailure.forbidden }
+      let type = try WireField.string(frame, "type")
+      let fields: [String: [String]] = [
+        "host.auxiliary.lease-renewed": ["streamLeaseExpiresAt", "browserAttachPublicKeys"],
+        "capability.grant": ["requestId", "lease"], "capability.revoke": ["requestId", "capability"],
+        "browser.health.request": ["requestId"], "browser.attach": ["requestId", "attachTicket", "capability", "channelId"],
+        "browser.close": ["requestId", "capability", "channelId"], "browser.client-message": ["capability", "channelId", "message"],
+        "browser.profile.delete": ["requestId", "capability", "binding", "deletionId"],
+        "browser.media.uplink": ["ticket"],
+      ]
+      guard let extra = fields[type], let fence = admission.fence,
+        Set(frame.keys).isSubset(of: Set(Array(fence.fields.keys) + ["type"] + extra)) else { throw PhoneBrowserFailure.forbidden }
+      if type == "browser.media.uplink" {
+        // The ticket is a credential: it opens the media uplink here and never reaches JavaScript.
+        let ticket = try WireField.string(frame, "ticket")
+        guard ticket.utf8.count <= 16_384 else { throw PhoneBrowserFailure.forbidden }
+        mediaTicketToConnect = (ticket, mediaGeneration, openMedia)
+      } else if type == "host.auxiliary.lease-renewed" {
+        try admission.renew(until: PhoneBrowserAdmission.milliseconds(frame, "streamLeaseExpiresAt"), now: now())
+        if frame["browserAttachPublicKeys"] != nil { keys = try Self.parseKeys(frame) }
+        armLease()
+        eventToEmit = online(admission.fence!)
+        listenerToNotify = observer
+      } else {
+        var sanitized = frame
+        var event: [String: Any] = ["type": "relayCommand"]
+        if type == "capability.grant" {
+          let lease = try WireField.object(frame, "lease")
+          guard lease["runtimeId"] as? String == runtimeId else { throw PhoneBrowserFailure.forbidden }
+          let previous = admission.capability
+          let continuing = previous.map { (try? admission.check(epoch: admission.epoch, now: now(), capability: $0)) != nil } ?? false
+          try admission.grant(lease, now: now())
+          if let previous, !PhoneBrowserAdmission.sameCapability(previous, lease) {
+            if continuing {
+              let reference = lease.filter { $0.key != "expiresAt" }
+              for id in channels.keys { channels[id]?.capability = reference }
+            } else {
+              let epoch = admission.epoch
+              for attachment in retireChannelsLocked() { detachedAgents.append((epoch, attachment)) }
+              retireSignal = (epoch, "capability-replaced")
+            }
+          }
+          armLease()
+        } else if type == "capability.revoke" {
+          let capability = try WireField.object(frame, "capability")
+          try admission.check(epoch: admission.epoch, now: now(), capability: capability)
+          admission.revoke(capability)
+          let epoch = admission.epoch
+          for attachment in retireChannelsLocked() { detachedAgents.append((epoch, attachment)) }
+          retireSignal = (epoch, "capability-revoked")
+          armLease()
+        } else if type != "browser.health.request" {
+          let capability = try WireField.object(frame, "capability")
+          try admission.check(epoch: admission.epoch, now: now(), capability: capability)
+          if type == "browser.attach" {
+            let channelId = try WireField.string(frame, "channelId")
+            guard channels[channelId] == nil, channels.count < 128 else { throw PhoneBrowserFailure.forbidden }
+            channels[channelId] = Channel(capability: capability)
+            let handle = try saveTicket(WireField.string(frame, "attachTicket"), channelId: channelId, capability: capability)
+            sanitized.removeValue(forKey: "attachTicket"); sanitized["attachHandle"] = handle
+          } else if type == "browser.client-message" {
+            let channelId = try WireField.string(frame, "channelId")
+            guard var channel = channels[channelId], !channel.closing, PhoneBrowserAdmission.sameCapability(channel.capability, capability) else { throw PhoneBrowserFailure.forbidden }
+            var message = try WireField.object(frame, "message")
+            if message["type"] as? String == "agent.attach" {
+              guard channel.authorized, channel.claims?["access"] as? String == "read-write",
+                let session = message["sessionId"] as? String, session == channel.claims?["sessionId"] as? String,
+                message["backend"] as? String == "actions", let actor = message["actorToken"] as? String,
+                UUID(uuidString: actor) != nil, let id = message["attachmentId"] as? String,
+                UUID(uuidString: id) != nil, agents[id] == nil, agents.count < 128 else { throw PhoneBrowserFailure.forbidden }
+              agents[id] = (channelId, session, actor)
+            } else if message["type"] as? String == "agent.detach", let id = message["attachmentId"] as? String {
+              guard agents[id]?.channelId == channelId else { throw PhoneBrowserFailure.forbidden }
+              let epoch = admission.epoch
+              detachedAgents.append((epoch, try detachAgentLocked(epoch: epoch, attachmentId: id)))
+            } else if message["type"] as? String == "agent.action" {
+              let attachment = try WireField.string(message, "attachmentId")
+              let actor = try WireField.string(message, "actorToken")
+              let request = try WireField.object(message, "request")
+              let session = try WireField.string(request, "sessionId")
+              let requestId = try WireField.string(message, "requestId")
+              try checkAgent(epoch: admission.epoch, channelId: channelId, sessionId: session, attachmentId: attachment, actorToken: actor)
+              let timeout = try WireField.int(request, "timeoutMs", range: 1...30000)
+              if let previous = actions[requestId] {
+                guard previous.channelId == channelId, previous.message == message as NSDictionary else { throw PhoneBrowserFailure.forbidden }
+              } else {
+                actions = actions.filter { $0.value.deadline > now() }
+                guard actions.count < 128 else { throw PhoneBrowserFailure.full }
+                actions[requestId] = Action(channelId: channelId, attachmentId: attachment, sessionId: session,
+                  actorToken: actor, deadline: now() + Int64(timeout), message: message as NSDictionary)
+              }
+            }
+            if let actor = message["actorToken"] as? String, UUID(uuidString: actor) != nil {
+              channel.actorToken = actor; channels[channelId] = channel
+            }
+            if message["type"] as? String == "cdp.command", var command = message["command"] as? [String: Any],
+              var parameters = command["parameters"] as? [String: Any], let raw = parameters.removeValue(forKey: "operationAuthority") as? String {
+              guard command["method"] as? String == "Opensteer.openTab", message["actorToken"] == nil else { throw PhoneBrowserFailure.forbidden }
+              event["authorityHandle"] = try saveTicket(raw, channelId: channelId, capability: capability)
+              command["parameters"] = parameters; message["command"] = command; sanitized["message"] = message
+            }
+          } else if type == "browser.close" {
+            let channelId = try WireField.string(frame, "channelId")
+            channels[channelId]?.closing = true
+            tickets = tickets.filter { $0.value.channelId != channelId }
+            permits = permits.filter { $0.value.channelId != channelId }
+            let epoch = admission.epoch
+            for (attachment, agent) in agents where agent.channelId == channelId {
+              detachedAgents.append((epoch, try detachAgentLocked(epoch: epoch, attachmentId: attachment)))
+            }
+            actions = actions.filter { $0.value.channelId != channelId }
           }
         }
-        if let actor = message["actorToken"] as? String, UUID(uuidString: actor) != nil {
-          channel.actorToken = actor; channels[channelId] = channel
-        }
-        if message["type"] as? String == "cdp.command", var command = message["command"] as? [String: Any],
-          var parameters = command["parameters"] as? [String: Any], let raw = parameters.removeValue(forKey: "operationAuthority") as? String {
-          guard command["method"] as? String == "Opensteer.openTab", message["actorToken"] == nil else { throw PhoneBrowserFailure.forbidden }
-          event["authorityHandle"] = try saveTicket(raw, channelId: channelId, capability: capability)
-          command["parameters"] = parameters; message["command"] = command; sanitized["message"] = message
-        }
-      } else if type == "browser.close" {
-        let channelId = try WireField.string(frame, "channelId")
-        channels[channelId]?.closing = true
-        tickets = tickets.filter { $0.value.channelId != channelId }
-        permits = permits.filter { $0.value.channelId != channelId }
-        for (attachment, agent) in agents where agent.channelId == channelId {
-          try detachAgent(epoch: admission.epoch, attachmentId: attachment)
-        }
-        actions = actions.filter { $0.value.channelId != channelId }
+        event["message"] = sanitized
+        eventToEmit = event
+        listenerToNotify = observer
       }
+    } catch {
+      lock.unlock()
+      throw error
     }
-    event["message"] = sanitized
-    observer?(event)
+    lock.unlock()
+    if let mediaTicketToConnect {
+      media.connect(ticket: mediaTicketToConnect.ticket, generation: mediaTicketToConnect.generation, opener: mediaTicketToConnect.opener)
+      return
+    }
+    for detached in detachedAgents { onDetach(detached.epoch, detached.attachmentId) }
+    if let retireSignal { _ = onRetire(retireSignal.epoch, retireSignal.reason) }
+    if let eventToEmit { listenerToNotify?(eventToEmit) }
   }
 
   private func saveTicket(_ bytes: String, channelId: String, capability: [String: Any]) throws -> String {
@@ -360,16 +468,24 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   }
 
   public func closeChannel(epoch: Int, channelId: String) throws {
-    lock.lock(); defer { lock.unlock() }
-    try admission.check(epoch: epoch, now: now())
-    guard channels[channelId] != nil else { throw PhoneBrowserFailure.forbidden }
-    channels.removeValue(forKey: channelId)
-    tickets = tickets.filter { $0.value.channelId != channelId }
-    permits = permits.filter { $0.value.channelId != channelId }
-    for (attachment, agent) in agents where agent.channelId == channelId {
-      try detachAgent(epoch: epoch, attachmentId: attachment)
+    lock.lock()
+    var detached: [String] = []
+    do {
+      try admission.check(epoch: epoch, now: now())
+      guard channels[channelId] != nil else { throw PhoneBrowserFailure.forbidden }
+      channels.removeValue(forKey: channelId)
+      tickets = tickets.filter { $0.value.channelId != channelId }
+      permits = permits.filter { $0.value.channelId != channelId }
+      for (attachment, agent) in agents where agent.channelId == channelId {
+        detached.append(try detachAgentLocked(epoch: epoch, attachmentId: attachment))
+      }
+      actions = actions.filter { $0.value.channelId != channelId }
+    } catch {
+      lock.unlock()
+      throw error
     }
-    actions = actions.filter { $0.value.channelId != channelId }
+    lock.unlock()
+    for attachment in detached { onDetach(epoch, attachment) }
   }
 
   public func sendHeartbeat() async throws {
@@ -401,8 +517,10 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   }
 
   private func openMediaSocket(_ ticket: String) -> PhoneBrowserMediaSocket? {
-    lock.lock(); defer { lock.unlock() }
-    return openMedia?(ticket)
+    lock.lock()
+    let opener = openMedia
+    lock.unlock()
+    return opener?(ticket)
   }
 
   /// Asks the Host for a fresh single-use media uplink ticket on the module stream.
@@ -427,6 +545,18 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
       !control || claims["access"] as? String == "read-write" else { throw PhoneBrowserFailure.forbidden }
   }
 
+  public func performAuthorizedViewer<Result>(
+    epoch: Int,
+    channelId: String,
+    sessionId: String,
+    control: Bool = true,
+    _ body: () throws -> Result
+  ) throws -> Result {
+    lock.lock(); defer { lock.unlock() }
+    try checkViewer(epoch: epoch, channelId: channelId, sessionId: sessionId, control: control)
+    return try body()
+  }
+
   public func checkAgent(epoch: Int, channelId: String, sessionId: String, attachmentId: String, actorToken: String) throws {
     lock.lock(); defer { lock.unlock() }
     try checkViewer(epoch: epoch, channelId: channelId, sessionId: sessionId)
@@ -435,11 +565,16 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   }
 
   public func detachAgent(epoch: Int, attachmentId: String) throws {
-    lock.lock(); defer { lock.unlock() }
-    guard epoch == admission.epoch else { throw PhoneBrowserFailure.forbidden }
-    agents.removeValue(forKey: attachmentId)
-    actions = actions.filter { $0.value.attachmentId != attachmentId }
-    onDetach(epoch, attachmentId)
+    lock.lock()
+    let detached: String
+    do {
+      detached = try detachAgentLocked(epoch: epoch, attachmentId: attachmentId)
+    } catch {
+      lock.unlock()
+      throw error
+    }
+    lock.unlock()
+    onDetach(epoch, detached)
   }
 
   public func checkAction(epoch: Int, channelId: String, sessionId: String, attachmentId: String, actorToken: String, requestId: String, request: [String: Any]? = nil) throws {
@@ -477,9 +612,12 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
       lock.unlock(); completion(success)
     }
     scheduleWriteTimeout(Int(timeout)) { [self] in
-      lock.lock(); defer { lock.unlock() }
-      guard !completed else { return }
-      if revision == streamRevision, fence == admission.fence { offline(reason: "picture-write-timeout") }
+      lock.lock()
+      guard !completed else { lock.unlock(); return }
+      let effects: OfflineEffects? = (revision == streamRevision && fence == admission.fence)
+        ? offlineLocked(reason: "picture-write-timeout") : nil
+      lock.unlock()
+      if let effects { performOfflineEffects(effects) }
       finished(false)
     }
     queue.async { [self] in
@@ -547,7 +685,7 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
   }
 
   private func online(_ fence: AuxiliaryFence) -> [String: Any] {
-    ["type": "connection", "state": "online", "fence": fence.fields, "leaseDeadline": admission.leaseDeadline]
+    ["type": "connection", "state": "online", "epoch": admission.epoch, "fence": fence.fields, "leaseDeadline": admission.leaseDeadline]
   }
 
   private func armLease() {
@@ -558,14 +696,24 @@ public final class PhoneBrowserConnection: @unchecked Sendable {
     timer.schedule(deadline: .now() + .milliseconds(Int(max(0, min(86_400_000, deadline - now())))))
     timer.setEventHandler { [weak self] in
       guard let self else { return }
-      lock.lock(); defer { lock.unlock() }
-      if min(admission.leaseDeadline, admission.primaryLeaseDeadline) <= now() { offline(reason: "lease-expired") }
-      else {
+      lock.lock()
+      var effects: OfflineEffects?
+      var capabilityRetire: (epoch: Int, detached: [String])?
+      if min(admission.leaseDeadline, admission.primaryLeaseDeadline) <= now() {
+        effects = offlineLocked(reason: "lease-expired")
+      } else {
         if admission.capabilityDeadline > 0, admission.capabilityDeadline <= now(), let capability = admission.capability {
           admission.revoke(capability)
-          retireChannels(); onRetire(admission.epoch, "capability-expired")
+          let detached = retireChannelsLocked()
+          capabilityRetire = (admission.epoch, detached)
         }
         armLease()
+      }
+      lock.unlock()
+      if let effects { performOfflineEffects(effects) }
+      if let retire = capabilityRetire {
+        for attachment in retire.detached { onDetach(retire.epoch, attachment) }
+        _ = onRetire(retire.epoch, "capability-expired")
       }
     }
     leaseTimer = timer; timer.resume()

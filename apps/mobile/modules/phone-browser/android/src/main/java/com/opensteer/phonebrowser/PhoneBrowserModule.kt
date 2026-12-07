@@ -30,10 +30,29 @@ class PhoneBrowserModule : Module() {
       }
     }
     OnDestroy { browserOwner?.fence("disposed"); main.post { browserOwner?.close(); browserOwner = null }; workers.shutdownNow() }
-    OnActivityEntersBackground { browserOwner?.inactive() }
+    OnActivityEntersForeground { browserOwner?.onActivityResumed() }
+    OnActivityEntersBackground { browserOwner?.onActivityPaused() }
     OnActivityResult { _, result -> browserOwner?.chrome?.pickerResult(result.requestCode, result.resultCode, result.data) }
     Function("fence") { reason: String ->
       try { (browserOwner ?: throw BrowserFailure("browser-unavailable")).fence(reason) } catch (error: BrowserFailure) { throw NativeBrowserException(error.code) }
+    }
+    Function("currentEpoch") {
+      val owner = browserOwner
+      if (owner != null) {
+        owner.currentEpoch()
+      } else {
+        val context = appContext.reactContext
+        if (context != null) {
+          val epoch = com.opensteer.phoneconnection.PhoneConnectionRuntime.get(context).epoch()
+          runCatching { gate.adopt(epoch) }
+          gate.epoch
+        } else {
+          gate.epoch
+        }
+      }
+    }
+    Function("currentLifecycle") {
+      browserOwner?.currentLifecycle()?.toMap()
     }
     AsyncFunction("initialize") { input: InitializeRecord, promise: Promise -> work(promise) { initialize(input) } }
     AsyncFunction("setForeground") { input: ForegroundRecord, promise: Promise -> priority(input, promise) { setForeground(input) } }

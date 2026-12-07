@@ -1,6 +1,7 @@
 package com.opensteer.phonebrowser
 
 import android.os.Process
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -165,14 +166,19 @@ internal class CdpOwner(private val pool: PhoneBrowserPool, private val emit: (M
       if (input.method.startsWith("Target.") || input.method.startsWith("Browser.") || input.method in setOf("Page.startScreencast", "Page.captureScreenshot", "Page.handleJavaScriptDialog", "Page.setWebLifecycleState", "Page.crash")) throw BrowserFailure("unsupported-operation")
       pipe
     }
-    val response = pipe.socket.submit(input.method, JSONObject(input.params), gate=pool.gate, epoch=input.epoch, authorize = { send ->
-      PhoneBrowserNative.authority?.withAttachment(input.epoch, pipe.attachment, input.sessionId) {
-        permits.require(pipe.attachment, input.epoch)
-        if (!pipe.tab.live || pipe.tab.generation != input.generation || pipe.tab.documentId != input.documentId) throw BrowserFailure("stale-document")
-        send()
-      } ?: throw BrowserFailure("forbidden")
-    })
-    val reply = try { response.get(6, TimeUnit.SECONDS) } catch (_: java.util.concurrent.TimeoutException) { throw BrowserFailure("outcome-unknown") }
+    pipe.tab.interactionOrigin.beginRemoteAction(SystemClock.uptimeMillis())
+    val reply = try {
+      val response = pipe.socket.submit(input.method, JSONObject(input.params), gate=pool.gate, epoch=input.epoch, authorize = { send ->
+        PhoneBrowserNative.authority?.withAttachment(input.epoch, pipe.attachment, input.sessionId) {
+          permits.require(pipe.attachment, input.epoch)
+          if (!pipe.tab.live || pipe.tab.generation != input.generation || pipe.tab.documentId != input.documentId) throw BrowserFailure("stale-document")
+          send()
+        } ?: throw BrowserFailure("forbidden")
+      })
+      try { response.get(6, TimeUnit.SECONDS) } catch (_: java.util.concurrent.TimeoutException) { throw BrowserFailure("outcome-unknown") }
+    } finally {
+      pipe.tab.interactionOrigin.endRemoteAction(SystemClock.uptimeMillis())
+    }
     pool.ui(input.epoch) { pool.check(input, true); permits.require(pipe.attachment, input.epoch); PhoneBrowserNative.authority?.requireAttachment(input.epoch, pipe.attachment, input.sessionId, input.tabId) ?: throw BrowserFailure("forbidden") }
     if (reply.has("error")) throw BrowserFailure("cdp-command-failed", reply.getJSONObject("error").optString("message").take(1000))
     return jsonFields(reply.optJSONObject("result") ?: JSONObject())

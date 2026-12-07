@@ -256,7 +256,15 @@ describe("schedules", () => {
     expect(await first).toMatchObject({ kind: "confirmed" });
     f.get.mockRejectedValue(new Error("Read unavailable after acknowledgement"));
     expect(await store.act(summary.id, "resume")).toMatchObject({ kind: "confirmed" });
-    f.dispatch.mockRejectedValueOnce(new Error("Lost acknowledgement"));
+    f.dispatch.mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "internal",
+        status: 500,
+        reason: "transport-timed-out",
+        message: "Lost acknowledgement",
+        retryable: true,
+      }),
+    );
     expect(await store.act(summary.id, "run")).toMatchObject({ kind: "unconfirmed" });
     expect(f.dispatch).toHaveBeenCalledTimes(3);
     f.emit({ network: "offline" });

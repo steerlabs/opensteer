@@ -229,3 +229,65 @@ it("updates native presentation on a microtask without waiting for requestAnimat
   expect(onUnavailable).toHaveBeenCalledTimes(1);
   expect(lastError).toBe("This tab can’t be shown.");
 });
+
+it.each([
+  ["access-ended", "Access to this tab ended."],
+  ["released", ""],
+] as const)(
+  "handles the native presentation's %s close while the watcher reconnects",
+  async (reason, message) => {
+    bridge.present.mockReset();
+    bridge.present.mockImplementation(async () => ({
+      presentationId: DesktopBrowserPresentationIdSchema.parse(crypto.randomUUID()),
+      revision: 0,
+    }));
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      bottom: 600,
+      right: 800,
+      toJSON: () => ({}),
+    });
+    const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001");
+    const surfaceId = BrowserSurfaceIdSchema.parse("page");
+    function Page({ admissionId }: { readonly admissionId?: string }) {
+      const stage = useRef<HTMLDivElement>(null);
+      const native = useNativeBrowserPresentation({
+        active: true,
+        handoff: admissionId ? "admitted" : "pending",
+        admissionId,
+        sessionId,
+        surfaceId,
+        stageRef: stage,
+      });
+      return <div ref={stage}>{native.error}</div>;
+    }
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<Page admissionId="first" />));
+    expect(bridge.present).toHaveBeenCalledOnce();
+    const first = await bridge.present.mock.results[0]!.value;
+    await act(async () => {
+      for (const listener of bridge.listeners)
+        listener({ type: "ended", presentationId: first.presentationId, reason });
+    });
+    expect(container.textContent).toBe(message);
+    expect(bridge.present).toHaveBeenCalledOnce();
+
+    // Desktop represents a 1006 close as a released presentation. The browser
+    // watcher owns the socket retry and reports admission once the Host accepts it.
+    if (reason === "released") {
+      await act(async () => root!.render(<Page />));
+      expect(bridge.present).toHaveBeenCalledOnce();
+      await act(async () => root!.render(<Page admissionId="replacement" />));
+      expect(bridge.present).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toBe("");
+    }
+  },
+);

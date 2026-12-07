@@ -255,6 +255,7 @@ import {
   type PooledBrowserSend,
 } from "../agent-sessions/agent-session-service.js";
 import { browserViewerEditingVersion, browserViewerMessage } from "./browser-viewer-protocol.js";
+import { BrowserRuntimeProtocolFailure } from "./runner-browser-runtime.js";
 import type { ShadowCatalog, ShadowInventory } from "./shadow-comparison.js";
 import { ShadowHostSession, ShadowReader } from "./shadow-host.js";
 import { PasskeyService, type PasskeyViewer } from "./passkey-service.js";
@@ -761,6 +762,7 @@ export interface BrowserUsageCredit {
 }
 
 export interface BrowserRuntimeConnection {
+  readonly attachHandedOff?: boolean;
   readonly initialPage?: InitialPageReady | undefined;
   readonly readyState: number;
   close(code?: number, reason?: string): void;
@@ -773,6 +775,7 @@ export interface BrowserRuntimeConnection {
 }
 
 export interface PersonBrowserReconnect {
+  canReconnect?(): boolean;
   prepare(): Promise<void>;
   ticket(): string;
 }
@@ -804,6 +807,9 @@ export interface BrowserRuntimeTarget {
   readonly popupFollowVersion?: boolean;
   /** The Runtime reads the attach ticket's `actor` claim. */
   readonly actorClaim?: boolean;
+  /** The Runtime enforces the Home navigation policy. */
+  readonly homeAddresses?: boolean;
+  readonly personTransportReattach?: boolean;
   readonly passkeys?: boolean;
   readonly editing?: 1 | 2 | undefined;
   readonly clipboard?: boolean | undefined;
@@ -858,7 +864,7 @@ type BrowserSessionIdentityInput =
   | { readonly fresh: true; readonly profileId?: never };
 
 export type StartBrowserSessionInput = {
-  readonly operationBudget?: { readonly signal: AbortSignal; readonly expiresAt: number };
+  readonly operationBudget?: Pick<BrowserTabOpenBudget, "signal" | "expiresAt" | "initialSocket">;
   readonly initialPageOperationKey?: string;
   readonly sessionId?: BrowserSessionId;
   readonly tabGroupId?: BrowserSessionId;
@@ -1884,6 +1890,7 @@ export class BrowserService {
           creationOrigin:
             origin === "person" && record.opener?.kind === "person" ? "person" : "agent",
           actor: origin,
+          homeAddresses: true,
           access: "read-write",
           pool: { ...fence, end: true },
           identity: { kind: "fresh" },
@@ -2047,6 +2054,7 @@ export class BrowserService {
           creationOrigin:
             origin === "person" && record.opener?.kind === "person" ? "person" : "agent",
           actor: origin,
+          homeAddresses: true,
           access: "read-write",
           reattach: true,
           pool: { ...fence, attachment: attempt },
@@ -3221,7 +3229,14 @@ export class BrowserService {
             }),
       );
     } catch (error) {
+      const interruptedAttach = budget.signal.aborted && budget.initialSocket?.attachHandedOff;
       cancellation.abort(error);
+      if (error instanceof OperationOutcomeUnknown) throw error;
+      if (
+        interruptedAttach &&
+        !(error instanceof OpensteerError && error.reason === "browser-tab-open-failed")
+      )
+        throw new OperationOutcomeUnknown(browserOpenOutcomeUnknownWords);
       // An unanswered page request may still have opened its page; its key recovers it.
       if (
         budget.pageRequested &&
@@ -3611,6 +3626,7 @@ export class BrowserService {
         // a missing response retains its key and uncertain outcome.
         if (
           admitted &&
+          !(error instanceof OperationOutcomeUnknown) &&
           (!budget.pool || !budget.pageRequested) &&
           (admitted.browserStarted || error instanceof BrowserCdpRefusal)
         ) {
@@ -3685,6 +3701,8 @@ export class BrowserService {
         binding.chosenSessionId,
         ownerId,
       );
+      if (!record && binding.browserStarted && binding.outcome.kind === "pending")
+        throw new OperationOutcomeUnknown(browserOpenOutcomeUnknownWords);
       if (!record)
         throw this.#tabOpenRefusal(
           "browser-tab-open-outcome-unknown",
@@ -3704,13 +3722,19 @@ export class BrowserService {
         const send = async () => {
           if (agent) await this.admitAgentBrowser(agent, "read-write", [record]);
           budget.signal.throwIfAborted();
-          this.#requireOpenableSession(record);
           // A submitted initial page cannot be repeated after an uncertain start.
-          if (binding.browserStarted)
+          // When this Host no longer holds the live ready broker, teardown cannot be proved,
+          // so the outcome stays OperationOutcomeUnknown. When the live ready broker is still
+          // held here, throw #tabOpenRefusal so openTab aborts the broker and settles it failed.
+          if (binding.browserStarted) {
+            if (record.state !== "ready" || !this.#brokers.get(record.id)?.live)
+              throw new OperationOutcomeUnknown(browserOpenOutcomeUnknownWords);
             throw this.#tabOpenRefusal(
               "browser-tab-open-outcome-unknown",
               "The original page outcome is unknown. Inspect the browser before opening another page.",
             );
+          }
+          this.#requireOpenableSession(record);
           const broker = this.#brokers.get(record.id);
           if (!broker?.live)
             throw this.#tabOpenRefusal(
@@ -6875,6 +6899,7 @@ export class BrowserService {
           access: "read-write",
           creationOrigin: "agent",
           ...(target.actorClaim || pool ? { actor: "agent" } : {}),
+          homeAddresses: target.homeAddresses === true || pool !== undefined,
           ...(pool
             ? {
                 pool: {
@@ -9833,10 +9858,12 @@ export class BrowserService {
       // runtime reports is about (W1).
       const poolFence = pooled ? pooled.fence() : undefined;
       const poolTarget = poolFence ? { slotId: poolFence.slot, term: poolFence.term } : undefined;
+      const holdsHomeAddresses = target.homeAddresses === true || pooled !== undefined;
       const attachAuthority: Parameters<BrowserAttachTicketSigner["issue"]>[0] = {
         creationOrigin:
           origin === "person" && record.opener?.kind === "person" ? "person" : "agent",
         ...(target.actorClaim || pooled ? { actor: origin === "person" ? "person" : "agent" } : {}),
+        homeAddresses: holdsHomeAddresses,
         ...(poolFence ? { pool: poolFence } : {}),
         access: "read-write",
         ...(target.passkeys && this.#passkeys ? { passkeys: 1 } : {}),
@@ -9886,6 +9913,7 @@ export class BrowserService {
       });
       const correlationId = sessionId;
       let stage = "runtime-connection";
+      let initialPageReady = false;
       const restoredTab = input.initialSurfaceId
         ? await this.#workspaceTabs?.get(input.ownerId, input.initialSurfaceId)
         : null;
@@ -9895,6 +9923,7 @@ export class BrowserService {
         const reconnect =
           attachAuthority.actor === "person" && !pooled
             ? {
+                canReconnect: () => initialPageReady,
                 prepare: async () => {
                   const broker = this.#brokers.get(sessionId);
                   if (!broker) throw new Error("The browser session has ended.");
@@ -9910,6 +9939,7 @@ export class BrowserService {
           poolBudget.browserSend?.submitted();
         }
         socket = withoutDatabaseOperationSignal(() => target.connect(ticket, reconnect));
+        if (input.operationBudget) input.operationBudget.initialSocket = socket;
       } catch (error) {
         await this.#transitionBrowserSession({
           from: ["starting"],
@@ -9936,10 +9966,21 @@ export class BrowserService {
         ownerId: input.ownerId,
         profileId: record.profileId,
       };
+      const validateInitialPage = (hasSurface: (surfaceId: BrowserSurfaceId) => boolean) => {
+        const ready = InitialPageReadySchema.parse(socket.initialPage);
+        if (
+          ready.operationKey !== (input.initialPageOperationKey ?? sessionId) ||
+          ready.navigation !== (initialUrl ? "submitted" : "blank") ||
+          (input.initialSurfaceId !== undefined && ready.surfaceId !== input.initialSurfaceId) ||
+          !hasSurface(ready.surfaceId)
+        )
+          throw unavailable("The browser returned mismatched initial page readiness.");
+        return ready.surfaceId;
+      };
       const broker = withoutDatabaseOperationSignal(
         () =>
           new HostedBrowserBroker({
-            holdsHomeAddresses: target.actorClaim === true || pooled !== undefined,
+            holdsHomeAddresses,
             ...(pooled
               ? {
                   poolAdmission: this.#poolAdmission(pooled),
@@ -10112,6 +10153,13 @@ export class BrowserService {
             },
             sessionId,
             socket,
+            validateInitialReady: (surfaces) => {
+              if (socket.initialPage !== undefined) {
+                validateInitialPage((surfaceId) =>
+                  surfaces.some((surface) => surface.id === surfaceId),
+                );
+              }
+            },
           }),
       );
       this.#brokers.set(sessionId, broker);
@@ -10122,13 +10170,8 @@ export class BrowserService {
           await broker.ready();
           let initialTabId: BrowserSurfaceId | undefined;
           {
-            const ready = InitialPageReadySchema.parse(socket.initialPage);
-            if (
-              ready.operationKey !== (input.initialPageOperationKey ?? sessionId) ||
-              ready.navigation !== (initialUrl ? "submitted" : "blank")
-            )
-              throw unavailable("The browser returned mismatched initial page readiness.");
-            initialTabId = ready.surfaceId;
+            initialTabId = validateInitialPage((surfaceId) => broker.hasSurface(surfaceId));
+            initialPageReady = true;
             poolBudget?.browserSend?.acknowledged();
           }
           await this.#flushTabDescriptors(sessionId);
@@ -10160,7 +10203,12 @@ export class BrowserService {
           }).catch(() => {
             pooled?.stopped();
           });
-          throw browserStartUnavailable(correlationId, stage, error);
+          throw browserStartUnavailable(
+            correlationId,
+            stage,
+            error,
+            initialPageReady || socket.attachHandedOff,
+          );
         }
       };
     };
@@ -11382,6 +11430,7 @@ interface HostedBrowserBrokerOptions {
   readonly stateImport: boolean;
   readonly onState: (state: HostedBrowserSessionState) => Promise<BrowserSessionRecord>;
   readonly onTerminal: () => void | Promise<void>;
+  readonly validateInitialReady?: (surfaces: readonly BrowserSurface[]) => void;
   readonly sessionId: BrowserSessionId;
   readonly socket: BrowserRuntimeConnection;
 }
@@ -11520,6 +11569,9 @@ export class HostedBrowserBroker {
   get tabRestoreVersion(): 1 | undefined {
     return this.#restoreTabs ? 1 : undefined;
   }
+  hasSurface(surfaceId: string): boolean {
+    return this.#surfaces.some((surface) => surface.id === surfaceId);
+  }
   get hasTabChanges(): boolean {
     return (
       this.#dirtyTabs.size > 0 ||
@@ -11561,6 +11613,7 @@ export class HostedBrowserBroker {
   readonly #connectTimeoutMs: number;
   readonly #onState: HostedBrowserBrokerOptions["onState"];
   readonly #onTerminal: () => void | Promise<void>;
+  readonly #validateInitialReady: HostedBrowserBrokerOptions["validateInitialReady"];
   #readyPromise: Promise<void>;
   #reconnectReady: PromiseWithResolvers<void> | null = null;
   readonly #sessionId: BrowserSessionId;
@@ -11723,6 +11776,7 @@ export class HostedBrowserBroker {
     this.#connectTimeoutMs = options.connectTimeoutMs;
     this.#onState = options.onState;
     this.#onTerminal = options.onTerminal;
+    this.#validateInitialReady = options.validateInitialReady;
     this.#sessionId = options.sessionId;
     this.#groupId = options.groupId;
     if (options.restoredIcon)
@@ -12778,13 +12832,12 @@ export class HostedBrowserBroker {
         settled = true;
         clearTimeout(timeout);
         this.#rejectReady = null;
-        reject(error);
+        reject(unconfirmedBrowserOpen(error, this.#socket.attachHandedOff) ?? error);
       };
       this.#rejectReady = abortReady;
       const timeout = setTimeout(() => {
         this.#protocolFailed = true;
-        const error = new Error("Browser Runtime attach timed out.");
-        abortReady(error);
+        abortReady(new Error("Browser Runtime attach timed out."));
         if (this.#socket.readyState === WebSocket.OPEN)
           this.#socket.close(1002, "attach timed out");
       }, this.#connectTimeoutMs);
@@ -13158,6 +13211,7 @@ export class HostedBrowserBroker {
       if (!this.#runtimeReady && !this.#stopping && !this.#detaching) {
         let readyConfirmed = true;
         if (!this.#reconnecting) {
+          this.#validateInitialReady?.(this.#surfaces);
           if (!this.#adoptedFromPool) await this.#sendSavedTabs();
           const updated = await this.#onState("ready");
           readyConfirmed = updated?.state === "ready";
@@ -14863,13 +14917,71 @@ function unavailable(message: string, cause?: unknown): OpensteerError {
   });
 }
 
+const browserOpenOutcomeUnknownWords = "Couldn't confirm that the browser opened.";
+
+function unconfirmedBrowserOpen(
+  cause: unknown,
+  attachHandedOff?: boolean,
+): OperationOutcomeUnknown | undefined {
+  if (cause instanceof OperationOutcomeUnknown) return cause;
+  if (cause instanceof OpensteerError && cause.reason === "outcome-unknown")
+    return new OperationOutcomeUnknown(cause.message);
+  if (attachHandedOff && !(cause instanceof BrowserRuntimeProtocolFailure && cause.correlated))
+    return new OperationOutcomeUnknown(browserOpenOutcomeUnknownWords);
+  return undefined;
+}
+
 function browserStartUnavailable(
   correlationId: string,
   stage: string,
   cause: unknown,
-): OpensteerError {
+  attachHandedOff?: boolean,
+): Error {
   const error = new Error(`Browser Session ${correlationId} failed during ${stage}.`, { cause });
   console.error("browser.session.start.failed", correlationId, stage, error);
+  const unconfirmed = unconfirmedBrowserOpen(cause, attachHandedOff);
+  if (unconfirmed) return unconfirmed;
+  if (
+    cause instanceof OpensteerError &&
+    cause.code === "forbidden" &&
+    !(cause instanceof BrowserRuntimeProtocolFailure)
+  )
+    return cause;
+  if (cause instanceof OpensteerError) {
+    if (cause.code === "runner_offline") return cause;
+    if (
+      cause.reason &&
+      [
+        "runner-unavailable",
+        "target-suspended",
+        "device-offline",
+        "transport-disconnected",
+        "primary-lost",
+        "device-restarting",
+      ].includes(cause.reason)
+    ) {
+      return new OpensteerError({
+        code: "runner_offline",
+        message: cause.message,
+        reason: cause.reason,
+        retryable: true,
+        cause,
+      });
+    }
+    if (cause instanceof BrowserRuntimeProtocolFailure) {
+      if (cause.code === "not_found" && cause.reason === "browser-session-closed") {
+        return cause;
+      }
+      return new OpensteerError({
+        code: "conflict",
+        message: cause.message,
+        reason: cause.reason ?? cause.code,
+        retryable: false,
+        cause,
+      });
+    }
+    return cause;
+  }
   return unavailable("The Browser Runtime could not start this browser.", error);
 }
 
@@ -14898,6 +15010,7 @@ interface BrowserTabOpenBudget {
   readonly browserSend?: PooledBrowserSend;
   openAccessGeneration?: number;
   admitted?: BrowserTabOpenBinding;
+  initialSocket?: BrowserRuntimeConnection;
   pageRequested?: boolean;
   poolWaitingRunnerId?: RunnerId;
   cleanupPoolAbort?: () => void;

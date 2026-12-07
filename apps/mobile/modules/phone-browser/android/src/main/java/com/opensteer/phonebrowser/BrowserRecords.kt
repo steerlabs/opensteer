@@ -62,6 +62,7 @@ class CreateTabRecord : EpochRecord() {
   @Field var url: String? = null
   @Field var navigationId: String? = null
   @Field var restoreFrom: RestoreRecord? = null
+  @Field var adoptLive = false
 }
 class SuspendRecord : TabRef() { @Field var state = "retained" }
 class MountRecord : TabRef() {
@@ -76,8 +77,9 @@ class NavigateRecord : DocumentRef() {
   @Field var url: String? = null
   @Field var ignoreCache = false
   @Field var navigationId: String? = null
+  @Field var channelId: String? = null
 }
-class DialogRecord : DocumentRef() { @Field var dialogId = ""; @Field var accept = false; @Field var promptText: String? = null }
+class DialogRecord : DocumentRef() { @Field var dialogId = ""; @Field var accept = false; @Field var promptText: String? = null; @Field var channelId: String? = null }
 class UploadRecord : DocumentRef() { @Field var chooserId = ""; @Field var stagedFileIds: List<String> = emptyList() }
 class ViewerRecord : DocumentRef() { @Field var channelId = ""; @Field var message: Map<String, Any?> = emptyMap() }
 /** The Host's `media.start` for a live tab: its stream handle, picture budget and least generation. */

@@ -18,9 +18,10 @@ class BrowserTransport(
     /** Opens the Host's `/internal/v1/media` with a ticket as Bearer. */
     openMedia: (String, WebSocketListener) -> WebSocket = { _, _ -> throw Refused("unsupported") },
     schedule: (Long, Runnable) -> () -> Unit = { _, _ -> {} },
+    private val fenceBrowserWithReason: ((Int, String) -> Boolean)? = null,
 ) {
     private data class Channel(var capability: JsonObject, val captures: MutableMap<String, String?> = mutableMapOf(),
-        var claims: JsonObject? = null, var admitted: Boolean = false)
+        var claims: JsonObject? = null, var admitted: Boolean = false, var closing: Boolean = false)
     data class Agent(val channelId: String, val attachmentId: String, val actorToken: String, val sessionId: String)
     private val agents = mutableMapOf<String, Agent>()
     private val channels = mutableMapOf<String, Channel>()
@@ -42,124 +43,187 @@ class BrowserTransport(
         socket = value
         media.activate()
         emit(Wire.fields("type" to JsonPrimitive("connection"), "state" to JsonPrimitive("online"),
+            "epoch" to JsonPrimitive(admission.epoch),
             "fence" to fence.fields, "leaseDeadline" to JsonPrimitive(admission.deadline)))
     }
     fun renew(frame: JsonObject) = synchronized(admission) {
         admission.renew(frame)
         (frame["browserAttachPublicKeys"] as? JsonArray)?.let { tickets.setKeys(it) }
         emit(Wire.fields("type" to JsonPrimitive("connection"), "state" to JsonPrimitive("online"),
+            "epoch" to JsonPrimitive(admission.epoch),
             "fence" to admission.fence!!.fields, "leaseDeadline" to JsonPrimitive(admission.deadline)))
     }
     fun reportOnline() = synchronized(admission) {
         val fence = admission.fence ?: return@synchronized
         admission.requireCurrent(admission.epoch, fence)
         emit(Wire.fields("type" to JsonPrimitive("connection"), "state" to JsonPrimitive("online"),
+            "epoch" to JsonPrimitive(admission.epoch),
             "fence" to fence.fields, "leaseDeadline" to JsonPrimitive(admission.deadline)))
         grantFrame?.let { emit(Wire.fields("type" to JsonPrimitive("relayCommand"), "message" to it)) }
     }
-    fun fence(): Int = synchronized(admission) {
-        finishCapture(false)
+    private data class FenceEffects(
+        val epoch: Int,
+        val reason: String,
+        val detachedAgents: List<String>,
+        val abortedCapture: ((Boolean) -> Unit)?,
+    )
+    private fun takePendingCaptureLocked(): ((Boolean) -> Unit)? {
+        val pending = pendingCapture ?: return null
+        pendingCapture = null
+        return pending.completed
+    }
+    private fun fenceLocked(reason: String): FenceEffects {
+        val aborted = takePendingCaptureLocked()
         val epoch = admission.advance()
         channels.clear()
-        agents.keys.toList().forEach { id -> agents.remove(id); detachBrowser(epoch, id) }
+        val detached = agents.keys.toList()
+        agents.clear()
         tickets.retire()
-        fenceBrowser(epoch)
-        epoch
+        return FenceEffects(epoch, reason, detached, aborted)
     }
-    fun offline(reason: String) = synchronized(admission) {
-        val lost = admission.fence
-        fence()
+    private fun performFenceEffects(effects: FenceEffects): Boolean {
+        effects.abortedCapture?.invoke(false)
+        effects.detachedAgents.forEach { detachBrowser(effects.epoch, it) }
+        return if (fenceBrowserWithReason != null) fenceBrowserWithReason.invoke(effects.epoch, effects.reason)
+        else {
+            fenceBrowser(effects.epoch)
+            true
+        }
+    }
+    fun fence(reason: String = "fenced"): Int {
+        val effects = synchronized(admission) { fenceLocked(reason) }
+        performFenceEffects(effects)
+        return effects.epoch
+    }
+    fun offline(reason: String) {
+        val (effects, fields) = synchronized(admission) {
+            val lost = admission.fence
+            val effects = fenceLocked(reason)
+            admission.release(); tickets.retire(clearKeys = true); socket = null; pendingGrant = null; grantRequest = null; grantFrame = null; revoked = null
+            val fields = linkedMapOf<String, JsonElement>(
+                "type" to JsonPrimitive("connection"),
+                "state" to JsonPrimitive("offline"),
+                "epoch" to JsonPrimitive(effects.epoch),
+                "reason" to JsonPrimitive(reason),
+            )
+            if (lost != null) fields["fence"] = lost.fields
+            effects to fields
+        }
         media.release()
-        admission.release(); tickets.retire(clearKeys = true); socket = null; pendingGrant = null; grantRequest = null; grantFrame = null; revoked = null
-        if (lost != null) emit(Wire.fields("type" to JsonPrimitive("connection"), "state" to JsonPrimitive("offline"),
-            "fence" to lost.fields, "reason" to JsonPrimitive(reason)))
+        val parked = performFenceEffects(effects)
+        fields["parked"] = JsonPrimitive(parked)
+        emit(JsonObject(fields))
     }
-    fun receive(frame: JsonObject) = synchronized(admission) {
-        val fence = Fence.auxiliary(frame)
-        admission.requireCurrent(admission.epoch, fence)
-        var message = frame
-        var authorityHandle: String? = null
-        when (frame.text("type")) {
-            "capability.grant" -> {
-                val lease = frame.obj("lease")
-                Wire.requireThat(lease.text("runtimeId") == tickets.runtimeId, "retired-capability")
-                val reference = admission.checkCapability(lease)
-                val previous = admission.capability
-                if (previous != null && reference != previous) {
-                    val continuing = runCatching { admission.requireCurrent(admission.epoch, fence, previous) }.isSuccess
-                    if (continuing) {
-                        admission.acceptCapability(lease)
-                        channels.values.forEach { it.capability = reference }
-                    } else fence()
+    fun receive(frame: JsonObject) {
+        var mediaTicket: String? = null
+        var fenceEffects: FenceEffects? = null
+        var abortedCapture: ((Boolean) -> Unit)? = null
+        val detachedAgents = mutableListOf<Pair<Int, String>>()
+        var eventToEmit: JsonObject? = null
+        synchronized(admission) {
+            val fence = Fence.auxiliary(frame)
+            admission.requireCurrent(admission.epoch, fence)
+            var message = frame
+            var authorityHandle: String? = null
+            when (frame.text("type")) {
+                "capability.grant" -> {
+                    val lease = frame.obj("lease")
+                    Wire.requireThat(lease.text("runtimeId") == tickets.runtimeId, "retired-capability")
+                    val reference = admission.checkCapability(lease)
+                    val previous = admission.capability
+                    if (previous != null && reference != previous) {
+                        val continuing = runCatching { admission.requireCurrent(admission.epoch, fence, previous) }.isSuccess
+                        if (continuing) {
+                            admission.acceptCapability(lease)
+                            channels.values.forEach { it.capability = reference }
+                        } else fenceEffects = fenceLocked("fenced")
+                    }
+                    pendingGrant = lease; grantRequest = frame.text("requestId"); grantFrame = frame
                 }
-                pendingGrant = lease; grantRequest = frame.text("requestId"); grantFrame = frame
-            }
-            "capability.revoke" -> {
-                admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
-                revoked = frame.obj("capability"); fence()
-            }
-            "browser.attach" -> {
-                admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
-                val channel = frame.text("channelId")
-                Wire.requireThat(!channels.containsKey(channel), "duplicate-channel")
-                val handle = tickets.hold(frame.text("attachTicket", max = 16384), admission.epoch, fence, channel)
-                channels[channel] = Channel(frame.obj("capability"))
-                message = JsonObject((frame - "attachTicket") + ("attachHandle" to JsonPrimitive(handle)))
-            }
-            "browser.client-message" -> {
-                requireChannel(admission.epoch, fence, frame.text("channelId"), frame.obj("capability"))
-                val payload = frame.obj("message")
-                val channelId = frame.text("channelId")
-                val channel = channels.getValue(channelId)
-                when (payload.text("type")) {
-                    "agent.attach" -> {
-                        val claims = channel.claims ?: throw Refused("forbidden")
-                        Wire.requireThat(claims.text("access") == "read-write" && payload.text("sessionId") == claims.text("sessionId") && payload.text("backend") == "cdp", "forbidden")
-                        val agent = Agent(channelId, payload.text("attachmentId"), payload.text("actorToken"), claims.text("sessionId"))
-                        Wire.requireThat(agents[agent.attachmentId]?.let { it != agent } != true, "forbidden")
-                        agents[agent.attachmentId] = agent
-                    }
-                    "agent.detach" -> {
-                        val id = payload.text("attachmentId")
-                        Wire.requireThat(agents[id]?.channelId == channelId, "forbidden")
-                        detachAgent(admission.epoch, id)
-                    }
+                "capability.revoke" -> {
+                    admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
+                    revoked = frame.obj("capability")
+                    fenceEffects = fenceLocked("fenced")
                 }
-                if (payload["type"] == JsonPrimitive("cdp.command")) {
-                    val command = payload.obj("command")
-                    if (command["method"] == JsonPrimitive("Page.captureScreenshot")) {
-                        val channel = channels.getValue(frame.text("channelId"))
-                        Wire.requireThat(channel.captures.size < 32, "capacity")
-                        val requestId = payload.text("requestId")
-                        Wire.requireThat(!channel.captures.containsKey(requestId), "duplicate-capture")
-                        val actor = payload.text("actorToken")
-                        val agent = requireAgent(admission.epoch, channelId, actor, payload.text("attachmentId"))
-                        channel.captures[requestId] = agent.attachmentId
+                "browser.attach" -> {
+                    admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
+                    val channel = frame.text("channelId")
+                    Wire.requireThat(!channels.containsKey(channel), "duplicate-channel")
+                    val handle = tickets.hold(frame.text("attachTicket", max = 16384), admission.epoch, fence, channel)
+                    channels[channel] = Channel(frame.obj("capability"))
+                    message = JsonObject((frame - "attachTicket") + ("attachHandle" to JsonPrimitive(handle)))
+                }
+                "browser.client-message" -> {
+                    requireChannel(admission.epoch, fence, frame.text("channelId"), frame.obj("capability"))
+                    val payload = frame.obj("message")
+                    val channelId = frame.text("channelId")
+                    val channel = channels.getValue(channelId)
+                    when (payload.text("type")) {
+                        "agent.attach" -> {
+                            val claims = channel.claims ?: throw Refused("forbidden")
+                            Wire.requireThat(claims.text("access") == "read-write" && payload.text("sessionId") == claims.text("sessionId") && payload.text("backend") == "cdp", "forbidden")
+                            val agent = Agent(channelId, payload.text("attachmentId"), payload.text("actorToken"), claims.text("sessionId"))
+                            Wire.requireThat(agents[agent.attachmentId]?.let { it != agent } != true, "forbidden")
+                            agents[agent.attachmentId] = agent
+                        }
+                        "agent.detach" -> {
+                            val id = payload.text("attachmentId")
+                            Wire.requireThat(agents[id]?.channelId == channelId, "forbidden")
+                            if (detachAgentLocked(admission.epoch, id)) detachedAgents.add(admission.epoch to id)
+                        }
                     }
-                    if (command["method"] == JsonPrimitive("Opensteer.openTab")) {
-                        val parameters = command["parameters"] as? JsonObject
-                        val ticket = (parameters?.get("operationAuthority") as? JsonPrimitive)?.content
-                        if (ticket != null) {
-                            authorityHandle = tickets.hold(ticket, admission.epoch, fence, frame.text("channelId"))
-                            val sanitized = JsonObject(command + ("parameters" to JsonObject(parameters - "operationAuthority")))
-                            message = JsonObject(frame + ("message" to JsonObject(payload + ("command" to sanitized))))
+                    if (payload["type"] == JsonPrimitive("cdp.command")) {
+                        val command = payload.obj("command")
+                        if (command["method"] == JsonPrimitive("Page.captureScreenshot")) {
+                            val channel = channels.getValue(frame.text("channelId"))
+                            Wire.requireThat(channel.captures.size < 32, "capacity")
+                            val requestId = payload.text("requestId")
+                            Wire.requireThat(!channel.captures.containsKey(requestId), "duplicate-capture")
+                            val actor = payload.text("actorToken")
+                            val agent = requireAgent(admission.epoch, channelId, actor, payload.text("attachmentId"))
+                            channel.captures[requestId] = agent.attachmentId
+                        }
+                        if (command["method"] == JsonPrimitive("Opensteer.openTab")) {
+                            val parameters = command["parameters"] as? JsonObject
+                            val ticket = (parameters?.get("operationAuthority") as? JsonPrimitive)?.content
+                            if (ticket != null) {
+                                authorityHandle = tickets.hold(ticket, admission.epoch, fence, frame.text("channelId"))
+                                val sanitized = JsonObject(command + ("parameters" to JsonObject(parameters - "operationAuthority")))
+                                message = JsonObject(frame + ("message" to JsonObject(payload + ("command" to sanitized))))
+                            }
                         }
                     }
                 }
+                "browser.close" -> {
+                    admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
+                    val channelId = frame.text("channelId")
+                    channels[channelId]?.closing = true
+                    if (pendingCapture?.channelId == channelId) abortedCapture = takePendingCaptureLocked()
+                    tickets.retireChannel(channelId)
+                    agents.values.filter { it.channelId == channelId }.map { it.attachmentId }.forEach { id ->
+                        if (detachAgentLocked(admission.epoch, id)) detachedAgents.add(admission.epoch to id)
+                    }
+                }
+                "browser.profile.delete" -> admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
+                "browser.health.request" -> Unit
+                "browser.media.uplink" -> {
+                    // The ticket is a credential: it opens the media uplink here and never reaches JavaScript.
+                    frame.only(*(fence.fields.keys + setOf("type", "ticket")).toTypedArray())
+                    mediaTicket = frame.text("ticket", max = 16384)
+                }
+                else -> throw Refused("invalid-wire")
             }
-            "browser.close", "browser.profile.delete" -> admission.requireCurrent(admission.epoch, fence, frame.obj("capability"))
-            "browser.health.request" -> Unit
-            "browser.media.uplink" -> {
-                // The ticket is a credential: it opens the media uplink here and never reaches JavaScript.
-                frame.only(*(fence.fields.keys + setOf("type", "ticket")).toTypedArray())
-                media.connect(frame.text("ticket", max = 16384))
-                return@synchronized
+            if (mediaTicket == null) {
+                eventToEmit = JsonObject(linkedMapOf("type" to JsonPrimitive("relayCommand"), "message" to message).apply {
+                    if (authorityHandle != null) put("authorityHandle", JsonPrimitive(authorityHandle))
+                })
             }
-            else -> throw Refused("invalid-wire")
         }
-        emit(JsonObject(linkedMapOf("type" to JsonPrimitive("relayCommand"), "message" to message).apply {
-            if (authorityHandle != null) put("authorityHandle", JsonPrimitive(authorityHandle))
-        }))
+        mediaTicket?.let { media.connect(it); return }
+        abortedCapture?.invoke(false)
+        detachedAgents.forEach { (epoch, id) -> detachBrowser(epoch, id) }
+        fenceEffects?.let(::performFenceEffects)
+        eventToEmit?.let(emit)
     }
     fun verifyAttach(epoch: Int, handle: String): JsonObject = synchronized(admission) {
         val fence = admission.fence ?: throw Refused("retired-stream")
@@ -174,6 +238,7 @@ class BrowserTransport(
         val permit = tickets.commit(handle, epoch, fence, digest, ReplayState.parse(transition, 4096))
         val verified = tickets.permit(permit, epoch, fence)
         val channel = channels[verified.channelId] ?: throw Refused("channel-gone")
+        Wire.requireThat(!channel.closing, "channel-gone")
         val previous = channel.claims
         if (previous != null) {
             val identity = verified.claims.obj("identity")
@@ -211,10 +276,13 @@ class BrowserTransport(
             admission.capability ?: throw Refused("retired-capability"))
         operation()
     }
-    fun viewer(epoch: Int, channelId: String, sessionId: String, control: Boolean): String = withChannel(epoch, channelId) {
+    fun viewer(epoch: Int, channelId: String, sessionId: String, control: Boolean): String = withViewer(epoch, channelId, sessionId, control) {
+        channels.getValue(channelId).claims!!.text("subject")
+    }
+    fun <Result> withViewer(epoch: Int, channelId: String, sessionId: String, control: Boolean, operation: () -> Result): Result = withChannel(epoch, channelId) {
         val claims = channels.getValue(channelId).claims ?: throw Refused("forbidden")
         Wire.requireThat(claims.text("sessionId") == sessionId && (!control || claims.text("access") == "read-write"), "forbidden")
-        claims.text("subject")
+        operation()
     }
     fun requireAgent(epoch: Int, channelId: String, actorToken: String, attachmentId: String): Agent = withChannel(epoch, channelId) {
         val agent = agents[attachmentId] ?: throw Refused("forbidden")
@@ -228,11 +296,15 @@ class BrowserTransport(
             agent
         }
     }
-    fun detachAgent(epoch: Int, attachmentId: String) = synchronized(admission) {
+    private fun detachAgentLocked(epoch: Int, attachmentId: String): Boolean {
         admission.requireCurrent(epoch, admission.fence ?: throw Refused("retired-stream"), admission.capability ?: throw Refused("retired-capability"))
-        if (agents.remove(attachmentId) != null) detachBrowser(epoch, attachmentId)
+        val removed = agents.remove(attachmentId) != null
         channels.values.forEach { channel -> channel.captures.entries.removeAll { it.value == attachmentId } }
-        Unit
+        return removed
+    }
+    fun detachAgent(epoch: Int, attachmentId: String) {
+        val removed = synchronized(admission) { detachAgentLocked(epoch, attachmentId) }
+        if (removed) detachBrowser(epoch, attachmentId)
     }
     fun <Result> withAttachment(epoch: Int, attachmentId: String, sessionId: String, operation: () -> Result): Result = synchronized(admission) {
         requireAttachment(epoch, attachmentId, sessionId)
@@ -264,11 +336,16 @@ class BrowserTransport(
         Wire.requireThat(encoded.toByteArray(Charsets.UTF_8).size <= 16 * 1024 * 1024, "invalid-wire")
         Wire.requireThat(socket?.send(encoded) == true, "stream-gone")
     }
-    fun closeChannel(epoch: Int, channelId: String) = synchronized(admission) {
-        admission.requireCurrent(epoch, admission.fence ?: throw Refused("retired-stream"), admission.capability ?: throw Refused("retired-capability"))
-        if (pendingCapture?.channelId == channelId) finishCapture(false)
-        channels.remove(channelId); tickets.retireChannel(channelId)
-        agents.values.filter { it.channelId == channelId }.map { it.attachmentId }.forEach { detachAgent(epoch, it) }
+    fun closeChannel(epoch: Int, channelId: String) {
+        val (aborted, detached) = synchronized(admission) {
+            admission.requireCurrent(epoch, admission.fence ?: throw Refused("retired-stream"), admission.capability ?: throw Refused("retired-capability"))
+            val aborted = if (pendingCapture?.channelId == channelId) takePendingCaptureLocked() else null
+            channels.remove(channelId); tickets.retireChannel(channelId)
+            val detached = agents.values.filter { it.channelId == channelId }.map { it.attachmentId }.filter { detachAgentLocked(epoch, it) }
+            aborted to detached
+        }
+        aborted?.invoke(false)
+        detached.forEach { detachBrowser(epoch, it) }
     }
     /** Whether an agent's capture result could be written now: none pending and the socket drained. */
     fun captureWritable(epoch: Int, channelId: String): Boolean = synchronized(admission) {
@@ -345,7 +422,7 @@ class BrowserTransport(
     private fun requireChannel(epoch: Int, fence: Fence, channelId: String, capability: JsonObject): Channel {
         admission.requireCurrent(epoch, fence, capability)
         val channel = channels[channelId] ?: throw Refused("channel-gone")
-        Wire.requireThat(channel.admitted && channel.capability == capability, "retired-capability")
+        Wire.requireThat(channel.admitted && !channel.closing && channel.capability == capability, "retired-capability")
         return channel
     }
 }

@@ -881,13 +881,6 @@ export interface HostSnapshot {
    * then sends every session's state again).
    */
   readonly agentLiveWork?: Readonly<Record<string, import("@opensteer/core").AgentLiveWork>>;
-  /**
-   * Witnessed MCP activity across all connected-agent tools, by connection id (`host.connected-agent-activity`).
-   * Kept in the Home's memory only and dropped as each socket attaches.
-   */
-  readonly connectedAgentActivity?: Readonly<
-    Record<string, import("@opensteer/core").ConnectedAgentActivity>
-  >;
   readonly savedViewReadiness?: SavedViewReadiness;
   /**
    * Per conversation this client shows, whether its browser usage has been

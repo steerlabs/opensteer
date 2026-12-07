@@ -451,7 +451,9 @@ class SessionConnectionController implements ConnectionController {
         issue:
           accessLost && failure.code !== "unauthorized"
             ? { code: "access-lost" }
-            : issue?.code === "unconfirmed" || issue?.code === "rejected"
+            : issue?.code === "unconfirmed" ||
+                issue?.code === "rejected" ||
+                issue?.code === "action-failed"
               ? { code: "open-failed" }
               : issue,
         ...(accessLost ? { scope: null } : {}),

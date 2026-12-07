@@ -1534,6 +1534,13 @@ export const RunnerBrowserModuleSchema = z
       .positive()
       .transform((version) => (version === 1 ? version : undefined))
       .optional(),
+    /** Person tabs can reattach after an interrupted transport, including on the same boot. */
+    personTransportReattach: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? (1 as const) : undefined))
+      .optional(),
     /**
      * Its pages can offer and fill a person's saved logins, and from 2 offer
      * to save one the person typed (`person-fill.ts`).

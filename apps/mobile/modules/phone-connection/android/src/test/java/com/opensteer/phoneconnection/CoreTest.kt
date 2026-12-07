@@ -28,8 +28,153 @@ class CoreTest {
     }
     @Test fun `native browser descriptor is the one JavaScript writes`() {
         val android = vector("phone-descriptors").obj("android")
-        assertEquals(android.obj("browser"), BrowserDescriptor.from(android.obj("qualification")))
+        val produced = BrowserDescriptor.from(android.obj("qualification"))
+        assertEquals(android.obj("browser"), produced)
+        assertEquals(JsonPrimitive(1), produced["actorClaim"])
+        assertEquals(JsonPrimitive(1), produced["personTransportReattach"])
         refused("unsupported") { BrowserDescriptor.from(JsonObject(android.obj("qualification") + ("sharedControl" to JsonPrimitive(false)))) }
+    }
+    @Test fun `native ticket verifier accepts valid actor and reattach claims and rejects invalid ones`() {
+        val vector = vector("attach-tickets")
+        val base = vector.obj("claims")
+        val now = vector.number("now")
+        val runtimeId = vector.text("runtimeId")
+        val keyPair = org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator().apply {
+            init(org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters(java.security.SecureRandom()))
+        }.generateKeyPair()
+        val privateKey = keyPair.private as org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+        val publicKey = keyPair.public as org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+        val keys = mapOf("k1" to publicKey)
+        fun sign(claims: JsonObject): String {
+            val header = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"alg":"EdDSA","kid":"k1","typ":"opensteer-browser-attach+jwt"}""".toByteArray())
+            val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toString().toByteArray())
+            val body = "$header.$payload"
+            val signer = org.bouncycastle.crypto.signers.Ed25519Signer().apply { init(true, privateKey); update(body.toByteArray(), 0, body.length) }
+            val sig = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(signer.generateSignature())
+            return "$body.$sig"
+        }
+        for (actor in listOf("person", "agent")) {
+            val valid = JsonObject(base + mapOf("actor" to JsonPrimitive(actor), "reattach" to JsonPrimitive(true)))
+            assertEquals(valid, AttachTickets.verifyToken(sign(valid), runtimeId, now, keys))
+        }
+        for (patch in listOf(
+            mapOf("reattach" to JsonPrimitive(false)),
+            mapOf("reattach" to JsonPrimitive(1)),
+            mapOf("reattach" to JsonPrimitive("true")),
+            mapOf("actor" to JsonPrimitive("other")),
+            mapOf("actor" to JsonPrimitive(1)),
+            mapOf("actor" to Wire.fields("kind" to JsonPrimitive("person"))),
+        )) {
+            refused("invalid-ticket") { AttachTickets.verifyToken(sign(JsonObject(base + patch)), runtimeId, now, keys) }
+        }
+    }
+    @Test fun `realistic Host-signed phone attach ticket passes and unexpected homeAddresses is rejected`() {
+        val vector = vector("attach-tickets")
+        val now = vector.number("now")
+        val runtimeId = vector.text("runtimeId")
+        val keyPair = org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator().apply {
+            init(org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters(java.security.SecureRandom()))
+        }.generateKeyPair()
+        val privateKey = keyPair.private as org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+        val publicKey = keyPair.public as org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+        val keys = mapOf("host-k1" to publicKey)
+        fun sign(claims: JsonObject): String {
+            val header = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"alg":"EdDSA","kid":"host-k1","typ":"opensteer-browser-attach+jwt"}""".toByteArray())
+            val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toString().toByteArray())
+            val body = "$header.$payload"
+            val signer = org.bouncycastle.crypto.signers.Ed25519Signer().apply { init(true, privateKey); update(body.toByteArray(), 0, body.length) }
+            val sig = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(signer.generateSignature())
+            return "$body.$sig"
+        }
+        val realistic = Wire.fields(
+            "audience" to JsonPrimitive("opensteer-browser-runtime"),
+            "wireVersion" to JsonPrimitive(2),
+            "runtimeId" to JsonPrimitive(runtimeId),
+            "sessionId" to JsonPrimitive("bsn_11111111-1111-4111-8111-111111111111"),
+            "subject" to JsonPrimitive("usr_person"),
+            "access" to JsonPrimitive("read-write"),
+            "creationOrigin" to JsonPrimitive("person"),
+            "actor" to JsonPrimitive("person"),
+            "reattach" to JsonPrimitive(true),
+            "nonce" to JsonPrimitive("host-signed-phone-reattach-nonce-01"),
+            "issuedAt" to JsonPrimitive("2026-11-09T12:00:00.000Z"),
+            "expiresAt" to JsonPrimitive("2026-11-09T12:01:00.000Z"),
+            "operationExpiresAt" to JsonPrimitive("2026-11-09T12:00:20.000Z"),
+            "remainingBudgetMs" to JsonPrimitive(15000),
+            "passkeys" to JsonPrimitive(1),
+            "navigationVersion" to JsonPrimitive(1),
+            "navigationAttributionVersion" to JsonPrimitive(1),
+            "editingVersion" to JsonPrimitive(2),
+            "clipboard" to JsonPrimitive(true),
+            "basicInput" to JsonPrimitive(1),
+            "surfaceState" to JsonPrimitive(1),
+            "tabRestoreVersion" to JsonPrimitive(1),
+            "popupFollowVersion" to JsonPrimitive(1),
+            "initialSurfaceId" to JsonPrimitive("tab-main"),
+            "viewport" to Wire.fields("width" to JsonPrimitive(412), "height" to JsonPrimitive(915)),
+            "initialNavigation" to Wire.fields("operationKey" to JsonPrimitive("open"), "url" to JsonPrimitive("https://example.test/home")),
+            "identity" to Wire.fields(
+                "kind" to JsonPrimitive("profile-local"),
+                "binding" to Wire.fields(
+                    "version" to JsonPrimitive(1),
+                    "deploymentId" to JsonPrimitive("dep_11111111-1111-4111-8111-111111111111"),
+                    "runnerId" to JsonPrimitive("rnr_11111111-1111-4111-8111-111111111111"),
+                    "storageInstanceId" to JsonPrimitive("11111111-1111-4111-8111-111111111111"),
+                    "profileId" to JsonPrimitive("bpr_11111111-1111-4111-8111-111111111111"),
+                    "bindingId" to JsonPrimitive("11111111-1111-4111-8111-111111111111"),
+                    "engine" to JsonPrimitive("android-webview"),
+                ),
+                "initialized" to JsonPrimitive(true),
+                "readyUrl" to JsonPrimitive("https://example.test/"),
+            ),
+        )
+        val verified = AttachTickets.verifyToken(sign(realistic), runtimeId, now, keys)
+        assertEquals(JsonPrimitive("person"), verified["actor"])
+        assertEquals(JsonPrimitive(true), verified["reattach"])
+        assertFalse(verified.containsKey("homeAddresses"))
+
+        val withUnexpected = JsonObject(realistic + ("homeAddresses" to JsonArray(listOf(JsonPrimitive("https://host.example.test")))))
+        refused("invalid-wire") { AttachTickets.verifyToken(sign(withUnexpected), runtimeId, now, keys) }
+    }
+    @Test fun `cold-starting enrolled Android phone in foreground connects immediately after qualification`() {
+        val readiness = ConnectionReadiness()
+        // Cold start in foreground before browser qualification completes.
+        readiness.setActivityForeground(true)
+        assertTrue(readiness.setForeground(true))
+        assertFalse(
+            "Cannot connect before browser qualification finishes",
+            readiness.canConnect(
+                enrolledState = "enrolled",
+                leaveRequested = false,
+                hasPrimary = false,
+                hasTransport = true,
+                browserQualified = false,
+            ),
+        )
+        // Once browser qualification succeeds while Activity is still resumed, connect immediately
+        // without requiring an extra pause/resume cycle.
+        assertTrue(readiness.onBrowserQualified())
+        assertTrue(
+            readiness.canConnect(
+                enrolledState = "enrolled",
+                leaveRequested = false,
+                hasPrimary = false,
+                hasTransport = true,
+                browserQualified = true,
+            ),
+        )
+        // If Activity moved to background before qualification finished, do not connect.
+        assertTrue(readiness.setActivityForeground(false))
+        assertFalse(readiness.onBrowserQualified())
+        assertFalse(
+            readiness.canConnect(
+                enrolledState = "enrolled",
+                leaveRequested = false,
+                hasPrimary = false,
+                hasTransport = true,
+                browserQualified = true,
+            ),
+        )
     }
     @Test fun `native auxiliary state consumes shared fences and refuses expired equal fences`() {
         val vector = vector("fences")

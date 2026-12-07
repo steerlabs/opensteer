@@ -94,7 +94,6 @@ vi.mock("./waiting-questions.js", () => ({
   ),
 }));
 
-const { ConnectedAgentsSection } = await import("../sidebar/connected-agents-section.js");
 const { AgentSessionPane, useSessionTask } = await import("./agent-session.js");
 const { sessionTaskOf } = await import("./agent-session-model.js");
 const { sessionActingIn } = await import("@opensteer/client/host");
@@ -282,14 +281,6 @@ testUnsentSessionStops(
     await act(async () => stop.click());
   },
   {
-    "phone drawer": async () => {
-      const client = seeded({ livePanel: "one" });
-      const shown = mountMobile();
-      await act(async () =>
-        root!.render(<ConnectedAgentsSection host={client} onOpen={vi.fn()} />),
-      );
-      return { client, shown, stop: button(shown, "Stop ChatGPT") };
-    },
     "phone task": async () => {
       const client = seeded({ livePanel: "one" });
       const shown = await render(client, mockAgentWorkThreads.shopping);
@@ -297,93 +288,3 @@ testUnsentSessionStops(
     },
   },
 );
-
-describe("witnessed activity in the phone's Connected agents", () => {
-  const activity = (
-    connectionId: string,
-    label: string,
-    items: readonly {
-      readonly key: string;
-      readonly summary: string;
-      readonly destination:
-        | { readonly kind: "task"; readonly threadId: string }
-        | { readonly kind: "agent"; readonly connectionId: string };
-    }[],
-  ) => ({
-    connectionId,
-    agent: { id: connectionId, label, clientName: label },
-    items: items.map((item) => ({
-      ...item,
-      tool: "opensteer_task_read",
-      inFlight: false,
-      lastActivityAt: new Date().toISOString(),
-      destination: item.destination as never,
-    })),
-  });
-
-  it("lists a quiet session's task once, opens only a task, and tells two connections apart", async () => {
-    const connections = mockConnectedAgents("seeded").connections;
-    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000 - 120_000).toISOString();
-    const [first, second] = connections;
-    host = new MockHostClient({
-      latencyMs: 0,
-      connections: connections.map((row) =>
-        row.id === first!.id
-          ? { ...row, createdAt: ago(1) }
-          : row.id === second!.id
-            ? { ...row, createdAt: ago(2) }
-            : row,
-      ),
-    });
-    host.mockAgentWork({ livePanel: "one" });
-    const client = host;
-    const shopping = mockAgentWorkThreads.shopping;
-    // Its session is open and quiet: the phone lists it as that session.
-    client.mockAgentLiveWork(shopping, { acting: false, operations: [] });
-    const elsewhere = mockAgentWorkThreads.working;
-    client.mockConnectedAgentActivity([
-      activity(first!.id, "Claude Code", [
-        {
-          key: `task:${shopping}`,
-          summary: "Read “Shopping”",
-          destination: { kind: "task", threadId: shopping },
-        },
-        {
-          key: `task:${elsewhere}`,
-          summary: "Read “Working”",
-          destination: { kind: "task", threadId: elsewhere },
-        },
-      ]),
-      activity(second!.id, "Claude Code", [
-        {
-          key: "home:inspect",
-          summary: "Read settings",
-          destination: { kind: "agent", connectionId: second!.id },
-        },
-      ]),
-    ]);
-    const onOpen = vi.fn();
-    const shown = mountMobile();
-    await act(async () => root!.render(<ConnectedAgentsSection host={client} onOpen={onOpen} />));
-    await vi.waitFor(() => {
-      expect(shown.textContent).toContain("Connected 1h ago");
-      expect(shown.textContent).toContain("Connected 2h ago");
-    });
-    // The quiet session is listed, by its own agent; its task is not listed again as activity.
-    expect(button(shown, "Watch ChatGPT")).toBeDefined();
-    expect(shown.textContent).not.toContain("Read “Shopping”");
-    const opens = [...shown.querySelectorAll("button")].find((entry) =>
-      entry.textContent?.includes("Read “Working”"),
-    );
-    expect(opens).toBeDefined();
-    await act(async () => opens!.click());
-    expect(onOpen).toHaveBeenCalledWith(elsewhere);
-    // About the agent alone: shown, and not a button, since a tap would open nothing.
-    expect(shown.textContent).toContain("Read settings");
-    expect(
-      [...shown.querySelectorAll("button")].some((entry) =>
-        entry.textContent?.includes("Read settings"),
-      ),
-    ).toBe(false);
-  });
-});

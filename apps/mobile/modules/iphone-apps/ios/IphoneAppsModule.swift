@@ -227,30 +227,12 @@ public final class IphoneAppsModule: Module {
 }
 
 public final class IphoneAppsAppDelegateSubscriber: ExpoAppDelegateSubscriber {
-  private var observations: [NSObjectProtocol] = []
   public func application(_ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
     if #available(iOS 17, *) {
-      _ = IphoneExecutorRuntime.shared
-      for (name, action) in [
-        (UIApplication.didBecomeActiveNotification, 0),
-        (UIApplication.didEnterBackgroundNotification, 1),
-        (UIApplication.willEnterForegroundNotification, 2),
-        (UIApplication.willTerminateNotification, 3),
-        (UIApplication.willResignActiveNotification, 4),
-      ] {
-        observations.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-          switch action {
-          case 0: IphoneExecutorRuntime.shared.becameActive()
-          case 1: IphoneExecutorRuntime.shared.enteredBackground()
-          case 2: break // didBecomeActive replaces the transport generation.
-          case 4: IphoneExecutorRuntime.shared.browserBecameInactive()
-          default: IphoneExecutorRuntime.shared.terminate()
-          }
-        })
-      }
+      IphoneLifecycleMonitor.shared.install()
+      IphoneExecutorRuntime.shared.startLifecycle()
     }
     return true
   }
-  deinit { for observer in observations { NotificationCenter.default.removeObserver(observer) } }
 }

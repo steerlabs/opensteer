@@ -61,11 +61,12 @@ vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
+vi.mock("../screens/external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
+vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
-vi.mock("./connected-agents-section.js", () => ({ ConnectedAgentsSection: () => null }));
 vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../threads/deployment-mark.js", () => ({ DeploymentMarkView: () => null }));
@@ -159,6 +160,7 @@ function actions(): Actions {
     onHome: vi.fn(),
     onOpenDone: vi.fn(),
     onOpenNeedsYou: vi.fn(),
+    onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
     onOpenTask: vi.fn(),
     onSearch: vi.fn(),
@@ -307,12 +309,29 @@ describe("the Home's row at the foot", () => {
   });
 });
 
-describe("the Needs-you pill", () => {
+describe("the Needs-you row above Tasks", () => {
   it("says it opens everything that needs the reader, and opens that list", async () => {
     const { actions: chosen, container } = await panel({ needsYou: 3 });
-    const pill = control(container, /^3 tasks need you$/u);
-    expect(pill.dataset["hint"]).toBe("Opens everything that needs you");
-    act(() => pill.click());
+    const row = control(container, /^3 need you$/u);
+    expect(row.dataset["hint"]).toBe("Opens everything that needs you");
+    act(() => row.click());
     expect(chosen.onOpenNeedsYou).toHaveBeenCalledWith("dep_1");
+  });
+
+  it("is not drawn while nothing needs the reader", async () => {
+    const { container } = await panel({ needsYou: 0 });
+    expect(
+      [...container.querySelectorAll("button")].some((button) =>
+        /need you/u.test(button.getAttribute("aria-label") ?? ""),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("the Agents button", () => {
+  it("opens this Home's connected agents from the drawer's head", async () => {
+    const { actions: chosen, container } = await panel();
+    act(() => control(container, /^Agents$/u).click());
+    expect(chosen.onAgents).toHaveBeenCalledWith("dep_1");
   });
 });

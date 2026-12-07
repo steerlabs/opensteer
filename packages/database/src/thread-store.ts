@@ -601,6 +601,8 @@ export async function listThreadsForOwner(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   limit = 10_000,
+  /** `nativeOnly` leaves out connected agents' session tasks (`worker` external). */
+  options: { readonly nativeOnly?: boolean } = {},
 ): Promise<readonly Thread[]> {
   await requirePersonalOwner(database, ownerId);
   const rows = await database
@@ -612,6 +614,7 @@ export async function listThreadsForOwner(
       threadProviderSessionSelection,
       threadContinuationIdentitySelection,
     ])
+    .$if(options.nativeOnly === true, (query) => query.where("threads.worker", "=", "native"))
     .orderBy("threads.updatedAt", "desc")
     .limit(boundedLimit(limit, 10_000))
     .execute();

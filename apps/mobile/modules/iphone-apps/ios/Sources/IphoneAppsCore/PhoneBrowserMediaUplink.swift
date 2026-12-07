@@ -33,6 +33,7 @@ public final class PhoneBrowserMediaUplink: @unchecked Sendable {
   private var active = false
   private var socket: PhoneBrowserMediaSocket?
   private var connected = false
+  private var sessionGeneration = 0
   private var generation = 0
   private var attempts = 0
   private var buffered = 0
@@ -59,13 +60,31 @@ public final class PhoneBrowserMediaUplink: @unchecked Sendable {
   public var isConnected: Bool { lock.lock(); defer { lock.unlock() }; return connected }
 
   /// The browser module stream is up: the tickets it brings open the uplink.
-  public func activate() {
-    lock.lock(); active = true; attempts = 0; lock.unlock()
+  public func activate(generation session: Int? = nil) {
+    lock.lock()
+    var previous: PhoneBrowserMediaSocket?
+    if let session {
+      guard session >= sessionGeneration else { lock.unlock(); return }
+      if session > sessionGeneration {
+        sessionGeneration = session
+        generation += 1
+        cancelTimers()
+        previous = takeSocket()
+      }
+    }
+    active = true
+    attempts = 0
+    lock.unlock()
+    previous?.close()
   }
 
   /// The module stream ended: the uplink closes and asks for nothing until the next one.
-  public func release() {
+  public func release(generation session: Int? = nil) {
     lock.lock()
+    if let session {
+      guard session >= sessionGeneration else { lock.unlock(); return }
+      sessionGeneration = session
+    }
     active = false
     generation += 1
     cancelTimers()
@@ -75,17 +94,29 @@ public final class PhoneBrowserMediaUplink: @unchecked Sendable {
   }
 
   /// Opens the uplink with a fresh single-use ticket, replacing any open one.
-  public func connect(ticket: String) {
+  public func connect(ticket: String, generation session: Int? = nil, opener: ((String) -> PhoneBrowserMediaSocket?)? = nil) {
     lock.lock()
+    if let session {
+      guard session == sessionGeneration else { lock.unlock(); return }
+    }
     guard active else { lock.unlock(); return }
     generation += 1
     let current = generation
     cancelTimers()
     let previous = takeSocket()
-    let next = open(ticket)
-    socket = next
     lock.unlock()
     previous?.close()
+    // Outside `lock`: opening the socket may take the connection lock.
+    // A generation-tagged ticket must use only its stream's captured opener (never re-read a replacement stream's).
+    let next = session != nil ? opener?(ticket) : (opener ?? open)(ticket)
+    lock.lock()
+    guard active, current == generation, session == nil || session == sessionGeneration else {
+      lock.unlock()
+      next?.close()
+      return
+    }
+    socket = next
+    lock.unlock()
     guard let next else { lost(current); return }
     next.start(opened: { [weak self] in self?.opened(current) },
       received: { [weak self] record in self?.received(record, current) },

@@ -76,7 +76,8 @@ import { useConnectionDot } from "./connection-shell.js";
 import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
-import { ConnectedAgentsNow } from "./connected-agents-now.js";
+import { AgentsMenu } from "./agents-menu.js";
+import { NeedsYouStrip } from "./needs-you-strip.js";
 import { createPortal } from "react-dom";
 import { fromLivePage } from "../ui-utils.js";
 import { useToast } from "./toast.js";
@@ -449,7 +450,6 @@ export function Sidebar({
   );
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
   const needsYouPage = useHostSelector(hostClient, (current) => current.needsYou);
-  const needsYouCount = needsYouPage?.count ?? 0;
   const openNeedsYou = useCallback(() => setNeedsYouOpen(true), []);
   const handledNeedsYouNotification = useRef<string | null>(null);
   useEffect(() => {
@@ -731,6 +731,7 @@ export function Sidebar({
       ) : null}
       <div className="sidebar__header">
         <h1 className="sidebar__title">Opensteer</h1>
+        <AgentsMenu client={hostClient} onNavigate={onCloseMobile} />
         <VoiceButton onOpen={openVoice} />
         <button
           aria-expanded={searching}
@@ -766,10 +767,6 @@ export function Sidebar({
         )}
       </div>
 
-      {!collapsed && (!mobile || mobileOpen) ? (
-        <ConnectedAgentsNow hostClient={hostClient} onNavigate={onCloseMobile} />
-      ) : null}
-
       <SidebarSearch
         badges={presentations.badges}
         fallbackFocusRef={searchButtonRef}
@@ -793,6 +790,7 @@ export function Sidebar({
         shownPlaceKey={shownPlaceKey}
         sources={searchSources}
       >
+        <NeedsYouStrip client={hostClient} onOpen={openNeedsYou} />
         <section
           aria-labelledby="sidebar-tasks"
           className="side-section side-section--tasks"
@@ -823,20 +821,6 @@ export function Sidebar({
                 <h2 className="side-head__title" id="sidebar-tasks">
                   Tasks
                 </h2>
-                {needsYouCount > 0 ? (
-                  <button
-                    aria-label={`${needsYouCount} need you. Open Needs you`}
-                    className="side-needs"
-                    onClick={openNeedsYou}
-                    title="Open Needs you"
-                    type="button"
-                  >
-                    <span aria-hidden className="side-needs__bang">
-                      !
-                    </span>
-                    <span aria-hidden>{needsYouCount}</span>
-                  </button>
-                ) : null}
                 <button
                   aria-label="New task"
                   className="icon-btn icon-btn--small side-head__action"

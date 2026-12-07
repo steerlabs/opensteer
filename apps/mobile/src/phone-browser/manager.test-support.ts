@@ -44,7 +44,6 @@ export async function setup(
   });
   managers.push(manager);
   await manager.initialize();
-  await manager.setForeground(true);
   await native.emit({
     type: "connection",
     state: "online",
@@ -235,6 +234,35 @@ export async function setup(
       },
     });
   };
+  const disconnect = (epoch?: number, options?: { reason?: string; parked?: boolean }) =>
+    native.emit({
+      type: "connection",
+      state: "offline",
+      reason: options?.reason ?? "network-lost",
+      parked: options?.parked ?? false,
+      fence: { ...fence },
+      ...(epoch === undefined ? {} : { epoch }),
+    });
+  const connect = async (epoch?: number) => {
+    fence.connectionGeneration++;
+    await native.emit({
+      type: "connection",
+      state: "online",
+      fence,
+      leaseDeadline: clock.now() + 60_000,
+      ...(epoch === undefined ? {} : { epoch }),
+    });
+    lease = {
+      ...lease,
+      capabilityGeneration: lease.capabilityGeneration + 1,
+      capabilityLeaseId: BrowserCapabilityLeaseSchema.parse({
+        ...lease,
+        capabilityLeaseId: `bcl_${uuid()}`,
+      }).capabilityLeaseId,
+    };
+    await relay({ ...fence, requestId: uuid(), type: "capability.grant", lease });
+  };
+
   return {
     deploymentId,
     native,
@@ -271,30 +299,11 @@ export async function setup(
       };
       await relay({ ...fence, type: "capability.grant", requestId: uuid(), lease });
     },
+    disconnect,
+    connect,
     reconnect: async (patch: Record<string, unknown> = {}) => {
-      await native.emit({
-        type: "connection",
-        state: "offline",
-        reason: "network-lost",
-        fence: { ...fence },
-      });
-      fence.connectionGeneration++;
-      await native.emit({
-        type: "connection",
-        state: "online",
-        fence,
-        leaseDeadline: clock.now() + 60_000,
-      });
-      lease = {
-        ...lease,
-        capabilityGeneration: lease.capabilityGeneration + 1,
-        capabilityLeaseId: BrowserCapabilityLeaseSchema.parse({
-          ...lease,
-          capabilityLeaseId: `bcl_${uuid()}`,
-        }).capabilityLeaseId,
-      };
-      await relay({ ...fence, requestId: uuid(), type: "capability.grant", lease });
-      channelId = BrowserChannelIdSchema.parse(`bch_${uuid()}`);
+      await disconnect();
+      await connect();
       await attach(patch);
     },
     currentEnvelope: () => ({ ...fence, capability: capability(), channelId }),

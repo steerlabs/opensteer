@@ -649,12 +649,14 @@ export class DesktopBrowserPresentationManager {
       authority.sockets.size
     )
       return;
+    const code = event.code;
+    const accessEnded = code !== undefined && code >= 4000 && code < 5000;
     for (const presentation of this.#presentations.values())
       if (
         presentation.owner.contents.id === event.ownerId &&
         presentation.sessionId === event.sessionId
       )
-        this.#end(presentation, "access-ended");
+        this.#end(presentation, accessEnded ? "access-ended" : "released");
   }
 
   #swap(presentation: Presentation, surfaceId: BrowserSurfaceId): void {
