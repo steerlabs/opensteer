@@ -922,7 +922,7 @@ export class ServerPart {
         throw unknown("The computer did not confirm the plugin server started.");
     } catch (error) {
       if (error instanceof OperationOutcomeUnknown) {
-        await store.fenceAttempt(attempt, submitted && !input ? "preserve" : "stop");
+        await store.fenceAttempt(attempt, submitted ? "preserve" : "stop");
         if (!submitted) await this.#confirmAttempt(attempt);
         throw error;
       }
