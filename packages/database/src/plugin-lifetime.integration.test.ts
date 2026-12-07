@@ -75,7 +75,8 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
         descriptor: server,
       });
     const staged = await stage(pluginId);
-    expect(staged.port).toBeGreaterThan(0);
+    expect(staged.port).toBeGreaterThanOrEqual(49_152);
+    expect(staged.port).toBeLessThanOrEqual(65_535);
     const otherStage = await stage(other.pluginId);
     expect(otherStage.port).not.toBe(staged.port);
     const commit = (generation: number) =>
@@ -143,7 +144,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
     expect(cards).toEqual([
       expect.objectContaining({
         id: projection.id,
-        pluginId: pluginId,
+        pluginId,
         version: 3,
         view: { title: "Budget 3" },
       }),
@@ -210,6 +211,10 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
       name: "Budget 3",
       version: { version: 3 },
       placement: null,
+    });
+    expect(await servers.get(p.userId, pluginId)).toMatchObject({
+      retired: true,
+      port: fresh.port,
     });
     expect(
       (await database.selectFrom("pluginVersions").select("createdByRun").execute()).map(

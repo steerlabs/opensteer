@@ -1087,6 +1087,12 @@ it("preserves direct servers through cutover, stop, rename and device removal", 
 
 it("moves a retained server and retires several placements in registry key order", async () => {
   const source = await legacyPackage("movable");
+  const pages = { sha256: otherSha, sizeBytes: 12 };
+  await historicalPluginSchema(database)
+    .updateTable("pluginVersions")
+    .set({ pages: jsonValue(pages) })
+    .where("pluginId", "=", source.id)
+    .execute();
   const first = await legacyServer(await legacyInstallation(source.id), source.id, "approved");
   const second = await legacyServer(await legacyInstallation(null), undefined, "approved");
   const third = await legacyServer(await legacyInstallation(null), undefined, "approved");
@@ -1113,6 +1119,7 @@ it("moves a retained server and retires several placements in registry key order
   const firstRecord = (await plugins.get(ownerId, firstId))!;
   const base = firstRecord.activeVersion!;
   const descriptor = firstRecord.version!.server!;
+  expect(firstRecord.version?.pages).toEqual(pages);
   const move = async (pluginId: string) => {
     const current = (await servers.get(ownerId, pluginId))!;
     const placement = await servers.stage({
@@ -1138,7 +1145,7 @@ it("moves a retained server and retires several placements in registry key order
   await move(firstId);
   expect(await plugins.get(ownerId, firstId)).toMatchObject({
     activeVersion: base,
-    version: { server: descriptor },
+    version: { server: descriptor, pages },
   });
   expect(await servers.readSecrets(ownerId, firstId, runnerId, first.id)).toBeNull();
   const connectionId = `mcn_${randomUUID()}`;
@@ -1202,7 +1209,7 @@ it("moves a retained server and retires several placements in registry key order
   ).rejects.toMatchObject({ code: "conflict" });
   expect(await plugins.get(ownerId, firstId)).toMatchObject({
     activeVersion: base,
-    version: { server: descriptor },
+    version: { server: descriptor, pages },
   });
 });
 
