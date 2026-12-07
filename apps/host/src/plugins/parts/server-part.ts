@@ -12,6 +12,7 @@ import {
 } from "@opensteer/core";
 import type { AesGcmSecretVault } from "@opensteer/access/host";
 import {
+  admitCommand,
   admitExecution,
   admitPluginServerCommand,
   admitServerPlacement,
@@ -47,7 +48,10 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
-import { requireRunnerDeviceAccess } from "../../administration/device-access.js";
+import {
+  DeviceAccessRefusal,
+  requireRunnerDeviceAccess,
+} from "../../administration/device-access.js";
 import {
   confirmedCommandFailure,
   isConfirmedCommandFailure,
@@ -835,11 +839,11 @@ export class ServerPart {
     let attempt: ServerAttempt | undefined;
     let next: PluginPlacement;
     let execution: Execution | undefined;
-    let reconnectError: string | undefined;
+    let starterUnavailable = false;
     try {
       if (input) execution = await this.#admit(store.database, input, before.runnerId);
       const fence =
-        connected || execution?.agentConnection
+        !input || connected || execution?.agentConnection
           ? await this.#fence(before.runnerId, before.descriptor.kind, input?.signal)
           : undefined;
       next = await store.setDesiredState({
@@ -849,39 +853,50 @@ export class ServerPart {
         desiredState: "running",
         sourceDigest: serverSnapshotDigest(before.descriptor),
         admit: async (tx) => {
-          const previous = input
-            ? undefined
-            : await new PluginServerStore(tx).startAuthority(before.pluginId, before.generation);
-          const subject: AuthoritySubject | undefined = previous?.connectionId
-            ? {
+          if (input) {
+            execution = await this.#admit(tx, input, before.runnerId);
+            return;
+          }
+          // Device settings share this mutation fence. Temporary device refusals leave the
+          // existing generation eligible for the next reconcile.
+          await this.availability(before.runnerId, tx);
+          if (this.#options.runnerActivity?.(before.runnerId)?.asleep) throw offline();
+          const previous = await new PluginServerStore(tx).startAuthority(
+            before.pluginId,
+            before.generation,
+          );
+          if (!previous?.connectionId) {
+            if (
+              (await admitServerPlacement(tx, person(before.owner), before.runnerId)).answer !==
+              "now"
+            )
+              throw notFound();
+            return;
+          }
+          try {
+            const admission = await admitCommand(tx, {
+              ownerUserId: before.owner,
+              subject: {
                 kind: "connection",
                 agentConnectionId: previous.connectionId,
                 ...(previous.threadId ? { threadId: previous.threadId } : {}),
-              }
-            : undefined;
-          execution = await this.#admit(
-            tx,
-            input ?? {
-              owner: before.owner,
+              },
               command: {
                 type: "plugins.server.start",
                 pluginId: before.pluginId,
                 idempotencyKey: "reconcile",
               },
-              ...(subject ? { subject } : {}),
-            },
-            before.runnerId,
-          ).catch((error: unknown) => {
-            if (subject && error instanceof OpensteerError) {
-              if (error.reason === "authority-changed")
-                reconnectError =
-                  "The agent that started this server can no longer start it without asking. Start it again.";
-              else if (error.code === "not_found" || error.code === "forbidden")
-                reconnectError =
-                  "The agent that started this server no longer has access to start it. Start it again.";
-            }
+            });
+            // The existing start established approval. Live admission checks reach and holds
+            // the connection row through the new attempt.
+            if (admission.answer === "not_found" || !admission.execution) throw notFound();
+            execution = admission.execution;
+          } catch (error) {
+            starterUnavailable =
+              error instanceof OpensteerError &&
+              (error.code === "not_found" || error.code === "forbidden");
             throw error;
-          });
+          }
         },
         ...(fence
           ? {
@@ -899,8 +914,12 @@ export class ServerPart {
       });
     } catch (error) {
       if (
-        reconnectError &&
-        (await store.setLastError(before.pluginId, before.generation, reconnectError))
+        starterUnavailable &&
+        (await store.setLastError(
+          before.pluginId,
+          before.generation,
+          "The agent that started this server no longer has access to start it. Start it again.",
+        ))
       )
         this.#changed(before);
       throw raisedBeforeEffect(asFailure(error));
@@ -933,6 +952,10 @@ export class ServerPart {
       }
       if (submitted) await this.#haltGeneration(server);
       else await this.#confirmAttempt(attempt);
+      if (!input && error instanceof DeviceAccessRefusal) {
+        await store.finishStart(server.pluginId, server.generation, {});
+        return;
+      }
       const failure = asFailure(error);
       await store.finishStart(server.pluginId, server.generation, { error: failure.message });
       throw confirmedCommandFailure(failure);

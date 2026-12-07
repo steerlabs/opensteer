@@ -211,7 +211,7 @@ it("reconciles under the starter's connection row, so a Disconnect holding it la
   expect(await attempts()).toEqual([{ id: first!.id }]);
 }, 120_000);
 
-it("keeps a reconnect failure visible after the starter's task mode requires approval", async (test) => {
+it("continues the admitted server after task-mode narrowing without asking again", async (test) => {
   const { host, work, device, db } = await runnerHome(test);
   const agent = await connectAgent(host, { scope: "everything" });
   test.onTestFinished(() => agent.close());
@@ -220,52 +220,100 @@ it("keeps a reconnect failure visible after the starter's task mode requires app
     agentConnectionId: agent.id,
   });
   const pluginId = await publishLaunchAs(agent, device.id, session.threadId);
-  const attempt = await db
-    .selectFrom("pluginServerAttempts")
-    .select(["id", "threadId", "generation"])
-    .where("resourceId", "=", pluginId)
-    .executeTakeFirstOrThrow();
-  expect(attempt.threadId).toBe(session.threadId);
+  const attempts = () =>
+    db
+      .selectFrom("pluginServerAttempts")
+      .select(["connectionId", "threadId", "generation", "admittedAccessMode"])
+      .where("resourceId", "=", pluginId)
+      .where("terminalEvidenceAt", "is", null)
+      .execute();
+  const [start] = await attempts();
+  expect(start).toMatchObject({
+    connectionId: agent.id,
+    threadId: session.threadId,
+    admittedAccessMode: "full-access",
+  });
 
   await device.close();
   await vi.waitFor(() =>
     expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
   );
-  const taskAccess = (accessMode: "approval-required" | "full-access") =>
-    host.api["commands.dispatch"]({
+  expect(
+    await host.api["commands.dispatch"]({
       type: "thread.access.update",
       threadId: session.threadId,
-      accessMode,
+      accessMode: "approval-required",
       idempotencyKey: randomUUID(),
-    });
-  expect(await taskAccess("approval-required")).toMatchObject({ ok: true });
-  const reconnect = () => startRunner(test, host, join(work, "first"), "Plugin parts Runner");
-  const reconnected = await reconnect();
-  const failure =
-    "The agent that started this server can no longer start it without asking. Start it again.";
-  const assertFailed = async () => {
-    expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
-      ok: true,
-      data: { server: { state: "failed", lastError: failure } },
-    });
-    const saved = await db
-      .selectFrom("pluginServers")
-      .select(["desiredState", "generation", "lastError"])
-      .where("pluginId", "=", pluginId)
-      .executeTakeFirstOrThrow();
-    expect({ ...saved, generation: Number(saved.generation) }).toEqual({
-      desiredState: "running",
-      generation: attempt.generation,
-      lastError: failure,
-    });
-  };
-  await vi.waitFor(assertFailed, { timeout: 15_000 });
-
-  await reconnected.close();
-  await vi.waitFor(() =>
-    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+    }),
+  ).toMatchObject({ ok: true });
+  await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  await vi.waitFor(
+    async () => {
+      expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
+        ok: true,
+        data: { server: { state: "running", lastError: null } },
+      });
+      expect(await attempts()).toEqual([
+        {
+          connectionId: agent.id,
+          threadId: session.threadId,
+          generation: start!.generation + 1,
+          admittedAccessMode: "approval-required",
+        },
+      ]);
+    },
+    { timeout: 15_000 },
   );
-  expect(await taskAccess("full-access")).toMatchObject({ ok: true });
+  expect(
+    await db
+      .selectFrom("requests")
+      .select("id")
+      .where("status", "=", "pending")
+      .where("command", "is not", null)
+      .execute(),
+  ).toEqual([]);
+}, 120_000);
+
+it("waits for the Apps switch to turn back on without marking the server failed", async (test) => {
+  const { host, work, device, db } = await runnerHome(test);
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const pluginId = await publishLaunchAs(agent, device.id);
+  const attempts = () =>
+    db
+      .selectFrom("pluginServerAttempts")
+      .select(["connectionId", "generation"])
+      .where("resourceId", "=", pluginId)
+      .where("terminalEvidenceAt", "is", null)
+      .execute();
+  const [start] = await attempts();
+  expect(start).toMatchObject({ connectionId: agent.id });
+
+  const reconnect = () => startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  const offline = () =>
+    vi.waitFor(() =>
+      expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+    );
+  const setApps = async (apps: boolean) => {
+    const policy = await db
+      .selectFrom("devices")
+      .select(["accessPolicy", "accessPolicyRevision"])
+      .where("id", "=", device.id)
+      .executeTakeFirstOrThrow();
+    expect(
+      await host.api["commands.dispatch"]({
+        type: "machine.access.update",
+        deviceId: device.id,
+        expectedRevision: Number(policy.accessPolicyRevision),
+        policy: { ...policy.accessPolicy, apps },
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ ok: true, data: { outcome: "updated" } });
+  };
+
+  await device.close();
+  await offline();
+  await setApps(false);
   let reconciled = false;
   const reconcile = ServerPart.prototype.reconcile;
   const observe = vi.spyOn(ServerPart.prototype, "reconcile").mockImplementation(async function (
@@ -280,28 +328,30 @@ it("keeps a reconnect failure visible after the starter's task mode requires app
   test.onTestFinished(() => {
     observe.mockRestore();
   });
-  await reconnect();
+  const blocked = await reconnect();
   await vi.waitFor(() => expect(reconciled).toBe(true), { timeout: 15_000 });
-  await assertFailed();
-  expect(
-    await db
-      .selectFrom("pluginServerAttempts")
-      .select("id")
-      .where("resourceId", "=", pluginId)
-      .execute(),
-  ).toEqual([{ id: attempt.id }]);
-
-  expect(
-    await host.api["commands.dispatch"]({
-      type: "plugins.server.start",
-      pluginId,
-      idempotencyKey: randomUUID(),
-    }),
-  ).toMatchObject({ ok: true });
   expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
     ok: true,
-    data: { server: { state: "running", lastError: null } },
+    data: { server: { state: "stopped", desiredState: "running", lastError: null } },
   });
+  expect(await attempts()).toEqual([]);
+
+  await blocked.close();
+  await offline();
+  await setApps(true);
+  await reconnect();
+  await vi.waitFor(
+    async () => {
+      expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
+        ok: true,
+        data: { server: { state: "running", lastError: null } },
+      });
+      expect(await attempts()).toEqual([
+        { connectionId: agent.id, generation: start!.generation + 1 },
+      ]);
+    },
+    { timeout: 15_000 },
+  );
 }, 120_000);
 
 it("restarts a server the person approved for an agent below Full access after the Runner reconnects", async (test) => {
@@ -368,6 +418,14 @@ it("restarts a server the person approved for an agent below Full access after t
         data: { server: { state: "running", lastError: null } },
       });
       expect(await ping()).toMatchObject({ ok: true });
+      expect(
+        await db
+          .selectFrom("pluginServerAttempts")
+          .select(["connectionId", "admittedAccessMode"])
+          .where("resourceId", "=", pluginId)
+          .where("terminalEvidenceAt", "is", null)
+          .execute(),
+      ).toEqual([{ connectionId: agent.id, admittedAccessMode: "approval-required" }]);
     },
     { timeout: 30_000, interval: 500 },
   );
