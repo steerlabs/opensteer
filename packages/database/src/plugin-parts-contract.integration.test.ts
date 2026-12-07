@@ -13,10 +13,8 @@ import {
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginHostingStore } from "./plugin-hosting-store.js";
-import {
-  applyPluginPartsContract,
-  pluginPartsContractMigrationName,
-} from "./plugin-parts-contract-migration.js";
+import { pluginPartsContractMigrationName } from "./plugin-parts-contract-migration.js";
+import { pluginPartsTestMigrationProvider } from "./migration-replay.test-support.js";
 import { PluginServerStore, type PluginServerDescriptor } from "./plugin-server-store.js";
 import { PluginStore, type PluginParts } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
@@ -60,13 +58,7 @@ const beforeParts = {
     );
   },
 };
-const withParts = {
-  async getMigrations() {
-    const migrations = await migrationProvider().getMigrations();
-    // The 0153 fixture also runs on the C1 branch while WS-A's 0154 is in flight.
-    return { ...migrations, [pluginPartsContractMigrationName]: { up: applyPluginPartsContract } };
-  },
-};
+const withParts = pluginPartsTestMigrationProvider();
 
 beforeEach(async (context) => {
   const clone = await cloneTestDatabase("host");
