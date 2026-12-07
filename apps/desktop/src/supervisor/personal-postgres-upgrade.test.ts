@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -190,6 +190,76 @@ describe("upgradePersonalPostgres", () => {
       "postgres",
     );
     expect(await readFile(path.join(archivedPg17, "PG_VERSION"), "utf8")).toBe("17\n");
+  });
+
+  it("makes both renames durable in every affected directory before the journal says swapped", async () => {
+    const fixture = await createFixture({ databases: ["postgres"] });
+    const events: string[] = [];
+    const snapshotsDir = path.join(fixture.deploymentRoot, "snapshots");
+    const workDir = path.join(fixture.deploymentRoot, "postgres-upgrade-work");
+
+    const result = await upgradePersonalPostgres({
+      ...fixture.input(),
+      onStep: (step) => {
+        events.push(`step:${step}`);
+      },
+      syncDirectory: async (directory) => {
+        events.push(`sync:${directory}`);
+      },
+    });
+
+    const swappedAt = events.indexOf("step:swapped");
+    const syncedBeforeSwapped = events
+      .slice(events.indexOf("step:swapping"), swappedAt)
+      .filter((event) => event.startsWith("sync:"))
+      .map((event) => event.slice("sync:".length));
+    expect(syncedBeforeSwapped).toEqual(
+      expect.arrayContaining([
+        fixture.deploymentRoot,
+        path.join(snapshotsDir, result.snapshotName),
+        workDir,
+      ]),
+    );
+  });
+
+  it("stops at swapped recovery with everything untouched when the disk lost the swap", async () => {
+    const fixture = await createFixture({ databases: ["postgres"] });
+    let snapshotName = "";
+    await expect(
+      upgradePersonalPostgres({
+        ...fixture.input(),
+        onStep: async (step) => {
+          if (step !== "swapped") return;
+          snapshotName = (await readPostgresUpgradeJournal(fixture.deploymentRoot))!.snapshotName;
+          throw new Error("power loss");
+        },
+      }),
+    ).rejects.toThrow("power loss");
+    // Simulate the renames never reaching the disk: PG 17 back live, PG 18 back in staging.
+    const snapshotPostgres = path.join(
+      fixture.deploymentRoot,
+      "snapshots",
+      snapshotName,
+      "postgres",
+    );
+    const staged = path.join(fixture.deploymentRoot, "postgres-upgrade-work", "postgres-next");
+    await rename(fixture.postgresDir, staged);
+    await rename(snapshotPostgres, fixture.postgresDir);
+
+    await expect(finalizeInterruptedPostgresUpgrade(fixture.deploymentRoot)).rejects.toBeInstanceOf(
+      PersonalDatabaseUpgradeError,
+    );
+    await expect(upgradePersonalPostgres(fixture.input())).rejects.toBeInstanceOf(
+      PersonalDatabaseUpgradeError,
+    );
+
+    expect(await readFile(path.join(fixture.postgresDir, "PG_VERSION"), "utf8")).toBe("17\n");
+    expect(await readFile(path.join(fixture.postgresDir, "sentinel.txt"), "utf8")).toBe(
+      "pg17-data",
+    );
+    await expect(assertPersonalSnapshotReady(fixture.postgresDir)).resolves.toBeUndefined();
+    expect(await readFile(path.join(staged, "PG_VERSION"), "utf8")).toBe("18\n");
+    expect((await readPostgresUpgradeJournal(fixture.deploymentRoot))?.step).toBe("swapped");
   });
 
   it("finalizes an interrupted journal left after manifest commit", async () => {

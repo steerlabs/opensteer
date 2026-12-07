@@ -17,7 +17,7 @@
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { delay } from "@opensteer/shared/delay";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
+import { ensurePrivateDirectory, syncDirectory } from "@opensteer/shared/privateFiles";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, statfs } from "node:fs/promises";
 import path from "node:path";
@@ -96,6 +96,8 @@ export interface UpgradePersonalPostgresInput {
   readonly signal: AbortSignal;
   readonly stageInitPassword: (password: string) => Promise<string>;
   readonly startupTimeoutMs?: number;
+  /** Makes a directory's entries durable; tests observe it, production uses fsync. */
+  readonly syncDirectory?: (directory: string) => Promise<void>;
 }
 
 export interface UpgradePersonalPostgresResult {
@@ -150,7 +152,7 @@ export async function finalizeInterruptedPostgresUpgrade(deploymentRoot: string)
       `Found an unfinished PostgreSQL upgrade journal at step "${journal.step}" for an already-committed release.`,
     );
   }
-  await finalizeSwappedUpgrade(deploymentRoot, journal);
+  await finalizeSwappedUpgrade(deploymentRoot, path.join(deploymentRoot, "postgres"), journal);
   await removePostgresUpgradeJournal(deploymentRoot);
   return true;
 }
@@ -169,6 +171,7 @@ export async function upgradePersonalPostgres(
   const commandTimeoutMs = input.commandTimeoutMs ?? defaultCommandTimeoutMs;
   const shutdownTimeoutMs = input.shutdownTimeoutMs ?? defaultShutdownTimeoutMs;
   const checkAvailableBytes = input.availableBytes ?? defaultAvailableBytes;
+  const syncDirectoryEntries = input.syncDirectory ?? syncDirectory;
   const workDir = path.join(input.deploymentRoot, workDirectoryName);
   const dumpsDir = path.join(workDir, "dumps");
   const newClusterDir = path.join(workDir, "postgres-next");
@@ -371,6 +374,7 @@ export async function upgradePersonalPostgres(
         ? { onAfterSnapshotRename: input.onAfterSnapshotRename }
         : {}),
       snapshotName: journal.snapshotName,
+      syncDirectory: syncDirectoryEntries,
     });
     journal = await writeJournal(input.deploymentRoot, {
       ...journal,
@@ -381,7 +385,7 @@ export async function upgradePersonalPostgres(
 
   // Step 5: Mark archived PG 17 snapshot with OAuth fence & snapshot.json, prune old snapshots, clean dumps.
   if (journal.step === "swapped") {
-    await finalizeSwappedUpgrade(input.deploymentRoot, journal);
+    await finalizeSwappedUpgrade(input.deploymentRoot, input.postgresDataDirectory, journal);
   }
 
   return {
@@ -663,10 +667,24 @@ async function completeDirectorySwap(input: {
   readonly newClusterDir: string;
   readonly onAfterSnapshotRename?: () => Promise<void> | void;
   readonly snapshotName: string;
+  readonly syncDirectory: (directory: string) => Promise<void>;
 }): Promise<void> {
   const snapshotDir = path.join(input.deploymentRoot, "snapshots", input.snapshotName);
   const snapshotPostgresDir = path.join(snapshotDir, "postgres");
   await mkdir(snapshotDir, { mode: 0o700, recursive: true });
+  // A rename is durable only once both the directory it left and the one it
+  // entered are synced; the journal may say `swapped` only after that, since
+  // recovery from `swapped` cleans up the staging directory and fences the
+  // snapshot without looking back.
+  const syncRenamedParents = async (): Promise<void> => {
+    for (const directory of new Set([
+      path.dirname(input.liveDir),
+      snapshotDir,
+      path.dirname(input.newClusterDir),
+    ])) {
+      await input.syncDirectory(directory);
+    }
+  };
 
   const liveMajor = await readPgVersion(input.liveDir);
   const newMajor = await readPgVersion(input.newClusterDir);
@@ -674,13 +692,17 @@ async function completeDirectorySwap(input: {
 
   if (liveMajor === "18" && snapshotMajor === "17") {
     // Both renames already completed before a crash prior to writing `swapped`.
+    await syncRenamedParents();
     return;
   }
 
   if (liveMajor === "17" && newMajor === "18" && snapshotMajor === null) {
     await rename(input.liveDir, snapshotPostgresDir);
+    await input.syncDirectory(path.dirname(input.liveDir));
+    await input.syncDirectory(snapshotDir);
     await input.onAfterSnapshotRename?.();
     await rename(input.newClusterDir, input.liveDir);
+    await syncRenamedParents();
     return;
   }
 
@@ -691,6 +713,7 @@ async function completeDirectorySwap(input: {
       await rmdir(input.liveDir);
     }
     await rename(input.newClusterDir, input.liveDir);
+    await syncRenamedParents();
     return;
   }
 
@@ -701,8 +724,21 @@ async function completeDirectorySwap(input: {
 
 async function finalizeSwappedUpgrade(
   deploymentRoot: string,
+  liveDir: string,
   journal: PostgresUpgradeJournal,
 ): Promise<void> {
+  // Before anything is fenced or cleaned up, the disk must show what the
+  // journal says: PostgreSQL 18 live and PostgreSQL 17 kept as the snapshot.
+  // Anything else (a swap the disk lost) stops here with every directory as is.
+  const liveMajor = await readPgVersion(liveDir);
+  const snapshotMajor = await readPgVersion(
+    path.join(deploymentRoot, "snapshots", journal.snapshotName, "postgres"),
+  );
+  if (liveMajor !== "18" || snapshotMajor !== "17") {
+    throw new PersonalDatabaseUpgradeError(
+      `PostgreSQL upgrade journal says the swap finished, but the data directories do not match (live=${liveMajor ?? "none"}, snapshot=${snapshotMajor ?? "none"}). Nothing was changed.`,
+    );
+  }
   await finalizeDatabaseSnapshot({
     createdAt: new Date(journal.createdAt),
     deploymentRoot,
