@@ -4174,6 +4174,8 @@ export async function createHostRuntime(
       server: servers,
       connections: connectionStore,
       bindingChanged: (owner) => {
+        // An interface a plugin's connection published or activated may have moved or reverted.
+        uiBuilds?.changed();
         realtime.publishConnectionsChanged(owner);
         connectionMaintenance?.wake();
       },

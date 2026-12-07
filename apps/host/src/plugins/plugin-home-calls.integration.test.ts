@@ -685,17 +685,17 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(ui.platforms.mobile.builds.map((build) => build.buildId)).toContain(mobile);
   });
 
-  it("tells the phone the stock interface once republishing the plugin that activated its build has put it back", async () => {
-    // A second plugin, so this file's own plugin stays at its first version.
+  /**
+   * A second plugin, apart from this file's own, with the whole Home at Full access, and a mobile
+   * build of the person's, kept but not active, that the plugin can make the phone's interface.
+   */
+  const choosingPlugin = async (name: string) => {
     const files = [
       ...(await pluginFixture()).pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
       { path: "index.ts", content: pluginSource },
     ];
-    const chooser = await publishSandbox(host, {
-      name: "Chooser",
-      folder: "chooser-plugin",
-      files,
-    });
+    const folder = `${name.toLowerCase()}-plugin`;
+    const { pluginId } = await publishSandbox(host, { name, folder, files });
     const dispatch = (command: Record<string, unknown>) =>
       testRpcData(
         host.origin,
@@ -703,88 +703,150 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         { ...command, idempotencyKey: randomUUID() } as never,
         owner(),
       ) as Promise<Record<string, unknown>>;
-    // The person's own mobile build, kept but not active.
-    const folder = join(host.agentHome.path, "phone-export");
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "ios.hbc"), "a custom ios bundle");
+    const exported = `${folder}-phone-export`;
+    const exportFolder = join(host.agentHome.path, exported);
+    await mkdir(exportFolder, { recursive: true });
+    await writeFile(join(exportFolder, "ios.hbc"), `${name}'s ios bundle`);
     await writeFile(
-      join(folder, "metadata.json"),
+      join(exportFolder, "metadata.json"),
       JSON.stringify({
         version: 0,
         bundler: "metro",
         fileMetadata: { ios: { bundle: "ios.hbc", assets: [] } },
       }),
     );
-    await writeFile(join(folder, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
+    await writeFile(join(exportFolder, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
     const runtimeVersion = "a-binary";
     const published = await dispatch({
       type: "ui.publish",
       platform: "mobile",
-      path: "phone-export",
+      path: exported,
       runtimeVersions: { ios: runtimeVersion },
       activate: false,
     });
     const { buildId } = published.build as { buildId: string };
-    /** What the phone's updater is told to load: the active mobile build, or null for stock. */
-    const phoneBuild = async () => {
-      const response = await fetch(new URL("/v1/ui/mobile/expo/credential", host.origin), {
-        headers: {
-          ...host.ownerHeaders,
-          "expo-platform": "ios",
-          "expo-runtime-version": runtimeVersion,
-        },
-      });
-      expect(response.status).toBe(200);
-      return ((await response.json()) as { buildId: string | null }).buildId;
-    };
-    const activeBuilds = () =>
-      host.store.database
-        .selectFrom("uiBuilds")
-        .select("buildId")
-        .where("active", "=", true)
-        .execute();
-    expect(await phoneBuild()).toBeNull();
-    // With the whole Home at Full access, the plugin makes it the phone's interface.
     await dispatch({
       type: "plugins.connection.set",
-      pluginId: chooser.pluginId,
+      pluginId,
       connection: { grant: { scope: "everything" }, accessMode: "full-access" },
     });
-    const reply = await testRpcData(
-      host.origin,
-      "plugins.call",
-      {
-        pluginId: chooser.pluginId,
-        version: 1,
-        tool: "home",
-        input: {
-          name: "opensteer_command",
-          args: JSON.stringify({ command: { type: "ui.activate", platform: "mobile", buildId } }),
-          key: "",
-        },
-        idempotencyKey: randomUUID(),
+    return {
+      pluginId,
+      buildId,
+      dispatch,
+      /** The plugin's next version, published by the person from its folder as it now stands. */
+      republish: (extra: Record<string, unknown> = {}) =>
+        dispatch({
+          type: "plugins.publish",
+          name,
+          pluginId,
+          parts: { sandbox: { path: folder } },
+          ...extra,
+        }),
+      /** The plugin makes the build the phone's interface, with no ask. */
+      activate: async (version: number) =>
+        expect(
+          answered(
+            (
+              await testRpcData(
+                host.origin,
+                "plugins.call",
+                {
+                  pluginId,
+                  version,
+                  tool: "home",
+                  input: {
+                    name: "opensteer_command",
+                    args: JSON.stringify({
+                      command: { type: "ui.activate", platform: "mobile", buildId },
+                    }),
+                    key: "",
+                  },
+                  idempotencyKey: randomUUID(),
+                },
+                owner(),
+              )
+            ).result,
+          ),
+        ).toMatchObject({ value: { structuredContent: { status: "done" } } }),
+      binding: async (version: number) =>
+        (
+          await new AgentConnectionStore(host.store.database).pluginBinding(
+            host.ownerId,
+            pluginId,
+            version,
+          )
+        )?.id,
+      /** The active build and who made it active, as the Home holds it. */
+      active: () =>
+        host.store.database
+          .selectFrom("uiBuilds")
+          .select(["buildId", "activatorConnectionId"])
+          .where("active", "=", true)
+          .execute(),
+      /** What the phone's updater is told to load: the active mobile build, or null for stock. */
+      phoneBuild: async () => {
+        const response = await fetch(new URL("/v1/ui/mobile/expo/credential", host.origin), {
+          headers: {
+            ...host.ownerHeaders,
+            "expo-platform": "ios",
+            "expo-runtime-version": runtimeVersion,
+          },
+        });
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { buildId: string | null }).buildId;
       },
-      owner(),
+    };
+  };
+
+  it("keeps the phone's interface across a new plugin version and puts the stock one back when the plugin is disconnected", async () => {
+    const chooser = await choosingPlugin("Chooser");
+    expect(await chooser.phoneBuild()).toBeNull();
+    await chooser.activate(1);
+    const first = await chooser.binding(1);
+    expect(await chooser.active()).toEqual([
+      { buildId: chooser.buildId, activatorConnectionId: first },
+    ]);
+    expect(await chooser.phoneBuild()).toBe(chooser.buildId);
+    // A new version hands the plugin's connection over: not a Disconnect. The build stays, and
+    // the plugin's new connection is behind it.
+    await writeFile(
+      join(host.agentHome.path, "chooser-plugin", "index.ts"),
+      `${pluginSource}\n// A second version.\n`,
     );
-    expect(answered(reply.result)).toMatchObject({
-      value: { structuredContent: { status: "done" } },
-    });
-    expect(await activeBuilds()).toEqual([{ buildId }]);
-    expect(await phoneBuild()).toBe(buildId);
-    // A new version replaces the plugin's connection, which puts the stock interface back.
-    await publishSandbox(host, {
-      name: "Chooser",
-      folder: "chooser-plugin",
-      files: files.map((file) =>
-        file.path === "index.ts"
-          ? { ...file, content: `${file.content}\n// A second version.\n` }
-          : file,
-      ),
+    expect(await chooser.republish()).toMatchObject({ version: 2 });
+    const successor = await chooser.binding(2);
+    expect(successor).toBeDefined();
+    expect(successor).not.toBe(first);
+    expect(await chooser.active()).toEqual([
+      { buildId: chooser.buildId, activatorConnectionId: successor },
+    ]);
+    expect(await chooser.phoneBuild()).toBe(chooser.buildId);
+    // The person disconnects the plugin: its connection ends with no successor.
+    await chooser.dispatch({
+      type: "plugins.connection.set",
       pluginId: chooser.pluginId,
+      connection: null,
     });
-    expect(await activeBuilds()).toEqual([]);
+    expect(await chooser.active()).toEqual([]);
     // The phone is told what the Home now holds.
-    expect(await phoneBuild()).toBeNull();
+    expect(await chooser.phoneBuild()).toBeNull();
+  });
+
+  it("tells the phone the stock interface once a new version ends the plugin's connection in the engine's transaction", async () => {
+    const ender = await choosingPlugin("Ender");
+    await ender.activate(1);
+    expect(await ender.phoneBuild()).toBe(ender.buildId);
+    // A version published with no connection ends the plugin's own, with no successor, inside
+    // the engine's transaction: no Host commit notice follows it.
+    await writeFile(
+      join(host.agentHome.path, "ender-plugin", "index.ts"),
+      `${pluginSource}\n// A second version.\n`,
+    );
+    expect(await ender.republish({ connection: null })).toMatchObject({ version: 2 });
+    expect(await ender.binding(2)).toBeUndefined();
+    expect(await ender.active()).toEqual([]);
+    expect(await ender.phoneBuild()).toBeNull();
   });
 
   it("ends the invocation when the agent that called it is disconnected", async () => {
