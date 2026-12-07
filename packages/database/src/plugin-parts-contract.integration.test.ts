@@ -687,7 +687,8 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
     await sql`insert into plugin_versions (plugin_id, version, pages, page_source, server, created_at)
     select id, 1, case when right(id, 1) = '1' then '{"sha256":"digest","sizeBytes":1}'::jsonb end,
       case when right(id, 1) = '1' then 'pages' end,
-      '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb, now()
+      '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb ||
+        case when id = 'fixture-1' then '{"transportId":"legacy-server"}'::jsonb else '{}'::jsonb end, now()
     from plugins`.execute(tx);
     await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
     select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(tx);
@@ -706,6 +707,8 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
   const all = await store.inventoryPage(home.userId, { limit: 300 });
   expect(statements).toBe(1);
   expect(all.items).toHaveLength(300);
+  expect(all.items.find(({ id }) => id === "fixture-1")?.transportId).toBe("legacy-server");
+  expect(all.items.find(({ id }) => id === "fixture-2")?.transportId).toBeNull();
   expect(
     all.items.every(({ placement, server }) => server && placement?.computerId === home.runnerId),
   ).toBe(true);

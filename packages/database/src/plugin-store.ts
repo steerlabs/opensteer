@@ -665,6 +665,7 @@ export interface PluginInventoryItem {
   readonly sandbox: boolean;
   readonly pages: boolean;
   readonly server: boolean;
+  readonly transportId: string | null;
   readonly pageSource: PluginPageSource;
   readonly placement: PluginPlacement | null;
   readonly hosted: Pick<PluginHostedRecord, "status" | "kind"> | null;
@@ -1431,6 +1432,7 @@ export class PluginStore {
         sql<boolean>`version.sandbox is not null`.as("sandbox"),
         sql<boolean>`version.pages is not null`.as("pages"),
         sql<boolean>`version.server is not null`.as("server"),
+        sql<string | null>`version.server->>'transportId'`.as("transportId"),
         sql<
           PluginInventoryItem["access"]
         >`case when settings.access = 'off' then 'off' else 'all' end`.as("access"),
