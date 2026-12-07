@@ -35,6 +35,8 @@ export interface ConnectionAccess {
   readonly hasSignedRoute: boolean;
   /** The signed route was verified live and selected. */
   readonly hasVerifiedRoute: boolean;
+  /** True when the Account listing says the person signed out on the main computer. */
+  readonly mainComputerSignedOut?: boolean;
   /** The single attachment/fence key. Null exactly when `access` is null. */
   readonly key: string | null;
   /**
@@ -80,6 +82,7 @@ export function describeConnectionAccess(
     canonicalOrigin,
     deploymentId: document.deploymentId,
     hasSignedRoute: route !== null,
+    ...(connection.mainComputerSignedOut ? { mainComputerSignedOut: true } : {}),
   };
 
   if (

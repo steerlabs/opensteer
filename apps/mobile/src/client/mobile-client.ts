@@ -1552,6 +1552,7 @@ export class MobileClient {
         name: this.#state.rows.find((row) => row.deploymentId === id)?.name ?? null,
         target: "computer",
         route: selected?.source.kind === "manual" ? "private-network" : "connect",
+        signedOut: selected?.mainComputerSignedOut === true,
       },
       driver: {
         connect: async (attempt) => {
@@ -2830,6 +2831,18 @@ export class MobileClient {
         : (catalog.deployments.find(
             ({ authority }) => authority.document.deploymentId === attachedId,
           ) ?? null);
+    if (this.#connection && connection) {
+      const current = this.#connection.getSnapshot();
+      const signedOut = connection.mainComputerSignedOut === true;
+      if (current.signedOut !== signedOut) {
+        this.#connection.setPresentation({
+          name: current.name,
+          target: current.target,
+          route: current.route,
+          signedOut,
+        });
+      }
+    }
     this.#state = {
       pendingComputer: this.#pendingComputer,
       account,

@@ -155,6 +155,7 @@ import {
   acquireDeploymentAuthorityLease,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
+  recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
   settleSealedHomeWork,
   AttachmentStore,
@@ -4496,6 +4497,8 @@ export async function createHostRuntime(
                 backupNow: () => mainComputerReady(mainComputerBackups).runNow(),
                 startChange: (target) => mainComputerReady(mainComputerChange).start(target),
                 cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
+                releaseLease: () => mainComputerReady(leaseKeeper).release(),
+                renewLease: () => mainComputerReady(leaseKeeper).renewNow(),
               },
             }
           : {}),
@@ -4865,6 +4868,7 @@ export async function createHostRuntime(
           renewLease: async () => {
             await leaseKeeper?.renewNow();
           },
+          recordAutomaticMoveAudit: (target) => recordCloudComputerAutoMoveAudit(database, target),
           onError: reportMainComputerError("Moving Opensteer to another computer hit a problem"),
         })
       : undefined;
@@ -4909,6 +4913,11 @@ export async function createHostRuntime(
             stopWorkConnections();
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
+          onWaitingCloudComputer: (computer) => {
+            void mainComputerChange
+              ?.startAutomaticCloudComputerMove(computer)
+              .catch(reportMainComputerError("Auto-moving Opensteer to the Cloud Computer failed"));
+          },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
         })
       : undefined;

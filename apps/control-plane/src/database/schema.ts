@@ -293,6 +293,8 @@ export interface DeploymentTable {
   mainComputerSeenAt: Generated<Date | null>;
   mainComputerName: Generated<string | null>;
   mainComputerKind: Generated<"mac" | "cloud-computer" | null>;
+  /** Set when the main computer deliberately released its lease at Sign out; cleared on next lease. */
+  mainComputerSignedOutAt: Generated<Date | null>;
 }
 
 /** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */

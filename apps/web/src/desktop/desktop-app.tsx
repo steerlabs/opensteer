@@ -285,6 +285,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           : selected.access === "connect"
             ? "connect"
             : "private-network",
+        signedOut: selectedConnection?.mainComputerSignedOut === true,
       },
       passkeys: {
         mode: passkeyMode,
@@ -326,6 +327,18 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
   const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
+  const selectedSignedOut = selectedConnection?.mainComputerSignedOut === true;
+  useEffect(() => {
+    if (!hostClient) return;
+    const current = hostClient.connection.getSnapshot();
+    if (current.signedOut === selectedSignedOut) return;
+    hostClient.connection.setPresentation({
+      name: current.name,
+      target: current.target,
+      route: current.route,
+      signedOut: selectedSignedOut,
+    });
+  }, [hostClient, selectedSignedOut]);
   useEffect(
     () => () => {
       if (!hostClient) return;

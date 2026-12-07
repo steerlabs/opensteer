@@ -35,7 +35,7 @@ export const deploymentTransfersMigration: Migration = {
         check ((claimant_hash is null) = (claimer_kind is null)),
         check ((state = 'completed') = (completed_at is not null)),
         check ((state = 'cancelled') = (cancelled_at is not null)),
-        check (state = 'preparing' or ready_at is not null),
+        check (state in ('preparing', 'cancelled') or ready_at is not null),
         check (kind = 'change' or target is null)
       )
     `.execute(database);

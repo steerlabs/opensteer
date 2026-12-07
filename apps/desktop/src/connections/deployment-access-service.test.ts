@@ -3088,6 +3088,7 @@ describe("the main computer", () => {
       },
       park: vi.fn(async () => undefined),
       reach: vi.fn(async () => reach),
+      releaseLease: vi.fn(async () => undefined),
       turnOnReach: vi.fn(async () => {
         reach = "connect";
       }),
@@ -3239,6 +3240,18 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("still completes Sign out when releasing the main computer's lease fails (Account unreachable)", async () => {
+    const mac = mainComputer();
+    await mac.start();
+    mac.port.releaseLease.mockRejectedValue(new Error("Account unreachable"));
+    await mac.service.signOut();
+    expect(mac.port.releaseLease).toHaveBeenCalledTimes(1);
+    expect(mac.port.park).toHaveBeenCalledTimes(1);
+    expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
+    expect(mac.marks()?.parked).toEqual(ada);
+    mac.service.dispose();
+  });
+
   it("starts a set-up Mac offline with nothing to do and no account call it can't make", async () => {
     const here = readyPersonalStatus.deploymentId;
     const mac = mainComputer({
@@ -3275,6 +3288,9 @@ describe("the main computer", () => {
     const mac = mainComputer();
     await mac.start();
     const order: string[] = [];
+    mac.port.releaseLease.mockImplementation(async () => {
+      order.push("release-lease");
+    });
     mac.port.park.mockImplementation(async () => {
       order.push(`park (parked mark: ${mac.marks()?.parked ? "written" : "missing"})`);
     });
@@ -3286,7 +3302,7 @@ describe("the main computer", () => {
       };
     });
     await mac.service.signOut();
-    expect(order).toEqual(["park (parked mark: written)", "account sign-out"]);
+    expect(order).toEqual(["release-lease", "park (parked mark: written)", "account sign-out"]);
     expect(mac.marks()?.parked).toEqual(ada);
     mac.fixture.emitAccount({
       account: { available: true, detail: null, identity: null, status: "signed-out" },
@@ -3301,6 +3317,18 @@ describe("the main computer", () => {
     expect(mac.fixture.ports.personal.start).toHaveBeenCalledTimes(1);
     expect(mac.marks()?.parked).toBeNull();
     expect(mac.link).toHaveBeenCalledTimes(1);
+    mac.service.dispose();
+  });
+
+  it("still completes Sign out when releasing the main computer's lease fails (Account unreachable)", async () => {
+    const mac = mainComputer();
+    await mac.start();
+    mac.port.releaseLease.mockRejectedValue(new Error("Account unreachable"));
+    await mac.service.signOut();
+    expect(mac.port.releaseLease).toHaveBeenCalledTimes(1);
+    expect(mac.port.park).toHaveBeenCalledTimes(1);
+    expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
+    expect(mac.marks()?.parked).toEqual(ada);
     mac.service.dispose();
   });
 

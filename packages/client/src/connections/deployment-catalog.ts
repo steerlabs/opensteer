@@ -124,6 +124,8 @@ const deploymentConnectionInputCommon = {
   /** Where the Home serves its apps (`https://<appkey>.<suffix>`), as its verified descriptor said. */
   appHostSuffix: z.string().refine(isAppHostSuffix).optional(),
   kind: DeploymentDisplayKindSchema,
+  /** True when the Account listing says the person signed out on the main computer. */
+  mainComputerSignedOut: z.boolean().optional(),
   name: boundedName,
   source: DeploymentConnectionSourceSchema,
 };
@@ -519,6 +521,7 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
   readonly accountLivenessExpiresAt?: string | null;
   readonly endpoints: readonly VerifiedHostEndpoint[];
   readonly kind: DeploymentDisplayKind;
+  readonly mainComputerSignedOut?: boolean;
   readonly name: string;
   readonly source: DeploymentConnectionSource;
 }): DeploymentConnectionInput {
@@ -542,6 +545,9 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
     ...(canonical.appHostSuffix ? { appHostSuffix: canonical.appHostSuffix } : {}),
     endpoints: input.endpoints.map(({ endpoint }) => endpoint),
     kind: input.kind,
+    ...(input.mainComputerSignedOut !== undefined
+      ? { mainComputerSignedOut: input.mainComputerSignedOut }
+      : {}),
     name: input.name,
     reachability: "canonical",
     source: input.source,
@@ -550,6 +556,7 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
 
 export function deploymentConnectionFromVerifiedPersonalRoute(input: {
   readonly accountLivenessExpiresAt?: string | null;
+  readonly mainComputerSignedOut?: boolean;
   readonly name: string;
   readonly source: DeploymentConnectionSource;
   readonly verified: VerifiedPersonalHostEndpoint;
@@ -573,6 +580,9 @@ export function deploymentConnectionFromVerifiedPersonalRoute(input: {
     capabilities: verified.capabilities,
     endpoints: [verified.endpoint],
     kind: "personal",
+    ...(input.mainComputerSignedOut !== undefined
+      ? { mainComputerSignedOut: input.mainComputerSignedOut }
+      : {}),
     name: input.name,
     personalAccessRoute: verified.accessRoute,
     preferredEndpointOrigin: verified.endpoint.origin,
@@ -1205,6 +1215,7 @@ function sameConnectionDefinition(
     stored.kind !== candidate.kind ||
     stored.appHostSuffix !== candidate.appHostSuffix ||
     stored.reachability !== candidate.reachability ||
+    (stored.mainComputerSignedOut ?? false) !== (candidate.mainComputerSignedOut ?? false) ||
     stored.name !== candidate.name ||
     !sameConnectionSource(stored.source, candidate.source) ||
     (candidate.preferredEndpointOrigin !== undefined &&

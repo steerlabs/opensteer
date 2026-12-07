@@ -41,6 +41,27 @@ export const HostLeaseRequestSchema = z.strictObject({
 });
 export type HostLeaseRequest = z.infer<typeof HostLeaseRequestSchema>;
 
+/** Sent by the current lease holder on sign-out to end its lease immediately. */
+export const HostLeaseReleaseRequestSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+  hostInstanceId: HostInstanceIdSchema,
+  /** The epoch this Host believes it holds, from its own database. */
+  epoch: z.number().int().min(1),
+});
+export type HostLeaseReleaseRequest = z.infer<typeof HostLeaseReleaseRequestSchema>;
+
+export const HostLeaseReleaseResponseSchema = z.strictObject({
+  released: z.literal(true),
+});
+export type HostLeaseReleaseResponse = z.infer<typeof HostLeaseReleaseResponseSchema>;
+
+/** A Cloud Computer bought for this account that is booted and waiting to adopt this Opensteer. */
+export const WaitingCloudComputerSchema = z.strictObject({
+  computerId: z.string().min(1).max(255),
+  name: z.string().trim().min(1).max(120),
+});
+export type WaitingCloudComputer = z.infer<typeof WaitingCloudComputerSchema>;
+
 export const TransferIdSchema = z.string().min(1).max(128);
 export const TransferKindSchema = z.enum(["change", "restore"]);
 export const TransferStateSchema = z.enum([
@@ -93,6 +114,11 @@ export const HostLeaseResponseSchema = z.discriminatedUnion("status", [
      * cancelled. Its completion arrives as `superseded`.
      */
     transfer: HostLeaseTransferSchema,
+    /**
+     * Present while a paid Cloud Computer of this account is booted far enough to adopt this
+     * Deployment and no transfer is open, so this Mac moves Opensteer onto it automatically.
+     */
+    waitingCloudComputer: WaitingCloudComputerSchema.optional(),
   }),
   /**
    * The Account has moved this Deployment to another computer at `epoch`. Final: this instance

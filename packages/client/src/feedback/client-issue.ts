@@ -36,6 +36,7 @@ export interface ClientIssue {
   readonly name?: string;
   readonly target?: "computer";
   readonly route?: "same-computer" | "private-network" | "connect";
+  readonly signedOut?: boolean;
   readonly resource?: string;
   /** The whole verb phrase, as "Couldn't {action}." says it: "close this tab". */
   readonly action?: string;
@@ -227,13 +228,11 @@ export function clientDisplayName(
 }
 
 /**
- * The one way every app says the main computer can't be reached from here: it is asleep, and
- * Opensteer continues when it wakes. Screens never write their own words for this. The account
- * does not say apart a main computer that signed out from one that is asleep, so both read as
- * asleep.
+ * The one way every app says the main computer can't be reached from here: asleep, or signed out
+ * when the Account says the person signed out on it. Screens never write their own words for this.
  */
 export interface MainComputerAwayWords {
-  /** "Studio Mac is asleep" */
+  /** "Studio Mac is asleep" or "Studio Mac is signed out" */
   readonly title: string;
   readonly detail: string;
   /** What a message written meanwhile says instead of "Waiting to send". */
@@ -241,17 +240,29 @@ export interface MainComputerAwayWords {
 }
 
 /** `name` is the main computer's own name; without a safe one, "your computer". */
-export function mainComputerAwayWords(name: string | null | undefined): MainComputerAwayWords {
+export function mainComputerAwayWords(
+  name: string | null | undefined,
+  signedOut = false,
+): MainComputerAwayWords {
+  const subject = clientDisplayName(name, "computer", true);
+  const object = clientDisplayName(name);
+  if (signedOut) {
+    return {
+      title: `${subject} is signed out`,
+      detail: `Sign in on ${object} to continue.`,
+      waiting: `Sends when you sign in on ${object}`,
+    };
+  }
   return {
-    title: `${clientDisplayName(name, "computer", true)} is asleep`,
+    title: `${subject} is asleep`,
     detail: "Opensteer continues when it wakes.",
-    waiting: `Sends when ${clientDisplayName(name)} wakes`,
+    waiting: `Sends when ${object} wakes`,
   };
 }
 
 type AwayState = Pick<
   import("../connections/connection-controller.js").ClientConnectionState,
-  "issue" | "name" | "phase" | "route" | "showInterruption"
+  "issue" | "name" | "phase" | "route" | "showInterruption" | "signedOut"
 >;
 
 /**
@@ -266,11 +277,14 @@ export function mainComputerAwayFor(state: AwayState): MainComputerAwayWords | n
     issue?.code === "connection" &&
     issue.reason === "unreachable" &&
     (state.route ?? issue.route) !== "same-computer";
-  return away ? mainComputerAwayWords(state.name) : null;
+  return away ? mainComputerAwayWords(state.name, state.signedOut === true) : null;
 }
 
-function awayPresentation(name: string | null | undefined): ClientIssuePresentation {
-  const { title, detail } = mainComputerAwayWords(name);
+function awayPresentation(
+  name: string | null | undefined,
+  signedOut = false,
+): ClientIssuePresentation {
+  const { title, detail } = mainComputerAwayWords(name, signedOut);
   return { title, detail, action: null };
 }
 
@@ -289,7 +303,7 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
         : issue.reason === "unreachable"
           ? issue.route === "same-computer"
             ? result("Opensteer isn't responding", "retry")
-            : awayPresentation(issue.name)
+            : awayPresentation(issue.name, issue.signedOut === true)
           : result("Reconnecting…");
     case "sign-in":
       return result("Signed out", "sign-in");
@@ -325,7 +339,7 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
         : result(
             issue.reason === "offline"
               ? `Not ${issue.done ?? "changed"}. You're offline.`
-              : mainComputerAwayWords(issue.name).title,
+              : mainComputerAwayWords(issue.name, issue.signedOut === true).title,
           );
     case "message-removed-locally":
       return result(`Removed here. If it already reached ${name}, it may still appear.`);
@@ -486,7 +500,7 @@ export function presentConnectionGate(
             detail: "Opensteer on this computer isn't responding right now.",
             action: "retry",
           }
-        : awayPresentation(state.name);
+        : awayPresentation(state.name, state.signedOut === true);
     if (state.phase === "connecting")
       return {
         title: presentConnectionStarting(state.name, state.target),
@@ -547,7 +561,7 @@ export function presentConnectionDetail(
                   "Opensteer on this computer isn't responding right now. Opensteer keeps trying.",
                 action: "retry",
               }
-            : awayPresentation(issue.name)
+            : awayPresentation(issue.name, issue.signedOut === true)
           : {
               title: "Reconnecting…",
               detail:

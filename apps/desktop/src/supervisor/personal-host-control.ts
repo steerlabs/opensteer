@@ -577,6 +577,46 @@ export class NativePersonalRemoteHostControl {
     return hostAnswer(ConnectCredentialResponseSchema, await this.#json(response));
   }
 
+  /** Best-effort bounded lease release at the Account before the local Host stops on Sign out. */
+  async releaseMainComputerLease(
+    runtimeInput: PersonalHostRuntimeRecord,
+    options: { readonly timeoutMs?: number } = {},
+  ): Promise<void> {
+    const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
+    const response = await this.#request(
+      runtime.discovery.deploymentId,
+      runtime.localOrigin,
+      "/v1/personal-remote-access/executor/main-computer-lease",
+      {
+        authorization: this.#requireExecutorAuthorization(runtime),
+        method: "DELETE",
+        origin: runtime.localOrigin,
+        timeoutMs: options.timeoutMs ?? 5_000,
+      },
+    );
+    await response.body?.cancel();
+  }
+
+  /** Nudges the local Host to renew its Account lease now (e.g. after a Cloud Computer purchase). */
+  async renewMainComputerLease(
+    runtimeInput: PersonalHostRuntimeRecord,
+    options: { readonly timeoutMs?: number } = {},
+  ): Promise<void> {
+    const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
+    const response = await this.#request(
+      runtime.discovery.deploymentId,
+      runtime.localOrigin,
+      "/v1/personal-remote-access/executor/main-computer-lease/renew",
+      {
+        authorization: this.#requireExecutorAuthorization(runtime),
+        method: "POST",
+        origin: runtime.localOrigin,
+        timeoutMs: options.timeoutMs ?? 5_000,
+      },
+    );
+    await response.body?.cancel();
+  }
+
   async approveAccountLink(
     runtimeInput: PersonalHostRuntimeRecord,
     challenge: IssuePersonalHostAccountLinkChallengeResponse,

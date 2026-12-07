@@ -126,6 +126,11 @@ export const placeStatus = {
     reason: `${name} is asleep, or Opensteer isn’t open on it. Wake it up and open Opensteer, then check again.`,
     status: "offline",
   }),
+  /** The person signed out on the main computer: its lease was released. */
+  signedOut: (name: string): DeploymentStatusInfo => ({
+    reason: `${name} is signed out. Sign in on ${name} to continue.`,
+    status: "offline",
+  }),
   /** Listed, but the computer that runs it does not let other devices in. */
   remoteAccessOff: (name: string): DeploymentStatusInfo => ({
     label: "Can’t be opened from here",

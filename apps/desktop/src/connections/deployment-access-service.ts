@@ -144,6 +144,8 @@ export interface MainComputerPort {
   turnOnReach(): Promise<void>;
   /** Stops it the way quitting does, and leaves it able to start again. */
   park(): Promise<void>;
+  /** Best-effort bounded lease release at the Account before `park()` stops it for Sign out. */
+  releaseLease?(): Promise<void>;
   log?(event: string, error: unknown): void;
 }
 
@@ -1649,6 +1651,7 @@ export class DeploymentAccessService {
     // How a place is reached decides the rest, never who listed it. A Mac
     // reached through its Connect route is as awake as its lease says.
     if (deployment.hasAccountConnectRoute) {
+      if (deployment.mainComputerSignedOut) return placeStatus.signedOut(name);
       const lease = deployment.hasVerifiedAccountRoute ? deployment.accountLivenessExpiresAt : null;
       return lease !== null && Date.parse(lease) > this.#now()
         ? placeStatus.ready()
@@ -1905,6 +1908,11 @@ export class DeploymentAccessService {
       ...this.#currentMarks(local.deploymentId),
       parked: { issuer: who.issuer, signingOut: true, subject: who.subject },
     });
+    // Best-effort bounded release before stopping the local Host so other devices see it signed out
+    // and Restore opens immediately; if the Account cannot be reached, Sign out still completes.
+    await port
+      .releaseLease?.()
+      .catch((error: unknown) => port.log?.("desktop.main-computer.release-lease-failed", error));
     try {
       await port.park();
     } catch (error) {

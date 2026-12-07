@@ -7,6 +7,8 @@ import {
   HostBackupCompleteResponseSchema,
   HostBackupPartRequestSchema,
   HostBackupPartResponseSchema,
+  HostLeaseReleaseRequestSchema,
+  HostLeaseReleaseResponseSchema,
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
   HostTransferArchiveRequestSchema,
@@ -24,6 +26,7 @@ import {
   type HostBackupBeginResponse,
   type HostBackupCompleteRequest,
   type HostBackupPartResponse,
+  type HostLeaseReleaseRequest,
   type HostLeaseRequest,
   type HostLeaseResponse,
   type HostTransferBeginRequest,
@@ -46,6 +49,10 @@ export interface MainComputerAccountLink {
 /** The Account's side of the main computer's lease, backups and moves (`main-computer.ts`). */
 export interface MainComputerAccount {
   lease(request: HostLeaseRequest): Promise<HostLeaseResponse>;
+  releaseLease(
+    request: HostLeaseReleaseRequest,
+    options?: { readonly timeoutMs?: number },
+  ): Promise<void>;
   beginBackup(request: HostBackupBeginRequest): Promise<HostBackupBeginResponse>;
   backupPart(backupId: string, partNumber: number): Promise<HostBackupPartResponse>;
   /** `PUT`s one part to the URL the Account signed and returns its `ETag`. */
@@ -108,6 +115,22 @@ export class MainComputerAccountClient implements MainComputerAccount {
   async lease(request: HostLeaseRequest): Promise<HostLeaseResponse> {
     return HostLeaseResponseSchema.parse(
       await this.#json("POST", hostLeasePath, HostLeaseRequestSchema.parse(request), "Lease"),
+    );
+  }
+
+  async releaseLease(
+    request: HostLeaseReleaseRequest,
+    options: { readonly timeoutMs?: number } = {},
+  ): Promise<void> {
+    HostLeaseReleaseResponseSchema.parse(
+      await this.#json(
+        "DELETE",
+        hostLeasePath,
+        HostLeaseReleaseRequestSchema.parse(request),
+        "Lease release",
+        false,
+        options.timeoutMs ?? 4_000,
+      ),
     );
   }
 
@@ -228,6 +251,7 @@ export class MainComputerAccountClient implements MainComputerAccount {
     body: unknown,
     label: string,
     allowEmpty = false,
+    timeoutMs = requestTimeoutMs,
   ): Promise<unknown> {
     const link = await this.#accountLink();
     if (!link)
@@ -235,7 +259,16 @@ export class MainComputerAccountClient implements MainComputerAccount {
         code: "conflict",
         message: "This computer is not signed in to an Opensteer account.",
       });
-    return this.#request(link.issuer, link.hostCredential, method, path, body, label, allowEmpty);
+    return this.#request(
+      link.issuer,
+      link.hostCredential,
+      method,
+      path,
+      body,
+      label,
+      allowEmpty,
+      timeoutMs,
+    );
   }
 
   async #request(
@@ -246,6 +279,7 @@ export class MainComputerAccountClient implements MainComputerAccount {
     body: unknown,
     label: string,
     allowEmpty = false,
+    timeoutMs = requestTimeoutMs,
   ): Promise<unknown> {
     let response: Response;
     try {
@@ -258,7 +292,7 @@ export class MainComputerAccountClient implements MainComputerAccount {
         },
         method,
         redirect: "manual",
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       throw new MainComputerAccountUnreachable(error);

@@ -200,6 +200,8 @@ export const MainComputerViewSchema = z.strictObject({
   name: z.string().trim().min(1).max(120),
   /** When it last renewed its lease. */
   lastSeenAt: z.iso.datetime({ offset: true }),
+  /** True when the person signed out on this main computer; cleared by its next lease. */
+  signedOut: z.boolean().optional(),
 });
 export type MainComputerView = z.infer<typeof MainComputerViewSchema>;
 

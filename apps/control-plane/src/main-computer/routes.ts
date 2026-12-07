@@ -2,6 +2,8 @@ import {
   HostBackupBeginResponseSchema,
   HostBackupCompleteResponseSchema,
   HostBackupPartResponseSchema,
+  HostLeaseReleaseRequestSchema,
+  HostLeaseReleaseResponseSchema,
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
   HostTransferBeginResponseSchema,
@@ -57,6 +59,14 @@ export function registerMainComputerRoutes(
     );
     void reply.header("cache-control", "no-store");
     return HostLeaseResponseSchema.parse(response);
+  });
+  app.delete(hostLeasePath, async (request, reply) => {
+    const response = await dependencies.lease.release(
+      firstHeader(request.headers.authorization),
+      HostLeaseReleaseRequestSchema.parse(request.body),
+    );
+    void reply.header("cache-control", "no-store");
+    return HostLeaseReleaseResponseSchema.parse(response);
   });
 
   const backups = () => {

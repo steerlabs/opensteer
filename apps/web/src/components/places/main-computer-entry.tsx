@@ -294,6 +294,7 @@ export function AddThisMacScreen({
   );
 
   if (waiting && !reachable) {
+    const away = mainComputerAwayWords(computer, row?.mainComputerSignedOut === true);
     return (
       <OnboardingCard
         bare
@@ -302,8 +303,8 @@ export function AddThisMacScreen({
         title="This Mac is added to Opensteer"
       >
         <div aria-live="polite" className="place-card" role="status">
-          <p className="place-card__title">{mainComputerAwayWords(computer).title}</p>
-          <p className="place-card__body">{mainComputerAwayWords(computer).detail}</p>
+          <p className="place-card__title">{away.title}</p>
+          <p className="place-card__body">{away.detail}</p>
           <button
             className="btn btn--small btn--ghost"
             disabled={pending}

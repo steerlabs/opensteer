@@ -1567,6 +1567,10 @@ async function runDesktop(
       marks: mainComputerMarks,
       park: () => personal.park(),
       reach: async () => (await personalHostRemote.status()).mode,
+      releaseLease: async () => {
+        const runtime = await personal.current();
+        if (runtime) await personalRemoteHost.releaseMainComputerLease(runtime);
+      },
       turnOnReach: async () => {
         await personalRemote.configure({ mode: "connect", privateOrigin: null });
       },
@@ -1823,6 +1827,10 @@ async function runDesktop(
     confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
   });
   const detachEraseIdentity = access.subscribe(() => personalDataReset.identityChanged());
+  const cloudComputersBase = new AccountCloudComputerClient({
+    transport: loaded.config.accountUrl ? accountDirectory : null,
+  });
+  const nudgedWaitingCloudComputers = new Set<string>();
   const unregisterBridge = registerDesktopBridge({
     updates: {
       state: () => updater.state(),
@@ -1839,9 +1847,27 @@ async function runDesktop(
       record: (payload) => telemetry.record(payload),
     },
     webLinks,
-    cloudComputers: new AccountCloudComputerClient({
-      transport: loaded.config.accountUrl ? accountDirectory : null,
-    }),
+    cloudComputers: {
+      act: (input) => cloudComputersBase.act(input),
+      read: async () => {
+        const result = await cloudComputersBase.read();
+        if (result.ok) {
+          const runtime = await personal.current().catch(() => null);
+          if (runtime) {
+            const waiting = result.data.computers.find(
+              (computer) =>
+                computer.status === "waiting-for-opensteer" &&
+                computer.adoptsDeploymentId === runtime.discovery.deploymentId,
+            );
+            if (waiting && !nudgedWaitingCloudComputers.has(waiting.id)) {
+              nudgedWaitingCloudComputers.add(waiting.id);
+              void personalRemoteHost.renewMainComputerLease(runtime).catch(() => undefined);
+            }
+          }
+        }
+        return result;
+      },
+    },
     personalDataReset,
     presencePrompt,
     integrationAuthorizations,

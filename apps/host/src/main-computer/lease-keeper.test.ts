@@ -47,6 +47,7 @@ function keeper(
   const account = input.account ?? new FakeMainComputerAccount();
   const clock = input.clock ?? new ManualLeaseClock();
   const events: string[] = [];
+  const waiting: { readonly computerId: string; readonly name: string }[] = [];
   const proof = makeProof();
   const instance = new MainComputerLeaseKeeper({
     state,
@@ -71,11 +72,12 @@ function keeper(
     onWorkMayStart: () => events.push("work-may-start"),
     onSuperseded: (epoch) =>
       events.push(`superseded:${epoch}:${state.row?.supersededEpoch ?? "not-recorded"}`),
+    onWaitingCloudComputer: (computer) => waiting.push(computer),
     bootTimeoutMs: 1_000,
     retryBaseMs: 1_000,
   });
   const standing = async () => mainComputerStanding(await state.read(), new Date(clock.wall()));
-  return { state, account, clock, events, keeper: instance, standing, proof };
+  return { state, account, clock, events, waiting, keeper: instance, standing, proof };
 }
 
 describe("MainComputerLeaseKeeper", () => {
@@ -304,6 +306,36 @@ describe("MainComputerLeaseKeeper", () => {
     const calls = account.calls.length;
     await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
     expect(account.calls).toHaveLength(calls);
+    lease.close();
+  });
+
+  it("releases the lease at the Account on sign-out, ends the local lease, and bounds the call", async () => {
+    const { account, keeper: lease, standing } = keeper();
+    await lease.start();
+    expect(await standing()).toBe("ok");
+
+    await lease.release({ timeoutMs: 3_000 });
+    expect(account.releases).toEqual([
+      {
+        request: { deploymentId, hostInstanceId, epoch: 1 },
+        timeoutMs: 3_000,
+      },
+    ]);
+    expect(await standing()).toBe("waiting-to-confirm");
+
+    // Unreachable Account surfaces so callers treat it as best effort without crashing the keeper.
+    account.reachable = false;
+    await expect(lease.release({ timeoutMs: 2_000 })).rejects.toThrow(
+      "Couldn't reach your Opensteer account",
+    );
+    lease.close();
+  });
+
+  it("forwards a waitingCloudComputer hint from the Account's lease answer", async () => {
+    const { account, keeper: lease, waiting } = keeper();
+    account.waitingCloudComputer = { computerId: "cc_bought", name: "Cloud Computer" };
+    await lease.start();
+    expect(waiting).toEqual([{ computerId: "cc_bought", name: "Cloud Computer" }]);
     lease.close();
   });
 });

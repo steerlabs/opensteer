@@ -20,7 +20,10 @@ export type MainComputerChangeTarget = Extract<
 >["target"];
 
 export interface MainComputerChangePorts {
-  readonly state: Pick<MainComputerState, "read" | "epoch" | "writeChange">;
+  readonly state: Pick<
+    MainComputerState,
+    "read" | "epoch" | "writeChange" | "recordDeclinedCloudComputer"
+  >;
   readonly account: Pick<
     MainComputerAccount,
     "beginTransfer" | "attachTransferArchive" | "cancelTransfer"
@@ -43,6 +46,11 @@ export interface MainComputerChangePorts {
   readonly estimateBytes?: () => Promise<number | null>;
   /** Asks the Account for the lease now: its answer says whether the transfer is still open. */
   readonly renewLease: () => Promise<void>;
+  /** Records in the Home's audit/activity log when a bought Cloud Computer triggers an auto-move. */
+  readonly recordAutomaticMoveAudit?: (target: {
+    readonly computerId: string;
+    readonly name: string;
+  }) => Promise<void>;
   readonly onChanged?: () => void;
   readonly onError?: (error: unknown) => void;
   readonly retryBaseMs?: number;
@@ -126,21 +134,61 @@ export class MainComputerChange {
           "Opensteer needs to reach your Opensteer account before it can move. Try again once it does.",
           true,
         );
-      const resolved = await this.#ports.resolveTarget(target);
-      const change: StoredChange = {
-        step: "beginning",
-        target: resolved,
-        transferId: null,
-        transferRecordedAt: null,
-        backupId: null,
-        fraction: 0,
-        startedAt: new Date(this.#now()).toISOString(),
-      };
-      await this.#ports.state.writeChange({ ...change });
-      this.#ports.onChanged?.();
-      this.#kick();
+      await this.#beginMove(target);
       return this.status(await this.#ports.state.read())!;
     });
+  }
+
+  /**
+   * Starts the same Change automatically when the Account's lease answer reports a paid, booted
+   * Cloud Computer waiting to adopt this Opensteer. Never loops after a cancel or failure for that
+   * computer id, and never starts while another change is running or the Home is sealed.
+   */
+  async startAutomaticCloudComputerMove(target: {
+    readonly computerId: string;
+    readonly name: string;
+  }): Promise<boolean> {
+    return this.#exclusive(async () => {
+      const row = await this.#ports.state.read();
+      if (!row) return false;
+      const standing = mainComputerStanding(row, new Date(this.#now()));
+      if (standing !== "ok" || row.change || row.sealedAt !== null) return false;
+      const declined = Array.isArray(row.declinedCloudComputerIds)
+        ? row.declinedCloudComputerIds
+        : [];
+      if (declined.includes(target.computerId)) return false;
+      try {
+        await this.#beginMove({ kind: "cloud-computer", computerId: target.computerId }, target);
+      } catch (error) {
+        if (!accountUnavailable(error)) {
+          await this.#ports.state.recordDeclinedCloudComputer(target.computerId);
+        }
+        throw error;
+      }
+      return true;
+    });
+  }
+
+  async #beginMove(
+    target: MainComputerChangeTarget,
+    automaticCloudComputer?: { readonly computerId: string; readonly name: string },
+  ): Promise<void> {
+    const resolved = await this.#ports.resolveTarget(target);
+    const change: StoredChange = {
+      step: "beginning",
+      target: resolved,
+      transferId: null,
+      transferRecordedAt: null,
+      backupId: null,
+      fraction: 0,
+      startedAt: new Date(this.#now()).toISOString(),
+    };
+    await this.#ports.state.writeChange({ ...change });
+    if (automaticCloudComputer) {
+      await this.#ports.recordAutomaticMoveAudit?.(automaticCloudComputer);
+    }
+    this.#ports.onChanged?.();
+    this.#kick();
   }
 
   async cancel(): Promise<MainComputerStatus> {
@@ -151,6 +199,9 @@ export class MainComputerChange {
         if (row && mainComputerStanding(row, new Date(this.#now())) === "moved")
           throw refused("Opensteer already moved to another computer.");
         throw refused("Opensteer isn't moving to another computer.");
+      }
+      if (change.target.kind === "cloud-computer") {
+        await this.#ports.state.recordDeclinedCloudComputer(change.target.computerId);
       }
       if (change.step !== "cancelling") {
         await this.#ports.state.writeChange({ ...change, step: "cancelling" });
@@ -305,10 +356,14 @@ export class MainComputerChange {
           });
         } catch (error) {
           if (accountUnavailable(error)) throw error;
-          // Refused: no transfer is open and nothing here was sealed.
+          // Refused: no transfer is open and nothing here was sealed. Remember a Cloud Computer
+          // target so the lease keeper does not loop retrying an automatic move for it.
           await this.#exclusive(async () => {
             const current = await this.#read();
             if (current?.step === "beginning") {
+              if (current.target.kind === "cloud-computer") {
+                await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
+              }
               await this.#ports.state.writeChange(null);
               this.#ports.onChanged?.();
             }
@@ -397,6 +452,9 @@ export class MainComputerChange {
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);
+      if (current.target.kind === "cloud-computer") {
+        await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
+      }
       await this.#ports.state.writeChange(null);
       this.#ports.onChanged?.();
     });

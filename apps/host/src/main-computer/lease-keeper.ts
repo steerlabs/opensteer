@@ -5,6 +5,7 @@ import {
   type HostLeaseResponse,
   type MainComputerKind,
   type TransferView,
+  type WaitingCloudComputer,
 } from "@opensteer/control-plane-protocol/main-computer";
 import type { HostTransferCompleteRequest } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
@@ -28,7 +29,7 @@ export const systemLeaseClock: LeaseKeeperClock = {
 export interface LeaseKeeperOptions {
   readonly state: MainComputerState;
   readonly account: Pick<MainComputerAccount, "lease"> &
-    Partial<Pick<MainComputerAccount, "completeTransfer">>;
+    Partial<Pick<MainComputerAccount, "completeTransfer" | "releaseLease">>;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
   /** Whether this Home is signed in to an Opensteer account now. */
@@ -59,6 +60,12 @@ export interface LeaseKeeperOptions {
    * is when that renewal was asked for, so an answer older than the move is never read as its end.
    */
   readonly onTransfer?: (transfer: TransferView | null, sentAt: Date) => void;
+  /**
+   * A paid, booted Cloud Computer of this account waiting to adopt this Opensteer, reported by
+   * the Account on a `current` lease answer. Checked at Host start, on each 5-minute lease
+   * renewal (5-minute worst case; no separate push channel), and when the Mac app nudges renewal.
+   */
+  readonly onWaitingCloudComputer?: (computer: WaitingCloudComputer) => void;
   readonly onError?: (error: unknown) => void;
   /** How long boot waits for the first renewal before it decides from what it has. */
   readonly bootTimeoutMs?: number;
@@ -129,6 +136,50 @@ export class MainComputerLeaseKeeper {
       this.#renewing = undefined;
     });
     return this.#renewing;
+  }
+
+  /**
+   * Releases this main computer's lease at the Account on Sign out, bounded in time, before the
+   * local Host stops. If the Account cannot be reached, the error surfaces to the caller (which
+   * treats it as best effort) and the lease runs out naturally.
+   */
+  async release(options: { readonly timeoutMs?: number } = {}): Promise<void> {
+    if (this.#closed || this.#superseded || !this.#options.account.releaseLease) return;
+    if (!(await this.#options.linked())) return;
+    const timeoutMs = options.timeoutMs ?? 4_000;
+    const deadline = this.#clock.monotonic() + timeoutMs;
+    clearTimeout(this.#timer);
+    try {
+      // Wait briefly for any in-flight renewal so it cannot overtake the release at the Account.
+      if (this.#renewing) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          this.#renewing.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.max(0, Math.min(timeoutMs, 1_500)));
+          }),
+        ]);
+        clearTimeout(timer);
+      }
+      if (this.#closed || this.#superseded) return;
+      const remaining = Math.max(250, Math.round(deadline - this.#clock.monotonic()));
+      const epoch = await this.#options.state.epoch();
+      await this.#options.account.releaseLease(
+        {
+          deploymentId: this.#options.deploymentId,
+          hostInstanceId: this.#options.hostInstanceId,
+          epoch,
+        },
+        { timeoutMs: remaining },
+      );
+      this.#monotonicEnd = null;
+      clearTimeout(this.#expiryTimer);
+      await this.#options.state.endLease(new Date(this.#clock.wall()));
+      await this.#refreshStanding();
+    } finally {
+      if (!this.#closed && !this.#superseded)
+        this.#timer = setTimeout(() => void this.renewNow(), hostLeaseRenewIntervalMilliseconds);
+    }
   }
 
   close(): void {
@@ -308,6 +359,8 @@ export class MainComputerLeaseKeeper {
     this.#holdUntil(sentMonotonic + lifetime, leaseUntil);
     await this.#refreshStanding();
     this.#options.onTransfer?.(answer.transfer, new Date(sentWall));
+    if (answer.waitingCloudComputer)
+      this.#options.onWaitingCloudComputer?.(answer.waitingCloudComputer);
   }
 
   /** Arms the expiry check for whichever clock ends the lease first. */
