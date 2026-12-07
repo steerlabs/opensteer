@@ -295,6 +295,31 @@ describeStore("computerId placement and live facts", (it) => {
     // plugin this caller cannot see reads exactly as a name nobody has used.
     expect((await decision(deviceOnly, byName("Source app"))).answer).toBe("now");
     expect((await decision(deviceOnly, byName("new-package"))).answer).toBe("now");
+    // Nothing holds a server's name unique: publishing under the hidden plugin's name commits a
+    // second plugin with its own ID, so the hidden one cannot be told apart from none.
+    const namesake = await seedServerPlugin(database, {
+      ownerId: home.userId,
+      runnerId: remote.runnerId,
+      name: "Source app",
+      descriptor: {
+        kind: "attach",
+        launch: { type: "streamable-http", url: "http://127.0.0.1:4100/mcp", headers: {} },
+      },
+    });
+    expect(namesake).not.toBe(reserved.appId);
+    expect(
+      (
+        await database
+          .selectFrom("plugins")
+          .select("id")
+          .where("ownerId", "=", home.userId)
+          .where("name", "=", "Source app")
+          .where("activeVersion", "is not", null)
+          .execute()
+      )
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([namesake, reserved.appId].sort());
     const pages = { ...publish, parts: { pages: { path: "index.html", bundle: false } } };
     expect((await decision(everything, { ...pages, pluginId: missing })).answer).toBe("not_found");
     expect((await decision(everything, pages)).answer).toBe("ask");

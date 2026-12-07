@@ -262,16 +262,14 @@ describeStore("plugin connections", (test) => {
       await expect(registry.pageActivation(userId, app.appId)).resolves.toMatchObject({
         version: app.version,
       });
-      await database
-        .insertInto("pluginAgentSettings")
-        .values({
-          ownerUserId: userId,
-          pluginId: app.appId,
-          access: "off",
-          author: "agent",
-          versionAuthors: sql`'{}'::jsonb`,
-        })
-        .execute();
+      // The version commit wrote the plugin's switch; the person turns it Off.
+      const switched = await database
+        .updateTable("pluginAgentSettings")
+        .set({ access: "off" })
+        .where("ownerUserId", "=", userId)
+        .where("pluginId", "=", app.appId)
+        .executeTakeFirstOrThrow();
+      expect(switched.numUpdatedRows).toBe(1n);
       await expect(registry.pageActivation(userId, app.appId)).resolves.toBeNull();
     }
   });
