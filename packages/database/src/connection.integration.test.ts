@@ -2,11 +2,34 @@ import { setImmediate } from "node:timers/promises";
 import { sql } from "kysely";
 import { Pool, type PoolClient } from "pg";
 import { expect, vi } from "vitest";
-import { createDatabase } from "./connection.js";
+import { checkoutSession, createDatabase } from "./connection.js";
 import { describeStore } from "./store.integration.test-support.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 
 describeStore("the database driver", (it) => {
+  it("times out waiting for a checked-out pool connection and accepts the next query", async ({
+    storeFixture,
+  }) => {
+    await using database = createDatabase({
+      connectionString: storeFixture.databaseUrl,
+      maxConnections: 1,
+      connectionTimeoutMs: 200,
+    });
+    const session = await checkoutSession(database);
+    try {
+      await expect(sql`select 1`.execute(database)).rejects.toThrow(
+        /timeout exceeded when trying to connect/,
+      );
+    } finally {
+      session.release();
+    }
+    await expect(
+      sql<{ value: number }>`select 1 as value`.execute(database),
+    ).resolves.toMatchObject({
+      rows: [{ value: 1 }],
+    });
+  });
+
   it("handles PostgreSQL terminating a checked-out reader before its next query", async ({
     storeFixture,
   }) => {

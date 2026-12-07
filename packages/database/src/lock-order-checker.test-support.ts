@@ -1144,7 +1144,12 @@ function unobserved(client: Client, config: QueryConfig): Promise<QueryResult<Qu
   return raw(client, config);
 }
 
-/** Patch the driver rather than a store factory, covering every pool and direct client. */
+/**
+ * Patch the driver and executor before database handles exist. Integration setupFiles must run
+ * first because createDatabase binds the executor method when it installs its operation budget.
+ * The raw authority and startup lock sessions reserve process-singleton pool capacity outside
+ * the Kysely callback scopes used to detect nested checkouts.
+ */
 export function installLockOrderChecker(): void {
   executorPrototype.provideConnection = function <T>(
     this: DefaultQueryExecutor,

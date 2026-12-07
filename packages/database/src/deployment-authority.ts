@@ -23,6 +23,7 @@ export async function acquireDeploymentAuthorityLease(
   // One Host database contains exactly one Deployment. A database-scoped key
   // can therefore fence startup before the schema or Deployment row exists.
   const key = "opensteer-deployment-authority";
+  // The process reserves one pool slot for its sole authority lease.
   const session = await checkoutSession(database);
   let state: "held" | "lost" | "closed" = "held";
   let resolveLost!: (error: Error) => void;
