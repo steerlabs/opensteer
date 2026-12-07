@@ -3,8 +3,10 @@
 - **A filled value is readable in the page.** An agent that controls a page can read a field
   Opensteer just filled. Approval decides which login or card is released, to which site, each
   time. It does not hide the value afterwards.
-- **Cards and browser sign-ins with saved logins require the Home Mac's main browser.** Runs can
-  also request saved logins for genuine Mac or phone apps without a browser tab.
+- **Saved logins and cards belong to each Mac.** A website fills only from the vault of the Mac
+  whose browser shows it; a login saved on one Mac is not available on another, and a Cloud
+  Computer or Linux browser has none. A genuine Mac or phone app (no browser tab) uses the main
+  computer's vault, so a Cloud Computer main computer fills no app.
 - **Auto asks the person** before a connected agent's direct effect.
 - **A repeat is recognised only with the same `operationKey` or `operationId`.** Without either,
   the key is the MCP call id, and a retried call is a new operation.
@@ -58,7 +60,7 @@
   signed in on the Home's own computer is not signed in on another one.
 - **An away Run's files are on its computer.** What it writes stays in that computer's
   workspace folder unless the agent copies it to Agent home over `ssh`. Saved logins and cards
-  stay in the browser of the Home's own Mac.
+  fill only in a browser on a Mac, from that Mac's own vault.
 - **An away Run may start with older instructions while the Home computer is offline.** The
   Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
   has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.
@@ -93,7 +95,8 @@ Sharing live Chrome tabs with agents (the Chrome extension only copies one site'
 approval), fleets of micro-VMs, a broker across server providers, throwaway CI sandboxes, model or Git
 proxies, cookie or event blocklists on the browser protocol, per-site allowlists, per-app tools,
 "take over and give back" modes, a Home shared by several people, an organization above a person
-that caps what they may grant, a builder for custom roles, and card filling on another device.
+that caps what they may grant, a builder for custom roles, syncing saved logins or cards between Macs, and card filling outside a
+Mac's browser.
 
 For computers that run tasks, a temporary computer is the one lifecycle the Home knows; whatever
 boots a Runner with a temporary enrollment token is outside the Home. There is no scheduler, no
