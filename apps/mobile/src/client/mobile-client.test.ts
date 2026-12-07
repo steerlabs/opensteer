@@ -539,6 +539,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       });
       try {
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -604,6 +605,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
     });
     try {
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
         syncedDeploymentIds: [],
         unavailable: [],
       });
@@ -627,6 +629,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       const reopened = open(port.factory, files, { accountOrigin, records }).client;
       try {
         vi.spyOn(reopened.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -663,6 +666,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       });
       try {
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -1403,7 +1407,11 @@ describe("MobileClient startup selection", () => {
       .mockResolvedValue(sessionExchangeResponse());
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
       await client.catalog.upsert(connectComputer(1));
-      return { syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)], unavailable: [] };
+      return {
+        ownedDeploymentIds: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+      };
     });
     await client.initialize();
 
@@ -1497,6 +1505,7 @@ describe("MobileClient Account directory state", () => {
       fetch: accountFetch(),
     });
     const pending = deferred<{
+      readonly ownedDeploymentIds: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly never[];
     }>();
@@ -1516,7 +1525,7 @@ describe("MobileClient Account directory state", () => {
       unavailable: [],
     });
 
-    pending.resolve({ syncedDeploymentIds: [], unavailable: [] });
+    pending.resolve({ ownedDeploymentIds: [], syncedDeploymentIds: [], unavailable: [] });
     await settle();
     expect(client.getSnapshot().directory).toEqual({
       detail: null,
@@ -1535,7 +1544,7 @@ describe("MobileClient Account directory state", () => {
     const sync = vi
       .spyOn(client.accountDirectory, "sync")
       .mockRejectedValueOnce(new Error("The Account directory did not answer."))
-      .mockResolvedValue({ syncedDeploymentIds: [], unavailable: [] });
+      .mockResolvedValue({ ownedDeploymentIds: [], syncedDeploymentIds: [], unavailable: [] });
     await client.initialize();
     await signInTestAccount(client, opened);
     await settle();
@@ -1570,6 +1579,7 @@ describe("MobileClient Account directory state", () => {
       },
     ];
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
       syncedDeploymentIds: [],
       unavailable,
     });
@@ -1592,6 +1602,7 @@ describe("MobileClient Account directory state", () => {
       fetch: accountFetch(),
     });
     const pending = deferred<{
+      readonly ownedDeploymentIds: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly {
         readonly accountAccess: "owner";
@@ -1613,6 +1624,7 @@ describe("MobileClient Account directory state", () => {
       unavailable: [],
     });
     pending.resolve({
+      ownedDeploymentIds: [],
       syncedDeploymentIds: [],
       unavailable: [
         {
@@ -2123,6 +2135,7 @@ describe("MobileClient cold saved launch", () => {
         String(input).startsWith(accountOrigin) ? account(input, init) : testFetch(input),
     });
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
       syncedDeploymentIds: [],
       unavailable: [],
     });
@@ -3947,7 +3960,11 @@ describe("pending computer destination", () => {
           }),
         ),
       );
-      return { syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)], unavailable: [] };
+      return {
+        ownedDeploymentIds: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+      };
     });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -3968,6 +3985,7 @@ describe("pending computer destination", () => {
       });
       client.openComputer(serverId);
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable:
           status === "offline"
@@ -4002,6 +4020,7 @@ describe("pending computer fencing", () => {
         fetch: accountFetch(),
       });
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
         syncedDeploymentIds: [],
         unavailable: [],
       });
@@ -4043,6 +4062,7 @@ it("restarts a pending computer link when an earlier selection lands mid-lookup"
     fetch: accountFetch(),
   });
   vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+    ownedDeploymentIds: [],
     syncedDeploymentIds: [],
     unavailable: [],
   });
@@ -4282,6 +4302,7 @@ describe("durable mobile connection admission", () => {
       try {
         const write = vi.fn();
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });

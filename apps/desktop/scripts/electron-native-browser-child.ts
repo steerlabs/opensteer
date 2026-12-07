@@ -911,7 +911,7 @@ async function main(): Promise<void> {
     direct: { addRoute: unavailable, connect: unavailable },
     directory: {
       removeFromAccount: unavailable,
-      syncAccountDeployments: async () => ({ changed: false, unavailable: [] }),
+      syncAccountDeployments: async () => ({ changed: false, owned: [], unavailable: [] }),
     },
     hostSession: {
       abandonAuthorization: (id) => hostSessions.abandonAuthorization(id),

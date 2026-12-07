@@ -76,6 +76,9 @@
 - **Signing out on the main computer stops Opensteer there** until someone signs in again:
   agents, automations and other devices stop, and nothing is deleted. A sign-in that ends on its
   own does not stop it.
+- **A Mac that can't read its own record of Sign out keeps Opensteer stopped** until the
+  account that owns it signs in with the Account reachable. Another account is shown "another
+  account's Opensteer" without the owner's name.
 - **A Mac's earlier Opensteer stays on its disk, unshown,** once the Mac is added to the
   account's Opensteer as a device. Nothing imports its tasks or files.
 - **A Mac is not backed up, and nothing restores Opensteer onto a new computer.** "Last backup"

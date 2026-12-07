@@ -108,6 +108,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [deploymentId],
       syncedDeploymentIds: [deploymentId],
       unavailable: [],
     });
@@ -204,6 +205,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toMatchObject({
+      ownedDeploymentIds: [deploymentId],
       syncedDeploymentIds: [deploymentId],
       unavailable: [],
     });
@@ -260,6 +262,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [personalDeploymentId],
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],
     });
@@ -301,6 +304,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [personalDeploymentId],
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],
     });
@@ -321,6 +325,7 @@ describe("AccountDeploymentDirectoryService", () => {
 
     deployment = personalDirectoryDeployment(route, "disabled");
     await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [personalDeploymentId],
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],
     });
@@ -378,6 +383,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [personalDeploymentId, deploymentId],
       syncedDeploymentIds: [personalDeploymentId, deploymentId],
       unavailable: [],
     });
@@ -460,6 +466,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [deploymentId],
       syncedDeploymentIds: [],
       unavailable: [
         { accountAccess: "owner", deploymentId, name: "Home", reason: "identity-mismatch" },
@@ -528,6 +535,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [],
       syncedDeploymentIds: [],
       unavailable: [
         { accountAccess: "member", deploymentId, name: "Home", reason: "identity-mismatch" },
@@ -562,8 +570,8 @@ describe("AccountDeploymentDirectoryService", () => {
     const second = service.sync();
     release?.();
     await expect(Promise.all([first, second])).resolves.toEqual([
-      { syncedDeploymentIds: [], unavailable: [] },
-      { syncedDeploymentIds: [], unavailable: [] },
+      { ownedDeploymentIds: [], syncedDeploymentIds: [], unavailable: [] },
+      { ownedDeploymentIds: [], syncedDeploymentIds: [], unavailable: [] },
     ]);
     expect(fetch).toHaveBeenCalledTimes(1);
 

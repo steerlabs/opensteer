@@ -1436,8 +1436,12 @@ async function runDesktop(
   // sync — including the syncs that changed nothing, which is exactly when an
   // unreachable Deployment is the only thing worth saying.
   let lastDirectoryUnavailable: readonly DeploymentAccessUnavailable[] = [];
+  // Which Deployments the Account says are this account's own, from the same sync. This Mac's
+  // own Opensteer never becomes an account row in the catalog, so the list is held here too.
+  let lastDirectoryOwned: readonly string[] = [];
   const detachAccountDirectoryRefresh = accountDirectoryRefresh.attach(async () => {
     const sync = await accountDirectory.sync();
+    lastDirectoryOwned = sync.ownedDeploymentIds;
     lastDirectoryUnavailable = sync.unavailable.map(
       ({ accountAccess, deploymentId, name, reason }) => ({
         accountAccess,
@@ -1501,13 +1505,18 @@ async function runDesktop(
           await accountDirectoryRefresh.refreshNow(
             trigger === "startup" || trigger === "account-change" ? "account-state" : "renderer",
           );
-          return { changed: true, unavailable: lastDirectoryUnavailable };
+          return {
+            changed: true,
+            owned: lastDirectoryOwned,
+            unavailable: lastDirectoryUnavailable,
+          };
         }
         const outcome = await accountDirectoryRefresh.request(
           trigger === "wake" ? "system-resume" : "app-focus",
         );
         return {
           changed: outcome === "refreshed",
+          owned: lastDirectoryOwned,
           unavailable: lastDirectoryUnavailable,
         };
       },

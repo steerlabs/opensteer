@@ -116,6 +116,8 @@ export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerifica
 }
 
 export interface AccountDeploymentDirectorySync {
+  /** Every Deployment the Account lists as this Account's own, reachable or not. */
+  readonly ownedDeploymentIds: readonly DeploymentId[];
   readonly syncedDeploymentIds: readonly DeploymentId[];
   readonly unavailable: readonly AccountDeploymentDirectoryUnavailable[];
 }
@@ -328,7 +330,11 @@ export class AccountDeploymentDirectoryService {
       directoryDeployments: deployments,
       source,
     });
-    return { syncedDeploymentIds, unavailable };
+    return {
+      ownedDeploymentIds: deployments.flatMap(({ access, id }) => (access === "owner" ? [id] : [])),
+      syncedDeploymentIds,
+      unavailable,
+    };
   }
 
   async #fetchDirectory(

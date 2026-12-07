@@ -59,6 +59,8 @@ interface AccountPort {
 
 interface DirectorySyncOutcome {
   readonly changed: boolean;
+  /** Ids of the Opensteers the Account lists as this account's own, from its latest read. */
+  readonly owned: readonly string[];
   readonly unavailable: readonly DeploymentAccessUnavailable[];
 }
 
@@ -213,7 +215,12 @@ export class DeploymentAccessService {
    * list is known only once that read (or a newer one) applied without failing. A list read
    * whose projection failed, or one read for another account, is not a known list.
    */
-  #accountList: { readonly who: AccountIdentity; readonly catalogRead: number } | null = null;
+  #accountList: {
+    readonly who: AccountIdentity;
+    readonly catalogRead: number;
+    /** The Opensteers the Account listed as this account's own, this Mac's included. */
+    readonly owned: readonly string[];
+  } | null = null;
   /** The required directory read on its way, which another required read joins. */
   #requiredDirectoryRead: Promise<boolean> | null = null;
   /** When the last read of it finished, success or not: what the check floor counts from. */
@@ -1265,7 +1272,7 @@ export class DeploymentAccessService {
       }
       // Known only for the account it was read for, and only through a projection that applies
       // without failing (`#mainComputerFacts` checks that part, as later reads can fail too).
-      if (read && who && stillFor()) this.#accountList = { catalogRead, who };
+      if (read && who && stillFor()) this.#accountList = { catalogRead, owned: outcome.owned, who };
       this.#publish();
       return (
         stillFor() &&
@@ -1824,21 +1831,13 @@ export class DeploymentAccessService {
         ]
       : [];
     const accountKnown = this.#accountListKnown(who);
-    // Read from the same list as `ownedElsewhere`, and only once it is known for this account:
-    // the evidence that starts this Mac's Opensteer when its marks can't be read.
+    // What the Account itself listed as this account's own, and only once that list is known
+    // for this account: the evidence that starts this Mac's Opensteer when its marks can't be
+    // read. This Mac's own Opensteer stays a local row in the catalog, so the catalog can't say.
     const ownedHere =
-      who !== null &&
       local !== null &&
       accountKnown &&
-      (this.#catalog.deployments.some(
-        (deployment) =>
-          deployment.id === local.deploymentId &&
-          deployment.accountAccess === "owner" &&
-          (!deployment.accountOwner || sameIdentity(deployment.accountOwner, who)),
-      ) ||
-        this.#unavailable.some(
-          (entry) => entry.accountAccess === "owner" && entry.deploymentId === local.deploymentId,
-        ));
+      (this.#accountList?.owned.includes(local.deploymentId) ?? false);
     const refusalKey = this.#refusalKey();
     return {
       account: who ? { email: this.#account.email ?? null, ...who } : null,

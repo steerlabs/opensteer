@@ -550,6 +550,7 @@ describe("DeploymentAccessService", () => {
       fixture.currentState.mockResolvedValueOnce(signedInAccount());
       const syncGate = Promise.withResolvers<{
         changed: boolean;
+        owned: readonly string[];
         unavailable: readonly DeploymentAccessUnavailable[];
       }>();
       vi.mocked(fixture.ports.directory.syncAccountDeployments).mockReturnValueOnce(
@@ -565,7 +566,7 @@ describe("DeploymentAccessService", () => {
       const initializing = service.initialize();
       await settle();
       expect(service.snapshot().deployments[0]?.status).toBe("connected");
-      syncGate.resolve({ changed: false, unavailable: [] });
+      syncGate.resolve({ changed: false, owned: [], unavailable: [] });
       await initializing;
       expect(leaked).toEqual([]);
       expect(fixture.establish).toHaveBeenCalledOnce();
@@ -1654,6 +1655,7 @@ describe("DeploymentAccessService", () => {
     // it still has to reach the renderer.
     vi.mocked(fixture.ports.directory.syncAccountDeployments).mockResolvedValueOnce({
       changed: false,
+      owned: [],
       unavailable: unreachable,
     });
     const service = new DeploymentAccessService(fixture.ports);
@@ -2264,7 +2266,7 @@ describe("DeploymentAccessService", () => {
       for (const next of ["signed-out", "account B"] as const) {
         const home = otherMac({ livenessExpiresAt: liveLease });
         const fixture = fakePorts({ deployments: [home] });
-        const sync = deferred<{ changed: boolean; unavailable: [] }>();
+        const sync = deferred<{ changed: boolean; owned: []; unavailable: [] }>();
         vi.mocked(fixture.ports.directory.syncAccountDeployments).mockReturnValueOnce(sync.promise);
         const service = new DeploymentAccessService(fixture.ports, fixture.options);
         await service.initialize();
@@ -2278,7 +2280,7 @@ describe("DeploymentAccessService", () => {
             : signedInAccount(accountB),
         );
         await settle();
-        sync.resolve({ changed: true, unavailable: [] });
+        sync.resolve({ changed: true, owned: [], unavailable: [] });
         await settle();
         expect(fixture.select, next).not.toHaveBeenCalled();
         service.dispose();
@@ -2446,7 +2448,7 @@ describe("DeploymentAccessService", () => {
       const service = new DeploymentAccessService(fixture.ports, fixture.options);
       await service.initialize();
       fixture.clock.now += 5 * 60_000;
-      const sync = deferred<{ changed: boolean; unavailable: [] }>();
+      const sync = deferred<{ changed: boolean; owned: []; unavailable: [] }>();
       vi.mocked(fixture.ports.directory.syncAccountDeployments).mockReturnValueOnce(sync.promise);
 
       const check = service.checkDeployments();
@@ -2460,7 +2462,7 @@ describe("DeploymentAccessService", () => {
         revision: 9,
         selectedDeploymentId: null,
       });
-      sync.resolve({ changed: true, unavailable: [] });
+      sync.resolve({ changed: true, owned: [], unavailable: [] });
       await check;
       expect(service.snapshot().deployments[0]?.statusInfo).toEqual({
         reason: null,
@@ -2477,6 +2479,7 @@ describe("DeploymentAccessService", () => {
       fixture.clock.now += 30_000;
       vi.mocked(fixture.ports.directory.syncAccountDeployments).mockResolvedValueOnce({
         changed: false,
+        owned: [],
         unavailable: [],
       });
 
@@ -2509,6 +2512,7 @@ describe("DeploymentAccessService", () => {
       expect(failure?.retryable).toBe(true);
       vi.mocked(fixture.ports.directory.syncAccountDeployments).mockResolvedValueOnce({
         changed: false,
+        owned: [],
         unavailable: [],
       });
 
@@ -2532,7 +2536,7 @@ describe("DeploymentAccessService", () => {
       const readAt = fixture.clock.now;
       vi.mocked(fixture.ports.directory.syncAccountDeployments).mockImplementationOnce(async () => {
         fixture.clock.now += 20_000;
-        return { changed: true, unavailable: [] };
+        return { changed: true, owned: [], unavailable: [] };
       });
       const service = new DeploymentAccessService(fixture.ports, fixture.options);
       await service.initialize();
@@ -2908,6 +2912,8 @@ function signedInAccount(
 function fakePorts(
   options: {
     readonly deployments?: CatalogProjection["deployments"];
+    /** What the Account lists as the signed-in account's own, this Mac's Opensteer included. */
+    readonly directoryOwned?: readonly string[];
     readonly directoryUnavailable?: readonly DeploymentAccessUnavailable[];
     readonly personal?: DeploymentAccessPorts["personal"]["status"];
     readonly joined?: readonly string[];
@@ -3005,6 +3011,7 @@ function fakePorts(
       removeFromAccount: vi.fn(async () => undefined),
       syncAccountDeployments: vi.fn(async () => ({
         changed: true,
+        owned: options.directoryOwned ?? [],
         unavailable: options.directoryUnavailable ?? [],
       })),
     },
@@ -3191,6 +3198,8 @@ describe("the main computer", () => {
       readonly marks?: StoredMainComputerMarks;
       readonly reach?: "off" | "connect" | "private";
       readonly deployments?: CatalogProjection["deployments"];
+      /** What the Account lists as the signed-in account's own. */
+      readonly owned?: readonly string[];
       readonly signedIn?: { readonly issuer: string; readonly subject: string } | null;
       /** This Mac's Opensteer's supervisor status; running and ready by default. */
       readonly personal?: DeploymentAccessPorts["personal"]["status"];
@@ -3198,6 +3207,7 @@ describe("the main computer", () => {
   ) {
     const fixture = fakePorts({
       deployments: input.deployments ?? [],
+      directoryOwned: input.owned ?? [],
       personal: input.personal ?? readyPersonalStatus,
     });
     const here = readyPersonalStatus.deploymentId;
@@ -3867,7 +3877,7 @@ describe("the main computer", () => {
     sync.mockImplementation(async () => {
       mac.fixture.replaceCatalog({ deployments: [cloud], selectedDeploymentId: null });
       catalogBroken = !catalogFixed;
-      return { changed: true, unavailable: [] };
+      return { changed: true, owned: [], unavailable: [] };
     });
     const read = mac.fixture.readCatalog.getMockImplementation()!;
     mac.fixture.readCatalog.mockImplementation(async () => {
@@ -3898,12 +3908,16 @@ describe("the main computer", () => {
     await mac.start();
     expect(mac.service.snapshot().mainComputer?.accountKnown).toBe(true);
     const sync = vi.mocked(mac.fixture.ports.directory.syncAccountDeployments);
-    const reading = deferred<{ changed: boolean; unavailable: DeploymentAccessUnavailable[] }>();
+    const reading = deferred<{
+      changed: boolean;
+      owned: string[];
+      unavailable: DeploymentAccessUnavailable[];
+    }>();
     sync.mockImplementation(() => reading.promise);
     mac.fixture.emitAccount(signedInAccount(bea));
     await settle();
     expect(mac.service.snapshot().mainComputer?.accountKnown).toBe(false);
-    reading.resolve({ changed: true, unavailable: [] });
+    reading.resolve({ changed: true, owned: [], unavailable: [] });
     await settle();
     await mac.service.mainComputerSettled();
     expect(mac.service.snapshot().mainComputer?.accountKnown).toBe(true);
@@ -3954,9 +3968,10 @@ describe("the main computer", () => {
     it("starts it for the account whose list names it, and records that account as its owner", async () => {
       const here = readyPersonalStatus.deploymentId;
       const mac = mainComputer({
-        deployments: [listedHere(ada)],
         link: "linked",
         marks: "unreadable",
+        // The Account's own list says so; this Mac's row in the catalog never does.
+        owned: [here],
         personal: { ...personalStatus, deploymentId: here },
         reach: "connect",
         signedIn: null,
