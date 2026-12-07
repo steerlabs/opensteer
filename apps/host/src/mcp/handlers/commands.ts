@@ -356,9 +356,10 @@ export class CommandTools {
     const read = async (subject: AuthoritySubject) => {
       const holder = await commandCallerHolder(this.#database, caller.userId, subject);
       if (holder === "gone") throw notFound();
-      const connectionId = holder.execution?.agentConnection?.agentConnectionId;
+      const execution = holder.execution;
+      const connectionId = execution?.agentConnection?.agentConnectionId;
       const visible =
-        connectionDirectoryScope(holder) === "all" ? "all" : connectionId ? [connectionId] : [];
+        connectionDirectoryScope(execution) === "all" ? "all" : connectionId ? [connectionId] : [];
       return readConnectionDirectory(this.#database, caller.userId, visible, input);
     };
     if (caller.kind !== "connection") return read(commandSubject(caller.key));

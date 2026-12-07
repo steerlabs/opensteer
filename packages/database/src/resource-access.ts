@@ -2307,15 +2307,14 @@ export interface CommandHolder {
   readonly execution?: ExecutionAuthority;
 }
 
-/** X13: a different connection is a different principal. Only a caller acting as the person
- * reads the whole directory. A directory read never asks for broader access. */
-export function connectionDirectoryScope(holder: CommandHolder): "all" | "self" {
-  const answer = actsAsPersonOnHome({
-    connection: holder.scope ? { grant: holder.scope } : null,
-    mode: holder.mode,
-    subject: holder.execution?.subject,
-  });
-  return !holder.anyoneChat && answer.answer === "now" ? "all" : "self";
+/** X13: selected connections see only themselves. Directory reads use the admitted lineage
+ * and effective grant. The execution's mode governs effects. */
+export function connectionDirectoryScope(
+  execution: Pick<ExecutionAuthority, "actor" | "agentConnection"> | undefined,
+): "all" | "self" | "none" {
+  if (execution?.agentConnection)
+    return execution.agentConnection.grant.scope === "everything" ? "all" : "self";
+  return execution?.actor === "person" || execution?.actor === "native" ? "all" : "none";
 }
 
 /**
