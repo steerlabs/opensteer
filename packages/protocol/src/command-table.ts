@@ -231,6 +231,14 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * leaves its outcome unknown. Each row's reason, with its handler's line, is in the rows file.
    */
   readonly effect?: "database";
+  /**
+   * It runs only with the person present: the person's own call carries a presence proof for
+   * exactly this command and input (`dispatchCommand` checks it, nowhere else does), and an
+   * agent's call, whatever its access, is always put to the person, whose approval carries it.
+   * `unless-own-device`: not when the session's own device is the device it governs (removing
+   * the device in your hand).
+   */
+  readonly presence?: true | "unless-own-device";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -716,6 +724,7 @@ export const commandTable: CommandTable = {
     faces: one("destroy"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.machineId),
+    presence: "unless-own-device",
   },
   "machine.access.session.stop": {
     family: "devices",
@@ -773,6 +782,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
+    presence: true,
   },
   "runner.enrollment.createPhone": {
     family: "devices",
@@ -781,6 +791,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
+    presence: true,
   },
   "runner.enrollment.retire": {
     family: "devices",
@@ -1002,6 +1013,7 @@ export const commandTable: CommandTable = {
     governsKinds: ["connection"],
     governs: () => resource("connection"),
     effect: "database",
+    presence: true,
   },
   "connection.update": {
     family: "connections",

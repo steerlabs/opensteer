@@ -4,7 +4,7 @@ import {
   createId,
   type AgentGrant,
   type AuthenticatedSession,
-  type OpensteerError,
+  OpensteerError,
   type ThreadAccessMode,
   type UserId,
 } from "@opensteer/core";
@@ -12,6 +12,7 @@ import { commandHolds, commandRule } from "@opensteer/database";
 import type { HostApiCommand, HostApiServerContext } from "@opensteer/protocol";
 import {
   commandFace,
+  commandRow,
   commandTable,
   type CommandRow,
   type CommandType,
@@ -21,6 +22,7 @@ import { personActor, type PersonActor } from "./actor.js";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { dispatchCommand, type AgentCommandOutcome } from "./dispatch.js";
 import type { CommandRegistry, PersonCommandHandler } from "./registry.js";
+import type { PresenceAction, PresenceCheck } from "./presence.js";
 import { sampleCommand } from "@opensteer/protocol/test-support/command-samples";
 import { proposedCommand } from "./requests.js";
 
@@ -153,13 +155,96 @@ const admitNothing = async (): Promise<never> => {
   throw new Error("admitted");
 };
 
+/** A presence check that finds the person present, recording what it was asked. */
+const presenceAsked: PresenceAction[] = [];
+const present: PresenceCheck = {
+  require: async (action) => {
+    presenceAsked.push(action);
+  },
+};
+
 describe("dispatchCommand", () => {
+  it("runs a command that needs the person present only past the one presence check", async () => {
+    presenceAsked.length = 0;
+    for (const type of types) {
+      const row = commandRow(type) as CommandRow;
+      const { registry, calls } = spyRegistry();
+      const command = sample(type);
+      const refuse: PresenceCheck = {
+        require: async () => {
+          throw new OpensteerError({
+            code: "forbidden",
+            reason: "presence-required",
+            message: "x",
+          });
+        },
+      };
+      const outcome = dispatchCommand(
+        personActor(context),
+        command,
+        { registry, presence: refuse },
+        context,
+      );
+      if (row.presence === undefined) {
+        await outcome;
+        expect(calls).toEqual([type]);
+        continue;
+      }
+      await expect(outcome).rejects.toMatchObject({ reason: "presence-required" });
+      expect(calls).toEqual([]);
+      // A door without the check never runs it for the person either.
+      await expect(
+        dispatchCommand(personActor(context), command, { registry }, context),
+      ).rejects.toMatchObject({ reason: "presence-required" });
+      await dispatchCommand(
+        personActor(context),
+        command,
+        { registry, presence: present },
+        context,
+      );
+      expect(calls).toEqual([type]);
+    }
+    expect(presenceAsked.map((action) => action.name).sort()).toEqual([
+      "connection.token.create",
+      "machine.revoke",
+      "runner.enrollment.createLocal",
+      "runner.enrollment.createPhone",
+    ]);
+    const revoke = presenceAsked.find((action) => action.name === "machine.revoke")!;
+    expect(revoke.unlessOwnDevice).toBe(
+      (sample("machine.revoke") as { machineId: string }).machineId,
+    );
+    expect(
+      presenceAsked.find((action) => action.name === "connection.token.create"),
+    ).not.toHaveProperty("unlessOwnDevice");
+  });
+
+  it("never runs a command that needs the person present for an agent: it is the person's to approve", async () => {
+    for (const type of types) {
+      const row = commandRow(type) as CommandRow;
+      if (row.presence === undefined) continue;
+      const { registry, calls } = spyRegistry();
+      const door = {
+        registry: { ...registry, [type]: { ...registry[type], accepts: "any" } } as CommandRegistry,
+        admit: async () => ({ answer: "now" as const, face: 0, execution: standInExecution }),
+        scope: signedIn,
+        secretDigestKey,
+      };
+      const outcome = await dispatchCommand(run("full-access"), sample(type), door).catch(
+        (error: unknown) => error,
+      );
+      expect(calls).toEqual([]);
+      if (!(outcome instanceof Error))
+        expect(outcome).toEqual({ status: "ask", reason: "presence" });
+    }
+  });
+
   it("runs the person's command in the handler registered for its type, once", async () => {
     for (const type of types) {
       const { registry, calls } = spyRegistry();
       const command = sample(type);
       const actor = personActor(context);
-      await dispatchCommand(actor, command, { registry }, context);
+      await dispatchCommand(actor, command, { registry, presence: present }, context);
       expect(calls).toEqual([type]);
       expect(registry[type].run).toHaveBeenCalledWith(actor, command, context);
     }
@@ -280,7 +365,7 @@ describe("dispatchCommand", () => {
     const thrown = new Error("The computer stopped answering mid-revoke");
     const registry = {
       ...spyRegistry().registry,
-      "machine.revoke": {
+      "machine.access.session.stop": {
         accepts: "any",
         run: async () => {
           throw thrown;
@@ -300,7 +385,11 @@ describe("dispatchCommand", () => {
         },
       },
     };
-    const outcome = dispatchCommand(run("full-access"), sample("machine.revoke"), door);
+    const outcome = dispatchCommand(
+      run("full-access"),
+      sample("machine.access.session.stop"),
+      door,
+    );
     await expect(outcome).rejects.toBeInstanceOf(OperationOutcomeUnknown);
     expect(settled).toEqual(["unknown"]);
   });
