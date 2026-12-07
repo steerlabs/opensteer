@@ -962,7 +962,8 @@ async function pruneInactivePayloads(
       .execute();
 }
 
-async function setPluginAuthor(
+/** Records who wrote a version, under the plugin's version number: the one key authors have. */
+export async function setPluginAuthor(
   tx: Transaction<DatabaseSchema>,
   ownerId: UserId,
   pluginId: string,

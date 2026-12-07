@@ -14,6 +14,7 @@ import {
   pluginPartsContractMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
+import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginHostingStore } from "./plugin-hosting-store.js";
 import { PluginServerStore, type PluginServerDescriptor } from "./plugin-server-store.js";
 import { PluginStore, type PluginParts } from "./plugin-store.js";
@@ -417,7 +418,13 @@ function sandboxFor(key: string) {
   return { ...sandbox, deploymentId: `engine-deployment-${key}` };
 }
 
-async function publication(key: string, name: string, parts: PluginParts, pluginId?: string) {
+async function publication(
+  key: string,
+  name: string,
+  parts: PluginParts,
+  pluginId?: string,
+  author?: "catalog" | "agent",
+) {
   const store = new PluginStore(database);
   const server = new PluginServerStore(database);
   const selection = { ownerId: home.userId, callerKey: home.userId, publishKey: key, name };
@@ -441,6 +448,7 @@ async function publication(key: string, name: string, parts: PluginParts, plugin
       ...selection,
       ...parts,
       ...(parts.sandbox ? { sandbox: sandboxFor(key) } : {}),
+      ...(author ? { author } : {}),
       ...reserve,
       ...(staged
         ? {
@@ -454,6 +462,31 @@ async function publication(key: string, name: string, parts: PluginParts, plugin
     }),
   );
 }
+
+it("reads a version's author by its number and by the engine deployment that names it", async () => {
+  await migrateToLatest(database);
+  const authors = new PluginAgentStore(database);
+  const parts = { sandbox, pageSource: "sandbox" } as const;
+  const catalog = await publication("authored-catalog", "Authored", parts, undefined, "catalog");
+  const { pluginId } = catalog;
+  const agent = await publication("authored-agent", "Authored", parts, pluginId, "agent");
+  expect(agent.version).toBe(catalog.version + 1);
+  const read = await authors.versionAuthors(home.userId, [
+    { pluginId, version: catalog.version },
+    { pluginId, version: "engine-deployment-authored-catalog" },
+    { pluginId, version: agent.version },
+    { pluginId, version: "engine-deployment-authored-agent" },
+    // Neither a number this plugin has nor a deployment of it: no author is invented.
+    { pluginId, version: 99 },
+    { pluginId, version: "engine-deployment-of-another-plugin" },
+  ]);
+  expect(Object.fromEntries(read)).toEqual({
+    [`${pluginId}\u0000${catalog.version}`]: "catalog",
+    [`${pluginId}\u0000engine-deployment-authored-catalog`]: "catalog",
+    [`${pluginId}\u0000${agent.version}`]: "agent",
+    [`${pluginId}\u0000engine-deployment-authored-agent`]: "agent",
+  });
+});
 
 it("commits seven part combinations and adds or drops parts without changing identity, KV or receipts", async () => {
   await migrateToLatest(database);

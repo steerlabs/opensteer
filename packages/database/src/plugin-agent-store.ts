@@ -81,19 +81,25 @@ export class PluginAgentStore {
       .where("ownerUserId", "=", owner)
       .execute();
   }
-  /** Who wrote each named version, keyed `plugin\u0000version`; unnamed versions are not read. */
+  /**
+   * Who wrote each named version, keyed `plugin\u0000version` by the name the reader gave; unnamed
+   * versions are not read. An author is recorded under the plugin's version number. A reader that
+   * holds the engine's deployment ID instead has it resolved to that number in the same statement.
+   */
   async versionAuthors(
     owner: UserId,
-    versions: readonly { pluginId: string; version: string }[],
+    versions: readonly { pluginId: string; version: string | number }[],
   ): Promise<ReadonlyMap<string, "catalog" | "agent">> {
     await requirePersonalOwner(this.database, owner);
     if (!versions.length) return new Map();
+    const named = versions.map(({ pluginId, version }) => ({ pluginId, version: String(version) }));
     const { rows } = await sql<{ pluginId: string; version: string; author: string | null }>`
-      select v."pluginId", v.version, s.version_authors ->> v.version as author
-      from jsonb_to_recordset(${JSON.stringify(versions)}::jsonb) as v("pluginId" text, version text)
-      join plugin_agent_settings s on s.plugin_id = v."pluginId" and s.owner_user_id = ${owner}`.execute(
-      this.database,
-    );
+      select v."pluginId", v.version,
+        s.version_authors ->> coalesce(deployed.version::text, v.version) as author
+      from jsonb_to_recordset(${JSON.stringify(named)}::jsonb) as v("pluginId" text, version text)
+      join plugin_agent_settings s on s.plugin_id = v."pluginId" and s.owner_user_id = ${owner}
+      left join plugin_versions deployed on deployed.plugin_id = v."pluginId"
+        and deployed.sandbox->>'deploymentId' = v.version`.execute(this.database);
     return new Map(
       rows.flatMap((row) =>
         row.author === "catalog" || row.author === "agent"
