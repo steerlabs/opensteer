@@ -1,6 +1,7 @@
 import {
   MEDIA_MAX_FRAME_PAYLOAD_BYTES,
   MediaCodec,
+  MediaFrameFlags,
   MediaRecordType,
   decodeMediaRecord,
   encodeAckRecord,
@@ -37,6 +38,7 @@ describe("StreamEncoderWorker", () => {
       state: "unconfigured" | "configured" | "closed" = "unconfigured";
       encodeQueueSize = 0;
       readonly encoded: Array<{ timestamp: number; keyFrame: boolean }> = [];
+      readonly configurations: VideoEncoderConfig[] = [];
       readonly #output: (chunk: FakeChunk) => void;
       readonly #error: (err: Error) => void;
       constructor(init: { output: (chunk: FakeChunk) => void; error: (err: Error) => void }) {
@@ -44,7 +46,8 @@ describe("StreamEncoderWorker", () => {
         this.#error = init.error;
         encoders.push(this);
       }
-      configure() {
+      configure(config: VideoEncoderConfig) {
+        this.configurations.push(config);
         this.state = "configured";
       }
       encode(frame: { timestamp: number }, options?: { keyFrame?: boolean }) {
@@ -104,6 +107,7 @@ describe("StreamEncoderWorker", () => {
       bitmaps.push(seen);
       return { width: 1600, height: 1000, close: () => (seen.closed = true) };
     });
+    const draws: Array<{ enabled: boolean; quality: string }> = [];
     vi.stubGlobal(
       "OffscreenCanvas",
       class {
@@ -114,7 +118,19 @@ describe("StreamEncoderWorker", () => {
           this.height = height;
         }
         getContext() {
-          return { drawImage: () => undefined };
+          return {
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: "low",
+            drawImage() {
+              draws.push({
+                enabled: this.imageSmoothingEnabled,
+                quality: this.imageSmoothingQuality,
+              });
+            },
+          };
+        }
+        async convertToBlob() {
+          return new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: "image/jpeg" });
         }
       },
     );
@@ -141,6 +157,7 @@ describe("StreamEncoderWorker", () => {
       workerEvents,
       encoders,
       bitmaps,
+      draws,
       FakeVideoFrame,
       posted,
       uplinkPort,
@@ -455,17 +472,190 @@ describe("StreamEncoderWorker", () => {
         readable: env.readable,
         uplinkPort: env.uplinkPort as unknown as MessagePort,
       });
-    const output = (env: ReturnType<typeof setupEnvironment>, type: "key" | "delta") =>
-      env.encoders[0]!.emitChunk({
+    const output = (
+      env: ReturnType<typeof setupEnvironment>,
+      type: "key" | "delta",
+      byteLength = 6,
+    ) =>
+      env.encoders.at(-1)!.emitChunk({
         type,
         timestamp: 0,
-        byteLength: 6,
+        byteLength,
         copyTo(dest) {
           dest.set([0, 0, 0, 1, 0x65, 0x33]);
         },
       });
     const pictures = (env: ReturnType<typeof setupEnvironment>) =>
       env.workerEvents.filter((event) => (event as { type?: string }).type === "picture");
+
+    it("immediately refreshes a retained picture when RATE improves its bitrate", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env);
+      const ack = (sequence: number) =>
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, sequence) });
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        const encoder = env.encoders[0]!;
+        expect(encoder.configurations.at(-1)?.bitrate).toBe(4_000_000);
+        output(env, "key");
+        ack(1);
+
+        await vi.advanceTimersByTimeAsync(100);
+        expect(encoder.encoded).toHaveLength(2);
+        output(env, "delta");
+        ack(2);
+        await vi.advanceTimersByTimeAsync(1_200);
+        expect(encoder.encoded).toHaveLength(2);
+
+        env.uplinkPort.onmessage?.({
+          data: encodeRateRecord({
+            stream: 7,
+            maxLongSide: 2560,
+            maxBitrateBps: 6_000_000,
+            maxFps: 60,
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(env.encoders).toHaveLength(1);
+        expect(encoder.configurations.at(-1)?.bitrate).toBe(6_000_000);
+        expect(encoder.encoded).toHaveLength(3);
+        expect(encoder.encoded[2]!.timestamp).toBeGreaterThan(encoder.encoded[1]!.timestamp);
+        output(env, "delta");
+        ack(3);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(encoder.encoded).toHaveLength(4);
+        output(env, "delta");
+        ack(4);
+        const last = env.posted.findLast((record) => record.type === MediaRecordType.FRAME);
+        expect(last!.header.flags & MediaFrameFlags.REFINE).toBe(MediaFrameFlags.REFINE);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(encoder.encoded).toHaveLength(4);
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("bounds refine work even when every delta stays above the convergence threshold", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env);
+      const ack = (sequence: number) =>
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, sequence) });
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        const encoder = env.encoders[0]!;
+        output(env, "key");
+        ack(1);
+        for (const [index, elapsed] of [100, 150, 350, 600].entries()) {
+          await vi.advanceTimersByTimeAsync(elapsed - 1);
+          expect(encoder.encoded).toHaveLength(index + 1);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(encoder.encoded).toHaveLength(index + 2);
+          output(env, "delta", 2_049);
+          ack(index + 2);
+        }
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(encoder.encoded).toHaveLength(5);
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("refines a downscaled static page within its frame budget and waits for quiescence to post", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env);
+      const ack = (epoch: number, sequence: number) =>
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, epoch, sequence) });
+      const posters = () => env.posted.filter((record) => record.type === MediaRecordType.POSTER);
+      const epoch1 = 0x1_0001;
+      const epoch2 = 0x1_0002;
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        output(env, "key");
+        ack(epoch1, 1);
+        await vi.advanceTimersByTimeAsync(100);
+        output(env, "delta");
+        ack(epoch1, 2);
+        expect(posters()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(posters()).toHaveLength(1);
+
+        env.uplinkPort.onmessage?.({
+          data: encodeRateRecord({
+            stream: 7,
+            maxLongSide: 640,
+            maxBitrateBps: 150_000,
+            maxFps: 10,
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(env.encoders).toHaveLength(2);
+        const encoder = env.encoders[1]!;
+        expect(encoder.encoded).toMatchObject([{ keyFrame: true }]);
+        expect(encoder.configurations.at(-1)).toMatchObject({
+          width: 640,
+          bitrate: 150_000,
+          framerate: 10,
+        });
+        output(env, "key");
+        ack(epoch2, 1);
+
+        await vi.advanceTimersByTimeAsync(100);
+        expect(encoder.encoded).toHaveLength(2);
+        output(env, "delta", 600);
+        ack(epoch2, 2);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(encoder.encoded).toHaveLength(3);
+        output(env, "delta", 400);
+        ack(epoch2, 3);
+        await vi.advanceTimersByTimeAsync(949);
+        expect(encoder.encoded).toHaveLength(3);
+        expect(posters()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(posters()).toHaveLength(2);
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("coalesces small bitrate decreases until the encoder's deadband is crossed", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env);
+      const encodeAt = async (maxBitrateBps: number) => {
+        await vi.advanceTimersByTimeAsync(50);
+        env.uplinkPort.onmessage?.({
+          data: encodeRateRecord({ stream: 7, maxBitrateBps, maxLongSide: 0, maxFps: 60 }),
+        });
+        env.enqueueFrame(1280, 800, 1_000 + performance.now() * 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      try {
+        await encodeAt(4_000_000);
+        output(env, "key");
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, 1) });
+        const encoder = env.encoders[0]!;
+        await encodeAt(3_960_000);
+        output(env, "delta");
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, 2) });
+        expect(encoder.configurations.map((config) => config.bitrate)).toEqual([4_000_000]);
+        await encodeAt(3_800_000);
+        expect(encoder.configurations.map((config) => config.bitrate)).toEqual([
+          4_000_000, 3_800_000,
+        ]);
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
 
     it("re-encodes the kept frame as an IDR at once when a keyframe is asked for", async () => {
       const env = setupEnvironment();
@@ -566,6 +756,7 @@ describe("StreamEncoderWorker", () => {
         const frame = env.posted.find((r) => r.type === MediaRecordType.FRAME);
         expect(frame?.type === MediaRecordType.FRAME && frame.header.width).toBe(800);
         expect(frame?.type === MediaRecordType.FRAME && frame.header.height).toBe(500);
+        expect(env.draws).toEqual([{ enabled: true, quality: "high" }]);
       } finally {
         await worker.stop();
       }

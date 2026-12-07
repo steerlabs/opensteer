@@ -1,10 +1,15 @@
 import type { BrowserFrameView } from "@opensteer/client/host";
 import { mediaTargetKey, type MediaSubscribeTarget } from "@opensteer/client/media";
 import type { BrowserSurfaceId } from "@opensteer/core";
+import type { BrowserFrameRect } from "@opensteer/shared/browserPresentation";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { useEffect, useRef } from "react";
 import { applyBrowserFrameLayout, mediaSnapshotToFrameView } from "./browser-frame-layout.js";
-import type { ViewerSurfaceSnapshot, WebMediaViewerClient } from "./media-viewer-client.js";
+import type {
+  MediaSurfaceAttachment,
+  ViewerSurfaceSnapshot,
+  WebMediaViewerClient,
+} from "./media-viewer-client.js";
 
 /**
  * Mounts an off-main-thread `OffscreenCanvas` directly inside its parent element, for any media
@@ -24,6 +29,7 @@ export function MediaStreamCanvas({
   onState,
   role,
   target,
+  zoomScale = 1,
 }: {
   readonly allowUpscale?: boolean;
   readonly ariaLabel?: string;
@@ -34,9 +40,12 @@ export function MediaStreamCanvas({
   readonly onState: (snapshot: ViewerSurfaceSnapshot, frame: BrowserFrameView | null) => void;
   readonly role?: string;
   readonly target: MediaSubscribeTarget;
+  readonly zoomScale?: number;
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const reportedZoom = useRef(zoomScale);
+  const reportSizeRef = useRef<(() => void) | null>(null);
   const classNameRef = useRef(className);
   classNameRef.current = className;
   const onStateRef = useRef(onState);
@@ -67,41 +76,56 @@ export function MediaStreamCanvas({
     parent.insertBefore(canvas, anchor);
 
     let latestFrame: BrowserFrameView | null = null;
+    let displayedRect: BrowserFrameRect | null = null;
     const layout = () => {
-      if (surfaceId !== null) applyBrowserFrameLayout(canvas, latestFrame, allowUpscale);
+      if (surfaceId !== null)
+        displayedRect = applyBrowserFrameLayout(canvas, latestFrame, allowUpscale);
     };
 
     const readViewLongSide = (): number => {
-      const rect = parent.getBoundingClientRect();
-      const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-      const side = Math.round(Math.max(rect.width, rect.height) * dpr);
-      return Math.max(256, Math.min(4_096, side || 1_280));
+      const { width, height } = displayedRect ?? parent.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const side = Math.round(Math.max(width, height) * dpr * Math.max(1, reportedZoom.current));
+      return Math.max(256, Math.min(4_096, side));
     };
+    let attachment: MediaSurfaceAttachment | undefined;
+    let reportedSide = readViewLongSide();
+    const reportSize = () => {
+      if (!attachment) return;
+      const side = readViewLongSide();
+      if (side === reportedSide) return;
+      reportedSide = side;
+      attachment.resize(side);
+    };
+    reportSizeRef.current = reportSize;
 
     // Starts hidden where visibility is observable: the first report subscribes an on-screen surface.
     const observer =
       typeof IntersectionObserver === "function"
         ? new IntersectionObserver((entries) => {
             const entry = entries.at(-1);
-            if (entry) attachment.setVisible(entry.isIntersecting);
+            if (entry) attachment?.setVisible(entry.isIntersecting);
           })
         : null;
-    const attachment = mediaViewer.attachCanvas(canvas, {
+    attachment = mediaViewer.attachCanvas(canvas, {
       target: current,
       mode,
-      viewLongSide: readViewLongSide(),
+      viewLongSide: reportedSide,
       visible: observer === null,
       onState: (snapshot) => {
         latestFrame = surfaceId === null ? null : mediaSnapshotToFrameView(surfaceId, snapshot);
         layout();
+        reportSize();
         onStateRef.current(snapshot, latestFrame);
       },
     });
+    // A source can report the initial picture synchronously during attachment.
+    reportSize();
     observer?.observe(parent);
 
     const handleResize = () => {
       layout();
-      attachment.resize(readViewLongSide());
+      reportSize();
     };
     const stopResize = observeResize([parent], handleResize);
 
@@ -122,13 +146,24 @@ export function MediaStreamCanvas({
       stopResize();
       observer?.disconnect();
       dprQuery?.removeEventListener("change", onDprChange);
-      attachment.detach();
+      attachment?.detach();
+      attachment = undefined;
+      reportSizeRef.current = null;
       latestFrame = null;
       layout();
       canvas.remove();
       if (canvasRef.current === canvas) canvasRef.current = null;
     };
   }, [allowUpscale, ariaLabel, mediaViewer, mode, role, targetKey]);
+
+  useEffect(() => {
+    if (zoomScale === reportedZoom.current) return;
+    const timer = setTimeout(() => {
+      reportedZoom.current = zoomScale;
+      reportSizeRef.current?.();
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [zoomScale]);
 
   return <span hidden ref={anchorRef} />;
 }

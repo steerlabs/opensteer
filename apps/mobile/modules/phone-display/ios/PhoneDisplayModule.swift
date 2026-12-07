@@ -43,6 +43,7 @@ public final class PhoneDisplayModule: Module {
       Prop("active") { (view: PhoneMediaSurfaceView, value: Bool) in view.setActive(value) }
       Prop("preserve") { (view: PhoneMediaSurfaceView, value: Bool) in view.setPreserve(value) }
       Prop("upscale") { (view: PhoneMediaSurfaceView, value: Bool) in view.setUpscale(value) }
+      Prop("zoomScale") { (view: PhoneMediaSurfaceView, value: Double?) in view.setZoomScale(value ?? 1) }
       Prop("cornerRadius") { (view: PhoneMediaSurfaceView, value: Double) in view.setCornerRadius(value) }
     }
   }
@@ -230,6 +231,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   private var inBackground = false
   private var preserve = false
   private var upscale = true
+  private var zoomScale: Double = 1
   private var cornerRadius: Double = 0
 
   private struct SubscriptionKey: Equatable {
@@ -353,6 +355,11 @@ final class PhoneMediaSurfaceView: ExpoView {
   func setActive(_ value: Bool) { active = value; syncSubscription() }
   func setPreserve(_ value: Bool) { preserve = value }
   func setUpscale(_ value: Bool) { upscale = value; placeLayers() }
+  func setZoomScale(_ value: Double) {
+    guard zoomScale != value else { return }
+    zoomScale = value
+    token?.setViewLongSide(viewLongSide())
+  }
   func setCornerRadius(_ value: Double) { cornerRadius = value; placeLayers() }
 
   override func layoutSubviews() {
@@ -375,13 +382,13 @@ final class PhoneMediaSurfaceView: ExpoView {
     syncSubscription()
   }
 
-  /// The long side, in pixels, of the picture this view shows; before its first layout, the screen's.
+  /// The magnified long side in pixels; before the first layout, use the screen's long side.
   private func viewLongSide() -> Int {
     let screen = window?.screen ?? UIScreen.main
     let points = bounds.isEmpty
       ? max(screen.bounds.width, screen.bounds.height)
       : max(bounds.width, bounds.height)
-    return Int(ceil(Double(points) * max(1.0, Double(screen.scale))))
+    return PictureLayout.viewLongSide(pixels: Double(points) * max(1, Double(screen.scale)), zoomScale: zoomScale)
   }
 
   private func syncSubscription() {
@@ -831,14 +838,11 @@ final class PhoneMediaSurfaceView: ExpoView {
     let activeConfig = displayedConfig ?? config
     let rasterW = Int(activeConfig?.captureWidth ?? posterSize.map { Double($0.width) } ?? Double(bounds.width))
     let rasterH = Int(activeConfig?.captureHeight ?? posterSize.map { Double($0.height) } ?? Double(bounds.height))
-    let regionW = activeConfig?.crop?.width ?? Double(rasterW)
-    let regionH = activeConfig?.crop?.height ?? Double(rasterH)
     let layout = PictureLayout(
       width: max(1, rasterW),
       height: max(1, rasterH),
-      regionWidth: max(1, regionW),
-      regionHeight: max(1, regionH),
-      upscale: activeConfig?.crop == nil && upscale,
+      config: activeConfig,
+      upscale: upscale,
       cornerRadius: cornerRadius
     )
     guard let rect = layout.rect(in: bounds.size) else {

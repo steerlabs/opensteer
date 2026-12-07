@@ -19,7 +19,7 @@
  * - Single allocation + single `chunk.copyTo(buf.subarray(40))` transferred
  *   zero-copy over the `MessagePort`.
  * - Zero 4K CPU JPEGs: crisp static text is achieved via hardware H.264 `REFINE`
- *   deltas (+150 ms and +500 ms after quiescence); small <=640 px `POSTER`
+ *   deltas in a bounded burst after quiescence; small <=640 px `POSTER`
  *   thumbnails are emitted off-main-thread on settle/stop for `TabStills`.
  * - Always keeps its last picture: a keyframe request re-encodes it as an IDR at
  *   once. It reports `{ type: "picture", owed }` when it has no current picture to
@@ -93,7 +93,7 @@ const H264_CODEC_CANDIDATES = [
   "avc1.42e028",
 ] as const;
 const H264_ACCEL_CANDIDATES = ["prefer-hardware", "no-preference"] as const;
-const REFINE_DELAYS_MS = [150, 500] as const;
+const REFINE_DELAYS_MS = [100, 250, 600, 1200] as const;
 const POSTER_MAX_LONG_SIDE = 640;
 const ENCODER_STALL_WATCHDOG_MS = 2_500;
 
@@ -107,7 +107,7 @@ export class StreamEncoderWorker {
   readonly #ratePlan: MediaRatePlan;
   readonly #pendingEncodeMeta: Array<{
     readonly epoch: number;
-    readonly isRefine: boolean;
+    readonly refineGeneration: number | null;
     readonly width: number;
     readonly height: number;
   }> = [];
@@ -139,6 +139,8 @@ export class StreamEncoderWorker {
   #cadenceTimer: ReturnType<typeof setTimeout> | null = null;
   #refineTimer: ReturnType<typeof setTimeout> | null = null;
   #refineStep = 0;
+  #refineConverged = false;
+  #refineGeneration = 0;
   #posterEmittedForEpoch = 0;
   #posterInFlight = false;
   #stalledSinceMs: number | null = null;
@@ -311,9 +313,6 @@ export class StreamEncoderWorker {
   }
 
   #onSourceFrame(frame: VideoFrame): void {
-    this.#refineStep = 0;
-    this.#clearRefineTimer();
-
     // Update single retained frame (cloning keeps zero-copy GPU handle reference!).
     try {
       const clone = frame.clone();
@@ -326,7 +325,7 @@ export class StreamEncoderWorker {
 
     this.#pending.replace(frame);
     this.#tryEncodeNext();
-    this.#scheduleRefine();
+    this.#restartRefine();
   }
 
   #tryEncodeNext(force = false): void {
@@ -351,12 +350,12 @@ export class StreamEncoderWorker {
 
     const frame = this.#pending.take();
     if (!frame) return;
-    this.#startEncode(frame, false);
+    this.#startEncode(frame);
   }
 
-  #startEncode(frame: VideoFrame, isRefine: boolean): void {
+  #startEncode(frame: VideoFrame, refineGeneration: number | null = null): void {
     this.#encoding = true;
-    void this.#encodeFrame(frame, isRefine).finally(() => {
+    void this.#encodeFrame(frame, refineGeneration).finally(() => {
       this.#encoding = false;
       if (!this.#closed && this.#pending.hasPending) {
         this.#tryEncodeNext();
@@ -375,7 +374,7 @@ export class StreamEncoderWorker {
     return next;
   }
 
-  async #encodeFrame(frame: VideoFrame, isRefine: boolean): Promise<void> {
+  async #encodeFrame(frame: VideoFrame, refineGeneration: number | null): Promise<void> {
     let encodedFrame: VideoFrame | null = null;
     try {
       if (this.#closed) return;
@@ -436,6 +435,10 @@ export class StreamEncoderWorker {
         ) {
           this.#scaleCanvas = new OffscreenCanvas(width, height);
           this.#scaleCtx = this.#scaleCanvas.getContext("2d", { alpha: false });
+          if (this.#scaleCtx) {
+            this.#scaleCtx.imageSmoothingEnabled = true;
+            this.#scaleCtx.imageSmoothingQuality = "high";
+          }
         }
         if (!this.#scaleCtx) return;
         this.#scaleCtx.drawImage(frame, 0, 0, rawW, rawH, 0, 0, width, height);
@@ -448,7 +451,7 @@ export class StreamEncoderWorker {
       this.#lastSubmittedMs = performance.now();
       this.#pendingEncodeMeta.push({
         epoch,
-        isRefine: isRefine && !keyFrame,
+        refineGeneration: keyFrame ? null : refineGeneration,
         width,
         height,
       });
@@ -476,10 +479,10 @@ export class StreamEncoderWorker {
       this.#encoderWidth === width &&
       this.#encoderHeight === height
     ) {
-      // Smoothly update bitrate/fps without tearing down encoder if changed by >= 15%.
+      // Coalesce small bitrate changes between encodes.
       if (
-        Math.abs(plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >=
-          0.15 ||
+        plan.bitrateBps <= this.#encoderBitrate * 0.95 ||
+        (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15 ||
         plan.fps !== this.#encoderFps
       ) {
         this.#encoderBitrate = plan.bitrateBps;
@@ -605,9 +608,10 @@ export class StreamEncoderWorker {
     if (key) this.#currentKeySequence = sequence;
     else if (this.#currentKeySequence === 0) this.#currentKeySequence = sequence;
 
+    const isRefine = meta.refineGeneration !== null && !key;
     const flags =
       (key ? MediaFrameFlags.KEY : MediaFrameFlags.NONE) |
-      (meta.isRefine && !key ? MediaFrameFlags.REFINE : MediaFrameFlags.NONE);
+      (isRefine ? MediaFrameFlags.REFINE : MediaFrameFlags.NONE);
 
     const totalBytes = MEDIA_FRAME_HEADER_BYTES + chunk.byteLength;
     const out = new Uint8Array(totalBytes);
@@ -629,6 +633,12 @@ export class StreamEncoderWorker {
     // Electron's MessagePortMain does not unpack Blink TransferableMessage ArrayBuffer
     // transfers; post the Uint8Array directly so Blink serializes it inline over Mojo.
     this.#uplinkPort.postMessage(out);
+
+    if (isRefine && meta.refineGeneration === this.#refineGeneration) {
+      const frameBudgetBytes = this.#encoderBitrate / 8 / Math.max(1, this.#encoderFps);
+      const convergedBytes = Math.min(2_048, Math.max(256, Math.floor(0.25 * frameBudgetBytes)));
+      if (chunk.byteLength <= convergedBytes) this.#refineConverged = true;
+    }
 
     if (key && this.#owed) {
       this.#owed = false;
@@ -684,21 +694,28 @@ export class StreamEncoderWorker {
           this.#captureFps = rec.maxFps;
           this.#notify({ type: "capture-rate", maxFps: rec.maxFps });
         }
+        let qualityImproved = false;
         if (this.#encoderWidth > 0 && this.#encoderHeight > 0) {
           const plan = this.#ratePlan.plan(this.#encoderWidth, this.#encoderHeight);
           this.#minFrameIntervalMs = plan.fps > 0 ? 1000 / plan.fps : 0;
+          qualityImproved =
+            (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15 ||
+            plan.fps > this.#encoderFps;
         } else {
           this.#minFrameIntervalMs = rec.maxFps > 0 ? 1000 / rec.maxFps : 0;
         }
+        let sideChanged = false;
         if (rec.maxLongSide > 0) {
           const nextCap = clampLongSide(rec.maxLongSide);
-          if (nextCap !== this.#maxLongSide) {
-            this.#maxLongSide = nextCap;
-            if (this.#retainedFrame && !this.#stale && !this.#pending.hasPending) {
-              this.#queueRetainedFrame();
-              this.#tryEncodeNext(true);
-            }
+          sideChanged = nextCap !== this.#maxLongSide;
+          this.#maxLongSide = nextCap;
+        }
+        if ((sideChanged || qualityImproved) && this.#retainedFrame && !this.#stale) {
+          if (!this.#pending.hasPending) {
+            this.#queueRetainedFrame();
+            this.#tryEncodeNext(true);
           }
+          this.#restartRefine();
         }
         if (this.#pending.hasPending) {
           this.#clearCadenceTimer();
@@ -720,6 +737,7 @@ export class StreamEncoderWorker {
     }
     if (!this.#pending.hasPending) this.#queueRetainedFrame();
     this.#tryEncodeNext();
+    this.#restartRefine();
   }
 
   #owe(): void {
@@ -752,22 +770,32 @@ export class StreamEncoderWorker {
     }
   }
 
-  #scheduleRefine(): void {
+  #restartRefine(): void {
     this.#clearRefineTimer();
+    this.#refineStep = 0;
+    this.#refineConverged = false;
+    this.#refineGeneration += 1;
+    this.#scheduleRefine();
+  }
+
+  #scheduleRefine(): void {
     if (this.#closed || this.#refineStep >= REFINE_DELAYS_MS.length) return;
-    const delay = REFINE_DELAYS_MS[this.#refineStep]!;
+    const delay =
+      REFINE_DELAYS_MS[this.#refineStep]! - (REFINE_DELAYS_MS[this.#refineStep - 1] ?? 0);
     this.#refineTimer = setTimeout(() => {
       this.#refineTimer = null;
-      if (this.#closed || !this.#retainedFrame) return;
-      if (this.#pending.hasPending || this.#encoding) {
-        // Still draining fresh motion — retry refine shortly once settled.
-        this.#scheduleRefine();
-        return;
-      }
+      if (this.#closed || this.#stale || !this.#retainedFrame) return;
       this.#refineStep += 1;
-      if (this.#credit.canEncode(performance.now(), this.#encoder?.encodeQueueSize ?? 0)) {
+      const now = performance.now();
+      if (
+        !this.#refineConverged &&
+        !this.#pending.hasPending &&
+        !this.#encoding &&
+        now - this.#lastSubmittedMs >= this.#minFrameIntervalMs * 0.85 &&
+        this.#credit.canEncode(now, this.#encoder?.encodeQueueSize ?? 0)
+      ) {
         try {
-          this.#startEncode(this.#retainedFrame.clone(), true);
+          this.#startEncode(this.#retainedFrame.clone(), this.#refineGeneration);
         } catch {
           // Ignore clone errors.
         }

@@ -56,6 +56,7 @@ class PhoneDisplayModule : Module() {
       Prop("active") { view: PhoneMediaSurfaceView, value: Boolean -> view.setActive(value) }
       Prop("preserve") { view: PhoneMediaSurfaceView, value: Boolean -> view.setPreserve(value) }
       Prop("upscale") { view: PhoneMediaSurfaceView, value: Boolean -> view.setUpscale(value) }
+      Prop("zoomScale") { view: PhoneMediaSurfaceView, value: Double? -> view.setZoomScale(value ?: 1.0) }
       Prop("cornerRadius") { view: PhoneMediaSurfaceView, value: Double -> view.setCornerRadius(value) }
     }
   }

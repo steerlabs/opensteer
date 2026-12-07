@@ -14,6 +14,34 @@ struct PictureLayout: Equatable {
   /// The radius of a corner where the picture floats free of the view.
   var cornerRadius: Double
 
+  init(width: Int, height: Int, config: MediaConfigBody? = nil, upscale: Bool, cornerRadius: Double) {
+    self.width = width
+    self.height = height
+    self.cornerRadius = cornerRadius
+    if let config, let crop = config.crop,
+       crop.width != config.viewportWidth || crop.height != config.viewportHeight {
+      regionWidth = crop.width
+      regionHeight = crop.height
+      self.upscale = false
+    } else {
+      if let config, config.displayWindow != true,
+         config.viewportWidth.isFinite, config.viewportWidth > 0,
+         config.viewportHeight.isFinite, config.viewportHeight > 0 {
+        regionWidth = config.viewportWidth
+        regionHeight = config.viewportHeight
+      } else {
+        regionWidth = Double(width)
+        regionHeight = Double(height)
+      }
+      self.upscale = upscale
+    }
+  }
+
+  static func viewLongSide(pixels: Double, zoomScale: Double) -> Int {
+    let zoom = zoomScale.isFinite ? max(1, zoomScale) : 1
+    return Int(ceil(min(4096, pixels * zoom)))
+  }
+
   /// Where the raster draws inside a view of `size`, centred; nil when either is empty.
   func rect(in size: CGSize) -> CGRect? {
     let values = [Double(size.width), Double(size.height), Double(width), Double(height), regionWidth, regionHeight]

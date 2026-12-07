@@ -1,8 +1,9 @@
 import type { BrowserFrameView } from "@opensteer/client/host";
 import type { BrowserSurfaceId } from "@opensteer/core";
 import {
-  browserFrameContentRect,
   browserFrameCornerRadii,
+  browserPictureContentRect,
+  type BrowserFrameRect,
 } from "@opensteer/shared/browserPresentation";
 import type { ViewerSurfaceSnapshot } from "./media-viewer-client.js";
 
@@ -75,9 +76,9 @@ export function applyBrowserFrameLayout(
   canvas: HTMLCanvasElement,
   frame: BrowserFrameView | null,
   allowUpscale = false,
-): void {
+): BrowserFrameRect | null {
   const stage = canvas.parentElement;
-  if (!stage) return;
+  if (!stage) return null;
   if (!frame) {
     delete stage.dataset.croppedRight;
     delete stage.dataset.croppedBottom;
@@ -85,23 +86,17 @@ export function applyBrowserFrameLayout(
       stage.style.removeProperty(`--browser-frame-${key}`);
     }
     stage.style.removeProperty("--browser-region-radius");
-    return;
+    return null;
   }
   const { header } = frame;
   const region = header.capture ?? { width: header.rasterWidth, height: header.rasterHeight };
   stage.style.setProperty("--browser-frame-aspect", `${region.width} / ${region.height}`);
   stage.dataset.croppedRight = String(region.width < header.viewportWidth && !!header.capture);
   stage.dataset.croppedBottom = String(region.height < header.viewportHeight && !!header.capture);
-  const box = { left: 0, top: 0, width: stage.clientWidth, height: stage.clientHeight };
-  const rect = browserFrameContentRect(
-    box,
-    header.rasterWidth,
-    header.rasterHeight,
-    header.capture,
-    "top",
-    allowUpscale,
-  );
-  if (!rect) return;
+  const { width, height } = stage.getBoundingClientRect();
+  const box = { left: 0, top: 0, width, height };
+  const rect = browserPictureContentRect(box, header, allowUpscale);
+  if (!rect) return null;
   for (const [key, value] of Object.entries(rect)) {
     stage.style.setProperty(`--browser-frame-${key}`, `${value}px`);
   }
@@ -111,4 +106,5 @@ export function applyBrowserFrameLayout(
       .map((radius) => `${radius}px`)
       .join(" "),
   );
+  return rect;
 }

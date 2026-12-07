@@ -14,6 +14,8 @@ import {
 import { type BrowserCookie } from "@opensteer/browser-profile";
 import {
   BrowserPaintTimeoutError,
+  BrowserPlacementRetryError,
+  isBrowserPlacementRetry,
   BrowserRuntimeError,
   pageViewport,
   pageWithTarget,
@@ -147,12 +149,11 @@ type PageOpenTiming = (stage: ElectronLocalProfileOpenTiming["stage"]) => void;
 const paintWaitMs = 5_000;
 const placementWaitMs = 5_000;
 /**
- * A rejected placement pass is tried again after 100 ms, doubling to 2 s: six times, or for as
- * long as a stream or paint wait still asks for placement. A commit or `dom-ready` tries at once.
+ * A rejected placement pass is tried again after 100 ms, doubling to 2 s until it converges.
+ * A commit or `dom-ready` tries at once.
  */
 const placementRetryBaseMs = 100;
 const placementRetryMaxMs = 2_000;
-const placementRetries = 6;
 const pageCloseGraceMs = 1_000;
 /** A raw target is looked up briefly; the router reports a miss rather than waiting on it. */
 const targetLookupMs = 5_000;
@@ -576,10 +577,10 @@ export interface ElectronPagePresentation {
     window: BaseWindow,
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
-    parked?: boolean,
+    options?: NativeStageOptions & { readonly hidden?: boolean },
   ): void;
   invalidateSurface(): Promise<void>;
-  setStage(stage: WindowRect, personFollows?: boolean): void;
+  setStage(stage: WindowRect, options?: Pick<NativeStageOptions, "focused">): void;
   /**
    * The window this page is mounted in went out of sight. A parked page rests
    * in its own host so it still composites for a phone's Watch and an agent's
@@ -597,23 +598,34 @@ export interface ElectronPagePresentation {
   exitFullscreen(): Promise<void>;
 }
 
+export interface NativeStageOptions {
+  readonly focused: boolean;
+  readonly holdsSize?: (holder: string) => boolean;
+}
+
 export interface NativePlacement {
   readonly bounds: WindowRect;
   readonly crop: { readonly right: boolean; readonly bottom: boolean };
   readonly emulation: CdpParameters | null;
+  readonly parked: boolean;
+  /** True only when parked because a remote or unfocused viewport overflows the stage. */
+  readonly overflowParked?: boolean;
 }
 
 export function nativePlacement(
-  mount: { readonly stage: WindowRect; readonly followsPerson: boolean } | null,
+  mount: ({ readonly stage: WindowRect } & NativeStageOptions) | null,
   geometry: PageGeometry,
-  parked = false,
+  options: { readonly hidden?: boolean; readonly sizeHolder?: string | null } = {},
 ): NativePlacement {
-  const stage = mount && !parked ? mount.stage : undefined;
-  const layout = geometry.agent
-    ? pageViewport(geometry)
-    : mount && !parked && mount.followsPerson
-      ? mount.stage
-      : geometry.person;
+  const overflow =
+    mount !== null &&
+    (geometry.person.width > mount.stage.width || geometry.person.height > mount.stage.height);
+  const holder = options.sizeHolder;
+  const remote = holder != null && !mount?.holdsSize?.(holder);
+  const overflowParked = overflow && (remote || !mount.focused);
+  const parked = !mount || options.hidden === true || overflowParked;
+  const stage = parked ? undefined : mount.stage;
+  const layout = pageViewport(geometry);
   const width = stage ? Math.min(stage.width, layout.width) : layout.width;
   const height = stage ? Math.min(stage.height, layout.height) : layout.height;
   const crop = {
@@ -628,6 +640,8 @@ export function nativePlacement(
       height,
     },
     crop,
+    parked,
+    overflowParked,
     // Native bounds own visible size. Letting CDP resize the widget also caches
     // its old size, which Chromium restores on clear even after a native resize.
     emulation: geometry.agent
@@ -1515,7 +1529,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #metricsSurfaceRevision = 0;
   #renderingDemand = false;
   #placementDemand = 0;
-  #parked = false;
+  #hidden = false;
   #awaitingRendererMetrics = false;
   #activeSurfaceCopies = 0;
   #stalledSurfaceCopies = 0;
@@ -1542,10 +1556,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #reconcileFailures = 0;
   #serializeGeometry: ((operation: () => Promise<void>) => Promise<void>) | null = null;
   #beforeResize: (() => Promise<void>) | null = null;
+  #sizeHolder: (() => string | null) | undefined;
   #mount: {
     window: BaseWindow;
     stage: WindowRect;
-    followsPerson: boolean;
+    focused: boolean;
+    holdsSize?: (holder: string) => boolean;
     attached: boolean;
     onPlaced: (placement: NativePlacement) => void;
     dispose(): void;
@@ -1931,10 +1947,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   bindGeometry(
     serialize: (operation: () => Promise<void>) => Promise<void>,
     beforeResize: () => Promise<void>,
+    sizeHolder?: () => string | null,
   ): () => void {
     if (this.#serializeGeometry) throw new Error("Electron page geometry already has an owner.");
     this.#serializeGeometry = serialize;
     this.#beforeResize = beforeResize;
+    this.#sizeHolder = sizeHolder;
     if (this.#surfaceAbort.signal.aborted) {
       // A released owner left its epoch terminal; a new owner starts a live one.
       this.#surfaceRevision += 1;
@@ -1943,16 +1961,39 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     return () => {
       this.#serializeGeometry = null;
       this.#beforeResize = null;
+      this.#sizeHolder = undefined;
       this.#cancelPaint();
     };
   }
 
-  async applyGeometry(geometry: PageGeometry): Promise<void> {
+  async applyGeometry(geometry: PageGeometry, deferPlacement = false): Promise<void> {
     const previous = this.#geometry;
     this.#geometry = geometry;
+    if (
+      deferPlacement &&
+      JSON.stringify(geometry) === JSON.stringify(previous) &&
+      this.#placementCurrent()
+    )
+      return;
+    this.#reconcileFailures = 0;
     try {
       await this.#applyPlacement(true);
+      this.#reconcileFailures = 0;
     } catch (error) {
+      if (
+        deferPlacement &&
+        isBrowserPlacementRetry(error) &&
+        this.#serializeGeometry &&
+        !this.#surfaceAbort.signal.aborted &&
+        !this.isClosed() &&
+        !this.#hub.isCrashed()
+      ) {
+        // The ledger accepted a desired size. Keep it through renderer churn
+        // and let reconciliation finish it under the same geometry lock.
+        if (this.#capture) this.#invalidateAppliedSurface();
+        this.#retryReconcile();
+        return;
+      }
       this.#geometry = previous;
       if (!this.isClosed()) void this.#applyPlacement().catch(() => undefined);
       throw error;
@@ -1985,10 +2026,16 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
 
   /** The same placement and parent the apply path would choose, already in place. */
   #placementCurrent(): boolean {
+    const next = this.#placement();
+    const current = this.#desiredPlacement;
     return (
-      (!this.#mount || this.#parked || this.#mount.attached) &&
+      current !== null &&
+      (!this.#mount || this.#mount.attached === !next.parked) &&
       this.#appliedSurfaceRevision === this.#surfaceRevision &&
-      JSON.stringify(this.#desiredPlacement) === JSON.stringify(this.#placement())
+      current.parked === next.parked &&
+      JSON.stringify(current.bounds) === JSON.stringify(next.bounds) &&
+      JSON.stringify(current.crop) === JSON.stringify(next.crop) &&
+      JSON.stringify(current.emulation) === JSON.stringify(next.emulation)
     );
   }
 
@@ -2030,14 +2077,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
    * demanders hear why; placement and capture are still converged for the current document.
    */
   #retryReconcile(): void {
-    if (this.#reconcileRetry !== null) return;
-    const demanded = this.#activeMediaSessions > 0 || this.#paintWaiters.size > 0;
-    if (this.#reconcileFailures >= placementRetries && !demanded) return;
+    if (this.#reconcileRetry !== null || this.#placementCurrent()) return;
     const delay = Math.min(
       placementRetryMaxMs,
-      placementRetryBaseMs * 2 ** Math.min(this.#reconcileFailures, placementRetries),
+      placementRetryBaseMs * 2 ** this.#reconcileFailures,
     );
-    this.#reconcileFailures += 1;
+    if (delay < placementRetryMaxMs) this.#reconcileFailures += 1;
     this.#reconcileRetry = setTimeout(() => {
       this.#reconcileRetry = null;
       void this.#reconcile().catch(() => undefined);
@@ -2237,7 +2282,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       waitBegan: this.#paintWaitBegan,
       subscriptionBegan: this.#paintSubscriptionBegan,
       renderingDemand: this.#renderingDemand,
-      parked: this.#parked,
+      parked: this.#mount !== null && !this.#mount.attached,
       mounted: this.#mount !== null,
       attached: this.#mount?.attached ?? false,
       desiredBounds: this.#desiredPlacement.bounds,
@@ -2260,6 +2305,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     this.#paintLifecycle = new AbortController();
     if (reason === "terminal") this.#surfaceAbort.abort();
     if (reason !== "reparent") {
+      if (this.#reconcileRetry !== null) clearTimeout(this.#reconcileRetry);
+      this.#reconcileRetry = null;
       this.#pageLifecycle.abort();
       this.#pageLifecycle = new AbortController();
       this.#capture = null;
@@ -2298,7 +2345,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     window: BaseWindow,
     stage: WindowRect,
     onPlaced: (placement: NativePlacement) => void,
-    parked = false,
+    options?: NativeStageOptions & { readonly hidden?: boolean },
   ): void {
     if (this.isClosed() || window.isDestroyed())
       throw new Error("The browser presentation is closed.");
@@ -2314,11 +2361,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     const initiallyFocused = window.isFocused();
     // The view stays in its resting host until placement moves it here: it
     // keeps resting bounds until then, and placement can wait on agent work.
-    this.#parked = parked;
+    this.#hidden = options?.hidden ?? false;
     this.#mount = {
       window,
       stage: { ...stage },
-      followsPerson: initiallyFocused,
+      focused: options?.focused ?? initiallyFocused,
+      ...(options?.holdsSize && { holdsSize: options.holdsSize }),
       attached: false,
       onPlaced,
       dispose: () => {
@@ -2327,8 +2375,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         window.off("focus", presented);
       },
     };
+    const placement = this.#placement();
     if (
-      !parked &&
+      !placement.parked &&
       this.#capture &&
       this.#capture.rasterScale !== screen.getDisplayMatching(window.getBounds()).scaleFactor
     )
@@ -2336,8 +2385,11 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     // When placement already holds the size lock only to wait on renderer layout
     // metrics (e.g. a newly opened or navigating page), attaching at unchanged
     // dimensions does not alter viewport geometry and must not block switching.
-    if (this.#awaitingRendererMetrics && !parked) {
-      const placement = this.#placement();
+    if (placement.parked && this.#placementCurrent()) {
+      // A parked mount can already be at the right bounds in the resting host.
+      this.#desiredPlacement = placement;
+      onPlaced(placement);
+    } else if (this.#awaitingRendererMetrics && !placement.parked) {
       const bounds = placement.bounds;
       const actual = this.view.getBounds();
       const desiredEmulation = placement.emulation ? JSON.stringify(placement.emulation) : null;
@@ -2360,17 +2412,13 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     if (initiallyFocused) presented();
   }
 
-  setStage(stage: WindowRect, personFollows = true): void {
-    if (!this.#mount || this.isClosed()) return;
-    if (
-      JSON.stringify(this.#mount.stage) === JSON.stringify(stage) &&
-      this.#mount.followsPerson === personFollows
-    )
-      return;
-    const previous = nativePlacement(this.#mount, this.#geometry, this.#parked);
-    this.#mount.stage = { ...stage };
-    this.#mount.followsPerson = personFollows;
-    const next = nativePlacement(this.#mount, this.#geometry, this.#parked);
+  setStage(stage: WindowRect, options?: Pick<NativeStageOptions, "focused">): void {
+    const mount = this.#mount;
+    if (!mount || this.isClosed()) return;
+    const previous = this.#placement();
+    mount.stage = { ...stage };
+    if (options) mount.focused = options.focused;
+    const next = this.#placement();
     if (
       previous.bounds.width !== next.bounds.width ||
       previous.bounds.height !== next.bounds.height ||
@@ -2381,8 +2429,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   setParked(parked: boolean): void {
-    if (this.isClosed() || this.#parked === parked) return;
-    this.#parked = parked;
+    if (this.isClosed() || this.#hidden === parked) return;
+    this.#hidden = parked;
     const mount = this.#mount;
     if (!mount) return;
     if (parked && mount.attached && !this.#restingHost.isDestroyed()) {
@@ -2397,7 +2445,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         this.#invalidateAppliedSurface();
       this.#syncRenderingDemand();
     } else if (
-      !parked &&
+      !this.#placement().parked &&
       !mount.window.isDestroyed() &&
       this.#capture &&
       this.#capture.rasterScale !== screen.getDisplayMatching(mount.window.getBounds()).scaleFactor
@@ -2409,12 +2457,15 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }
 
   #placement(): NativePlacement {
-    return nativePlacement(this.#mount, this.#geometry, this.#parked);
+    return nativePlacement(this.#mount, this.#geometry, {
+      hidden: this.#hidden,
+      sizeHolder: this.#sizeHolder?.() ?? null,
+    });
   }
 
   unmount(): void {
     if (!this.#mount) return;
-    this.#parked = false;
+    this.#hidden = false;
     this.#mount.dispose();
     this.#mount = null;
     // Reparenting cancels paint waits but keeps the geometry owner live.
@@ -2697,8 +2748,18 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           if (resized) this.#boundsRevision += 1;
           if (resized || metricsChanged) this.#invalidateAppliedSurface();
         }
-        if (!this.#mount || this.#parked) this.#resizeRestingHost(bounds);
-        const justAttached = Boolean(this.#mount && !this.#mount.attached && !this.#parked);
+        const mount = this.#mount;
+        const justAttached = Boolean(mount && !mount.attached && !placement.parked);
+        if (placement.parked) {
+          this.#resizeRestingHost(bounds);
+          if (mount?.attached) {
+            mount.attached = false;
+            this.#cancelPaint("reparent");
+            this.view.setBorderRadius(0);
+            this.#restingHost.contentView.addChildView(this.view);
+            this.#syncRenderingDemand();
+          }
+        }
         // Reparenting moves the view without this pass: what it has is read, not assumed.
         const actual = this.view.getBounds();
         if (
@@ -2718,6 +2779,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           // Chromium flushes the new visual properties to Blink immediately.
           if (typeof this.#webContents.invalidate === "function") this.#webContents.invalidate();
         }
+        if (this.#capture && this.#capture.rasterScale !== this.#displayScale())
+          this.#invalidateAppliedSurface();
         this.#mount?.onPlaced(placement);
         if (this.#appliedSurfaceRevision === this.#surfaceRevision) return;
         const revision = this.#surfaceRevision;
@@ -2728,7 +2791,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           this.#fenceRequired ||
           justAttached ||
           !this.#mount?.attached ||
-          this.#parked ||
+          placement.parked ||
           this.#paintWaiters.size > 0 ||
           this.#activeMediaSessions > 0 ||
           this.#hub.isScreencasting();
@@ -2797,7 +2860,16 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           this.#subscribePaint();
         } catch (error) {
           this.#assertPlacementLive(owner);
-          if (!signal.aborted) throw error;
+          if (!signal.aborted) {
+            if (
+              error instanceof Error &&
+              /Frame navigated|preload is not active|Execution context was destroyed|Cannot find context|Not attached to an active page/i.test(
+                error.message,
+              )
+            )
+              throw new BrowserPlacementRetryError(error.message, { cause: error });
+            throw error;
+          }
         } finally {
           this.#awaitingRendererMetrics = false;
         }

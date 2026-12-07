@@ -59,6 +59,7 @@ import { AsyncMutex } from "../async.js";
 import { BrowserRuntimeError, toBrowserRuntimeError } from "../errors.js";
 import type { HostRelayAuthenticator } from "../passkeys/host-relay.js";
 import {
+  isBrowserPlacementRetry,
   pageViewport,
   type BrowserPage,
   type CdpSession,
@@ -800,9 +801,10 @@ export class BrowserController {
   async followPresentedSurface(
     surfaceId: BrowserSurfaceId,
     size: PageSize | (() => PageSize | null),
+    holder: string | null = null,
   ): Promise<void> {
     if (this.closed) throw new BrowserRuntimeError("conflict", "The browser controller is closed.");
-    await this.ledger.followViewport(surfaceId, size, () => this.prepareResize(surfaceId));
+    await this.ledger.followViewport(surfaceId, holder, size, () => this.prepareResize(surfaceId));
   }
 
   handleRaw(frame: string | Buffer): Promise<void> {
@@ -1073,8 +1075,14 @@ export class BrowserController {
 
     if (message.type === "autofill.fill") return this.fillPersonOffer(message);
     if (message.type === "passwordSave.answer") return this.answerPersonSave(message);
-    if (message.type === "input.cancel" && message.ended && message.producerId)
-      this.viewerLeftSave(message.producerId);
+    if (message.type === "input.cancel" && message.producerId) {
+      if (message.ended) {
+        this.viewerLeftSave(message.producerId);
+        this.ledger.releaseViewportHolder(message.producerId);
+      } else if (message.releaseViewport && message.surfaceId) {
+        this.ledger.releaseViewportHolder(message.producerId, message.surfaceId);
+      }
+    }
     if (
       (message.type === "navigation.go" || message.type === "cdp.command") &&
       message.navigationId !== undefined &&
@@ -1182,6 +1190,8 @@ export class BrowserController {
     )
       return this.run(message, this.pageOf(message));
     if (message.type === "input.cancel") return this.cancelProducer(message);
+    if (message.type === "viewport.follow" || message.type === "viewport.set")
+      return this.writeViewport(message);
     const surfaceId = this.pageOf(message);
     // Resolve implicit targets now: a later activation cannot retarget admitted work.
     if (surfaceId && (!isCdpRequest(message) || isOrderedAgentMutation(message))) {
@@ -1475,9 +1485,7 @@ export class BrowserController {
     return [...this.lanes].flatMap(([surfaceId, lane]) => {
       if (message.surfaceId && message.surfaceId !== surfaceId) return [];
       const concerned =
-        lane.contains(
-          (entry) => inputProducer(entry) === producer && entry.type !== "viewport.follow",
-        ) ||
+        lane.contains((entry) => inputProducer(entry) === producer) ||
         this.liveGesture(surfaceId)?.owner === producer ||
         this.keyOwners.get(surfaceId) === producer;
       lane.cancel((entry) => inputProducer(entry) === producer);
@@ -1487,6 +1495,29 @@ export class BrowserController {
 
   private enqueueFailure(error: BrowserRuntimeError): Promise<void> {
     return this.sendError(error);
+  }
+
+  private async writeViewport(
+    message: Extract<BrowserClientMessage, { type: "viewport.follow" | "viewport.set" }>,
+  ): Promise<void> {
+    const { surfaceId, width, height } = message;
+    const holder = message.producerId ?? null;
+    const release = () => this.prepareResize(surfaceId);
+    try {
+      if (message.type === "viewport.follow")
+        await this.ledger.followViewport(surfaceId, holder, { width, height }, release);
+      else await this.ledger.claimViewport(surfaceId, holder, { width, height }, release);
+    } catch (error) {
+      if (isBrowserPlacementRetry(error)) return;
+      const failure = normalizeControllerError(error);
+      if (failure.code === "not_found" || !this.ledger.binding(surfaceId)) return;
+      await this.send({
+        type: "browser.error",
+        error: failure.toProtocolError(),
+        ...(message.producerId ? { producerId: message.producerId } : {}),
+        ...(message.inputSequence === undefined ? {} : { inputSequence: message.inputSequence }),
+      });
+    }
   }
 
   /**
@@ -1646,8 +1677,6 @@ export class BrowserController {
         return message.targeted ? message.surfaceId : (this.ledger.active()?.surface.id ?? null);
       case "input.pointer":
       case "input.wheel":
-      case "viewport.follow":
-      case "viewport.set":
         return message.surfaceId;
       case "navigation.back":
       case "navigation.forward":
@@ -1885,16 +1914,6 @@ export class BrowserController {
     }
     if (message.type === "cdp.command") {
       await this.dispatchAgentCommand(message);
-      return;
-    }
-    if (message.type === "viewport.follow" || message.type === "viewport.set") {
-      // Sizes the one page it names; every other page keeps its size. A write
-      // that changes nothing there ends no press and restarts no stream.
-      const size = { height: message.height, width: message.width };
-      const release = () => this.prepareResize(message.surfaceId);
-      await (message.type === "viewport.follow"
-        ? this.ledger.followViewport(message.surfaceId, size, release)
-        : this.ledger.fitViewport(message.surfaceId, size, release));
       return;
     }
     if (message.type === "media.start") {
@@ -2707,11 +2726,8 @@ export class BrowserController {
     const producer = inputProducer(message);
     for (const [surfaceId, lane] of this.lanes) {
       if (surfaceId === except) continue;
-      // Dropping a replaceable view hint cannot leave a physical press held.
       const concerned =
-        lane.contains(
-          (entry) => inputProducer(entry) === producer && entry.type !== "viewport.follow",
-        ) ||
+        lane.contains((entry) => inputProducer(entry) === producer) ||
         this.liveGesture(surfaceId)?.owner === producer ||
         this.keyOwners.get(surfaceId) === producer;
       lane.cancel((entry) => inputProducer(entry) === producer);
@@ -4820,7 +4836,7 @@ function preservesMenuConsumer(
   message: BrowserClientMessage,
   owner: { readonly consumerToken: string; readonly release: string },
 ): boolean {
-  if (message.type === "cursor.reset" || message.type === "viewport.follow") return true;
+  if (message.type === "cursor.reset") return true;
   if (message.type === "input.pointer") {
     if (message.consumerToken !== owner.consumerToken) return false;
     return (

@@ -21,6 +21,7 @@
 
 import {
   MEDIA_MAX_DIMENSION,
+  MEDIA_MAX_FRAME_PAYLOAD_BYTES,
   MediaCodec,
   MediaFrameFlags,
   MediaRecordType,
@@ -94,6 +95,23 @@ export interface TabStreamOptions {
 const defaultRetryBaseMs = 250;
 const defaultRetryMaxMs = 5_000;
 const cdpAckTimeoutMs = 1_000;
+const cdpSettleMs = 350;
+const cdpSettleIntervalMs = 2_000;
+const cdpSharpQuality = 88;
+const cdpMinSettleBitrateBps = 600_000;
+const cdpQualityTiers = [
+  { bitrateBps: 4_000_000, quality: cdpSharpQuality },
+  { bitrateBps: 1_500_000, quality: 80 },
+  { bitrateBps: cdpMinSettleBitrateBps, quality: 68 },
+] as const;
+
+interface StillBounds {
+  readonly width: number;
+  readonly height: number;
+  readonly maxBytes: number;
+}
+
+type CaptureStill = (signal: AbortSignal, bounds: StillBounds) => Promise<Buffer | null>;
 
 /**
  * What a stream does while a picture is owed, by milliseconds since it became owed.
@@ -124,12 +142,16 @@ export function readPageMediaConfig(
     ...(capture !== undefined && capture !== null
       ? {
           captureRevision: capture.revision,
-          crop: {
-            x: 0,
-            y: 0,
-            width: Math.max(1, capture.width),
-            height: Math.max(1, capture.height),
-          },
+          ...(capture.width !== viewportWidth || capture.height !== viewportHeight
+            ? {
+                crop: {
+                  x: 0,
+                  y: 0,
+                  width: Math.max(1, capture.width),
+                  height: Math.max(1, capture.height),
+                },
+              }
+            : {}),
         }
       : {}),
   };
@@ -439,6 +461,10 @@ export class TabStream {
         budget: this.#budget,
         cdp: binding.cdp,
         sink: this.#sink,
+        captureStill: (signal, bounds) => this.#captureStill(signal, cdpSharpQuality, bounds),
+        onHostRate: (budget) => {
+          this.#budget = budget;
+        },
         onPageScale: (scale) => {
           this.#pageScale = scale;
           this.#onPageScale?.(scale);
@@ -544,33 +570,70 @@ export class TabStream {
   }
 
   async #pushStill(producer: PageMediaSession, owed: AbortSignal): Promise<void> {
+    const configSeq = this.#configSeq;
+    const jpeg = await this.#captureStill(owed, 80);
+    if (
+      jpeg &&
+      !owed.aborted &&
+      this.#configSeq === configSeq &&
+      (this.#nativeSession ?? this.#cdpDriver) === producer
+    )
+      producer.pushStill(jpeg);
+  }
+
+  async #captureStill(
+    signal: AbortSignal,
+    quality: number,
+    bounds?: StillBounds,
+  ): Promise<Buffer | null> {
     const binding = this.#readBinding();
     const layout = this.#readViewport();
-    if (this.#stillInFlight || !binding || !layout) return;
+    if (this.#stillInFlight || this.#dialogOpen() || !binding || !layout) return null;
     // The producer stamps a still with the config it holds, so the still must show the page at
     // exactly that config: taken while it is current, and pushed only if nothing moved meanwhile.
     const configSeq = this.#configSeq;
-    if (!this.#showsProducerConfig(binding)) return;
+    if (!this.#showsProducerConfig(binding)) return null;
     this.#stillInFlight = true;
     try {
+      const pageScale = this.#readPageScale(binding);
+      const width = Math.max(1, Math.round(layout.width / pageScale));
+      const height = Math.max(1, Math.round(layout.height / pageScale));
       const { data } = await binding.page.captureViewport(
-        { format: "jpeg", quality: 80, layout, pageScale: this.#readPageScale(binding) },
-        owed,
+        {
+          format: "jpeg",
+          quality,
+          layout,
+          pageScale,
+          ...(bounds ? { maxImageBytes: bounds.maxBytes } : {}),
+          ...(bounds && (bounds.width !== width || bounds.height !== height)
+            ? {
+                clip: {
+                  x: 0,
+                  y: 0,
+                  width,
+                  height,
+                  scale: Math.min(bounds.width / width, bounds.height / height),
+                },
+              }
+            : {}),
+        },
+        signal,
       );
       const now = this.#readBinding();
       if (
-        !owed.aborted &&
-        (this.#nativeSession ?? this.#cdpDriver) === producer &&
+        !signal.aborted &&
+        !this.#dialogOpen() &&
         this.#configSeq === configSeq &&
         now?.page === binding.page &&
         this.#showsProducerConfig(now)
       )
-        producer.pushStill(Buffer.from(data, "base64"));
+        return Buffer.from(data, "base64");
     } catch {
       // The next step takes another.
     } finally {
       this.#stillInFlight = false;
     }
+    return null;
   }
 
   /** The page is laid out and captured as the config the producer last took says. */
@@ -630,11 +693,17 @@ const castReorderWindowSeconds = 1;
 
 function sameRaster(a: PageMediaConfig, b: PageMediaConfig): boolean {
   return (
-    Math.round(a.viewportWidth * a.deviceScaleFactor) ===
-      Math.round(b.viewportWidth * b.deviceScaleFactor) &&
-    Math.round(a.viewportHeight * a.deviceScaleFactor) ===
-      Math.round(b.viewportHeight * b.deviceScaleFactor)
+    Math.round((a.crop?.width ?? a.viewportWidth) * a.deviceScaleFactor) ===
+      Math.round((b.crop?.width ?? b.viewportWidth) * b.deviceScaleFactor) &&
+    Math.round((a.crop?.height ?? a.viewportHeight) * a.deviceScaleFactor) ===
+      Math.round((b.crop?.height ?? b.viewportHeight) * b.deviceScaleFactor)
   );
+}
+
+interface ScreencastSettings {
+  readonly quality: number;
+  readonly maxWidth: number;
+  readonly maxHeight: number;
 }
 
 /**
@@ -648,6 +717,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
   readonly #sessionGen: number;
   readonly #cdp: CdpSession;
   readonly #sink: TabStreamSink;
+  readonly #captureStill: CaptureStill;
+  readonly #onHostRate: (budget: TabStreamBudget) => void;
   readonly #onPageScale: ((scale: number) => void) | undefined;
   readonly #onEnded: (reason: string) => void;
   readonly #onPicture: (owed: boolean) => void;
@@ -659,13 +730,16 @@ class CdpJpegMediaDriver implements PageMediaSession {
   #sequence = 0;
   #closed = false;
   #configSentEpoch = 0;
-  #lastMaxWidth = 0;
-  #lastMaxHeight = 0;
+  #castSettings: ScreencastSettings | null = null;
   #lastCaptureWidth = 0;
   #lastCaptureHeight = 0;
   #pendingAckSessionId: number | null = null;
   #pendingFrameSequence: number | null = null;
   #ackTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  #settleTimer: ReturnType<typeof setTimeout> | null = null;
+  #settleWanted: JpegPicture | null = null;
+  #settleCapture: AbortController | null = null;
+  #settledAtMs = -Infinity;
   #releaseRender: (() => void) | null = null;
   /** The last picture sent; it shows the page as it is now unless one is `#owed`. */
   #last: JpegPicture | null = null;
@@ -681,6 +755,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
     readonly budget: TabStreamBudget;
     readonly cdp: CdpSession;
     readonly sink: TabStreamSink;
+    readonly captureStill: CaptureStill;
+    readonly onHostRate: (budget: TabStreamBudget) => void;
     readonly onPageScale?: (scale: number) => void;
     readonly onEnded: (reason: string) => void;
     readonly onPicture: (owed: boolean) => void;
@@ -691,6 +767,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
     this.#budget = options.budget;
     this.#cdp = options.cdp;
     this.#sink = options.sink;
+    this.#captureStill = options.captureStill;
+    this.#onHostRate = options.onHostRate;
     this.#onPageScale = options.onPageScale;
     this.#onEnded = options.onEnded;
     this.#onPicture = options.onPicture;
@@ -701,20 +779,34 @@ class CdpJpegMediaDriver implements PageMediaSession {
     return (((this.#sessionGen & 0xffff) << 16) | (this.#localEpoch & 0xffff)) >>> 0;
   }
 
-  #desiredScreencastBounds(): { readonly maxWidth: number; readonly maxHeight: number } {
+  #desiredScreencastSettings(): ScreencastSettings {
+    const bitrate = this.#budget.maxBitrateBps;
+    const currentQuality = this.#castSettings?.quality;
+    const tier = cdpQualityTiers.find(({ bitrateBps, quality }) => {
+      if (currentQuality === undefined) return bitrate >= bitrateBps;
+      // A cast keeps its tier until the bitrate crosses the other side of the band.
+      return bitrate >= bitrateBps * (currentQuality >= quality ? 0.85 : 1.15);
+    });
     return {
+      quality: tier?.quality ?? 55,
       maxWidth: Math.max(
         1,
         Math.min(
           this.#budget.maxLongSide,
-          Math.round(this.#config.viewportWidth * this.#config.deviceScaleFactor),
+          Math.round(
+            (this.#config.crop?.width ?? this.#config.viewportWidth) *
+              this.#config.deviceScaleFactor,
+          ),
         ),
       ),
       maxHeight: Math.max(
         1,
         Math.min(
           this.#budget.maxLongSide,
-          Math.round(this.#config.viewportHeight * this.#config.deviceScaleFactor),
+          Math.round(
+            (this.#config.crop?.height ?? this.#config.viewportHeight) *
+              this.#config.deviceScaleFactor,
+          ),
         ),
       ),
     };
@@ -733,29 +825,34 @@ class CdpJpegMediaDriver implements PageMediaSession {
     await this.#startScreencast();
   }
 
-  async #startScreencast(): Promise<void> {
-    const { maxWidth, maxHeight } = this.#desiredScreencastBounds();
-    this.#lastMaxWidth = maxWidth;
-    this.#lastMaxHeight = maxHeight;
+  async #startScreencast(settings = this.#desiredScreencastSettings()): Promise<void> {
+    this.#castSettings = settings;
     await this.#cdp.send("Page.startScreencast", {
       format: "jpeg",
-      quality: 80,
-      maxWidth,
-      maxHeight,
+      ...settings,
     });
   }
 
-  #restartScreencastIfSizeChanged(): void {
+  #restartScreencastIfChanged(): void {
     if (this.#closed) return;
-    const { maxWidth, maxHeight } = this.#desiredScreencastBounds();
-    if (maxWidth === this.#lastMaxWidth && maxHeight === this.#lastMaxHeight) return;
-    this.#startScreencast().catch(() => {
+    const next = this.#desiredScreencastSettings();
+    const current = this.#castSettings;
+    if (
+      next.quality === current?.quality &&
+      next.maxWidth === current.maxWidth &&
+      next.maxHeight === current.maxHeight
+    )
+      return;
+    this.#clearSettle();
+    this.#flushPendingCdpAck();
+    this.#startScreencast(next).catch(() => {
       if (!this.#closed) this.#onEnded("cdp-restart-failed");
     });
   }
 
   updateConfig(configSeq: number, config: PageMediaConfig): void {
     if (this.#closed || configSeq <= this.#hostConfigSeq) return;
+    this.#clearSettle();
     this.#hostConfigSeq = configSeq;
     // A new geometry revision (a navigation, a scale change) outdates the kept picture even at the
     // same size: re-sending it would show the previous document as the current one.
@@ -767,7 +864,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
       this.#localEpoch += 1;
       this.#sequence = 0;
     }
-    this.#restartScreencastIfSizeChanged();
+    this.#restartScreencastIfChanged();
     this.#flushPendingCdpAck();
     if (outdated) this.#owe();
     this.#keyframe();
@@ -775,7 +872,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
 
   updateBudget(budget: TabStreamBudget): void {
     this.#budget = budget;
-    this.#restartScreencastIfSizeChanged();
+    if (budget.maxBitrateBps < cdpMinSettleBitrateBps) this.#clearSettle();
+    this.#restartScreencastIfChanged();
   }
 
   /** CDP has no paint request; starting the cast again makes Chromium send the surface it has. */
@@ -785,6 +883,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
 
   pushStill(jpeg: Uint8Array): void {
     if (this.#closed) return;
+    this.#clearSettle();
     this.#send(this.#keep(Buffer.from(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength)));
   }
 
@@ -815,12 +914,12 @@ class CdpJpegMediaDriver implements PageMediaSession {
         this.#flushPendingCdpAck();
         this.#keyframe();
       } else if (rec.type === MediaRecordType.RATE) {
-        this.#budget = {
+        this.updateBudget({
           maxLongSide: rec.maxLongSide || this.#budget.maxLongSide,
           maxBitrateBps: rec.maxBitrateBps || this.#budget.maxBitrateBps,
           maxFps: rec.maxFps || this.#budget.maxFps,
-        };
-        this.#restartScreencastIfSizeChanged();
+        });
+        this.#onHostRate(this.#budget);
       } else if (rec.type === MediaRecordType.CLOSE) {
         this.#onEnded(rec.body.reason ?? "unknown-stream");
       }
@@ -833,6 +932,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
     if (this.#closed) return;
     this.#closed = true;
     this.#clearAckTimer();
+    this.#clearSettle();
     this.#cdp.off("Page.screencastFrame", this.#onFrame);
     const release = this.#releaseRender;
     this.#releaseRender = null;
@@ -857,6 +957,10 @@ class CdpJpegMediaDriver implements PageMediaSession {
     void this.#cdp.send("Page.screencastFrameAck", { sessionId: sid }).catch(() => {
       if (!this.#closed) this.#onEnded("cdp-ack-failed");
     });
+    if (this.#settleWanted) {
+      this.#armSettle(this.#settleWanted, 0);
+      this.#settleWanted = null;
+    }
   }
 
   /** Sends the kept picture again as a keyframe, or reports one owed when it has none current. */
@@ -908,7 +1012,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
     if (buffer.byteLength === 0) return skip(p.sessionId);
     if (paintedAt !== null) this.#newestPaint = paintedAt;
 
-    const sequence = this.#send(this.#keep(buffer, p.metadata));
+    const picture = this.#keep(buffer, p.metadata);
+    const sequence = this.#send(picture);
     this.#pendingAckSessionId = p.sessionId;
     this.#pendingFrameSequence = sequence;
     this.#clearAckTimer();
@@ -917,6 +1022,61 @@ class CdpJpegMediaDriver implements PageMediaSession {
       if (!this.#closed) this.#flushPendingCdpAck();
     }, cdpAckTimeoutMs);
     this.#ackTimeoutTimer.unref?.();
+    this.#clearSettle();
+    if (
+      (this.#castSettings?.quality ?? cdpSharpQuality) < cdpSharpQuality &&
+      this.#budget.maxBitrateBps >= cdpMinSettleBitrateBps
+    )
+      this.#armSettle(picture, cdpSettleMs);
+  }
+
+  #armSettle(picture: JpegPicture, delayMs: number): void {
+    this.#settleTimer = setTimeout(() => {
+      this.#settleTimer = null;
+      void this.#refineStill(picture);
+    }, delayMs);
+    this.#settleTimer.unref?.();
+  }
+
+  #clearSettle(): void {
+    if (this.#settleTimer !== null) clearTimeout(this.#settleTimer);
+    this.#settleTimer = null;
+    this.#settleWanted = null;
+    this.#settleCapture?.abort();
+    this.#settleCapture = null;
+  }
+
+  async #refineStill(picture: JpegPicture): Promise<void> {
+    const now = performance.now();
+    if (this.#pendingAckSessionId !== null) {
+      this.#settleWanted = picture;
+      return;
+    }
+    const remainingMs = this.#settledAtMs + cdpSettleIntervalMs - now;
+    if (remainingMs > 0) {
+      this.#armSettle(picture, Math.ceil(remainingMs));
+      return;
+    }
+    const capture = new AbortController();
+    this.#settleCapture = capture;
+    const maxBytes = Math.min(
+      MEDIA_MAX_FRAME_PAYLOAD_BYTES,
+      Math.floor(this.#budget.maxBitrateBps / 8),
+    );
+    const jpeg = await this.#captureStill(capture.signal, {
+      width: picture.width,
+      height: picture.height,
+      maxBytes,
+    });
+    if (capture.signal.aborted) return;
+    this.#settleCapture = null;
+    if (!jpeg || jpeg.byteLength > Math.min(maxBytes, Math.floor(this.#budget.maxBitrateBps / 8)))
+      return;
+    const raster = readImageDimensions(jpeg, "jpeg");
+    if (raster?.width === picture.width && raster.height === picture.height) {
+      this.#settledAtMs = performance.now();
+      this.pushStill(jpeg);
+    }
   }
 
   /**

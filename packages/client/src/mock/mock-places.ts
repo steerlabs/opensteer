@@ -957,6 +957,7 @@ export class MockPlaceWorld {
       loading: tab.loading ?? false,
       navigationFailed: false,
       sizedByAgent: tab.sizedByAgent ?? false,
+      sizeOwner: this.#viewports.has(this.#key(sessionId, surfaceId)) ? "self" : "none",
       ...(tab.reopenedAt ? { reopenedAt: tab.reopenedAt } : {}),
       favicon: tab.favicon ?? null,
     };

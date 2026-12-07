@@ -155,6 +155,17 @@ export class BrowserPaintTimeoutError extends Error {
   }
 }
 
+/** Placement lost the frame or renderer it was fencing and can reconcile again. */
+export class BrowserPlacementRetryError extends Error {}
+
+export function isBrowserPlacementRetry(error: unknown): boolean {
+  return (
+    error instanceof BrowserPaintTimeoutError ||
+    error instanceof BrowserPlacementRetryError ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
 export type NativeSurfaceNavigationResult = {
   readonly frameId?: string;
   readonly loaderId?: string;
@@ -278,7 +289,7 @@ export interface BrowserPage {
    * Gives the page the ledger's geometry. An engine without it has the ledger
    * apply the person's size as device emulation.
    */
-  applyGeometry?(geometry: PageGeometry): Promise<void>;
+  applyGeometry?(geometry: PageGeometry, deferPlacement?: boolean): Promise<void>;
   /**
    * One look at the page: an image whose pixel (x, y) is where an input at
    * (x, y) lands. Looking never changes the page. An engine may demand
@@ -288,10 +299,11 @@ export interface BrowserPage {
    * Chromium then resizes the view for the capture and a person watches it shrink.
    */
   captureViewport(request: ViewportCaptureRequest, signal?: AbortSignal): Promise<ViewportCapture>;
-  /** Native bounds share the ledger's serialization and held-input release barrier. */
+  /** Native placement uses the ledger's size holder, serialization and input release barrier. */
   bindGeometry?(
     serialize: (operation: () => Promise<void>) => Promise<void>,
     beforeResize: () => Promise<void>,
+    sizeHolder?: () => string | null,
   ): () => void;
   /** Invalidates and reconciles a native surface without changing ledger geometry. */
   invalidateSurface?(): Promise<void>;

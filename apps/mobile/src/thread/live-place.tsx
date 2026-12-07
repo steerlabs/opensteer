@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { browserCropCue } from "@opensteer/shared/browserPresentation";
+import { isBrowserPictureCropped } from "../browser/browser-frame.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
 import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
 import { ComputerDisplay } from "../computers/phone-display.js";
@@ -129,7 +130,7 @@ function MediaSurface({
         preserve
         style={StyleSheet.absoluteFill}
         target={place.target}
-        upscale={geometry?.capture === undefined}
+        upscale={!isBrowserPictureCropped(geometry)}
       />
       {fallback ? (
         <Image

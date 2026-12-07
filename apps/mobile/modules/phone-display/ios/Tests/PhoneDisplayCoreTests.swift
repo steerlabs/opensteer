@@ -30,7 +30,7 @@ final class H264AccessUnitTests: XCTestCase {
 
 final class PictureLayoutTests: XCTestCase {
   private func layout() -> PictureLayout {
-    PictureLayout(width: 8, height: 6, regionWidth: 8, regionHeight: 6, upscale: true, cornerRadius: 0)
+    PictureLayout(width: 8, height: 6, upscale: true, cornerRadius: 0)
   }
 
   func testLaysOutLikeTheSharedBrowserPresentation() {
@@ -53,6 +53,43 @@ final class PictureLayoutTests: XCTestCase {
     XCTAssertEqual(picture.radius(in: CGSize(width: 400, height: 600)), 15)
     XCTAssertEqual(picture.radius(in: CGSize(width: 8, height: 600)), 0)
     XCTAssertEqual(picture.radius(in: .zero), 0)
+  }
+
+  func testFitsAnUncroppedElectronViewportEvenWithADownscaledRaster() {
+    let config = MediaConfigBody(
+      epoch: 1, codec: 1, viewportWidth: 320, viewportHeight: 240, captureWidth: 159,
+      captureHeight: 120, deviceScaleFactor: 1, geometryRevision: 3, captureRevision: 9
+    )
+    let picture = PictureLayout(width: 159, height: 120, config: config, upscale: true, cornerRadius: 0)
+    XCTAssertTrue(picture.upscale)
+    XCTAssertEqual(picture.rect(in: CGSize(width: 800, height: 600)), CGRect(x: 0, y: 0, width: 800, height: 600))
+    XCTAssertEqual(picture.rect(in: CGSize(width: 160, height: 160)), CGRect(x: 0, y: 20, width: 160, height: 120))
+  }
+
+  func testKeepsAGenuineCropAtNativeSizeAndUsesRasterForDisplayWindows() {
+    let crop = MediaConfigBody(
+      epoch: 1, codec: 1, viewportWidth: 640, viewportHeight: 480, captureWidth: 159,
+      captureHeight: 120, deviceScaleFactor: 1, geometryRevision: 3, captureRevision: 9,
+      crop: MediaCropRect(x: 0, y: 0, width: 320, height: 240)
+    )
+    let picture = PictureLayout(width: 159, height: 120, config: crop, upscale: true, cornerRadius: 0)
+    XCTAssertFalse(picture.upscale)
+    XCTAssertEqual(picture.rect(in: CGSize(width: 800, height: 600)), CGRect(x: 240, y: 180, width: 320, height: 240))
+
+    let window = MediaConfigBody(
+      epoch: 1, codec: 1, viewportWidth: 640, viewportHeight: 480, captureWidth: 320,
+      captureHeight: 160, deviceScaleFactor: 1, geometryRevision: 3, displayWindow: true
+    )
+    let display = PictureLayout(width: 320, height: 160, config: window, upscale: true, cornerRadius: 0)
+    XCTAssertEqual(display.rect(in: CGSize(width: 800, height: 600)), CGRect(x: 0, y: 100, width: 800, height: 400))
+  }
+
+  func testReportsMagnifiedPixelsUpToTheMediaLimit() {
+    XCTAssertEqual(PictureLayout.viewLongSide(pixels: 750, zoomScale: 1), 750)
+    XCTAssertEqual(PictureLayout.viewLongSide(pixels: 750, zoomScale: 3), 2250)
+    XCTAssertEqual(PictureLayout.viewLongSide(pixels: 750, zoomScale: 0.5), 750)
+    XCTAssertEqual(PictureLayout.viewLongSide(pixels: 750, zoomScale: .nan), 750)
+    XCTAssertEqual(PictureLayout.viewLongSide(pixels: 1200, zoomScale: 4), 4096)
   }
 }
 

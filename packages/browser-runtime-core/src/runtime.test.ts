@@ -330,6 +330,71 @@ describe("BrowserRuntime", () => {
       }
     },
   );
+  it("publishes native holder adoption and releases the adopted viewer's hold with the presentation", async () => {
+    const claims = freshClaims();
+    const runtime = new BrowserRuntime({
+      launcher: new FakeLauncher(),
+      runtimeId: "runtime_test",
+      sessionFilesRoot: testSessionFilesRoot(),
+      ticketVerifier: new FakeTicketVerifier(claims),
+    });
+    const sink = new FakeSink();
+    const attachment = await runtime.attach("fresh-ticket", sink);
+    try {
+      const id = sink.tabs.rows.values().next().value?.id;
+      if (!id) throw new Error("Missing browser surface");
+      const holder = "native:test";
+      const native = runtime.presentSurface(claims.sessionId, id, holder);
+      if (!native) throw new Error("Missing native presentation");
+      const events = vi.fn();
+      native.onEvent(events);
+      const size = { width: 860, height: 650 };
+      await native.follow(size);
+      expect(native.geometry()).toMatchObject({ geometry: { person: size }, sizeHolder: holder });
+      const viewer = crypto.randomUUID();
+      await vi.waitFor(() => expect(sink.tabs.rows.get(id)?.sizeHolder).toBe(holder));
+      const revision = native.geometry()?.geometryRevision;
+      native.adoptViewportHolder(viewer);
+      expect(events).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "geometry",
+          sizeHolder: viewer,
+          geometryRevision: revision,
+        }),
+      );
+      await vi.waitFor(() => expect(sink.tabs.rows.get(id)?.sizeHolder).toBe(viewer));
+      const remote = crypto.randomUUID();
+      await attachment.handle(
+        JSON.stringify({
+          type: "viewport.set",
+          surfaceId: id,
+          producerId: remote,
+          width: 920,
+          height: 700,
+        }),
+      );
+      expect(events).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "geometry",
+          sizeHolder: remote,
+          geometry: { person: { width: 920, height: 700 }, agent: null },
+        }),
+      );
+      await native.follow(size, viewer);
+      expect(native.geometry()?.sizeHolder).toBe(remote);
+      await attachment.handle(
+        JSON.stringify({ type: "input.cancel", producerId: remote, ended: true }),
+      );
+      await native.follow(size, viewer);
+      expect(native.geometry()?.sizeHolder).toBe(viewer);
+      native.release();
+      await vi.waitFor(() => expect(sink.tabs.rows.get(id)?.sizeHolder).toBeNull());
+    } finally {
+      await attachment.close();
+      await runtime.shutdown();
+    }
+  });
+
   it("sizes only the page a Fit names and leaves the session's other pages alone", async () => {
     const root = new FakePage({ title: "Root" });
     const context = new FakeContext([root]);

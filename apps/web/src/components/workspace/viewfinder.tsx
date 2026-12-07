@@ -4,7 +4,7 @@ import { sameBrowserFrameGeometry } from "../browser/browser-viewport.js";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { BrowserCropCue } from "../browser/browser-crop-cue.js";
-import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
+import { browserPictureContentRect } from "@opensteer/shared/browserPresentation";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   displayPictureWords,
@@ -353,19 +353,16 @@ function PlaceFinder({
     let pan = Number(image.dataset.pan ?? 0);
     const frameAt = () => {
       if (!frame) return;
-      const width = box.clientWidth;
-      const height = box.clientHeight;
-      const rect = browserFrameContentRect(
-        { left: 0, top: 0, width, height: image.clientHeight },
-        frame.header.rasterWidth,
-        frame.header.rasterHeight,
-        frame.header.capture,
-        "top",
+      const { width, height } = image.getBoundingClientRect();
+      const rect = browserPictureContentRect(
+        { left: 0, top: 0, width, height },
+        frame.header,
         true,
       );
       if (!rect) return;
       const imageHeight = rect.height;
-      const overflow = Math.max(0, imageHeight - height);
+      const viewHeight = box.getBoundingClientRect().height;
+      const overflow = Math.max(0, imageHeight - viewHeight);
       const record = hostClient
         .placeActivity(placeKey)
         .find((activity) => activity.threadId === threadId);
@@ -373,8 +370,8 @@ function PlaceFinder({
       if (overflow === 0) pan = 0;
       else if (pointer?.kind === "point") {
         const y = pointer.y * imageHeight - pan;
-        if (y < height / 3 || y > (height * 2) / 3)
-          pan = Math.min(overflow, Math.max(0, pointer.y * imageHeight - height / 2));
+        if (y < viewHeight / 3 || y > (viewHeight * 2) / 3)
+          pan = Math.min(overflow, Math.max(0, pointer.y * imageHeight - viewHeight / 2));
       } else pan = Math.min(pan, overflow);
       image.dataset.pan = String(pan);
       image.style.transform = `translate3d(0, ${-Math.round(pan)}px, 0)`;

@@ -11808,19 +11808,69 @@ export class HostedBrowserBroker {
    * lane), and its generation advances so nothing older is applied.
    */
   #cancelViewerInput(outlet: BrowserConsumerOutlet): void {
+    const surfaceId = outlet.surfaceId ? BrowserSurfaceIdSchema.parse(outlet.surfaceId) : undefined;
+    const inputGeneration = outlet.inputGeneration++;
+    if (!surfaceId) {
+      void this.#sendCommand(
+        {
+          type: "input.cancel",
+          producerId: outlet.clipboardToken,
+          inputGeneration,
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        outlet.commands,
+      ).catch(() => undefined);
+      return;
+    }
+    this.#releaseViewerSurface(outlet.clipboardToken, surfaceId, inputGeneration, outlet.commands);
+  }
+
+  /** Surface-scoped viewport releases dropped while the runtime was away, keyed by producer+surface. */
+  readonly #pendingSurfaceReleases = new Map<
+    string,
+    {
+      readonly producerId: string;
+      readonly surfaceId: BrowserSurfaceId;
+      readonly inputGeneration: number;
+    }
+  >();
+
+  #releaseViewerSurface(
+    producerId: string,
+    surfaceId: BrowserSurfaceId,
+    inputGeneration: number,
+    lane: { tail: Promise<void> },
+  ): void {
+    const key = `${producerId}:${surfaceId}`;
+    const remember = () => {
+      if (this.#settled || this.#pendingReleases.has(producerId)) return;
+      if (this.#pendingSurfaceReleases.size >= 64)
+        this.#pendingSurfaceReleases.delete(this.#pendingSurfaceReleases.keys().next().value!);
+      this.#pendingSurfaceReleases.set(key, { producerId, surfaceId, inputGeneration });
+    };
+    if (!this.#runtimeReady) {
+      remember();
+      return;
+    }
     void this.#sendCommand(
       {
         type: "input.cancel",
-        producerId: outlet.clipboardToken,
-        inputGeneration: outlet.inputGeneration++,
+        producerId,
+        inputGeneration,
+        surfaceId,
+        releaseViewport: true,
       },
       undefined,
       undefined,
       undefined,
       undefined,
       undefined,
-      outlet.commands,
-    ).catch(() => undefined);
+      lane,
+    ).catch(remember);
   }
 
   /** Control viewers that ended while the runtime was away, by their producer: their releases. */
@@ -11828,6 +11878,9 @@ export class HostedBrowserBroker {
 
   /** Releases an ended control viewer's held keys and buttons now, or once the runtime is back. */
   #releaseViewer(producerId: string, inputGeneration: number, lane: { tail: Promise<void> }): void {
+    for (const [key, entry] of this.#pendingSurfaceReleases) {
+      if (entry.producerId === producerId) this.#pendingSurfaceReleases.delete(key);
+    }
     const remember = () => {
       if (this.#settled) return;
       if (this.#pendingReleases.size >= 64)
@@ -11843,7 +11896,7 @@ export class HostedBrowserBroker {
         type: "input.cancel",
         producerId,
         inputGeneration,
-        ...(this.#snapshot?.personFillVersion === 2 ? { ended: true as const } : {}),
+        ended: true,
       },
       undefined,
       undefined,
@@ -11859,6 +11912,15 @@ export class HostedBrowserBroker {
     this.#pendingReleases.clear();
     for (const [producerId, inputGeneration] of releases)
       this.#releaseViewer(producerId, inputGeneration, this.#hostCommands);
+    const surfaceReleases = [...this.#pendingSurfaceReleases.values()];
+    this.#pendingSurfaceReleases.clear();
+    for (const { producerId, surfaceId, inputGeneration } of surfaceReleases) {
+      const reattached = [...this.#consumers.values()].some(
+        (outlet) => outlet.clipboardToken === producerId && outlet.surfaceId === surfaceId,
+      );
+      if (reattached) continue;
+      this.#releaseViewerSurface(producerId, surfaceId, inputGeneration, this.#hostCommands);
+    }
   }
 
   /** A commit changed these catalog tabs: what this broker knew of them is read again. */
@@ -13196,7 +13258,7 @@ export class HostedBrowserBroker {
       }
       this.#onPersonUseChanged();
       this.#surfaces = [...this.#tabs.rows.values()].map((row) => {
-        const { icon, creatorAttachmentId: _creator, ...surface } = row;
+        const { icon, creatorAttachmentId: _creator, sizeHolder: _sizeHolder, ...surface } = row;
         return {
           ...surface,
           active: row.id === active,
@@ -13626,12 +13688,18 @@ export class HostedBrowserBroker {
       order: _order,
       openerId: _opener,
       creatorAttachmentId: _creator,
+      sizeHolder,
       ...surface
     } = row;
     const icon = this.#surfaceIcon(row);
     outlet.sendSurface(
       row.id,
-      { ...surface, favicon: null },
+      {
+        ...surface,
+        favicon: null,
+        sizeOwner:
+          sizeHolder == null ? "none" : sizeHolder === outlet.clipboardToken ? "self" : "other",
+      },
       icon
         ? {
             key: row.icon ?? createHash("sha256").update(icon.favicon).digest("base64url"),
@@ -14130,7 +14198,10 @@ export class HostedBrowserBroker {
       inputSequence: ++outlet.inputSequence,
       inputSequenceStart: undefined,
     };
-    if (message.type === "input.cancel") outlet.inputGeneration++;
+    if (message.type === "input.cancel") {
+      message = { ...message, ended: undefined, releaseViewport: undefined };
+      outlet.inputGeneration++;
+    }
     if (message.type === "clipboard.paste-data") {
       if (outlet.clipboardOperations.size >= 32)
         return outlet.sendText(

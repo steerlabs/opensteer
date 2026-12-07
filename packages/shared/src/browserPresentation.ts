@@ -47,6 +47,30 @@ export function browserFrameContentRect(
   };
 }
 
+/** A full-viewport capture can fill its container while retaining its capture revision. */
+export function browserPictureContentRect(
+  container: BrowserFrameRect,
+  geometry: {
+    readonly rasterWidth: number;
+    readonly rasterHeight: number;
+    readonly viewportWidth: number;
+    readonly viewportHeight: number;
+    readonly capture?: { readonly width: number; readonly height: number } | undefined;
+  },
+  allowUpscale = false,
+): BrowserFrameRect | null {
+  const { capture, rasterWidth, rasterHeight, viewportWidth, viewportHeight } = geometry;
+  const fullCapture = capture?.width === viewportWidth && capture.height === viewportHeight;
+  return browserFrameContentRect(
+    container,
+    rasterWidth,
+    rasterHeight,
+    capture,
+    "top",
+    allowUpscale || fullCapture,
+  );
+}
+
 /**
  * Corner radii, clockwise from top left, for a picture at `rect` in `container`.
  * A corner is round only where the picture floats free of the container on

@@ -19,13 +19,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AsyncMutex } from "../async.js";
 import { BrowserRuntimeError } from "../errors.js";
-import type {
-  BrowserContext,
-  BrowserPage,
-  CdpSession,
-  NativeFaviconObserver,
-  PageGeometry,
-  Viewport,
+import {
+  isBrowserPlacementRetry,
+  type BrowserContext,
+  type BrowserPage,
+  type CdpSession,
+  type NativeFaviconObserver,
+  type PageGeometry,
+  type Viewport,
 } from "./backend.js";
 import { TabLease } from "./tab-lease.js";
 import { PageFavicon } from "./favicon.js";
@@ -68,6 +69,7 @@ export type SurfaceLedgerEvent =
       type: "geometry";
       geometry: PageGeometry;
       geometryRevision: number;
+      sizeHolder: string | null;
     }
   | { type: "closed" }
   | {
@@ -155,6 +157,7 @@ export interface TabRecord {
   id: BrowserSurfaceId;
   /** The person's size for this page: where they read it, like a window's size. */
   ordinary: PageSize;
+  sizeHolder: string | null;
   /** The latest time the person's view changed this page's size. */
   pageResize?: BrowserPageResize;
   /** Sequence number of `pageResize`; 0 while the person has not resized it. */
@@ -254,21 +257,26 @@ export interface LivePage {
   onMetadataChanged: () => void;
   page: BrowserPage;
   /**
-   * The person's size changed while a dialog was open and reaches the page
-   * when it closes, after releasing what that write would have released.
+   * Latest viewport write waiting for this page's size lock or dialog.
    */
-  sizeWaiting: {
-    readonly beforeResize: BeforePageResize | undefined;
-    /** The person fit the page: the agent's size goes when the size lands. */
-    readonly fit: boolean;
-    readonly followSize?: () => PageSize | null;
-    readonly hasPersonSize: boolean;
-  } | null;
+  sizeWaiting: ViewportWrite | null;
+  sizeApplying: ViewportWrite | null;
+  sizeFlush: Promise<PageSizeWrite> | null;
   targetId: string;
   restoring: boolean;
 }
 
 type SurfaceRecord = TabRecord & { live: LivePage };
+
+interface ViewportWrite {
+  readonly beforeResize?: BeforePageResize | undefined;
+  readonly fit: boolean;
+  readonly follow: boolean;
+  /** The resulting holder, including claims still waiting for the size lock. */
+  holder: string | null;
+  readonly size: PageSize | null;
+  readonly followSize?: () => PageSize | null;
+}
 
 export interface BrowserViewerInput {
   readonly at: number;
@@ -877,6 +885,7 @@ export class SurfaceLedger {
       canGoBack: record.live?.navigation?.canGoBack ?? false,
       canGoForward: record.live?.navigation?.canGoForward ?? false,
       sizedByAgent: record.agentMetrics !== null,
+      sizeHolder: record.sizeHolder,
       ...(record.reopenedAt ? { reopenedAt: record.reopenedAt } : {}),
     };
   }
@@ -1010,11 +1019,12 @@ export class SurfaceLedger {
    */
   followViewport(
     surfaceId: BrowserSurfaceId,
+    holder: string | null,
     size: PageSize | (() => PageSize | null),
     beforeResize?: BeforePageResize,
   ): Promise<PageSizeWrite> {
     if (typeof size !== "function") assertPageSize(size);
-    return this.personWrite(surfaceId, size, false, beforeResize);
+    return this.personWrite(surfaceId, holder, size, false, beforeResize);
   }
 
   /**
@@ -1026,8 +1036,39 @@ export class SurfaceLedger {
     size: PageSize,
     beforeResize?: BeforePageResize,
   ): Promise<PageSizeWrite> {
+    return this.claimViewport(surfaceId, null, size, beforeResize);
+  }
+
+  claimViewport(
+    surfaceId: BrowserSurfaceId,
+    holder: string | null,
+    size: PageSize,
+    beforeResize?: BeforePageResize,
+  ): Promise<PageSizeWrite> {
     assertPageSize(size);
-    return this.personWrite(surfaceId, size, true, beforeResize);
+    return this.personWrite(surfaceId, holder, size, true, beforeResize);
+  }
+
+  releaseViewportHolder(holder: string, surfaceId?: BrowserSurfaceId): void {
+    if (surfaceId !== undefined) {
+      const record = this.records.get(surfaceId);
+      if (record) this.replaceViewportHolder(record, holder, null);
+    } else {
+      for (const record of this.records.values()) this.replaceViewportHolder(record, holder, null);
+    }
+  }
+
+  transferViewportHolder(surfaceId: BrowserSurfaceId, from: string, to: string): void {
+    const record = this.records.get(surfaceId);
+    if (record && from !== to) this.replaceViewportHolder(record, from, to);
+  }
+
+  private replaceViewportHolder(record: TabRecord, from: string, to: string | null): void {
+    for (const write of [record.live?.sizeApplying, record.live?.sizeWaiting])
+      if (write?.holder === from) write.holder = to;
+    if (record.sizeHolder !== from) return;
+    record.sizeHolder = to;
+    this.publishSizeHolder(record);
   }
 
   /**
@@ -1408,10 +1449,14 @@ export class SurfaceLedger {
   /** The geometry last applied to a page, with the revision pointer input and activity are measured against. */
   appliedGeometry(
     surfaceId: BrowserSurfaceId,
-  ): { geometry: PageGeometry; geometryRevision: number } | null {
+  ): { geometry: PageGeometry; geometryRevision: number; sizeHolder: string | null } | null {
     const record = this.liveRecord(surfaceId);
     if (!record?.live?.appliedGeometry) return null;
-    return { geometry: record.live.appliedGeometry, geometryRevision: record.geometryRevision };
+    return {
+      geometry: record.live.appliedGeometry,
+      geometryRevision: record.geometryRevision,
+      sizeHolder: record.sizeHolder,
+    };
   }
 
   async activate(surfaceId: BrowserSurfaceId): Promise<void> {
@@ -1882,6 +1927,7 @@ export class SurfaceLedger {
             favicon: null,
             id,
             ordinary: { height: size.height, width: size.width },
+            sizeHolder: null,
             pageResizeSequence: 0,
             sizeLock: new AsyncMutex(),
             title: "",
@@ -2016,8 +2062,7 @@ export class SurfaceLedger {
               onDialogOpening: (parameters: unknown) => {
                 this.dialogOpened(record, parameters);
                 if (!record.live.dialog) return;
-                if (!record.live.applied)
-                  this.keepForDialog(record, record.ordinary, true, undefined);
+                if (!record.live.applied) this.keepInitialSize(record);
                 announce();
                 record.live.scriptTargets?.start();
                 void this.refresh(id).catch(() => undefined);
@@ -2028,6 +2073,8 @@ export class SurfaceLedger {
               },
               page,
               sizeWaiting: null,
+              sizeApplying: null,
+              sizeFlush: null,
               targetId,
               committedUrl: page.url(),
               unreachableUrl: null,
@@ -2087,6 +2134,7 @@ export class SurfaceLedger {
               }),
             ),
           async () => this.beforeResize?.(id),
+          () => (record.live.sizeApplying ? record.live.sizeApplying.holder : record.sizeHolder),
         );
         this.records.set(id, record);
         if (previousTargetId) this.surfaceIdsByTarget.delete(previousTargetId);
@@ -2223,7 +2271,7 @@ export class SurfaceLedger {
           )
             return;
           if (record.live.dialog) {
-            this.keepForDialog(record, record.ordinary, true, undefined);
+            this.keepInitialSize(record);
             return;
           }
           const write = await this.applyMetrics(
@@ -2328,81 +2376,90 @@ export class SurfaceLedger {
    */
   private personWrite(
     surfaceId: BrowserSurfaceId,
+    holder: string | null,
     requested: PageSize | (() => PageSize | null),
     fit: boolean,
     beforeResize: BeforePageResize | undefined,
   ): Promise<PageSizeWrite> {
-    const found = this.liveRecord(surfaceId);
-    if (!found && this.records.has(surfaceId))
+    const record = this.liveRecord(surfaceId);
+    if (!record && this.records.has(surfaceId))
       return this.use(surfaceId, async () => ({ changed: false }));
-    if (!found) {
+    if (!record) {
       return Promise.reject(
         new BrowserRuntimeError("not_found", "The browser surface does not exist."),
       );
     }
-    // Under a dialog the page answers no write, and one Chromium already holds
-    // keeps this page's lock until the dialog closes; the person's size waits
-    // here instead, so nothing the person does next waits behind it.
-    if (found.live.dialog) {
-      this.keepForDialog(found, requested, fit, beforeResize);
+    const previous = record.live.sizeWaiting;
+    const latest = previous ?? record.live.sizeApplying;
+    const currentHolder = latest ? latest.holder : record.sizeHolder;
+    if (!fit && currentHolder !== null && holder !== null && currentHolder !== holder)
       return Promise.resolve({ changed: false });
-    }
-    return this.use(found.id, () =>
-      found.sizeLock.run(async () => {
-        if (this.closed) throw new BrowserRuntimeError("conflict", "The surface ledger is closed.");
-        const record = this.liveRecord(surfaceId);
-        if (record !== found || record.live.page.isClosed()) {
-          throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
-        }
-        if (record.live.dialog) {
-          this.keepForDialog(record, requested, fit, beforeResize);
-          return { changed: false };
-        }
-        const size = typeof requested === "function" ? requested() : requested;
-        if (!size) return { changed: false };
-        assertPageSize(size);
-        if (!fit) this.followedSize = { height: size.height, width: size.width };
-        record.ordinary = { height: size.height, width: size.width };
-        return this.applyPersonSize(record, beforeResize, fit && this.removeAgentSize(record));
-      }),
-    );
-  }
 
-  /** Records the person's size for a page under a dialog; it lands when the dialog closes. */
-  private keepForDialog(
-    record: SurfaceRecord,
-    size: PageSize | (() => PageSize | null),
-    fit: boolean,
-    beforeResize: BeforePageResize | undefined,
-  ): void {
-    if (typeof size === "function") {
-      record.live.sizeWaiting = {
-        beforeResize,
-        fit: record.live.sizeWaiting?.fit === true,
-        hasPersonSize: record.live.sizeWaiting?.hasPersonSize === true,
-        followSize: size,
-      };
-      return;
-    }
-    if (!fit) this.followedSize = { height: size.height, width: size.width };
-    record.ordinary = { height: size.height, width: size.width };
     record.live.sizeWaiting = {
       beforeResize,
-      fit: fit || record.live.sizeWaiting?.fit === true,
-      hasPersonSize: true,
+      fit: fit || previous?.fit === true,
+      follow: !fit,
+      holder: fit ? holder : (holder ?? currentHolder),
+      ...(typeof requested === "function" ? { followSize: requested } : {}),
+      size: typeof requested === "function" ? (previous?.size ?? null) : requested,
+    };
+    // A dialog can hold a Chromium write that owns the lock. Keep only the
+    // latest desired size and let the dialog answer through independently.
+    return record.live.dialog ? Promise.resolve({ changed: false }) : this.flushPersonSize(record);
+  }
+
+  private keepInitialSize(record: SurfaceRecord): void {
+    record.live.sizeWaiting ??= {
+      fit: false,
+      follow: false,
+      holder: record.sizeHolder,
+      size: record.ordinary,
     };
   }
 
-  /** The person's fit removes the size an agent set; answers whether there was one. */
-  private removeAgentSize(record: SurfaceRecord): boolean {
-    if (record.agentMetrics === null) return false;
-    record.agentMetrics = null;
-    this.emit({
-      change: "updated",
-      surface: this.toSurface(record),
-      type: "changed",
+  private flushPersonSize(record: SurfaceRecord): Promise<PageSizeWrite> {
+    const live = record.live;
+    if (live.sizeFlush) return live.sizeFlush;
+    const flush = this.use(record.id, () =>
+      record.sizeLock.run(async () => {
+        live.sizeFlush = null;
+        if (this.closed) throw new BrowserRuntimeError("conflict", "The surface ledger is closed.");
+        if (this.liveRecord(record.id) !== record || live.page.isClosed()) {
+          throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
+        }
+        const waiting = live.sizeWaiting;
+        if (!waiting || live.dialog) return { changed: false };
+        live.sizeWaiting = null;
+        if (
+          !waiting.fit &&
+          waiting.holder !== null &&
+          record.sizeHolder !== null &&
+          waiting.holder !== record.sizeHolder
+        )
+          return { changed: false };
+        const followed = waiting.followSize?.();
+        const size = followed ?? waiting.size;
+        if (!size) return { changed: false };
+        assertPageSize(size);
+        return this.applyPersonSize(
+          record,
+          waiting,
+          size,
+          waiting.follow && (!waiting.followSize || !!followed),
+        );
+      }),
+    ).finally(() => {
+      if (live.sizeFlush === flush) live.sizeFlush = null;
     });
-    return true;
+    live.sizeFlush = flush;
+    return flush;
+  }
+
+  private publishSizeHolder(record: TabRecord): void {
+    if (!record.announced) return;
+    const applied = this.appliedGeometry(record.id);
+    if (applied) this.emit({ type: "geometry", surfaceId: record.id, ...applied });
+    else this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
   }
 
   /**
@@ -2411,16 +2468,49 @@ export class SurfaceLedger {
    */
   private async applyPersonSize(
     record: SurfaceRecord,
-    beforeResize: BeforePageResize | undefined,
-    agentSizeRemoved: boolean,
+    waiting: ViewportWrite,
+    size: PageSize,
+    rememberFollowedSize: boolean,
   ): Promise<PageSizeWrite> {
     const live = record.live;
-    const next = this.metricsFor(record, record.agentMetrics);
-    // An agent's size that would follow a larger view past the frame bound
-    // stays where it is until the agent changes it or the person fits.
-    if (!metricsFit(next)) return { changed: false };
+    const agent = waiting.fit ? null : record.agentMetrics;
+    const agentSizeRemoved = waiting.fit && record.agentMetrics !== null;
+    const next = this.metricsFor(record, agent, size);
     const before = live.applied ? metricsSize(live.applied) : null;
-    const write = await this.applyMetrics(record, next, beforeResize);
+    const previousGeometry = live.appliedGeometry;
+    let changedHolder = false;
+    let committed = false;
+    const commit = () => {
+      changedHolder = record.sizeHolder !== waiting.holder;
+      record.sizeHolder = waiting.holder;
+      record.ordinary = { ...size };
+      record.agentMetrics = agent;
+      if (rememberFollowedSize) this.followedSize = record.ordinary;
+      committed = true;
+    };
+    live.sizeApplying = waiting;
+    let write: PageSizeWrite = { changed: false };
+    try {
+      // An agent's size that would follow a larger view past the frame bound
+      // stays where it is until the agent changes it or the person fits.
+      if (metricsFit(next))
+        write = await this.applyMetrics(record, next, waiting.beforeResize, agent, {
+          size,
+          commit,
+        });
+      else commit();
+    } catch (error) {
+      if (isBrowserPlacementRetry(error) && this.liveRecord(record.id) === record) commit();
+      throw error;
+    } finally {
+      live.sizeApplying = null;
+      if (committed && this.liveRecord(record.id) === record) {
+        if (agentSizeRemoved)
+          this.emit({ type: "changed", change: "updated", surface: this.toSurface(record) });
+        if (changedHolder && live.appliedGeometry === previousGeometry)
+          this.publishSizeHolder(record);
+      }
+    }
     if (this.records.get(record.id) !== record || record.live !== live) return write;
     const after = live.applied ? metricsSize(live.applied) : null;
     if (
@@ -2460,31 +2550,10 @@ export class SurfaceLedger {
     record.live.faviconReader?.dialog(false);
     if (!initializing) this.emit({ surfaceId: record.id, type: "dialog" });
     if (!record.live.sizeWaiting) return;
-    await record.sizeLock.run(async () => {
-      if (this.closed || this.records.get(record.id) !== record || record.live.dialog) return;
-      const waiting = record.live.sizeWaiting;
-      if (!waiting) return;
-      record.live.sizeWaiting = null;
-      if (waiting.followSize) {
-        const size = waiting.followSize();
-        if (size) {
-          assertPageSize(size);
-          this.followedSize = { ...size };
-          record.ordinary = { ...size };
-        } else if (!waiting.hasPersonSize) return;
-      }
-      // A fit removes the agent's size only now, after any agent write the
-      // dialog held, so that write cannot put it back.
-      const write = await this.applyPersonSize(
-        record,
-        waiting.beforeResize,
-        waiting.fit && this.removeAgentSize(record),
-      );
-      if (write.changed) this.emit({ surfaceId: record.id, type: "resized" });
-      // A first-document dialog closed before the page ever had geometry;
-      // its stream can start only once the starting size has reached it.
-      if (initializing) this.emit({ surfaceId: record.id, type: "dialog" });
-    });
+    await this.flushPersonSize(record);
+    // A first-document dialog closed before the page ever had geometry;
+    // its stream can start only once the starting size has reached it.
+    if (initializing) this.emit({ surfaceId: record.id, type: "dialog" });
   }
 
   /** Sends `next` unless the page already shows exactly it. Runs under the size lock. */
@@ -2493,23 +2562,27 @@ export class SurfaceLedger {
     next: CdpParameters,
     beforeResize: BeforePageResize | undefined,
     agent: CdpParameters | null = record.agentMetrics,
+    personWrite?: { size: PageSize; commit: () => void },
   ): Promise<PageSizeWrite> {
     const live = record.live;
+    const person = personWrite?.size ?? record.ordinary;
     const geometry: PageGeometry = {
-      person: { ...record.ordinary },
-      agent: agent ? resolveAgentSize(record.ordinary, agent) : null,
+      person: { ...person },
+      agent: agent ? resolveAgentSize(person, agent) : null,
     };
     const same = live.applied && sameMetrics(live.applied, next);
-    if (
-      same &&
-      (!live.page.applyGeometry || canonicalJson(live.appliedGeometry) === canonicalJson(geometry))
-    )
+    const unchanged = same && canonicalJson(live.appliedGeometry) === canonicalJson(geometry);
+    // An unchanged viewport can still change native placement when its holder changes.
+    if (unchanged && !(personWrite && live.page.applyGeometry)) {
+      personWrite?.commit();
       return { changed: false };
+    }
     if (!same) await beforeResize?.();
     if (this.records.get(record.id) !== record || record.live !== live) return { changed: false };
     try {
-      if (live.page.applyGeometry) await live.page.applyGeometry(geometry);
-      else await live.cdp.send("Emulation.setDeviceMetricsOverride", next);
+      if (live.page.applyGeometry)
+        await live.page.applyGeometry(geometry, personWrite !== undefined);
+      else if (!same) await live.cdp.send("Emulation.setDeviceMetricsOverride", next);
     } catch (error) {
       if (!live.page.isClosed()) throw error;
       throw new BrowserRuntimeError("not_found", "The browser surface does not exist.", {
@@ -2517,6 +2590,8 @@ export class SurfaceLedger {
       });
     }
     if (this.records.get(record.id) === record && record.live === live) {
+      personWrite?.commit();
+      if (unchanged) return { changed: false };
       live.applied = next;
       live.appliedGeometry = geometry;
       if (!same) record.geometryRevision++;
@@ -2525,15 +2600,20 @@ export class SurfaceLedger {
         surfaceId: record.id,
         geometry,
         geometryRevision: record.geometryRevision,
+        sizeHolder: record.sizeHolder,
       });
     }
     return { changed: !same };
   }
 
-  private metricsFor(record: SurfaceRecord, agent: CdpParameters | null): CdpParameters {
+  private metricsFor(
+    record: SurfaceRecord,
+    agent: CdpParameters | null,
+    ordinary = record.ordinary,
+  ): CdpParameters {
     return record.live.page.applyGeometry && agent
-      ? resolveAgentSize(record.ordinary, agent)
-      : effectiveMetrics(record.ordinary, agent);
+      ? resolveAgentSize(ordinary, agent)
+      : effectiveMetrics(ordinary, agent);
   }
 
   private async remove(record: TabRecord): Promise<void> {
@@ -2787,6 +2867,7 @@ export class SurfaceLedger {
       ...(record.live?.navigationFailed ? { navigationFailed: true } : {}),
       id: record.id,
       sizedByAgent: record.agentMetrics !== null,
+      sizeHolder: record.sizeHolder,
       documentId: record.documentId,
       geometryRevision: record.geometryRevision,
       order: record.order,

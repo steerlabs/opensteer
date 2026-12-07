@@ -156,7 +156,9 @@ export function useNativeBrowserPresentation({
       if ("revision" in event) target.current = { ...current, revision: event.revision };
       if (event.type === "placed") {
         setPlacement(event);
-        nativeBrowserPresented({ presentationId: event.presentationId, revision: event.revision });
+        nativeBrowserPresented(
+          event.parked ? null : { presentationId: event.presentationId, revision: event.revision },
+        );
         finishPending();
       } else if (event.type === "find") setFindResult(event);
       else if (event.type === "fullscreen") setFullscreen(event.active);
@@ -370,11 +372,14 @@ export function useNativeBrowserPresentation({
 export function nativeBrowserGeometry(placement: NativeBrowserPlacement | null) {
   if (!placement) return null;
   const { bounds, stage, viewport, appZoomFactor } = placement;
+  const parked = placement.parked === true;
   return {
     croppedBottom: placement.croppedBottom,
     croppedRight: placement.croppedRight,
+    parked,
     sized: bounds.width !== stage.width || bounds.height !== stage.height,
     fitAvailable:
+      parked ||
       Math.abs(viewport.width / appZoomFactor - stage.width) > 1 ||
       Math.abs(viewport.height / appZoomFactor - stage.height) > 1,
   };

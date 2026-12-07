@@ -1434,6 +1434,169 @@ describe("SurfaceLedger", () => {
     await ledger.close();
   });
 
+  it("gives one viewer the size hold and clears agent metrics only on Fit", async () => {
+    const page = new FakePage({ title: "Page" });
+    const ledger = new SurfaceLedger(new FakeContext([page]));
+    const release = vi.fn(async () => undefined);
+    await ledger.start();
+    const id = ledger.snapshot()[0]!.id;
+    const size = { width: 940, height: 680 };
+    try {
+      expect(ledger.binding(id)?.surface.sizeHolder).toBeNull();
+      await ledger.followViewport(id, "first", size, release);
+      expect(ledger.binding(id)?.surface.sizeHolder).toBe("first");
+      const agent = { width: 500, height: 400, deviceScaleFactor: 1, mobile: false };
+      await ledger.agentMetrics(await page.targetId(), agent);
+      release.mockClear();
+
+      expect(
+        await ledger.followViewport(id, "second", { width: 910, height: 600 }, release),
+      ).toEqual({ changed: false });
+      expect(ledger.binding(id)?.surface).toMatchObject({
+        sizeHolder: "first",
+        sizedByAgent: true,
+      });
+      expect(ledger.viewportOf(id)).toEqual({ width: 500, height: 400 });
+      expect(release).not.toHaveBeenCalled();
+
+      await ledger.claimViewport(id, "second", size, release);
+      expect(ledger.binding(id)?.surface).toMatchObject({
+        sizeHolder: "second",
+        sizedByAgent: false,
+      });
+      expect(ledger.viewportOf(id)).toEqual(size);
+      expect(release).toHaveBeenCalledOnce();
+
+      ledger.releaseViewportHolder("first");
+      expect(ledger.binding(id)?.surface.sizeHolder).toBe("second");
+      ledger.releaseViewportHolder("second");
+      expect(ledger.binding(id)?.surface.sizeHolder).toBeNull();
+    } finally {
+      await ledger.close();
+    }
+  });
+
+  it.each(["in-flight geometry", "dialog"] as const)(
+    "keeps the latest permitted viewport while waiting for %s",
+    async (blocking) => {
+      const page = new FakePage();
+      const ledger = new SurfaceLedger(new FakeContext([page]));
+      await ledger.start();
+      const id = ledger.snapshot()[0]!.id;
+      const held = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      let writing: Promise<unknown> | undefined;
+      try {
+        if (blocking === "dialog")
+          page.cdpSession.emit("Page.javascriptDialogOpening", { message: "Hold", type: "alert" });
+        else {
+          writing = ledger.withGeometry(id, async () => {
+            entered.resolve();
+            return held.promise;
+          });
+          await entered.promise;
+        }
+        const release = vi.fn(async () => undefined);
+        const old = ledger.followViewport(id, "first", { width: 910, height: 600 }, release);
+        const fit = ledger.claimViewport(id, "second", { width: 900, height: 650 }, release);
+        const ignored = ledger.followViewport(id, "first", { width: 810, height: 600 }, release);
+        const latest = ledger.followViewport(id, "second", { width: 875, height: 625 }, release);
+        expect(await ignored).toEqual({ changed: false });
+        expect(release).not.toHaveBeenCalled();
+        if (blocking === "dialog") {
+          await Promise.all([old, fit, latest]);
+          page.cdpSession.emit("Page.javascriptDialogClosed", {});
+        } else {
+          held.resolve();
+          await Promise.all([old, fit, latest]);
+        }
+        await vi.waitFor(() => expect(ledger.viewportOf(id)).toEqual({ width: 875, height: 625 }));
+        expect(release).toHaveBeenCalledOnce();
+        expect(ledger.binding(id)?.surface.sizeHolder).toBe("second");
+      } finally {
+        held.resolve();
+        await writing;
+        await ledger.close();
+      }
+    },
+  );
+
+  it("transfers a queued or applying holder and drops it if the viewer leaves before the write lands", async () => {
+    const page = new FakePage();
+    const ledger = new SurfaceLedger(new FakeContext([page]));
+    await ledger.start();
+    const id = ledger.snapshot()[0]!.id;
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const blocker = ledger.withGeometry(id, async () => {
+      entered.resolve();
+      await finish.promise;
+    });
+    const applying = Promise.withResolvers<void>();
+    const apply = Promise.withResolvers<void>();
+    const size = { width: 910, height: 640 };
+    const beforeResize = async () => {
+      applying.resolve();
+      await apply.promise;
+    };
+    try {
+      await entered.promise;
+      const follow = ledger.followViewport(id, "native", size, beforeResize);
+      ledger.transferViewportHolder(id, "native", "viewer");
+      finish.resolve();
+      await applying.promise;
+      expect(await ledger.followViewport(id, "native", size)).toEqual({ changed: false });
+      ledger.transferViewportHolder(id, "viewer", "next");
+      ledger.releaseViewportHolder("next", id);
+      apply.resolve();
+      await follow;
+      expect(ledger.appliedGeometry(id)).toMatchObject({
+        geometry: { person: size },
+        sizeHolder: null,
+      });
+    } finally {
+      finish.resolve();
+      apply.resolve();
+      await blocker;
+      await ledger.close();
+    }
+  });
+
+  it("keeps the previous holder, person size and agent override after a failed Fit", async () => {
+    const page = new FakePage();
+    const ledger = new SurfaceLedger(new FakeContext([page]));
+    try {
+      await ledger.start();
+      const id = ledger.snapshot()[0]!.id;
+      const target = await page.targetId();
+      const size = { width: 910, height: 640 };
+      await ledger.followViewport(id, "current", size);
+      await ledger.agentMetrics(target, {
+        width: 500,
+        height: 400,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      const applied = ledger.appliedGeometry(id);
+      page.cdpSession.responses.set("Emulation.setDeviceMetricsOverride", () => {
+        throw new Error("Fit failed");
+      });
+      await expect(ledger.claimViewport(id, "next", { width: 800, height: 600 })).rejects.toThrow(
+        "Fit failed",
+      );
+      expect(ledger.appliedGeometry(id)).toEqual(applied);
+      expect(ledger.binding(id)?.surface).toMatchObject({
+        sizeHolder: "current",
+        sizedByAgent: true,
+      });
+      page.cdpSession.responses.delete("Emulation.setDeviceMetricsOverride");
+      await ledger.agentMetrics(target, null);
+      expect(ledger.viewportOf(id)).toEqual(size);
+    } finally {
+      await ledger.close();
+    }
+  });
+
   it("serializes a Fit with in-flight registration and sizes only the page it names", async () => {
     const root = new FakePage({ title: "Root" });
     const context = new FakeContext([root]);

@@ -2,8 +2,43 @@ import type { BrowserFrameView } from "@opensteer/client/host";
 import {
   browserFrameContentRect,
   browserFrameCornerRadii,
+  type BrowserFrameRect,
 } from "@opensteer/shared/browserPresentation";
 import type { ViewStyle } from "react-native";
+
+type FrameLayoutHeader = Pick<BrowserFrameView["header"], "rasterWidth" | "rasterHeight"> &
+  Partial<Pick<BrowserFrameView["header"], "capture" | "viewportWidth" | "viewportHeight">>;
+
+export function isBrowserPictureCropped(header: FrameLayoutHeader | null | undefined): boolean {
+  return (
+    header?.capture !== undefined &&
+    (header.capture.width !== header.viewportWidth ||
+      header.capture.height !== header.viewportHeight)
+  );
+}
+
+/** Mirrors the native picture layout, including when the raster is downscaled. */
+export function mobileBrowserFrameContentRect(box: BrowserFrameRect, header: FrameLayoutHeader) {
+  const { capture, rasterWidth, rasterHeight, viewportWidth, viewportHeight } = header;
+  const cropped = isBrowserPictureCropped(header);
+  const viewport =
+    viewportWidth !== undefined &&
+    viewportHeight !== undefined &&
+    Number.isFinite(viewportWidth) &&
+    Number.isFinite(viewportHeight) &&
+    viewportWidth > 0 &&
+    viewportHeight > 0
+      ? { width: viewportWidth, height: viewportHeight }
+      : undefined;
+  return browserFrameContentRect(
+    box,
+    rasterWidth,
+    rasterHeight,
+    cropped ? capture : viewport,
+    "center",
+    !cropped,
+  );
+}
 
 /**
  * Where a touch lands on the drawn picture, as the input targeted control
@@ -19,13 +54,7 @@ export function mobileBrowserPoint(input: {
 }) {
   const { frame, width, height } = input;
   if (frame === null || width <= 0 || height <= 0) return null;
-  const rect = browserFrameContentRect(
-    { left: 0, top: 0, width, height },
-    frame.header.rasterWidth,
-    frame.header.rasterHeight,
-    frame.header.capture,
-    "center",
-  );
+  const rect = mobileBrowserFrameContentRect({ left: 0, top: 0, width, height }, frame.header);
   if (!rect) return null;
   const x = (input.x - rect.left) / rect.width;
   const y = (input.y - rect.top) / rect.height;
@@ -65,16 +94,10 @@ export function browserPictureFence(frame: BrowserFrameView): string {
 /** Where a picture sits in the stage, round only at the corners where it floats free. */
 export function framePlacement(
   stage: { readonly width: number; readonly height: number },
-  header: Pick<BrowserFrameView["header"], "rasterWidth" | "rasterHeight" | "capture">,
+  header: FrameLayoutHeader,
 ): ViewStyle | null {
   const box = { ...stage, left: 0, top: 0 };
-  const rect = browserFrameContentRect(
-    box,
-    header.rasterWidth,
-    header.rasterHeight,
-    header.capture,
-    "center",
-  );
+  const rect = mobileBrowserFrameContentRect(box, header);
   if (!rect) return null;
   const [topLeft, topRight, bottomRight, bottomLeft] = browserFrameCornerRadii(box, rect);
   return {
