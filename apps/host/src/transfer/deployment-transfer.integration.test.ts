@@ -480,7 +480,7 @@ it(
         .insertInto("deploymentPredecessors")
         .values({
           hostInstanceId: createId("hostInstance"),
-          epoch: 0,
+          epoch: 1,
           verificationKeys: sql<
             readonly { readonly algorithm: "Ed25519"; readonly spki: string }[]
           >`${JSON.stringify([{ algorithm: "Ed25519", spki: "MCowBQYDK2VwAyEA" }])}::jsonb`,
