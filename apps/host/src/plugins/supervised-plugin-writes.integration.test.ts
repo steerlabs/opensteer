@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { callPluginTool } from "@opensteer/client/plugins";
 import { RequestIdSchema } from "@opensteer/core";
-import { AgentConnectionStore } from "@opensteer/database";
+import { AgentConnectionStore, beginAgentSession } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { personalWebBuildId } from "@opensteer/protocol";
 import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
@@ -985,7 +985,12 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     const database = host.store.database;
     const agent = await connectAgent(host, { scope: "everything" });
     close.unshift(() => agent.close());
+    const { session } = await beginAgentSession(database, {
+      userId: host.ownerId,
+      agentConnectionId: agent.id,
+    });
     const configured = await agent.call("opensteer_command", {
+      taskId: session.threadId,
       command: {
         type: "plugins.schedule.configure",
         pluginId,
@@ -994,21 +999,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
         idempotencyKey: randomUUID(),
       },
     });
-    expect(configured.structuredContent).toMatchObject({ status: "pending" });
-    const requestId = RequestIdSchema.parse(configured.structuredContent?.requestId);
-    expect(
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "request.command.approve",
-          idempotencyKey: randomUUID(),
-          requestId,
-          expectedRevision: (await host.store.requests.revision(requestId))!,
-        },
-        { headers: host.ownerHeaders },
-      ),
-    ).toMatchObject({ outcome: { status: "done" } });
+    expect(configured.structuredContent).toMatchObject({ status: "done" });
     await sql`update plugin_engine.plugin_engine_schedules
       set next_at = (now() at time zone 'UTC') - interval '1 second'
       where app = ${pluginId} and name = 'disconnect'`.execute(database);

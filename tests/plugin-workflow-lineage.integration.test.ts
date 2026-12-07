@@ -167,10 +167,9 @@ beforeEach(async (testContext) => {
   door = new CommandTools({
     database,
     registry: Object.fromEntries(
-      (["plugins.workflow.start", "plugins.schedule.configure"] as const).map((type) => [
-        type,
-        pluginCommandHandler(type, api),
-      ]),
+      (
+        ["plugins.workflow.start", "plugins.schedule.configure", "plugins.schedule.run"] as const
+      ).map((type) => [type, pluginCommandHandler(type, api)]),
     ) as unknown as CommandRegistry,
     requests: () => requests,
     administration: {} as AdministrationToolHandlers,
@@ -480,8 +479,10 @@ test("Disconnecting the starter refuses the run's next step", async () => {
     await new AgentConnectionStore(database).revoke(caller.userId, caller.connectionId);
   };
   const answer = await send(caller, startCommand());
-  if (answer.status === "pending") await approve(answer.requestId);
-  const runId = await onlyRun();
+  expect(answer).toMatchObject({ status: "done", result: { type: "plugins.workflow.start" } });
+  const runId = z
+    .object({ runId: z.string() })
+    .parse(answer.status === "done" ? answer.result : null).runId;
   expect(await deadline(settled(runId), "The refused run never ended")).toMatchObject(refused);
   expect(await openRequests()).toEqual([]);
 });
@@ -526,6 +527,47 @@ test("a run a schedule's firing starts follows the schedule's enabler", async ()
       .execute(),
   ).toEqual([{ runId, starterThreadId: caller.thread.id, starterConnectionId: null }]);
   expect(await deadline(settled(runId), "The refused run never ended")).toMatchObject(refused);
+});
+
+test("a manual firing keeps the schedule's enabler after the requester disconnects", async () => {
+  const caller = await connect("full-access");
+  await api.command(
+    {
+      type: "plugins.schedule.configure",
+      pluginId: plugin,
+      schedule: "begin",
+      enabled: true,
+      idempotencyKey: randomUUID(),
+    },
+    context,
+  );
+  const {
+    rows: [copy],
+  } = await sql<{ id: string }>`
+    select id from plugin_engine.plugin_engine_schedules where app = ${plugin} and name = 'begin'
+  `.execute(database);
+  beforeFirstStep = async () => {
+    await new AgentConnectionStore(database).revoke(caller.userId, caller.connectionId);
+  };
+  const answer = await send(caller, {
+    type: "plugins.schedule.run",
+    pluginId: plugin,
+    schedule: "begin",
+    scheduleId: copy!.id,
+  });
+  expect(answer).toMatchObject({ status: "pending" });
+  if (answer.status !== "pending") throw new Error("The person's schedule ran without approval");
+  await approve(answer.requestId);
+  const runId = await onlyRun();
+  expect(await settled(runId)).toMatchObject({ status: "complete", output: "first second" });
+  expect(
+    await database
+      .selectFrom("pluginWorkflowAuthority")
+      .select("starterConnectionId")
+      .where("runId", "=", runId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ starterConnectionId: null });
+  expect(beforeFirstStep).toBeUndefined();
 });
 
 test("a schedule's firing reads its enabler's task as it stands now: narrowed, the firing asks", async () => {
@@ -577,7 +619,7 @@ test("the person's own start records its starter and runs as it always has", asy
 test.each(["missing", "steps"])(
   "separates the person's start of %s from the agent's start with the same key",
   async (workflow) => {
-    const caller = await connect("full-access");
+    const caller = await connect("approval-required");
     const answer = await send(caller, startCommand());
     if (answer.status !== "pending") throw new Error("The start did not ask");
     const idempotencyKey = `command-request:${answer.requestId}`;

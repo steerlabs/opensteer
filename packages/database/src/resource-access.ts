@@ -2952,7 +2952,28 @@ async function commandReach(
       const reach = !selected || (row.scope === "new" && resource.id === null) || !!namedAccess;
       if (!reach) return outOfReach;
       if (resource.task !== undefined) return task(resource.task);
-      return resource.kind === "plugin" ? pluginReach : inReach;
+      if (resource.kind !== "plugin") return inReach;
+      if (command.type === "plugins.workflow.start") return { ...inReach, ownLineage: true };
+      if (
+        command.type === "plugins.schedule.run" ||
+        (command.type === "plugins.schedule.configure" && command.enabled)
+      ) {
+        // A fresh schedule runs under its enabler. Running an existing copy early still uses
+        // its saved enabler's authority, even when another connection requests the firing.
+        const schedule = await database
+          .selectFrom("pluginScheduleAuthority")
+          .select("enablerConnectionId")
+          .where("pluginId", "=", command.pluginId)
+          .where("scheduleName", "=", command.schedule)
+          .executeTakeFirst();
+        return {
+          ...inReach,
+          ownLineage: schedule
+            ? schedule.enablerConnectionId === (connection?.agentConnectionId ?? null)
+            : command.type === "plugins.schedule.configure",
+        };
+      }
+      return pluginReach;
     }
   }
 }

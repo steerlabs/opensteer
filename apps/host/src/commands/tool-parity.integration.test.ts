@@ -146,6 +146,8 @@ const decided: Readonly<Record<string, string>> = {
     "the test's Home has no address other people can reach: the grant was admitted and then refused there (conflict)",
   "plugins.remove / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+  "plugins.workflow.start / everything":
+    "A workflow runs under the starting connection. The legacy tool was unavailable to connected agents.",
   "plugins.workflow.stop / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "plugins.install / everything":

@@ -2556,7 +2556,7 @@
           }
         }
       ],
-      "note": "Enabling checks the plugin's lineage. Each firing uses the recorded enabler's authority, limited by the mode at configure time. Disabling narrows.",
+      "note": "A fresh schedule runs under its enabler. Re-enabling a schedule from another lineage asks. Each firing uses the recorded enabler's authority, limited by the mode at configure time.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1818: persistent work under the enabler’s lineage",
@@ -2579,7 +2579,7 @@
           }
         }
       ],
-      "note": "A connection needs write access and asks when the plugin belongs to another lineage. The firing uses the schedule's recorded enabler authority.",
+      "note": "Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if the schedule was enabled by another lineage.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:2583: the plugin engine's own work",
@@ -2602,7 +2602,7 @@
           }
         }
       ],
-      "note": "A connection needs write access and asks when the plugin belongs to another lineage. Workflow steps run under the recorded starter's authority.",
+      "note": "A connection needs write access. Workflow steps run under the recorded starter's authority, including on someone else's plugin.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1164: the plugin engine's own work",

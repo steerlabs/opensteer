@@ -1071,6 +1071,20 @@ describeStore("one admission for Home commands", (it) => {
       },
       pageSource: null,
     });
+    const recordEnabler = (id: string, enablerConnectionId: string | null) =>
+      database
+        .insertInto("pluginScheduleAuthority")
+        .values({
+          pluginId: id,
+          scheduleName: "tick",
+          enablerThreadId: null,
+          enablerConnectionId,
+          modeCeiling: "full-access",
+          admittedGrantRevision: enablerConnectionId === null ? null : 1,
+          updatedAt: new Date(),
+        })
+        .execute();
+    await recordEnabler(pluginId, publisher.id);
     const alwaysAsk = new Set<CommandType>([
       "plugins.share.grant",
       "plugins.server.secrets.set",
@@ -1090,9 +1104,11 @@ describeStore("one admission for Home commands", (it) => {
           ? { ...sample, input: { ...sample.input, plugin: pluginId } }
           : sample.type === "plugins.server.place"
             ? { ...sample, pluginId, targetDeviceId }
-            : sample.type === "plugins.publish" || "pluginId" in sample
-              ? { ...sample, pluginId }
-              : sample;
+            : sample.type === "plugins.schedule.run"
+              ? { ...sample, pluginId, schedule: "tick" }
+              : sample.type === "plugins.publish" || "pluginId" in sample
+                ? { ...sample, pluginId }
+                : sample;
       const answer =
         alwaysAsk.has(type) || (command.type === "plugins.access.set" && command.access === "all")
           ? "ask"
@@ -1170,6 +1186,49 @@ describeStore("one admission for Home commands", (it) => {
 
     const other = await connect({ scope: "everything" });
     await expect(admit(activate, `connection:${other.id}`)).resolves.toMatchObject({
+      answer: "ask",
+      reason: "lineage",
+    });
+
+    const personalPlugin = "personal-schedules";
+    await seedRetainedPackage(database, {
+      ownerId: f.userId,
+      id: personalPlugin,
+      name: "Personal schedules",
+      digest: "a".repeat(64),
+    });
+    const start = {
+      type: "plugins.workflow.start",
+      pluginId: personalPlugin,
+      workflow: "flow",
+      input: {},
+      ...key(),
+    } as const;
+    const enable = {
+      type: "plugins.schedule.configure",
+      pluginId: personalPlugin,
+      schedule: "tick",
+      enabled: true,
+      ...key(),
+    } as const;
+    const runSchedule = {
+      type: "plugins.schedule.run",
+      pluginId: personalPlugin,
+      schedule: "tick",
+      scheduleId: "copy",
+      ...key(),
+    } as const;
+    await expect(admit(start)).resolves.toMatchObject({ answer: "now" });
+    await expect(admit(enable)).resolves.toMatchObject({ answer: "now" });
+    await recordEnabler(personalPlugin, publisher.id);
+    await expect(admit(enable)).resolves.toMatchObject({ answer: "now" });
+    await expect(admit(runSchedule)).resolves.toMatchObject({ answer: "now" });
+    const otherKey = `connection:${other.id}`;
+    await expect(admit(enable, otherKey)).resolves.toMatchObject({
+      answer: "ask",
+      reason: "lineage",
+    });
+    await expect(admit(runSchedule, otherKey)).resolves.toMatchObject({
       answer: "ask",
       reason: "lineage",
     });

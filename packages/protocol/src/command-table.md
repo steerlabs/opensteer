@@ -147,9 +147,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `plugin_account_request` |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now |  |
-| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | Enabling checks the plugin's lineage. Each firing uses the recorded enabler's authority, limited by the mode at configure time. Disabling narrows. |
-| `plugins.schedule.run` | a plugin scheduled run | widen-self | now | ask | now | now | A connection needs write access and asks when the plugin belongs to another lineage. The firing uses the schedule's recorded enabler authority. |
-| `plugins.workflow.start` | a plugin workflow run | widen-self | now | ask | now | now | A connection needs write access and asks when the plugin belongs to another lineage. Workflow steps run under the recorded starter's authority. |
+| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | A fresh schedule runs under its enabler. Re-enabling a schedule from another lineage asks. Each firing uses the recorded enabler's authority, limited by the mode at configure time. |
+| `plugins.schedule.run` | a plugin scheduled run | widen-self | now | ask | now | now | Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if the schedule was enabled by another lineage. |
+| `plugins.workflow.start` | a plugin workflow run | widen-self | now | ask | now | now | A connection needs write access. Workflow steps run under the recorded starter's authority, including on someone else's plugin. |
 | `plugins.workflow.stop` | same ← `runId` | narrow | now | ask | now | now | lineage B |
 | `plugins.webhook.remove` | a webhook | narrow | now | ask | now | now | lineage B |
 | `plugins.webhook.removal.confirm` | confirms manual cleanup at the provider | narrow | now | ask | now | now |  |

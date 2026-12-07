@@ -1093,6 +1093,7 @@ export const commandTable: CommandTable = {
   "plugins.schedule.configure": {
     family: "plugins",
     scope: "nameable",
+    // A fresh schedule runs under its enabler. Re-enabling someone else's schedule asks.
     faces: two({ class: "widen-self", lineage: true }, { class: "narrow" }),
     face: (c) => (c.enabled ? 0 : 1),
     governsKinds: ["plugin"],
@@ -1101,7 +1102,7 @@ export const commandTable: CommandTable = {
   "plugins.schedule.run": {
     family: "plugins",
     scope: "nameable",
-    // The scheduled run goes on in the plugin engine (X11).
+    // Running a copy early uses its saved enabler's authority (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1109,7 +1110,7 @@ export const commandTable: CommandTable = {
   "plugins.workflow.start": {
     family: "plugins",
     scope: "nameable",
-    // The workflow run goes on in the plugin engine (X11).
+    // Its steps run under the recorded starter's authority (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
