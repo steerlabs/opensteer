@@ -427,7 +427,10 @@ export class ComputerAppApprovalService {
       {
         authorize: async () => {
           await input.authorize();
-          if (request.app && !(await this.#computerApps.attached(request.deviceId, request.definitionId)))
+          if (
+            request.app &&
+            !(await this.#computerApps.attached(request.deviceId, request.definitionId))
+          )
             throw new OpensteerError({
               code: "conflict",
               reason: "device-offline",

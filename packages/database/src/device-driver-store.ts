@@ -349,15 +349,9 @@ export async function attachIphoneScreen(
         target,
       }),
       async () => {
-        const join = await iphoneScreenJoin(
-          transaction,
-          input.userId,
-          target,
-          input.identityHash,
-        );
+        const join = await iphoneScreenJoin(transaction, input.userId, target, input.identityHash);
         const setUpAgain = target.kind === "existing" ? target.deviceId : null;
-        const deviceId =
-          join.phoneId ?? setUpAgain ?? DeviceIdSchema.parse(createId("device"));
+        const deviceId = join.phoneId ?? setUpAgain ?? DeviceIdSchema.parse(createId("device"));
         if (join.phoneId)
           await moveScreenTabsInTransaction(transaction, {
             from: join.fold,
@@ -459,9 +453,7 @@ export async function attachIphoneScreen(
         // A screen-only row of this iPhone is folded only while it still is one.
         const fold: DeviceId[] = [];
         for (const id of join.fold)
-          fold.push(
-            (await requireScreenPhone(transaction, id, input.userId, deploymentId)).id,
-          );
+          fold.push((await requireScreenPhone(transaction, id, input.userId, deploymentId)).id);
         const slots = await transaction
           .selectFrom("deviceDrivers")
           .selectAll()

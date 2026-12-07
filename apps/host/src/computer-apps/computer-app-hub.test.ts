@@ -2613,7 +2613,7 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     expect(hub.attached(phone, "example-data-app")).toBe(true);
     expect(hub.attached(phone, "iphone-screen")).toBe(true);
     // When the Mac detaches, the iPhone's own data apps stay attached while its screen goes offline.
-    hub.detachRunner(mac, "test");
+    hub.detachRunner(mac, "transport-disconnected");
     expect(hub.attached(phone, "example-data-app")).toBe(true);
     expect(hub.attached(phone, "iphone-screen")).toBe(false);
     expect(hub.reportsApp(phone, "example-data-app")).toBe("reported");
@@ -2621,7 +2621,7 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     // Re-attach the Mac and detach the iPhone app: the screen stays attached while data apps go offline.
     hub.attach(macPeer, macStream);
     await hub.refreshDeviceDrivers();
-    hub.detachRunner(app, "test");
+    hub.detachRunner(app, "transport-disconnected");
     expect(hub.attached(phone, "example-data-app")).toBe(false);
     expect(hub.attached(phone, "iphone-screen")).toBe(true);
     hub.close();
@@ -2644,9 +2644,27 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
             ? { id, removedAt: null, platform: "ios", kind: "phone" }
             : { id, removedAt: null, platform: "macos", kind: "computer" },
         listDeviceDrivers: async () => [
-          { deviceId: macDevice, role: "self" as const, runnerId: mac, generation: 1, detachedAt: null },
-          { deviceId: phone, role: "self" as const, runnerId: app, generation: 1, detachedAt: null },
-          { deviceId: phone, role: "screen" as const, runnerId: mac, generation: 1, detachedAt: null },
+          {
+            deviceId: macDevice,
+            role: "self" as const,
+            runnerId: mac,
+            generation: 1,
+            detachedAt: null,
+          },
+          {
+            deviceId: phone,
+            role: "self" as const,
+            runnerId: app,
+            generation: 1,
+            detachedAt: null,
+          },
+          {
+            deviceId: phone,
+            role: "screen" as const,
+            runnerId: mac,
+            generation: 1,
+            detachedAt: null,
+          },
         ],
       },
     });
@@ -2688,7 +2706,7 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     const appCall = await hub.send({
       access: "read",
       arguments: {},
-      contract: { resultSchema: null },
+      contract: "example-data-app:read",
       definitionId: "example-data-app",
       effect: "read",
       operation: "read",
@@ -2702,18 +2720,17 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
       params: {},
       runId: createId("run"),
       runnerId: phone,
-      sessionId: createId("computerUseSession"),
+      sessionId: mintComputerUseSessionId(),
       threadTitle: "Test",
     });
     const macOwnCall = await hub.sendComputerUse({
       access: "read",
       app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
-      definitionId: "macos-app",
       operation: "observe",
       params: {},
       runId: createId("run"),
       runnerId: macDevice,
-      sessionId: createId("computerUseSession"),
+      sessionId: mintComputerUseSessionId(),
       threadTitle: "Test",
     });
     expect(accessChecks).toContainEqual({ deviceId: phone, definitionId: "iphone-screen" });
@@ -2721,11 +2738,12 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     expect(await appCall.outcome).toMatchObject({ kind: "error", message: /turned off/ });
     expect(await screenCall.outcome).toMatchObject({ kind: "error", message: /turned off/ });
     // Unrelated Mac call on the same Mac runner is untouched.
-    const settledMac = await Promise.race([
-      macOwnCall.outcome.then(() => "settled"),
-      new Promise((resolve) => setTimeout(() => resolve("pending"), 20)),
-    ]);
-    expect(settledMac).toBe("pending");
+    let macSettled = false;
+    void macOwnCall.outcome.then(() => {
+      macSettled = true;
+    });
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    expect(macSettled).toBe(false);
     hub.close();
   });
 
@@ -2741,8 +2759,20 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
       store: {
         getDevice: async (id) => ({ id, removedAt: null, platform: "ios", kind: "phone" }),
         listDeviceDrivers: async () => [
-          { deviceId: phone, role: "self" as const, runnerId: app, generation: 1, detachedAt: null },
-          { deviceId: phone, role: "screen" as const, runnerId: mac, generation: 1, detachedAt: null },
+          {
+            deviceId: phone,
+            role: "self" as const,
+            runnerId: app,
+            generation: 1,
+            detachedAt: null,
+          },
+          {
+            deviceId: phone,
+            role: "screen" as const,
+            runnerId: mac,
+            generation: 1,
+            detachedAt: null,
+          },
         ],
       },
     });
@@ -2791,7 +2821,7 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     const deviceTurn = hub.withDeviceAdmission(phone, async () => {
       order.push("device");
     });
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(order).toEqual(["app-start"]);
     releaseApp();
     await Promise.all([appHold, deviceTurn]);

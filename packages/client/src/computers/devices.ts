@@ -264,7 +264,11 @@ export interface DeviceCapabilitiesView {
   /** "Not yet: Calendar, Photos (agents ask first)", or null when nothing is left to ask for. */
   readonly notYet: string | null;
   /** What the person still sets up on the device itself, such as an iPhone's Screen, and how. */
-  readonly setUp: readonly { readonly id: string; readonly name: string; readonly detail: string }[];
+  readonly setUp: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly detail: string;
+  }[];
   /** The main computer's one line about Files and Run commands, or null elsewhere. */
   readonly protectedLine: string | null;
   /** The Devices list's line under the device. */

@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { createId } from "@opensteer/core";
 import { mockIphoneScreenDevice } from "@opensteer/client/mock";
 import { DeviceCapabilitiesSection } from "./device-access-switches.js";
 
@@ -15,7 +16,7 @@ it("lists an iPhone's Screen to set up beside its apps, with the way to set it u
   const screen = mockIphoneScreenDevice("ready");
   const iphone = {
     ...screen,
-    selfRunnerId: screen.id,
+    selfRunnerId: createId("runner"),
     phoneDisplay: null,
     capabilities: [
       {

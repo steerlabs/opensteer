@@ -600,7 +600,11 @@ export class ComputerAppHub {
 
   #entryFor(target: ComputerTargetId, definitionId?: string): AttachedIntegrations | undefined {
     if (!this.#options.drivers) return this.#byRunner.get(target as RunnerId);
-    if (definitionId !== undefined && !isPhoneDisplayDefinitionId(definitionId) && this.#hasSelf(target))
+    if (
+      definitionId !== undefined &&
+      !isPhoneDisplayDefinitionId(definitionId) &&
+      this.#hasSelf(target)
+    )
       return this.#selfEntry(target);
     if (definitionId === iphoneScreenDefinitionId) {
       const route = this.#cachedRoute(target, iphoneScreenDefinitionId);
@@ -677,8 +681,8 @@ export class ComputerAppHub {
       await this.#options.drivers!.refreshDevice(deviceId);
       const runnerIds = [
         ...new Set([
-          ...this.#options.drivers!
-            .bindings()
+          ...this.#options
+            .drivers!.bindings()
             .filter((binding) => binding.deviceId === deviceId)
             .map((binding) => binding.runnerId),
           ...(this.#cachedRoute(target) ? [this.#cachedRoute(target)!.runnerId] : []),
@@ -2849,7 +2853,11 @@ export class ComputerAppHub {
       return settledComputerUse(computerUseOffline("The Device driver changed."));
     if (!["installed_apps", "resolve_app", "close"].includes(input.operation)) {
       if (route)
-        await this.#options.requireDeviceAgentAccess?.(route.deviceId, undefined, input.definitionId);
+        await this.#options.requireDeviceAgentAccess?.(
+          route.deviceId,
+          undefined,
+          input.definitionId,
+        );
       else if (!this.#options.drivers)
         await this.#options.requireAgentAccess?.(input.runnerId as RunnerId);
     }

@@ -163,8 +163,8 @@ describe("deviceCapabilities", () => {
       ["apple-calendar", "Calendar", "Write-only"],
       ["iphone-photos", "Photos", "Limited: only selected photos"],
     ]);
-    expect(
-      deviceCapabilities(input({ iphoneScreen: { into: null } }))[0]?.detail,
-    ).toBe("Not yet: plug this iPhone into a Mac with Opensteer");
+    expect(deviceCapabilities(input({ iphoneScreen: { into: null } }))[0]?.detail).toBe(
+      "Not yet: plug this iPhone into a Mac with Opensteer",
+    );
   });
 });

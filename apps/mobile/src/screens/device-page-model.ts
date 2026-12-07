@@ -19,7 +19,11 @@ export interface DeviceAgentsView {
   readonly use: { readonly title: string; readonly detail: string; readonly value: boolean } | null;
   readonly allowed: readonly DeviceAllowedRow[];
   /** What is set up on the device itself, such as an iPhone's Screen, with how. */
-  readonly setUp: readonly { readonly id: string; readonly name: string; readonly detail: string }[];
+  readonly setUp: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly detail: string;
+  }[];
   /** Not yet, the main computer's protected line, and why nothing here can change, if so. */
   readonly footer: string | null;
 }

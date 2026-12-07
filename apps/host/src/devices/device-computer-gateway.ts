@@ -140,11 +140,7 @@ export interface DeviceComputerAppsPort {
     definitionId: string,
   ): Promise<ReturnType<ComputerAppHub["reportsApp"]>>;
   compatibilityReason(deviceId: DeviceId, definitionId?: string): Promise<string | null>;
-  requireAgentAccess(
-    deviceId: DeviceId,
-    known?: KnownDevice,
-    definitionId?: string,
-  ): Promise<void>;
+  requireAgentAccess(deviceId: DeviceId, known?: KnownDevice, definitionId?: string): Promise<void>;
   agentSessionGuardsSupported(deviceId: DeviceId): Promise<boolean>;
   refuseOutdatedForAgentSession(deviceId: DeviceId, doing: string): Promise<string>;
 }

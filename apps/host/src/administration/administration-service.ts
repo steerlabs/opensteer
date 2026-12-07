@@ -601,8 +601,7 @@ export class AdministrationService {
           dependencies.store,
           dependencies.deviceDrivers,
         ).execute({ userId, sessionId: caller.sessionId }, command);
-        const merged =
-          result.type === "iphone.screen.attach" ? (result.mergedDeviceIds ?? []) : [];
+        const merged = result.type === "iphone.screen.attach" ? (result.mergedDeviceIds ?? []) : [];
         for (const mergedId of merged) dependencies.computerApps.forgetDevice(mergedId, true);
         await commitPersonalMutation(dependencies.store.database, async (_tx, mutation) => {
           mutation.bumpResource("machine");

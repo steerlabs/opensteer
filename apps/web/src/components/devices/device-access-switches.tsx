@@ -222,9 +222,7 @@ export function DeviceCapabilitiesSection({
                   <span className="card__row-title">{row.name}</span>
                   <span className="card__row-detail">{row.detail}</span>
                 </span>
-                {setUp[row.id] ? (
-                  <span className="card__row-actions">{setUp[row.id]}</span>
-                ) : null}
+                {setUp[row.id] ? <span className="card__row-actions">{setUp[row.id]}</span> : null}
               </div>
             </div>
           ))}

@@ -1372,9 +1372,7 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
   });
   const calendar = {
     definitionId: "apple-calendar",
-    operations: [
-      { operation: "list_events", state: "ready" as const, detail: null, remedy: null },
-    ],
+    operations: [{ operation: "list_events", state: "ready" as const, detail: null, remedy: null }],
   };
   const screenStatus = {
     type: "runner.integrations.device-status" as const,
@@ -1382,9 +1380,7 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
     deviceId: phoneId,
     driverGeneration: 1,
     definitionId: "iphone-screen" as const,
-    operations: [
-      { operation: "observe", state: "ready" as const, detail: null, remedy: null },
-    ],
+    operations: [{ operation: "observe", state: "ready" as const, detail: null, remedy: null }],
     availability: { state: "ready" as const, reason: null },
     navigationButtons: [],
     actions: [],
@@ -1395,11 +1391,11 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
     inputVersion: 1 as const,
     powerVersion: null,
     runnerId: macId,
-    bootId: createId("runnerBoot"),
-    connectionId: createId("runnerConnection"),
-    connectionLeaseId: createId("runnerConnectionLease"),
+    bootId: "boot_test" as import("@opensteer/protocol").RunnerBootId,
+    connectionId: "rcn_test" as import("@opensteer/protocol").RunnerConnectionId,
+    connectionLeaseId: "rcl_test" as import("@opensteer/protocol").RunnerConnectionLeaseId,
     connectionGeneration: 1,
-    auxiliaryStreamId: createId("runnerAuxiliaryStream"),
+    auxiliaryStreamId: "aux_test" as import("@opensteer/protocol").RunnerAuxiliaryStreamId,
   };
   const phoneDevice = (attached: boolean) => ({
     device: {

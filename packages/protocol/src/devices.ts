@@ -33,7 +33,11 @@ export function deviceKind(input: {
       ? "agent-phone"
       : "unknown";
   }
-  return device?.app === "opensteer" ? "computer" : device?.form === "server" ? "server" : "unknown";
+  return device?.app === "opensteer"
+    ? "computer"
+    : device?.form === "server"
+      ? "server"
+      : "unknown";
 }
 
 /**
