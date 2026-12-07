@@ -1,4 +1,4 @@
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, type RunId, type ThreadId, type UserId } from "@opensteer/core";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
 import type { DatabaseSchema, MainComputerTable } from "./schema.js";
@@ -250,4 +250,54 @@ export async function readMainComputerName(
     .limit(1)
     .executeTakeFirst();
   return row?.deviceName?.trim() || row?.runnerName?.trim() || null;
+}
+
+export interface HomeWorkInFlight {
+  /** Runs started and not ended: each is stopped the way the person's Stop of a run does. */
+  readonly runs: readonly {
+    readonly runId: RunId;
+    readonly threadId: ThreadId;
+    readonly requestedBy: UserId;
+  }[];
+  readonly runningOccurrences: number;
+  readonly dispatchedCommands: number;
+  readonly openOperations: number;
+}
+
+/** What a sealed Home still has in flight; a quiesced backup waits until it is all settled. */
+export async function readHomeWorkInFlight(
+  database: Kysely<DatabaseSchema>,
+): Promise<HomeWorkInFlight> {
+  const runs = await database
+    .selectFrom("runs")
+    .select(["id as runId", "threadId", "requestedBy"])
+    .where("status", "in", ["starting", "running", "waiting"])
+    .orderBy("id")
+    .execute();
+  const count = async (query: Promise<{ readonly count: string | number | bigint } | undefined>) =>
+    Number((await query)?.count ?? 0);
+  return {
+    runs,
+    runningOccurrences: await count(
+      database
+        .selectFrom("triggerOccurrences")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("status", "=", "running")
+        .executeTakeFirst(),
+    ),
+    dispatchedCommands: await count(
+      database
+        .selectFrom("commands")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("status", "=", "dispatched")
+        .executeTakeFirst(),
+    ),
+    openOperations: await count(
+      database
+        .selectFrom("agentOperations")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("state", "=", "handed-off")
+        .executeTakeFirst(),
+    ),
+  };
 }

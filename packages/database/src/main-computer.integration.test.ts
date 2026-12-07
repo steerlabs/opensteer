@@ -11,6 +11,8 @@ import {
   unsealMainComputer,
 } from "./main-computer-store.js";
 import { describeStore } from "./store.integration.test-support.js";
+import { settleSealedHomeWork } from "./deployment-adoption.js";
+import { readHomeWorkInFlight } from "./main-computer-store.js";
 
 const hour = 60 * 60 * 1_000;
 
@@ -199,5 +201,38 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
         .where("triggerId", "=", overdue.trigger.id)
         .execute(),
     ).toEqual([]);
+  });
+  it("settles a sealed Home's Run that could not be proven stopped as unknown, leaving nothing in flight", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture } = storeFixture;
+    const fixture = await startRunFixture("main-computer-seal");
+    await database
+      .updateTable("runs")
+      .set({ status: "running" })
+      .where("id", "=", fixture.run.id)
+      .execute();
+    await ensureMainComputerRow(database);
+    await sealMainComputer(database, { transferId: "transfer-seal", at: new Date() });
+    expect((await readHomeWorkInFlight(database)).runs.map(({ runId }) => runId)).toEqual([
+      fixture.run.id,
+    ]);
+    await settleSealedHomeWork(database, {
+      links: { threadUrl: (threadId) => `http://localhost/tasks/${threadId}` },
+      liveOperationIds: new Set(),
+    });
+    expect(await readHomeWorkInFlight(database)).toEqual({
+      runs: [],
+      runningOccurrences: 0,
+      dispatchedCommands: 0,
+      openOperations: 0,
+    });
+    const settled = await database
+      .selectFrom("runs")
+      .select(["status", "failure"])
+      .where("id", "=", fixture.run.id)
+      .executeTakeFirstOrThrow();
+    expect(settled.status).toBe("failed");
+    expect(settled.failure).toMatchObject({ code: "execution_termination_unproven" });
   });
 });

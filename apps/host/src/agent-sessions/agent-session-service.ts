@@ -481,6 +481,10 @@ export class AgentSessionService {
     this.#sweeping = true;
     this.#sweeper.start();
   }
+  /** The operations this process handed off and is still running. */
+  runningOperationIds(): ReadonlySet<string> {
+    return new Set(this.#running.keys());
+  }
   /** Settles once every operation handed off in this process has recorded its outcome. */
   async drain(): Promise<void> {
     await Promise.allSettled([...this.#running.values()].map(({ result }) => result));
