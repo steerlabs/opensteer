@@ -584,6 +584,8 @@ export type DesktopOpenInChromeResult = z.infer<typeof DesktopOpenInChromeResult
 export const DesktopNotificationTargetSchema = z.strictObject({
   body: NotificationViewSchema.shape.body,
   deploymentId: DeploymentIdSchema,
+  deviceId: NotificationViewSchema.shape.deviceId,
+  kind: NotificationViewSchema.shape.kind.optional(),
   messageId: MessageIdSchema.nullable(),
   notificationId: NotificationIdSchema,
   requestId: RequestIdSchema.nullable(),

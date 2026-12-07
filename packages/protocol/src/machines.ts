@@ -1,4 +1,11 @@
-import { DeviceFactsSchema, DeviceKindSchema } from "@opensteer/core";
+import {
+  DeviceFactsSchema,
+  DeviceIdSchema,
+  DeviceKindSchema,
+  EnvironmentIdSchema,
+  IsoDateTimeSchema,
+  RunnerIdSchema,
+} from "@opensteer/core";
 import { DeviceViewSchema } from "./devices.js";
 import { MachineComputerUseSchema } from "./computer-use.js";
 import { z } from "zod";
@@ -225,3 +232,19 @@ export const DeviceMachineSummarySchema = MachineSummarySchema.extend({
     "A Device without a self Runner has no execution modules or runtime",
   );
 export type DeviceMachineSummary = z.infer<typeof DeviceMachineSummarySchema>;
+
+export const DeviceConnectedNoticeSchema = z.object({
+  deviceId: DeviceIdSchema,
+  name: z.string().min(1).max(120),
+  connectedAt: IsoDateTimeSchema,
+});
+export type DeviceConnectedNotice = z.infer<typeof DeviceConnectedNoticeSchema>;
+
+export const RemovedDeviceSummarySchema = z.object({
+  id: DeviceIdSchema,
+  name: z.string().min(1).max(120),
+  runnerId: RunnerIdSchema.nullable(),
+  environmentIds: z.array(EnvironmentIdSchema).max(32),
+  removedAt: IsoDateTimeSchema,
+});
+export type RemovedDeviceSummary = z.infer<typeof RemovedDeviceSummarySchema>;

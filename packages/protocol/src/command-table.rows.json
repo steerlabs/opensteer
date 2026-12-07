@@ -1296,6 +1296,30 @@
       }
     },
     {
+      "type": "machine.notice.dismiss",
+      "family": "devices",
+      "governs": "dismisses a connected-device notice ← `machineId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person-only notice dismissal (`server.ts`)",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2791: one store write dismissing the notice",
+        "ongoing": false
+      }
+    },
+    {
       "type": "iphone.screen.attach",
       "family": "devices",
       "governs": "an iPhone screen driver ← `machineId`",

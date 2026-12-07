@@ -65,7 +65,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.authentication.browse` | sign-in opened as a tab | secret | ask | ask | ask | nf | — | redirect |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | B | ambient CLI rule stays (`server.ts:2313`) |
 
-## Devices (12)
+## Devices (13)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -74,6 +74,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | now | ask | now | nf | A | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.access.session.stop` | a device shell session ← `sessionId` | narrow | now | ask | now | nf | A | `admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.session.bind` | binds this client's session to its device ← signed `proof` | person-view | nf | nf | nf | nf | — | device-bound proof (`server.ts:2329`) |
+| `machine.notice.dismiss` | dismisses a connected-device notice ← `machineId` | person-view | nf | nf | nf | nf | — | person-only notice dismissal (`server.ts`) |
 | `iphone.screen.attach` | an iPhone screen driver ← `machineId` | widen-self | ask | ask | ask | nf | — | needs the owner's signed-in session (`admin-svc:558-562`); ask until that is understood |
 | `iphone.screen.detach` | same | narrow | now | ask | now | nf | B | same refusal today; detach should not need the session |
 | `computer.view.close` | the person's live view | person-view | nf | nf | nf | nf | — |  |

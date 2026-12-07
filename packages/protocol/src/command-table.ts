@@ -734,6 +734,15 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("device", c.machineId),
     effect: "database",
   },
+  "machine.notice.dismiss": {
+    family: "devices",
+    scope: "home",
+    step: "none",
+    faces: [personView],
+    governsKinds: ["device"],
+    governs: (c) => resource("device", c.machineId),
+    effect: "database",
+  },
   "iphone.screen.attach": {
     family: "devices",
     scope: "home",

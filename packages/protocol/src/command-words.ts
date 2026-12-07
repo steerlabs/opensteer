@@ -63,6 +63,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "machine.revoke": "Remove a device",
   "machine.access.session.stop": "End a shell session on a device",
   "machine.session.bind": "Link this sign-in to its device",
+  "machine.notice.dismiss": "Dismiss a new device notice",
   "iphone.screen.attach": "Connect an iPhone screen",
   "iphone.screen.detach": "Disconnect an iPhone screen",
   "computer.view.close": "Close a live view",

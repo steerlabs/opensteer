@@ -172,6 +172,34 @@ export function parseMobileNeedsYouDeepLink(
   }
 }
 
+export function buildMobileDevicesDeepLink(deploymentId: DeploymentId): string {
+  return `${mobileDeepLinkScheme}:/deployments/${DeploymentIdSchema.parse(deploymentId)}/devices`;
+}
+
+export function parseMobileDevicesDeepLink(
+  value: string,
+): { readonly deploymentId: DeploymentId } | null {
+  if (!value.startsWith(`${mobileDeepLinkScheme}:/deployments/`)) return null;
+  try {
+    const url = new URL(value);
+    const segments = url.pathname.split("/");
+    if (
+      url.host ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      segments.length !== 4 ||
+      segments[3] !== "devices"
+    )
+      return null;
+    const id = DeploymentIdSchema.safeParse(segments[2]);
+    return id.success ? { deploymentId: id.data } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface MobileTabDeepLink {
   readonly deploymentId: DeploymentId;
   readonly tabId: TabId;
