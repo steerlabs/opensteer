@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { grantOffersTool } from "@opensteer/agent-tools";
 import {
   agentGrantAllows,
@@ -54,6 +54,7 @@ const rpcEnvelopeSchema = z.strictObject({
   method: z.string().min(1).max(64),
   params: z.record(z.string(), z.unknown()).optional(),
   idempotencyKey: z.string().min(1).max(128).optional(),
+  idempotencyStep: z.string().min(1).max(64).optional(),
 });
 
 const kvGetParamsSchema = z.strictObject({
@@ -169,7 +170,12 @@ export class AppBridgeService {
       generation: plugin.activationGeneration,
     };
     const params = envelope.params ?? {};
-    const operationKey = envelope.idempotencyKey ?? randomUUID();
+    const key = envelope.idempotencyKey ?? randomUUID();
+    const operationKey = envelope.idempotencyStep
+      ? createHash("sha256")
+          .update(JSON.stringify([key, envelope.idempotencyStep]))
+          .digest("hex")
+      : key;
     switch (envelope.method) {
       case "kv.get": {
         const { key } = parseOrBadRequest(kvGetParamsSchema, params);

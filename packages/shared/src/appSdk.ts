@@ -173,7 +173,13 @@ export function appSdkBootstrapSnippet(options: {
     send({type:'${appBridgeMockRpcEventType}',id,kind,payload});
   });
   const callApi=async(method,params,opts)=>{
-    if(mockBridge)return invokeMock('rpc',{method,params:params??{},idempotencyKey:opts?.idempotencyKey});
+    const envelope={
+      method,
+      params:params??{},
+      ...(opts?.idempotencyKey?{idempotencyKey:opts.idempotencyKey}:{}),
+      ...(opts?.idempotencyStep?{idempotencyStep:opts.idempotencyStep}:{}),
+    };
+    if(mockBridge)return invokeMock('rpc',envelope);
     if(!apiAvailable||!nativeFetch){
       const err=new Error('Opensteer App API requires an isolated app origin.');
       err.code='unavailable';
@@ -183,7 +189,7 @@ export function appSdkBootstrapSnippet(options: {
       method:'POST',
       credentials:'same-origin',
       headers:{'content-type':'application/json',[rpcHeader]:'1',...(rpcToken?{[rpcTokenHeader]:rpcToken}:{})},
-      body:JSON.stringify({method,params:params??{},...(opts?.idempotencyKey?{idempotencyKey:opts.idempotencyKey}:{})})
+      body:JSON.stringify(envelope)
     });
     const body=await res.json().catch(()=>null);
     if(!res.ok||!body||body.ok!==true){

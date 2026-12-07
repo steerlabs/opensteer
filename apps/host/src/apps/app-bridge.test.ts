@@ -198,6 +198,25 @@ describe("the plugin page bridge", () => {
     expect(await f.rpc("tools.call", { name: "greet", input: {} })).toEqual({ greeting: "Hello" });
   });
 
+  it("keeps the operation key stable for each step of a retried tool call", async () => {
+    const f = fixture();
+    f.enable();
+    for (const idempotencyStep of ["first", "second", "first"]) {
+      await f.service.rpc(userId, appId, {
+        method: "home.tools.call",
+        params: toolInput,
+        idempotencyKey: "retry",
+        idempotencyStep,
+      });
+    }
+    const [first, second, retry] = f.agentTools.callInternalToolResult.mock.calls.map(
+      ([, , , , { operationKey }]) => operationKey,
+    );
+    expect(first).toMatch(/^[0-9a-f]{64}$/u);
+    expect(second).not.toBe(first);
+    expect(retry).toBe(first);
+  });
+
   it("coalesces plugin-local KV changes and closes on teardown", async () => {
     const f = fixture();
     const { controller, write, end } = await f.openEvents("kv");
