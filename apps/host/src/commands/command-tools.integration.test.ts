@@ -1320,6 +1320,13 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
+    "POST /maintenance/v1/archive",
+    {
+      kind: "not a Home command",
+      why: "the owner’s own download of their whole Opensteer; reads only, by the owner’s session, never an agent’s token",
+    },
+  ],
+  [
     "POST /maintenance/v1/desktop-update",
     {
       kind: "not a Home command",
