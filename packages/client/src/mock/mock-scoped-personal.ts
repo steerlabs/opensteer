@@ -155,6 +155,7 @@ export function mockScopedShell(
     },
     attention,
     attentionHasMore: (snapshot.needsYou?.entries.length ?? 0) > attention.length,
+    ...(snapshot.mainComputer ? { mainComputer: snapshot.mainComputer } : {}),
   });
 }
 

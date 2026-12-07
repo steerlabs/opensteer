@@ -29,7 +29,7 @@ describe("the phone's Opensteer account card for a Home at its own address", () 
   it("links a Home that isn't linked", () => {
     const { act, section } = rows({ ...idle, status: status(null) });
     const action = section.rows.find((row) => row.kind === "button");
-    expect(action).toMatchObject({ label: "Link account", destructive: false });
+    expect(action).toMatchObject({ label: "Add to account", destructive: false });
     (action as { onPress: () => void }).onPress();
     expect(act.link).toHaveBeenCalledOnce();
   });

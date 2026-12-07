@@ -554,7 +554,7 @@ export function remoteAccessView(
   }
   if (link === "linked-elsewhere")
     return settled("linked-elsewhere", "attention", "Another account", elsewhereSentence(name), {
-      primary: action("remove-link", "Remove link", remoteAccessDisconnectWarning),
+      primary: action("remove-link", "Remove from that account", remoteAccessDisconnectWarning),
     });
   if (link === "needs-repair")
     return settled("link-needs-repair", "attention", "Needs repair", repairSentence(name), {

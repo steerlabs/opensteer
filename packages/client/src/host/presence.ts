@@ -103,6 +103,18 @@ export function presenceReason(
     }
     case "session.revoke":
       return "sign out another device";
+    case "mainComputer.change.start": {
+      const target = subject.input.target as
+        | { readonly kind: "device"; readonly deviceId: string }
+        | { readonly kind: "cloud-computer" }
+        | undefined;
+      const name = target?.kind === "device" ? deviceName(target.deviceId) : null;
+      return target?.kind === "cloud-computer"
+        ? "move Opensteer to your Cloud Computer"
+        : name
+          ? `move Opensteer to ${name}`
+          : "move Opensteer";
+    }
     case "connection.token.create":
       return "show an agent's access token";
     case "runner.enrollment.createLocal":

@@ -3,7 +3,12 @@ import { SettingsComputerEnrollment } from "./settings-computer-enrollment.js";
 import { Sheet } from "../ui/sheet.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
-import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import {
+  mutationIdempotencyKey,
+  unwrapRpcResult,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import { pluginChangeAffects } from "@opensteer/client/plugins";
 import { connectDeviceDraftText } from "@opensteer/client/settings";
 import { useNavigation } from "@react-navigation/native";
@@ -36,7 +41,10 @@ import {
   type DeviceListRow,
   type PhoneHere,
 } from "./devices-model.js";
-import type { NativeSettingsSection } from "./native-settings-page.types.js";
+import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import { ChangeMainComputer } from "./change-main-computer.js";
+import { mainComputerRows } from "./main-computer-model.js";
+import { mainComputerWords } from "@opensteer/client/computers";
 import { otherDevicesSettingsRows } from "./settings-model.js";
 import { useSettingsHost } from "./use-settings-host.js";
 import { shareMacLink } from "./welcome-model.js";
@@ -45,6 +53,7 @@ const machineKinds = ["machine"] as const;
 
 export function DevicesSettingsController(): ReactNode {
   const [adding, setAdding] = useState(false);
+  const [changing, setChanging] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const navigation = useNavigation();
   const client = useMobileClient();
@@ -102,6 +111,19 @@ export function DevicesSettingsController(): ReactNode {
   });
   const homeKind = home.kind;
   const lastBackupAt = home.computer?.lastBackupAt ?? null;
+  const mainComputer = useHostValue(host, selectMainComputer, undefined);
+  const stopMove = useScreenAction(host, "main-computer-change-cancel", {
+    label: "stop moving Opensteer",
+    done: "stopped",
+    happened: "the move stopped",
+    execute: () =>
+      host === null
+        ? Promise.reject(new Error("No Opensteer is open."))
+        : host.dispatch({
+            idempotencyKey: mutationIdempotencyKey("main-computer-change-cancel"),
+            type: "mainComputer.change.cancel",
+          }),
+  });
   const deploymentName = rows.find((row) => row.deploymentId === deploymentId)?.name ?? "";
 
   useLayoutEffect(() => {
@@ -136,6 +158,7 @@ export function DevicesSettingsController(): ReactNode {
         deploymentName,
         devicesAvailable,
         lastBackupAt,
+        mainComputer,
       }),
     [
       deploymentName,
@@ -143,6 +166,7 @@ export function DevicesSettingsController(): ReactNode {
       here,
       homeKind,
       lastBackupAt,
+      mainComputer,
       sessions.data,
       snapshot?.machines,
     ],
@@ -207,8 +231,17 @@ export function DevicesSettingsController(): ReactNode {
 
   const answer =
     failure === null
-      ? settingsFooter(signOutDevice.line)
+      ? settingsFooter(signOutDevice.line ?? stopMove.line)
       : { text: failure, tone: "danger" as const };
+  const mainName =
+    snapshot?.machines.find((machine) => machine.kind === "home")?.name ?? deploymentName;
+  const stop = (): void =>
+    confirmDestructive({
+      title: mainComputerWords("move.stopTitle"),
+      message: mainComputerWords("move.stopDetail", { name: mainName }),
+      confirm: mainComputerWords("move.stop"),
+      onConfirm: () => void stopMove.run(undefined),
+    });
   const missing = settingsFooter(readLine(sessions, sessions.refresh));
   // Devices that could not be read are said so, with Try again, never listed empty or stale.
   const unreadableDevices: NativeSettingsSection[] = machinesRead.unreadable
@@ -235,7 +268,7 @@ export function DevicesSettingsController(): ReactNode {
       key: section.key,
       title: section.title,
       ...(section.footer === null ? {} : { footer: { text: section.footer } }),
-      rows: section.rows.flatMap((row) => [
+      rows: section.rows.flatMap((row): NativeSettingsRow[] => [
         {
           key: row.key,
           kind: "button" as const,
@@ -305,9 +338,44 @@ export function DevicesSettingsController(): ReactNode {
         ]),
   ];
 
+  // The main computer's own rows: Change…, or the move or pause in their place.
+  const shownSections = nativeSections.map((section) =>
+    section.key === "main" && section.rows[0]
+      ? {
+          ...section,
+          rows: mainComputerRows({
+            status: mainComputer,
+            computer: section.rows[0],
+            onChange: () => setChanging(true),
+            onStop: stop,
+          }),
+        }
+      : section,
+  );
   return (
     <>
-      <NativeSettingsPage sections={nativeSections} />
+      <NativeSettingsPage sections={shownSections} />
+      <Sheet
+        open={changing}
+        title={mainComputerWords("change.title")}
+        onClose={() => setChanging(false)}
+      >
+        {changing && host ? (
+          <ChangeMainComputer
+            from={mainName}
+            host={host}
+            mainMachineId={
+              snapshot?.machines.find((machine) => machine.kind === "home")?.id ?? null
+            }
+            onCloudComputer={homeKind.kind === "cloud"}
+            onGetCloudComputer={() => {
+              setChanging(false);
+              navigation.navigate("CloudComputer");
+            }}
+            onStarted={() => setChanging(false)}
+          />
+        ) : null}
+      </Sheet>
       <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
         {adding && selection.hostClient ? (
           <SettingsComputerEnrollment host={selection.hostClient} />
@@ -336,6 +404,8 @@ export function DevicesSettingsController(): ReactNode {
     </>
   );
 }
+
+const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;
 
 const selectDevicesAvailable = (snapshot: HostSnapshot): boolean =>
   snapshot.devicesAvailable === true;

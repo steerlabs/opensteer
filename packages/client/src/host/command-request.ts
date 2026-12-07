@@ -149,7 +149,7 @@ const screenLabels: Readonly<Record<string, string>> = {
   "general-settings": "General settings",
   messaging: "Messaging",
   plugin: "Plugins",
-  "remote-access": "Remote access",
+  "remote-access": "Opensteer account",
   tabs: "Tabs",
   "task-settings": "Task settings",
 };

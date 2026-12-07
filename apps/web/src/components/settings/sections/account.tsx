@@ -4,12 +4,14 @@ import type {
   DeploymentAccessSnapshot,
   DesktopAccountAuthStatus,
 } from "@opensteer/protocol/desktop";
+import { mainComputerWords } from "@opensteer/client/computers";
 import { accountPortalHref } from "../../../portal/account-portal.js";
 import { outcomeWords, runAction } from "../../use-action.js";
 import { useShell } from "../../app-shell.js";
 import { deploymentMutationsBlockedReason } from "../../deployment-operation.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { OwnerNameRow } from "./owner-name.js";
+import { BackupsAndExport } from "./backups.js";
 import { HomeAccountLinkCard } from "./home-account-link-card.js";
 import { CloudComputerEntryRow, CloudComputerPage } from "./cloud-computer.js";
 
@@ -49,21 +51,26 @@ function AccountHome() {
           />
         )}
       </SettingsGroup>
+      <BackupsAndExport />
       <HomeAccountLinkCard />
       <SettingsGroup heading={null} headingId="settings-account-cloud">
         <CloudComputerEntryRow />
       </SettingsGroup>
       {desktopBridge && signedIn && portalOrigin ? (
-        <p className="settings-footer-link">
-          <a
-            className="settings-link settings-link--danger"
-            href={`${portalOrigin}/account/delete`}
-            rel="noreferrer"
-            target="_blank"
-          >
-            Delete Account…
-          </a>
-        </p>
+        <>
+          {/* Deleting happens in the Opensteer account; Export, above, comes first. */}
+          <p className="settings-footnote">{mainComputerWords("deletion.exportFirst")}</p>
+          <p className="settings-footer-link">
+            <a
+              className="settings-link settings-link--danger"
+              href={`${portalOrigin}/account/delete`}
+              rel="noreferrer"
+              target="_blank"
+            >
+              Delete Account…
+            </a>
+          </p>
+        </>
       ) : null}
     </>
   );

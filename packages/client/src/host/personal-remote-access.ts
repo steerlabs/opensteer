@@ -148,9 +148,9 @@ export class PersonalRemoteAccessClient {
         if (!signal.aborted)
           this.#set({
             error: presentClientIssue(
-              clientIssue(error, { operation: "read", label: "remote access" }) ?? {
+              clientIssue(error, { operation: "read", label: "your Opensteer account" }) ?? {
                 code: "read-failed",
-                resource: "remote access",
+                resource: "your Opensteer account",
               },
             ).title,
           });

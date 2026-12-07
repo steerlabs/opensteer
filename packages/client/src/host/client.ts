@@ -958,6 +958,11 @@ export interface HostSnapshot {
   >["attention"][number][];
   pendingRequestCount?: number;
   needsYouCount?: number;
+  /**
+   * The main computer as the Home publishes it: backups, a move, or paused. Absent until the shell
+   * arrives, and from a Home the Opensteer account does not manage.
+   */
+  mainComputer?: import("@opensteer/protocol/personal-sync").MainComputerStatus | undefined;
   environments: EnvironmentSummary[];
   /**
    * What this person chose last, as the Host remembers it for them in this
@@ -1181,6 +1186,11 @@ export interface WaitingMessageEditor {
 
 export interface HostClient extends TabsClient {
   readonly connection: import("../connections/connection-controller.js").ClientConnection;
+  /**
+   * The person's own copy of everything in this Opensteer, as one file: the Home's export, for
+   * the owner only. Absent where this client can't download it.
+   */
+  exportEverything?(): Promise<{ readonly blob: Blob; readonly filename: string }>;
   openConnection(
     attempt: import("../connections/connection-controller.js").ConnectionAttempt,
   ): Promise<import("../connections/connection-controller.js").ConnectionLease>;

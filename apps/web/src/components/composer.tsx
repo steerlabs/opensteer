@@ -11,7 +11,7 @@ import {
   type DictationSelection,
 } from "@opensteer/client/dictation";
 import { DictationStatus, DictationLive, useDictation } from "./dictation.js";
-import { useVoiceOn } from "@opensteer/client/react";
+import { useMainComputerAway, useVoiceOn } from "@opensteer/client/react";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   useCallback,
@@ -411,6 +411,8 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const appliedRestore = useRef<ComposerRestore | null>(null);
   const blockedById = useId();
+  // While the main computer is asleep Stop can't reach it: it says so instead of failing.
+  const away = useMainComputerAway(connection ?? null);
   const staged = useStagedAttachments(attachments);
   const restoreAttachments = staged.restore;
   const acceptsFiles = attachments !== null && !disabled && !readOnly && sendBlocked === null;
@@ -958,8 +960,9 @@ export function Composer({
       {view.phase === "idle" ? microphone : null}
       {showStop ? (
         <StopButton
-          disabled={stopping || disabled || readOnly}
+          disabled={stopping || disabled || readOnly || away !== null}
           label={stopLabel}
+          reason={away ? `${away.title}. ${away.detail}` : null}
           onStop={() => void stop()}
           returnFocusTo={fieldRef}
         />
@@ -1114,10 +1117,13 @@ function StopButton({
   disabled,
   label,
   onStop,
+  reason,
   returnFocusTo,
 }: {
   readonly disabled: boolean;
   readonly label: string;
+  /** Why Stop can't be pressed now: the main computer asleep. */
+  readonly reason: string | null;
   readonly onStop: () => void;
   readonly returnFocusTo: { readonly current: HTMLElement | null };
 }) {
@@ -1131,7 +1137,7 @@ function StopButton({
       disabled={disabled}
       onClick={onStop}
       ref={ref}
-      title="Stop"
+      title={reason ?? "Stop"}
       type="button"
     >
       <Icon name="stop" />

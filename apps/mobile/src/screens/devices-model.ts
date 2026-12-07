@@ -9,6 +9,7 @@ import {
   type HomeKindFact,
 } from "@opensteer/client/computers";
 import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { IphoneAppsState } from "../iphone-apps/controller.js";
 import { phoneMembership } from "../phone-setup/phone-setup.js";
 import type { SFSymbolName } from "../ui/symbol.js";
@@ -87,6 +88,7 @@ export function deviceListSections(input: {
   readonly deploymentName: string;
   readonly devicesAvailable: boolean;
   readonly lastBackupAt?: string | null | undefined;
+  readonly mainComputer?: MainComputerStatus | null | undefined;
   readonly otherDevices?: readonly OtherDevice[];
   readonly now?: Date;
 }): readonly DeviceListSection[] {
@@ -99,6 +101,7 @@ export function deviceListSections(input: {
     deploymentName: input.deploymentName,
     devicesAvailable: input.devicesAvailable,
     ...(input.lastBackupAt !== undefined ? { lastBackupAt: input.lastBackupAt } : {}),
+    mainComputer: input.mainComputer,
     ...(input.now ? { now: input.now } : {}),
   });
   const homeMachine = input.machines.find(({ id }) => id === screen.main.machineId) ?? null;

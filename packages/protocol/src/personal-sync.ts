@@ -354,6 +354,7 @@ const counts = z.object({
  * Absent on an Opensteer that is not on an Opensteer account (a Home on its own server).
  * `waiting-to-confirm`: it could not reach the account for too long and starts nothing until it
  * does; `moving`: it is moving to another computer; `moved`: it now runs on another computer.
+ * `change.step` is `stopping` once the person stopped the move and until the Account confirms.
  */
 export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
@@ -364,8 +365,21 @@ export const MainComputerStatusSchema = z.object({
       z.object({ step: z.literal("preparing") }),
       z.object({ step: z.literal("backing-up"), fraction: z.number().min(0).max(1) }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
+      /** Stopped by the person; it stays here once the Account confirms. */
+      z.object({ step: z.literal("stopping") }),
     ])
     .nullable(),
+  /**
+   * Where Opensteer is moving, or moved, to: a Mac by its name, or a Cloud Computer. Null when it
+   * isn't moving or the Home no longer knows; absent from older Homes.
+   */
+  target: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("mac"), name: z.string().min(1).max(120) }),
+      z.object({ kind: z.literal("cloud-computer") }),
+    ])
+    .nullable()
+    .optional(),
 });
 export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
 

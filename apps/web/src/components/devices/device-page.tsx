@@ -14,6 +14,7 @@ import {
   deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
+  mainComputerWords,
   hostsDeployment,
 } from "@opensteer/client/computers";
 import {
@@ -939,6 +940,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 </Link>
               </section>
             ) : null}
+            <p className="settings-footnote">{mainComputerWords("here.agents")}</p>
             <p className="settings-footnote">{homeKeptWords(homeKind.kind)}</p>
           </>
         ) : machine.revocable || leavesHere ? (

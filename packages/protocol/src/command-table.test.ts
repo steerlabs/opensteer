@@ -119,6 +119,14 @@ describe("the command table", () => {
     }
   });
 
+  it("moves Opensteer only with the person present, and never on an agent's word", () => {
+    const start = commandTable["mainComputer.change.start"];
+    expect(start.presence).toBe(true);
+    expect(start.faces.every((face) => face.personOnly === true)).toBe(true);
+    // Stopping a move only narrows what happens: it needs no proof.
+    expect(commandTable["mainComputer.change.cancel"].presence).toBeUndefined();
+  });
+
   it("uses only known families and classes", () => {
     for (const row of Object.values(commandTable)) {
       expect(commandFamilies).toContain(row.family);

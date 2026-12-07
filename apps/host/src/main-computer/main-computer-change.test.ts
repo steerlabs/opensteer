@@ -157,7 +157,8 @@ describe("MainComputerChange", () => {
     await change.start(mac);
     await change.idle();
     const status = await change.cancel();
-    expect(status.change).toEqual({ step: "preparing" });
+    expect(status.change).toEqual({ step: "stopping" });
+    expect(status.target).toEqual({ kind: "mac", name: "Studio Mac" });
     await change.idle();
     expect(account.transfer?.state).toBe("cancelled");
     expect(account.calls.indexOf("transfer.cancel")).toBeGreaterThan(-1);

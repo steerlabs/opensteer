@@ -141,6 +141,14 @@
   font-size: var(--text-sm);
 }
 
+/* The main computer is asleep: why Approve, answers and Stop wait. */
+.input-surface__away {
+  margin: var(--space-6) 0;
+  padding-inline: var(--space-12);
+  color: var(--amber-text);
+  font-size: var(--text-md);
+}
+
 .input-surface--action {
   /* What the agent is asking is read, so the card is opaque; it floats at
      the foot of the transcript with the ember catching its top edge. */

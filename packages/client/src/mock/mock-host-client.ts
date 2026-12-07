@@ -3585,10 +3585,15 @@ async function executeMockCommand(
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
     case "backup.run":
+      client.mainComputerCommand(command);
       return rpcSuccess({ type: command.type });
     case "mainComputer.change.start":
-    case "mainComputer.change.cancel":
-      return rpcNotFound("This Opensteer has no main computer to move.");
+    case "mainComputer.change.cancel": {
+      const mainComputer = client.mainComputerCommand(command);
+      return mainComputer
+        ? rpcSuccess({ type: command.type, mainComputer })
+        : rpcNotFound("This Opensteer has no main computer to move.");
+    }
     case "personal.accountLink.unlink":
       client.remoteAdministration = {
         ...client.remoteAdministration,
@@ -4176,6 +4181,59 @@ type MockHistoryWindow = {
   readonly before: import("@opensteer/protocol/transcript").TranscriptOrderCursor | null;
   readonly after: import("@opensteer/protocol/transcript").TranscriptOrderCursor | null;
 };
+
+/** Main computer states the preview opens on (`?mock-main=` on web). */
+export const mockMainComputerScenes = [
+  "ok",
+  "never",
+  "backing-up",
+  "moving",
+  "moving-backup",
+  "moving-waiting",
+  "stopping",
+  "paused",
+  "moved",
+] as const;
+export type MockMainComputerScene = (typeof mockMainComputerScenes)[number];
+
+export function mockMainComputerStatus(
+  scene: MockMainComputerScene,
+  now = Date.now(),
+): import("@opensteer/protocol/personal-sync").MainComputerStatus {
+  const lastBackupAt = new Date(now - 2 * 60 * 60_000).toISOString();
+  const ok = { state: "ok" as const, lastBackupAt, backingUp: false, change: null, target: null };
+  const to = { kind: "mac" as const, name: "Alex's MacBook Pro" };
+  switch (scene) {
+    case "ok":
+      return ok;
+    case "never":
+      return { ...ok, lastBackupAt: null };
+    case "backing-up":
+      return { ...ok, backingUp: true };
+    case "moving":
+      return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
+    case "moving-backup":
+      return {
+        ...ok,
+        state: "moving",
+        change: { step: "backing-up", fraction: 0.4 },
+        target: to,
+      };
+    case "moving-waiting":
+      return {
+        ...ok,
+        state: "moving",
+        change: { step: "waiting-for-other-computer" },
+        target: to,
+      };
+    case "stopping":
+      return { ...ok, state: "moving", change: { step: "stopping" }, target: to };
+    case "paused":
+      return { ...ok, state: "waiting-to-confirm" };
+    case "moved":
+      return { state: "moved", lastBackupAt: null, backingUp: false, change: null, target: to };
+  }
+}
 
 export class MockHostClient implements HostClient {
   #ownsConnection: boolean;
@@ -5538,6 +5596,24 @@ export class MockHostClient implements HostClient {
   /** One computer asleep since twenty minutes ago and another waiting for an update. */
   mockDeviceStates(): void {
     this.#state.mockDeviceStates();
+  }
+
+  /** A light theme in use (`?mock-theme=light` in the web preview), for light screenshots. */
+  mockLightTheme(): void {
+    this.#state.mockLightTheme();
+  }
+
+  /** The main computer in one state (`?mock-main=` in the web preview). */
+  mockMainComputer(scene: MockMainComputerScene): void {
+    this.#state.mockMainComputer(scene);
+  }
+
+  /** The mock Home's export: a small file standing in for everything. */
+  async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
+    return {
+      blob: new Blob(["opensteer"], { type: "application/x-tar" }),
+      filename: `opensteer-${new Date().toISOString().slice(0, 10)}.tar`,
+    };
   }
 
   /**
@@ -9277,6 +9353,74 @@ class MockHostState {
     });
   }
 
+  mockMainComputer(scene: MockMainComputerScene): void {
+    this.update({ ...this.snapshot, mainComputer: mockMainComputerStatus(scene) });
+  }
+
+  mockLightTheme(): void {
+    const id = "paper" as import("@opensteer/core").UiThemeId;
+    this.update({
+      ...this.snapshot,
+      uiTheme: {
+        active: {
+          id,
+          name: "Paper",
+          appearance: "light",
+          canvas: "#f6f5f3",
+          accent: "#c8553d",
+          revision: "mock-paper",
+        },
+        available: [{ id, name: "Paper", appearance: "light", hasCss: false }],
+      },
+    });
+  }
+
+  /** `mainComputer.change.start`, `.cancel` and `backup.run`, as the Home answers them. */
+  mainComputerCommand(
+    command:
+      | { readonly type: "backup.run" }
+      | {
+          readonly type: "mainComputer.change.start";
+          readonly target:
+            | { readonly kind: "device"; readonly deviceId: string }
+            | { readonly kind: "cloud-computer"; readonly computerId: string };
+        }
+      | { readonly type: "mainComputer.change.cancel" },
+  ): import("@opensteer/protocol/personal-sync").MainComputerStatus | null {
+    const status = this.snapshot.mainComputer;
+    if (!status) return null;
+    if (command.type === "backup.run") {
+      this.update({ ...this.snapshot, mainComputer: { ...status, backingUp: true } });
+      setTimeout(() => {
+        const now = this.snapshot.mainComputer;
+        if (now)
+          this.update({
+            ...this.snapshot,
+            mainComputer: { ...now, backingUp: false, lastBackupAt: new Date().toISOString() },
+          });
+      }, 1_500);
+      return this.snapshot.mainComputer ?? null;
+    }
+    if (command.type === "mainComputer.change.cancel") {
+      const next = { ...status, state: "ok" as const, change: null, target: null };
+      this.update({ ...this.snapshot, mainComputer: next });
+      return next;
+    }
+    const target = command.target;
+    const name =
+      target.kind === "device"
+        ? (this.snapshot.machines.find(({ id }) => id === target.deviceId)?.name ?? "your Mac")
+        : null;
+    const next = {
+      ...status,
+      state: "moving" as const,
+      change: { step: "preparing" as const },
+      target: name === null ? { kind: "cloud-computer" as const } : { kind: "mac" as const, name },
+    };
+    this.update({ ...this.snapshot, mainComputer: next });
+    return next;
+  }
+
   mockDeviceStates(): void {
     const since = new Date(Date.now() - 20 * 60_000).toISOString();
     this.update({
@@ -12728,9 +12872,9 @@ class MockHostState {
     const machine = this.snapshot.machines.find((entry) => entry.id === machineId);
     if (!machine?.access || machine.access.revision !== expectedRevision) return null;
     if (machine.kind === "home" && !deviceAllowed(policy).browser)
-      throw new Error("Home's browser is always available to your agent.");
+      throw new Error("Your main computer’s browser is always available to your agents.");
     if (machine.kind === "home" && !deviceAllowed(policy).agents)
-      throw new Error("Tasks can always run on your Home.");
+      throw new Error("Tasks can always run on your main computer.");
     if (machine.kind === "home" && policy.use === false)
       throw new Error("Agents always use the main computer.");
     const revision = machine.access.revision + 1;

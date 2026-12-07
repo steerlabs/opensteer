@@ -306,7 +306,10 @@ describe("remoteAccessView", () => {
     {
       name: "linked to another account",
       facts: facts({ link: "linked-elsewhere" }),
-      expected: { state: "linked-elsewhere", primary: { id: "remove-link", label: "Remove link" } },
+      expected: {
+        state: "linked-elsewhere",
+        primary: { id: "remove-link", label: "Remove from that account" },
+      },
     },
     {
       name: "removing the link",

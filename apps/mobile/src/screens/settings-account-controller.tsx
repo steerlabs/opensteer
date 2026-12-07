@@ -1,4 +1,4 @@
-import { unwrapRpcResult } from "@opensteer/client/host";
+import { mutationIdempotencyKey, unwrapRpcResult, type HostSnapshot } from "@opensteer/client/host";
 import { useClientRead, usePersonalRemoteAccess, useRemoteAccess } from "@opensteer/client/react";
 import { createClientRead } from "@opensteer/client/reads";
 import { sessionActivityLine, settingsSessionRows } from "@opensteer/client/settings";
@@ -16,7 +16,8 @@ import {
   useScreenAction,
   failureWords,
 } from "../ui/client-feedback.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { useHostValue, useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { backupSections } from "./main-computer-model.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
@@ -86,6 +87,19 @@ function AccountSettingsContent(props: {
         ? notDone("signed out")
         : { kind: "confirmed", value: undefined };
     },
+  });
+  const mainComputer = useHostValue(host, selectMainComputer, undefined);
+  const backUp = useScreenAction(host, "backup-run", {
+    label: "back up Opensteer",
+    done: "backed up",
+    happened: "the backup started",
+    execute: () =>
+      host === null
+        ? Promise.reject(new Error("No Opensteer is open."))
+        : host.dispatch({
+            idempotencyKey: mutationIdempotencyKey("backup-run"),
+            type: "backup.run",
+          }),
   });
   const removing = signOutDevice.running;
   const sessionsFooter = settingsFooter(signOutDevice.line) ?? sessionsLine;
@@ -295,6 +309,12 @@ function AccountSettingsContent(props: {
       ...(accountError ? { footer: { text: accountError, tone: "danger" as const } } : {}),
     });
   }
+  for (const section of backupSections({
+    status: mainComputer,
+    running: backUp.running,
+    onBackUp: () => void backUp.run(undefined),
+  }))
+    sections.push(backUp.line ? { ...section, footer: settingsFooter(backUp.line)! } : section);
   if (homeLink)
     sections.push(
       ...homeAccountLinkSections(homeLink.state, {
@@ -303,7 +323,7 @@ function AccountSettingsContent(props: {
         confirm: (question, proceed) =>
           Alert.alert(question, undefined, [
             { style: "cancel", text: "Cancel" },
-            { style: "destructive", text: "Unlink", onPress: proceed },
+            { style: "destructive", text: "Remove", onPress: proceed },
           ]),
       }),
     );
@@ -377,3 +397,5 @@ function AccountSettingsContent(props: {
 
   return <NativeSettingsPage sections={sections} />;
 }
+
+const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;

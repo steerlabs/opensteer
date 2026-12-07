@@ -207,6 +207,7 @@ describe("dispatchCommand", () => {
     expect(presenceAsked.map((action) => action.name).sort()).toEqual([
       "connection.token.create",
       "machine.revoke",
+      "mainComputer.change.start",
       "runner.enrollment.createLocal",
       "runner.enrollment.createPhone",
       "session.revoke",
