@@ -3425,6 +3425,59 @@ describe("the main computer", () => {
     main.service.dispose();
   });
 
+  it("sets up a new Opensteer after Start new exactly as on a first Mac, leaving the old one's things", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const listeners = new Set<() => void>();
+    let offer: ReturnType<NonNullable<DeploymentAccessPorts["moves"]>["restoreOffer"]> = {
+      deploymentId: cloud.id,
+      computerName: "Studio Mac",
+      lastSeenAt: "2026-12-01T09:00:00.000Z",
+      lastBackupAt: null,
+    };
+    const moves: NonNullable<DeploymentAccessPorts["moves"]> = {
+      restoreOffer: () => offer,
+      move: () => null,
+      notice: () => null,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    // A Mac that was one of the old Opensteer's devices, with nothing of its own.
+    const mac = mainComputer({ deployments: [cloud], moves, personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    mac.fixture.emitJoined([cloud.id]);
+    await mac.start();
+    expect(mac.service.snapshot().mainComputer).toMatchObject({
+      here: "none",
+      elsewhere: { deploymentId: cloud.id },
+      joined: true,
+      restore: offer,
+    });
+
+    // Start new: the account forgets the old Opensteer, and its list says so.
+    offer = null;
+    mac.fixture.emitCatalog({ deployments: [], selectedDeploymentId: null });
+    for (const listener of listeners) listener();
+    await settle();
+    const after = mac.service.snapshot();
+    expect(after.mainComputer).toMatchObject({ here: "none", elsewhere: null, restore: null });
+    expect(after.mainComputer?.joined).toBeUndefined();
+    expect(after.personalSetup).toMatchObject({
+      canStart: true,
+      deploymentId: null,
+      state: "stopped",
+    });
+    await mac.service.createPersonalDeployment({ name: "Studio Mac" });
+    expect(mac.fixture.ports.personal.start).toHaveBeenCalledExactlyOnceWith({
+      name: "Studio Mac",
+    });
+    // Nothing of the old Opensteer was removed on the way.
+    expect(mac.port.park).not.toHaveBeenCalled();
+    expect(mac.port.releaseLease).not.toHaveBeenCalled();
+    mac.service.dispose();
+  });
+
   it("refuses adding this Mac while it is the account's main computer", async () => {
     const mac = mainComputer();
     await mac.start();
