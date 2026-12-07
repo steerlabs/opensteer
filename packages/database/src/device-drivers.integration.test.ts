@@ -841,12 +841,20 @@ it("lists the iPhone app's own row as a phone", async () => {
   expect(await store.getDevice(phone)).toMatchObject({ kind: "phone", platform: "ios" });
 });
 
-it("joins a screen to the iPhone's own row: from its page, or as the only iPhone", async () => {
+it("joins a screen to the iPhone's own row only when the person names it or its identity matches", async () => {
   const driver = await mac();
   const phone = await iphoneApp();
-  // The person's only iPhone, never joined to a screen: a new setup is that iPhone.
-  const joined = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(1));
-  expect(joined).toEqual({ deviceId: phone, generation: 1 });
+  // The person's only signed-in iPhone may still be another phone: a new setup is its own row.
+  const plugged = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(1));
+  expect(plugged.deviceId).not.toBe(phone);
+  expect(await store.getDevice(phone)).toMatchObject({ screenIdentityHash: null });
+  expect(await store.listDeviceDrivers({ deviceId: phone })).toEqual([
+    expect.objectContaining({ role: "self" }),
+  ]);
+  // Set up from that iPhone's own page: the person says which phone it is, and the earlier row
+  // of the same screen folds into it.
+  const joined = await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(1));
+  expect(joined).toEqual({ deviceId: phone, generation: 1, mergedDeviceIds: [plugged.deviceId] });
   expect(await store.getDevice(phone)).toMatchObject({ screenIdentityHash: udidHash(1) });
   expect(
     (await store.listDeviceDrivers({ deviceId: phone })).map(({ role }) => role).sort(),

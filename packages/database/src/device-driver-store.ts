@@ -151,10 +151,12 @@ async function requireScreenPhone(
 
 /**
  * Which iPhone a screen attach is for, read before any lock (the attach locks and checks it
- * again). The iPhone's own row (the app signed in on it) when the attach names it, when this
- * screen's identity was stored on it, or, for a new setup, when it is the person's only iPhone
- * and no other screen was joined to it yet. `fold` are screen-only rows of the same iPhone: the
- * row being set up again, and any carrying this screen's identity.
+ * again). The iPhone's own row (the app signed in on it) when the attach names it (the person
+ * chose it: "Add its screen" on that iPhone), or when this screen's identity was stored on it.
+ * Nothing else joins them: a new screen whose identity no iPhone carries is its own row, never
+ * guessed onto the person's only signed-in iPhone, which may be another phone. `fold` are
+ * screen-only rows of the same iPhone: the row being set up again, and any carrying this screen's
+ * identity.
  */
 async function iphoneScreenJoin(
   transaction: Transaction<DatabaseSchema>,
@@ -186,9 +188,7 @@ async function iphoneScreenJoin(
         ? target.deviceId
         : byIdentity.length === 1
           ? byIdentity[0]!.id
-          : target.kind === "new" && apps.length === 1 && apps[0]!.screenIdentityHash === null
-            ? apps[0]!.id
-            : null;
+          : null;
   if (!phoneId) return { phoneId: null, fold: [] };
   const fold = rows
     .filter(

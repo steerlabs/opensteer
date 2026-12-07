@@ -113,6 +113,13 @@
   on a device asks you only when it removes a device or turns something on; approving an agent's
   ask for one of these asks you whatever it changes.
 
+## iPhone screens
+
+- **Opensteer cannot tell which signed-in iPhone a plugged-in screen is.** The Mac reads the
+  phone's hardware identity; the Opensteer app on the phone cannot read it. A screen added from
+  Add a device is its own device until you add it from that iPhone's own page, or until the
+  same screen was added there before.
+
 ## One account, one Opensteer
 
 - **One account has one Opensteer, on one main computer** (a Mac or a Cloud Computer), and
