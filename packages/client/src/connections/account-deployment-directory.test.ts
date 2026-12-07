@@ -639,6 +639,12 @@ describe("AccountDeploymentDirectoryService", () => {
     });
 
     await expect(service.sync()).resolves.toEqual({
+      mainComputers: [
+        expect.objectContaining({
+          deploymentId: personalDeploymentId,
+          mainComputer: expect.objectContaining({ signedOut: true }),
+        }),
+      ],
       ownedDeploymentIds: [personalDeploymentId],
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],

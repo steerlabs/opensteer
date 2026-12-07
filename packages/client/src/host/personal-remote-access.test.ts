@@ -112,7 +112,7 @@ it("recovers a failed status read on Host reconnect without polling", async () =
   try {
     // Said in the app's words, never the failure's own text.
     await vi.waitFor(
-      () => expect(resource.getSnapshot().error).toBe("Couldn't load remote access."),
+      () => expect(resource.getSnapshot().error).toBe("Couldn't load your Opensteer account."),
       { timeout: 1000 },
     );
     expect(read).toHaveBeenCalledTimes(1);

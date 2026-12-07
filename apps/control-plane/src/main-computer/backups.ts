@@ -204,6 +204,7 @@ export class DeploymentBackupService {
         .select("id")
         .where("deploymentId", "=", current.deploymentId)
         .orderBy("id")
+        // FOR UPDATE: retention deletes some of these rows in this transaction.
         .forUpdate()
         .execute();
       const row = await ownBackup(tx, current, backupId);
@@ -377,7 +378,7 @@ async function ownBackup(
     .where("id", "=", backupId)
     .where("deploymentId", "=", current.deploymentId)
     .where("epoch", "=", current.epoch)
-    .forUpdate()
+    .forNoKeyUpdate()
     .executeTakeFirst();
   if (!backup) throw new ControlPlaneError("not_found", "Backup not found");
   if (state && backup.state !== state)

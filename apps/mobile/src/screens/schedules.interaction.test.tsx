@@ -798,7 +798,8 @@ describe("One schedule", () => {
     expect(screen.querySelector('[aria-label="Offline"]')).toBeNull();
     expect(button(screen, "Run now").disabled).toBe(false);
     press(button(screen, "Run now"));
-    await shown(screen, "Not started.", "the unsent run was never answered");
+    // The one sentence for a main computer that is away answers the tap.
+    await shown(screen, "Your computer is asleep", "the unsent run was never answered");
     expect(f.dispatch).not.toHaveBeenCalled();
     expect(screen.textContent).toContain("Active");
   });

@@ -879,7 +879,7 @@ async function lockTransfer(tx: Tx, transferId: string, deploymentId: Deployment
     .select(transferColumns)
     .where("id", "=", transferId)
     .where("deploymentId", "=", deploymentId)
-    .forUpdate()
+    .forNoKeyUpdate()
     .executeTakeFirst();
   if (!transfer) throw transferNotFound();
   return transfer as TransferRow;

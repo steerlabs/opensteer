@@ -96,6 +96,7 @@ it("refuses a token whose execution ended before the caller's authority was fold
   });
   await expect(callers.authenticate("already-ended")).rejects.toMatchObject({ code: "forbidden" });
   expect(admitExecution).toHaveBeenCalledWith({
+    allowWhileHomeHeld: true,
     ownerUserId: userId,
     subject: { kind: "binding", bindingId: `run:${runId}` },
   });

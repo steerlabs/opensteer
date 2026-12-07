@@ -67,10 +67,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "A reference's render scope says whether its words have a Home to open them in, not Deployment policy.",
   },
-  "apps/host/src/runtime/machines.ts": {
-    counts: { "runner.device?.form": 1 },
-    reason: "The runner hardware form labels a headless device, not a Deployment.",
-  },
   "apps/mobile/src/screens/devices-model.ts": {
     counts: { "machine.kind": 1 },
     reason: "Device presentation kind selects a hardware icon, not Deployment policy.",
@@ -211,7 +207,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     },
     reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },
-  "packages/database/src/device-inventory-store.ts": {
+  "packages/protocol/src/devices.ts": {
     counts: { "device?.form": 1 },
     reason: "Classifying a Runner’s physical server form is not a Deployment-kind decision.",
   },

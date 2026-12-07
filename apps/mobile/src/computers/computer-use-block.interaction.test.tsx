@@ -234,7 +234,7 @@ describe("ComputerUseBlock on the phone", () => {
     expect(text()).toContain("Can see");
     expect(button("Review")).not.toBeNull();
     expect(text()).toContain("Asked in Compare the drafts");
-    await click(button("Decline"));
+    await click(button("Not now"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         requestId: "00000000-0000-4000-8000-000000000004",
@@ -243,7 +243,7 @@ describe("ComputerUseBlock on the phone", () => {
     );
   });
 
-  it.each(["Review", "Decline"])(
+  it.each(["Review", "Not now"])(
     "shows a failed pending %s beside that request",
     async (action) => {
       await mount({

@@ -177,6 +177,7 @@ export class BrowserSourceStore {
         .select("codeHash")
         .where("expiresAt", "<", new Date(now.getTime() - 24 * 60 * 60_000))
         .orderBy("codeHash", "asc")
+        // FOR UPDATE: these expired rows are deleted below.
         .forUpdate()
         .execute();
       if (stale.length > 0)

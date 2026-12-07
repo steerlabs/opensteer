@@ -213,7 +213,7 @@ export const HostTransferCompleteResponseSchema = z.strictObject({
 export type HostTransferCompleteResponse = z.infer<typeof HostTransferCompleteResponseSchema>;
 
 /** What the account directory says about the main computer of each Deployment it lists. */
-export const MainComputerViewSchema = z.strictObject({
+export const MainComputerViewSchema = z.object({
   kind: MainComputerKindSchema,
   name: z.string().trim().min(1).max(120),
   /** When it last renewed its lease. */

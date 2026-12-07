@@ -81,17 +81,21 @@ export const TransferTargetSchema = z.discriminatedUnion("kind", [
    * A Mac that is already one of this Opensteer's devices. `deviceId` is the Home's id for it;
    * the Account only carries it so that Mac can recognise the transfer as its own.
    */
-  z.strictObject({
+  z.object({
     kind: z.literal("device"),
     deviceId: z.string().min(1).max(255),
     name: z.string().trim().min(1).max(120),
   }),
   /** A Cloud Computer this account bought to move Opensteer onto. */
-  z.strictObject({ kind: z.literal("cloud-computer"), computerId: z.string().min(1).max(255) }),
+  z.object({ kind: z.literal("cloud-computer"), computerId: z.string().min(1).max(255) }),
 ]);
 export type TransferTarget = z.infer<typeof TransferTargetSchema>;
 
-export const TransferViewSchema = z.strictObject({
+/**
+ * Read by apps that update on their own schedule (the account's listing carries it), so it and
+ * its target tolerate fields a newer Account adds.
+ */
+export const TransferViewSchema = z.object({
   transferId: TransferIdSchema,
   kind: TransferKindSchema,
   state: TransferStateSchema,

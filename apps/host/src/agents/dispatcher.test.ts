@@ -1088,6 +1088,12 @@ describe("HostCommandDispatcher model selection", () => {
         inspectHarnesses,
       } as never,
       store: {
+        // No main computer row: a Home that is not account-managed is never held.
+        database: {
+          selectFrom: () => ({
+            selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
+          }),
+        },
         admitExecution: async () => {
           if (input.lineage?.runConnectionId)
             return {

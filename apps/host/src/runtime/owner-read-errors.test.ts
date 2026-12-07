@@ -66,7 +66,15 @@ const owners: readonly [string, () => { owner: Owner; read: ReturnType<typeof vi
         credentials: {} as never,
         bridgeTools: () => ({ callTool: async () => ({}) }),
         relay: {} as never,
-        store: { listEnvironments: async () => [] } as never,
+        store: {
+          // No main computer row: this Home is not account-managed and is never held.
+          database: {
+            selectFrom: () => ({
+              selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
+            }),
+          },
+          listEnvironments: async () => [],
+        } as never,
       });
       return { owner, read };
     },
