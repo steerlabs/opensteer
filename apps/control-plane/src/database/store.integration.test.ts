@@ -1137,7 +1137,13 @@ integration("control-plane PostgreSQL boundary", () => {
         new Headers({ authorization: `Bearer ${signed.token}` }),
         { scope: "deployments:read" },
       ),
-    ).resolves.toEqual({ accountId: ownerId, application: null, kind: "bearer" });
+    ).resolves.toEqual({
+      accountId: ownerId,
+      application: null,
+      kind: "bearer",
+      sessionId: accountSession.id,
+      signInProvider: null,
+    });
     await database.deleteFrom("authSessions").where("id", "=", accountSession.id).execute();
     await expect(
       new ControlPlaneAuthenticator(auth, database, publicOrigin).authenticate(

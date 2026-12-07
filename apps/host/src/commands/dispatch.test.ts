@@ -219,6 +219,33 @@ describe("dispatchCommand", () => {
     ).not.toHaveProperty("unlessOwnDevice");
   });
 
+  it("lets a device join with the key it made for itself without the person proving presence", async () => {
+    for (const type of [
+      "runner.enrollment.createLocal",
+      "runner.enrollment.createPhone",
+    ] as const) {
+      const { registry, calls } = spyRegistry();
+      const refuse: PresenceCheck = {
+        require: async () => {
+          throw new OpensteerError({
+            code: "forbidden",
+            reason: "presence-required",
+            message: "x",
+          });
+        },
+      };
+      const own = {
+        ...sample(type),
+        preparedIdentity: {
+          runnerId: "run_11111111-1111-4111-8111-111111111111",
+          publicKeyPem: "-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----",
+        },
+      } as HostApiCommand;
+      await dispatchCommand(personActor(context), own, { registry, presence: refuse }, context);
+      expect(calls).toEqual([type]);
+    }
+  });
+
   it("never runs a command that needs the person present for an agent: it is the person's to approve", async () => {
     for (const type of types) {
       const row = commandRow(type) as CommandRow;

@@ -335,7 +335,8 @@ export async function dispatchCommand(
 /**
  * The person's command whose row says `presence` runs only with the person present for exactly
  * this command and input, checked by the door's one presence check. The device removing itself
- * needs none when the row says `unless-own-device`.
+ * needs none when the row says `unless-own-device`, and a device joining with the key it made for
+ * itself needs none when the row says `unless-own-key`.
  */
 export async function requirePresence(
   door: CommandDoor,
@@ -346,6 +347,12 @@ export async function requirePresence(
   if (!Object.hasOwn(commandTable, command.type)) return;
   const row = commandRow(command.type) as CommandRow;
   if (row.presence === undefined) return;
+  if (
+    row.presence === "unless-own-key" &&
+    "preparedIdentity" in command &&
+    command.preparedIdentity
+  )
+    return;
   if (!door.presence) throw presenceRequired();
   await door.presence.require({
     session: actor.session,

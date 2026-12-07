@@ -236,9 +236,11 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * exactly this command and input (`dispatchCommand` checks it, nowhere else does), and an
    * agent's call, whatever its access, is always put to the person, whose approval carries it.
    * `unless-own-device`: not when the session's own device is the device it governs (removing
-   * the device in your hand).
+   * the device in your hand). `unless-own-key`: not when the command carries the key the joining
+   * device made for itself (`preparedIdentity`): what comes back is useless without that key, so
+   * nothing is revealed, and signing in is all it takes for a person's own device to join.
    */
-  readonly presence?: true | "unless-own-device";
+  readonly presence?: true | "unless-own-device" | "unless-own-key";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -782,7 +784,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
-    presence: true,
+    presence: "unless-own-key",
   },
   "runner.enrollment.createPhone": {
     family: "devices",
@@ -791,7 +793,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
-    presence: true,
+    presence: "unless-own-key",
   },
   "runner.enrollment.retire": {
     family: "devices",
