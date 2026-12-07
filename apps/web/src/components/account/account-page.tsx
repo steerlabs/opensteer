@@ -201,7 +201,7 @@ function BrowserSignOutRow() {
           onConfirm={signOut}
           pending={pending}
           variant="button"
-          warning="This browser window loses access. Your agent, files and tasks stay on this Opensteer."
+          warning="This browser window loses access. Your agents, files and tasks stay in Opensteer."
         />
       }
       detail="Other devices stay signed in."

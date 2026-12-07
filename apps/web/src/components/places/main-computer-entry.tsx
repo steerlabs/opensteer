@@ -49,7 +49,10 @@ export function entryGate(snapshot: DeploymentAccessSnapshot): EntryGate | null 
       main.here === "none" &&
       !main.accountKnown &&
       snapshot.directoryFailure === null &&
-      (snapshot.personalSetup?.deploymentId ?? null) === null
+      (snapshot.personalSetup?.deploymentId ?? null) === null &&
+      // What this Mac keeps couldn't be read: the list never becomes known, so the next screen
+      // says why instead of this one waiting for it.
+      snapshot.personalSetup?.state !== "repair-required"
     )
       return { kind: "checking" };
     return null;

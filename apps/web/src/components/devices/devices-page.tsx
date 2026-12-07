@@ -211,7 +211,7 @@ export function DevicesSection() {
                       label={`Sign out ${title}`}
                       onConfirm={() => signOut(row)}
                       pending={signingOut !== null}
-                      warning={`${title} loses access. Your agent, files and tasks stay on this Opensteer.`}
+                      warning={`${title} loses access. Your agents, files and tasks stay in Opensteer.`}
                     />
                   </span>
                 </li>

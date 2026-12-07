@@ -1541,6 +1541,26 @@ describe("which entry screen stands in front", () => {
         }),
       ),
     ).toEqual({ kind: "checking" });
+    // This Mac's own list can't be read, so the account's never becomes known: the next screen
+    // says why, where waiting would never end.
+    expect(
+      entryGate(
+        snapshot({
+          account: signedIn,
+          mainComputer: main({ accountKnown: false, here: "none", hereName: null }),
+          personalSetup: personalStatus({
+            issue: {
+              code: "directory-invalid",
+              component: "desktop",
+              detail: "Opensteer couldn’t read its files on this Mac.",
+              repairAction: "restore-permissions",
+            },
+            state: "repair-required",
+            step: null,
+          }),
+        }),
+      ),
+    ).toBeNull();
     // Read, and empty: the choice of computer, which the picker shows.
     expect(
       entryGate(

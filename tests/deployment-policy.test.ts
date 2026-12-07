@@ -121,12 +121,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "The web entry chooses its app from signed discovery and cached kind. The mock Home comparison only selects a local visual fixture.",
   },
-  "apps/mobile/src/screens/add-deployment.tsx": {
-    counts: {
-      "props.kind": 1,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
-  },
   "apps/mobile/src/thread/integration-connect-sheet.tsx": {
     counts: {
       "nextCard.form": 1,
