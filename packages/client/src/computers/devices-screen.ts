@@ -110,6 +110,17 @@ export interface MainComputerView {
   readonly detail: string;
   readonly symbol: HomeSymbol;
   readonly backedUp: string | null;
+  /**
+   * The computer's own name: the one its row under Computers shows, so a summary that names the
+   * main computer never calls it something else. `title` until the Home lists its machine.
+   */
+  readonly name: string;
+  /**
+   * One status line for a summary that leads with `name`: what kind of computer it is when the
+   * name doesn't already say (a Cloud Computer), its status, then when it was last backed up.
+   */
+  readonly summary: string;
+  readonly tone: DeviceRowTone;
 }
 
 export interface DeviceScreenRow {
@@ -250,6 +261,45 @@ function mainComputer(
   lastBackupAt: string | null,
   now: Date,
 ): MainComputerView {
+  const card = mainComputerCard(fact, machine, deploymentName, lastBackupAt, now);
+  const name = machine?.name ?? card.title;
+  const cloudWord = cloudWords("cloud.shortTitle");
+  // A Cloud Computer's machine may carry any name; the line says what it is unless the name does.
+  const kindWord =
+    fact.kind === "cloud" && !name.toLowerCase().includes(cloudWord.toLowerCase())
+      ? cloudWord
+      : null;
+  return {
+    ...card,
+    name,
+    summary: [kindWord, card.detail, card.backedUp].filter(Boolean).join(" · "),
+    tone: mainMachineTone(machine, now),
+  };
+}
+
+/** The dot beside the main computer's status: the same tones its row under Computers uses. */
+function mainMachineTone(machine: MachineSummary | null, now: Date): DeviceRowTone {
+  if (!machine) return "online";
+  if (deviceStoppedLabel(machine, now)) return "waiting";
+  if (
+    machine.status === "needs-update" ||
+    machine.status === "updating" ||
+    machine.status === "update-pending"
+  )
+    return "attention";
+  if (isDeviceAsleep(machine)) return "asleep";
+  if (machine.status === "offline") return "offline";
+  if (machine.status === "online") return "online";
+  return "waiting";
+}
+
+function mainComputerCard(
+  fact: HomeKindFact,
+  machine: MachineSummary | null,
+  deploymentName: string,
+  lastBackupAt: string | null,
+  now: Date,
+): Omit<MainComputerView, "name" | "summary" | "tone"> {
   const name = machine?.name ?? deploymentName;
   const machineId = machine?.id ?? null;
   const status = mainMachineStatus(machine, now);

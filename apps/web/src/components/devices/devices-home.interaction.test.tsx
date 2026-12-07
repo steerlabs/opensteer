@@ -107,18 +107,19 @@ async function render(
 }
 
 const mainRow = (container: HTMLElement) =>
-  container.querySelector('[aria-labelledby="devices-main-title"] .devices-row');
+  container.querySelector('[aria-labelledby="devices-main-title"] .devices-main__inner');
 
 describe("Devices: the main computer says what kind it is", () => {
   it("is this Mac when this window runs on the main computer", async () => {
     const { container } = await render(<DevicesSection />, { onThisComputer: true });
     await vi.waitFor(() => expect(mainRow(container)?.textContent).toContain("This Mac · Running"));
-    expect(container.textContent).toMatch(
-      /Opensteer runs on .+\. Agents reach your other devices through it\./u,
+    expect(container.textContent).toContain(
+      "Agents reach your other devices through your main computer.",
     );
-    expect(container.querySelector('[aria-labelledby="devices-main-title"] h2')?.textContent).toBe(
-      "Main computer",
-    );
+    // The summary names the computer once; it is not said again in a lead above it.
+    expect(container.textContent).not.toContain("Opensteer runs on");
+    const heading = container.querySelector("#devices-main-title")?.textContent ?? "";
+    expect(heading).toMatch(/^Main computer: .+/u);
     const firstComputer = container.querySelector(
       '[aria-labelledby="devices-computers-title"] .devices-row',
     );
@@ -146,7 +147,7 @@ describe("Devices: the main computer says what kind it is", () => {
     await vi.waitFor(() => expect(mainRow(container)?.textContent).toContain("Always on"));
     expect(mainRow(container)?.textContent).toContain("Cloud Computer");
     expect(mainRow(container)?.textContent).not.toContain("Home");
-    expect(container.textContent).toContain("Opensteer runs on your Cloud Computer.");
+    expect(container.textContent).not.toContain("Opensteer runs on");
   });
 });
 

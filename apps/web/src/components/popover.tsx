@@ -64,6 +64,8 @@ interface PopoverProps {
   below?: boolean;
   /** Line the panel's trailing edge up with the anchor's: a control at the end of a row. */
   align?: "end" | "start";
+  /** As wide as the anchor, edge to edge: a menu that belongs to a full-width button. */
+  matchAnchorWidth?: boolean;
 }
 
 /**
@@ -94,6 +96,7 @@ function PopoverContent({
   parent = null,
   below = false,
   align = "start",
+  matchAnchorWidth = false,
 }: PopoverProps) {
   const native = useNativeBrowserLayer().live;
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -117,6 +120,7 @@ function PopoverContent({
         return;
       }
       const anchorRect = anchor.getBoundingClientRect();
+      if (matchAnchorWidth) panel.style.width = `${anchorRect.width}px`;
       const panelRect = panel.getBoundingClientRect();
       const margin = 10;
       const gap = 8;
@@ -177,7 +181,7 @@ function PopoverContent({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [align, anchor, atX, atY, below, parent]);
+  }, [align, anchor, atX, atY, below, matchAnchorWidth, parent]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;

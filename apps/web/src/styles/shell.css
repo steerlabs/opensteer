@@ -306,6 +306,14 @@ html.sidebar-drawer-open body {
   color: var(--text);
 }
 
+/* The menu stands on the button it opens from, exactly as wide (the panel takes the button's
+   width when it opens), so it never reaches past the sidebar. */
+.popover.sidebar__me-menu {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: none;
+}
+
 /* The menu opens above the button, so its chevron points up while it is open. */
 .sidebar__me[aria-expanded="true"] .sidebar__me-chevron {
   rotate: 180deg;

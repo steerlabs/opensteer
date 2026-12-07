@@ -1806,6 +1806,7 @@ function SidebarFooter({
           anchor={anchorRef.current}
           className="popover--surface sidebar__me-menu"
           label="Menu"
+          matchAnchorWidth
           onClose={() => setOpen(false)}
         >
           <div className="picker__section" role="none">
