@@ -51,7 +51,12 @@ import type { PluginEngine } from "../contracts/pluginEngine.ts";
 import type { DurableDeclarations } from "../contracts/declarations.ts";
 import { runtimeAdapter } from "./runtime.ts";
 
-import { connectedWorkerdApps, TransportClosed, workerdHostHandler } from "./workerd-client.ts";
+import {
+  connectedWorkerdApps,
+  TransportClosed,
+  workerdHostHandler,
+  type WorkflowStepHome,
+} from "./workerd-client.ts";
 import { fileConfig, workerdHostArtifact } from "./workerd-artifact.ts";
 import { appWorkerIdleSeconds, appWorkerLimit } from "./app-worker-residency.ts";
 import { runtimeHops, type SocketRecord } from "./runtime-hop.ts";
@@ -155,6 +160,8 @@ export const workerdApps = (options: {
   readonly directory: string;
   readonly blobs: BlobStorage;
   readonly pluginEngine: Effect.Effect<PluginEngine>;
+  /** Where a workflow `step.do` body's `ctx.opensteer` calls reach the Home, when one is beside it. */
+  readonly stepHome?: WorkflowStepHome;
   readonly legacyDataDirectories?: readonly string[];
   /**
    * Let authored app code reach loopback and private address space. Hosted Cloudflare never

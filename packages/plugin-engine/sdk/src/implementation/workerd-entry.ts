@@ -18,11 +18,15 @@ import {
   HostRequirementsError,
   HostResponse,
   HostAccounts,
+  OpensteerCallFailed,
+  OpensteerReply,
   WorkflowRunId,
   WorkflowFailure,
   WorkflowRpcResult,
   WorkflowValue,
   type HostContext,
+  type OpensteerCommand,
+  type OpensteerHostControls,
   type WorkflowExecution,
   type WorkflowRpc,
   type WorkflowStepOptions,
@@ -210,6 +214,49 @@ const hostRequest = (env: Environment, command: WorkflowHostCommand) =>
     Effect.mapError(failure),
     Effect.flatMap((reply) => (reply.ok ? Effect.succeed(reply.value) : Effect.fail(reply.error))),
   );
+
+const unanswered = (command: OpensteerCommand) =>
+  command.method === "home.tools.list" || command.method === "changed"
+    ? new OpensteerCallFailed({
+        code: "unavailable",
+        message: "The Home did not answer. Nothing changed; try again.",
+        retryable: true,
+      })
+    : new OpensteerCallFailed({
+        code: "outcome_unknown",
+        message:
+          command.method === "home.tools.call"
+            ? "The Home did not answer, so the call may have happened. It was not repeated: call again with the same idempotencyKey to read its receipt."
+            : "The Home did not answer, so the call may have happened. It was not repeated.",
+      });
+
+/**
+ * One `step.do` attempt's `ctx.opensteer`. It counts the attempt's calls that may act, as the
+ * engine counts an invocation's, so a retried attempt makes the same calls under the same names.
+ */
+const stepHomeControls = (
+  env: Environment,
+  run: WorkflowRunId,
+  step: string,
+): OpensteerHostControls => {
+  let seq = 0;
+  return {
+    request: (command) =>
+      hostRequest(env, {
+        operation: "opensteer",
+        run,
+        step,
+        seq: command.method === "home.tools.list" || command.method === "changed" ? 0 : seq++,
+        command: json(command),
+      }).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(OpensteerReply)),
+        Effect.mapError(() => unanswered(command)),
+        Effect.flatMap((reply) =>
+          reply.ok ? Effect.succeed(reply.value) : Effect.fail(reply.error),
+        ),
+      ),
+  };
+};
 
 /**
  * workerd keeps this isolate, and every app Worker it loads, for the life of the process. One
@@ -529,6 +576,7 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
               ),
             invoke: (input) =>
               hostRequest(this.env, { operation: "invoke", run: seed.runId, ...input }),
+            opensteer: (step) => stepHomeControls(this.env, seed.runId, step),
           };
           const controls: WorkflowRpc = (input) =>
             Effect.runPromise(

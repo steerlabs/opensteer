@@ -234,6 +234,11 @@ export interface DirectOperation<Result> {
   readonly targetGeneration?: string | null;
   readonly pooledBrowser?: PooledDirectBrowser;
   readonly effect: "read" | "write";
+  /**
+   * `false`: when the person must answer, return `pending` with its Request at once instead of
+   * holding the call. A plugin's sandbox code asks this; it reads the outcome by the same key later.
+   */
+  readonly hold?: false;
   /** The exact script or calls, shown in full to the person who reviews it. */
   readonly calls: string;
   /** The agent's own reason, kept apart and marked as its words. */
@@ -967,7 +972,7 @@ export class AgentSessionService {
           row = await this.#decide(operation, row, taskId);
           break;
         case "pending": {
-          const decided = await this.#wait(row);
+          const decided = operation.hold === false ? row : await this.#wait(row);
           if (decided.state === "pending")
             return { status: "pending", ...base, requestId: decided.requestId, next: pendingNext };
           row = decided;
@@ -1271,6 +1276,7 @@ export class AgentSessionService {
     running: Promise<DirectOperationResult<Result>>,
   ): Promise<DirectOperationResult<Result>> {
     if (!operation.passwordsApproval) return running;
+    const holdMs = operation.hold === false ? 0 : this.#holdMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -1288,7 +1294,7 @@ export class AgentSessionService {
                 }),
               reject,
             );
-          }, this.#holdMs);
+          }, holdMs);
           timer.unref();
         }),
       ]);

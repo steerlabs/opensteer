@@ -136,6 +136,8 @@ export class PluginExecutions {
     },
     signal?: AbortSignal,
     activationGeneration?: number,
+    /** A narrower principal's check, given the resolved tool's effect, before anything runs. */
+    admit?: (write: boolean) => Promise<boolean>,
   ) {
     const { database } = this.options.store;
     const missing = () =>
@@ -198,6 +200,7 @@ export class PluginExecutions {
       signal,
     );
     if (!tool) throw missing();
+    if (admit && !(await admit(!tool.readOnly))) throw missing();
     const submission = new AbortController();
     const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
     if (tool.readOnly) {

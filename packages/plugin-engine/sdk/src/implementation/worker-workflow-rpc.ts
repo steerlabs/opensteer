@@ -39,6 +39,14 @@ export const invocationWorkflow = (
 ): Effect.Effect<WorkflowRpc> =>
   Effect.gen(function* () {
     const services = yield* Effect.context<never>();
+    // One stamped Home control set per step attempt: a retried or replayed attempt counts its
+    // calls from the start again, so it makes the same calls under the same keys.
+    const steps = new Map<string, OpensteerHostControls>();
+    const stepHome = (step: string) => {
+      const current = steps.get(step) ?? execution.opensteer?.(step);
+      if (current !== undefined) steps.set(step, current);
+      return current;
+    };
     return (input, callback) =>
       Effect.runPromiseWith(services)(
         reply(
@@ -49,20 +57,29 @@ export const invocationWorkflow = (
                 if (callback === undefined)
                   return yield* new WorkflowFailure({ reason: "input", retryable: false });
                 return yield* execution.driver.do(command.name, command.options, () =>
-                  Effect.tryPromise({
-                    try: () => callback(),
-                    catch: () => new WorkflowFailure({ reason: "engine", retryable: true }),
-                  }).pipe(
-                    Effect.flatMap(Schema.decodeUnknownEffect(WorkflowRpcResult)),
-                    Effect.mapError(
-                      () => new WorkflowFailure({ reason: "engine", retryable: true }),
-                    ),
-                    Effect.flatMap((result) =>
-                      result.ok ? Effect.succeed(result.value) : Effect.fail(result.error),
+                  Effect.sync(() =>
+                    steps.delete(command.name.slice(command.name.lastIndexOf(":") + 1)),
+                  ).pipe(
+                    Effect.andThen(
+                      Effect.tryPromise({
+                        try: () => callback(),
+                        catch: () => new WorkflowFailure({ reason: "engine", retryable: true }),
+                      }).pipe(
+                        Effect.flatMap(Schema.decodeUnknownEffect(WorkflowRpcResult)),
+                        Effect.mapError(
+                          () => new WorkflowFailure({ reason: "engine", retryable: true }),
+                        ),
+                        Effect.flatMap((result) =>
+                          result.ok ? Effect.succeed(result.value) : Effect.fail(result.error),
+                        ),
+                      ),
                     ),
                   ),
                 );
               }
+              case "opensteer":
+                // Answered as an `OpensteerReply`; a refusal is the step's to read, not a failure.
+                return yield* opensteerReply(stepHome(command.step), command.command);
               case "sleep":
                 return yield* execution.driver
                   .sleep(command.name, command.duration)

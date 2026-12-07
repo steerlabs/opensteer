@@ -23,12 +23,18 @@ export interface PluginHomeCallsOptions {
     input: Parameters<OwnPluginToolPrincipal["call"]>[0],
     signal: AbortSignal | undefined,
     generation: number,
+    admit?: (write: boolean) => Promise<boolean>,
   ) => Promise<{ readonly result: unknown }>;
   /**
-   * Whether an execution's own caller may still write to this plugin, as the engine asks before
-   * each dispatch. An own-tool call under that caller is never broader than it.
+   * Whether an execution's own caller may still call this plugin with a tool of this effect, as
+   * the engine asks before each dispatch. An own-tool call under that caller is never broader.
    */
-  readonly mayWrite: (caller: PluginCaller, plugin: string, execution: string) => Promise<boolean>;
+  readonly mayCall: (
+    caller: PluginCaller,
+    plugin: string,
+    execution: string,
+    write: boolean,
+  ) => Promise<boolean>;
   /** The engine process now serving the Home's plugins. */
   readonly engineProcess: () => EngineProcess | null;
 }
@@ -117,26 +123,26 @@ export class PluginHomeCalls {
               binding,
               input.name ?? "",
               toolInput(input.input),
-              identity,
+              // Sandbox code never waits for the person: it reads the outcome by key later.
+              { ...identity, hold: false },
             ),
           );
         case "tools.call": {
           // Under the invocation's own authority: the owner's (an owner call, a webhook delivery,
-          // a workflow step), or the execution's caller, only while that caller may write here.
-          if (
-            execution &&
-            execution.caller !== pluginOwnerId &&
-            !(await this.#options.mayWrite(
-              { caller: execution.caller, mode: execution.mode },
-              input.plugin,
-              execution.id,
-            ))
-          )
-            return refused();
+          // a workflow step), or the execution's caller, only while that caller may still call
+          // this plugin with the called tool's own effect: a read needs read, a write needs write.
+          const caller =
+            execution && execution.caller !== pluginOwnerId
+              ? { caller: execution.caller, mode: execution.mode }
+              : undefined;
+          const admit =
+            caller && execution
+              ? (write: boolean) => this.#options.mayCall(caller, input.plugin, execution.id, write)
+              : undefined;
           const result = await callOwnPluginTool(
             {
               call: (call, callSignal, generation) =>
-                this.#options.callOwner(owner, call, callSignal, generation),
+                this.#options.callOwner(owner, call, callSignal, generation, admit),
             },
             input.plugin,
             input.name ?? "",

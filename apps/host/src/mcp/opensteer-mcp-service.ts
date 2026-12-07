@@ -847,6 +847,8 @@ export class OpensteerMcpService {
       readonly longRequestHold?: boolean;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
+      /** `false`: return `pending` at once rather than wait for the person's answer. */
+      readonly hold?: false;
     },
   ) {
     return this.#callToolResult(
@@ -894,7 +896,11 @@ export class OpensteerMcpService {
     resolveCaller: () => Promise<AgentCaller>,
     name: string,
     args: unknown,
-    identity: { readonly operationKey: string; readonly signal?: AbortSignal },
+    identity: {
+      readonly operationKey: string;
+      readonly signal?: AbortSignal;
+      readonly hold?: false;
+    },
   ) {
     return this.#callToolResult(name, args, { ...identity, caller }, resolveCaller, true);
   }
@@ -947,6 +953,7 @@ export class OpensteerMcpService {
             signal,
             ...(identity.keyed ? { keyed: identity.keyed } : {}),
             ...(pluginHome ? { resolveCaller } : {}),
+            ...(identity.hold === false ? { hold: false as const } : {}),
           },
           pluginHome,
         ),
@@ -1076,6 +1083,8 @@ export class OpensteerMcpService {
       readonly resolveCaller?: () => Promise<AgentCaller>;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
+      /** `false`: return `pending` at once rather than wait for the person's answer. */
+      readonly hold?: false;
     },
   ): Promise<Record<string, unknown> | string> {
     return this.#callTool(
@@ -1299,6 +1308,7 @@ export class OpensteerMcpService {
         input,
         operationKey: key,
         ...(identity.signal ? { signal: identity.signal } : {}),
+        ...(identity.hold === false ? { hold: false as const } : {}),
       };
       // A registry key fixes both schemas and the handler. Parsing above supplies
       // the corresponding member of the input union to the exhaustive map.

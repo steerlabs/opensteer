@@ -10,6 +10,11 @@ export type ToolCall<Name extends AgentTool["name"]> = {
   readonly input: ToolInput<Name>;
   readonly operationKey: string;
   readonly signal?: AbortSignal;
+  /**
+   * `false`: a call that needs the person's answer returns `pending` at once instead of waiting
+   * for it. Only a plugin's sandbox code asks this; its invocation has its own deadline.
+   */
+  readonly hold?: false;
   readonly checkLive?: () => Promise<void>;
   readonly liveCaller?: () => Promise<AgentCaller>;
   readonly discoveryInput?: ToolInput<"discover">;
