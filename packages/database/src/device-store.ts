@@ -86,6 +86,35 @@ export async function bindDeviceSession(
   });
 }
 
+/**
+ * The device signing this session out removes: the device it is bound to, unless that is the main
+ * computer (whose sign-out ends only the session). Null when it removes none, or for a session
+ * that is not this person's.
+ */
+export async function deviceSignedOutWith(
+  database: Kysely<DatabaseSchema>,
+  sessionId: AuthSessionId,
+  userId: UserId,
+): Promise<{ readonly deviceId: DeviceId; readonly runnerId: RunnerId } | null> {
+  const session = await database
+    .selectFrom("authSessions")
+    .select("deviceId")
+    .where("id", "=", sessionId)
+    .where("userId", "=", userId)
+    .executeTakeFirst();
+  if (!session?.deviceId) return null;
+  const selfRunnerId = await getDeviceSelfRunnerId(database, session.deviceId);
+  const runner = selfRunnerId
+    ? await database
+        .selectFrom("runners")
+        .select(["id", "kind", "ownerKind"])
+        .where("id", "=", selfRunnerId)
+        .executeTakeFirst()
+    : undefined;
+  if (!runner || (runner.kind === "main" && runner.ownerKind === "deployment")) return null;
+  return { deviceId: session.deviceId, runnerId: runner.id };
+}
+
 export async function revokeDeviceSession(
   database: Kysely<DatabaseSchema>,
   links: ChannelLinks,
@@ -101,29 +130,17 @@ export async function revokeDeviceSession(
   },
 ) {
   return commitPersonalMutation(database, async (transaction) => {
-    const session = await transaction
-      .selectFrom("authSessions")
-      .select("deviceId")
+    const removes = await deviceSignedOutWith(transaction, input.sessionId, input.userId);
+    if (removes) {
+      await input.removesDevice?.(removes.deviceId);
+      const removed = await revokeRunner(transaction, links, removes.runnerId, input.userId);
+      return { runnerId: removes.runnerId, removed, endedSessionIds: removed.endedSessionIds };
+    }
+    await transaction
+      .deleteFrom("authSessions")
       .where("id", "=", input.sessionId)
       .where("userId", "=", input.userId)
-      .executeTakeFirst();
-    if (!session) return { runnerId: null, removed: null, endedSessionIds: [input.sessionId] };
-    const selfRunnerId = session.deviceId
-      ? await getDeviceSelfRunnerId(transaction, session.deviceId)
-      : null;
-    const runner = selfRunnerId
-      ? await transaction
-          .selectFrom("runners")
-          .select(["id", "kind", "ownerKind"])
-          .where("id", "=", selfRunnerId)
-          .executeTakeFirst()
-      : undefined;
-    if (runner && !(runner.kind === "main" && runner.ownerKind === "deployment")) {
-      await input.removesDevice?.(session.deviceId!);
-      const removed = await revokeRunner(transaction, links, runner.id, input.userId);
-      return { runnerId: runner.id, removed, endedSessionIds: removed.endedSessionIds };
-    }
-    await transaction.deleteFrom("authSessions").where("id", "=", input.sessionId).execute();
+      .execute();
     return { runnerId: null, removed: null, endedSessionIds: [input.sessionId] };
   });
 }

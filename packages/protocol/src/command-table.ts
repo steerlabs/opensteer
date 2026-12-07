@@ -236,9 +236,11 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * exactly this command and input (`dispatchCommand` checks it, nowhere else does), and an
    * agent's call, whatever its access, is always put to the person, whose approval carries it.
    * `unless-own-device`: not when the session's own device is the device it governs (removing
-   * the device in your hand).
+   * the device in your hand). `if-it-signs-out-a-device`: only when the session it governs is
+   * bound to a device other than the main computer, since signing that out removes the device,
+   * and not when that device is the one in your hand.
    */
-  readonly presence?: true | "unless-own-device";
+  readonly presence?: true | "unless-own-device" | "if-it-signs-out-a-device";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -979,6 +981,7 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["session"],
     governs: (c) => resource("session", c.sessionId),
+    presence: "if-it-signs-out-a-device",
   },
 
   // Connected agents

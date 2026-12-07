@@ -1,4 +1,4 @@
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, type AuthSessionId } from "@opensteer/core";
 import { z } from "zod";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { runCommandEffect, type CommandAttempts } from "./command-effect.js";
@@ -356,6 +356,12 @@ export async function requirePresence(
       ? {
           unlessOwnDevice: (row.governs as (c: HostApiCommand) => { id: string | null })(command)
             .id,
+        }
+      : {}),
+    ...(row.presence === "if-it-signs-out-a-device"
+      ? {
+          signsOut: (row.governs as (c: HostApiCommand) => { id: string | null })(command)
+            .id as AuthSessionId,
         }
       : {}),
   });
