@@ -298,4 +298,13 @@ begin
   delete from integration_authority_pending where transaction_id = pg_current_xact_id();
   return null;
 end $$;
+
+-- 0153 moved every plugin's servers out of integration_installations and deleted the installation
+-- with them. A package with no server (skills only) kept its row, which nothing reads.
+delete from integration_installations installation
+where installation.source_kind = 'plugin'
+  and not exists (select 1 from integration_servers server where server.installation_id = installation.id)
+  and not exists (select 1 from integration_grants held where held.installation_id = installation.id)
+  and not exists (
+    select 1 from integration_request_details detail where detail.installation_id = installation.id);
 `;

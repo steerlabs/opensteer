@@ -233,6 +233,14 @@ async function oldEstate() {
 
 it("moves a Stage 5 estate forward, boots again, and decrypts every retained server secret", async () => {
   const { estate, staging, vault } = await oldEstate();
+  // What 0153 left of a skills-only package: its installation, with no server. A built-in
+  // installation has none either until a device reports an app.
+  await sql`insert into integration_installations
+    (id, name, title, description, source_kind, trust, manifest, provenance, status, revision)
+    values ('iin_skills_only', 'plugin-skills-only', 'Skills only', '', 'plugin',
+      'administrator-approved', '{}', '{}', 'active', 1),
+      ('iin_built_in', 'built-in-fixture', 'Built in', '', 'built-in', 'built-in', '{}', '{}',
+      'active', 1)`.execute(database);
   const [composite] = [...estate].find(([, entry]) => entry.kind === "composite")!;
   await sql`update plugin_agent_settings set access = 'read-only' where plugin_id = ${composite}`.execute(
     database,
@@ -243,6 +251,13 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: pluginWorkflowAuthorityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
+  expect(
+    await database
+      .selectFrom("integrationInstallations")
+      .select("id")
+      .where("id", "in", ["iin_skills_only", "iin_built_in"] as never)
+      .execute(),
+  ).toEqual([{ id: "iin_built_in" }]);
   expect(
     await database
       .selectFrom("pluginAgentSettings")
