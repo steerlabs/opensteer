@@ -217,6 +217,25 @@ describe("Machines projection", () => {
     expect(MachineListSummarySchema.parse(temporary)).toEqual(temporary);
   });
 
+  it("says a device refused after a restore needs to sign in again, until it is back", () => {
+    const [refused, back, other] = projectMachines({
+      apps: new Map(),
+      access: new Map(),
+      deploymentOwnsMainComputer: false,
+      pendingRunners: [],
+      threadsByEnvironment: new Map(),
+      runners: [
+        runner({ connected: false, signInRequired: true }),
+        runner({ connected: true, signInRequired: true }),
+        runner({ connected: false }),
+      ],
+    });
+    expect(refused?.signInRequired).toBe(true);
+    expect(back).not.toHaveProperty("signInRequired");
+    expect(other).not.toHaveProperty("signInRequired");
+    expect(MachineListSummarySchema.parse(refused)).toEqual(refused);
+  });
+
   it("shows an unredeemed enrollment as the modules it will be allowed", () => {
     const pending: MachinePendingRunnerInput = {
       deviceProfile: null,
