@@ -41,8 +41,9 @@ import {
   type PluginCatalogEntryView,
   type PluginsHost,
   pluginWebhookStatusText,
+  pluginInstalledGroups,
 } from "./index.js";
-import type { PluginWorkflowRunView } from "@opensteer/protocol";
+import type { PluginSummaryView, PluginWorkflowRunView } from "@opensteer/protocol";
 
 describe("plugin input forms", () => {
   const form = pluginInputForm(mockPluginRequests.input.schema);
@@ -867,4 +868,30 @@ it("pages filtered installed plugins by hasPage and query on MockPlugins", async
   await pagesOnly.reload();
   expect(pagesOnly.state.plugins?.length).toBeGreaterThan(0);
   expect(pagesOnly.state.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
+});
+
+it("groups the installed list in the client: what needs the person first, each group in the Host's order", () => {
+  // The Host pages the list by name; nothing in its order says which plugin needs the person.
+  const listed = (
+    [
+      ["plg_a", "Alpha", "ready"],
+      ["plg_b", "Bravo", "needs-account"],
+      ["plg_c", "Charlie", "ready"],
+      ["plg_d", "Delta", "not-built"],
+    ] as const
+  ).map(([id, name, status]) => ({ id, name, status }) as PluginSummaryView);
+  const grouped = pluginInstalledGroups(listed).map((group) => ({
+    id: group.id,
+    title: group.title,
+    names: group.plugins.map(({ name }) => name),
+  }));
+  expect(grouped).toEqual([
+    { id: "attention", title: "Needs you", names: ["Bravo", "Delta"] },
+    { id: "installed", title: "Installed", names: ["Alpha", "Charlie"] },
+  ]);
+  // A group with nothing in it is not shown.
+  expect(pluginInstalledGroups(listed.filter(({ status }) => status === "ready"))).toEqual([
+    { id: "installed", title: "Installed", plugins: [listed[0], listed[2]] },
+  ]);
+  expect(pluginInstalledGroups([])).toEqual([]);
 });

@@ -16,7 +16,9 @@ import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settin
  * - a saved account outlives every plugin that used it with nowhere to remove it;
  * - a live workflow run that isn't among the first rows has no Stop;
  * - an app built into Opensteer, such as iMessage, can't be found in the
- *   catalog, which says nothing matches.
+ *   catalog, which says nothing matches;
+ * - the Host lists plugins by name, so one that needs the person sits wherever
+ *   its name falls unless the screen itself puts it first.
  */
 
 const state = vi.hoisted(() => ({
@@ -356,4 +358,27 @@ it("manages one plugin's name, links, cloud copy and versions, and offers no app
   await press(undefined, "Show logs");
   await until(() => has("Linear logs", "listening on 8080"), "the logs were read");
   expect(logs).toHaveBeenCalledWith({ pluginId: "plg_linear" });
+});
+
+it("puts the plugins that need the person first, whatever order the Host lists them in", async () => {
+  const client = await host();
+  const read = await client.rpc["plugins.installed.list"]({});
+  if (!read.ok || !read.data.plugins) throw new Error("installed read failed");
+  const listed = read.data.plugins;
+  const needs = listed.filter(({ status }) => status !== "ready").map(({ name }) => name);
+  const ready = listed.filter(({ status }) => status === "ready").map(({ name }) => name);
+  // The Host's order is by name: a ready plugin comes before one that needs the person.
+  expect(needs.length).toBeGreaterThan(0);
+  expect(listed.findIndex(({ status }) => status === "ready")).toBeLessThan(
+    listed.findLastIndex(({ status }) => status !== "ready"),
+  );
+  await render(<PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
+  await until(() => has(undefined, needs[0]!), "the installed list loaded");
+  const groups = page()
+    .sections.filter(({ key }) => key === "attention" || key === "installed")
+    .map((section) => ({ title: section.title, names: section.rows.map(({ label }) => label) }));
+  expect(groups).toEqual([
+    { title: "Needs you", names: needs },
+    { title: "Installed", names: ready },
+  ]);
 });

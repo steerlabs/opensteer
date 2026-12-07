@@ -1278,7 +1278,7 @@ export class MockPlugins {
       .reverse();
   }
 
-  /** The order the Host lists installed plugins in: those needing the person first. */
+  /** The order the Host lists installed plugins in: by name. The screens group what needs the person. */
   installedOrder(filter?: PluginsInstalledFilter, includeSandbox = true) {
     const query = filter?.query?.trim().toLocaleLowerCase() ?? "";
     return this.plugins
@@ -1291,8 +1291,8 @@ export class MockPlugins {
       .map((plugin) => this.summary(plugin))
       .sort(
         (a, b) =>
-          Number(a.status === "ready") - Number(b.status === "ready") ||
-          a.name.localeCompare(b.name),
+          a.name.toLocaleLowerCase().localeCompare(b.name.toLocaleLowerCase()) ||
+          a.id.localeCompare(b.id),
       );
   }
 
