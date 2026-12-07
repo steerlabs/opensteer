@@ -1785,6 +1785,29 @@ async function runDesktop(
   let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
   /** Touch ID for an action that needs the person present (`presence-prompt.ts`). */
   const presencePrompt = macPresencePrompt(systemPreferences);
+  const personalDataReset = desktopPersonalDataReset({
+    personal,
+    eraseTarget: () => access.eraseTarget(),
+    quiesce: async () => {
+      access.dispose();
+      detachAccountDirectoryRefresh();
+      nativeAuth.dispose();
+      for (const sessions of sessionOwners) sessions.dispose();
+      hostTransport.dispose();
+      await resetWrites.quiesce();
+    },
+    clearSession: async (deploymentId) => {
+      await hostNetwork
+        .clearDeploymentSession(deploymentId)
+        .catch((error: unknown) => reportNonFatal("desktop.personal.reset-session-failed", error));
+    },
+    restart: () => {
+      app.relaunch();
+      shutdown.request("start-fresh");
+    },
+    confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
+  });
+  const detachEraseIdentity = access.subscribe(() => personalDataReset.identityChanged());
   const unregisterBridge = registerDesktopBridge({
     updates: {
       state: () => updater.state(),
@@ -1804,29 +1827,7 @@ async function runDesktop(
     cloudComputers: new AccountCloudComputerClient({
       transport: loaded.config.accountUrl ? accountDirectory : null,
     }),
-    personalDataReset: desktopPersonalDataReset({
-      personal,
-      quiesce: async () => {
-        access.dispose();
-        detachAccountDirectoryRefresh();
-        nativeAuth.dispose();
-        for (const sessions of sessionOwners) sessions.dispose();
-        hostTransport.dispose();
-        await resetWrites.quiesce();
-      },
-      clearSession: async (deploymentId) => {
-        await hostNetwork
-          .clearDeploymentSession(deploymentId)
-          .catch((error: unknown) =>
-            reportNonFatal("desktop.personal.reset-session-failed", error),
-          );
-      },
-      restart: () => {
-        app.relaunch();
-        shutdown.request("start-fresh");
-      },
-      confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
-    }),
+    personalDataReset,
     presencePrompt,
     integrationAuthorizations,
     mcpAuthorizationLinks,
@@ -2604,6 +2605,7 @@ async function runDesktop(
       detachAccountDirectoryRefresh();
       detachOpenAtLogin();
       detachReopenMenu();
+      detachEraseIdentity();
       detachSetupOffers();
       computerAppSetup.close();
       fullDiskAccessPanel.close();

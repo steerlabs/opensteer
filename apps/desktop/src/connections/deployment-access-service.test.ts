@@ -3251,6 +3251,11 @@ describe("the main computer", () => {
       here: "other-account",
       ownerEmail: "ada@example.test",
     });
+    // What Erase would remove, bound to both accounts; nothing once the owner is back.
+    expect(mac.service.eraseTarget()).toEqual({ account: bea, deploymentId: here, owner: ada });
+    mac.fixture.emitAccount(signedInAccount(ada));
+    await settle();
+    expect(mac.service.eraseTarget()).toBeNull();
     mac.service.dispose();
   });
 

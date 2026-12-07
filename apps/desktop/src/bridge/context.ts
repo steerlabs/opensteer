@@ -183,6 +183,7 @@ export interface DesktopBridgeOptions {
   readonly personalDataReset?: {
     oldData(): import("@opensteer/protocol/desktop").DesktopPersonalOldDataState | null;
     prepareErase?(): Promise<import("@opensteer/protocol/desktop").DesktopPersonalOldDataState>;
+    cancelErase?(): void;
     startFresh(): Promise<void | "cancelled">;
   };
   /** Touch ID in main, for an action that needs the person present. */

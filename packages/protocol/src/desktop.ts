@@ -2120,6 +2120,8 @@ export interface OpensteerDesktopBridge {
      * what a different account signing in on this Mac is offered. Absent from an older app.
      */
     prepareErase?(): Promise<DesktopPersonalOldDataState>;
+    /** Drops a planned Erase the person closed without carrying out. Absent from an older app. */
+    cancelErase?(): Promise<void>;
     /**
      * Carries it out. Erasing another account's Opensteer asks for Touch ID first: `cancelled`
      * when the person cancelled it, and nothing was moved.

@@ -413,6 +413,7 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       DesktopPersonalOldDataStateSchema.parse(
         await invoke(desktopBridgeChannels.personalPrepareErase),
       ),
+    cancelErase: () => invoke<void>(desktopBridgeChannels.personalCancelErase),
     startFresh: () => invoke<void | "cancelled">(desktopBridgeChannels.personalStartFresh),
   },
   addThisMac: async (input: DesktopAddThisMacInput) => {

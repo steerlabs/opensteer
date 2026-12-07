@@ -322,6 +322,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #upgradeStage: string | null = null;
   #oldData: PersonalOldDataState | null = null;
   #resetRecovered = false;
+  /** The old data awaiting a fresh start before Erase was planned; undefined while none is. */
+  #oldDataBeforeErase: PersonalOldDataState | null | undefined = undefined;
   #configuredManifestLookup: Promise<PersonalDeploymentManifest | null> | undefined;
   #hostLaunch: PersonalHostLaunch | null = null;
   /**
@@ -428,6 +430,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     await this.stop();
     await this.#dataReset.execute(plan);
     this.#oldData = null;
+    this.#oldDataBeforeErase = undefined;
     this.#configuredManifestLookup = undefined;
     if (options.restart === false) return this.#status;
     this.#shutdownRequested = false;
@@ -663,8 +666,17 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     const manifest = await this.#lookupConfiguredManifest().catch(() => null);
     const deploymentId = manifest?.deploymentId ?? this.#status.deploymentId;
     if (!deploymentId) throw new Error("This Mac has no Opensteer to erase.");
-    this.#oldData = await this.#dataReset.plan(deploymentId);
-    return this.#oldData;
+    const plan = await this.#dataReset.plan(deploymentId);
+    if (this.#oldDataBeforeErase === undefined) this.#oldDataBeforeErase = this.#oldData;
+    this.#oldData = plan;
+    return plan;
+  }
+
+  /** Erase was not carried out: what needed a fresh start before it was planned stands again. */
+  dropErasePlan(): void {
+    if (this.#oldDataBeforeErase === undefined) return;
+    this.#oldData = this.#oldDataBeforeErase;
+    this.#oldDataBeforeErase = undefined;
   }
 
   diagnosticLog(component: PersonalRuntimeComponent): string {

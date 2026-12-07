@@ -25,6 +25,7 @@ import {
 } from "./connection-attachment.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import type { CatalogProjection, DeploymentAccessCatalogDeployment } from "./access-projection.js";
+import type { EraseTarget } from "../app/personal-data-reset.js";
 import type { HostSessionObservation } from "@opensteer/client/auth";
 import {
   emptyMarks,
@@ -360,9 +361,7 @@ export class DeploymentAccessService {
           this.#signOutInterrupted()
         ) {
           const local = this.#local!;
-          void this.#settleSignOutMark(local.deploymentId).then(() =>
-            this.#mainComputer?.nudge(),
-          );
+          void this.#settleSignOutMark(local.deploymentId).then(() => this.#mainComputer?.nudge());
         }
         if (this.#account.status === "signed-in" && !sameSignedInAccount(previous, this.#account)) {
           const who = accountIdentity(this.#account);
@@ -1749,6 +1748,25 @@ export class DeploymentAccessService {
     ]);
     if (local && this.#local === null) this.#local = local;
     this.#marks = marks;
+  }
+
+  /**
+   * This Mac's own Opensteer while it is another account's, with who is signed in and whose it
+   * is: what Erase may remove. Null when this Mac holds no other account's Opensteer.
+   */
+  eraseTarget(): EraseTarget | null {
+    const facts = this.#mainComputerFacts();
+    const local = facts.local;
+    const who = accountIdentity(this.#account);
+    if (!local || !who || mainComputerStanding(facts).here !== "other-account") return null;
+    const marks = this.#currentMarks(local.deploymentId);
+    const link = this.#personalLink.deploymentId === local.deploymentId ? this.#personalLink : null;
+    const owner = marks.parked ?? link?.account ?? marks.owner ?? null;
+    return {
+      account: { issuer: who.issuer, subject: who.subject },
+      deploymentId: local.deploymentId,
+      owner: owner ? { issuer: owner.issuer, subject: owner.subject } : null,
+    };
   }
 
   /** Whether the marks say a Sign out began and never finished. */

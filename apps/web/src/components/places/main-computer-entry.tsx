@@ -471,6 +471,8 @@ function EraseDialog({
     );
     return () => {
       live = false;
+      // Closed without erasing: the plan goes with the dialog. An erase under way keeps it.
+      void reset.cancelErase?.().catch(() => undefined);
     };
   }, [reset]);
   return (
