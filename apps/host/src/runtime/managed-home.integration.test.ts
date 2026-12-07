@@ -1,13 +1,16 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { exportJWK, SignJWT } from "jose";
 import { expect, it } from "vitest";
 import { parseHostConfig, type HostConfig } from "@opensteer/config";
 import {
+  ConnectProjectionRequestSchema,
   ManagedHomeClaimReceiptSchema,
   managedHomeClaimPath,
+  personalHostAccessRouteEnvelopeSha256,
+  type PersonalHostAccessRouteEnvelope,
   managedHomeClaimReceiptSigningBytes,
   type ManagedHomeClaimClaims,
 } from "@opensteer/control-plane-protocol";
@@ -17,6 +20,7 @@ import {
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
 import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
+import { sessionExchangePath } from "@opensteer/protocol";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { refuseManagedAccountUnlink } from "../access/personal-remote-administration.js";
 import { createHostRuntime, type PersonalHostRuntime } from "./runtime.js";
@@ -132,8 +136,9 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
       };
       bootstrapMethods: string[];
     }>();
-    // Its owner signs in with the Opensteer Account; there is no password to set.
-    expect(discovery.bootstrapMethods).toEqual(["oidc"]);
+    // Its owner signs in with the Opensteer Account (at its Connect address, as on a Mac, or
+    // here); there is no password to set.
+    expect(discovery.bootstrapMethods).toEqual(["connect-grant", "oidc"]);
     const identity = {
       deploymentId: discovery.authority.document.deploymentId,
       hostInstanceId: discovery.authority.document.hostInstanceId,
@@ -267,3 +272,188 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+/**
+ * A stand-in for `cloudflared`: it answers its metrics `/ready` as a connected tunnel does, so the
+ * Host can tell the Account its connector is up.
+ */
+const fakeCloudflared = `#!/usr/bin/env node
+const at = process.argv[process.argv.indexOf("--metrics") + 1].split(":");
+require("node:fs").readFileSync(process.argv[process.argv.indexOf("--token-file") + 1], "utf8");
+require("node:http")
+  .createServer((request, response) => response.writeHead(request.url === "/ready" ? 200 : 404).end())
+  .listen(Number(at[1]), at[0]);
+process.on("SIGTERM", () => process.exit(0));
+`;
+
+it("is reached at its Opensteer's stable address, and the route survives the Host that made it", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-connect-"));
+  const config = managedConfig(database.url, directory, await freePort());
+  const binary = join(directory, "cloudflared");
+  await writeFile(binary, fakeCloudflared, { mode: 0o755 });
+  const projections: ReturnType<typeof ConnectProjectionRequestSchema.parse>[] = [];
+  const provisions: unknown[] = [];
+  let stable = "";
+  // The Account: its JWKS, the Connect credential for this Deployment's one address, and the
+  // projection the Home publishes with it.
+  const account: typeof globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === `${accountOrigin}/api/auth/jwks`) return accountFetch(input, init);
+    if (url === `${accountOrigin}/v1/host/connect/provision`) {
+      const body = JSON.parse(String(init?.body)) as {
+        hostInstanceId: string;
+        localOrigin: string;
+      };
+      provisions.push(body);
+      return Response.json({
+        canonicalOrigin: home,
+        deploymentId: identity.deploymentId,
+        connectorCredentialGeneration: 1,
+        hostInstanceId: body.hostInstanceId,
+        hostKeyFingerprint: identity.hostKeyFingerprint,
+        routeOrigin: stable,
+        tunnelToken: randomBytes(48).toString("base64url"),
+      });
+    }
+    if (url === `${accountOrigin}/v1/host/connect` && init?.method === "PUT") {
+      const body = ConnectProjectionRequestSchema.parse(JSON.parse(String(init.body)));
+      projections.push(body);
+      return Response.json({
+        accessRoute: body.accessRoute,
+        generation: body.generation,
+        lastSeenAt: null,
+        origin: body.origin,
+        state: body.state,
+      });
+    }
+    return Response.json({ error: { code: "not_found" } }, { status: 404 });
+  };
+  let identity = { deploymentId: "", hostInstanceId: "", hostKeyFingerprint: "" };
+  const start = async () =>
+    (
+      await ownTestDatabaseProducer(database.url, async () => {
+        const runtime = await createHostRuntime(config, {
+          personalAccountGrantFetch: account,
+          accountDirectoryFetch: account,
+          managedConnectorBinary: binary,
+        });
+        if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+        return { host: runtime, close: () => runtime.close() };
+      })
+    ).host;
+  try {
+    let host = await start();
+    const discovery = (
+      await host.app.inject({ method: "GET", url: "/.well-known/opensteer" })
+    ).json<{
+      authority: {
+        document: { deploymentId: string; hostInstanceId: string };
+        publicKey: { spki: string };
+      };
+    }>();
+    identity = {
+      deploymentId: discovery.authority.document.deploymentId,
+      hostInstanceId: discovery.authority.document.hostInstanceId,
+      hostKeyFingerprint: hostKeyFingerprint(discovery.authority.publicKey.spki),
+    };
+    stable = `https://connect-${identity.deploymentId.slice("dep_".length)}.connect.example.test`;
+    const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
+    expect((await claim(host, await assertion(identity, { subject }))).statusCode).toBe(200);
+    // Claimed, it turns its Connect route on by itself, once its Account link is active.
+    await host.close();
+    host = await start();
+    const connected = async () =>
+      expect
+        .poll(() => projections.filter(({ state }) => state === "ready").length, {
+          timeout: 60_000,
+        })
+        .toBeGreaterThan(0);
+    await connected();
+    expect(provisions).toEqual([
+      {
+        hostInstanceId: identity.hostInstanceId,
+        localOrigin: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/u),
+        operationId: expect.any(String),
+      },
+    ]);
+    const access = () =>
+      host.store.database
+        .selectFrom("personalRemoteAccess")
+        .select(["generation", "mode", "routeOrigin"])
+        .executeTakeFirstOrThrow();
+    await expect(access()).resolves.toEqual({
+      generation: "1",
+      mode: "connect",
+      routeOrigin: stable,
+    });
+    const route = projections.at(-1)!.accessRoute as PersonalHostAccessRouteEnvelope;
+    expect(route.document).toMatchObject({
+      authority: { canonicalOrigin: home, deploymentId: identity.deploymentId },
+      route: { generation: 1, kind: "connect", origin: stable },
+    });
+
+    // The Account signs an app in at that address exactly as it does for a Mac.
+    const issuedAt = Math.floor(Date.now() / 1_000);
+    const grant = await new SignJWT({
+      account: { issuer: accountOrigin, subject },
+      authority: route.document.authority,
+      clientSurface: "desktop",
+      deploymentId: identity.deploymentId,
+      personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(route),
+      route: route.document,
+      routeGeneration: route.document.route.generation,
+      targetKind: "personal-connect",
+      tokenUse: "opensteer-account-host-session",
+    })
+      .setProtectedHeader({ alg: "EdDSA", kid: "account-key" })
+      .setAudience(home)
+      .setExpirationTime(issuedAt + 120)
+      .setIssuedAt(issuedAt)
+      .setIssuer(accountOrigin)
+      .setJti(`ahs_${crypto.randomUUID()}`)
+      .setSubject(subject)
+      .sign(accountKeys.privateKey);
+    const atRoute = { host: new URL(stable).host, "x-forwarded-proto": "https" };
+    const exchanged = await host.app.inject({
+      method: "POST",
+      url: sessionExchangePath,
+      headers: { ...atRoute, "content-type": "application/json", ...apiVersionHeaders() },
+      payload: {
+        credential: { expectedRoute: route, grant, kind: "account-connect-grant" },
+        credentialDelivery: "cookie",
+        schemaVersion: 2,
+      },
+    });
+    expect(exchanged.statusCode, exchanged.body).toBe(200);
+    const cookie = exchanged.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+    const signedIn = () =>
+      host.app.inject({
+        method: "GET",
+        url: "/v1/auth/session",
+        headers: { ...atRoute, cookie, "sec-fetch-site": "same-origin", ...apiVersionHeaders() },
+      });
+    expect((await signedIn()).json()).toMatchObject({
+      session: { user: { email: "pat@example.test" } },
+    });
+
+    // A Host that finds the route already on (a restart, or a Home that arrived from a Mac with
+    // it): the Account answers the same address, so the generation, and every session, stay.
+    const before = projections.length;
+    await host.close();
+    host = await start();
+    await expect.poll(() => projections.length, { timeout: 60_000 }).toBeGreaterThan(before);
+    await expect(access()).resolves.toEqual({
+      generation: "1",
+      mode: "connect",
+      routeOrigin: stable,
+    });
+    expect((await signedIn()).json()).toMatchObject({
+      session: { user: { email: "pat@example.test" } },
+    });
+    await host.close();
+  } finally {
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 300_000);
