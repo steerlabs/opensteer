@@ -232,6 +232,8 @@ export interface AuthSessionTable {
   accountIssuer: ColumnType<string | null, string | null | undefined, string | null>;
   accountSubject: ColumnType<string | null, string | null | undefined, string | null>;
   grantId: ColumnType<string | null, string | null | undefined, string | null>;
+  /** When the person last signed in to their Opensteer account, as the Account's grant said. */
+  signedInAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
 }
 
 /**

@@ -658,6 +658,11 @@ const AccountHostSessionGrantCommonShape = {
   iss: DeploymentOriginSchema,
   jti: AccountHostSessionGrantIdSchema,
   portalOrigin: DeploymentOriginSchema.optional(),
+  /**
+   * When the person last signed in to the Account, in seconds: what the Home reads as a recent
+   * sign-in when a session bound to no device must show the person is present.
+   */
+  signedInAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   sub: ControlPlaneAccountIdSchema,
   tokenUse: z.literal("opensteer-account-host-session"),
 } as const;

@@ -943,6 +943,8 @@ export class IdentityService {
       readonly routeGeneration: number | string;
       readonly routeKind: "connect" | "private";
       readonly routeOrigin: string;
+      /** When the person last signed in to the Account, as its grant said. */
+      readonly signedInAt?: Date;
       /** The exchanging client's own header, so the device list can name it. */
       readonly userAgent: string | null;
     },
@@ -982,6 +984,7 @@ export class IdentityService {
         updatedAt: now,
         userAgent: input.userAgent,
         userId: owner.id,
+        ...(input.signedInAt ? { signedInAt: input.signedInAt } : {}),
       })
       .executeTakeFirstOrThrow();
     await transaction

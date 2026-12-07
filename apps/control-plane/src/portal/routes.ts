@@ -202,7 +202,7 @@ export function registerControlPlaneRoutes(
       const { deploymentId } = DeploymentParamsSchema.parse(request.params);
       const principal = await dependencies.authenticator.authenticate(
         toWebHeaders(request.headers),
-        { mutation: true, scope: "deployments:read" },
+        { mutation: true, scope: "deployments:read", signedInAt: true },
       );
       const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
       const grantRequest = IssuePersonalAccountHostSessionGrantRequestSchema.parse(request.body);
@@ -220,6 +220,7 @@ export function registerControlPlaneRoutes(
         principal.accountId,
         deploymentId,
         grantRequest,
+        principal.signedInAt,
       );
       void reply.header("cache-control", "no-store");
       return IssueAccountHostSessionGrantResponseSchema.parse(response);

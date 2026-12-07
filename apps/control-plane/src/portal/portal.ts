@@ -618,13 +618,18 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           );
         }
         const issued = IssueAccountHostSessionGrantResponseSchema.parse(
-          await service.issueSessionGrant(accountId, deployment.id, {
-            clientSurface: "browser",
-            expectedAuthority: deployment.authorityEnvelope.document,
-            expectedRoute: deployment.connectRoute,
-            portalOrigin: origin.origin,
-            targetKind: "personal-connect",
-          }),
+          await service.issueSessionGrant(
+            accountId,
+            deployment.id,
+            {
+              clientSurface: "browser",
+              expectedAuthority: deployment.authorityEnvelope.document,
+              expectedRoute: deployment.connectRoute,
+              portalOrigin: origin.origin,
+              targetKind: "personal-connect",
+            },
+            session.accountSessionCreatedAt,
+          ),
         );
         return sendPersonalConnectHandoff(reply, {
           deploymentName: deployment.name,

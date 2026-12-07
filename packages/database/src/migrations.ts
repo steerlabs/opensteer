@@ -78,6 +78,11 @@ import {
   dropAccountDirectoryMigrationName,
 } from "./drop-account-directory-migration.js";
 export { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
+import {
+  applySessionSignedInAt,
+  sessionSignedInAtMigrationName,
+} from "./session-signed-in-at-migration.js";
+export { sessionSignedInAtMigrationName } from "./session-signed-in-at-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1412,6 +1417,7 @@ export function migrationProvider(options?: {
               [deviceUseSwitchMigrationName]: { up: applyDeviceUseSwitch },
               [removePersonalPairingCodesMigrationName]: { up: applyRemovePersonalPairingCodes },
               [dropAccountDirectoryMigrationName]: { up: applyDropAccountDirectory },
+              [sessionSignedInAtMigrationName]: { up: applySessionSignedInAt },
             }
           : {}),
       };

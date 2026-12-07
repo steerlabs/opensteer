@@ -695,6 +695,8 @@ export class PersonalRemoteAccountService {
     ownerAccountIdInput: ControlPlaneAccountId,
     deploymentIdInput: DeploymentId,
     requestInput: IssuePersonalAccountHostSessionGrantRequest,
+    /** When the person last signed in to the Account; the Home reads it as presence. */
+    signedInAt?: Date,
   ): Promise<IssueAccountHostSessionGrantResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
@@ -759,6 +761,9 @@ export class PersonalRemoteAccountService {
       jti: `ahs_${crypto.randomUUID()}`,
       personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(expectedRoute),
       ...(request.portalOrigin ? { portalOrigin: request.portalOrigin } : {}),
+      ...(signedInAt && Number.isFinite(signedInAt.getTime())
+        ? { signedInAt: Math.min(issuedAt, Math.floor(signedInAt.getTime() / 1_000)) }
+        : {}),
       route: expectedRoute.document,
       routeGeneration: expectedRoute.document.route.generation,
       sub: ownerAccountId,
