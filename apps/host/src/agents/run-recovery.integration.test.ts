@@ -1,3 +1,4 @@
+import { expectPublishedTaskWork } from "@opensteer/database/test-support/personal-state";
 import { readToolRecords } from "../mcp/product-tools.test-support.js";
 import { ProductToolResultSchema } from "../mcp/product-tools.test-support.js";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
@@ -18,6 +19,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   createId,
+  idleTaskWork,
   ModelSelectionSchema,
   type RunId,
   type ThreadId,
@@ -919,6 +921,11 @@ integration.sequential("Run recovery acceptance", () => {
       async () => (await row(current.active, runId)).phase === "background",
       "background phase",
     );
+    const published = () =>
+      expectPublishedTaskWork(current.active.host.store.database, current.threadId, {
+        shell: true,
+      });
+    await expect(published()).resolves.toMatchObject({ phase: "background", subagents: 1 });
     const before = await row(current.active, runId);
     const replies = (await messagesOf(current.active, current.threadId)).filter(
       (message) => message.kind === "assistant",
@@ -929,6 +936,7 @@ integration.sequential("Run recovery acceptance", () => {
     expect(textOf(message.content)).toContain(
       "Your previous reply was already sent; background work you left running was stopped.",
     );
+    await expect(published()).resolves.toMatchObject({ subagents: 0 });
     const afterRestart = await row(current.active, runId);
     expect(afterRestart).toMatchObject({
       phase: "background",
@@ -945,6 +953,7 @@ integration.sequential("Run recovery acceptance", () => {
       ),
     ).toHaveLength(1);
     await finish(current, runId);
+    await expect(published()).resolves.toEqual(idleTaskWork);
     // The recovered attempt emitted durable progress while in `background`, pushing the
     // inactivity deadline forward rather than resetting it earlier or clearing it.
     expect(

@@ -5,7 +5,7 @@ import { cancelPending } from "./request-cancellation.js";
 import { refreshRequestState } from "./request-persistence.js";
 import type { DatabaseSchema } from "./schema.js";
 
-export const removeChromeTabsMigrationName = "0151_remove_chrome_tabs_contract";
+export const removeChromeTabsMigrationName = "0153_remove_chrome_tabs_contract";
 
 /** Well under PostgreSQL's 65,535 bind parameters per statement. */
 const cancellationBatch = 1000;

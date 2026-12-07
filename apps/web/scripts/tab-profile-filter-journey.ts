@@ -329,7 +329,6 @@ try {
                 title: rect(".side-head__title"),
                 filter: rect(".side-tab-filter"),
                 clear: rect(".side-tab-filter__clear"),
-                newTab: rect('[aria-label="New tab"]'),
                 list: rect(".side-list"),
                 // The rows the person sees. The list's scroll box reaches into the section's
                 // padding for its gutter, and past the 2px padding Tabs has had since
@@ -350,8 +349,7 @@ try {
             });
             const entry = { name, layout, ...bounds };
             observed.push(entry);
-            const { section, heading, title, filter, clear, newTab, list, rows, rim, label } =
-              bounds;
+            const { section, heading, title, filter, clear, list, rows, rim, label } = bounds;
             expectThat(
               entry,
               heading.left >= section.left &&
@@ -363,8 +361,7 @@ try {
                 title.width > 0 &&
                 title.right <= filter.left &&
                 filter.right <= clear.left &&
-                clear.right <= newTab.left &&
-                newTab.right <= heading.right,
+                clear.right <= heading.right,
               "selected profile pushes the header or tab rows outside the sidebar",
             );
             if (name !== "Email account")

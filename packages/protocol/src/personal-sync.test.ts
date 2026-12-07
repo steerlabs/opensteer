@@ -2,6 +2,7 @@ import { createId } from "@opensteer/core";
 import { expect, test } from "vitest";
 import {
   scopedPersonalApiVersion,
+  TaskWorkViewSchema,
   ScopedClientMessageSchema,
   ScopedHostMessageSchema,
 } from "./personal-sync.js";
@@ -106,4 +107,21 @@ test("rejects a change addressed to a sibling node or a different item ID", () =
     ScopedHostMessageSchema.safeParse({ ...frame, changes: [{ ...row, entityId: "tool:other" }] })
       .success,
   ).toBe(false);
+});
+
+test("reads a task work phase a later Home adds as none, keeping its counts", () => {
+  expect(
+    TaskWorkViewSchema.parse({
+      phase: "some-later-phase",
+      subagents: 2,
+      commands: 1,
+      tasks: { working: 1, needsYou: 0, stalled: 0, later: 3 },
+      later: true,
+    }),
+  ).toEqual({
+    phase: "none",
+    subagents: 2,
+    commands: 1,
+    tasks: { working: 1, needsYou: 0, stalled: 0 },
+  });
 });

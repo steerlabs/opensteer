@@ -1,3 +1,4 @@
+import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
 import { expect, it } from "vitest";
 import {
   browserSourceHealthMigrationName,
@@ -12,6 +13,8 @@ import {
   appUnifiedHostedPublishingMigrationName,
   tabPreviewsMigrationName,
   retiredHarnessConfigMigrationName,
+  assignmentCancellationMigrationName,
+  taskWorkMigrationName,
   tabsAndAppsMigrationName,
   personalTeamBaselineName,
   teamKnowledgeNotesMigrationName,
@@ -143,7 +146,9 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     tabPreviewsMigrationName,
     retiredHarnessConfigMigrationName,
     agentHomeInstructionsMigrationName,
-    "0151_remove_chrome_tabs_contract",
+    taskWorkMigrationName,
+    assignmentCancellationMigrationName,
+    removeChromeTabsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

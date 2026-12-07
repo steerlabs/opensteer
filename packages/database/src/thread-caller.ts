@@ -15,11 +15,14 @@ import {
   connectionIsWaiting,
   lineageEndedMessage,
   liveAgentConnection,
-  chatTasksWithdrawnMessage,
   tasksWithdrawnMessage,
   type AgentConnectionAuthority,
 } from "./resource-access.js";
-import { admitBridgeSender, chatWaitingError } from "./bridge-admission.js";
+import {
+  assertBridgeChatSender,
+  chatWaitingError,
+  type BridgeSenderContext,
+} from "./bridge-admission.js";
 import { lockCommandIdempotency } from "./store-primitives.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
@@ -60,11 +63,7 @@ export type ThreadCallerAuthority = {
        * A chat's message: who wrote it and the bridge's revision it was admitted under. Every
        * task tool it reaches asks again whether this sender may speak, at the moment it acts.
        */
-      readonly chat?: {
-        readonly conversationId: string;
-        readonly externalUserId: string;
-        readonly revision: number;
-      };
+      readonly chat?: BridgeSenderContext;
     }
 );
 /** Who reads a task when this caller does: work reads as the task it runs in. */
@@ -220,28 +219,8 @@ export async function assertThreadCaller(
       );
     }
     if (!agentGrantAllowsTasks(lineage.grant)) throw forbidden(tasksWithdrawnMessage);
-    const sender =
-      caller.kind === "connection" && caller.chat
-        ? await admitBridgeSender(tx, {
-            ownerUserId: caller.userId,
-            bridgeId: caller.connectionId,
-            externalUserId: caller.chat.externalUserId,
-            expectedRevision: caller.chat.revision,
-          })
-        : null;
-    if (sender?.kind === "waiting") throw chatWaitingError();
-    if (
-      caller.kind === "connection" &&
-      caller.chat &&
-      (sender?.kind !== "admitted" ||
-        !(await tx
-          .selectFrom("bridgeConversations")
-          .select("id")
-          .where("id", "=", caller.chat.conversationId as never)
-          .where("bridgeId", "=", caller.connectionId)
-          .executeTakeFirst()))
-    )
-      throw forbidden(chatTasksWithdrawnMessage);
+    if (caller.kind === "connection" && caller.chat)
+      await assertBridgeChatSender(tx, caller.userId, caller.connectionId, caller.chat);
   }
   let runMode: ThreadAccessMode | null = null;
   if (caller.kind === "run") {

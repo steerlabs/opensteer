@@ -42,6 +42,7 @@ import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
 import { toolStepsMigrationName } from "./tool-steps-migration.js";
 import { runsWithoutACountMigrationName } from "./runs-without-a-count-migration.js";
 import { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
+import { taskWorkMigrationName } from "./task-work-migration.js";
 import {
   RETIRED_HARNESS_CONFIG_SQL,
   retiredHarnessConfigKeys,
@@ -180,6 +181,79 @@ async function legacyQueuedInput(input: {
 }
 
 describe("fresh personal/team lineage", () => {
+  it("preserves existing background runs and commands when adding awaited work", async () => {
+    await migrateToLatest(database, migrationsBefore(taskWorkMigrationName));
+    const owner = await seedPersonalFixture(database, "/tmp/opensteer-task-work-upgrade");
+    const threadId = createId("thread");
+    const harnessId = createId("harnessInstance");
+    await sql`
+      insert into harness_instances(id, environment_id, driver_kind, name, config, runtime_revision,
+        state_kind, enabled, is_default, source_id)
+        values (${harnessId}, ${owner.environmentId}, 'codex', 'Codex', '{}', 1, 'isolated', true, true, 'codex')
+    `.execute(database);
+    await sql`
+      insert into threads(id, lineage_root_thread_id, purpose, title, icon_source, color,
+        environment_id, harness_instance_id, model_selection, created_by, created_by_principal_id)
+        select ${threadId}, ${threadId}, 'task', 'Existing background task', 'provisional', 'blue',
+          ${owner.environmentId}, ${harnessId}, '{}', ${owner.userId}, id
+        from principals where user_id = ${owner.userId}
+    `.execute(database);
+    const runId = createId("run");
+    const messageId = createId("message");
+    const chainId = createId("causalChain");
+    const attemptId = createId("runAttempt");
+    const nodeId = createId("executionNode");
+    const deadline = new Date("2026-12-06T12:00:00Z");
+    await sql`
+      insert into causal_chains(id, max_delegations, max_autonomous_runs, used_delegations, used_autonomous_runs)
+        values (${chainId}, 100, 100, 0, 0);
+    `.execute(database);
+    await sql`
+      insert into messages(id, thread_id, sequence, kind, actor_principal_id, author, content)
+        select ${messageId}, id, 1, 'input', created_by_principal_id,
+          '{"kind":"human","displayName":"Maya"}', '[]'
+        from threads where id = ${threadId}
+    `.execute(database);
+    await sql`
+      insert into runs(id, thread_id, environment_id, harness_instance_id, model_selection,
+        access_mode, activation_input_id, seed_input_id, causal_chain_id, requested_by,
+        actor_principal_id, authority_source, run_ordinal, status, phase, background_deadline_at)
+        select ${runId}, id, environment_id, harness_instance_id, model_selection, access_mode,
+          ${messageId}, ${messageId}, ${chainId}, created_by, created_by_principal_id, '{}',
+          0, 'running', 'background', ${deadline}
+        from threads where id = ${threadId}
+    `.execute(database);
+    await sql`
+      insert into run_attempts(id, run_id, ordinal, reason, status)
+        values (${attemptId}, ${runId}, 0, 'initial', 'current')
+    `.execute(database);
+    await sql`
+      insert into execution_nodes(id, run_id, attempt_id, kind, phases, title, native_ref, status)
+        values (${nodeId}, ${runId}, ${attemptId}, 'task', '[]', 'Existing command', 'shell-1', 'running')
+    `.execute(database);
+
+    await migrateToLatest(database);
+    expect(
+      await database
+        .selectFrom("runs")
+        .select(["phase", "status", "backgroundDeadlineAt", "backgroundHoldsCompletion"])
+        .where("id", "=", runId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      phase: "background",
+      status: "running",
+      backgroundDeadlineAt: deadline,
+      backgroundHoldsCompletion: true,
+    });
+    expect(
+      await database
+        .selectFrom("executionNodes")
+        .select(["runId", "attemptId", "title", "status", "awaited"])
+        .where("id", "=", nodeId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ runId, attemptId, title: "Existing command", status: "running", awaited: false });
+  });
+
   it("upgrades waiting edits without touching their messages or leases", async () => {
     await migrateToLatest(database, migrationsBefore(waitingInputEditsMigrationName));
     const ownerFixture = await seedPersonalFixture(database, "/tmp/opensteer-waiting-upgrade");

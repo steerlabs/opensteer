@@ -407,7 +407,6 @@ describe("a tab's agents, in its sheet on the phone", () => {
   it("stops your own agent's task with its own Stop, never a connected agent's session", async () => {
     const own = "thr_00000000-0000-4000-8000-000000000001";
     const client = seeded();
-    const stopRun = vi.spyOn(client, "stopRun").mockResolvedValue(undefined);
     const dispatch = vi.spyOn(client, "dispatch");
     const page = await render(
       <PlaceAgentRow
@@ -417,10 +416,12 @@ describe("a tab's agents, in its sheet on the phone", () => {
         tabId={tabId}
       />,
     );
-    await vi.waitFor(() => expect(buttonNamed(page, "Stop this run")).toBeDefined());
+    await vi.waitFor(() => expect(buttonNamed(page, "Stop the task")).toBeDefined());
     expect(page.textContent).not.toContain("Claude");
-    await act(async () => buttonNamed(page, "Stop this run")!.click());
-    expect(stopRun).toHaveBeenCalledExactlyOnceWith(own);
+    await act(async () => buttonNamed(page, "Stop the task")!.click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "thread.stop", threadId: own }),
+    );
     expect(dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.session.stop" }),
     );

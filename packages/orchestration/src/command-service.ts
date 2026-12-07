@@ -324,6 +324,30 @@ export class CommandService {
       retryable: true,
     });
   }
+  async stopTask(input: Parameters<OpensteerStore["stopTask"]>[0]) {
+    for (let round = 0; round < maxCancelRounds; round += 1) {
+      const { threadIds } = await this.#store.taskStopScope(input);
+      const result = await this.#admission.execute(threadIds.map(threadKey), byteSize(input), () =>
+        this.#store.stopTask(input, new Set(threadIds)),
+      );
+      // A delegation admitted first can enlarge the tree while these keys are being acquired.
+      if (!result) continue;
+      for (const command of result.interruptCommands) {
+        if (command.environmentId) this.#onExecutionQueued(command.environmentId);
+      }
+      return {
+        interruptedRunIds: result.interruptedRunIds,
+        stopRequested: result.stopRequested,
+        ...(result.unconfirmedRunIds ? { unconfirmedRunIds: result.unconfirmedRunIds } : {}),
+        wasDuplicate: result.wasDuplicate,
+      };
+    }
+    throw new OpensteerError({
+      code: "conflict",
+      message: "The task kept gaining work while it was being stopped; try again",
+      retryable: true,
+    });
+  }
   stopNode(input: import("@opensteer/database").NodeStopInput) {
     return this.#admission.execute([threadKey(input.threadId)], byteSize(input), async () => {
       const result = await this.#store.stopNode(input);

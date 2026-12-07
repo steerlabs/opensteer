@@ -1,11 +1,6 @@
 import { deleteTerminalRunReceipts } from "./personal-runner-receipts.js";
 import { drainAssignmentCancellation } from "./assignment-store.js";
-import {
-  commitPersonalMutation,
-  wakeExecutionCommands,
-  wakeTriggerSchedules,
-  wakeWatches,
-} from "./personal-mutation.js";
+import { commitPersonalMutation, wakeTriggerSchedules, wakeWatches } from "./personal-mutation.js";
 import { executionDate } from "./personal-transaction.js";
 import { assertActiveGrant } from "./execution-authority.js";
 import { recordPersonWaited } from "./run-visibility.js";
@@ -316,6 +311,7 @@ export async function recoverThreadWorkQueues(database: Kysely<DatabaseSchema>):
         })
         .where("id", "=", run.id)
         .execute();
+      mutation.ownWorkChanged(run.threadId);
       deleteTerminalRunReceipts(transaction, mutation, run.id);
       await transaction
         .updateTable("commands")
@@ -1431,37 +1427,30 @@ async function stopRunWithoutPausing(
   });
   await transaction
     .updateTable("runs")
-    .set({
-      status: "running",
-    })
+    .set({ status: "running" })
     .where("id", "=", run.id)
     .where("status", "=", "waiting")
-    .execute();
+    .executeTakeFirst();
   await updateExecutionThread(transaction, run.threadId, now);
-  const command = await transaction
-    .insertInto("commands")
-    .values({
-      actorPrincipalId: await principalIdForUser(transaction, run.requestedBy),
-      authoritySource: jsonValue(authoritySource),
-      dispatcherId: null,
-      environmentId: run.environmentId,
-      id: createId("command"),
-      idempotencyKey: idempotencyKey,
-      lastError: null,
-      payload: jsonValue({
-        runId: run.id,
-        threadId: run.threadId,
-        type: "run.interrupt",
-      }),
-      requestedBy: run.requestedBy,
+  const command = await commandStore.persistRunnerControlCommand(transaction, {
+    actorPrincipalId: await principalIdForUser(transaction, run.requestedBy),
+    authoritySource: jsonValue(authoritySource),
+    dispatcherId: null,
+    environmentId: run.environmentId,
+    id: createId("command"),
+    idempotencyKey: idempotencyKey,
+    lastError: null,
+    payload: jsonValue({
       runId: run.id,
-      status: "pending",
       threadId: run.threadId,
       type: "run.interrupt",
-    })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  await wakeExecutionCommands(transaction);
+    }),
+    requestedBy: run.requestedBy,
+    runId: run.id,
+    status: "pending",
+    threadId: run.threadId,
+    type: "run.interrupt",
+  });
   return {
     commandId: command.id,
     revokedGrants: await revokeRunGrants(transaction, [run.id], "stopped"),

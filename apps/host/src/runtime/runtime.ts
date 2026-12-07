@@ -4238,7 +4238,7 @@ export async function createHostRuntime(
         commands: new CommandTools({
           database,
           reads: () => personReadHandlers,
-          registry: agentCommandRegistry(administration.service, triggerTools, apps),
+          registry: agentCommandRegistry(administration.service, triggerTools, apps, threadService),
           requests: () => commandRequestsForTools,
           sessions: agentSessions,
           administration,

@@ -6,6 +6,7 @@ import {
   threadAccessModeAtMost,
 } from "@opensteer/core";
 import type { Kysely, Transaction } from "kysely";
+import { assignmentAcceptsRunWork } from "./assignment-store.js";
 import { requestFromRow } from "./request-persistence.js";
 import type { DatabaseSchema } from "./schema.js";
 import { threadExecutionIsAvailableToUser } from "./store-primitives.js";
@@ -23,17 +24,24 @@ export async function taskQuestionNoticeSource(
     .select([
       "delegations.parentRunId",
       "delegations.parentThreadId",
+      "delegations.id as assignmentId",
+      "delegations.status as assignmentStatus",
+      "delegations.resultRunId",
+      "runs.id as runId",
+      "runs.status as runStatus",
       "worker.title as workerTitle",
     ])
     .where("requests.id", "=", requestId)
     .where("requests.status", "=", "pending")
     .where("requests.responseCommandId", "is", null)
     .where("delegations.origin", "=", "run")
-    .where("delegations.status", "=", "open")
     .executeTakeFirst();
-  if (!row || !row.parentRunId || !requestIsAgentAnswerable(requestFromRow(row))) return null;
+  if (!row || !row.parentRunId) return null;
+  const request = requestFromRow(row);
+  if (!requestIsAgentAnswerable(request) || !(await assignmentAcceptsRunWork(database, row)))
+    return null;
   return {
-    request: requestFromRow(row),
+    request,
     parentRunId: row.parentRunId,
     parentThreadId: row.parentThreadId,
     workerTitle: row.workerTitle,

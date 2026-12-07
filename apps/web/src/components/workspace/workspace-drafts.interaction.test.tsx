@@ -624,9 +624,7 @@ describe("the draft's places", () => {
     async function openTile(label: string) {
       if (!document.querySelector(".start-page"))
         await act(async () =>
-          element<HTMLButtonElement>(
-            '.side-section--tabs .side-head__action[aria-label="New tab"]',
-          ).click(),
+          element<HTMLButtonElement>(".side-section--tabs .side-new__main").click(),
         );
       const open = vi.spyOn(client, "openTab");
       try {

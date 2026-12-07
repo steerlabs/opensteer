@@ -1,3 +1,5 @@
+import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { assignmentCancellationMigrationName } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { RequestSchema, TabIdSchema, createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -39,6 +41,7 @@ import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-mi
 import { tabPreviewsMigrationName } from "./tab-previews-migration.js";
 import { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
 import { agentHomeInstructionsMigrationName } from "./agent-home-instructions-migration.js";
+import { taskWorkMigrationName } from "./task-work-migration.js";
 import { preparePersonalConversion } from "./personal-state.test-support.js";
 import { finishPersonalStateUpgrade } from "./personal-state-upgrade.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -174,7 +177,9 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         tabPreviewsMigrationName,
         retiredHarnessConfigMigrationName,
         agentHomeInstructionsMigrationName,
-        "0151_remove_chrome_tabs_contract",
+        taskWorkMigrationName,
+        assignmentCancellationMigrationName,
+        removeChromeTabsMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

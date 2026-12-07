@@ -1,4 +1,5 @@
 import type { WaitingRequest } from "@opensteer/core";
+import { backgroundWorkLabel, taskWorkView } from "./task-work-view.js";
 import {
   groupTranscriptEntries,
   liveTurnWords,
@@ -25,7 +26,7 @@ export interface ThreadActivityInput {
   /** The Thread's transcript, which carries a Stop already asked for. */
   readonly entries: readonly TranscriptEntry[];
   readonly runQueue: readonly RunQueueEntry[];
-  readonly thread: Pick<ThreadSummary, "id" | "status">;
+  readonly thread: Pick<ThreadSummary, "id" | "status" | "work">;
 }
 
 /**
@@ -35,14 +36,18 @@ export interface ThreadActivityInput {
  * as executing.
  */
 export function threadActivity(input: ThreadActivityInput): ThreadActivity {
-  const { status } = input.thread;
-  if (status !== "running" && status !== "waiting") return "idle";
+  const { status, work } = input.thread;
+  if (work.phase === "stopping") return "stopping";
+  if (status !== "running" && status !== "waiting")
+    return work.phase === "background" ? "background" : "idle";
   const runs = threadRuns(input.runQueue, input.thread.id);
   const executing = runs.find((run) => run.status !== "queued");
   const earliest = executing ?? runs[0];
   if (earliest && runStopRequested(input.entries, earliest.id)) return "stopping";
-  if (status === "waiting") return "waiting_for_you";
-  if (executing && inBackground(input.entries, executing.id)) return "background";
+  if (work.phase === "background") return "background";
+  if (work.phase === "commands") return "idle";
+  if (work.phase === "queued") return "queued";
+  if (work.phase === "waiting" || status === "waiting") return "waiting_for_you";
   return !executing && runs.length > 0 ? "queued" : "working";
 }
 
@@ -167,7 +172,7 @@ export type ThreadWatch =
 
 export function threadWatch(
   input: ThreadActivityInput & {
-    readonly thread: Pick<ThreadSummary, "id" | "inputQueuePaused" | "status">;
+    readonly thread: Pick<ThreadSummary, "id" | "inputQueuePaused" | "status" | "work">;
     readonly waitingRequests: readonly WaitingRequest[];
   },
 ): ThreadWatch | null {
@@ -196,7 +201,9 @@ export function threadWatch(
         ? "Waiting on someone"
         : activity === "stopping"
           ? activityLabels.stopping
-          : (words ?? activityLabels[activity === "idle" ? "working" : activity]),
+          : (taskWorkView(input.thread).line ??
+            words ??
+            activityLabels[activity === "idle" ? "working" : activity]),
   };
 }
 
@@ -231,9 +238,9 @@ export function threadActivityIndicator(
     readonly conversation: boolean;
     readonly groups: readonly TranscriptGroup[];
     readonly startHold?: string | null;
+    readonly workLine?: string | null;
   },
 ): ThreadActivityIndicator | null {
-  if (activity === "idle") return null;
   const latest = options.groups.at(-1);
   if (
     options.conversation &&
@@ -245,6 +252,9 @@ export function threadActivityIndicator(
     )
   )
     return null;
+  if (options.workLine && activity !== "stopping")
+    return { kind: "status", label: options.workLine };
+  if (activity === "idle") return null;
   // A conversation draws no turn head, so this line says the work carries on.
   if (options.conversation && activity === "background") {
     return { kind: "status", label: activityLabels.background };
@@ -270,7 +280,7 @@ export function threadActivityIndicator(
 }
 
 const activityLabels: Readonly<Record<Exclude<ThreadActivity, "idle">, string>> = {
-  background: "Working in the background",
+  background: backgroundWorkLabel,
   queued: "Starting",
   stopping: "Stopping",
   waiting_for_you: "Waiting for you",
@@ -281,12 +291,6 @@ function threadRuns(runQueue: readonly RunQueueEntry[], threadId: string): RunQu
   return runQueue
     .filter((run) => run.threadId === threadId)
     .sort((left, right) => left.runOrdinal - right.runOrdinal);
-}
-
-function inBackground(entries: readonly TranscriptEntry[], runId: string): boolean {
-  return entries.some(
-    (entry) => entry.kind === "run" && entry.runId === runId && entry.background === true,
-  );
 }
 
 export function runStopRequested(entries: readonly TranscriptEntry[], runId: string): boolean {

@@ -31,6 +31,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "thread.execution.update": "Change a task's AI engine or model",
   "thread.access.update": "Change a task's access mode",
   "run.interrupt": "Stop a task's current run",
+  "thread.stop": "Stop a task and its delegated work",
   "node.stop": "Stop a subagent",
   "assignment.cancel": "Cancel handed-out work",
   "request.respond": "Answer a Request",

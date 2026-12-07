@@ -158,7 +158,8 @@ it.skipIf(Boolean(reportPath))(
         }),
       );
       expect(result.thread.doneAt).not.toBeNull();
-      expect(statements).toHaveLength(37);
+      // One work derivation and one final summary read publish the task's state at commit.
+      expect(statements).toHaveLength(39);
     } finally {
       trace.mockRestore();
       await host?.close();
@@ -290,7 +291,8 @@ it.skipIf(Boolean(reportPath))(
       const shell = await personal.api["personal.shell.get"]({});
       tracing = undefined;
       expect(shell).toMatchObject({ ok: true, data: { session: { role: "owner" } } });
-      expect(shellSql).toHaveLength(18);
+      // One work read covers the shell's task windows together.
+      expect(shellSql).toHaveLength(19);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -323,8 +325,10 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * equal those recorded with this same test on the overhaul head before the pool (4910b97d7),
  * less the statements the team server's removal took off Home startup, less the embedder
  * statements' replay sweep (gone with verification through a platform), and plus the one read
- * that refuses a team server's database before migrating it: a statement added,
- * removed or changed on any of these paths fails it. Two paths pin your own agents' tool calls
+ * that refuses a team server's database before migrating it. Task work changes the active and
+ * recent windows and counts to account for outstanding delegations, adds batched work and summary
+ * reads at publication, and gives each MCP task read one visibility-scoped work query in a read
+ * transaction. Two paths pin your own agents' tool calls
  * as rule 7 asks (B9): "Run MCP task read", a native Run's, and "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
  * run with OPENSTEER_POOL_PARITY_REPORT set to a file path on the base.

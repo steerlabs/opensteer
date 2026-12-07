@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, idleTaskWork } from "@opensteer/core";
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { activityIdle, DesktopActivity, type HomeHost } from "./desktop-activity.js";
@@ -499,6 +499,39 @@ describe("activity for quitting and updating", () => {
     });
     expect(activityIdle(snapshot)).toBe(false);
   });
+
+  it.each([
+    { child: "working", lines: ["Running: Plan the launch"] },
+    { child: "stalled", lines: [] },
+  ] as const)(
+    "uses live desktop activity when an idle parent has a $child child",
+    async ({ child, lines }) => {
+      const { host } = fakeHost();
+      const withWork: HomeHost = {
+        ...host,
+        "personal.shell.get": async (...args) => {
+          const result = await host["personal.shell.get"](...args);
+          if (!result.ok) return result;
+          return {
+            ...result,
+            data: {
+              ...result.data,
+              tasks: result.data.tasks
+                .filter(({ status }) => status === "idle")
+                .map((task) => ({
+                  ...task,
+                  title: "Plan the launch",
+                  work: { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, [child]: 1 } },
+                })),
+            },
+          };
+        },
+      };
+      const snapshot = await activity(withWork, {}).snapshot();
+      expect(snapshot.lines).toEqual(lines);
+      expect(activityIdle(snapshot)).toBe(lines.length === 0);
+    },
+  );
 
   it("is idle only when everything was read and nothing is running", async () => {
     const { host } = fakeHost();

@@ -1,10 +1,11 @@
 import {
   canRespondToRequests,
   phoneSentence,
-  threadWatch,
+  taskWorkView,
+  threadActivity,
+  threadStopTarget,
   type HostClient,
   type HostSnapshot,
-  type ThreadWatch,
 } from "@opensteer/client/host";
 import { useHostSelector, useThreadTranscript } from "@opensteer/client/react";
 import * as Haptics from "expo-haptics";
@@ -13,7 +14,6 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { color, space, touchTarget } from "../theme.js";
 import { useAgentSessionStop } from "../thread/agent-session-hooks.js";
 import { placeSessionLine } from "../thread/agent-session-model.js";
-import { taskHeading } from "../thread/task-status.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { AgentMarks } from "./agent-marks.js";
@@ -72,7 +72,7 @@ export const PlaceAgentRow = memo(function PlaceAgentRow(props: {
         </View>
       </Pressable>
       {session === null ? (
-        <RunStop hostClient={hostClient} onFailed={setFailed} threadId={agent.threadId} />
+        <TaskStop hostClient={hostClient} onFailed={setFailed} threadId={agent.threadId} />
       ) : session.stop === null ? null : (
         <SessionStop
           hostClient={hostClient}
@@ -104,82 +104,72 @@ function SessionStop(props: {
   );
 }
 
-/**
- * The composer's Stop, in its words: in a conversation it ends only the reply
- * under way; an open task it leaves paused; anything else, its run.
- */
-function stopLabel(stops: "reply" | "task" | "run"): string {
-  return stops === "reply"
-    ? "Stop the reply"
-    : stops === "task"
-      ? "Pause this task"
-      : "Stop this run";
+interface StopTarget {
+  readonly replyRunId: string | null;
+  readonly stopping: boolean;
 }
 
-/** The two watches stop the same Run alike: the control need not draw again. */
-function sameStop(left: ThreadWatch | null, right: ThreadWatch | null): boolean {
-  return left?.runId === right?.runId && left?.stopping === right?.stopping;
+function sameStop(left: StopTarget | null, right: StopTarget | null): boolean {
+  return (
+    left === right ||
+    (left !== null &&
+      right !== null &&
+      left.replyRunId === right.replyRunId &&
+      left.stopping === right.stopping)
+  );
 }
 
-/**
- * The Run an agent's task has under way, while it waits on the person too, with the composer's
- * own Stop; nothing once there is no Run to stop. A Stop belongs to the Run it was pressed for,
- * and one that is refused says so in the row.
- */
-function RunStop(props: {
+function TaskStop(props: {
   readonly hostClient: HostClient;
   readonly onFailed: (failed: boolean) => void;
   readonly threadId: string;
 }): ReactNode {
   const { hostClient, onFailed, threadId } = props;
-  const transcript = useThreadTranscript(hostClient, threadId);
-  const selectWatch = useCallback(
-    (snapshot: HostSnapshot): ThreadWatch | null => {
+  const { entries, runQueue } = useThreadTranscript(hostClient, threadId);
+  const selectStop = useCallback(
+    (snapshot: HostSnapshot): StopTarget | null => {
       const thread = snapshot.threads.find(({ id }) => id === threadId);
-      return thread === undefined
-        ? null
-        : threadWatch({
-            entries: transcript.entries,
-            runQueue: transcript.runQueue,
-            thread,
-            waitingRequests: snapshot.waitingRequests,
-          });
+      if (!thread) return null;
+      const run = threadStopTarget({ runQueue, thread });
+      const reply = thread.purpose === "voice";
+      if (run === null && (reply || !taskWorkView(thread).stoppable)) return null;
+      return {
+        replyRunId: reply ? (run?.id ?? null) : null,
+        stopping: threadActivity({ entries, runQueue, thread }) === "stopping",
+      };
     },
-    [threadId, transcript],
+    [entries, runQueue, threadId],
   );
-  const watch = useHostSelector(hostClient, selectWatch, sameStop);
-  const selectStops = useCallback(
-    (snapshot: HostSnapshot): string => {
-      const thread = snapshot.threads.find(({ id }) => id === threadId);
-      if (thread === undefined || thread.purpose === "voice") return stopLabel("reply");
-      return stopLabel(taskHeading(snapshot, threadId)?.open === true ? "task" : "run");
-    },
-    [threadId],
-  );
-  const label = useHostSelector(hostClient, selectStops);
+  const target = useHostSelector(hostClient, selectStop, sameStop);
   const canRespond = useHostSelector(hostClient, canRespondToRequests);
-  const [stop, setStop] = useState<{ readonly runId: string; readonly failed: boolean } | null>(
-    null,
-  );
-  const runId = watch?.runId ?? null;
-  const pressed = stop !== null && stop.runId === runId ? stop : null;
-  const busy = (pressed !== null && !pressed.failed) || watch?.stopping === true;
-  if (runId === null) return null;
+  const [lastStop, setLastStop] = useState<{ readonly replyRunId: string | null } | null>(null);
+  if (target === null) return null;
+  const { replyRunId } = target;
+  const busy = lastStop?.replyRunId === replyRunId || target.stopping;
   const onStop = () => {
     if (busy || !canRespond) return;
-    setStop({ failed: false, runId });
+    const attempt = { replyRunId };
+    setLastStop(attempt);
     onFailed(false);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    hostClient
-      .stopRun(threadId)
-      .then(() => setStop((current) => (current?.runId === runId ? null : current)))
-      .catch(() => {
-        setStop((current) => (current?.runId === runId ? { failed: true, runId } : current));
-        onFailed(true);
+    const stopped =
+      replyRunId === null
+        ? hostClient.stopTask(threadId)
+        : hostClient.stopRun(threadId, replyRunId);
+    void stopped
+      .catch(() => onFailed(true))
+      .finally(() => {
+        setLastStop((current) => (current === attempt ? null : current));
       });
   };
   return (
-    <ComposerAction busy={busy} disabled={!canRespond} kind="stop" label={label} onPress={onStop} />
+    <ComposerAction
+      busy={busy}
+      disabled={!canRespond}
+      kind="stop"
+      label={replyRunId === null ? "Stop the task" : "Stop the reply"}
+      onPress={onStop}
+    />
   );
 }
 

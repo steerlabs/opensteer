@@ -397,6 +397,7 @@ function riseIn(element: HTMLElement) {
  */
 export const AgentTranscript = memo(function AgentTranscript({
   activity = "idle",
+  workLine = null,
   attachmentReader = null,
   conversation = false,
   computers = null,
@@ -430,6 +431,7 @@ export const AgentTranscript = memo(function AgentTranscript({
 }: {
   /** What the Thread is doing, which decides the line under its transcript. */
   activity?: ThreadActivity;
+  workLine?: string | null;
   /** The reply whose menu opened the Activity on screen, which its More then controls. */
   activityOwner?: ReplyActivityOwner | null;
   /** Reads the bytes behind message attachments; without it they show as names only. */
@@ -589,8 +591,8 @@ export const AgentTranscript = memo(function AgentTranscript({
     [conversation, rows, viewerUserId],
   );
   const indicator =
-    live && !(requestShown && activity === "waiting_for_you")
-      ? threadActivityIndicator(activity, { conversation, groups, startHold })
+    live && (workLine !== null || !(requestShown && activity === "waiting_for_you"))
+      ? threadActivityIndicator(activity, { conversation, groups, startHold, workLine })
       : null;
   const speakers = useMemo(() => ({ threadId }), [threadId]);
   const agents = useAgentSource(subagentReader, entries, threadId, live);

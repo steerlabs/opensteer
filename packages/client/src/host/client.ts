@@ -220,8 +220,8 @@ export function requestDecision(request: Pick<RequestView, "id" | "reviewedRevis
 
 export interface ThreadSummary {
   /**
-   * The Home's revision of this task's row: it moves whenever the Home publishes the task, as it
-   * does when one of a connected agent's operations on it starts or ends. Absent from older reads.
+   * The Home's revision of this task's row. Work can change at that same revision.
+   * The revision is absent from reads of a bare Thread.
    */
   revision?: string | undefined;
   returnHint?: import("@opensteer/core").CompactionReturnHint | null | undefined;
@@ -271,6 +271,8 @@ export interface ThreadSummary {
   purpose: import("@opensteer/core").TaskPurpose;
   runnerLabel: string;
   status: ThreadStatus;
+  /** Work the Home reports for this task and its delegated tasks. */
+  work: import("@opensteer/core").TaskWork;
   title: string;
   unread: boolean;
   updatedAt: string;
@@ -1550,6 +1552,7 @@ export interface HostClient extends TabsClient {
   steerThreadInput(threadId: string, messageId: string): Promise<void>;
   /** Stops the task's current work: the Run under way when the Host receives it. */
   stopRun(threadId: string, expectedRunId?: string): Promise<void>;
+  stopTask(threadId: string): Promise<void>;
   stopNode(threadId: string, nodeId: string): Promise<void>;
   subscribe(listener: () => void): () => void;
   /** Moves a Thread to another access mode; remembered once the Host accepts. */

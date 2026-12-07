@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createId, SequenceSchema } from "@opensteer/core";
+import { createId, idleTaskWork, SequenceSchema } from "@opensteer/core";
 import type { ThreadSummary } from "./client.js";
 import { ThreadStateProjection } from "./thread-state.js";
 
@@ -22,6 +22,30 @@ it("retains return hints across stale pages and clears them when the next scoped
   expect(projection.reconcile(thread, SequenceSchema.parse("1")).returnHint).toEqual(hint);
   projection.reconcile({ ...thread, returnHint: null }, SequenceSchema.parse("3"));
   expect(projection.reconcile(thread, SequenceSchema.parse("2")).returnHint).toBeNull();
+});
+
+it("uses work's feed sequence independently of the row revision", () => {
+  const projection = new ThreadStateProjection();
+  const thread = {
+    id: createId("thread"),
+    title: "Task",
+    status: "idle",
+    work: idleTaskWork,
+    pendingRequests: 0,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  } as unknown as ThreadSummary;
+  const delegated = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } };
+  const original = SequenceSchema.parse("1");
+  const olderPage = SequenceSchema.parse("2");
+  const push = SequenceSchema.parse("3");
+  projection.reconcile(thread, original, undefined, {}, original);
+  projection.reconcile({ ...thread, work: delegated }, original, undefined, {}, push);
+  expect(projection.reconcile(thread, olderPage, undefined, undefined, olderPage).work).toBe(
+    delegated,
+  );
+  expect(projection.reconcile(thread, push).work).toBe(delegated);
+  const clear = SequenceSchema.parse("4");
+  expect(projection.reconcile(thread, original, undefined, {}, clear).work).toBe(idleTaskWork);
 });
 
 it("keeps a newer session end when an older task detail arrives", () => {

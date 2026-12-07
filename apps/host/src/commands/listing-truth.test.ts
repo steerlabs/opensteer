@@ -97,6 +97,7 @@ const registry = agentCommandRegistry(
     cancelHosted: async () => ({}) as never,
     removeHosted: async () => ({}) as never,
   },
+  { stopTask: async () => ({ interruptedRunIds: [], stopRequested: false, wasDuplicate: false }) },
 );
 
 /** The door with the rule as admission, for a thing in or outside the caller's own lineage. */

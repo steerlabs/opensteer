@@ -1,7 +1,11 @@
 import { OpensteerError, type UserId } from "@opensteer/core";
-import type { ChannelAccountId } from "@opensteer/channel-core";
+import type { ChannelAccountId, ChannelConversationId } from "@opensteer/channel-core";
 import type { Kysely } from "kysely";
-import { readConnectionRowStanding, type AgentConnectionAuthority } from "./resource-access.js";
+import {
+  chatTasksWithdrawnMessage,
+  readConnectionRowStanding,
+  type AgentConnectionAuthority,
+} from "./resource-access.js";
 import type { BridgeSenders, DatabaseSchema } from "./schema.js";
 
 export type BridgeSenderAdmission =
@@ -107,4 +111,36 @@ export async function admitBridgeSender(
       bridgeAccountId: row.bridgeAccountId,
     },
   };
+}
+
+export interface BridgeSenderContext {
+  readonly conversationId: string;
+  readonly externalUserId: string;
+  readonly revision: number;
+}
+
+/** Recheck a chat's sender and conversation in the transaction that acts on its message. */
+export async function assertBridgeChatSender(
+  tx: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  bridgeId: string,
+  chat: BridgeSenderContext,
+): Promise<void> {
+  const sender = await admitBridgeSender(tx, {
+    ownerUserId,
+    bridgeId,
+    externalUserId: chat.externalUserId,
+    expectedRevision: chat.revision,
+  });
+  if (sender.kind === "waiting") throw chatWaitingError();
+  if (
+    sender.kind !== "admitted" ||
+    !(await tx
+      .selectFrom("bridgeConversations")
+      .select("id")
+      .where("id", "=", chat.conversationId as ChannelConversationId)
+      .where("bridgeId", "=", bridgeId)
+      .executeTakeFirst())
+  )
+    throw new OpensteerError({ code: "forbidden", message: chatTasksWithdrawnMessage });
 }

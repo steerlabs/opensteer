@@ -18,6 +18,7 @@ export * from "./model-registry.js";
 export * from "./models.js";
 export * from "./deployment-policy.js";
 export * from "./thread-status.js";
+export * from "./task-work.js";
 export * from "./thread-title.js";
 export * from "./marks.js";
 export * from "./notifications.js";

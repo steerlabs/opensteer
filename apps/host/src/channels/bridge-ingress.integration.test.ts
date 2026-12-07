@@ -980,24 +980,40 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
     const stopping = await host(storeFixture, {}, "unlink-stop");
     const creating = await host(storeFixture, {}, "unlink-create");
     try {
-      // A Run is under way; the person's "stop" is decided, then their account is unlinked
-      // before it acts.
+      // Unlink after Stop discovers its scope, before the transaction that would stop it.
       expect(await stopping.send({ eventId: "u1", text: "Start" })).toMatchObject({
         status: "adopted",
       });
       const [task] = await stopping.tasks();
       const [run] = await stopping.runsOf(task!.id);
       await stopping.beginRun(run!.id, task!.id, "unlink-stop");
-      stopping.raceNext(unlinked(stopping));
+      const scope = storeFixture.store.taskStopScope.bind(storeFixture.store);
+      const stoppingScope = vi.spyOn(storeFixture.store, "taskStopScope");
+      stoppingScope.mockImplementationOnce(async (input) => {
+        const admitted = await scope(input);
+        await unlinked(stopping)();
+        return admitted;
+      });
       expect(await stopping.send({ eventId: "u2", text: "stop" })).toMatchObject({
         status: "ignored",
       });
+      expect(stoppingScope).toHaveBeenCalledOnce();
+      expect(await stopping.runsOf(task!.id)).toEqual([
+        expect.objectContaining({ id: run!.id, status: "running" }),
+      ]);
+      expect(
+        await database
+          .selectFrom("threads")
+          .select("inputQueuePaused")
+          .where("id", "=", task!.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ inputQueuePaused: false });
       expect(
         await database
           .selectFrom("commands")
           .select("type")
           .where("threadId", "=", task!.id)
-          .where("type", "=", "run.interrupt")
+          .where("type", "in", ["thread.stop", "run.interrupt"])
           .execute(),
       ).toEqual([]);
       expect(await stopping.lines()).toEqual([]);

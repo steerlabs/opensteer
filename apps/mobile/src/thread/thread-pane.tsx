@@ -33,6 +33,7 @@ import {
   observedSequence,
   showTaskComputerLabel,
   taskComputerRemoved,
+  taskWorkView,
   threadActivity,
   threadActivityIndicator,
   threadPlacementOptions,
@@ -770,6 +771,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   }, [grouped]);
   const stopTarget =
     thread === null ? null : threadStopTarget({ runQueue: threadDetail.runQueue, thread });
+  const workView = thread === null ? null : taskWorkView(thread);
+  const stoppable = stopTarget !== null || (!conversational && workView?.stoppable === true);
   const keptStop = useKeptComputerStop(hostClient, stopTarget?.id ?? null);
   const computers = useMemo<TranscriptComputers>(
     () => ({ hostClient, kept: keptStop, machines: snapshot.machines }),
@@ -1216,9 +1219,16 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     () => threadDetail.runQueue.filter((run) => run.threadId === threadId),
     [threadDetail.runQueue, threadId],
   );
+  const workLine = workView?.line ?? null;
   const indicator = useMemo(
-    () => threadActivityIndicator(activity, { conversation: conversational, groups, startHold }),
-    [activity, conversational, groups, startHold],
+    () =>
+      threadActivityIndicator(activity, {
+        conversation: conversational,
+        groups,
+        startHold,
+        workLine,
+      }),
+    [activity, conversational, groups, startHold, workLine],
   );
   // How each task this Thread finished ended, held while it reads the same.
   const heldOutcomes = useRef<ReadonlyMap<string, TaskOutcome>>(new Map());
@@ -1942,18 +1952,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   requests={editingReply ? noRequests : dockableRequests}
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}
                   focusDraft={focusDraft}
-                  running={stopTarget !== null}
-                  stopRunId={stopTarget?.id ?? null}
-                  // A task card in a conversation stops its own task, and a task's
-                  // title menu stops the task. In a conversation this ends only the
-                  // reply under way; in a task it leaves the task paused.
-                  stopLabel={
-                    conversational
-                      ? "Stop the reply"
-                      : task?.open === true
-                        ? "Pause this task"
-                        : "Stop this run"
-                  }
+                  running={stoppable}
+                  replyStopRunId={conversational ? (stopTarget?.id ?? null) : null}
+                  stopLabel={conversational ? "Stop the reply" : "Stop the task"}
                   runStopping={activity === "stopping"}
                   // The sheet's own guard, in the sheet's own words: the model pill
                   // and the access menu change the same settings from here, so a

@@ -21,41 +21,177 @@ html.sidebar-drawer-open body {
   position: relative;
 }
 
-.pane-resize-handle {
+/* ---- Seams ----
+   The gap between a pane and the sheet beside it is the handle that sizes the
+   pane; there is no line. Reached for (after a moment, so passing over it
+   draws nothing), a pill finds the pointer along the gap with a little light
+   around it. Held, the pill takes the ember; pulled past a limit it strains,
+   and far enough to hide its pane it shrinks to a dot beside what letting go
+   would do. The pill and its light move by `translate` alone, following
+   `--seam-at`, which the pointer writes without a render. */
+
+.seam {
+  --seam-at: 50%;
   position: relative;
   z-index: var(--layer-pane);
-  width: 1px;
-  min-width: 1px;
-  height: 100%;
   flex: none;
-  cursor: col-resize;
   touch-action: none;
   outline: none;
 }
 
-.pane-resize-handle::before {
+.seam[aria-orientation="vertical"] {
+  width: calc(var(--sheet-gutter) + 1px);
+  height: 100%;
+  cursor: col-resize;
+}
+
+/* The grip reaches a little into the pane it sizes, never across the gap into
+   the sheet beside it, where a desktop page stands above the app. */
+.seam[aria-orientation="vertical"]::before {
   content: "";
   position: absolute;
-  inset: 0 auto 0 -5px;
-  width: 11px;
+  inset: 0;
 }
 
-.pane-resize-handle::after {
-  content: "";
+.seam[data-pane-side="left"]::before {
+  left: -4px;
+}
+
+.seam[data-pane-side="right"]::before {
+  right: -4px;
+}
+
+.seam__light,
+.seam__pill,
+.seam__hint {
   position: absolute;
-  inset: 0 auto 0 0;
-  width: 1px;
-  background: transparent;
-  transition: background-color var(--duration-fast) var(--ease-out);
+  pointer-events: none;
 }
 
-.pane-resize-handle:hover::after,
-.pane-resize-handle[data-resizing="true"]::after {
-  background-color: color-mix(in srgb, var(--ember) 36%, transparent);
+.seam__pill {
+  border-radius: var(--radius-full);
+  background: rgb(var(--light) / 32%);
+  opacity: 0;
+  scale: 0.5;
+  transition:
+    translate 110ms var(--ease-out),
+    scale 260ms var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    width 220ms var(--ease-out),
+    height 220ms var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow 220ms var(--ease-out);
 }
 
-.pane-resize-handle:focus-visible::after {
-  background-color: color-mix(in srgb, var(--ember) 58%, transparent);
+.seam__light {
+  opacity: 0;
+  transition:
+    translate 110ms var(--ease-out),
+    opacity 220ms var(--ease-out);
+}
+
+.seam[aria-orientation="vertical"] > .seam__pill {
+  top: 0;
+  left: 50%;
+  width: 4px;
+  height: 28px;
+  translate: -50% calc(var(--seam-at) - 50%);
+}
+
+.seam[aria-orientation="vertical"] > .seam__light {
+  top: 0;
+  left: 50%;
+  width: 16px;
+  height: 140px;
+  translate: -50% calc(var(--seam-at) - 50%);
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--ember) 32%, transparent),
+    transparent
+  );
+}
+
+/* Hover waits a moment before it draws; a held or focused seam draws at once. */
+.seam:hover > .seam__pill {
+  opacity: 1;
+  scale: 1;
+  transition-delay: 0s, 90ms, 90ms, 0s, 0s, 0s, 0s;
+}
+
+.seam:hover > .seam__light {
+  opacity: 0.5;
+  transition-delay: 0s, 90ms;
+}
+
+.seam:is([data-resizing], :focus-visible) > .seam__pill {
+  opacity: 1;
+  scale: 1;
+}
+
+.seam:is([data-resizing], :focus-visible) > .seam__light {
+  opacity: 1;
+}
+
+.seam:is([data-resizing], :focus-visible) > .seam__pill {
+  background: var(--ember);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--ember) 50%, transparent);
+}
+
+.seam[aria-orientation="vertical"][data-resizing] > .seam__pill {
+  width: 5px;
+  height: 44px;
+}
+
+.seam[aria-orientation="vertical"][data-edge="strain"] > .seam__pill {
+  scale: 1.35 0.82;
+}
+
+.seam[aria-orientation="vertical"][data-edge="hide"] > .seam__pill {
+  width: 7px;
+  height: 7px;
+}
+
+.seam__hint {
+  top: 0;
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-full);
+  background: var(--fill-glass);
+  backdrop-filter: var(--blur-glass);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--ember) 30%, transparent),
+    0 6px 20px rgb(0 0 0 / 40%);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  opacity: 0;
+  scale: 0.92;
+  translate: 0 calc(var(--seam-at) - 50%);
+  transition:
+    translate 110ms var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    scale 220ms var(--ease-out);
+}
+
+.seam[data-pane-side="left"] > .seam__hint {
+  right: calc(100% + var(--space-8));
+}
+
+.seam[data-pane-side="right"] > .seam__hint {
+  left: calc(100% + var(--space-8));
+}
+
+.seam[data-edge="hide"] > .seam__hint {
+  opacity: 1;
+  scale: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seam__light,
+  .seam__pill,
+  .seam__hint {
+    transition-duration: 0s;
+  }
 }
 
 .is-resizing-pane,
@@ -482,9 +618,11 @@ html.sidebar-drawer-open body {
     padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
   }
 
+  /* The drawer stands on a raised surface: what sits on the sidebar's ground stands on it. */
   .sidebar.sidebar--open {
+    --ground: var(--surface-elevated);
     transform: translateX(0);
-    background: var(--sheen) var(--surface-elevated);
+    background: var(--sheen) var(--ground);
     box-shadow: var(--edge-plate), var(--lift-float);
   }
 

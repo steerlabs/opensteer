@@ -436,6 +436,15 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  "thread.stop": {
+    family: "tasks",
+    scope: "task",
+    step: "A",
+    faces: one("narrow"),
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "node.stop": {
     family: "tasks",
     scope: "task",

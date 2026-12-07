@@ -74,7 +74,7 @@ export function useWindowedRows(input: {
   const { all, keys, list } = input;
   const rows = input.rows ?? list;
   const measured = useRef(new Map<string, Measured>());
-  // Where the list stands; a scroll that keeps the same rows drawn renders nothing.
+  // Where the list stands; a scroll or resize that keeps the same rows drawn renders nothing.
   const scroll = useRef({ top: 0, height: 0 });
   const [view, setView] = useState({ gap: 0, version: 0 });
   const sizes = keys.map((key, index) => measured.current.get(key)?.size ?? input.estimate(index));
@@ -128,7 +128,8 @@ export function useWindowedRows(input: {
       if (before.height === height && Math.abs(before.top - top) < 1) return;
       const { plan: drawn, sizes: held, gap } = latest.current;
       const next = windowPlan({ sizes: held, gap, top, height, overscan, pinned: [] });
-      if (before.height !== height || !covers(drawn, next))
+      // A window that still holds every row it needs (a list growing shorter) renders nothing.
+      if (!covers(drawn, next))
         setView((current) => ({ ...current, version: current.version + 1 }));
     };
     const schedule = () => {

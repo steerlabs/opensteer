@@ -23,19 +23,15 @@ const heightKey = "opensteer.sidebar-tabs-height";
 /**
  * What a frame must never show, found in the page so a frame loop can use it
  * too: a row in part at Tabs' top (but at its end, where its last row stands
- * whole at the panel's foot instead), or, Tabs being longer than its room,
- * any band between Tabs' list and its panel's foot (the list runs to it; a
- * row in part there is the cue there is more). Tasks scrolls freely, so a row
+ * whole over New tab instead), or, Tabs being longer than its room, any band
+ * between Tabs' list and New tab at its foot (the list runs to it; a row in
+ * part there is the cue there is more). Tasks scrolls freely, so a row
  * in part at its edges is no fault.
  */
 const partsScript = `globalThis.__splitParts = () => {
   const parts = [];
   const panel = document.querySelector(".side-section--tabs");
-  const panelStyle = getComputedStyle(panel);
-  const footer =
-    panel.getBoundingClientRect().bottom -
-    parseFloat(panelStyle.borderBottomWidth) -
-    parseFloat(panelStyle.paddingBottom);
+  const footer = panel.querySelector(".side-new").getBoundingClientRect().top;
   const list = panel.querySelector(".side-list");
   if (list) {
     const end = list.scrollTop >= list.scrollHeight - list.clientHeight - 1;
@@ -200,9 +196,7 @@ async function layout(page: Page): Promise<Layout> {
       tabsTop: tabsBox.top,
       tabsHeight: tabsBox.height,
       tabsBand:
-        tabsBox.bottom -
-        parseFloat(tabsStyle.borderBottomWidth) -
-        parseFloat(tabsStyle.paddingBottom) -
+        tabs.querySelector<HTMLElement>(".side-new")!.getBoundingClientRect().top -
         tabs.querySelector<HTMLElement>(".side-list")!.getBoundingClientRect().bottom,
       tasksFloor: parseFloat(getComputedStyle(tasks).minHeight),
       tabsFloor: parseFloat(getComputedStyle(tabs).minHeight),
@@ -490,10 +484,13 @@ async function quiet(page: Page) {
   }
 }
 
-/** Loaded, the world's own motion stopped, and the lists fitted. */
-async function ready(page: Page, tasks = true) {
-  await page.locator(".side-section--tabs .side-list > li").first().waitFor();
-  if (tasks) await page.locator(".side-section--tasks .side-list > li").first().waitFor();
+/** Loaded, the world's own motion stopped, and the lists fitted. A first run has no rows yet. */
+async function ready(page: Page, rows = true) {
+  await page.locator(".side-section--tabs .side-new").waitFor();
+  if (rows) {
+    await page.locator(".side-section--tabs .side-list > li").first().waitFor();
+    await page.locator(".side-section--tasks .side-list > li").first().waitFor();
+  }
   // The world stops moving on its own, so every change is one a check makes.
   await page.evaluate(() =>
     (Reflect.get(window, "opensteerMock") as { scriptPlaces(): unknown }).scriptPlaces(),
@@ -560,6 +557,8 @@ function tabsStill(before: Layout, after: Layout, step: string) {
       top: [before.tabsTop, after.tabsTop],
       height: [before.tabsHeight, after.tabsHeight],
       whole: [before.tabs.whole, after.tabs.whole],
+      scrollTop: [before.tabs.scrollTop, after.tabs.scrollTop],
+      window: [before.tabs.window, after.tabs.window],
     },
     Math.abs(after.tabsTop - before.tabsTop) < 0.5 &&
       Math.abs(after.tabsHeight - before.tabsHeight) < 0.5 &&
@@ -568,13 +567,44 @@ function tabsStill(before: Layout, after: Layout, step: string) {
   );
 }
 
+/**
+ * Where New tab stands each frame while `action` opens or closes a tab after the last row: how
+ * far it moved in all, in how many frames it moved, its largest step in one, and any step against
+ * its way.
+ */
+async function footGlide(page: Page, action: () => Promise<void>) {
+  await page.evaluate(() => {
+    const foot = document.querySelector(".side-section--tabs .side-new")!;
+    const tops: number[] = [foot.getBoundingClientRect().top];
+    (globalThis as { __footTops?: number[] }).__footTops = tops;
+    const start = performance.now();
+    const frame = () => {
+      tops.push(foot.getBoundingClientRect().top);
+      if (performance.now() - start < 600) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  await action();
+  await page.waitForTimeout(700);
+  const tops = await page.evaluate(() => (globalThis as { __footTops?: number[] }).__footTops!);
+  const moved = tops[tops.length - 1]! - tops[0]!;
+  const way = Math.sign(moved);
+  const steps = tops.slice(1).map((top, index) => top - tops[index]!);
+  return {
+    moved,
+    steps: steps.filter((step) => Math.abs(step) > 0.1).length,
+    largest: Math.max(...steps.map(Math.abs)),
+    backward: Math.max(0, ...steps.map((step) => -step * way)),
+  };
+}
+
 /** Rows shown in part where none may be, or a band under Tabs' list, as a check would report them. */
 function noParts(state: Layout, step: string) {
   expectThat({ step, tabs: state.tabs }, state.tabs.parts === 0, `${step}: a row shows in part`);
   expectThat(
     { step, band: state.tabsBand, overflows: state.tabs.overflows },
     !state.tabs.overflows || Math.abs(state.tabsBand) < 0.5,
-    `${step}: Tabs' list stops short of its panel's foot`,
+    `${step}: Tabs' list stops short of New tab`,
   );
   expectThat(
     { step, unused: state.unused },
@@ -605,7 +635,8 @@ try {
       await shot(page, "01-default.png");
       expectThat(
         { state, pitch },
-        state.stored === null && Math.abs(state.tabsHeight - (pitch[0] + 6 * pitch[1])) < 0.5,
+        // Six rows of tabs, and New tab under them.
+        state.stored === null && Math.abs(state.tabsHeight - (pitch[0] + 7 * pitch[1])) < 0.5,
         "Tabs did not open at its default height",
       );
       expectThat(
@@ -1057,13 +1088,42 @@ try {
     },
   );
 
-  await check("Tabs' + by the line still opens a new tab", async () => {
-    await page.getByRole("button", { name: "New tab", exact: true }).first().click();
+  await check("New tab at Tabs' foot opens a new tab", async () => {
+    // Tabs is longer than its room here: New tab stays at its foot whichever rows are in view.
+    const foot = (where: "top" | "end") =>
+      page.locator(".side-section--tabs").evaluate(async (panel, where) => {
+        const list = panel.querySelector<HTMLElement>(".side-list")!;
+        list.scrollTop = where === "top" ? 0 : list.scrollHeight;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const style = getComputedStyle(panel);
+        return {
+          top: panel.querySelector(".side-new")!.getBoundingClientRect().top,
+          bottom: panel.querySelector(".side-new")!.getBoundingClientRect().bottom,
+          panelFoot:
+            panel.getBoundingClientRect().bottom -
+            parseFloat(style.borderBottomWidth) -
+            parseFloat(style.paddingBottom),
+          overflows: list.scrollHeight > list.clientHeight + 1,
+        };
+      }, where);
+    const end = await foot("end");
+    const top = await foot("top");
+    expectThat(
+      { top, end },
+      top.overflows &&
+        Math.abs(top.top - end.top) < 0.5 &&
+        Math.abs(top.bottom - top.panelFoot) < 1,
+      "New tab left Tabs' foot as the list scrolled",
+    );
+    await page.locator(".side-section--tabs .side-new__main").click();
     // Its close button shows while the row is hovered.
     await page.locator(".side-tab--start").hover();
     await page.getByRole("button", { name: "Close New tab", exact: true }).click();
     await page.locator(".side-tab--start").waitFor({ state: "detached" });
-    return { opened: true };
+    // Pointing at the row scrolled the list to its end; the checks after start from its top.
+    await foot("top");
+    await settle(page);
+    return { top, end };
   });
 
   await check(
@@ -1168,8 +1228,59 @@ try {
         "Tabs did not shrink with the line",
       );
       keptAsShown(shrunk, "shrunk");
+      // Every row fits: New tab trails the last one, and glides a row down and back as a tab
+      // opens after it and closes, never jumping.
+      const trailing = () =>
+        fitted.page.locator(".side-section--tabs").evaluate((panel) => ({
+          gap:
+            panel.querySelector(".side-new")!.getBoundingClientRect().top -
+            panel.querySelector(".side-list")!.getBoundingClientRect().bottom,
+          room:
+            panel.getBoundingClientRect().bottom -
+            panel.querySelector(".side-new")!.getBoundingClientRect().bottom,
+        }));
+      const trails = await trailing();
+      expectThat(
+        trails,
+        Math.abs(trails.gap) < 0.5 && trails.room > 40,
+        "New tab does not trail the last tab",
+      );
+      const opened = await footGlide(fitted.page, () =>
+        fitted.page.locator(".side-section--tabs .side-new__main").click(),
+      );
+      // How far New tab moves for a tab opened or closed over it: a row, and the gap before it
+      // when it has one.
+      const row = await fitted.page
+        .locator(".side-tab--start")
+        .evaluate((start) => start.getBoundingClientRect().height);
+      await fitted.page.locator(".side-tab--start").hover();
+      const closed = await footGlide(fitted.page, () =>
+        fitted.page.getByRole("button", { name: "Close New tab", exact: true }).click(),
+      );
+      for (const [name, glide, way] of [
+        ["opening", opened, 1],
+        ["closing", closed, -1],
+      ] as const)
+        expectThat(
+          { name, glide },
+          glide.moved * way >= row - 0.5 &&
+            glide.moved * way <= row + 1.5 &&
+            glide.steps >= 4 &&
+            glide.largest < row * 0.6 &&
+            glide.backward < 0.5,
+          `New tab jumped instead of gliding on ${name} a tab`,
+        );
+      const back = await trailing();
+      expectThat(back, Math.abs(back.gap) < 0.5, "New tab did not settle under the last tab");
       expectThat({ errors: fitted.errors }, fitted.errors.length === 0, "page errors");
-      return { from: state.tabsHeight, grown: grown.tabsHeight, shrunk: shrunk.tabsHeight };
+      return {
+        from: state.tabsHeight,
+        grown: grown.tabsHeight,
+        shrunk: shrunk.tabsHeight,
+        row,
+        opened,
+        closed,
+      };
     } finally {
       await fitted.context.close();
     }

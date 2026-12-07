@@ -1062,6 +1062,8 @@ export type RunAttempt = z.infer<typeof RunAttemptSchema>;
 const executionNodeShape = {
   /** Its engine can stop it without stopping the Run. */
   stopSupported: z.boolean().optional(),
+  /** A background command the agent waits on; absent or false for anything else. */
+  awaited: z.boolean().optional(),
   /** A stop was asked for and has not ended it yet. */
   stopping: z.boolean().optional(),
   attemptId: RunAttemptIdSchema,

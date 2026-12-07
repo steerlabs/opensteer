@@ -90,6 +90,7 @@ export async function finalizeRunTransaction(
       "runs.activationInputId",
       "runs.harnessInstanceId",
       "runs.id",
+      "runs.maintenance",
       "runs.providerSessionId",
       "runs.replyTarget",
       "runs.requestedBy",
@@ -560,6 +561,7 @@ async function finalizeRunOutcome(
     | "bindingGeneration"
     | "activationInputId"
     | "id"
+    | "maintenance"
     | "providerSessionId"
     | "replyTarget"
     | "requestedBy"
@@ -810,6 +812,7 @@ async function finalizeRunOutcome(
     })
     .where("id", "=", run.id)
     .executeTakeFirstOrThrow();
+  if (!run.maintenance) mutation?.ownWorkChanged(run.threadId);
   if (input.status === "failed" && input.failure?.code === runTerminationUnprovenCode) {
     await transaction
       .updateTable("threads")

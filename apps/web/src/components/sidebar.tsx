@@ -225,6 +225,7 @@ export function Sidebar({
   );
   const toast = useToast();
   const tabsList = useRef<HTMLUListElement | null>(null);
+  const newTabRow = useRef<HTMLDivElement | null>(null);
   const motion = useRef<RowMotion | null>(null);
   const announcer = useRef<HTMLParagraphElement | null>(null);
   const sort = useTabSort({
@@ -582,7 +583,7 @@ export function Sidebar({
           ? row.group.groupId
           : `${row.group.groupId}:${row.tabIds.join(",")}`,
     ),
-    startPageOpen ? "start" : "new",
+    startPageOpen ? "start" : "",
   ].join("|");
   const newTab = () => {
     onCloseMobile();
@@ -656,18 +657,11 @@ export function Sidebar({
       for (const tabId of tabIds)
         entry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
   }
-  entry(startPageOpen ? "start" : "new", rowSize, () =>
-    startPageOpen ? (
+  // The open start page is a tab like the rest, last in the list, until it shows a place.
+  if (startPageOpen)
+    entry("start", rowSize, () => (
       <li className="side-tab side-tab--start is-active" data-motion-key="start" key="start">
-        <button
-          aria-current="true"
-          className="side-tab__main"
-          onClick={() => {
-            onCloseMobile();
-            newTab();
-          }}
-          type="button"
-        >
+        <button aria-current="true" className="side-tab__main" onClick={newTab} type="button">
           <span aria-hidden className="place-mark place-mark--glyph">
             <Icon name="plus" />
           </span>
@@ -683,15 +677,7 @@ export function Sidebar({
           <Icon name="close" />
         </button>
       </li>
-    ) : (
-      <li className="side-new" data-motion-key="new" key="new">
-        <button className="side-new__main" onClick={newTab} type="button">
-          <Icon name="plus" />
-          <span>New tab</span>
-        </button>
-      </li>
-    ),
-  );
+    ));
 
   return (
     <nav
@@ -919,21 +905,11 @@ export function Sidebar({
               onChange={filterTabs}
               value={filter}
             />
-            {tabCount > 0 ? (
-              <button
-                aria-label="New tab"
-                className="icon-btn icon-btn--small side-head__action"
-                onClick={newTab}
-                title={desktopWindowChrome ? "New tab · ⌘T" : "New tab"}
-                type="button"
-              >
-                <Icon name="plus" />
-              </button>
-            ) : null}
           </div>
           <SideList labelledBy="sidebar-tabs" listRef={tabsList}>
             <RowMotion
               lifted={sort.lift !== null}
+              foot={newTabRow}
               list={tabsList}
               ref={motion}
               signature={motionSignature}
@@ -947,11 +923,28 @@ export function Sidebar({
                   editingGroup ?? "",
                   "filter-empty",
                   "syncing",
-                  startPageOpen ? "start" : "new",
+                  "start",
                 ]}
               />
             </RowMotion>
           </SideList>
+          {/* New tab trails the last tab, and stays at Tabs' foot once the list scrolls. */}
+          <div className="side-new" ref={newTabRow}>
+            <button
+              aria-keyshortcuts={desktopWindowChrome ? "Meta+T" : undefined}
+              className="side-new__main"
+              onClick={newTab}
+              type="button"
+            >
+              <Icon name="plus" />
+              <span>New tab</span>
+              {desktopWindowChrome ? (
+                <kbd aria-hidden className="side-new__keys">
+                  ⌘T
+                </kbd>
+              ) : null}
+            </button>
+          </div>
           <p aria-live="polite" className="visually-hidden" ref={announcer} />
           <RowTip root={sidebarRef} />
         </section>
@@ -1155,7 +1148,7 @@ const TaskRowItem = memo(function TaskRowItem({
     `side-task--${row.tone}`,
     open ? (work ? "is-open" : "is-filled") : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
-    needsYou || origin ? "has-ask" : "",
+    needsYou || origin || row.workLine ? "has-ask" : "",
   ];
   const words = taskStateWords(row.tone);
   const mainRef = useRef<HTMLAnchorElement | null>(null);
@@ -1166,7 +1159,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const label = [
     row.unread && row.tone !== "needs-you" ? `${row.title}, unread` : row.title,
     origin ? isolatedPlainSentence(origin) : null,
-    words ? `${words}${needsYou && ask ? `: ${ask}` : ""}` : null,
+    needsYou && ask ? `${words}: ${ask}` : (row.workLine ?? words),
     unsent ? "unsent draft" : null,
   ]
     .filter(Boolean)
@@ -1227,8 +1220,17 @@ const TaskRowItem = memo(function TaskRowItem({
             <span className="side-task__title">{row.title}</span>
             <TaskOriginLine parts={origin} />
             {needsYou ? <span className="side-task__ask">{ask}</span> : null}
+            {row.workLine && row.workLine !== ask ? (
+              <span className="side-task__work">{row.workLine}</span>
+            ) : null}
           </span>
           {unsent ? <UnsentMark /> : null}
+          {row.badge ? (
+            <span aria-hidden="true" className="side-task__work-count">
+              <Icon name="users" />
+              {row.badge}
+            </span>
+          ) : null}
           <TaskState state={row.tone} unread={row.unread} />
         </Link>
       )}

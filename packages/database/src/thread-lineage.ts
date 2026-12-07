@@ -5,6 +5,7 @@ import {
   type ThreadId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { runLiveAssignment } from "./work-predicates.js";
 import type { DatabaseSchema } from "./schema.js";
 
 /**
@@ -54,10 +55,10 @@ export async function descendsByParentLink(
 
 /**
  * What is above `threadId` in delegation. Above a Thread are the task it is placed in and the
- * delegator of its open delegation (a Thread has at most one open at a time): usually the same
+ * delegator of the assignment it is serving: usually the same
  * Thread, two when a task inside one task is working for another, and the delegator alone for a
  * task at the top. `threadIds` is each Thread once, nearest first, never the Thread itself;
- * `runIds` the Runs whose open delegations lead up from it; `depth` the longest way up.
+ * `runIds` the Runs whose delegations lead up from it; `depth` the longest way up.
  */
 export async function delegationAbove(
   database: Kysely<DatabaseSchema>,
@@ -84,7 +85,7 @@ export async function delegationAbove(
           select t.parent_thread_id as id, null::text as run_id
           union all
           select d.parent_thread_id, d.parent_run_id::text from delegations d
-          where d.child_thread_id = t.id and d.status = 'open'
+          where d.child_thread_id = t.id and ${runLiveAssignment("d")}
         ) up where up.id is not null group by up.id
       ) next
       where not a.cycle and a.depth < 64

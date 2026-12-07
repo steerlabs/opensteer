@@ -390,12 +390,12 @@ describe("the command rule, generated from the table", () => {
       b: nowInStepA("b"),
       c: nowInStepA("c"),
       d: nowInStepA("d"),
-      // b is 19, not the data file's first 22: creating (D1), changing (D0a), or removing secrets
+      // b's 20 includes task Stop. Creating (D1), changing (D0a), or removing secrets
       // on (B1, destroy) an automation needs Full access. a and c each count making a browser
       // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). a and
       // c each count sharing an app by link and ending its sharing (`app.access.grant`, `.revoke`),
       // plus cloud hosting (`app.host.deploy`, `.cancel`, `.remove`).
-    }).toEqual({ a: 58, b: 19, c: 53, d: 24 });
+    }).toEqual({ a: 59, b: 20, c: 54, d: 25 });
   });
 });
 

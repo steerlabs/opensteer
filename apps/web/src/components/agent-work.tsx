@@ -57,7 +57,7 @@ export function useSessionTask(hostClient: HostClient, threadId: string): Sessio
   if (!thread) return null;
   const slot = sessionSlotFromHome(thread.externalWork, operations);
   return sessionTaskView({
-    thread: { status: thread.status, agentSessionId: thread.agentSessionId ?? null },
+    thread,
     slot,
     acting,
   });
