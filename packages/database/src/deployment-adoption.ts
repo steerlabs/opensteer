@@ -134,103 +134,125 @@ const movedMessage =
   "Opensteer moved to another computer while this was in progress. Whether it finished is unknown; something it started may still be running on its old computer.";
 
 /**
- * Completes an adoption in one transaction, after the archive's database is restored and
- * migrated: this computer becomes the Deployment's Host, whatever the old computer had in flight
- * settles as unknown, the old main computer becomes an ordinary device, and the marker goes. The
- * Host then starts through the unchanged `ensureDeployment` check.
+ * Completes an adoption after the archive's database is restored and migrated: whatever the old
+ * computer had in flight settles as unknown, the old main computer becomes an ordinary device,
+ * this computer becomes the Deployment's Host, and the marker goes. Each step is its own
+ * transaction in the database's lock order, as a Host restart settles; the marker stays until
+ * the last one, so no Host starts on a database any step left unfinished. The Host then starts
+ * through the unchanged `ensureDeployment` check.
  */
 export async function completeDeploymentAdoption(
   database: Kysely<DatabaseSchema>,
   input: DeploymentAdoptionInput,
   now = new Date(),
 ): Promise<DeploymentAdoptionReport> {
+  await withDatabaseTransaction(database, (transaction) => adoptedDeployment(transaction, input));
+  const settled = await settleInFlightWork(database, input, now);
   return withDatabaseTransaction(database, async (transaction) => {
-    if (!(await deploymentAdoptionUnfinished(transaction)))
-      throw new OpensteerError({ code: "conflict", message: "No adoption is in progress here" });
-    await sql`select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))`.execute(
-      transaction,
-    );
-    const deployment = await transaction
-      .selectFrom("deployments")
-      .selectAll()
-      .where("singletonKey", "=", "primary")
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    if (
-      !deployment ||
-      deployment.id !== input.deploymentId ||
-      deployment.activeHostInstanceId !== input.source.hostInstanceId ||
-      deployment.epoch !== input.source.epoch
-    )
-      throw new OpensteerError({
-        code: "conflict",
-        message: "The restored database does not match the archive's manifest",
-      });
-    if (input.source.hostInstanceId === input.target.hostInstanceId)
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This computer's Host instance is the one the archive came from",
-      });
-    const epoch = deployment.epoch + 1;
-    await transaction
-      .insertInto("deploymentPredecessors")
-      .values({
-        hostInstanceId: input.source.hostInstanceId,
-        epoch: deployment.epoch,
-        verificationKeys: jsonValue(input.source.verificationKeys),
-        supersededAt: now,
-      })
-      .execute();
-    await transaction
-      .updateTable("deployments")
-      .set({
-        activeHostInstanceId: input.target.hostInstanceId,
-        canonicalOrigin: input.target.canonicalOrigin,
-        deploymentShape: jsonValue(input.target.deploymentShape),
-        epoch,
-        lifecycle: "active",
-        updatedAt: now,
-      })
-      .where("id", "=", deployment.id)
-      .execute();
-
-    const settled = await settleInFlightWork(transaction, input, now);
-    const computers = await rebindMainComputer(transaction, input, now);
+    let rebound: Omit<DeploymentAdoptionReport, keyof typeof settled> | undefined;
+    // The Personal mutation fence first, as in every Personal write, then the identity lock.
+    await repairPersonalStateInMigration(transaction, async () => {
+      await sql`select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))`.execute(
+        transaction,
+      );
+      const deployment = await adoptedDeployment(transaction, input);
+      const computers = await rebindMainComputer(transaction, input, now);
+      const epoch = deployment.epoch + 1;
+      await transaction
+        .updateTable("deployments")
+        .set({
+          activeHostInstanceId: input.target.hostInstanceId,
+          canonicalOrigin: input.target.canonicalOrigin,
+          deploymentShape: jsonValue(input.target.deploymentShape),
+          epoch,
+          lifecycle: "active",
+          updatedAt: now,
+        })
+        .where("id", "=", deployment.id)
+        .execute();
+      await transaction
+        .insertInto("deploymentPredecessors")
+        .values({
+          hostInstanceId: input.source.hostInstanceId,
+          epoch: deployment.epoch,
+          verificationKeys: jsonValue(input.source.verificationKeys),
+          supersededAt: now,
+        })
+        .execute();
+      rebound = { epoch, ...computers };
+    });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
-    return { epoch, ...settled, ...computers };
+    return { ...settled, ...rebound! };
   });
 }
 
-async function settleInFlightWork(
+/** The restored Deployment, still the archive's and still mid-adoption. */
+async function adoptedDeployment(
   transaction: Transaction<DatabaseSchema>,
+  input: DeploymentAdoptionInput,
+) {
+  if (!(await deploymentAdoptionUnfinished(transaction)))
+    throw new OpensteerError({ code: "conflict", message: "No adoption is in progress here" });
+  const deployment = await transaction
+    .selectFrom("deployments")
+    .selectAll()
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirst();
+  if (
+    !deployment ||
+    deployment.id !== input.deploymentId ||
+    deployment.activeHostInstanceId !== input.source.hostInstanceId ||
+    deployment.epoch !== input.source.epoch
+  )
+    throw new OpensteerError({
+      code: "conflict",
+      message: "The restored database does not match the archive's manifest",
+    });
+  if (input.source.hostInstanceId === input.target.hostInstanceId)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "This computer's Host instance is the one the archive came from",
+    });
+  return deployment;
+}
+
+/** One settlement step: its own transaction, under the Personal mutation fence. */
+function settlementStep(database: Kysely<DatabaseSchema>) {
+  return <Result>(work: (transaction: Transaction<DatabaseSchema>) => Promise<Result>) =>
+    withDatabaseTransaction(database, async (transaction) => {
+      let result: { value: Result } | undefined;
+      await repairPersonalStateInMigration(transaction, async () => {
+        result = { value: await work(transaction) };
+      });
+      return result!.value;
+    });
+}
+
+async function settleInFlightWork(
+  database: Kysely<DatabaseSchema>,
   input: DeploymentAdoptionInput,
   now: Date,
 ) {
+  const step = settlementStep(database);
   const unknown = { code: "outcome_unknown", message: movedMessage };
-  let runsSettledUnknown = 0;
-  let commandsSettledUnknown = 0;
-  let occurrencesSettledUnknown = 0;
-  let occurrencesCanceled = 0;
-  let operationsSettledUnknown = 0;
-  const automationsSkipped: TriggerId[] = [];
-  await repairPersonalStateInMigration(transaction, async () => {
-    // A Run the old computer was running, or (from a backup) may have started since: it ends
-    // with an unproven stop, which holds its task until its computer proves the stop.
-    const runs = await transaction
-      .selectFrom("runs")
-      .select(["id", "status", "executeClaimState"])
-      .where((eb) =>
-        input.kind === "restore"
-          ? eb.or([
-              eb("status", "in", ["starting", "running", "waiting"]),
-              eb.and([eb("status", "=", "queued"), eb("executeClaimState", "=", "claimed")]),
-            ])
-          : eb("status", "in", ["starting", "running", "waiting"]),
-      )
-      .orderBy("id")
-      .execute();
-    for (const run of runs) {
-      await finalizeRunTransaction(transaction, {
+  // A Run the old computer was running, or (from a backup) may have started since: it ends
+  // with an unproven stop, which holds its task until its computer proves the stop.
+  const runs = await database
+    .selectFrom("runs")
+    .select("id")
+    .where((eb) =>
+      input.kind === "restore"
+        ? eb.or([
+            eb("status", "in", ["starting", "running", "waiting"]),
+            eb.and([eb("status", "=", "queued"), eb("executeClaimState", "=", "claimed")]),
+          ])
+        : eb("status", "in", ["starting", "running", "waiting"]),
+    )
+    .orderBy("id")
+    .execute();
+  for (const run of runs)
+    await step((transaction) =>
+      finalizeRunTransaction(transaction, {
         completedAt: now,
         failure: {
           code: runTerminationUnprovenCode,
@@ -244,24 +266,18 @@ async function settleInFlightWork(
         runId: run.id,
         source: "host",
         status: "failed",
-      });
-      runsSettledUnknown += 1;
-    }
+      }),
+    );
 
-    // An automation's firing the old computer was running.
-    const running = await transaction
-      .selectFrom("triggerOccurrences")
-      .select(["id", "commandId", "triggerId"])
-      .where("status", "=", "running")
-      .orderBy("id")
-      .execute();
-    for (const occurrence of running) {
-      await transaction
-        .updateTable("commands")
-        .set({ lastError: jsonValue(unknown), status: "unknown", updatedAt: now })
-        .where("id", "=", occurrence.commandId)
-        .where("status", "in", ["pending", "dispatched"])
-        .execute();
+  // An automation's firing the old computer was running.
+  const running = await database
+    .selectFrom("triggerOccurrences")
+    .select(["id", "commandId", "triggerId"])
+    .where("status", "=", "running")
+    .orderBy("id")
+    .execute();
+  for (const occurrence of running)
+    await step(async (transaction) => {
       await transaction
         .updateTable("triggerOccurrences")
         .set({
@@ -273,24 +289,30 @@ async function settleInFlightWork(
         })
         .where("id", "=", occurrence.id)
         .execute();
+      await transaction
+        .updateTable("commands")
+        .set({ lastError: jsonValue(unknown), status: "unknown", updatedAt: now })
+        .where("id", "=", occurrence.commandId)
+        .where("status", "in", ["pending", "dispatched"])
+        .execute();
       await recordAutomationFailure(transaction, {
         detail: movedMessage,
         occurrenceId: occurrence.id,
         reason: "started-unknown",
         triggerId: occurrence.triggerId,
       });
-      occurrencesSettledUnknown += 1;
-    }
+    });
 
-    // Controls the old Host sent and never heard back about. A steer is settled the way a Host
-    // restart settles one; the rest stay unknown and are never sent again.
-    const dispatched = await transaction
-      .selectFrom("commands")
-      .select(["id", "type"])
-      .where("status", "=", "dispatched")
-      .orderBy("id")
-      .execute();
-    for (const command of dispatched) {
+  // Controls the old Host sent and never heard back about. A steer is settled the way a Host
+  // restart settles one; the rest stay unknown and are never sent again.
+  const dispatched = await database
+    .selectFrom("commands")
+    .select(["id", "type"])
+    .where("status", "=", "dispatched")
+    .orderBy("id")
+    .execute();
+  for (const command of dispatched)
+    await step(async (transaction) => {
       if (command.type === "run.steer")
         await markSteerUnknown(transaction, command.id, movedMessage);
       else
@@ -300,45 +322,48 @@ async function settleInFlightWork(
           .where("id", "=", command.id)
           .where("status", "=", "dispatched")
           .execute();
-      commandsSettledUnknown += 1;
-    }
+    });
 
-    operationsSettledUnknown = await settleOrphanedAgentOperations(transaction, new Set());
+  const operationsSettledUnknown = await step((transaction) =>
+    settleOrphanedAgentOperations(transaction, new Set()),
+  );
 
-    if (input.kind === "restore") {
-      // A backup's waiting firings may have run on the old computer since: none runs again.
-      const pending = await transaction
-        .selectFrom("triggerOccurrences")
-        .select(["id", "commandId", "triggerId"])
-        .where("status", "=", "pending")
-        .orderBy("id")
-        .execute();
-      const canceled = { code: "restored_from_backup", message: movedMessage };
-      for (const occurrence of pending) {
+  let occurrencesCanceled = 0;
+  const automationsSkipped: TriggerId[] = [];
+  if (input.kind === "restore") {
+    // A backup's waiting firings may have run on the old computer since: none runs again.
+    const pending = await database
+      .selectFrom("triggerOccurrences")
+      .select(["id", "commandId"])
+      .where("status", "=", "pending")
+      .orderBy("id")
+      .execute();
+    const canceled = { code: "restored_from_backup", message: movedMessage };
+    for (const occurrence of pending)
+      await step(async (transaction) => {
+        await transaction
+          .updateTable("triggerOccurrences")
+          .set({ completedAt: now, error: jsonValue(canceled), status: "canceled", updatedAt: now })
+          .where("id", "=", occurrence.id)
+          .execute();
         await transaction
           .updateTable("commands")
           .set({ lastError: jsonValue(canceled), status: "failed", updatedAt: now })
           .where("id", "=", occurrence.commandId)
           .where("status", "=", "pending")
           .execute();
-        await transaction
-          .updateTable("triggerOccurrences")
-          .set({ completedAt: now, error: jsonValue(canceled), status: "canceled", updatedAt: now })
-          .where("id", "=", occurrence.id)
-          .execute();
-        occurrencesCanceled += 1;
-      }
-      automationsSkipped.push(
-        ...(await skipMissedSchedules(transaction, input.archiveCreatedAt, now)),
-      );
-    }
-  });
-  const commandAttemptsSettledUnknown = (await recoverCommandAttempts(transaction)).recovered;
-  const shellSessionsEnded = await endAllOpenShellSessions(transaction, "host-shutdown");
+      });
+    occurrencesCanceled = pending.length;
+    automationsSkipped.push(...(await skipMissedSchedules(step, input.archiveCreatedAt, now)));
+  }
+  const commandAttemptsSettledUnknown = (await step(recoverCommandAttempts)).recovered;
+  const shellSessionsEnded = await step((transaction) =>
+    endAllOpenShellSessions(transaction, "host-shutdown"),
+  );
   return {
-    runsSettledUnknown,
-    commandsSettledUnknown,
-    occurrencesSettledUnknown,
+    runsSettledUnknown: runs.length,
+    commandsSettledUnknown: dispatched.length,
+    occurrencesSettledUnknown: running.length,
     occurrencesCanceled,
     operationsSettledUnknown,
     commandAttemptsSettledUnknown,
@@ -352,33 +377,37 @@ async function settleInFlightWork(
  * occurrence, and says once that it skipped what it missed.
  */
 async function skipMissedSchedules(
-  transaction: Transaction<DatabaseSchema>,
+  step: ReturnType<typeof settlementStep>,
   since: Date,
   now: Date,
 ): Promise<TriggerId[]> {
-  const due = await transaction
-    .selectFrom("triggers")
-    .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
-    .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
-    .where("triggers.kind", "=", "schedule")
-    .where("triggers.status", "=", "active")
-    .where("triggers.nextFireAt", "<=", now)
-    .orderBy("triggers.id")
-    .execute();
   const skipped: TriggerId[] = [];
+  const due = await step((transaction) =>
+    transaction
+      .selectFrom("triggers")
+      .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
+      .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
+      .where("triggers.kind", "=", "schedule")
+      .where("triggers.status", "=", "active")
+      .where("triggers.nextFireAt", "<=", now)
+      .orderBy("triggers.id")
+      .execute(),
+  );
   for (const trigger of due) {
     const source = TriggerSourceSchema.parse(trigger.source);
     if (source.kind !== "schedule") continue;
     const next = resumedScheduleFireAt(source.schedule, now);
-    await transaction
-      .updateTable("triggers")
-      .set({ nextFireAt: next, updatedAt: now })
-      .where("id", "=", trigger.id)
-      .execute();
-    await recordAutomationFailure(transaction, {
-      detail: `Opensteer was restored from a backup made ${since.toISOString()}. Runs due from ${trigger.nextFireAt!.toISOString()} until ${now.toISOString()} were skipped, not caught up; ${next ? `it runs next at ${next.toISOString()}` : "it has no later run"}.`,
-      reason: "skipped-after-restore",
-      triggerId: trigger.id,
+    await step(async (transaction) => {
+      await transaction
+        .updateTable("triggers")
+        .set({ nextFireAt: next, updatedAt: now })
+        .where("id", "=", trigger.id)
+        .execute();
+      await recordAutomationFailure(transaction, {
+        detail: `Opensteer was restored from a backup made ${since.toISOString()}. Runs due from ${trigger.nextFireAt!.toISOString()} until ${now.toISOString()} were skipped, not caught up; ${next ? `it runs next at ${next.toISOString()}` : "it has no later run"}.`,
+        reason: "skipped-after-restore",
+        triggerId: trigger.id,
+      });
     });
     skipped.push(trigger.id);
   }
@@ -390,65 +419,20 @@ async function skipMissedSchedules(
  * and history and is an ordinary computer of the owner's, so it can connect again as a device.
  * This computer's Runner enrolls as the main one when the Host starts, unless it already is a
  * device of this Opensteer (`promoteRunnerId`), in which case that Runner becomes the main one.
+ * Its writes go table by table in the database's lock order.
  */
 async function rebindMainComputer(
   transaction: Transaction<DatabaseSchema>,
   input: DeploymentAdoptionInput,
   now: Date,
 ) {
+  // The Agent home moves to the new main computer once its Runner reports where it is.
   const settings = await transaction
-    .selectFrom("personalSettings")
-    .select(["ownerId"])
+    .updateTable("personalSettings")
+    .set({ agentHomeRebind: true })
     .where("singletonKey", "=", "personal")
-    .forNoKeyUpdate()
+    .returning("ownerId")
     .executeTakeFirst();
-  const mains = await transaction
-    .selectFrom("runners")
-    .selectAll()
-    .where("kind", "=", "main")
-    .where("ownerKind", "=", "deployment")
-    .orderBy("id")
-    .forNoKeyUpdate()
-    .execute();
-  if (mains.length > 0 && !settings)
-    throw new OpensteerError({
-      code: "conflict",
-      message: "The archive has a main computer but no owner to give it to",
-    });
-  for (const main of mains) {
-    const demoted = {
-      kind: "local" as const,
-      ownerKind: "user" as const,
-      ownerUserId: settings!.ownerId,
-    };
-    await transaction
-      .updateTable("runners")
-      .set({ ...demoted, updatedAt: now })
-      .where("id", "=", main.id)
-      .execute();
-    await transaction
-      .updateTable("executionEnvironments")
-      .set({ kind: "local" })
-      .where("runnerId", "=", main.id)
-      .execute();
-    const device = classifySelfDevice({ ...main, ...demoted });
-    await transaction
-      .updateTable("devices")
-      .set({
-        ownerKind: "user",
-        ownerUserId: settings!.ownerId,
-        kind: device.kind,
-        updatedAt: now,
-      })
-      .where("id", "in", (eb) =>
-        eb
-          .selectFrom("deviceDrivers")
-          .select("deviceId")
-          .where("runnerId", "=", main.id)
-          .where("role", "=", "self"),
-      )
-      .execute();
-  }
   // The new main computer enrolls as an initial one: the old main enrollments, spent or not, must
   // not answer for it.
   await transaction
@@ -461,53 +445,103 @@ async function rebindMainComputer(
     .where("ownerKind", "=", "deployment")
     .execute();
 
+  const runners = await transaction
+    .selectFrom("runners")
+    .selectAll()
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("kind", "=", "main"), eb("ownerKind", "=", "deployment")]),
+        ...(input.promoteRunnerId ? [eb("id", "=", input.promoteRunnerId)] : []),
+      ]),
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const mains = runners.filter(
+    (runner) => runner.kind === "main" && runner.ownerKind === "deployment",
+  );
+  if (mains.length > 0 && !settings)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "The archive has a main computer but no owner to give it to",
+    });
   const environment = await transaction
     .selectFrom("executionEnvironments")
     .select(["id", "runnerId"])
     .where("id", "=", input.target.environmentId)
     .executeTakeFirst();
-  let promotedRunnerId: RunnerId | null = null;
+  const promote = input.promoteRunnerId
+    ? runners.find((runner) => runner.id === input.promoteRunnerId)
+    : undefined;
   if (input.promoteRunnerId) {
-    const runner = await transaction
-      .selectFrom("runners")
-      .selectAll()
-      .where("id", "=", input.promoteRunnerId)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
     if (
-      !runner ||
-      runner.revokedAt !== null ||
-      runner.ephemeral ||
-      runner.ownerKind !== "user" ||
-      runner.ownerUserId !== settings?.ownerId ||
-      !runner.allowedModules.includes("agents")
+      !promote ||
+      promote.revokedAt !== null ||
+      promote.ephemeral ||
+      promote.ownerKind !== "user" ||
+      promote.ownerUserId !== settings?.ownerId ||
+      !promote.allowedModules.includes("agents")
     )
       throw new OpensteerError({
         code: "conflict",
         message: "That computer is not one of the owner's computers that can become the main one",
       });
-    if (environment?.runnerId !== runner.id)
+    if (environment?.runnerId !== promote.id)
       throw new OpensteerError({
         code: "conflict",
         message: "This computer's configured environment is not the promoted computer's own",
       });
-    const promoted = { kind: "main" as const, ownerKind: "deployment" as const, ownerUserId: null };
+  } else if (environment) {
+    throw new OpensteerError({
+      code: "conflict",
+      message:
+        "This computer's configured environment already belongs to a computer of this Opensteer",
+    });
+  }
+
+  const changes = [
+    ...mains.map((runner) => ({
+      runner,
+      to: { kind: "local" as const, ownerKind: "user" as const, ownerUserId: settings!.ownerId },
+    })),
+    ...(promote
+      ? [
+          {
+            runner: promote,
+            to: { kind: "main" as const, ownerKind: "deployment" as const, ownerUserId: null },
+          },
+        ]
+      : []),
+  ];
+  for (const { runner, to } of changes)
     await transaction
       .updateTable("runners")
-      .set({ ...promoted, updatedAt: now })
+      .set({ ...to, updatedAt: now })
       .where("id", "=", runner.id)
       .execute();
+  // Each table's rows are taken in id order before they change.
+  const changedRunnerIds = changes.map(({ runner }) => runner.id);
+  if (changedRunnerIds.length > 0)
     await transaction
-      .updateTable("executionEnvironments")
-      .set({ kind: "main" })
-      .where("runnerId", "=", runner.id)
+      .selectFrom("devices")
+      .select("id")
+      .where("id", "in", (eb) =>
+        eb
+          .selectFrom("deviceDrivers")
+          .select("deviceId")
+          .where("runnerId", "in", changedRunnerIds)
+          .where("role", "=", "self"),
+      )
+      .orderBy("id")
+      .forNoKeyUpdate()
       .execute();
+  for (const { runner, to } of changes)
     await transaction
       .updateTable("devices")
       .set({
-        ownerKind: "deployment",
-        ownerUserId: null,
-        kind: classifySelfDevice({ ...runner, ...promoted }).kind,
+        ownerKind: to.ownerKind,
+        ownerUserId: to.ownerUserId,
+        kind: classifySelfDevice({ ...runner, ...to }).kind,
         updatedAt: now,
       })
       .where("id", "in", (eb) =>
@@ -518,21 +552,24 @@ async function rebindMainComputer(
           .where("role", "=", "self"),
       )
       .execute();
-    promotedRunnerId = runner.id;
-  } else if (environment) {
-    throw new OpensteerError({
-      code: "conflict",
-      message:
-        "This computer's configured environment already belongs to a computer of this Opensteer",
-    });
-  }
-  // The Agent home moves to the new main computer once its Runner reports where it is.
-  await transaction
-    .updateTable("personalSettings")
-    .set({ agentHomeRebind: true })
-    .where("singletonKey", "=", "personal")
-    .execute();
-  return { formerMainRunnerIds: mains.map((main) => main.id), promotedRunnerId };
+  if (changedRunnerIds.length > 0)
+    await transaction
+      .selectFrom("executionEnvironments")
+      .select("id")
+      .where("runnerId", "in", changedRunnerIds)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+  for (const { runner, to } of changes)
+    await transaction
+      .updateTable("executionEnvironments")
+      .set({ kind: to.kind })
+      .where("runnerId", "=", runner.id)
+      .execute();
+  return {
+    formerMainRunnerIds: mains.map((main) => main.id),
+    promotedRunnerId: promote?.id ?? null,
+  };
 }
 
 /** The public keys the Host instances before this one signed long-lived credentials with. */

@@ -25,7 +25,6 @@ import {
   createDatabase,
   databaseIsEmpty,
   deploymentAdoptionUnfinished,
-
   findPersonalSettings,
   migrateToLatest,
   migrationProvider,
@@ -71,7 +70,9 @@ function treeDirectories(
 
 function postgresTools(config: HostConfig): string {
   if (!config.postgresBinDirectory)
-    throw new Error("OPENSTEER_POSTGRES_BIN_DIR must name the directory with pg_dump and pg_restore");
+    throw new Error(
+      "OPENSTEER_POSTGRES_BIN_DIR must name the directory with pg_dump and pg_restore",
+    );
   return config.postgresBinDirectory;
 }
 
@@ -341,4 +342,3 @@ export async function adoptDeployment(
     await database.destroy();
   }
 }
-
