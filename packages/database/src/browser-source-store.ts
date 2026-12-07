@@ -425,6 +425,21 @@ export class BrowserSourceStore {
   }
 
   /**
+   * Whether this token's connection was ended only because it belonged to no device (0153):
+   * such a Chrome may connect again through its Mac's app by itself.
+   */
+  async retiredWithoutDevice(tokenHash: string): Promise<boolean> {
+    const row = await this.#database
+      .selectFrom("browserSources")
+      .select("id")
+      .where("tokenHash", "=", tokenHash)
+      .where("revokedAt", "is not", null)
+      .where("deviceId", "is", null)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
    * Whether the source is bound to the destination its token was presented on.
    * A source paired before binding existed binds to the first one; concurrent
    * first connections race on one conditional write, so only one can win.

@@ -2509,7 +2509,8 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
       ('live', ${userId}, now() + interval '1 minute', now(), ${origin}, ${retiredPairing}, ${deviceId}, null),
       ('replace-live', ${userId}, now() + interval '1 minute', null, ${origin}, null, ${deviceId}, ${liveSource}),
       ('sign-in', ${userId}, now() + interval '1 minute', now(), ${origin}, ${signInPairing}, ${deviceId}, null),
-      ('new', ${userId}, now() + interval '1 minute', null, ${origin}, null, ${deviceId}, null)`);
+      ('new', ${userId}, now() + interval '1 minute', null, ${origin}, null, ${deviceId}, null),
+      ('no-device', ${userId}, now() + interval '1 minute', null, ${origin}, null, null, null)`);
   await seed(sql`insert into browser_site_grants (id, owner_id, deployment_id, site, preferred_source_id)
     values
       (${crypto.randomUUID()}, ${userId}, ${deploymentId}, 'https://retired.example', ${liveSource}),
@@ -2664,7 +2665,17 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     result: { connection: { grant: { ...chromeOnly, resources: [] } } },
   });
 
-  expect(await sources.list(userId)).toMatchObject([{ id: signInSource, deviceId: null }]);
+  // A connection made before connections belonged to a device belongs to none, so no device's
+  // removal or switch could govern it: it ends, and Chrome connects again through its Mac.
+  // Its sites, its preference and what it signed in stay.
+  expect(await sources.list(userId)).toEqual([]);
+  expect(
+    await database
+      .selectFrom("browserSources")
+      .select("revokedAt")
+      .where("id", "=", signInSource)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ revokedAt: expect.any(Date) });
   await expect(
     sources.getSignIn({ ownerId: userId, invocationId: "retired-receipt" }),
   ).resolves.toBe(null);
@@ -2687,6 +2698,16 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
       expect.objectContaining({ preferredSourceId: null }),
     ]),
   );
+  // From here on, nothing is connected, or can be, without a device.
+  await expect(
+    sql`update browser_sources set revoked_at = null where id = ${signInSource}`.execute(database),
+  ).rejects.toMatchObject({ code: "23514" });
+  await expect(
+    sql`insert into browser_source_pairings (code_hash, owner_id, expires_at, canonical_origin)
+      values ('late-no-device', ${userId}, now() + interval '1 minute', ${origin})`.execute(
+      database,
+    ),
+  ).rejects.toMatchObject({ code: "23514" });
   // A connection made for a device joins that device, so removing the device removes it.
   await sql`insert into devices (id, deployment_id, owner_kind, owner_user_id, name, kind, access_policy)
     select ${deviceId}, id, 'user', ${userId}, 'Mac', 'computer', '{}'::jsonb from deployments`.execute(

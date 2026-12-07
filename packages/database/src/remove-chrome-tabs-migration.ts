@@ -154,6 +154,18 @@ export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
       where s.live_tabs_only and s.id = r.source_id;
     delete from browser_sources where live_tabs_only;
     alter table browser_sources drop column live_tabs_only;
+
+    -- A Chrome connection belongs to the device it was connected on, so that device's removal
+    -- ends it and its switch governs it. One made before that belongs to none: it ends (its site
+    -- grants, preference and sign-ins stay), and Chrome connects again through its Mac's app. An
+    -- unused pairing with no device is dropped. From here on nothing is connected without one.
+    update browser_sources set revoked_at = now(), generation = generation + 1, updated_at = now()
+      where revoked_at is null and device_id is null;
+    delete from browser_source_pairings where consumed_at is null and device_id is null;
+    alter table browser_sources add constraint browser_sources_live_on_device
+      check (revoked_at is not null or device_id is not null);
+    alter table browser_source_pairings add constraint browser_source_pairings_open_on_device
+      check (consumed_at is not null or device_id is not null);
     alter table agent_connections drop column shared_chrome_attempts;
     drop function pg_temp.strip_chrome_tabs(jsonb, text[]);
   `.execute(database);

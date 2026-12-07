@@ -86,6 +86,8 @@ const maxPairChallengesPerAddress = 30;
 const drainPageSize = 64;
 /** The first wire whose peers read frames tolerantly; wire-4 peers keep today's strict schemas. */
 const tolerantWire = 5;
+/** The refusal of a connection retired only for belonging to no device. */
+const connectAgainReason = "connect-again";
 
 type AgentCopyInput = {
   readonly ownerId: UserId;
@@ -458,7 +460,7 @@ export class BrowserSourceService {
             clearTimeout(helloTimer);
             this.#sourceReady(connected);
           })
-          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge));
+          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge, tolerant));
         return;
       }
       if (message.type === "source.hello" || message.type === "source.challenge") {
@@ -1544,13 +1546,22 @@ export class BrowserSourceService {
     socket.close(1008, "Source route changed");
   }
 
-  #sourceUnauthorized(socket: WebSocket): void {
+  /** `connectAgain` only to a wire >= 5 peer: a wire-4 extension reads the frame strictly. */
+  #sourceUnauthorized(socket: WebSocket, connectAgain = false): void {
     if (socket.readyState !== WebSocket.OPEN) return;
     socket.send(
-      JSON.stringify({
-        type: "source.error",
-        code: "source-unauthorized",
-      } satisfies BrowserSourceHostMessage),
+      JSON.stringify(
+        connectAgain
+          ? ({
+              type: "source.error",
+              code: "source-unauthorized",
+              connectAgain: true,
+            } satisfies BrowserSourceHostFrame)
+          : ({
+              type: "source.error",
+              code: "source-unauthorized",
+            } satisfies BrowserSourceHostMessage),
+      ),
     );
     socket.close(1008, "Browser source authorization ended");
   }
@@ -1559,6 +1570,7 @@ export class BrowserSourceService {
     socket: WebSocket,
     error: unknown,
     challenge: BrowserSourceChallenge | null,
+    tolerant = false,
   ): void {
     if (
       error instanceof OpensteerError &&
@@ -1571,8 +1583,12 @@ export class BrowserSourceService {
     }
     if (error instanceof OpensteerError && error.code === "forbidden") {
       if (error.message === "Invalid source credential") {
-        this.#log("browser_source.rejected", { reason: "source-unauthorized" });
-        this.#sourceUnauthorized(socket);
+        const connectAgain = tolerant && error.reason === connectAgainReason;
+        this.#log("browser_source.rejected", {
+          reason: "source-unauthorized",
+          ...(connectAgain ? { connectAgain } : {}),
+        });
+        this.#sourceUnauthorized(socket, connectAgain);
         return;
       }
       this.#log("browser_source.rejected", { reason: "forbidden" });
@@ -1597,9 +1613,17 @@ export class BrowserSourceService {
     wire: WireNegotiation,
   ): Promise<SourceSocket | null> {
     await this.#admitDestination(destination, ingressOrigin);
-    const source = await this.#store.authenticate(digest(message.token));
+    const tokenHash = digest(message.token);
+    const source = await this.#store.authenticate(tokenHash);
     if (!source || source.id !== message.sourceId)
-      throw new OpensteerError({ code: "forbidden", message: "Invalid source credential" });
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Invalid source credential",
+        // Ended only for belonging to no device: Chrome connects again through its Mac.
+        ...(!source && (await this.#store.retiredWithoutDevice(tokenHash))
+          ? { reason: connectAgainReason }
+          : {}),
+      });
     if (!(await this.#store.claimDestination({ sourceId: source.id, ...destination })))
       throw new OpensteerError({ code: "forbidden", message: "Browser source route changed" });
     if (wire.kind !== "negotiated" || message.version !== wire.wire) {

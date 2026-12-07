@@ -552,6 +552,7 @@ integration.sequential("browser sign-in authority", () => {
         tokenHash: createHash("sha256").update(randomUUID()).digest("hex"),
         revokedAt: null,
         lastSeenAt: null,
+        deviceId: scope.source.deviceId,
       })
       .returning("id")
       .executeTakeFirstOrThrow();
@@ -564,6 +565,7 @@ integration.sequential("browser sign-in authority", () => {
         tokenHash: createHash("sha256").update(randomUUID()).digest("hex"),
         revokedAt: null,
         lastSeenAt: null,
+        deviceId: scope.source.deviceId,
       })
       .returning("id")
       .executeTakeFirstOrThrow();

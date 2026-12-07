@@ -3309,6 +3309,36 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ]);
   });
 
+  /*
+   * A connection ended only for belonging to no device (0153) tells a current extension to
+   * connect again through its Mac; every other end (Disconnect, the Mac removed) does not, and a
+   * wire-4 extension, which reads frames strictly, is never sent the field.
+   */
+  it("tells only a connection retired for lacking a device to connect again", async () => {
+    const ownerId = personal.userId;
+    const legacy = await pairChrome(ownerId, "Chrome before devices");
+    const disconnected = await pairChrome(ownerId, "Chrome disconnected");
+    // As 0153 left a connection made before connections belonged to a device.
+    await sql`update browser_sources set revoked_at = now(), generation = generation + 1,
+      device_id = null where id = ${legacy.sourceId}`.execute(database);
+    expect(await sourceStore.revoke({ ownerId, sourceId: disconnected.sourceId })).toBe(true);
+    const wire = `wire=${browserSourceWireCurrent}`;
+    const legacyEnd = await handshake(legacy, { query: wire, version: browserSourceWireCurrent });
+    expect(legacyEnd.outcome).toBe("closed");
+    expect(legacyEnd.frames.at(-1)).toEqual({
+      type: "source.error",
+      code: "source-unauthorized",
+      connectAgain: true,
+    });
+    const personEnd = await handshake(disconnected, {
+      query: wire,
+      version: browserSourceWireCurrent,
+    });
+    expect(personEnd.frames.at(-1)).toEqual({ type: "source.error", code: "source-unauthorized" });
+    const v4 = await handshake(legacy);
+    expect(v4.frames.at(-1)).toEqual({ type: "source.error", code: "source-unauthorized" });
+  });
+
   it("bounds unauthenticated frames before parsing source state", async () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected socket server port");

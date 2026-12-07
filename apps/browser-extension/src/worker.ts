@@ -437,12 +437,17 @@ async function hold(
   current: Link,
   generation: number,
   state: HeldState,
+  connectAgain = false,
 ): Promise<void> {
   if (generation !== current.generation) return;
   clearReconnect(current);
   dropSocket(current, state, "Stopped by Opensteer");
   const marker: Partial<Connection> = {
-    held: { state, ...(state === "update-required" ? { version: browserSourceWireCurrent } : {}) },
+    held: {
+      state,
+      ...(state === "update-required" ? { version: browserSourceWireCurrent } : {}),
+      ...(connectAgain ? { connectAgain: true as const } : {}),
+    },
   };
   const changed = await updateConnection(
     connection.sourceId,
@@ -506,7 +511,13 @@ async function receive(
     }
     const refused = refusal(message);
     if (refused === "host-outdated") pause(current, generation, refused);
-    else await hold(connection, current, generation, refused);
+    else {
+      const connectAgain =
+        message.code === "source-unauthorized" && "connectAgain" in message && message.connectAgain;
+      await hold(connection, current, generation, refused, connectAgain === true);
+      // Ended only for belonging to no device: connect again through this Mac's app now.
+      if (connectAgain === true) void connectViaNativeHost().catch(() => undefined);
+    }
     return;
   }
   if (message.type === "source.proof") {

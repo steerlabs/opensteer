@@ -34,6 +34,8 @@ const ConnectionSchema = z.object({
         "update-required",
       ]),
       version: z.number().int().positive().optional(),
+      /** Ended by the Home only for belonging to no device: connecting again is expected. */
+      connectAgain: z.literal(true).optional(),
     })
     .optional(),
   connectedAt: z.number().int().nonnegative(),

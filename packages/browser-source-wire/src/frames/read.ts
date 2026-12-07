@@ -60,7 +60,16 @@ const hostMessageSchemas = {
       code: z.literal("route-changed"),
       signature: SignatureSchema.optional(),
     }),
-    z.object({ type: z.literal("source.error"), code: z.literal("source-unauthorized") }),
+    z.object({
+      type: z.literal("source.error"),
+      code: z.literal("source-unauthorized"),
+      /**
+       * The Home ended this connection only because it belonged to no device; Chrome may connect
+       * again through its Mac's app by itself. Absent for every other end (Disconnect anywhere,
+       * the Mac removed), which waits for the person's Connect.
+       */
+      connectAgain: z.literal(true).optional(),
+    }),
   ]),
   "source.proof": z.object({
     type: z.literal("source.proof"),
