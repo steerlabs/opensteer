@@ -209,6 +209,14 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         return Wire.fields("runnerId" to current.getValue("runnerId"), "issuedAt" to JsonPrimitive(issuedAt),
             "signature" to JsonPrimitive(storage.sign(current, Proofs.deviceSessionBind(deploymentId, current.text("runnerId"), sessionId, issuedAt))))
     }
+    @Synchronized fun signPresence(deploymentId: String, sessionId: String, command: String, inputDigest: String): JsonObject {
+        val current = identity ?: throw Refused("not-prepared")
+        Wire.requireThat(current.text("state") == "enrolled", "not-prepared")
+        Wire.requireThat(current.text("deploymentId") == deploymentId, "wrong-deployment")
+        val issuedAt = iso(System.currentTimeMillis())
+        return Wire.fields("issuedAt" to JsonPrimitive(issuedAt),
+            "signature" to JsonPrimitive(storage.sign(current, Proofs.presence(deploymentId, sessionId, command, inputDigest, issuedAt))))
+    }
     @Synchronized fun disconnect(): JsonObject {
         val current = identity ?: return Wire.fields("deploymentId" to JsonNull, "runnerId" to JsonNull)
         val deploymentId = current.text("deploymentId")

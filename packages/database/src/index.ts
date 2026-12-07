@@ -139,6 +139,7 @@ export type {
 export * from "./plugin-agent-store.js";
 
 export * from "./device-inventory-store.js";
+export * from "./presence-store.js";
 export * from "./device-driver-store.js";
 export { deviceOwnershipIn } from "./machine-ownership.js";
 

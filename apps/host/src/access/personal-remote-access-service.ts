@@ -913,6 +913,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         routeGeneration: state.generation,
         routeKind: "connect",
         routeOrigin: state.routeOrigin!,
+        // When the person last signed in, as the Account signed it: a recent one is presence.
+        ...(claims.signedInAt !== undefined
+          ? { signedInAt: new Date(claims.signedInAt * 1_000) }
+          : {}),
         userAgent: input.userAgent,
       });
     });

@@ -87,7 +87,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List what you can change in Opensteer: no input lists families, family lists its commands (each runs now or asks the person), type gives one command's input. A command not listed is unavailable. Current setup is in opensteer_state.",
+    "description": "List what you can change in Opensteer: no input lists families, family lists its commands (each runs now, asks the person, or asks in person: approved only at their own device), type gives one command's input. A command not listed is unavailable. Current setup is in opensteer_state.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

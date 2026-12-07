@@ -162,7 +162,13 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
           registry,
           face,
         );
-        const marked = new Set(answer === "now or ask" ? ["now", "ask"] : [answer]);
+        const marked = new Set(
+          answer === "now or ask"
+            ? ["now", "ask"]
+            : answer === "ask in person"
+              ? ["ask"]
+              : [answer],
+        );
         const listed = [...marked].sort().join("|");
         const done = [...outcomes].sort().join("|");
         // Where only the store can tell the face, dispatch takes the strictest: one of the marks.
@@ -185,6 +191,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // work location's Runner.
     // Removing pairing codes (`personal.remoteAccess.pairing.create`) dropped one ask-by-rule
     // command (55 to 54).
+    // Adding a device asks in person (54 to 52): an agent never proves the person present.
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

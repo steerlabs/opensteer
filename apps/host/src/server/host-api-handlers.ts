@@ -19,7 +19,8 @@ import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
 import type { ChannelService } from "../channels/channel-service.js";
 import type { BrowserSourceRpcOptions } from "./browser-source-registration.js";
 import { personActor, type CommandProposal, type PersonActor } from "../commands/actor.js";
-import { dispatchCommand, type CommandDoor } from "../commands/dispatch.js";
+import { dispatchCommand, requirePresence, type CommandDoor } from "../commands/dispatch.js";
+import type { PresenceCheck } from "../commands/presence.js";
 import type { CommandRequestService } from "../commands/requests.js";
 import { createCommandRegistry, type CoreCommand } from "../commands/registry.js";
 
@@ -121,6 +122,7 @@ export function createHostApiHandlers(
   pluginOAuth: PluginOAuthService | undefined,
   commandRequests: CommandRequestService | undefined,
   secretDigestKey: Buffer,
+  presence: PresenceCheck,
 ): Omit<
   HostApiHandlers,
   | "personal.remoteAccess.get"
@@ -134,6 +136,7 @@ export function createHostApiHandlers(
   | `team.${string}`
 > {
   const door: CommandDoor = {
+    presence,
     registry: createCommandRegistry({
       ...(commandRequests
         ? {
@@ -149,6 +152,7 @@ export function createHostApiHandlers(
                 },
                 (person, approved) => dispatchCommand(person, approved, door, context),
                 (proposal) => personActor(context, proposal),
+                (approved) => requirePresence(door, actor, approved, context),
               ),
             }),
           }

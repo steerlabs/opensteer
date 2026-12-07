@@ -65,6 +65,19 @@
   Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
   has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.
 
+## Confirming it's you
+
+- **Presence is a device key and a local prompt**, not a hardware-bound biometric. The Home checks
+  a signature by a device still in Devices, for that sign-in, command and input. It cannot see
+  whether the device's prompt was Touch ID, Face ID, a fingerprint or the device passcode.
+- **A plain browser relies on signing in again.** Any sign-in of the last five minutes counts as
+  presence, on any device.
+- **A Mac without Touch ID** cannot prompt from the Mac app, so it signs in again too, and Erase
+  there goes ahead without a prompt.
+- **The main computer's own Mac app is not a device of itself yet**, so it signs in again too.
+- **A used proof is remembered in memory.** A Home that restarts inside the two minutes a proof
+  lasts may accept that proof once more, for the same command and input.
+
 ## One account, one Opensteer
 
 - **One account has one Opensteer, on one main computer** (a Mac or a Cloud Computer), and

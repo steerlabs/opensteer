@@ -346,6 +346,8 @@ interface AccountPrincipal {
   readonly sessionId: string;
   /** Present when already read from `authSessions`; undefined when not yet queried. */
   readonly signInProvider?: AccountSignInProvider | null;
+  /** When the person last signed in, read only when `signedInAt` is asked for. */
+  readonly signedInAt?: Date;
 }
 
 export class ControlPlaneAuthenticator {
@@ -368,6 +370,8 @@ export class ControlPlaneAuthenticator {
     options: {
       /** Only `DELETE /v1/account` requires a recent Account authentication. */
       readonly fresh?: boolean;
+      /** Read when the person last signed in (a Home session grant carries it). */
+      readonly signedInAt?: boolean;
       readonly mutation?: boolean;
       readonly scope?: string;
     } = {},
@@ -445,7 +449,8 @@ export class ControlPlaneAuthenticator {
           );
         }
       }
-      if (options.fresh) {
+      let signedInAt: Date | undefined;
+      if (options.fresh || options.signedInAt) {
         const clientId = typeof payload.azp === "string" ? payload.azp : null;
         const authentication = clientId
           ? await this.#database
@@ -459,12 +464,13 @@ export class ControlPlaneAuthenticator {
               .orderBy("createdAt", "desc")
               .executeTakeFirst()
           : undefined;
-        if (!isRecentAccountAuthentication(authentication?.authTime)) {
+        if (options.fresh && !isRecentAccountAuthentication(authentication?.authTime)) {
           throw new ControlPlaneError(
             "recent_sign_in_required",
             "Recent Opensteer Account sign-in is required",
           );
         }
+        if (authentication?.authTime instanceof Date) signedInAt = authentication.authTime;
       }
       return {
         accountId: subject.data,
@@ -472,6 +478,7 @@ export class ControlPlaneAuthenticator {
         kind: "bearer",
         sessionId: payload.sid,
         signInProvider: parseSignInProvider(session.signInProvider) ?? null,
+        ...(options.signedInAt && signedInAt ? { signedInAt } : {}),
       };
     }
 
@@ -494,6 +501,7 @@ export class ControlPlaneAuthenticator {
       application: null,
       kind: "session",
       sessionId: session.session.id,
+      ...(options.signedInAt ? { signedInAt: new Date(session.session.createdAt) } : {}),
     };
   }
 }

@@ -20,6 +20,7 @@ import {
   shipsHarnessRuntimeBytes,
   type DeploymentId,
   type ShippedHarnessKind,
+  type PresenceProof,
 } from "@opensteer/core";
 import {
   DesktopStartLocalRunnerInputSchema,
@@ -44,6 +45,7 @@ import { FileRunnerIdentityStore } from "@opensteer/runner-client";
 import {
   createDeviceLeaveSignature,
   createDeviceSessionBindingSignature,
+  createPresenceSignature,
 } from "@opensteer/runner-auth";
 import {
   RunnerLeaveResponseSchema,
@@ -991,6 +993,41 @@ export class LocalRunnerService {
       });
     this.#bindings.set(deploymentId, { generation, attempt });
     return attempt;
+  }
+
+  /**
+   * Signs presence proofs for this Mac's own session in that Opensteer, binding it first when the
+   * Home has not; null when this Mac cannot: it is not an active device there, or the session
+   * asked about is not the one this Mac holds. Only main holds the key; it signs only after the
+   * caller's Touch ID succeeded.
+   */
+  async presenceSigner(
+    deploymentIdInput: string,
+    sessionId: string,
+  ): Promise<
+    ((input: { readonly command: string; readonly inputDigest: string }) => PresenceProof) | null
+  > {
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    const membership = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+    if (this.#fenced.has(deploymentId) || membership?.state !== "active" || !membership.runnerId)
+      return null;
+    await this.bindDeviceSession(deploymentId);
+    const bound = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+    if (bound?.state !== "active" || bound.boundSession?.id !== sessionId) return null;
+    const identity = await this.#signingIdentity(deploymentId, membership.runnerId);
+    return ({ command, inputDigest }) => {
+      const issuedAt = new Date().toISOString();
+      return {
+        issuedAt,
+        signature: createPresenceSignature(identity.privateKey, {
+          deploymentId,
+          sessionId,
+          command,
+          inputDigest,
+          issuedAt,
+        }),
+      };
+    };
   }
 
   /**

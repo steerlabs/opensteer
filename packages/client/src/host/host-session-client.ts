@@ -1,3 +1,10 @@
+import {
+  presenceReason,
+  presenceSubject,
+  sendWithPresence,
+  type PresenceProver,
+} from "./presence.js";
+
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { deviceAccess, unsupportedVersionCloseCode } from "@opensteer/protocol";
@@ -240,6 +247,8 @@ export interface HttpHostClientOptions {
   readonly streamCache?: PersonalStreamCache;
   readonly cacheDeploymentId?: string;
   readonly passkeys?: BrowserPasskeyPort;
+  /** How this device proves the person present when the Home asks (`presence.ts`). */
+  readonly presence?: PresenceProver;
   /** The viewer's command platform for exact baseline shortcut projection. */
   readonly viewerPlatform?: "mac" | "pc";
   /** This app and device, stated with each message a person sends from it. */
@@ -280,6 +289,7 @@ type AttachmentRead = {
 };
 
 export class HttpHostClient {
+  readonly #presence: PresenceProver | undefined;
   readonly browserPasskeys: BrowserPasskeys;
   readonly iphoneSetup: IphoneSetupPort | undefined;
   readonly browserHistory: BrowserHistoryClient;
@@ -873,6 +883,7 @@ export class HttpHostClient {
   readonly #origin: Omit<MessageOrigin, "timeZone"> | undefined;
   readonly #authorizationHeader: (() => string | null) | undefined;
   constructor(options: HttpHostClientOptions) {
+    this.#presence = options.presence;
     this.#origin = options.origin;
     this.#authorizationHeader = options.authorizationHeader;
     this.#prepareSocket = options.prepareSocket;
@@ -4187,12 +4198,36 @@ export class HttpHostClient {
     command: HostApiCommandInput,
     expectedSessionId?: AuthSessionId,
   ): Promise<HostApiCommandOutput> {
-    return unwrapRpcResult(
-      await this.rpc["commands.dispatch"](
-        command,
-        expectedSessionId ? { expectedSessionId } : undefined,
-      ),
-    );
+    // A command that needs the person present is proven here, and only here, when the Home asks.
+    return sendWithPresence({
+      sessionId: this.#snapshot.sessionId ?? null,
+      prover: this.#presence,
+      subject: () =>
+        presenceSubject(
+          command as HostApiCommandInput & Readonly<Record<string, unknown>>,
+          (requestId) =>
+            this.#snapshot.waitingRequests.find((waiting) => waiting.request.id === requestId)
+              ?.request.command ?? null,
+        ),
+      reason: (subject) =>
+        presenceReason(
+          subject,
+          (deviceId) =>
+            this.#snapshot.machines.find((machine) => machine.id === deviceId)?.name ?? null,
+        ),
+      send: async (presence) =>
+        unwrapRpcResult(
+          await this.rpc["commands.dispatch"](
+            command,
+            expectedSessionId || presence
+              ? {
+                  ...(expectedSessionId ? { expectedSessionId } : {}),
+                  ...(presence ? { presence } : {}),
+                }
+              : undefined,
+          ),
+        ),
+    });
   }
 
   dispose(): void {

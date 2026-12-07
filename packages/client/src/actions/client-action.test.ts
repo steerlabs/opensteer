@@ -193,3 +193,28 @@ it("treats definite runner_offline as rejected/action-failed and explicit outcom
     genericServiceAction.dispose();
   }
 });
+it("says nothing when the person cancels confirming it's them, and Sign in again when the device cannot", async () => {
+  const { PresenceCancelledError, signInAgainToContinue } = await import("../host/presence.js");
+  const { presentClientIssue } = await import("../feedback/client-issue.js");
+  const session = controlledClientSession();
+  session.change({ phase: "ready", network: "online", readyRevision: 1 });
+  const run = async (error: Error) => {
+    const action = createClientAction(session, {
+      key: "device:remove",
+      label: "remove this device",
+      done: "removed",
+      execute: async () => {
+        throw error;
+      },
+    });
+    const outcome = await action.run(undefined);
+    action.dispose();
+    return outcome;
+  };
+  expect(await run(new PresenceCancelledError())).toEqual({ kind: "not-sent", issue: null });
+  const refused = await run(signInAgainToContinue());
+  expect(refused.kind).toBe("rejected");
+  expect(refused.kind !== "confirmed" && presentClientIssue(refused.issue!).title).toBe(
+    "Not removed. Sign in again to continue.",
+  );
+});

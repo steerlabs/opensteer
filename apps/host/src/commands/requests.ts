@@ -477,6 +477,11 @@ export class CommandRequestService {
     },
     run: (person: PersonActor, command: HostApiCommand) => Promise<HostApiCommandOutput>,
     person: (proposal: NonNullable<PersonActor["proposal"]>) => PersonActor,
+    /**
+     * The door's presence check for the command as it will run, before anything is approved: an
+     * approval without the person present is refused and the Request stays as it was.
+     */
+    present?: (command: HostApiCommand) => Promise<void>,
   ): Promise<CommandRequestOutcome> {
     let pending = await this.#requests.get(input.requestId);
     if (!pending?.command || pending.requestedBy !== actor.userId)
@@ -503,6 +508,10 @@ export class CommandRequestService {
         message:
           "This proposal no longer reads as a command this Home runs, so it cannot be approved.",
       });
+    await present?.({
+      ...command,
+      idempotencyKey: `command-request:${input.requestId}`,
+    } as HostApiCommand);
     const row = commandRow(command.type) as CommandRow;
     const stored = pending as Request & { readonly command: CommandRequestPart };
     const askedFace = Math.max(

@@ -37,6 +37,38 @@ final class DeviceProofTests: XCTestCase {
     XCTAssertFalse(key.publicKey.isValidSignature(try unbase64url(ownBind), for: leaveTranscript))
   }
 
+  func testPresenceMatchesTheHostByteForByte() throws {
+    let fixture = try vectors()
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: bytes(fixture["runnerSeed"] as! String))
+    let presence = fixture["presence"] as! [String: String]
+    let transcript = try IphoneProofs.presenceTranscript(deploymentId: presence["deploymentId"]!,
+      sessionId: presence["sessionId"]!, command: presence["command"]!, inputDigest: presence["inputDigest"]!,
+      issuedAt: presence["issuedAt"]!)
+    XCTAssertEqual(hex(transcript), presence["transcriptHex"])
+    XCTAssertTrue(key.publicKey.isValidSignature(try unbase64url(presence["signature"]!), for: transcript))
+    let own = try IphoneProofs.presence(key, deploymentId: presence["deploymentId"]!,
+      sessionId: presence["sessionId"]!, command: presence["command"]!, inputDigest: presence["inputDigest"]!,
+      issuedAt: presence["issuedAt"]!)
+    XCTAssertTrue(key.publicKey.isValidSignature(try unbase64url(own), for: transcript))
+  }
+
+  func testPresenceNeedsTheEnrolledDeployment() throws {
+    let store = IdentityStore(vault: MemoryIdentityVault(), record: MemoryRecordStore(), leaveRecord: MemoryRecordStore())
+    _ = try store.prepare(deploymentId: "dep_one")
+    XCTAssertThrowsError(try store.signPresence(deploymentId: "dep_one", sessionId: "ses", command: "machine.revoke",
+      inputDigest: "digest", issuedAt: "2026-11-12T18:30:00.000Z"))
+    try store.enroll(deploymentId: "dep_one", deploymentName: "Home", hostInstanceId: "hst_one",
+      hostUrl: "https://home.example", enrollmentId: "ren_one", enrollmentToken: "token", expiresAt: "2030-01-01T00:00:00.000Z", name: "iPhone")
+    try store.markEnrolled()
+    XCTAssertThrowsError(try store.signPresence(deploymentId: "dep_two", sessionId: "ses", command: "machine.revoke",
+      inputDigest: "digest", issuedAt: "2026-11-12T18:30:00.000Z"))
+    let signature = try store.signPresence(deploymentId: "dep_one", sessionId: "ses", command: "machine.revoke",
+      inputDigest: "digest", issuedAt: "2026-11-12T18:30:00.000Z")
+    XCTAssertTrue(try store.runnerKey().publicKey.isValidSignature(try unbase64url(signature),
+      for: try IphoneProofs.presenceTranscript(deploymentId: "dep_one", sessionId: "ses", command: "machine.revoke",
+        inputDigest: "digest", issuedAt: "2026-11-12T18:30:00.000Z")))
+  }
+
   func testLeaveIsDurableBeforeTheKeyCanBeErased() throws {
     let vault = MemoryIdentityVault()
     let record = MemoryRecordStore()

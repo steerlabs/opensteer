@@ -33,5 +33,5 @@ export const handleStartFresh =
     if (!context.options.isWorkspaceContents?.(event.sender))
       throw new Error("Only the application window may start fresh.");
     if (!context.options.personalDataReset) throw new Error("Personal data reset is unavailable.");
-    await context.options.personalDataReset.startFresh();
+    return (await context.options.personalDataReset.startFresh()) ?? undefined;
   };

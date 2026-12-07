@@ -13,7 +13,7 @@ export { DisplayClientDiagnosticSchema } from "./display-stream.js";
 export { RealtimeFrameDiagnosticSchema, RendererFailureDiagnosticSchema } from "./common.js";
 import { HostCapabilitySchema } from "@opensteer/deployment-authority";
 import { ComputerViewRefSchema } from "./computer-view.js";
-import { ComputerAppIdentitySchema } from "@opensteer/core";
+import { ComputerAppIdentitySchema, PresenceProofSchema } from "@opensteer/core";
 import {
   AccountSignInProviderSchema,
   BrowserSessionIdSchema,
@@ -145,6 +145,23 @@ export const DesktopLocalExecutionInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
 export type DesktopLocalExecutionInput = z.infer<typeof DesktopLocalExecutionInputSchema>;
+
+/** What the window asks this Mac to prove: the person present for one command, in one session. */
+export const DesktopPresenceProveInputSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+  sessionId: z.string().min(1).max(255),
+  command: z.string().min(1).max(100),
+  inputDigest: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  /** The action in plain words, shown in the Touch ID prompt. */
+  reason: z.string().min(1).max(200),
+});
+export type DesktopPresenceProveInput = z.infer<typeof DesktopPresenceProveInputSchema>;
+export const DesktopPresenceProveResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("proven"), proof: PresenceProofSchema }),
+  z.strictObject({ status: z.literal("cancelled") }),
+  z.strictObject({ status: z.literal("unavailable") }),
+]);
+export type DesktopPresenceProveResult = z.infer<typeof DesktopPresenceProveResultSchema>;
 
 export const DesktopDeviceSessionBindingSchema = z.enum(["bound", "already-bound"]);
 export type DesktopDeviceSessionBinding = z.infer<typeof DesktopDeviceSessionBindingSchema>;
@@ -2103,7 +2120,11 @@ export interface OpensteerDesktopBridge {
      * what a different account signing in on this Mac is offered. Absent from an older app.
      */
     prepareErase?(): Promise<DesktopPersonalOldDataState>;
-    startFresh(): Promise<void>;
+    /**
+     * Carries it out. Erasing another account's Opensteer asks for Touch ID first: `cancelled`
+     * when the person cancelled it, and nothing was moved.
+     */
+    startFresh(): Promise<void | "cancelled">;
   };
   webLinkDelivery?(input: DesktopWebLinkDelivery): Promise<DesktopWebLink | null>;
   dismissMcpAuthorization?(requestId: string): Promise<void>;
@@ -2289,6 +2310,11 @@ export interface OpensteerDesktopBridge {
   addThisMac?(input: DesktopAddThisMacInput): Promise<DesktopAddThisMacResult>;
   /** Binds this Mac's own current session to its device; main reads, signs and submits it. */
   bindDeviceSession(input: DesktopLocalExecutionInput): Promise<DesktopDeviceSessionBinding>;
+  /**
+   * Touch ID for one command, then this Mac's device key signs it for its own bound session.
+   * Absent from an older app.
+   */
+  provePresence?(input: DesktopPresenceProveInput): Promise<DesktopPresenceProveResult>;
   prepareDeviceSetup(
     input: DesktopStartLocalRunnerInput,
   ): Promise<import("./devices.js").DevicePreparedIdentity>;

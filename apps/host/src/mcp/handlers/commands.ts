@@ -60,7 +60,7 @@ import type { AdministrationToolHandlers } from "./administration.js";
 import { lentDevice, lentNow, lentMachineView } from "../lent-now.js";
 import type { ToolCall } from "./types.js";
 
-type Answer = "now" | "ask" | "now or ask";
+type Answer = "now" | "ask" | "now or ask" | "ask in person";
 const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
 
 /**
@@ -159,7 +159,7 @@ export class CommandTools {
               {
                 family,
                 title: family,
-                now: commands.filter((entry) => entry.answer !== "ask").length,
+                now: commands.filter((entry) => entry.answer.startsWith("now")).length,
                 ask: commands.filter((entry) => entry.answer !== "now").length,
               },
             ]
@@ -782,7 +782,7 @@ function dropPath(node: unknown, path: readonly string[]): void {
 }
 
 /** Why a listed command asks the person: by the rule, or because no agent handler exists yet. */
-export type CommandAskReason = "by rule" | "no agent handler yet";
+export type CommandAskReason = "by rule" | "no agent handler yet" | "needs the person present";
 
 /**
  * How the listing marks one command for a caller: what dispatch will do, over its faces and over
@@ -825,6 +825,9 @@ export function commandMark(
       }
     }
   });
+  // The one door puts every such command to the person, whose approval proves them present.
+  if (row.presence !== undefined && answers.size > 0)
+    return { answer: "ask in person", asks: ["needs the person present"] };
   return {
     answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask",
     asks: [...asks],

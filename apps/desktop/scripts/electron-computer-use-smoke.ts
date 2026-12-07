@@ -232,6 +232,7 @@ async function run(): Promise<void> {
       accountSignOutPreview: async () => [],
       setUpDevice: unused,
       bindDeviceSession: unused,
+      presenceSigner: unused,
       leaveDeployment: unused,
       retryDeviceConnection: unused,
       recheckEngines: unused,

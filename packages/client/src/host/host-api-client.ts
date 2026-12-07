@@ -15,7 +15,7 @@ import {
   type RpcOutput,
 } from "@opensteer/protocol";
 import { apiVersionHeaders } from "@opensteer/deployment-authority";
-import { attachmentMaxBytes } from "@opensteer/core";
+import { attachmentMaxBytes, presenceHeader } from "@opensteer/core";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { formatIssues } from "@opensteer/shared/validationIssues";
 import { z } from "zod";
@@ -285,6 +285,9 @@ async function request<Name extends keyof typeof hostApi>(
           accept: declaration.stream ? "*/*" : "application/json",
           ...(call?.expectedSessionId
             ? { [expectedMutationSessionHeader]: call.expectedSessionId }
+            : {}),
+          ...(call?.presence && name === "commands.dispatch"
+            ? { [presenceHeader]: call.presence }
             : {}),
           // Every rpc request states the versions this app speaks. It is sent from
           // here alone so no caller can reach a Host without having negotiated.

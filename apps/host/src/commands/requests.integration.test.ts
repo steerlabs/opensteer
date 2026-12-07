@@ -40,8 +40,10 @@ import {
   agentCommandAdmission,
   agentCommandScope,
   dispatchCommand,
+  requirePresence,
   type AgentCommandDoor,
 } from "./dispatch.js";
+import { createPresenceCheck } from "./presence.js";
 import type { CommandRegistry } from "./registry.js";
 import { CommandRequestService, proposerLineageKey, type ProposerLineageKey } from "./requests.js";
 import { commandActivity } from "./activity.js";
@@ -249,6 +251,60 @@ describeStore("command Requests at the Home", (it) => {
       command: { outcome: { status: "done" } },
     });
     expect(commandContinuation(settled)).toContain("it was made");
+  });
+
+  it("approves a command that needs the person present only with them present, leaving the Request as it was otherwise", async ({
+    storeFixture,
+  }) => {
+    const fixture = await setup(storeFixture);
+    const { database, store, ran, run, door, service, registry } = fixture;
+    // A request with no presence proof in its headers.
+    const context = {
+      ...fixture.context,
+      headers: {},
+      requestId: randomUUID(),
+    } as HostApiServerContext;
+    const presence = createPresenceCheck(database);
+    const proposed = await dispatchCommand(
+      run,
+      {
+        type: "runner.enrollment.createPhone",
+        idempotencyKey: randomUUID(),
+        name: "Work phone",
+      } as unknown as HostApiCommand,
+      door(run),
+    );
+    // Whatever the agent's access, it is put to the person.
+    expect(proposed).toMatchObject({ status: "pending", existing: false });
+    const requestId = (proposed as { requestId: string }).requestId;
+    const approve = async () =>
+      service.approve(
+        personActor(context),
+        {
+          requestId: requestId as never,
+          expectedRevision: (await store.requests.revision(requestId as never))!,
+          idempotencyKey: randomUUID(),
+        },
+        (person, approved) => dispatchCommand(person, approved, { registry, presence }, context),
+        (proposal) => personActor(context, proposal),
+        (approved) =>
+          requirePresence({ registry, presence }, personActor(context), approved, context),
+      );
+    await expect(approve()).rejects.toMatchObject({ reason: "presence-required" });
+    expect(ran).toEqual([]);
+    expect((await store.requests.get(requestId as never))!.status).toBe("pending");
+    // A sign-in moments ago: the person is present, and exactly what was proposed runs.
+    await database
+      .updateTable("authSessions")
+      .set({ signedInAt: new Date() })
+      .where("id", "=", context.session!.id)
+      .execute();
+    expect(await approve()).toMatchObject({ status: "done" });
+    expect(ran).toHaveLength(1);
+    expect(ran[0]!.command).toMatchObject({
+      type: "runner.enrollment.createPhone",
+      name: "Work phone",
+    });
   });
 
   it("says where an automation's script will run, and as whom, before the person approves it (T4)", async ({

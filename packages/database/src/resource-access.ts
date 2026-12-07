@@ -1579,7 +1579,9 @@ export type CommandAskReason =
   | "mode"
   | "session"
   | "step"
-  | "lineage";
+  | "lineage"
+  /** It needs the person present: an agent never proves that, so the person's approval does. */
+  | "presence";
 
 /** A caller as the command rule reads it. The person never reaches the rule. */
 export interface CommandRuleCaller {

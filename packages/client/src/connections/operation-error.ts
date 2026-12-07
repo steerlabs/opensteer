@@ -108,6 +108,7 @@ export function classifyClientFailure(error: unknown): ClientFailure {
   const cancelled =
     stringField(error, "name") === "AbortError" ||
     reason === "cancelled" ||
+    reason === "presence-cancelled" ||
     reason === "deployment-changed" ||
     reason === "superseded";
   const provenance =

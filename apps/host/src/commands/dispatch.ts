@@ -40,6 +40,7 @@ import type { AgentCaller } from "../mcp/agent-caller.js";
 import { isPersonActor, type Actor, type PersonActor } from "./actor.js";
 import type { CommandHandler, CommandRegistry } from "./registry.js";
 import type { CommandProposed } from "./requests.js";
+import { presenceRequired, type PresenceCheck } from "./presence.js";
 
 /**
  * What an agent's command came to. `done`: it ran, and `output` is what an agent may read of the
@@ -78,6 +79,11 @@ export type CommandAsk = Extract<AgentCommandOutcome, { readonly status: "ask" }
 
 export interface CommandDoor {
   readonly registry: CommandRegistry;
+  /**
+   * The one presence check, for a command whose row says `presence`; without it such a command
+   * never runs for the person.
+   */
+  readonly presence?: PresenceCheck;
   /**
    * After a person's own command succeeded, for a type whose row declares values only the person
    * types: what pending proposals it did (`CommandRequestService.settleDoneByPerson`).
@@ -202,6 +208,7 @@ export async function dispatchCommand(
     if (!isPersonActor(actor))
       throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
     if (!context) throw new OpensteerError({ code: "internal", message: "Missing request" });
+    await requirePresence(door, actor, command, context);
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
     const output = await (handler.accepts === "person"
       ? handler.run(actor, command as never, context)
@@ -253,9 +260,11 @@ export async function dispatchCommand(
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
   const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
+  // An agent never proves the person present: such a command is always the person's to approve.
   const runsNow =
     admission.answer === "now" &&
     handler.accepts === "any" &&
+    row.presence === undefined &&
     agentRunsNow(row, admission.face, handler, holder?.scope ?? null);
   assertNoSecretPaths(row, command, runsNow);
   if (runsNow) {
@@ -299,8 +308,13 @@ export async function dispatchCommand(
       : undefined;
   const ask: CommandAsk = {
     status: "ask",
-    // A `now` whose handler is still the person's waits for the person too.
-    reason: admission.answer === "now" ? "step" : (admission.reason ?? "step"),
+    // A `now` that needs the person present, or whose handler is still the person's, waits too.
+    reason:
+      admission.answer === "now"
+        ? row.presence !== undefined
+          ? "presence"
+          : "step"
+        : (admission.reason ?? "step"),
     ...(answers ? { answers } : {}),
   };
   // An ask about an ask is not a new ask: the agent is pointed at the one the person has.
@@ -316,6 +330,35 @@ export async function dispatchCommand(
   )
     return { ...proposed, outcome: { status: "done", result: { type: command.type } } };
   return proposed.status === "pending" ? { ...proposed, reason: ask.reason } : proposed;
+}
+
+/**
+ * The person's command whose row says `presence` runs only with the person present for exactly
+ * this command and input, checked by the door's one presence check. The device removing itself
+ * needs none when the row says `unless-own-device`.
+ */
+export async function requirePresence(
+  door: CommandDoor,
+  actor: PersonActor,
+  command: HostApiCommand,
+  context: HostApiServerContext,
+): Promise<void> {
+  if (!Object.hasOwn(commandTable, command.type)) return;
+  const row = commandRow(command.type) as CommandRow;
+  if (row.presence === undefined) return;
+  if (!door.presence) throw presenceRequired();
+  await door.presence.require({
+    session: actor.session,
+    name: command.type,
+    input: command as unknown as Readonly<Record<string, unknown>>,
+    request: context,
+    ...(row.presence === "unless-own-device"
+      ? {
+          unlessOwnDevice: (row.governs as (c: HostApiCommand) => { id: string | null })(command)
+            .id,
+        }
+      : {}),
+  });
 }
 
 /**

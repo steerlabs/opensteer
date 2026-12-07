@@ -928,6 +928,7 @@ function runnerController() {
     accountSignOutPreview: vi.fn(async () => []),
     setUpDevice: vi.fn(async (input) => status(input.deploymentId)),
     bindDeviceSession: vi.fn(async () => "bound" as const),
+    presenceSigner: vi.fn(async () => null),
     leaveDeployment: vi.fn(async () => undefined),
     retryDeviceConnection: vi.fn(async () => undefined),
     recheckEngines: vi.fn(),

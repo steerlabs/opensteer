@@ -37,6 +37,13 @@ class PhoneConnectionModule : Module() {
             runtime().signSessionBinding(value.text("deploymentId"), value.text("sessionId")).native()
           }
         }
+        AsyncFunction("signPresence") { input: Map<String, Any?> ->
+          admitted {
+            val value = input.objectValue()
+            runtime().signPresence(value.text("deploymentId"), value.text("sessionId"),
+              value.text("command"), value.text("inputDigest")).native()
+          }
+        }
         AsyncFunction("prepare") { input: Map<String, Any?> -> admitted { runtime().prepare(input.objectValue().text("deploymentId")).native() } }
         AsyncFunction("enrollFromHost") { input: Map<String, Any?>, promise: Promise ->
           admitted {

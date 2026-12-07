@@ -251,6 +251,7 @@ import { createChannelRpcHandlers } from "./channels/channel-handlers.js";
 import type { ChannelService } from "./channels/channel-service.js";
 import type { PlaceContextService } from "./computer-use/place-context-service.js";
 import { HostAuthenticator } from "./identity/auth.js";
+import { createPresenceCheck } from "./commands/presence.js";
 import { registerPersonalRemoteExecutor } from "./access/personal-remote-administration-routes.js";
 import type { PersonalTelemetryRelay } from "./access/personal-telemetry.js";
 import {
@@ -3043,6 +3044,9 @@ export async function createHostServer(
   ) =>
     hostApi["commands.dispatch"].success.parse(await executeCoreCommand(command, context, readmit));
 
+  /** The one presence check: the command door's, and any route that acts like a command. */
+  const presence = createPresenceCheck(dependencies.store.database);
+
   const identityRpcHandlers = createIdentityRpcHandlers(
     dependencies.authenticator,
     (session, sessionId, afterResponse) =>
@@ -3067,6 +3071,7 @@ export async function createHostServer(
       dependencies.pluginOAuth,
       dependencies.commandRequests,
       dependencies.secretDigestKey,
+      presence,
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
