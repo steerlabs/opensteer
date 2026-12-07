@@ -719,7 +719,8 @@ export class BrowserSourceService {
       site,
       deploymentId: target.deploymentId,
     });
-    const sources = await this.#store.list(input.ownerId);
+    // Only Chrome on a device that lends to agents is inspected or used for an agent.
+    const sources = await this.#store.list(input.ownerId, { forAgents: true });
     const candidates = grant ? [] : await this.#candidates(sources, site);
     if (!this.#admitCall(input.runId, sessionId, site)) return unavailable(site, "rate-limited");
     if (candidates.length > 0 && candidates.every((candidate) => candidate.status === "no-state"))
@@ -756,7 +757,7 @@ export class BrowserSourceService {
     const asked = await ask();
     // A Chrome that connected after `candidates` may have run its check before
     // this Request was stored; check again for it.
-    const connectedSince = (await this.#store.list(input.ownerId)).some(
+    const connectedSince = (await this.#store.list(input.ownerId, { forAgents: true })).some(
       (source) =>
         this.#isConnected(source.id) &&
         !candidates.some(
@@ -847,7 +848,10 @@ export class BrowserSourceService {
     if (await this.#refusesSite(site)) return problem("not-allowed", site, null);
     const deliverDecision = input.decision;
     const delivered = await this.#inTurn(`request\0${request.id}`, async () => {
-      const source = await this.#store.get(deliverDecision.sourceId, input.ownerId);
+      // The sign-in goes into an agent's session, so the source's device must lend to agents.
+      const source = await this.#store.get(deliverDecision.sourceId, input.ownerId, {
+        forAgents: true,
+      });
       if (!source) {
         throw new OpensteerError({
           code: "not_found",
@@ -951,7 +955,7 @@ export class BrowserSourceService {
         ownerId,
         sourceId,
       });
-      const sources = await this.#store.list(ownerId);
+      const sources = await this.#store.list(ownerId, { forAgents: true });
       const ready = sources.find((source) => source.id === sourceId);
       if (!ready) return;
       for (const request of page) {
@@ -1041,7 +1045,10 @@ export class BrowserSourceService {
     ownerId: UserId,
     site: string,
   ): Promise<BrowserSignInRequestResponse | null> {
-    const candidates = await this.#candidates(await this.#store.list(ownerId), site);
+    const candidates = await this.#candidates(
+      await this.#store.list(ownerId, { forAgents: true }),
+      site,
+    );
     if (
       candidates.length === 0 ||
       !candidates.every((candidate) => candidate.status === "no-state")
@@ -1353,6 +1360,7 @@ export class BrowserSourceService {
       return problem("session-closed", site, null);
     }
     const fence = await this.#store.fence({
+      forAgents: input.actor !== "owner",
       ownerId: input.ownerId,
       rememberSite: input.rememberSite,
       requestId: input.requestId,

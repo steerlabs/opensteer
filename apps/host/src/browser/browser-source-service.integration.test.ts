@@ -2533,6 +2533,71 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     await chrome.close();
   });
 
+  /*
+   * "Let agents use this device" governs a Mac's Chrome for agents: a remembered site on a Mac
+   * switched off is neither inspected nor copied for an agent, and a switch turned off while
+   * Chrome exports stops the import. The person's own sign-in is not an agent's.
+   */
+  it("copies no Chrome sign-in for an agent from a Mac whose device switch is off", async () => {
+    const { agent, connection, ownerId, sessionId } = await scene();
+    const paired = await pairChrome(ownerId, "Chrome on Work Mac");
+    const chrome = await connectChrome(paired);
+    const site = "https://example.test";
+    // That Chrome belongs to another Mac of this Opensteer, a device with its own switch.
+    const workMac = createId("device");
+    await sql`insert into devices (id, deployment_id, owner_kind, owner_user_id, name, kind, access_policy)
+      values (${workMac}, ${personal.deploymentId}, 'user', ${ownerId}, 'Work Mac', 'computer',
+        '{"reach":"nobody","use":false}'::jsonb)`.execute(database);
+    await sql`update browser_sources set device_id = ${workMac} where id = ${paired.sourceId}`.execute(
+      database,
+    );
+    const setUse = (use: boolean) =>
+      sql`update devices set access_policy = access_policy || jsonb_build_object('use', ${use}::boolean)
+        where id = ${workMac}`.execute(database);
+    // The person signs in themselves, which remembers the site with this Chrome preferred.
+    expect(
+      await service.sessionSignIn({
+        idempotencyKey: randomUUID(),
+        ownerId,
+        sessionId,
+        sourceId: null,
+        url: site,
+      }),
+    ).toMatchObject({ status: "applied" });
+    const exported = chrome.exports;
+    const imported = connection.imports().length;
+
+    expect(
+      await service.agentCopyChromeCookies({ ...agent, callId: randomUUID(), site }),
+    ).toMatchObject({ status: "pending" });
+    expect(chrome.exports).toBe(exported);
+    expect(connection.imports()).toHaveLength(imported);
+
+    await setUse(true);
+    expect(
+      await service.agentCopyChromeCookies({
+        ...agent,
+        callId: randomUUID(),
+        site: "x.example.test",
+      }),
+    ).toMatchObject({ status: "copied" });
+    expect(connection.imports()).toHaveLength(imported + 1);
+
+    // Switched off after Chrome exported, before import: nothing lands.
+    chrome.holdExports = true;
+    const fenced = service.agentCopyChromeCookies({
+      ...agent,
+      callId: randomUUID(),
+      site: "y.example.test",
+    });
+    await waitFor(() => chrome.held.length === 1);
+    await setUse(false);
+    chrome.releaseExports();
+    expect(await fenced).not.toMatchObject({ status: "copied" });
+    expect(connection.imports()).toHaveLength(imported + 1);
+    await chrome.close();
+  });
+
   it("refuses a stale tab after Chrome exports without importing cookies", async () => {
     const { agent, connection, ownerId, deploymentId } = await scene();
     const site = "https://stale-cookie-target.test";

@@ -426,6 +426,7 @@ integration.sequential("browser sign-in authority", () => {
     const { ownerId, deploymentId, source } = await fixture();
     const site = "https://example.test";
     const fence = {
+      forAgents: true,
       ownerId,
       rememberSite: false,
       requestId: null,
@@ -472,6 +473,7 @@ integration.sequential("browser sign-in authority", () => {
     const site = "https://example.test";
     const opened = await createSignInRequest(scope, run, sessionId, site);
     const fence = {
+      forAgents: true,
       ownerId: scope.ownerId,
       rememberSite: false,
       requestId: opened.request.id,
@@ -718,11 +720,52 @@ integration.sequential("browser sign-in authority", () => {
     });
     expect(paired.deviceId).toBe(deviceId);
 
+    // "Let agents use this device" governs that Mac's Chrome for agents, before it is inspected
+    // and again at the last check before import; the person's own sign-in is not an agent's.
+    const site = "https://example.test";
+    await sources.upsertGrant({
+      ownerId: scope.ownerId,
+      deploymentId: scope.deploymentId,
+      site,
+      preferredSourceId: paired.id,
+    });
+    const agentFence = {
+      deploymentId: scope.deploymentId,
+      forAgents: true,
+      ownerId: scope.ownerId,
+      rememberSite: false,
+      requestId: null,
+      requireGrant: true,
+      sessionId: "unused",
+      site,
+      sourceGeneration: paired.generation,
+      sourceId: paired.id,
+    };
+    const setUse = (use: boolean) =>
+      sql`update devices set access_policy = access_policy || jsonb_build_object('use', ${use}::boolean)
+        where id = ${deviceId}`.execute(database);
+    const agentIds = async () =>
+      (await sources.list(scope.ownerId, { forAgents: true })).map(({ id }) => id);
+    await setUse(true);
+    expect(await agentIds()).toEqual([scope.source.id, paired.id]);
+    expect(await sources.fence(agentFence)).toBeNull();
+    await setUse(false);
+    expect(await agentIds()).toEqual([scope.source.id]);
+    expect(await sources.get(paired.id, scope.ownerId, { forAgents: true })).toBeNull();
+    expect(await sources.fence(agentFence)).toBe("source-changed");
+    expect(await sources.fence({ ...agentFence, forAgents: false })).toBeNull();
+    expect((await sources.list(scope.ownerId)).map(({ id }) => id)).toContain(paired.id);
+    await setUse(true);
+
     const removed = await store.removeDevice(deviceId, scope.ownerId);
     expect(removed.revokedBrowserSources).toEqual([{ id: paired.id, ownerId: scope.ownerId }]);
     expect(await sources.authenticate(tokenHash)).toBeNull();
-    // Unbound sources on other devices stay active.
+    // Sources on other devices (the main computer's) stay active.
     expect(await sources.get(scope.source.id, scope.ownerId)).not.toBeNull();
+    // A sign-in still bound to the removed Mac gets nothing, not the main computer's Chrome.
+    await expect(pairOn({ sessionId, onThisMac: true })).rejects.toMatchObject({
+      reason: "chrome-device-unknown",
+    });
     // Unconsumed pairings for the removed device can no longer be redeemed.
     await expect(
       sources.consumePairing({

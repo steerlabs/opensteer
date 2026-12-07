@@ -1106,6 +1106,22 @@ export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): b
 }
 
 /**
+ * The device term of what a device lends an agent that is not a task place (a Chrome sign-in
+ * connected on it), as SQL over a device id: the device is still a device of this Opensteer,
+ * and it is the main computer or its "Let agents use this device" switch is on
+ * (`deviceSwitchAdmits` with no capability). A source with no device lends nothing. The Home
+ * reads it before such a source is inspected for an agent and again right before its effect.
+ */
+export function deviceLendsToAgents(deviceId: RawBuilder<unknown>): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from devices lending_device
+    where lending_device.id = ${deviceId}
+      and lending_device.removed_at is null
+      and (lending_device.kind = 'home'
+        or coalesce(lending_device.access_policy->>'use', 'true') <> 'false'))`;
+}
+
+/**
  * The one predicate for "this person's execution may use this environment", as SQL over an
  * environment id and a person: the person owns the Home and is enabled, and the environment's
  * computer is theirs (their own, or the Home's own computer), not revoked, and enrolled to run

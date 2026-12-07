@@ -24,6 +24,7 @@ import type {
 } from "@opensteer/protocol/browser-sources";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
+import { deviceLendsToAgents } from "./resource-access.js";
 import {
   browserSignInRequestDeliverableInTransaction,
   fulfilBrowserSignInRequestInTransaction,
@@ -427,7 +428,14 @@ export class BrowserSourceStore {
     );
   }
 
-  async list(ownerId: UserId): Promise<readonly BrowserSourceRecord[]> {
+  /**
+   * The owner's live connections. `forAgents` keeps only those whose device lends to agents
+   * (`deviceLendsToAgents`): any other reads to an agent's sign-in as if it were not connected.
+   */
+  async list(
+    ownerId: UserId,
+    options?: { readonly forAgents?: boolean },
+  ): Promise<readonly BrowserSourceRecord[]> {
     return this.#database
       .selectFrom("browserSources")
       .innerJoin("users", "users.id", "browserSources.ownerId")
@@ -435,12 +443,19 @@ export class BrowserSourceStore {
       .where("browserSources.ownerId", "=", ownerId)
       .where("browserSources.revokedAt", "is", null)
       .where("users.disabledAt", "is", null)
+      .$if(options?.forAgents === true, (query) =>
+        query.where(deviceLendsToAgents(sql.ref("browserSources.deviceId"))),
+      )
       .orderBy("browserSources.createdAt", "asc")
       .orderBy("browserSources.id", "asc")
       .execute();
   }
 
-  async get(sourceId: BrowserSourceId, ownerId: UserId): Promise<BrowserSourceRecord | null> {
+  async get(
+    sourceId: BrowserSourceId,
+    ownerId: UserId,
+    options?: { readonly forAgents?: boolean },
+  ): Promise<BrowserSourceRecord | null> {
     return (
       (await this.#database
         .selectFrom("browserSources")
@@ -450,6 +465,9 @@ export class BrowserSourceStore {
         .where("browserSources.ownerId", "=", ownerId)
         .where("browserSources.revokedAt", "is", null)
         .where("users.disabledAt", "is", null)
+        .$if(options?.forAgents === true, (query) =>
+          query.where(deviceLendsToAgents(sql.ref("browserSources.deviceId"))),
+        )
         .executeTakeFirst()) ?? null
     );
   }
@@ -647,8 +665,10 @@ export class BrowserSourceStore {
    * immediately before the import so every later commit step is expected to
    * succeed: the source must be the same live connection that exported, the
    * personal deployment must still be available, a standing sign-in must still be allowed,
-   * a Request must still be pending with its authority intact, and a sign-in
-   * that remembers a new site must fit the owner's limit of allowed sites.
+   * a Request must still be pending with its authority intact, a sign-in
+   * for an agent's session must still come from a device that lends to agents,
+   * and a sign-in that remembers a new site must fit the owner's limit of
+   * allowed sites.
    */
   async fence(input: {
     readonly ownerId: UserId;
@@ -657,6 +677,8 @@ export class BrowserSourceStore {
     readonly deploymentId: DeploymentId;
     readonly site: string;
     readonly sessionId: string;
+    /** Anything but the owner's own sign-in: the source's device must lend to agents. */
+    readonly forAgents: boolean;
     readonly requireGrant: boolean;
     readonly rememberSite: boolean;
     readonly requestId: RequestId | null;
@@ -672,6 +694,9 @@ export class BrowserSourceStore {
         .where("browserSources.ownerId", "=", input.ownerId)
         .where("browserSources.revokedAt", "is", null)
         .where("users.disabledAt", "is", null)
+        .$if(input.forAgents, (query) =>
+          query.where(deviceLendsToAgents(sql.ref("browserSources.deviceId"))),
+        )
         .executeTakeFirst();
       if (!source || source.generation !== input.sourceGeneration) return "source-changed";
       if (!(await personalDeploymentUsable(transaction, input.ownerId, input.deploymentId))) {
