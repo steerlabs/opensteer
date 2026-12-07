@@ -430,6 +430,49 @@ describe("the front door", () => {
     await app.close();
   });
 
+  it("offers neither computer while what this Mac already keeps can’t be read", async () => {
+    const app = await door({
+      account: {
+        available: true,
+        email: "ada@example.test",
+        portalOrigin: "https://app.opensteer.example",
+        status: "signed-in",
+      },
+      cloud: "checkout",
+    });
+    await app.emit(
+      snapshot({
+        account: {
+          available: true,
+          email: "ada@example.test",
+          portalOrigin: "https://app.opensteer.example",
+          status: "signed-in",
+        },
+        personalSetup: personalStatus({
+          canStart: false,
+          deploymentId: null,
+          issue: {
+            code: "directory-invalid",
+            component: "desktop",
+            detail: "Opensteer couldn’t read its files on this Mac.",
+            repairAction: "restore-permissions",
+          },
+          state: "repair-required",
+          step: null,
+        }),
+        revision: 2,
+      }),
+    );
+    expect(app.container.textContent).toContain("Opensteer on this Mac couldn’t be loaded");
+    expect(app.container.textContent).toContain("Opensteer couldn’t read its files on this Mac.");
+    expect(app.container.textContent).not.toContain("Which computer should run Opensteer?");
+    expect(app.container.textContent).not.toContain("A Cloud Computer");
+    await act(async () => app.button("Try again").click());
+    expect(app.bridge.checkDeployments).toHaveBeenCalled();
+    expect(app.button("Sign out")).toBeTruthy();
+    await app.close();
+  });
+
   it("asks where an account with no Opensteer should have it, with the price checkout sells", async () => {
     const app = await door({
       account: {
@@ -831,6 +874,41 @@ it("keeps a verified local owner client connecting while the browser reports off
       ]);
     } finally {
       await act(async () => remoteRoot.unmount());
+    }
+
+    // The account's one computer, unreachable: no other to go to, so signing out is offered
+    // here. The Account page is behind this screen.
+    const onlyRoot = createRoot(container);
+    try {
+      const onlyAccess = snapshot({
+        account: { available: true, email: "alex@example.com", status: "signed-in" },
+        deployments: [
+          {
+            ...accessDeployment("connected"),
+            id: remoteId,
+            access: "connect",
+            attachmentKey: "connect",
+            onThisComputer: false,
+          },
+        ],
+        revision: 1,
+        selectedDeploymentId: remoteId,
+      });
+      await act(async () => {
+        onlyRoot.render(<DesktopApp bridge={makeBridge(onlyAccess)} />);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(container.textContent).toContain("You're offline");
+      const signOut = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Sign out…",
+      );
+      expect(signOut).toBeDefined();
+      await act(async () => signOut?.click());
+      expect(document.body.textContent).toContain("Sign out of alex@example.com?");
+    } finally {
+      await act(async () => onlyRoot.unmount());
     }
   } finally {
     container.remove();

@@ -373,14 +373,28 @@ function DesktopWhere({
     </>
   );
   const eyebrow = account.email ? <SignedInAs email={account.email} /> : undefined;
+  const setupUnreadable =
+    snapshot.personalSetup?.deploymentId === null &&
+    snapshot.personalSetup.state === "repair-required";
 
-  if (snapshot.directoryFailure !== null) {
+  // The choice below exists only for an account known to have no Opensteer. While its list
+  // couldn't be read, or what this Mac already keeps couldn't be, neither computer is offered.
+  const unread = snapshot.directoryFailure !== null ? "account" : setupUnreadable ? "mac" : null;
+  if (unread !== null) {
     return (
       <OnboardingCard
         bare
-        description="Check your connection, then try again."
+        description={
+          unread === "account"
+            ? "Check your connection, then try again."
+            : "Opensteer can’t be set up until it can read what this Mac already keeps."
+        }
         live
-        title="Couldn’t check your account"
+        title={
+          unread === "account"
+            ? "Couldn’t check your account"
+            : "Opensteer on this Mac couldn’t be loaded"
+        }
       >
         <ErrorNotice message={error} />
         <button

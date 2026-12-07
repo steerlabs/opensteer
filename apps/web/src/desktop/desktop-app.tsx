@@ -37,6 +37,7 @@ import {
   SignInGate,
 } from "../components/places/main-computer-entry.js";
 import { SetupOpening } from "../components/first-run/setup-opening.js";
+import { SignOutDialog } from "../components/places/place-account.js";
 import { StartupFailure } from "../components/onboarding-card.js";
 import { StartFreshScreen } from "../components/start-fresh-screen.js";
 import { useStartFresh } from "./start-fresh.js";
@@ -165,6 +166,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [screen, setScreen] = useState<BrowsingScreen>(null);
   const [chooserFor, setChooserFor] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [connectingPrivate, setConnectingPrivate] = useState(false);
   // This window set this computer up, so setup carries on into the app it
@@ -640,10 +642,22 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         }
       />
     );
-    const otherComputers =
+    // A way out of a computer that can't be reached: the others, where sign-out also is, or,
+    // with no other, signing out here. The window's own Account page is behind this screen.
+    const wayOut =
       snapshot.deployments.length > 1
         ? { label: "Other computers", onPress: () => selected && setChooserFor(selected.id) }
-        : null;
+        : snapshot.account.status === "signed-in"
+          ? { label: "Sign out…", onPress: () => setSigningOut(true) }
+          : null;
+    const signOutDialog = signingOut ? (
+      <SignOutDialog
+        bridge={bridge}
+        onClose={() => setSigningOut(false)}
+        onConfirm={() => bridge.signOut()}
+        snapshot={snapshot}
+      />
+    ) : null;
     if (
       presentation === "blocked" &&
       selectedConnection?.failure?.retryable &&
@@ -651,12 +665,15 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       activeScreen === null
     )
       return (
-        <ConnectionGateView
-          connection={hostClient.connection}
-          scope="app"
-          secondary={otherComputers}
-          unreachableAside={unreachableHome}
-        />
+        <>
+          <ConnectionGateView
+            connection={hostClient.connection}
+            scope="app"
+            secondary={wayOut}
+            unreachableAside={unreachableHome}
+          />
+          {signOutDialog}
+        </>
       );
     if (presentation === "blocked" && selectedConnection?.failure) {
       const recovery = blockedConnectionRecovery(selectedConnection);
@@ -737,12 +754,15 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       // answered, this window's connection explains itself on the shared clock.
       if (hostClient && !operationError && selectedConnection?.status !== "connecting")
         return (
-          <ConnectionGateView
-            connection={hostClient.connection}
-            scope="app"
-            secondary={otherComputers}
-            unreachableAside={unreachableHome}
-          />
+          <>
+            <ConnectionGateView
+              connection={hostClient.connection}
+              scope="app"
+              secondary={wayOut}
+              unreachableAside={unreachableHome}
+            />
+            {signOutDialog}
+          </>
         );
       return (
         <DesktopLoadingScreen
@@ -758,8 +778,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
     return (
       <Suspense fallback={opening ?? <DesktopLoadingScreen />}>
+        {signOutDialog}
         <SignedInApp
-          connectionGateSecondary={otherComputers}
+          connectionGateSecondary={wayOut}
           mcpAuthorizationRequestId={
             mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
           }
