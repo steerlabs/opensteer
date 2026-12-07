@@ -1,4 +1,6 @@
 import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { presentClientIssue } from "@opensteer/client/feedback";
+import { usePlugin } from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ReactNode } from "react";
 import { confirmDestructive } from "./confirm.js";
@@ -39,20 +41,14 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
   );
   const device = overview.data?.otherDevices?.find((each) => each.pluginId === pluginId) ?? null;
   // The plugin whose server reaches the device: its state, secrets and removal.
-  const plugin = usePluginRead(
-    host,
-    () => host.rpc["plugins.get"]({ pluginId }).then(unwrapRpcResult),
-    `plugin:${pluginId}`,
-    "its plugin",
-    { pluginId },
-  );
+  const { plugin, error, retry } = usePlugin(host, pluginId);
   const name = device?.name ?? "this device";
   const server = usePluginServerSections({
     host,
     deploymentId,
     pluginId,
     name,
-    server: plugin.data?.server ?? null,
+    server: plugin?.server ?? null,
   });
   const removal = usePluginAction(
     host,
@@ -87,6 +83,17 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
     : null;
   const rows: NativeSettingsRow[] = [
     { key: "name", kind: "text", label: device.name },
+    ...(error
+      ? [
+          {
+            key: "plugin-error",
+            kind: "status" as const,
+            tone: "bad" as const,
+            label: presentClientIssue(error).title,
+          },
+          { key: "plugin-retry", kind: "button" as const, label: "Try again", onPress: retry },
+        ]
+      : []),
     ...(device.issue
       ? [{ key: "issue", kind: "status" as const, tone: "attention" as const, label: device.issue }]
       : []),
@@ -124,7 +131,7 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
         sections={[
           { key: "device", title: "Device", rows },
           ...server.sections,
-          ...(plugin.data
+          ...(plugin
             ? [
                 {
                   key: "remove",

@@ -28,10 +28,8 @@ import type {
   PluginToolView,
   PluginVersionView,
   PluginWorkflowRunView,
-  PluginsInstalledFilter,
 } from "@opensteer/protocol";
 import { pluginStaleRunText } from "@opensteer/protocol";
-import { normalizePluginsFilter } from "../host/apps.js";
 import { isHostRefusal, type HostClient } from "../host/client.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import { ClientOperationError } from "../connections/operation-error.js";
@@ -70,31 +68,6 @@ export function callPluginTool(
 
 /* ---- Reads ---- */
 
-/** The first screen of Plugins: a page of installed plugins, optionally filtered by page/query. */
-export function readInstalledPlugins(client: PluginsHost, filter?: PluginsInstalledFilter) {
-  return client.rpc["plugins.installed.list"](normalizePluginsFilter(filter)).then(unwrapRpcResult);
-}
-/**
- * The installed plugins after the first page, for a paged list: `null` reads
- * from `after`, the cursor the first page ended with.
- */
-export function pluginInstalledReader(
-  client: PluginsHost,
-  after: string,
-  filter?: PluginsInstalledFilter,
-): (cursor: string | null) => Promise<KeysetPage<PluginSummaryView>> {
-  const normalized = normalizePluginsFilter(filter);
-  return async (cursor) => {
-    const page = await client.rpc["plugins.installed.page"]({
-      ...normalized,
-      cursor: cursor ?? after,
-    }).then(unwrapRpcResult);
-    return { items: page.plugins, nextCursor: page.cursor };
-  };
-}
-export function readPlugin(client: PluginsHost, pluginId: string) {
-  return client.rpc["plugins.get"]({ pluginId }).then(unwrapRpcResult);
-}
 /** All of a plugin's tools, skills or versions, a page at a time, past the detail's first few. */
 export function pluginToolsReader(client: PluginsHost, pluginId: string) {
   return async (cursor: string | null): Promise<KeysetPage<PluginToolView>> => {

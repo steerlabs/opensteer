@@ -486,9 +486,8 @@ function Focused(
 
   const shownPage = viewer.kind === "page" ? page : null;
   // The chat that published this plugin, read from the plugin itself: none when it had none.
-  const appThreadId =
-    usePlugin(hostClient, tab.kind === "plugin" ? (tab.pluginId ?? null) : null)?.plugin.taskId ??
-    null;
+  const { plugin } = usePlugin(hostClient, tab.kind === "plugin" ? (tab.pluginId ?? null) : null);
+  const appThreadId = plugin?.plugin.taskId ?? null;
   const latest = useRef({ appThreadId, shownPage });
   latest.current = { appThreadId, shownPage };
 

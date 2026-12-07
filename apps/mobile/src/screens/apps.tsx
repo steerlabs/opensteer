@@ -15,7 +15,7 @@ import {
   type PluginsList,
 } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { useHostSelector, useMinuteClock } from "@opensteer/client/react";
+import { useHostSelector, useMinuteClock, usePluginsList } from "@opensteer/client/react";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import {
   StackActions,
@@ -34,7 +34,6 @@ import { IconGlyph } from "../ui/icon-glyph.js";
 import { AppText, SecondaryButton, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
-import { useInstalledPlugins } from "./use-installed-plugins.js";
 
 export type AppsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
@@ -80,8 +79,7 @@ function AppsForReader(props: {
   const insets = useListContentInsets(space[32]);
   const visible = focused && foreground;
   // Read while in view only: a change elsewhere rereads nothing until the screen is back.
-  const installed = useInstalledPlugins(hostClient, { hasPage: true, enabled: visible });
-  const { list, state } = installed;
+  const { list, state } = usePluginsList(hostClient, { hasPage: true, enabled: visible });
   // "Updated 5m ago" stays true while the screen is in front.
   const now = useMinuteClock(visible);
   const navigation = useNavigation();
@@ -100,7 +98,7 @@ function AppsForReader(props: {
       navigation.dispatch(StackActions.push("PluginDetail", { deploymentId, pluginId })),
     [deploymentId, navigation],
   );
-  const apps = installed.plugins;
+  const apps = state.plugins;
   return (
     <Screen edgeToEdge>
       <FlatList
@@ -154,16 +152,16 @@ function AppsForReader(props: {
           )
         }
         ListFooterComponent={
-          installed.hasMore ? (
+          state.cursor ? (
             <View style={styles.more}>
               <SecondaryButton
-                disabled={installed.loadingMore}
-                label={installed.loadingMore ? "Loading…" : "Show more apps"}
-                onPress={installed.showMore}
+                disabled={state.loadingMore}
+                label={state.loadingMore ? "Loading…" : "Show more apps"}
+                onPress={() => void list.more()}
               />
-              {installed.moreError ? (
+              {state.moreError ? (
                 <AppText role="caption" tone="danger">
-                  {presentClientIssue({ ...installed.moreError, resource: "more apps" }).title}
+                  {presentClientIssue(state.moreError).title}
                 </AppText>
               ) : null}
             </View>

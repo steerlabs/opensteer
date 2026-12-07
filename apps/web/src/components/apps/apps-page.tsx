@@ -22,8 +22,7 @@ import { LoadingRows } from "../loading-rows.js";
 import { PageTopbar } from "../page-header.js";
 import { pluginPath } from "../plugins/plugins-area.js";
 import { SettingsError } from "../settings/primitives.js";
-import { useMoreInstalledPlugins } from "../plugins/use-more-installed-plugins.js";
-import { act } from "../use-action.js";
+import { act, readWords } from "../use-action.js";
 import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
@@ -37,8 +36,7 @@ export function AppsPage() {
   const query = useDebouncedValue(search.trim());
   const filter = { hasPage: true, ...(query ? { query } : {}) };
   const { list, state } = usePluginsList(hostClient, filter);
-  const more = useMoreInstalledPlugins(hostClient, state.cursor, filter);
-  const apps = state.plugins && [...state.plugins, ...more.items];
+  const apps = state.plugins;
   return (
     <div className="page">
       <PageTopbar onOpenNavigation={openMobileNavigation} title="Apps" />
@@ -103,15 +101,15 @@ export function AppsPage() {
             ))}
           </ul>
         ) : null}
-        <SettingsError message={more.error} />
-        {more.hasMore ? (
+        <SettingsError message={readWords(state.moreError)} />
+        {state.cursor ? (
           <button
             className="btn btn--small"
-            disabled={more.loading}
-            onClick={more.more}
+            disabled={state.loadingMore}
+            onClick={() => void list.more()}
             type="button"
           >
-            {more.loading ? "Loading…" : "Show more apps"}
+            {state.loadingMore ? "Loading…" : "Show more apps"}
           </button>
         ) : null}
       </div>

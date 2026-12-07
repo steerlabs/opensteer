@@ -41,7 +41,6 @@ import type {
   NativeSettingsSection,
   NativeSettingsTone,
 } from "./native-settings-page.types.js";
-import { useInstalledPlugins } from "./use-installed-plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
 type Params = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -130,8 +129,7 @@ export function PluginsScreen({ route }: Params): ReactNode {
 function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
   const navigation = useNavigation();
   // Every plugin, whether it has a page, a server or neither.
-  const installed = useInstalledPlugins(host);
-  const read = installed.state;
+  const { list, state: read } = usePluginsList(host);
   const loaded = read.engine !== null;
   const engine = usePluginEngine(host, read.engine);
   const [adding, setAdding] = useState(false);
@@ -148,11 +146,11 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
           key: "retry",
           kind: "button",
           label: "Try again",
-          onPress: () => void installed.list.reload(),
+          onPress: () => void list.reload(),
         },
       ],
     });
-  const plugins = installed.plugins;
+  const plugins = read.plugins;
   if ((!loaded && !read.error) || (loaded && plugins === null && engine?.status !== "unavailable"))
     sections.push({
       key: "loading",
@@ -200,7 +198,7 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         } satisfies NativeSettingsRow;
       }),
     });
-  if (installed.hasMore)
+  if (read.cursor)
     sections.push({
       key: "more",
       title: "",
@@ -208,15 +206,15 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         {
           key: "more",
           kind: "button",
-          label: installed.loadingMore ? "Loading…" : "Show more plugins",
-          disabled: installed.loadingMore,
-          onPress: installed.showMore,
+          label: read.loadingMore ? "Loading…" : "Show more plugins",
+          disabled: read.loadingMore,
+          onPress: () => void list.more(),
         },
       ],
-      ...(installed.moreError
+      ...(read.moreError
         ? {
             footer: {
-              text: presentClientIssue({ ...installed.moreError, resource: "more plugins" }).title,
+              text: presentClientIssue(read.moreError).title,
               tone: "danger" as const,
             },
           }

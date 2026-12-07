@@ -20,7 +20,6 @@ import {
   pluginSkillsReader,
   pluginToolsReader,
   pluginVersionsReader,
-  readPlugin,
   readPluginWebhookSetup,
   removePlugin,
   removePluginWebhook,
@@ -34,6 +33,7 @@ import {
   type PluginAccess,
 } from "@opensteer/client/plugins";
 import {
+  usePlugin,
   usePluginEngine,
   usePluginScheduleRuns,
   usePluginSection,
@@ -83,16 +83,19 @@ export function PluginDetailScreen({
 function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId: string }) {
   const { deploymentId, host, pluginId } = props;
   const navigation = useNavigation();
-  const detail = usePluginRead(
-    host,
-    () => readPlugin(host, pluginId),
-    `plugin:${pluginId}`,
-    "this plugin",
-    {
-      pluginId,
-      categories: ["schedules", "webhooks", "webhookSources"],
-    },
-  );
+  const { plugin: data, error, retry } = usePlugin(host, pluginId);
+  const readFailure: NativeSettingsSection[] = error
+    ? [
+        {
+          key: "plugin-read",
+          title: "",
+          rows: [
+            { key: "error", kind: "status", tone: "bad", label: presentClientIssue(error).title },
+            { key: "retry", kind: "button", label: "Try again", onPress: retry },
+          ],
+        },
+      ]
+    : [];
   const engine = usePluginEngine(host, null);
   const action = usePluginAction(host, `detail:${pluginId}`);
   const [access, setAccess] = useState<PluginAccess | null>(null);
@@ -103,7 +106,6 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   const [naming, setNaming] = useState(false);
   const runs = usePluginScheduleRuns(host, pluginId);
   const workflowRuns = usePluginWorkflowRuns(host, pluginId);
-  const data = detail.data;
   // The detail sends the first few of each; the rest page from the Host once asked for.
   const version = data?.plugin.activeVersion;
   const tools = usePluginSection(
@@ -235,18 +237,15 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
         sections={[
           ...(notice ? [notice] : []),
           ...(scheduleSection ? [scheduleSection] : []),
-          {
-            key: "loading",
-            title: "",
-            rows: [
-              {
-                key: "loading",
-                kind: detail.error ? "status" : "text",
-                ...(detail.error ? { tone: "bad" as const } : {}),
-                label: detail.error ?? "Loading plugin…",
-              } as NativeSettingsRow,
-            ],
-          },
+          ...(error
+            ? readFailure
+            : [
+                {
+                  key: "loading",
+                  title: "",
+                  rows: [{ key: "loading", kind: "text", label: "Loading plugin…" }],
+                } satisfies NativeSettingsSection,
+              ]),
         ]}
       />
     );
@@ -256,6 +255,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   const active = data.versions.find((version) => version.active);
   const current = action.pending === "access" ? (access ?? plugin.access) : plugin.access;
   const sections: NativeSettingsSection[] = [
+    ...readFailure,
     {
       key: "about",
       title: plugin.name,
@@ -629,7 +629,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
           host={host}
           onClose={() => {
             setWebhook(null);
-            void detail.reload();
+            retry();
           }}
           pluginId={plugin.id}
           webhookId={webhook}

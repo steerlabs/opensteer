@@ -7,6 +7,8 @@ import type {
 } from "@opensteer/protocol";
 import type { HostClient } from "./client.js";
 import { unwrapRpcResult } from "./host-session-client.js";
+import { clientIssue, type ClientIssue } from "../feedback/client-issue.js";
+import { pagedListBound } from "../reads/paged-list.js";
 
 export type AppAction = "rename" | "start" | "stop" | "delete" | "open";
 /**
@@ -37,6 +39,8 @@ export interface PluginsListState {
   readonly local: readonly PluginLocalToolSummaryView[];
   readonly loading: boolean;
   readonly error: string | null;
+  readonly loadingMore: boolean;
+  readonly moreError: ClientIssue | null;
   readonly pending: ReadonlyMap<string, AppAction>;
   readonly failures: ReadonlyMap<string, AppActionFailure>;
   /** Pending and failed actions whose plugin is not in `plugins`, shown apart from any row. */
@@ -66,6 +70,8 @@ const initial: PluginsListState = {
   local: [],
   loading: false,
   error: null,
+  loadingMore: false,
+  moreError: null,
   pending: new Map(),
   failures: new Map(),
   notices: [],
@@ -113,6 +119,8 @@ export class PluginsList {
   #askedRevision: number | null = null;
   #inFlight: { readonly revision: number; readonly done: Promise<void> } | null = null;
   #successor: Promise<void> | null = null;
+  #pageRequest: object | null = null;
+  readonly #readCursors = new Set<string>();
   /** Each pending or failed action's plugin name, as it was when the action began. */
   readonly #names = new Map<string, string>();
 
@@ -144,6 +152,41 @@ export class PluginsList {
   }
   reload(): Promise<void> {
     return this.#read();
+  }
+  async more(): Promise<void> {
+    const { cursor, plugins } = this.#state;
+    const revision = this.#source.revision();
+    if (!cursor || !plugins || this.#pageRequest || revision !== this.#loadedRevision) return;
+    const request = {};
+    this.#pageRequest = request;
+    const current = () => this.#pageRequest === request && this.#source.revision() === revision;
+    this.#set({ loadingMore: true, moreError: null });
+    try {
+      const page = unwrapRpcResult(
+        await this.#source.client.rpc["plugins.installed.page"]({ ...this.#filter, cursor }),
+      );
+      if (!current()) return;
+      this.#readCursors.add(cursor);
+      const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
+      for (const plugin of page.plugins) byId.set(plugin.id, plugin);
+      const next = page.cursor;
+      this.#set({
+        plugins: [...byId.values()].slice(0, pagedListBound),
+        cursor: next && !this.#readCursors.has(next) && byId.size < pagedListBound ? next : null,
+        loadingMore: false,
+      });
+    } catch (error) {
+      if (!current()) return;
+      this.#set({
+        loadingMore: false,
+        moreError: clientIssue(error, {
+          operation: "read",
+          label: this.#filter.hasPage ? "more apps" : "more plugins",
+        }),
+      });
+    } finally {
+      if (this.#pageRequest === request) this.#pageRequest = null;
+    }
   }
   /** Runs one per-plugin action (such as opening its tab) with shared pending and failure display. */
   async track(pluginId: string, action: AppAction, run: () => Promise<unknown>): Promise<boolean> {
@@ -198,7 +241,9 @@ export class PluginsList {
     return done;
   }
   async #fetch(revision: number): Promise<void> {
-    this.#set({ loading: true });
+    this.#pageRequest = null;
+    this.#readCursors.clear();
+    this.#set({ loading: true, cursor: null, loadingMore: false, moreError: null });
     try {
       const view = unwrapRpcResult(
         await this.#source.client.rpc["plugins.installed.list"](this.#filter),

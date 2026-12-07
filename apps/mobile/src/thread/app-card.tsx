@@ -40,7 +40,7 @@ function Card(props: { readonly client: HostClient; readonly entry: PluginEntry 
   const { client, entry } = props;
   const { pluginId } = entry;
   const tabs = useContext(TranscriptAppTabsContext);
-  const plugin = usePlugin(client, pluginId);
+  const { plugin } = usePlugin(client, pluginId);
   const [frameTitle, setFrameTitle] = useState(entry.title);
   const title = plugin?.plugin.name || frameTitle;
   const model = client.getSnapshot().tabs;

@@ -77,19 +77,21 @@ describe("PluginsList", () => {
     const listeners = new Set<() => void>();
     const reads: {
       filter: PluginsInstalledFilter;
-      resolve: (plugins: PluginSummaryView[]) => void;
+      resolve: (plugins: PluginSummaryView[], cursor?: string) => void;
     }[] = [];
     const listRpc = vi.fn(
       (input: PluginsInstalledFilter) =>
         new Promise<ReturnType<typeof rpcSuccess<ReturnType<typeof reply>>>>((resolve) =>
           reads.push({
             filter: input,
-            resolve: (plugins) => resolve(rpcSuccess(reply(plugins))),
+            resolve: (plugins, cursor) =>
+              resolve(rpcSuccess({ ...reply(plugins), cursor: cursor ?? null })),
           }),
         ),
     );
+    const pageRpc = vi.fn<PluginsSource["client"]["rpc"]["plugins.installed.page"]>();
     const client = {
-      rpc: { "plugins.installed.list": listRpc },
+      rpc: { "plugins.installed.list": listRpc, "plugins.installed.page": pageRpc },
     } as unknown as PluginsSource["client"];
     const list = new PluginsList({
       client,
@@ -107,7 +109,7 @@ describe("PluginsList", () => {
       revision++;
       notify();
     };
-    return { list, listRpc, reads, invalidate, notify };
+    return { list, listRpc, pageRpc, reads, invalidate, notify };
   }
   const settled = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
@@ -187,6 +189,43 @@ describe("PluginsList", () => {
     expect(appNoticeTitle(list.state.notices[0]!)).toBe("“Budget” could not be deleted");
     list.dismissFailure(budget.id);
     expect(list.state.notices).toEqual([]);
+  });
+
+  it("drops stale pages and retries a failed cursor, stopping if the cursor repeats", async () => {
+    const { list, reads, invalidate, pageRpc } = harness({ hasPage: true, query: "budget" });
+    list.subscribe(() => {});
+    reads[0]!.resolve([plugin("Before")], "old");
+    await settled();
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof pageRpc>>>();
+    pageRpc.mockReturnValueOnce(pending.promise);
+    const stale = list.more();
+    await list.more();
+    expect(pageRpc).toHaveBeenCalledExactlyOnceWith({
+      hasPage: true,
+      query: "budget",
+      cursor: "old",
+    });
+    expect(list.state.loadingMore).toBe(true);
+
+    invalidate();
+    reads[1]!.resolve([plugin("Current")], "next");
+    await settled();
+    pending.resolve(rpcSuccess({ plugins: [plugin("Stale")], cursor: null }));
+    await stale;
+    expect(list.state.plugins?.map(({ name }) => name)).toEqual(["Current"]);
+    expect(list.state.loadingMore).toBe(false);
+
+    pageRpc.mockRejectedValueOnce(new Error("page failed"));
+    await list.more();
+    expect(list.state.moreError?.code).toBe("read-failed");
+    expect(list.state.cursor).toBe("next");
+    pageRpc.mockResolvedValueOnce(rpcSuccess({ plugins: [plugin("Current")], cursor: "next" }));
+    await list.more();
+    expect(list.state.moreError).toBeNull();
+    expect(list.state.plugins).toHaveLength(1);
+    expect(list.state.cursor).toBeNull();
+    await list.more();
+    expect(pageRpc).toHaveBeenCalledTimes(3);
   });
 
   it("tracks one action at a time per plugin and records failures", async () => {

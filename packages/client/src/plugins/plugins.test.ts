@@ -1,4 +1,5 @@
 import { requestDecision } from "../host/client.js";
+import { PluginsList } from "../host/apps.js";
 import { describe, expect, it, vi } from "vitest";
 import { clientLoginId, RequestSchema } from "@opensteer/core";
 import { MockPlugins, mockPluginPagePath, mockPluginRequests } from "../mock/mock-plugins.js";
@@ -21,12 +22,10 @@ import {
   pluginInputContent,
   pluginInputApprovalField,
   pluginInputForm,
-  pluginInstalledReader,
   pluginRequestResponses,
   pluginRequestView,
   completePluginWebhookSetup,
   pluginAccountRemoval,
-  readInstalledPlugins,
   readPluginAccounts,
   pluginChangeAffects,
   pluginConsentLines,
@@ -846,35 +845,32 @@ it("pages filtered installed plugins by hasPage and query on MockPlugins", async
     accountLinked: () => {},
     scenario: "many",
   });
-  const host: PluginsHost = {
-    rpc: mock.reads() as PluginsHost["rpc"],
-    dispatch: (input) => mock.command(input as Parameters<MockPlugins["command"]>[0]),
-  };
-  await host.rpc["plugins.get"]({ pluginId: "plg_linear" });
+  const rpc = mock.reads() as PluginsHost["rpc"];
+  await rpc["plugins.get"]({ pluginId: "plg_linear" });
+  const list = (filter: { hasPage: boolean; query?: string }) =>
+    new PluginsList({
+      client: { rpc },
+      filter,
+      revision: () => 0,
+      subscribe: () => () => {},
+    });
 
-  const first = await readInstalledPlugins(host, { hasPage: false, query: "  HELPER " });
-  expect(first.plugins).toHaveLength(50);
-  expect(first.cursor).not.toBeNull();
-  const nextPage = pluginInstalledReader(host, first.cursor!, {
-    hasPage: false,
-    query: "  HELPER ",
-  });
-  const second = await nextPage(null);
-  expect(second.items).toHaveLength(50);
-  expect(second.nextCursor).not.toBeNull();
-  const third = await nextPage(second.nextCursor);
-  expect(third.items).toHaveLength(20);
-  expect(third.nextCursor).toBeNull();
-  const seenIds = new Set([
-    ...first.plugins!.map((p) => p.id),
-    ...second.items.map((p) => p.id),
-    ...third.items.map((p) => p.id),
-  ]);
-  expect(seenIds.size).toBe(120);
+  const helpers = list({ hasPage: false, query: "  HELPER " });
+  await helpers.reload();
+  expect(helpers.state.plugins).toHaveLength(50);
+  expect(helpers.state.cursor).not.toBeNull();
+  await helpers.more();
+  expect(helpers.state.plugins).toHaveLength(100);
+  expect(helpers.state.cursor).not.toBeNull();
+  await helpers.more();
+  expect(helpers.state.plugins).toHaveLength(120);
+  expect(helpers.state.cursor).toBeNull();
 
-  const pageHelper = await readInstalledPlugins(host, { hasPage: true, query: "helper" });
-  expect(pageHelper.plugins).toEqual([]);
-  const pagesOnly = await readInstalledPlugins(host, { hasPage: true });
-  expect(pagesOnly.plugins?.length).toBeGreaterThan(0);
-  expect(pagesOnly.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
+  const pageHelper = list({ hasPage: true, query: "helper" });
+  await pageHelper.reload();
+  expect(pageHelper.state.plugins).toEqual([]);
+  const pagesOnly = list({ hasPage: true });
+  await pagesOnly.reload();
+  expect(pagesOnly.state.plugins?.length).toBeGreaterThan(0);
+  expect(pagesOnly.state.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
 });

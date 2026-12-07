@@ -1,4 +1,4 @@
-import { act, failureWords } from "../use-action.js";
+import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
@@ -32,7 +32,6 @@ import { AgentHomeSkills } from "./agent-home-skills.js";
 import { DeviceAppRows, SetUpDeviceApp } from "./device-app-catalog.js";
 import { PluginAccounts } from "./plugin-accounts.js";
 import { PluginPage } from "./plugin-page.js";
-import { useMoreInstalledPlugins } from "./use-more-installed-plugins.js";
 
 export const pluginsPath = "/settings/plugins";
 export const pluginPath = (pluginId: string) =>
@@ -89,8 +88,7 @@ function InstalledPlugins() {
   const { list, state: installed } = usePluginsList(hostClient, filter);
   const engine = usePluginEngine(installed.engine);
   const [installing, setInstalling] = useState(false);
-  const more = useMoreInstalledPlugins(hostClient, installed.cursor, filter);
-  const plugins = installed.plugins && [...installed.plugins, ...more.items];
+  const plugins = installed.plugins;
   return (
     <div className="plugins-area">
       <SectionHeader
@@ -153,10 +151,15 @@ function InstalledPlugins() {
               </div>
             </section>
           ))}
-          <SettingsError message={more.error} />
-          {more.hasMore ? (
-            <button className="btn" disabled={more.loading} onClick={more.more} type="button">
-              {more.loading ? "Loading…" : "Show more plugins"}
+          <SettingsError message={readWords(installed.moreError)} />
+          {installed.cursor ? (
+            <button
+              className="btn"
+              disabled={installed.loadingMore}
+              onClick={() => void list.more()}
+              type="button"
+            >
+              {installed.loadingMore ? "Loading…" : "Show more plugins"}
             </button>
           ) : null}
         </>
