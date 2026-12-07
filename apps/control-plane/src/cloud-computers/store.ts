@@ -2810,10 +2810,12 @@ export class CloudComputerStore {
     reason?: string,
   ) {
     const subscription = await this.#db.transaction().execute(async (tx) => {
+      let adoptingTransfers: readonly { id: string; target: unknown }[] = [];
+      let adoptingDeploymentId: string | null = null;
       if (action === "delete") {
         const target = await tx
           .selectFrom("cloudComputers")
-          .select("accountId")
+          .select(["accountId", "adoptDeploymentId"])
           .where("id", "=", id)
           .executeTakeFirst();
         if (target?.accountId)
@@ -2823,6 +2825,23 @@ export class CloudComputerStore {
             .where("id", "=", target.accountId)
             .forNoKeyUpdate()
             .executeTakeFirst();
+        if (target?.adoptDeploymentId) {
+          adoptingDeploymentId = target.adoptDeploymentId;
+          await tx
+            .selectFrom("deployments")
+            .select("id")
+            .where("id", "=", target.adoptDeploymentId as never)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
+          adoptingTransfers = await tx
+            .selectFrom("deploymentTransfers")
+            .select(["id", "target"])
+            .where("deploymentId", "=", target.adoptDeploymentId as never)
+            .where("state", "in", ["preparing", "ready"])
+            .orderBy("id")
+            .forNoKeyUpdate()
+            .execute();
+        }
       }
       const forgotten =
         action === "reissue" || action === "replace" ? await lockHomeReferences(tx, id) : undefined;
@@ -2840,6 +2859,23 @@ export class CloudComputerStore {
       const now = this.#now();
       let changes: Updateable<CloudComputerTable>;
       if (action === "delete") {
+        // Cancelling an adopting Cloud Computer also cancels any open move targeting it so the
+        // Mac learns on its next lease renewal and unseals back to normal.
+        if (row.adoptDeploymentId && row.adoptDeploymentId === adoptingDeploymentId) {
+          for (const transfer of adoptingTransfers) {
+            const target =
+              transfer.target && typeof transfer.target === "object"
+                ? (transfer.target as { kind?: unknown; computerId?: unknown })
+                : null;
+            if (target?.kind === "cloud-computer" && target.computerId === id) {
+              await tx
+                .updateTable("deploymentTransfers")
+                .set({ state: "cancelled", cancelledAt: now })
+                .where("id", "=", transfer.id)
+                .execute();
+            }
+          }
+        }
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", id)

@@ -4307,6 +4307,90 @@ integration("Cloud Computer Account service", () => {
       });
     });
 
+    it("surfaces waitingCloudComputer on the lease only while booted and waiting, and cancels an open move when the purchase is cancelled", async () => {
+      const account = await createAccount();
+      const { host: macHost, credential: macCredential } = await insertMacDeployment(
+        database,
+        account.id,
+      );
+      const leaseBody = {
+        deploymentId: macHost.deploymentId,
+        hostInstanceId: macHost.hostInstanceId,
+        epoch: 1,
+        mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
+      };
+      const renew = async () => {
+        const response = await http({
+          method: "POST",
+          url: hostLeasePath,
+          headers: { authorization: bearer(macCredential) },
+          payload: leaseBody,
+        });
+        expect(response.statusCode).toBe(200);
+        return response.json() as {
+          status: string;
+          transfer: { transferId: string; state: string } | null;
+          waitingCloudComputer?: { computerId: string; name: string };
+        };
+      };
+
+      // Before a Cloud Computer is bought, no hint is present.
+      expect((await renew()).waitingCloudComputer).toBeUndefined();
+
+      // Paid for, but not booted far enough to adopt yet: still no hint.
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      expect((await renew()).waitingCloudComputer).toBeUndefined();
+
+      // Once booted far enough to adopt (oidcClientId assigned), the hint appears.
+      const desired = (await getDesired(bought.id))!;
+      await bootable(desired);
+      expect((await renew()).waitingCloudComputer).toEqual({
+        computerId: bought.id,
+        name: "Cloud Computer",
+      });
+
+      // Once a transfer is open, the hint disappears while the transfer is reported.
+      const begun = await http({
+        method: "POST",
+        url: hostTransfersPath,
+        headers: { authorization: bearer(macCredential) },
+        payload: {
+          deploymentId: macHost.deploymentId,
+          hostInstanceId: macHost.hostInstanceId,
+          epoch: 1,
+          target: { kind: "cloud-computer", computerId: bought.id },
+        },
+      });
+      expect(begun.statusCode).toBe(200);
+      const { transferId } = begun.json() as { transferId: string };
+      const whileMoving = await renew();
+      expect(whileMoving.transfer).toMatchObject({ transferId, state: "preparing" });
+      expect(whileMoving.waitingCloudComputer).toBeUndefined();
+
+      // Cancelling the Cloud Computer purchase cancels the open transfer and removes the hint.
+      const deleted = await requestAs(account, "DELETE", accountCloudComputerPath(bought.id), {
+        confirmation: cloudComputerDeleteConfirmation(bought.id),
+      });
+      expect(deleted.statusCode).toBe(200);
+      const transferRow = await database
+        .selectFrom("deploymentTransfers")
+        .select(["state", "cancelledAt"])
+        .where("id", "=", transferId)
+        .executeTakeFirstOrThrow();
+      expect(transferRow.state).toBe("cancelled");
+      expect(transferRow.cancelledAt).not.toBeNull();
+      const afterCancel = await renew();
+      expect(afterCancel.transfer).toMatchObject({ transferId, state: "cancelled" });
+      expect(afterCancel.waitingCloudComputer).toBeUndefined();
+    });
+
     it("keeps a billing-lapsed Cloud Computer for 30 days, then deletes it while preserving Deployment backups for restore", async () => {
       const account = await createAccount();
       const order = purchase(account.id);

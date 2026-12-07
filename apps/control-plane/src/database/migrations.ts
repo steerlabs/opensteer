@@ -47,6 +47,10 @@ import {
   cloudComputerAdoptionMigration,
   cloudComputerAdoptionMigrationName,
 } from "../main-computer/adoption-migration.js";
+import {
+  mainComputerSignedOutMigration,
+  mainComputerSignedOutMigrationName,
+} from "../main-computer/sign-out-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -581,6 +585,7 @@ const migrationProvider = {
       [deploymentTransfersMigrationName]: deploymentTransfersMigration,
       [cloudComputerAdoptionMigrationName]: cloudComputerAdoptionMigration,
       "0053_device_connected_notifications": deviceConnectedNotificationsMigration,
+      [mainComputerSignedOutMigrationName]: mainComputerSignedOutMigration,
     };
   },
 };

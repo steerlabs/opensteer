@@ -1,14 +1,19 @@
 import {
+  HostLeaseReleaseRequestSchema,
+  HostLeaseReleaseResponseSchema,
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
   hostLeaseClockMarginMilliseconds,
   hostLeaseLifetimeMilliseconds,
+  type HostLeaseReleaseRequest,
+  type HostLeaseReleaseResponse,
   type HostLeaseRequest,
   type HostLeaseResponse,
   type TransferView,
+  type WaitingCloudComputer,
 } from "@opensteer/control-plane-protocol/main-computer";
 import type { DeploymentId } from "@opensteer/core";
-import type { Kysely, Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { hashCredential } from "../auth/credentials.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -96,7 +101,7 @@ export class MainComputerLeaseStore {
       if (!current) return this.#superseded(transaction, credentialHash, request);
       const deployment = await transaction
         .selectFrom("deployments")
-        .select(["id", "activeHostInstanceId", "epoch", "lifecycle"])
+        .select(["id", "ownerAccountId", "activeHostInstanceId", "epoch", "lifecycle"])
         .where("id", "=", current.id)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -135,15 +140,79 @@ export class MainComputerLeaseStore {
           mainComputerKind: request.mainComputer.kind,
           mainComputerName: request.mainComputer.name,
           mainComputerSeenAt: now,
+          mainComputerSignedOutAt: null,
         })
         .where("id", "=", deployment.id)
         .executeTakeFirstOrThrow();
+      const transferOpen =
+        transfer.view !== null &&
+        (transfer.view.state === "preparing" || transfer.view.state === "ready");
+      const waitingCloudComputer = !transferOpen
+        ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
+        : undefined;
       return HostLeaseResponseSchema.parse({
         status: "current",
         epoch: deployment.epoch,
         leaseSeconds: hostLeaseSeconds,
         transfer: transfer.view,
+        ...(waitingCloudComputer ? { waitingCloudComputer } : {}),
       });
+    });
+  }
+
+  /**
+   * Ends the current main computer's lease immediately when the person signs out there, and
+   * records that it signed out so other devices say so and Restore opens at once.
+   */
+  async release(
+    authorization: string | undefined,
+    requestInput: HostLeaseReleaseRequest,
+  ): Promise<HostLeaseReleaseResponse> {
+    const credentialHash = presentedHostCredentialHash(authorization);
+    const request = HostLeaseReleaseRequestSchema.parse(requestInput);
+    return this.#database.transaction().execute(async (transaction) => {
+      const current = await transaction
+        .selectFrom("deploymentCredentials")
+        .innerJoin("deployments", "deployments.id", "deploymentCredentials.deploymentId")
+        .select("deployments.id as id")
+        .where("deploymentCredentials.tokenHash", "=", credentialHash)
+        .executeTakeFirst();
+      if (!current) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
+      const deployment = await transaction
+        .selectFrom("deployments")
+        .select(["id", "activeHostInstanceId", "epoch", "lifecycle"])
+        .where("id", "=", current.id)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const credential = deployment
+        ? await transaction
+            .selectFrom("deploymentCredentials")
+            .select("tokenHash")
+            .where("deploymentId", "=", deployment.id)
+            .executeTakeFirst()
+        : undefined;
+      if (!deployment || !credential || credential.tokenHash !== credentialHash)
+        throw new ControlPlaneError("unauthorized", "Host credential is invalid");
+      if (
+        deployment.lifecycle !== "active" ||
+        deployment.id !== request.deploymentId ||
+        deployment.activeHostInstanceId !== request.hostInstanceId
+      )
+        throw new ControlPlaneError("forbidden", "Host authority fence is stale");
+      if (deployment.epoch !== request.epoch)
+        throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
+          reason: "main-computer-epoch-moved",
+        });
+      const now = this.#now();
+      await transaction
+        .updateTable("deployments")
+        .set({
+          leaseExpiresAt: sql<Date>`least(lease_expires_at, ${now})`,
+          mainComputerSignedOutAt: now,
+        })
+        .where("id", "=", deployment.id)
+        .executeTakeFirstOrThrow();
+      return HostLeaseReleaseResponseSchema.parse({ released: true });
     });
   }
 
@@ -180,5 +249,32 @@ export function freshLease(now: Date) {
   return {
     leaseExpiresAt: new Date(now.getTime() + hostLeaseAccountMilliseconds),
     mainComputerSeenAt: now,
+    mainComputerSignedOutAt: null,
   };
+}
+
+/**
+ * A paid, booted Cloud Computer of this account waiting to adopt this Deployment, if any.
+ * `oidcClientId` is set once the VM finishes its boot registration and can poll `transfer/claim`.
+ */
+async function waitingCloudComputerFor(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  accountId: ControlPlaneDatabaseSchema["deployments"]["ownerAccountId"],
+  deploymentId: DeploymentId,
+): Promise<WaitingCloudComputer | undefined> {
+  const row = await transaction
+    .selectFrom("cloudComputers")
+    .select("id")
+    .where("accountId", "=", accountId)
+    .where("adoptDeploymentId", "=", deploymentId)
+    .where("state", "=", "active")
+    .where("billingStatus", "=", "active")
+    .where("phase", "!=", "failed")
+    .where("oidcClientId", "is not", null)
+    .where("deletionRequestedAt", "is", null)
+    .where("tombstonedAt", "is", null)
+    .orderBy("createdAt", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return row ? { computerId: row.id, name: "Cloud Computer" } : undefined;
 }

@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
 import {
   hostLeaseClockMarginMilliseconds,
   hostLeaseLifetimeMilliseconds,
+  type HostBackupCompleteRequest,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { createId } from "@opensteer/core";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
@@ -8,7 +10,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
+import { MemoryBackupStorage } from "./backup-storage.js";
+import { DeploymentBackupService } from "./backups.js";
+import { LocalBackupKeyring } from "./keyring.js";
 import { deploymentTakeover, MainComputerLeaseStore } from "./lease.js";
+import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
 import {
   bearer,
   endLease,
@@ -169,5 +175,125 @@ integration("main computer lease", () => {
     await expect(store.authenticateHostCredential(bearer(credential))).rejects.toMatchObject({
       code: "unauthorized",
     });
+  });
+
+  it("releases the lease on sign-out, records signedOut, opens Restore immediately, and clears on next lease", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const storage = new MemoryBackupStorage();
+    const backups = new DeploymentBackupService(database, {
+      keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
+      storage,
+      prefix: "deployment-backups",
+      now: () => clock,
+      protectedBackups: transferProtectedBackups,
+    });
+    const transfers = new DeploymentTransferService(database, {
+      backups,
+      operationKey: randomBytes(32).toString("base64url"),
+      issuer: testIssuer,
+      now: () => clock,
+    });
+    const managedLease = new MainComputerLeaseStore(database, {
+      now: () => clock,
+      openTransfer: leaseTransfer,
+    });
+
+    await managedLease.renew(bearer(credential), request(host));
+    const [beforeRelease] = await store.listDeployments(owner);
+    expect(beforeRelease).toMatchObject({
+      leaseExpired: false,
+      mainComputer: { kind: "mac", name: "Tim's MacBook Pro", signedOut: false },
+    });
+
+    // Write a completed backup so Restore can open once the lease is released.
+    const archiveId = crypto.randomUUID();
+    const started = await backups.begin(bearer(credential), {
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      epoch: 1,
+      archiveId,
+      quiesced: false,
+    });
+    const part = await backups.signPart(bearer(credential), started.backupId, { partNumber: 1 });
+    const bytes = randomBytes(32);
+    const etag = storage.put(part.url, bytes);
+    const manifest: HostBackupCompleteRequest["manifest"] = {
+      archiveId,
+      createdAt: clock.toISOString(),
+      quiesced: false,
+      sourceEpoch: 1,
+      hostVersion: "1.0.0",
+      postgresMajor: 17,
+      latestMigration: "0001_baseline",
+    };
+    await backups.complete(bearer(credential), started.backupId, {
+      parts: [{ partNumber: 1, etag }],
+      sizeBytes: bytes.byteLength,
+      manifest,
+    });
+
+    // While the lease is active, Restore must wait.
+    expect(await transfers.restore(owner, host.deploymentId)).toMatchObject({
+      status: "lease-active",
+    });
+
+    // Releasing ends the lease now and marks the main computer signed out.
+    await expect(
+      managedLease.release(bearer(credential), {
+        deploymentId: host.deploymentId,
+        hostInstanceId: host.hostInstanceId,
+        epoch: 1,
+      }),
+    ).resolves.toEqual({ released: true });
+    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(true);
+    const [afterRelease] = await store.listDeployments(owner);
+    expect(afterRelease).toMatchObject({
+      leaseExpired: true,
+      mainComputer: { kind: "mac", name: "Tim's MacBook Pro", signedOut: true },
+    });
+
+    // Restore opens immediately without waiting an hour.
+    const opened = await transfers.restore(owner, host.deploymentId);
+    expect(opened).toMatchObject({ status: "opened", transfer: { kind: "restore" } });
+    // Cancel the restore and sign back in: the next successful lease clears signedOut.
+    if (opened.status === "opened")
+      await transfers.cancelByOwner(owner, opened.transfer.transferId);
+    await managedLease.renew(bearer(credential), request(host));
+    const [afterSignIn] = await store.listDeployments(owner);
+    expect(afterSignIn).toMatchObject({
+      leaseExpired: false,
+      mainComputer: { kind: "mac", name: "Tim's MacBook Pro", signedOut: false },
+    });
+  });
+
+  it("refuses lease release for a stale instance, wrong Deployment, wrong epoch, or unknown credential", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const other = await insertMacDeployment(database, await insertAccount(database));
+    const fence = {
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      epoch: 1,
+    };
+
+    await expect(
+      lease.release(bearer(credential), { ...fence, hostInstanceId: other.host.hostInstanceId }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      lease.release(bearer(credential), { ...fence, deploymentId: other.host.deploymentId }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(lease.release(bearer(credential), { ...fence, epoch: 2 })).rejects.toMatchObject({
+      code: "conflict",
+      reason: "main-computer-epoch-moved",
+    });
+    await expect(lease.release(bearer(createHostCredential()), fence)).rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    await expect(lease.release(undefined, fence)).rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    // None of the refused calls ended the lease.
+    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(false);
   });
 });

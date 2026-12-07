@@ -1361,7 +1361,13 @@ export class ControlPlaneStore {
   ): Promise<AccountDeletionView> {
     const rows = await this.#database
       .selectFrom("deployments")
-      .select(["leaseExpiresAt", "mainComputerKind", "mainComputerName", "mainComputerSeenAt"])
+      .select([
+        "leaseExpiresAt",
+        "mainComputerKind",
+        "mainComputerName",
+        "mainComputerSeenAt",
+        "mainComputerSignedOutAt",
+      ])
       .where("ownerAccountId", "=", accountId)
       .where("lifecycle", "=", "active")
       .orderBy("leaseExpiresAt", "desc")
@@ -1377,6 +1383,7 @@ export class ControlPlaneStore {
             kind: chosen.mainComputerKind,
             name: chosen.mainComputerName,
             lastSeenAt: chosen.mainComputerSeenAt.toISOString(),
+            signedOut: chosen.mainComputerSignedOutAt !== null,
           }
         : null;
     return AccountDeletionViewSchema.parse({
@@ -1565,6 +1572,7 @@ const deploymentSelection = [
   "deployments.mainComputerKind as mainComputerKind",
   "deployments.mainComputerName as mainComputerName",
   "deployments.mainComputerSeenAt as mainComputerSeenAt",
+  "deployments.mainComputerSignedOutAt as mainComputerSignedOutAt",
 ] as const;
 
 interface DeploymentSelection {
@@ -1590,6 +1598,7 @@ interface DeploymentSelection {
   readonly mainComputerKind: "mac" | "cloud-computer" | null;
   readonly mainComputerName: string | null;
   readonly mainComputerSeenAt: Date | null;
+  readonly mainComputerSignedOutAt: Date | null;
 }
 
 function accountDeployment(row: DeploymentSelection): AccountDeployment {
@@ -1650,6 +1659,7 @@ function accountDeploymentDirectoryEntry(
             kind: row.mainComputerKind,
             name: row.mainComputerName,
             lastSeenAt: row.mainComputerSeenAt.toISOString(),
+            signedOut: row.mainComputerSignedOutAt !== null,
           }
         : null,
     leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
