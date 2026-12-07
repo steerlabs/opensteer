@@ -53,6 +53,11 @@ export const PluginChangeSchema = z.object({
    * Omitted when only records changed.
    */
   viewPluginIds: z.array(z.string().min(1).max(200)).max(500).optional(),
+  /**
+   * Plugins that said their data changed (`ctx.opensteer.changed()`, an MCP `list_changed`). It
+   * carries nothing: a view that reads that plugin's data reads it again. Records and pages stay.
+   */
+  dataPluginIds: z.array(z.string().min(1).max(200)).max(500).optional(),
 });
 export type PluginChange = z.infer<typeof PluginChangeSchema>;
 /** One page of a plugin's tools, skills or versions after the detail's first few. */
