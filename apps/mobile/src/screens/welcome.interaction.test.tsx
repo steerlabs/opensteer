@@ -192,6 +192,29 @@ describe("Welcome and root states", () => {
     }
   });
 
+  it("says why opening failed, with one Try again in place of the spinner", async () => {
+    const root = createRoot(container);
+    refresh.mockClear();
+    try {
+      await act(async () =>
+        root.render(
+          render({
+            failure: "Couldn't open Tim's MacBook Pro.",
+            mode: "opening",
+            portalOrigin: "https://portal.example.com",
+          }),
+        ),
+      );
+      expect(container.querySelector("[data-spinner]")).toBeNull();
+      expect(container.textContent).toContain("Couldn't open Tim's MacBook Pro.");
+      expect(buttons().map((item) => item.textContent)).toEqual(["Try again"]);
+      await click("Try again");
+      expect(refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("shows the empty state with Mac share, Get a Cloud Computer, pull-to-refresh, and Sign out", async () => {
     const root = createRoot(container);
     share.mockClear();

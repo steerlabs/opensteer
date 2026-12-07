@@ -747,12 +747,21 @@ export function DeploymentsScreen(): ReactNode {
   }
 
   if (presentation === "opening") {
+    // An automatic open that failed says why, and Try again records a fresh attempt.
+    const retryOpen =
+      failure !== null && singleton !== null
+        ? () => {
+            autoOpenedId.current = singleton.deploymentId;
+            open(singleton);
+          }
+        : undefined;
     return (
       <Welcome
         account={account.account}
-        failure={null}
+        failure={failure?.text ?? null}
         mode="opening"
         onAccount={() => signInAccount()}
+        {...(retryOpen ? { onRefresh: retryOpen } : {})}
         portalOrigin={client.portalOrigin}
         signedInAs={identity ? accountIdentityLabel(identity) : null}
         signingIn={false}

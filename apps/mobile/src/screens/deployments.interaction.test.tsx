@@ -73,6 +73,7 @@ const state = vi.hoisted(() => {
     getSnapshot: () => snapshot,
     openDeployment,
     portalOrigin: "https://portal.example.com",
+    signInRequired: true,
     readAttention: vi.fn(async () => null),
     refreshDirectory,
     remove: vi.fn(async () => undefined),
@@ -358,6 +359,62 @@ describe("DeploymentsScreen", () => {
 
     expect(container!.querySelector("[data-mode]")?.getAttribute("data-mode")).toBe("opening");
     expect(state.openDeployment).toHaveBeenCalledWith(dep1);
+    expect(state.resetToDeployment).toHaveBeenCalledWith(dep1);
+  });
+
+  it("welcomes a signed-out phone that still holds a saved entry, opening nothing", async () => {
+    state.setSnapshot({
+      account: {
+        account: { available: true, detail: null, identity: null, status: "signed-out" },
+      },
+      directory: { detail: null, status: "idle", unavailable: [] },
+      rows: [{ ...row(dep1, "Old Mac"), accountManaged: false }],
+      selection: { deploymentId: null, hostClient: null, session: null, status: "ready" },
+    });
+
+    await renderScreen();
+
+    expect(container!.querySelector("[data-mode]")?.getAttribute("data-mode")).toBe("signed-out");
+    expect(state.openDeployment).not.toHaveBeenCalled();
+  });
+
+  it("shows why opening failed with one Try again that opens it again", async () => {
+    state.setSnapshot({
+      account: {
+        account: {
+          available: true,
+          detail: null,
+          identity: {
+            email: "tim@example.com",
+            issuer: "https://accounts.example.com",
+            subject: "acct_1",
+          },
+          status: "signed-in",
+        },
+      },
+      directory: { detail: null, status: "ready", unavailable: [] },
+      rows: [row(dep1, "Tim's MacBook Pro")],
+      selection: { deploymentId: null, hostClient: null, session: null, status: "ready" },
+    });
+    state.openDeployment.mockRejectedValueOnce(new Error("The selection could not be saved."));
+
+    await renderScreen();
+
+    expect(container!.querySelector("[data-mode]")?.getAttribute("data-mode")).toBe("opening");
+    expect(container!.querySelector("[data-failure]")?.textContent).toBe(
+      "Couldn't open Tim's MacBook Pro.",
+    );
+    expect(state.openDeployment).toHaveBeenCalledTimes(1);
+
+    const tryAgain = [...container!.querySelectorAll("button")].find(
+      (b) => b.textContent === "Refresh",
+    )!;
+    await act(async () => {
+      tryAgain.click();
+    });
+
+    expect(state.openDeployment).toHaveBeenCalledTimes(2);
+    expect(container!.querySelector("[data-failure]")).toBeNull();
     expect(state.resetToDeployment).toHaveBeenCalledWith(dep1);
   });
 

@@ -43,7 +43,7 @@ export function Welcome(props: WelcomeProps): ReactNode {
           <AgentOrb size={56} />
           {view.mode === "opening" ? (
             <>
-              <ActivityIndicator color={color.muted} />
+              {view.failure === null ? <ActivityIndicator color={color.muted} /> : null}
               <AppText role="secondary" style={styles.centred} tone="muted">
                 {view.title}
               </AppText>
@@ -115,7 +115,8 @@ export function Welcome(props: WelcomeProps): ReactNode {
           </View>
         ) : null}
 
-        {view.mode === "unreachable" && props.onRefresh !== undefined ? (
+        {(view.mode === "unreachable" || (view.mode === "opening" && view.failure !== null)) &&
+        props.onRefresh !== undefined ? (
           <PrimaryButton
             busy={props.refreshing === true}
             label={welcomeCopy.tryAgain}

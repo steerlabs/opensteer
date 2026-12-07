@@ -76,7 +76,7 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
     return {
       account: null,
       detail: null,
-      failure: null,
+      failure: props.failure,
       footer: null,
       macLink: null,
       mismatchLine: null,
