@@ -1358,6 +1358,7 @@ export function migrationProvider(options?: {
               [pluginConnectionsMigrationName]: { up: applyPluginConnections },
               [pluginHostedVersionsMigrationName]: { up: applyPluginHostedVersions },
               [pluginFinalCutoverMigrationName]: { up: applyPluginFinalCutover },
+              // Stage 6 integration registers 0155 here after 0154 and the old placement readers land.
             }
           : {}),
       };
