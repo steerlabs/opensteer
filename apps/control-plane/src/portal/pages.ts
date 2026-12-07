@@ -14,6 +14,7 @@ import {
   type BrowserPageLayout,
 } from "@opensteer/shared/browserPage";
 import type { FastifyReply } from "fastify";
+import { accountSignInProviderLabel, type AccountSignInProvider } from "@opensteer/core";
 import {
   cloudComputerPriceLine,
   cloudWords,
@@ -86,16 +87,29 @@ export function signInBody(input: {
   readonly appleSignIn?: boolean;
   readonly appReviewSignIn?: boolean;
   readonly appReviewFailure?: string;
+  readonly providerHint?: AccountSignInProvider;
 }): string {
   const apple = input.appleSignIn
     ? `<form method="post" action="/sign-in/apple">${input.hiddenFields}<button class="btn btn--block btn--apple" type="submit">${appleMark()}Continue with Apple</button></form>`
+    : "";
+  const google = `<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn btn--block" type="submit">${googleMark()}Continue with Google</button></form>`;
+  const activeHint = input.hostedOAuth
+    ? undefined
+    : input.providerHint === "apple"
+      ? input.appleSignIn
+        ? "apple"
+        : undefined
+      : input.providerHint;
+  const providers = activeHint === "google" ? `${google}${apple}` : `${apple}${google}`;
+  const hintLine = activeHint
+    ? `<p class="lead">Continue with ${escapeHtml(accountSignInProviderLabel(activeHint))}, like on your Mac</p>`
     : "";
   const email = input.appReviewSignIn
     ? `<details${input.appReviewFailure ? " open" : ""}><summary class="fine">Sign in with email</summary>${input.appReviewFailure ? `<p class="fine" role="alert">${escapeHtml(input.appReviewFailure)}</p>` : ""}<form class="form" method="post" action="/sign-in/app-review">${input.hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="btn btn--block" type="submit">Sign in</button></form></details>`
     : "";
   return card({
     head: `${brandMark()}<h1 class="title">${input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer"}</h1>`,
-    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}<div class="sign-in-options">${apple}<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn btn--block" type="submit">${googleMark()}Continue with Google</button></form>${email}</div>`,
+    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}${hintLine}<div class="sign-in-options">${providers}${email}</div>`,
   });
 }
 
@@ -148,6 +162,7 @@ export function authorizationRestartBody(): string {
 export interface AccountIdentity {
   readonly displayName: string | null;
   readonly email: string;
+  readonly signInProvider?: AccountSignInProvider;
 }
 
 export function signedOutBody(input: {
@@ -175,11 +190,19 @@ export function openPhoneBody(input: {
     .join(" · ");
   return `${card({
     head: `${brandMark()}<h1 class="title">Open Opensteer on this phone</h1>`,
-    content: `<a id="open-app" class="btn btn--primary btn--block" hidden>Open in Opensteer</a><p id="incomplete" class="fine" hidden>This link is incomplete. Scan the code on your computer again.</p>${stores ? `<p class="fine">${stores}</p>` : ""}<p class="fine">Already installed? Scan the code again after installing.</p>`,
+    content: `<p id="provider-hint" class="lead" hidden></p><a id="open-app" class="btn btn--primary btn--block" hidden>Open in Opensteer</a><p id="incomplete" class="fine" hidden>This link is incomplete. Scan the code on your computer again.</p>${stores ? `<p class="fine">${stores}</p>` : ""}<p class="fine">Already installed? Scan the code again after installing.</p>`,
   })}<script nonce="${escapeHtml(input.nonce)}">
-    const match = /^#d=(dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.exec(location.hash);
+    const match = /^#d=(dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:&p=([^&#]*))?$/i.exec(location.hash);
     if (match) {
-      const destination = ${JSON.stringify(input.scheme + ":/open?d=")} + match[1];
+      const hint = match[2] === "apple" || match[2] === "google" ? match[2] : null;
+      const destination = ${JSON.stringify(input.scheme + ":/open?d=")} + match[1] + (hint ? "&p=" + hint : "");
+      if (hint) {
+        const note = document.getElementById("provider-hint");
+        if (note) {
+          note.textContent = "Continue with " + (hint === "apple" ? "Apple" : "Google") + ", like on your Mac";
+          note.hidden = false;
+        }
+      }
       const button = document.getElementById("open-app");
       button.href = destination;
       button.hidden = false;
@@ -301,8 +324,11 @@ export function portalHomeBody(input: {
         ? `<li class="place place--add"><span class="device">${icon("cloud")}</span><span class="place__body"><a class="place__name" href="${escapeHtml(input.cloudComputerHref)}">On an Opensteer Cloud Computer</a><span class="place__note">${escapeHtml(cloudNote)}</span></span></li>`
         : "",
     ].join("");
+    const signedInWith = account.signInProvider
+      ? `<p class="fine">Signed in with ${escapeHtml(accountSignInProviderLabel(account.signInProvider))}.</p>`
+      : "";
     return `${masthead}<main class="column"><div class="empty">
-      <h1 class="title title--page">Where should your Opensteer live?</h1>
+      ${signedInWith}<h1 class="title title--page">Where should your Opensteer live?</h1>
       <p class="lead">Your browser profiles, apps, plugins, tasks and rules live in one Home.</p>
     </div><ul class="places">${where}</ul>${fallbackSignOut}</main>`;
   }

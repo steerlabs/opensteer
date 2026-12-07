@@ -197,7 +197,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     );
     return sendBrowserPage(reply, {
       body: portalHomeBody({
-        account: { displayName: session.displayName || null, email: session.email },
+        account: {
+          displayName: session.displayName || null,
+          email: session.email,
+          ...(session.signInProvider ? { signInProvider: session.signInProvider } : {}),
+        },
         deleteAccountHref: portalDeleteAccountPath,
         desktopDownloadUrl: dependencies.desktopDownloadUrl ?? null,
         rows: deployments.map((deployment) =>

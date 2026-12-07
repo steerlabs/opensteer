@@ -91,7 +91,14 @@ export function registerControlPlaneRoutes(
   app.get(accountProfilePath, async (request, reply) => {
     const principal = await profilePrincipal(toWebHeaders(request.headers), false);
     void reply.header("cache-control", "no-store");
-    return AccountProfileSchema.parse(await profiles().read(principal.accountId));
+    return AccountProfileSchema.parse(
+      await profiles().read(principal.accountId, {
+        sessionId: principal.sessionId,
+        ...(principal.signInProvider !== undefined
+          ? { sessionSignInProvider: principal.signInProvider }
+          : {}),
+      }),
+    );
   });
 
   app.put(accountProfilePath, async (request, reply) => {
@@ -99,7 +106,12 @@ export function registerControlPlaneRoutes(
     const body = UpdateAccountProfileRequestSchema.parse(request.body);
     void reply.header("cache-control", "no-store");
     return UpdateAccountProfileResponseSchema.parse(
-      await profiles().update(principal.accountId, body),
+      await profiles().update(principal.accountId, body, {
+        sessionId: principal.sessionId,
+        ...(principal.signInProvider !== undefined
+          ? { sessionSignInProvider: principal.signInProvider }
+          : {}),
+      }),
     );
   });
 

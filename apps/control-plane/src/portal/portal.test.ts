@@ -70,6 +70,37 @@ describe("public portal routes", () => {
       expect(incomplete.hidden).toBe(valid);
       expect(location.href).toBe(valid ? `com.opensteer.mobile:/open?d=${fragment.slice(3)}` : "");
     }
+    const hintedId = createId("deployment");
+    for (const [fragment, expectedHref, expectedNote] of [
+      [
+        `#d=${hintedId}&p=apple`,
+        `com.opensteer.mobile:/open?d=${hintedId}&p=apple`,
+        "Continue with Apple, like on your Mac",
+      ],
+      [
+        `#d=${hintedId}&p=google`,
+        `com.opensteer.mobile:/open?d=${hintedId}&p=google`,
+        "Continue with Google, like on your Mac",
+      ],
+      [`#d=${hintedId}&p=invalid`, `com.opensteer.mobile:/open?d=${hintedId}`, ""],
+    ] as const) {
+      const button = { href: "", hidden: true };
+      const incomplete = { hidden: true };
+      const note = { hidden: true, textContent: "" };
+      const location = { hash: fragment, href: "" };
+      runInNewContext(script![2]!, {
+        location,
+        document: {
+          getElementById: (id: string) =>
+            id === "open-app" ? button : id === "provider-hint" ? note : incomplete,
+        },
+      });
+      expect(button.hidden).toBe(false);
+      expect(incomplete.hidden).toBe(true);
+      expect(location.href).toBe(expectedHref);
+      expect(note.hidden).toBe(expectedNote === "");
+      expect(note.textContent).toBe(expectedNote);
+    }
     expect((await app.inject({ url: "/mac", headers })).headers.location).toBe(
       "https://download.test/app",
     );

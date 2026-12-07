@@ -26,6 +26,7 @@ import {
   type ControlPlaneAuth,
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
+import { parseSignInProvider } from "../auth/sign-in-provider.js";
 import { escapeHtml, type BrowserPageFonts } from "@opensteer/shared/browserPage";
 import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
 import { ControlPlaneError } from "./errors.js";
@@ -441,15 +442,27 @@ function registerAccountPages(
       publicOrigin,
     );
     const oauthQuery = returnTo ? "" : rawQuery(request.url);
-    return sendSignInPage(reply, { returnTo, oauthQuery });
+    const providerHint = parseSignInProvider(signInUrl.searchParams.get("login_hint"));
+    return sendSignInPage(reply, {
+      returnTo,
+      oauthQuery,
+      ...(providerHint ? { providerHint } : {}),
+    });
   });
   const sendSignInPage = (
     reply: FastifyReply,
-    input: { returnTo: URL | null; oauthQuery: string; appReviewFailure?: string },
+    input: {
+      returnTo: URL | null;
+      oauthQuery: string;
+      appReviewFailure?: string;
+      providerHint?: "apple" | "google";
+    },
   ) => {
+    const oauthParams = new URLSearchParams(input.oauthQuery);
     const reauthorization = new Set(
-      (new URLSearchParams(input.oauthQuery).get("prompt") ?? "").split(/\s+/u).filter(Boolean),
+      (oauthParams.get("prompt") ?? "").split(/\s+/u).filter(Boolean),
     ).has("login");
+    const providerHint = input.providerHint ?? parseSignInProvider(oauthParams.get("login_hint"));
     return sendAccountPage(
       reply,
       reauthorization ? "Confirm it’s you · Opensteer" : "Sign in · Opensteer",
@@ -462,6 +475,7 @@ function registerAccountPages(
         ...(input.appReviewFailure ? { appReviewFailure: input.appReviewFailure } : {}),
         ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
         ...(input.returnTo ? { hostedOAuth: true } : {}),
+        ...(providerHint ? { providerHint } : {}),
       }),
     );
   };

@@ -74,6 +74,24 @@ describe("mobile computer links", () => {
     expect(parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}`)).toEqual({
       deploymentId,
     });
+    expect(parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}&p=apple`)).toEqual(
+      {
+        deploymentId,
+        signInProvider: "apple",
+      },
+    );
+    expect(
+      parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}&p=google`),
+    ).toEqual({
+      deploymentId,
+      signInProvider: "google",
+    });
+    // An unknown or invalid provider hint is ignored without breaking the link.
+    expect(
+      parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}&p=unknown`),
+    ).toEqual({
+      deploymentId,
+    });
   });
   it.each([
     `com.opensteer.mobile://host/open?d=${deploymentId}`,
@@ -95,6 +113,20 @@ describe("codes scanned from a computer", () => {
     const scanned = `${portal}/open#d=${encodeURIComponent(deploymentId)}`;
 
     expect(parseMobileSetupCode(scanned, portal)).toEqual({ deploymentId, kind: "open" });
+    expect(parseMobileSetupCode(`${scanned}&p=apple`, portal)).toEqual({
+      deploymentId,
+      kind: "open",
+      signInProvider: "apple",
+    });
+    expect(parseMobileSetupCode(`${scanned}&p=google`, portal)).toEqual({
+      deploymentId,
+      kind: "open",
+      signInProvider: "google",
+    });
+    expect(parseMobileSetupCode(`${scanned}&p=bogus`, portal)).toEqual({
+      deploymentId,
+      kind: "open",
+    });
     expect(parseMobileSetupCode(scanned, "https://other.example")).toBeNull();
     expect(parseMobileSetupCode(scanned, null)).toBeNull();
   });

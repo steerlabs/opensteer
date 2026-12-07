@@ -1,5 +1,6 @@
 import { CloudComputerReasonCodeSchema } from "./cloud-computers.js";
 import {
+  AccountSignInProviderSchema,
   AuthSessionIdSchema,
   AuthAdmissionIdSchema,
   DeploymentIdSchema,
@@ -12,7 +13,9 @@ import {
   isBareOrigin,
   isSecureOrLoopbackOrigin,
   opensteerAccountDeleteOAuthScopes,
+  type AccountSignInProvider,
 } from "@opensteer/core";
+export { AccountSignInProviderSchema, type AccountSignInProvider };
 import { z } from "zod";
 import { OAuthBrokerPublicKeySchema, OAuthBrokerSealedEnvelopeSchema } from "./oauth-broker.js";
 // Subpath imports keep this schema surface loadable in sandboxed renderer and
@@ -805,6 +808,8 @@ export const AccountProfileSchema = z.strictObject({
   name: PersonNameSchema,
   revision: PersonProfileRevisionSchema,
   receipt: PersonProfileReceiptSchema,
+  /** Which sign-in provider this session used, when known. */
+  signInProvider: AccountSignInProviderSchema.optional(),
 });
 export type AccountProfile = z.infer<typeof AccountProfileSchema>;
 

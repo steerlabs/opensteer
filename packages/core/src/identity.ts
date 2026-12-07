@@ -4,6 +4,14 @@ import { AuthSessionIdSchema, UserIdSchema } from "./ids.js";
 export const IdentityEmailSchema = z.email().trim().min(3).max(320);
 export type IdentityEmail = z.infer<typeof IdentityEmailSchema>;
 
+/** The two sign-in providers an Opensteer Account accepts. */
+export const AccountSignInProviderSchema = z.enum(["apple", "google"]);
+export type AccountSignInProvider = z.infer<typeof AccountSignInProviderSchema>;
+
+export function accountSignInProviderLabel(provider: AccountSignInProvider): "Apple" | "Google" {
+  return provider === "apple" ? "Apple" : "Google";
+}
+
 // Length is the only rule. Composition requirements push people toward
 // predictable substitutions without adding real entropy, so Opensteer does not
 // impose them.

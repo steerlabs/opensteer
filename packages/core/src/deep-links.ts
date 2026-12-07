@@ -1,3 +1,4 @@
+import { AccountSignInProviderSchema, type AccountSignInProvider } from "./identity.js";
 import { TabIdSchema, type TabId } from "./ids.js";
 import {
   DeploymentIdSchema,
@@ -105,6 +106,8 @@ export function parseMobileThreadDeepLink(value: string): MobileThreadDeepLink |
 export interface MobileSetupCode {
   readonly kind: "open";
   readonly deploymentId: DeploymentId;
+  /** Optional sign-in provider hint carried by the QR link; advice only, never identity. */
+  readonly signInProvider?: AccountSignInProvider;
 }
 
 export function parseMobileSetupCode(
@@ -119,26 +122,48 @@ export function parseMobileSetupCode(
     const url = new URL(text);
     if (url.origin !== new URL(portalOrigin).origin || url.pathname !== "/open") return null;
     if (url.search || url.username || url.password) return null;
-    const match = /^#d=([^&]+)$/u.exec(url.hash);
-    const id = match ? DeploymentIdSchema.safeParse(decodeURIComponent(match[1]!)) : null;
-    return id?.success ? { kind: "open", deploymentId: id.data } : null;
+    const match = /^#d=([^&]+)(?:&p=([^&]*))?$/u.exec(url.hash);
+    if (!match) return null;
+    const id = DeploymentIdSchema.safeParse(decodeURIComponent(match[1]!));
+    if (!id.success) return null;
+    const rawProvider = match[2] === undefined ? undefined : decodeURIComponent(match[2]);
+    const provider = AccountSignInProviderSchema.safeParse(rawProvider);
+    return {
+      kind: "open",
+      deploymentId: id.data,
+      ...(provider.success ? { signInProvider: provider.data } : {}),
+    };
   } catch {
     return null;
   }
 }
 
 /** A first-run destination supplies no route or authority. */
-export function parseMobileOpenDeepLink(
-  value: string,
-): { readonly deploymentId: DeploymentId } | null {
+export function parseMobileOpenDeepLink(value: string): {
+  readonly deploymentId: DeploymentId;
+  readonly signInProvider?: AccountSignInProvider;
+} | null {
   if (!value.startsWith(`${mobileDeepLinkScheme}:/open?`) || value.includes("#")) return null;
   try {
     const url = new URL(value);
     if (url.host || url.username || url.password || url.pathname !== "/open") return null;
     const keys = [...url.searchParams.keys()];
-    if (keys.length !== 1 || keys[0] !== "d") return null;
+    if (
+      keys.length === 0 ||
+      keys.length > 2 ||
+      keys.some((key) => key !== "d" && key !== "p") ||
+      url.searchParams.getAll("d").length !== 1 ||
+      url.searchParams.getAll("p").length > 1
+    ) {
+      return null;
+    }
     const id = DeploymentIdSchema.safeParse(url.searchParams.get("d"));
-    return id.success ? { deploymentId: id.data } : null;
+    if (!id.success) return null;
+    const provider = AccountSignInProviderSchema.safeParse(url.searchParams.get("p"));
+    return {
+      deploymentId: id.data,
+      ...(provider.success ? { signInProvider: provider.data } : {}),
+    };
   } catch {
     return null;
   }

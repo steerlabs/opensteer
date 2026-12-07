@@ -32,6 +32,7 @@ import type {
   TelemetryReleaseChannel,
 } from "@opensteer/control-plane-protocol/telemetry";
 import type {
+  AccountSignInProvider,
   DeploymentId,
   HostInstanceId,
   HostKeyFingerprint,
@@ -95,6 +96,8 @@ export interface AuthSessionTable {
   expiresAt: Timestamp;
   ipAddress: string | null;
   userAgent: string | null;
+  /** Provider this session signed in with (`apple` or `google`), when known. */
+  signInProvider: Generated<AccountSignInProvider | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
