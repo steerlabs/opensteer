@@ -4360,15 +4360,15 @@ export async function createHostRuntime(
     pluginHomeCalls = new PluginHomeCalls({
       database,
       homeTools: new PluginHomeTools(database, agentTools),
-      callOwner: (owner, input, signal, generation) =>
-        pluginExecutions!.callOwner(owner, input, signal, generation),
-      mayWrite: async (caller, plugin, execution) =>
+      callOwner: (owner, input, signal, generation, admit) =>
+        pluginExecutions!.callOwner(owner, input, signal, generation, admit),
+      mayCall: async (caller, plugin, execution, write) =>
         (
           await pluginAuthority.authorize({
             ...caller,
             operation: "call",
             plugin,
-            write: true,
+            write,
             execution,
           })
         ).allowed,
