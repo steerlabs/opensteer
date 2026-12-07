@@ -86,6 +86,7 @@ interface ChromeApi {
     >;
     onStartup: ChromeEvent<() => void>;
     sendMessage(message: unknown): Promise<unknown>;
+    sendNativeMessage(application: string, message: unknown): Promise<unknown>;
   };
   storage: {
     local: {

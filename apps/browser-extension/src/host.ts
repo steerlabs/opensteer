@@ -14,6 +14,11 @@ import {
   browserSourceWireCurrent,
   BrowserSourcePairResultSchema,
 } from "@opensteer/browser-source-wire/frames";
+import {
+  ChromeNativeResponseSchema,
+  opensteerChromeNativeHostName,
+  type ChromeNativeResponse,
+} from "@opensteer/browser-source-wire/native";
 import { readHostJson } from "./json.js";
 import { z } from "zod";
 import type { ConnectProblemCode } from "./messages.js";
@@ -37,6 +42,19 @@ export class ConnectProblem extends Error {
 }
 
 const hostJson = { maximumBytes: 16_384 } as const;
+
+export async function requestNativeInvitation(): Promise<ChromeNativeResponse> {
+  try {
+    const raw = await chrome.runtime.sendNativeMessage(opensteerChromeNativeHostName, {
+      type: "connect",
+      version: 1,
+    });
+    const parsed = ChromeNativeResponseSchema.safeParse(raw);
+    return parsed.success ? parsed.data : { ok: false, reason: "unavailable" };
+  } catch {
+    return { ok: false, reason: "not-running" };
+  }
+}
 
 export function websocketUrl(origin: string): string {
   const url = new URL("/internal/v1/browser-sources/connect", origin);

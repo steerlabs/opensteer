@@ -172,9 +172,24 @@ function fix(connection: ConnectionView): HTMLElement | null {
         "div.notice.notice--warn",
         {},
         h(
-          "p",
+          "div.notice__body",
           {},
-          "A different Opensteer answered at this address. If yours was reset, connect again from Opensteer; otherwise this reconnects by itself.",
+          h(
+            "p",
+            {},
+            "A different Opensteer answered at this address. Open Opensteer on this Mac and sign in to reconnect.",
+          ),
+          h(
+            "div.notice__actions",
+            {},
+            button(
+              "btn.btn--small",
+              "Try again",
+              () => void act({ type: "ui.connect.local" }),
+              { "data-key": `reconnect:${key}` },
+              "reload",
+            ),
+          ),
         ),
       );
     case "route-changed":
@@ -198,10 +213,10 @@ function fix(connection: ConnectionView): HTMLElement | null {
             {},
             button(
               "btn.btn--small.btn--primary",
-              "Open Opensteer",
-              () => void openOpensteer(connection),
+              "Try again",
+              () => void act({ type: "ui.connect.local" }),
               { "data-key": `fix:${key}` },
-              "external-link",
+              "reload",
             ),
           ),
         ),
@@ -322,20 +337,16 @@ function actions(connection: ConnectionView): HTMLElement {
       ),
     );
   }
-  // When the fix above is already Open Opensteer, the footer does not repeat it.
-  const fixOpens = connection.state === "ended" || connection.state === "route-changed";
   return h(
     "div.deployment__actions",
     {},
-    fixOpens
-      ? h("span")
-      : button(
-          "btn.btn--small",
-          "Open Opensteer",
-          () => void openOpensteer(connection),
-          { "data-key": `open:${key}` },
-          "external-link",
-        ),
+    button(
+      "btn.btn--small",
+      "Open Opensteer",
+      () => void openOpensteer(connection),
+      { "data-key": `open:${key}` },
+      "external-link",
+    ),
     button(
       "btn.btn--small.btn--ghost",
       "Disconnect",
@@ -391,28 +402,33 @@ function deployment(connection: ConnectionView): HTMLElement {
 }
 
 function reconnectInstructions(): string {
-  return "Open Settings → Chrome in Opensteer and choose Connect Chrome.";
+  return "Open Opensteer on this Mac and sign in.";
 }
 
-function empty(): HTMLElement {
+function empty(nativeState: Status["nativeState"]): HTMLElement {
   return h(
     "section.empty",
     {},
-    h("p.empty__lead", {}, "Let your agents use the sites you're signed in to here."),
     h(
-      "p.empty__text",
+      "p.empty__lead",
       {},
-      "Nothing is shared until you allow a site in Opensteer, and Chrome tells you each time a new site is shared.",
+      nativeState === "connecting"
+        ? "Connecting to Opensteer…"
+        : "Open Opensteer on this Mac and sign in.",
     ),
-    h(
-      "p.empty__step",
-      {},
-      "In Opensteer, open ",
-      h("strong", {}, "Settings → Chrome"),
-      " and choose ",
-      h("strong", {}, "Connect Chrome"),
-      ".",
-    ),
+    nativeState === "connecting"
+      ? null
+      : h(
+          "div.notice__actions",
+          {},
+          button(
+            "btn.btn--small",
+            "Try again",
+            () => void act({ type: "ui.connect.local" }),
+            { "data-key": "connect-local" },
+            "reload",
+          ),
+        ),
   );
 }
 
@@ -421,7 +437,7 @@ function render(force = false, focusKey?: string): void {
   const active = focusKey ?? (document.activeElement as HTMLElement | null)?.dataset.key;
   const children: HTMLElement[] = current.connections.length
     ? current.connections.map(deployment)
-    : [empty()];
+    : [empty(current.nativeState)];
   for (const id of current.quarantined)
     children.push(
       h(
@@ -453,7 +469,7 @@ async function refresh(): Promise<void> {
     current = result.value;
     render();
   } else if (!current) {
-    current = { connections: [], quarantined: [] };
+    current = { connections: [], nativeState: "idle", quarantined: [] };
     problem = "Opensteer's extension isn't responding. Close this and try again.";
     render(true);
   }
