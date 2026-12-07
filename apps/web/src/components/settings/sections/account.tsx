@@ -11,14 +11,13 @@ import { deploymentMutationsBlockedReason } from "../../deployment-operation.js"
 import { SignOutDialog } from "../../places/place-account.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { OwnerNameRow } from "./owner-name.js";
-import { RemoteAccessCard } from "./remote-access-card.js";
 import { HomeAccountLinkCard } from "./home-account-link-card.js";
 import { CloudComputerEntryRow, CloudComputerPage } from "./cloud-computer.js";
 
 /**
- * The Opensteer Account: the one thing in the product anybody signs in to,
- * then whether this Opensteer can be used from anywhere. Where you're signed
- * in lives in Devices.
+ * The Opensteer Account: the one thing in the product anybody signs in to. Signed in, Opensteer
+ * is reachable from the person's other devices by itself, so there is no switch for it here.
+ * Where you're signed in lives in Devices.
  */
 export function AccountSection() {
   return (
@@ -51,7 +50,6 @@ function AccountHome() {
           />
         )}
       </SettingsGroup>
-      <RemoteAccessCard />
       <HomeAccountLinkCard />
       <SettingsGroup heading={null} headingId="settings-account-cloud">
         <CloudComputerEntryRow />
@@ -175,12 +173,12 @@ const accountStateCopy: Readonly<
   },
   error: {
     title: "Signed out",
-    detail: "Sign in again to see your other computers. They keep running.",
+    detail: "Sign in again. Opensteer keeps running meanwhile.",
   },
   "signed-in": { title: "Opensteer account", detail: "Opensteer account" },
   "signed-out": {
     title: "Not signed in",
-    detail: "Sign in to open this computer from your phone and see your other computers.",
+    detail: "Sign in to use Opensteer.",
   },
   unknown: { title: "Checking…", detail: "Checking your Account…" },
 };

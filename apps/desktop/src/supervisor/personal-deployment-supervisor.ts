@@ -611,6 +611,50 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return operation;
   }
 
+  /**
+   * Stops this Mac's Opensteer the way quitting does — Runner, browser, Host and database in
+   * the same order, so running work settles exactly as on a quit — but leaves the supervisor
+   * able to `start` it again. What Sign out on the main computer does: nothing is deleted.
+   */
+  park(signal?: AbortSignal): Promise<void> {
+    if (this.#shutdownRequested) return this.stop(signal);
+    this.#desiredRunning = false;
+    this.#restartWait?.abort();
+    this.#abort?.abort(new Error("Personal deployment is stopping."));
+    this.#messagingReadinessAbort?.abort(new Error("Personal deployment is stopping."));
+    return this.#mutations.run(async () => {
+      if (this.#children.size === 0 && !this.#browser && this.#status.state === "stopped") return;
+      this.#setStatus({ issue: null, state: "stopping", step: null });
+      try {
+        await this.#stopChildren(signal);
+        this.#setStatus({
+          components: stoppedComponents(this.#status.components),
+          issue: null,
+          state: "stopped",
+          step: null,
+        });
+      } catch (error) {
+        this.#setFailure(
+          issue("shutdown-incomplete", "desktop", safeErrorDetail(error), "open-diagnostics"),
+        );
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Plans erasing this Mac's own Opensteer so `startFresh` carries it out, whether or not it
+   * needs repair: what a different account signing in on this Mac is offered.
+   */
+  async planErase(): Promise<PersonalOldDataState> {
+    if (!this.#dataReset) throw new Error("Erasing this Mac's Opensteer isn't available.");
+    const manifest = await this.#lookupConfiguredManifest().catch(() => null);
+    const deploymentId = manifest?.deploymentId ?? this.#status.deploymentId;
+    if (!deploymentId) throw new Error("This Mac has no Opensteer to erase.");
+    this.#oldData = await this.#dataReset.plan(deploymentId);
+    return this.#oldData;
+  }
+
   diagnosticLog(component: PersonalRuntimeComponent): string {
     const child = this.#children.get(component);
     return child?.logs.text ?? this.#diagnosticLogs.get(component) ?? "";

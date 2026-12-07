@@ -71,10 +71,10 @@ describe("Device settings placement", () => {
     }
   });
 
-  it("keeps Remote access on Account and where you're signed in on Devices", () => {
+  it("keeps no Remote access switch on Account, and where you're signed in on Devices", () => {
     const context = placementFixtures()["personal-remote"];
     const landing = renderSettings(context, "/settings/account");
-    expect(landing).toContain("Remote access");
+    expect(landing).not.toContain("Remote access");
     expect(landing).not.toContain("Signed-in devices");
     expect(renderSettings(context, "/devices")).toContain("Loading devices");
     // The Cloud Computer is the Account's one page of its own.
@@ -97,7 +97,7 @@ describe("Device settings placement", () => {
         { ...placementFixtures().browser, snapshot },
         "/settings/account",
       );
-      expect(html).toContain("Remote access");
+      expect(html).not.toContain("Remote access");
       expect(html).not.toContain("turn on remote access in the Opensteer app");
     }
   });
@@ -116,7 +116,7 @@ describe("Settings identity honesty", () => {
     expect(renderSettings({ ...context, deploymentAccess }, "/settings/general")).not.toContain(
       "Add to your Account",
     );
-    expect(account).toContain("Checking…");
+    expect(account).not.toContain("Remote access");
     expect(account).not.toContain('value="connect"');
   });
 

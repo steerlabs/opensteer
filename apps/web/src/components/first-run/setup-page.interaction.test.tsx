@@ -10,12 +10,6 @@ import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
 import { HomeSetupStep } from "../devices/home-setup-step.js";
 import { SetupPage } from "./setup-page.js";
 import { SetupPhoneStep } from "./setup-phone-step.js";
-import {
-  bindRemoteAccessOnStart,
-  forgetRemoteAccessOnStart,
-  remoteAccessWishHeld,
-  wishRemoteAccessOnStart,
-} from "./remote-access-on-start.js";
 
 type Listener = () => void;
 
@@ -960,142 +954,31 @@ it("leads a Home without an account with sign-in, and opens a private network fr
   expect(button("Sign in and turn on Remote access")).toBeTruthy();
 });
 
-describe("Remote access on start", () => {
+describe("Reaching this Mac from other devices", () => {
   const accountA = { issuer: "https://accounts.opensteer.test", subject: "acct_a" };
-  const accountB = { issuer: "https://accounts.opensteer.test", subject: "acct_b" };
-  /** "On this Mac", chosen while signed in as `who`, for the Home setup then named. */
-  const wish = (who = accountA) => {
-    wishRemoteAccessOnStart({ ...who, status: "signed-in" });
-    bindRemoteAccessOnStart(shell.snapshot.deploymentId);
-  };
-  const unlinkedSignedIn = (who = accountA) => {
-    const { bridge } = desktopBridge();
-    const access = {
-      account: { available: true, status: "signed-in", ...who },
-      deployments: [],
-      personalAccountLink: { status: "unlinked" },
-    };
-    onThisMac(bridge, access);
-    shell.hostClient.dispatch.mockResolvedValue({
-      operation: { id: "8f0b6c6e-2a4b-4f6d-9e1a-888888888888", state: "pending" },
-      type: "personal.remoteAccess.request",
-    });
-    return { access, bridge };
-  };
   const settle = async () => {
     for (let flush = 0; flush < 6; flush += 1) await act(async () => undefined);
   };
-  const requests = () =>
-    shell.hostClient.dispatch.mock.calls.filter(
-      ([command]) => (command as { type: string }).type === "personal.remoteAccess.request",
-    );
-  afterEach(() => forgetRemoteAccessOnStart());
 
-  it("links and turns Remote access on by itself, once, for the Home started by On this Mac", async () => {
-    const { access, bridge } = unlinkedSignedIn();
-    wish();
+  // Desktop main's reconciler makes a signed-in Mac's Opensteer the account's and reachable
+  // (apps/desktop/src/connections/main-computer.ts); Setup asks for none of it.
+  it("never links this Mac or turns Remote access on itself, signed in or not", async () => {
+    const { bridge } = desktopBridge();
+    onThisMac(bridge, {
+      account: { available: true, status: "signed-in", ...accountA },
+      deployments: [],
+      personalAccountLink: { status: "unlinked" },
+    });
     await mount();
     await settle();
-    // On the first step already: nothing to press.
     expect(container.textContent).toContain("Your AI");
-    expect(bridge.linkPersonal).toHaveBeenCalledTimes(1);
-    expect(bridge.signIn).not.toHaveBeenCalled();
-    // Sent, and so forgotten: nothing is kept for later.
-    expect(remoteAccessWishHeld()).toBe(false);
-
-    const linked = { ...access, personalAccountLink: { status: "linked" } };
-    shell.deploymentAccess = linked;
-    await act(async () => {
-      for (const listener of state.accessListeners) listener(linked);
-    });
-    await remoteChanged({
-      ...remoteStatus,
-      access: { ...(remoteStatus.access as object), accountLink: { state: "active" } },
-      revision: 2,
-    });
-    await settle();
-    expect(requests()).toEqual([
-      [
-        expect.objectContaining({
-          intent: { action: "configure", mode: "connect", privateOrigin: null },
-        }),
-      ],
-    ]);
-  });
-
-  it("keeps Remote access off when Setup was left while it turned on, then reopened after it was turned off", async () => {
-    const { bridge } = unlinkedSignedIn();
-    wish();
-    await mount();
-    await settle();
-    expect(bridge.linkPersonal).toHaveBeenCalledTimes(1);
-    // Setup is left while it is turning on.
-    act(() => root?.unmount());
-    root = undefined;
-    // The person turns Remote access off; later Setup is opened again from the menu.
-    await remoteChanged({
-      ...remoteStatus,
-      access: { ...(remoteStatus.access as object), accountLink: { state: "active" }, mode: "off" },
-      revision: 5,
-    });
-    await mount();
-    await settle();
-    expect(bridge.linkPersonal).toHaveBeenCalledTimes(1);
-    expect(requests()).toHaveLength(0);
-    expect(remoteAccessWishHeld()).toBe(false);
-  });
-
-  it("forgets the wish when Setup is left before it was sent", async () => {
-    const { bridge } = unlinkedSignedIn();
-    wish();
-    // Remote access is still being read: nothing can be sent yet.
-    shell.hostClient.rpc["personal.remoteAccess.get"].mockImplementation(
-      () => new Promise(() => undefined),
-    );
-    vi.useFakeTimers();
-    await mount();
-    expect(remoteAccessWishHeld()).toBe(true);
-    act(() => root?.unmount());
-    root = undefined;
-    await act(async () => vi.runAllTimersAsync());
-    expect(remoteAccessWishHeld()).toBe(false);
-    expect(bridge.linkPersonal).not.toHaveBeenCalled();
-  });
-
-  it("does nothing for another account that signed in before the link was made", async () => {
-    const { bridge } = unlinkedSignedIn(accountB);
-    wish(accountA);
-    await mount();
-    await settle();
     expect(bridge.linkPersonal).not.toHaveBeenCalled();
     expect(bridge.signIn).not.toHaveBeenCalled();
-    expect(requests()).toHaveLength(0);
-    expect(remoteAccessWishHeld()).toBe(false);
-  });
-
-  it("turns nothing on for a Home started any other way", async () => {
-    const { bridge } = unlinkedSignedIn();
-    await mount();
-    await settle();
-    expect(bridge.linkPersonal).not.toHaveBeenCalled();
-    expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
-  });
-
-  it("leaves a private network someone chose as it is, and drops the wish", async () => {
-    const { bridge } = unlinkedSignedIn();
-    wish();
-    remoteStatus = {
-      ...remoteStatus,
-      access: {
-        ...(remoteStatus.access as object),
-        mode: "private",
-        route: { document: { route: { origin: "https://mac.example.com" } } },
-      },
-    };
-    await mount();
-    await settle();
-    expect(bridge.linkPersonal).not.toHaveBeenCalled();
-    expect(remoteAccessWishHeld()).toBe(false);
+    expect(
+      shell.hostClient.dispatch.mock.calls.filter(
+        ([command]) => (command as { type: string }).type === "personal.remoteAccess.request",
+      ),
+    ).toHaveLength(0);
   });
 });
 

@@ -154,6 +154,8 @@ import { isSafeModeSearch, SurfaceFrame } from "./apps/surface-frame.js";
 import { UiThemeController } from "./theme/ui-theme-controller.js";
 import { useUiSurfaces } from "@opensteer/client/react";
 import { thisComputerRunnerId } from "./this-computer.js";
+import { useAddedMacJoins } from "./places/added-mac-joins.js";
+import { OnboardingCard } from "./onboarding-card.js";
 
 interface TaskStartDraft {
   readonly draftKey: string | null;
@@ -955,6 +957,10 @@ export function AppShell({
     snapshot,
   });
 
+  // "Add this Mac to Opensteer" already asked its one question: this Mac joins with that answer,
+  // without the device setup screen asking again.
+  const addingThisMac = useAddedMacJoins(thisDevice, deploymentAccess?.account ?? null);
+
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((collapsed) => {
       localStorage.setItem(sidebarCollapsedKey, String(!collapsed));
@@ -1050,6 +1056,17 @@ export function AppShell({
           onConnectAgain={thisDevice.openSetup}
           unconfirmed={viewedLocalExecutionStatus?.membership?.leaveUnconfirmed === true}
         />
+      </ShellContext>
+    );
+  }
+  if (thisDevice && localBridge && addingThisMac) {
+    return (
+      <ShellContext value={shell}>
+        <OnboardingCard bare live title="Adding this Mac to Opensteer…">
+          <p className="desktop-entry__note" role="status">
+            This takes a moment.
+          </p>
+        </OnboardingCard>
       </ShellContext>
     );
   }

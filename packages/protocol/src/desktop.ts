@@ -1183,6 +1183,43 @@ export type DesktopPersonalAccountLinkStatus = z.infer<
   typeof DesktopPersonalAccountLinkStatusSchema
 >;
 
+/**
+ * Where the signed-in account's one Opensteer runs, as this Mac's app knows it: what this Mac's
+ * own Opensteer is to the account, and the account's Opensteer on another computer, if any.
+ * Desktop main derives it from the account's list and this Mac's own Opensteer, and the entry
+ * screens read it instead of deriving it again.
+ */
+export const DesktopMainComputerStandingSchema = z.strictObject({
+  /**
+   * This Mac's own Opensteer: `none` (there isn't one, or it was replaced by the account's
+   * Opensteer elsewhere), `main` (it is the account's Opensteer, or becoming it), `unlinked` (it
+   * has no account), `parked` (stopped by Sign out, waiting for its owner), `other-account` (it
+   * belongs to an account other than the one signed in), `unknown` (not known yet).
+   */
+  here: z.enum(["none", "main", "unlinked", "parked", "other-account", "unknown"]),
+  /** This Mac's own Opensteer's name, when it has one. */
+  hereName: z.string().trim().min(1).max(120).nullable(),
+  /** The email of the account this Mac's Opensteer belongs to, when this app recorded it. */
+  ownerEmail: z.string().email().max(320).nullable(),
+  /** The signed-in account's Opensteer on another computer, when the account has one. */
+  elsewhere: z
+    .strictObject({ deploymentId: DeploymentIdSchema.nullable(), name: z.string().min(1).max(200) })
+    .nullable(),
+  /** Whether the account's list was read for the account signed in now. */
+  accountKnown: z.boolean(),
+  /** Whether this Mac has a network. */
+  online: z.boolean(),
+});
+export type DesktopMainComputerStanding = z.infer<typeof DesktopMainComputerStandingSchema>;
+
+export const DesktopAddThisMacInputSchema = z.strictObject({ deploymentId: DeploymentIdSchema });
+export type DesktopAddThisMacInput = z.infer<typeof DesktopAddThisMacInputSchema>;
+export const DesktopAddThisMacResultSchema = z.strictObject({
+  /** Whether the account's Opensteer opened; false while its computer is asleep or away. */
+  opened: z.boolean(),
+});
+export type DesktopAddThisMacResult = z.infer<typeof DesktopAddThisMacResultSchema>;
+
 export const DeploymentAccessSnapshotSchema = z.strictObject({
   account: z.strictObject({
     available: z.boolean(),
@@ -1199,6 +1236,8 @@ export const DeploymentAccessSnapshotSchema = z.strictObject({
   }),
   deployments: z.array(DeploymentAccessDeploymentSchema).max(100),
   directoryFailure: DeploymentAccessFailureSchema.nullable().default(null),
+  /** Absent from an app that predates it; the entry screens then decide as they did. */
+  mainComputer: DesktopMainComputerStandingSchema.optional(),
   personalSetup: DesktopPersonalDeploymentStatusSchema.nullable(),
   personalAccountLink: DesktopPersonalAccountLinkStatusSchema,
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -2085,6 +2124,11 @@ export interface OpensteerDesktopBridge {
   dictation?: DictationPort;
   personalDataReset?: {
     oldData(): Promise<DesktopPersonalOldDataState | null>;
+    /**
+     * Plans erasing this Mac's own Opensteer, healthy or not, so `startFresh` can carry it out:
+     * what a different account signing in on this Mac is offered. Absent from an older app.
+     */
+    prepareErase?(): Promise<DesktopPersonalOldDataState>;
     startFresh(): Promise<void>;
   };
   webLinkDelivery?(input: DesktopWebLinkDelivery): Promise<DesktopWebLink | null>;
@@ -2264,6 +2308,12 @@ export interface OpensteerDesktopBridge {
   sendHostWebSocket(input: DesktopHostWebSocketCommand): Promise<void>;
   signIn(): Promise<void>;
   signOut(): Promise<void>;
+  /**
+   * "Add this Mac to Opensteer": this Mac's own Opensteer without an account, if it has one, is
+   * stopped and its files left where they are, and the account's Opensteer opens when it can.
+   * Absent from an older app.
+   */
+  addThisMac?(input: DesktopAddThisMacInput): Promise<DesktopAddThisMacResult>;
   /** Binds this Mac's own current session to its device; main reads, signs and submits it. */
   bindDeviceSession(input: DesktopLocalExecutionInput): Promise<DesktopDeviceSessionBinding>;
   prepareDeviceSetup(

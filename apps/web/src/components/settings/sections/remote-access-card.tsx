@@ -1,19 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { usePersonalRemoteAccess } from "@opensteer/client/react";
-import { remoteAccessDisconnectWarning } from "@opensteer/client/host";
-import { useShell } from "../../app-shell.js";
-import type {
-  RemoteAccessAction as CoreAction,
-  RemoteAccessStep as CoreStep,
-  RemoteAccessView,
-} from "@opensteer/client/host";
-import { useWebRemoteAccess } from "../../../account/remote-access-port.js";
-import { PrivateNetworkSetup } from "../../first-run/private-network.js";
 
 /**
- * "Remote access": one status, one sentence, one action. Everything the
- * card shows comes from `RemoteAccessCardModel`; `useRemoteAccessCardModel`
- * is the only place that reads remote-access state.
+ * "Remote access": one status, one sentence, one action, as the card drew it. Nothing reads
+ * remote-access state into it any more: desktop main keeps it on while signed in.
  */
 export interface RemoteAccessCardModel {
   readonly tone: "off" | "ok" | "busy" | "error";
@@ -55,34 +44,14 @@ export interface RemoteAccessAdvanced {
   readonly privateNetworkSetup?: ReactNode;
 }
 
+/**
+ * Remote access is no longer a switch a person sets: while an account is signed in on the Mac
+ * that runs Opensteer, desktop main keeps it on by itself (`MainComputerReconciler`), and a Home
+ * on its own server is reached at its address. So the card draws nothing wherever it is placed;
+ * its view stays for the surfaces that still describe the connection.
+ */
 export function RemoteAccessCard() {
-  // A Home on its own server is reached at its address; its Account link has its own card.
-  const networked = useShell().snapshot.identityConfig?.exposure === "networked";
-  return networked ? null : <RemoteAccessCardBody />;
-}
-
-function RemoteAccessCardBody() {
-  const { desktopBridge, desktopDeployment } = useShell();
-  const model = useRemoteAccessCardModel();
-  // Only the Mac that runs this Opensteer can share it on a tailnet or pair a phone to it.
-  const here = desktopBridge !== null && desktopDeployment?.onThisComputer === true;
-  const privateNetworkSetup = here ? <PrivateNetworkSetup bridge={desktopBridge} /> : null;
-  return (
-    <RemoteAccessCardView
-      model={
-        privateNetworkSetup
-          ? {
-              ...model,
-              advanced: {
-                actions: model.advanced?.actions ?? [],
-                privateNetwork: null,
-                privateNetworkSetup,
-              },
-            }
-          : model
-      }
-    />
-  );
+  return null;
 }
 
 export function RemoteAccessCardView({ model }: { readonly model: RemoteAccessCardModel }) {
@@ -243,62 +212,3 @@ function Advanced({ advanced }: { readonly advanced: RemoteAccessAdvanced }) {
     </details>
   );
 }
-
-/** Today's remote-access state, read from the Host, in the card's words. */
-function useRemoteAccessCardModel(): RemoteAccessCardModel {
-  const shell = useShell();
-  const remote = usePersonalRemoteAccess(shell.hostClient);
-  const controller = useWebRemoteAccess(remote);
-  const { view } = controller;
-  const action = (offered: CoreAction): RemoteAccessAction => ({
-    label: offered.label,
-    detail: offered.detail,
-    destructive: offered.id === "remove-link",
-    run: () => {
-      if (offered.confirm && !window.confirm(offered.confirm)) return;
-      controller.act(offered.id);
-    },
-  });
-  return {
-    tone: toneOf[view.tone],
-    title: view.title,
-    sentence: view.sentence,
-    address: view.address,
-    steps:
-      view.steps?.map((step) => ({ label: step.label, state: stepStateOf[step.state] })) ?? null,
-    primary: view.primary ? action(view.primary) : null,
-    secondary: view.secondary.map(action),
-    pairing: controller.pairing,
-    advanced:
-      view.advanced.length > 0 || view.privateNetwork
-        ? {
-            actions: view.advanced.map(action),
-            privateNetwork: view.privateNetwork
-              ? {
-                  origin: view.state === "on-private" ? (view.address ?? "") : "",
-                  // A private network address is typed, not chosen, so it goes to the Host as-is.
-                  save: (origin) => {
-                    if (view.on && !window.confirm(remoteAccessDisconnectWarning)) return;
-                    controller.setPrivateNetwork(origin);
-                  },
-                }
-              : null,
-          }
-        : null,
-  };
-}
-
-const toneOf: Record<RemoteAccessView["tone"], RemoteAccessCardModel["tone"]> = {
-  attention: "error",
-  busy: "busy",
-  neutral: "off",
-  on: "ok",
-};
-
-type RemoteAccessStepState = CoreStep["state"];
-
-const stepStateOf: Record<RemoteAccessStepState, RemoteAccessStep["state"]> = {
-  active: "now",
-  done: "done",
-  todo: "todo",
-};

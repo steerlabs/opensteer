@@ -77,7 +77,7 @@ const screens: ReadonlyArray<{
     account: { available: true, status: "signed-out" },
     is: "sign-in",
     name: "the signed-out welcome",
-    shows: ["Welcome to Opensteer", "Sign in", "Use without an account", "Other ways in"],
+    shows: ["Welcome to Opensteer", "Sign in", "Sign in to start."],
   },
   {
     account: {

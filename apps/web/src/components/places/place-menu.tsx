@@ -118,20 +118,23 @@ function PlaceMenuBody({
         }
         rows={rows}
       />
-      <button
-        className="place-panel__action"
-        onClick={() => {
-          onClose();
-          onAddPlace();
-        }}
-        type="button"
-      >
-        <span aria-hidden className="place-row__check" />
-        <span aria-hidden className="place-row__mark">
-          <Icon name="plus" />
-        </span>
-        <span className="place-row__name">Add a computer or server</span>
-      </button>
+      {/* With an account, Opensteer is opened through it: no door by address or pairing code. */}
+      {snapshot.account.available ? null : (
+        <button
+          className="place-panel__action"
+          onClick={() => {
+            onClose();
+            onAddPlace();
+          }}
+          type="button"
+        >
+          <span aria-hidden className="place-row__check" />
+          <span aria-hidden className="place-row__mark">
+            <Icon name="plus" />
+          </span>
+          <span className="place-row__name">Add a computer or server</span>
+        </button>
+      )}
       <PlaceSignInCard
         account={snapshot.account}
         onCancel={() => run(() => bridge.cancel())}

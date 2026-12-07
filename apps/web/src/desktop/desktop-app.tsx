@@ -30,12 +30,12 @@ import { ComputerFactsStore, readComputerFacts } from "./computer-facts.js";
 import { thisComputerLabel } from "./places.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
-  bindRemoteAccessOnStart,
-  forgetRemoteAccessOnStart,
-  wishRemoteAccessOnStart,
-} from "../components/first-run/remote-access-on-start.js";
-import { declineSignInInvite } from "../components/sign-in-invite.js";
-import { remoteAccessOnWhenSignedInStart } from "@opensteer/client/host";
+  AddThisMacScreen,
+  CheckingAccount,
+  entryGate,
+  OtherAccountScreen,
+  SignInGate,
+} from "../components/places/main-computer-entry.js";
 import { SetupOpening } from "../components/first-run/setup-opening.js";
 import { StartupFailure } from "../components/onboarding-card.js";
 import { StartFreshScreen } from "../components/start-fresh-screen.js";
@@ -171,9 +171,6 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // opens. A later launch resumes only a setup left unfinished; after that,
   // setup stays one menu away.
   const [settingUpHere, setSettingUpHere] = useState(false);
-  // Started through "Use without an account": once this computer's setup names the Home, its
-  // sign-in card is answered "Not now" for it (N9).
-  const [withoutAccount, setWithoutAccount] = useState(false);
 
   // Data an earlier Opensteer left, which this one can't open: offered a fresh
   // start until the person chooses another way on ("Not now").
@@ -240,17 +237,6 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     ({ id }) => id === snapshot.selectedDeploymentId,
   );
   const selected = selectedConnection ? desktopSummaryFromAccess(selectedConnection) : undefined;
-  // The Home this computer's setup is creating, once named: what a choice made before it
-  // existed is bound to.
-  const creatingId = snapshot?.personalSetup?.deploymentId ?? null;
-  useEffect(() => {
-    if (creatingId === null) return;
-    bindRemoteAccessOnStart(creatingId);
-    if (withoutAccount) {
-      declineSignInInvite(creatingId);
-      setWithoutAccount(false);
-    }
-  }, [creatingId, withoutAccount]);
   // A Mac removed from the Opensteer on screen shows that before anything
   // signs in again, whichever arrived first: the session ending or the 4010.
   const [membership, setMembership] = useState<DesktopLocalExecutionStatus | null>(null);
@@ -521,6 +507,15 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
+    // The account decides first: sign in (required), this Mac added to the account's
+    // Opensteer elsewhere, or another account's Opensteer on this Mac.
+    const gate = entryGate(snapshot);
+    if (gate?.kind === "sign-in") return <SignInGate gate={gate} places={places} />;
+    if (gate?.kind === "other-account") return <OtherAccountScreen places={places} />;
+    if (gate?.kind === "add-this-mac")
+      return <AddThisMacScreen places={places} replacing={gate.replacing} />;
+    if (gate?.kind === "checking") return <CheckingAccount />;
+
     if (selected && removedHere && !choosing) {
       return (
         <DeviceRemovedScreen
@@ -563,7 +558,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           accountAvailable={snapshot.account.available}
           detail={personalLoadFailure}
           onAccount={() => runBridgeOperation(bridge.signIn())}
-          onAddDeployment={() => setScreen("pairing")}
+          // Opening Opensteer by address or pairing code is for a build without an account.
+          onAddDeployment={snapshot.account.available ? undefined : () => setScreen("pairing")}
         />
       );
     }
@@ -700,14 +696,11 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       const canSetUpHere =
         setup?.deploymentId === null && setup.state === "stopped" && setup.canStart;
       const setUpHere = canSetUpHere
-        ? (name: string | undefined, from: StartedFrom) => {
+        ? (name: string | undefined, _from: StartedFrom) => {
             setScreen(null);
             setSettingUpHere(true);
-            // Only "Where should your Opensteer live? › On this Mac" turns Remote access on.
-            if (from === "on-this-mac" && remoteAccessOnWhenSignedInStart)
-              wishRemoteAccessOnStart(snapshot.account);
-            else forgetRemoteAccessOnStart();
-            setWithoutAccount(from === "without-account");
+            // Signed in, desktop main makes it the account's Opensteer and lets the person's
+            // other devices reach it by itself: no step here asks for that.
             runBridgeOperation(bridge.createPersonalDeployment(name ? { name } : {}));
           }
         : null;
@@ -732,8 +725,6 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           // attempt's own failure would only say it again.
           error={notice ? formError : (operationError ?? directoryError ?? personalLoadFailure)}
           notice={notice}
-          onConnect={setScreen}
-          onSetUpHere={setUpHere}
           places={places}
         />
       );

@@ -17,6 +17,7 @@ import {
   type DeploymentAccessPorts,
   type DeploymentProbeOutcome,
 } from "./deployment-access-service.js";
+import type { MainComputerMarks } from "./main-computer.js";
 
 describe("DeploymentAccessService", () => {
   it("executes effects, feeds results back, and publishes immutable revisions", async () => {
@@ -180,7 +181,7 @@ describe("DeploymentAccessService", () => {
       {
         label: "Can’t be opened from here",
         reason:
-          "Mac mini can only be used on that computer. Turn on Remote access there, in Settings › Account.",
+          "Mac mini can only be used on that computer right now. Open Opensteer there and sign in.",
         status: "offline",
       },
       { reason: null, status: "ready" },
@@ -2654,7 +2655,7 @@ describe("DeploymentAccessService", () => {
       expect(off?.statusInfo).toEqual({
         label: "Can’t be opened from here",
         reason:
-          "Office Mac can only be used on that computer. Turn on Remote access there, in Settings › Account.",
+          "Office Mac can only be used on that computer right now. Open Opensteer there and sign in.",
         status: "offline",
       });
       expect(sleeping?.availableActions).toEqual([]);
@@ -3173,3 +3174,317 @@ async function settle(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+describe("the main computer", () => {
+  const ada = { issuer: testAccount.issuer, subject: testAccount.subject };
+  const bea = { issuer: testAccount.issuer, subject: "acct_0192f4a1-2222-4000-8000-000000000002" };
+  const refusal = () =>
+    Object.assign(new Error("This account already has its Opensteer."), {
+      code: "conflict",
+      reason: "account-deployment-quota-exceeded",
+    });
+
+  /** A Mac whose own Opensteer is running, with the given account link and marks. */
+  function mainComputer(
+    input: {
+      readonly link?: "unlinked" | "linked";
+      readonly marks?: MainComputerMarks | null;
+      readonly reach?: "off" | "connect" | "private";
+      readonly deployments?: CatalogProjection["deployments"];
+      readonly signedIn?: { readonly issuer: string; readonly subject: string } | null;
+    } = {},
+  ) {
+    const fixture = fakePorts({
+      deployments: input.deployments ?? [],
+      personal: readyPersonalStatus,
+    });
+    const here = readyPersonalStatus.deploymentId;
+    const linkOf = (
+      status: "unlinked" | "linked",
+      account: { readonly issuer: string; readonly subject: string } | null,
+    ): DesktopPersonalAccountLinkStatus =>
+      ({
+        account: status === "linked" ? account : null,
+        deploymentId: here,
+        displayName: null,
+        status,
+        unlinkStep: null,
+      }) as DesktopPersonalAccountLinkStatus;
+    let link = linkOf(input.link ?? "unlinked", input.signedIn ?? ada);
+    fixture.personalAccountStatus.mockImplementation(async () => link);
+    const linkCall = fixture.ports.personalAccount.link as ReturnType<
+      typeof vi.fn<() => Promise<DesktopPersonalAccountLinkStatus>>
+    >;
+    linkCall.mockImplementation(async () => {
+      link = linkOf("linked", input.signedIn ?? ada);
+      return link;
+    });
+    let stored: MainComputerMarks | null = input.marks ?? null;
+    let reach = input.reach ?? "off";
+    const port = {
+      localHome: vi.fn(async () => ({ deploymentId: here, name: "Studio Mac" })),
+      marks: {
+        read: vi.fn(async () => stored),
+        write: vi.fn(async (next: MainComputerMarks) => {
+          stored = next;
+        }),
+      },
+      park: vi.fn(async () => undefined),
+      reach: vi.fn(async () => reach),
+      turnOnReach: vi.fn(async () => {
+        reach = "connect";
+      }),
+    };
+    const timers: { run: () => void; ms: number }[] = [];
+    const ports: DeploymentAccessPorts = { ...fixture.ports, mainComputer: port };
+    if (input.signedIn !== null)
+      fixture.currentState.mockResolvedValue(signedInAccount(input.signedIn ?? ada));
+    const service = new DeploymentAccessService(ports, {
+      ...fixture.options,
+      setTimer: (run, ms) => {
+        timers.push({ ms, run });
+        return () => undefined;
+      },
+    });
+    return {
+      fixture,
+      here,
+      link: linkCall,
+      marks: () => stored,
+      port,
+      service,
+      setLink: (status: "unlinked" | "linked") => {
+        link = linkOf(status, input.signedIn ?? ada);
+      },
+      timers,
+      async start() {
+        await service.initialize();
+        await settle();
+        await service.mainComputerSettled();
+      },
+    };
+  }
+
+  function marksFor(
+    deploymentId: string,
+    overrides: Partial<MainComputerMarks> = {},
+  ): MainComputerMarks {
+    return {
+      deploymentId,
+      owner: null,
+      parked: null,
+      retired: false,
+      schemaVersion: 1,
+      ...overrides,
+    };
+  }
+
+  it("makes a signed-in Mac's own Opensteer the account's and reachable, once, whatever triggers it again", async () => {
+    const mac = mainComputer();
+    await mac.start();
+    expect(mac.link).toHaveBeenCalledTimes(1);
+    expect(mac.port.turnOnReach).toHaveBeenCalledTimes(1);
+    expect(mac.marks()?.owner).toMatchObject(ada);
+    expect(mac.service.snapshot().mainComputer).toMatchObject({ here: "main", elsewhere: null });
+    // Back online, awake again, a new snapshot: converged, so nothing happens.
+    mac.service.networkChanged();
+    mac.service.wake();
+    await settle();
+    await mac.service.mainComputerSettled();
+    expect(mac.link).toHaveBeenCalledTimes(1);
+    expect(mac.port.turnOnReach).toHaveBeenCalledTimes(1);
+    expect(mac.port.park).not.toHaveBeenCalled();
+    mac.service.dispose();
+  });
+
+  it("turns reaching on for a Mac whose Remote access was left off, with no switch to set", async () => {
+    const mac = mainComputer({
+      link: "linked",
+      marks: null,
+      reach: "off",
+    });
+    mac.port.marks.read.mockResolvedValue(marksFor(readyPersonalStatus.deploymentId));
+    await mac.start();
+    expect(mac.link).not.toHaveBeenCalled();
+    expect(mac.port.turnOnReach).toHaveBeenCalledTimes(1);
+    mac.service.dispose();
+  });
+
+  it("never links when the account's Opensteer runs on another computer, and offers adding this Mac", async () => {
+    const cloud = deployment({
+      accountAccess: "owner",
+      lastUsedAt: "2026-10-01T00:00:00.000Z",
+      name: "Cloud Computer",
+      source: "account",
+    });
+    const mac = mainComputer({ deployments: [cloud] });
+    await mac.start();
+    expect(mac.link).not.toHaveBeenCalled();
+    expect(mac.port.turnOnReach).not.toHaveBeenCalled();
+    expect(mac.service.snapshot().mainComputer).toMatchObject({
+      elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
+      here: "unlinked",
+      hereName: "Studio Mac",
+    });
+    mac.service.dispose();
+  });
+
+  it("takes the account refusing a second Opensteer as final: no retry and no loop", async () => {
+    const mac = mainComputer();
+    mac.link.mockRejectedValue(refusal());
+    await mac.start();
+    expect(mac.link).toHaveBeenCalledTimes(1);
+    expect(mac.timers).toEqual([]);
+    expect(mac.service.snapshot().mainComputer).toMatchObject({
+      elsewhere: { deploymentId: null, name: "another computer" },
+      here: "unlinked",
+    });
+    mac.service.networkChanged();
+    mac.service.wake();
+    await settle();
+    await mac.service.mainComputerSettled();
+    expect(mac.link).toHaveBeenCalledTimes(1);
+    mac.service.dispose();
+  });
+
+  it("starts a set-up Mac offline with nothing to do and no account call it can't make", async () => {
+    const here = readyPersonalStatus.deploymentId;
+    const mac = mainComputer({
+      link: "linked",
+      marks: marksFor(here, { owner: { email: null, ...ada } }),
+      reach: "connect",
+    });
+    mac.fixture.network.online = false;
+    (
+      mac.fixture.ports.directory.syncAccountDeployments as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(new Error("The account list could not be read offline."));
+    await mac.start();
+    expect(mac.link).not.toHaveBeenCalled();
+    expect(mac.port.turnOnReach).not.toHaveBeenCalled();
+    expect(mac.port.park).not.toHaveBeenCalled();
+    expect(mac.timers).toEqual([]);
+    expect(mac.service.snapshot().mainComputer).toMatchObject({ here: "main", online: false });
+    mac.service.dispose();
+  });
+
+  it("keeps Opensteer running when a sign-in expires: that isn't signing out", async () => {
+    const mac = mainComputer();
+    await mac.start();
+    mac.fixture.emitAccount(expiredAccount());
+    await settle();
+    await mac.service.mainComputerSettled();
+    expect(mac.port.park).not.toHaveBeenCalled();
+    expect(mac.marks()?.parked).toBeNull();
+    expect(mac.service.snapshot().mainComputer?.here).toBe("main");
+    mac.service.dispose();
+  });
+
+  it("stops Opensteer on Sign out, deleting nothing, and starts it again when the same account signs in", async () => {
+    const mac = mainComputer();
+    await mac.start();
+    const order: string[] = [];
+    mac.port.park.mockImplementation(async () => {
+      order.push(`park (parked mark: ${mac.marks()?.parked ? "written" : "missing"})`);
+    });
+    mac.fixture.signOut.mockImplementation(async () => {
+      order.push("account sign-out");
+      return {
+        account: { available: true, detail: null, identity: null, status: "signed-out" },
+        schemaVersion: 2,
+      };
+    });
+    await mac.service.signOut();
+    expect(order).toEqual(["park (parked mark: written)", "account sign-out"]);
+    expect(mac.marks()?.parked).toEqual(ada);
+    mac.fixture.emitAccount({
+      account: { available: true, detail: null, identity: null, status: "signed-out" },
+      schemaVersion: 2,
+    });
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.here).toBe("parked");
+    expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+    mac.fixture.emitAccount(signedInAccount(ada));
+    await settle();
+    await mac.service.mainComputerSettled();
+    expect(mac.fixture.ports.personal.start).toHaveBeenCalledTimes(1);
+    expect(mac.marks()?.parked).toBeNull();
+    expect(mac.link).toHaveBeenCalledTimes(1);
+    mac.service.dispose();
+  });
+
+  it("starts nothing for a different account on a Mac with someone else's stopped Opensteer", async () => {
+    const here = readyPersonalStatus.deploymentId;
+    const mac = mainComputer({
+      link: "linked",
+      marks: marksFor(here, {
+        owner: { email: "ada@example.test", ...ada },
+        parked: ada,
+      }),
+      signedIn: null,
+    });
+    await mac.start();
+    mac.fixture.emitAccount(signedInAccount(bea));
+    await settle();
+    await mac.service.mainComputerSettled();
+    expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+    expect(mac.link).not.toHaveBeenCalled();
+    expect(mac.service.snapshot().mainComputer).toMatchObject({
+      here: "other-account",
+      ownerEmail: "ada@example.test",
+    });
+    mac.service.dispose();
+  });
+
+  it("adds a Mac with its own account-less Opensteer to the account's, keeping that one's files and never starting it again", async () => {
+    const cloud = deployment({
+      accountAccess: "owner",
+      name: "Cloud Computer",
+      source: "account",
+    });
+    const mac = mainComputer({ deployments: [cloud] });
+    await mac.start();
+    expect(mac.service.snapshot().mainComputer?.here).toBe("unlinked");
+    const result = await mac.service.addThisMac(cloud.id);
+    expect(mac.marks()).toMatchObject({ deploymentId: mac.here, retired: true });
+    expect(mac.port.park).toHaveBeenCalledTimes(1);
+    expect(mac.link).not.toHaveBeenCalled();
+    expect(result).toEqual({ opened: true });
+    expect(mac.fixture.select).toHaveBeenCalledWith(cloud.id);
+    const snapshot = mac.service.snapshot();
+    expect(snapshot.mainComputer?.here).toBe("none");
+    expect(snapshot.personalSetup).toBeNull();
+    mac.service.dispose();
+  });
+
+  it("refuses adding this Mac while it is the account's main computer", async () => {
+    const mac = mainComputer();
+    await mac.start();
+    await expect(mac.service.addThisMac(createId("deployment"))).rejects.toThrow();
+    expect(mac.port.park).not.toHaveBeenCalled();
+    mac.service.dispose();
+  });
+
+  it("keeps every Opensteer of a legacy account with several listed, naming the one used last", async () => {
+    const older = deployment({
+      accountAccess: "owner",
+      lastUsedAt: "2026-01-01T00:00:00.000Z",
+      name: "Old Mac",
+      source: "account",
+    });
+    const newer = deployment({
+      accountAccess: "owner",
+      lastUsedAt: "2026-09-01T00:00:00.000Z",
+      name: "Studio",
+      source: "account",
+    });
+    const mac = mainComputer({ deployments: [older, newer] });
+    await mac.start();
+    const snapshot = mac.service.snapshot();
+    expect(snapshot.deployments.map(({ id }) => id)).toEqual(
+      expect.arrayContaining([older.id, newer.id]),
+    );
+    expect(snapshot.mainComputer?.elsewhere).toEqual({ deploymentId: newer.id, name: "Studio" });
+    expect(mac.link).not.toHaveBeenCalled();
+    mac.service.dispose();
+  });
+});

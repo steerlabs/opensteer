@@ -4,6 +4,8 @@ export const desktopBridgeChannels = {
   mcpAuthorization: "opensteer.desktop.mcp.authorization",
   personalOldData: "opensteer.desktop.personal.old-data",
   personalStartFresh: "opensteer.desktop.personal.start-fresh",
+  personalPrepareErase: "opensteer.desktop.personal.prepare-erase",
+  addThisMac: "opensteer.desktop.access.add-this-mac",
   cloudComputerRead: "opensteer.desktop.cloud-computers.read",
   cloudComputerAct: "opensteer.desktop.cloud-computers.act",
   webLinkDelivery: "opensteer.desktop.webLinkDelivery",

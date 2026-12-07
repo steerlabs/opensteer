@@ -1,5 +1,9 @@
 import { iphoneHandlers } from "./methods/iphone.js";
-import { handleOldPersonalData, handleStartFresh } from "./methods/personal-data-reset.js";
+import {
+  handleOldPersonalData,
+  handlePrepareErase,
+  handleStartFresh,
+} from "./methods/personal-data-reset.js";
 import {
   DesktopIntegrationAuthorizationSubscriptionSchema,
   DesktopFinishIntegrationAuthorizationInputSchema,
@@ -77,6 +81,7 @@ import {
   handleSelect,
   handleSignIn,
   handleSignOut,
+  handleAddThisMac,
   handleUnlinkPersonal,
 } from "./methods/connections.js";
 import {
@@ -414,6 +419,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     : null;
   register(desktopBridgeChannels.personalOldData, handleOldPersonalData(context));
   register(desktopBridgeChannels.personalStartFresh, handleStartFresh(context));
+  register(desktopBridgeChannels.personalPrepareErase, handlePrepareErase(context));
   register(desktopBridgeChannels.cloudComputerRead, handleCloudComputerRead(context));
   register(desktopBridgeChannels.cloudComputerAct, handleCloudComputerAct(context));
   register(desktopBridgeChannels.webLinkDelivery, (event, envelope) => {
@@ -524,6 +530,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.sendHostWebSocket, handleSendHostWebSocket(context));
   register(desktopBridgeChannels.signIn, handleSignIn(context));
   register(desktopBridgeChannels.signOut, handleSignOut(context));
+  register(desktopBridgeChannels.addThisMac, handleAddThisMac(context));
   register(desktopBridgeChannels.prepareDeviceSetup, handlePrepareDeviceSetup(context));
   register(desktopBridgeChannels.accountSignOutPreview, handleAccountSignOutPreview(context));
   register(desktopBridgeChannels.retryDeviceConnection, handleRetryDeviceConnection(context));

@@ -1,11 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   cloudComputerWebsite,
   cloudWords,
   homesChooserTitle,
   homesListTitle,
 } from "@opensteer/client/computers";
-import { remoteAccessOnWhenSignedInStart } from "@opensteer/client/host";
 import { useCloudComputer } from "@opensteer/client/react";
 import { DeploymentIdSchema } from "@opensteer/core";
 import {
@@ -16,7 +15,6 @@ import { useComputerFacts } from "../../desktop/use-computer-facts.js";
 import { usePlaceChecks, type DesktopPlaces } from "../../desktop/places-context.js";
 import { placeRows, thisComputerLabel } from "../../desktop/places.js";
 import { act, failureWords } from "../use-action.js";
-import { Dialog } from "../dialog.js";
 import { Icon, type IconName } from "../icon.js";
 import { ErrorNotice, OnboardingCard } from "../onboarding-card.js";
 import { OptionRow } from "../option-row.js";
@@ -32,11 +30,10 @@ import {
 export type ConnectKind = "pairing" | "address";
 
 /**
- * Which question started this Mac's Opensteer: "Where should your Opensteer live? › On this
- * Mac" (its setup turns Remote access on), "Use without an account" (it is never asked to sign
- * in), or anything else, such as a separate Opensteer (neither).
+ * Which question started this Mac's Opensteer: "Which computer should run Opensteer? › This
+ * Mac", or the welcome of a build with no account to sign in to.
  */
-export type StartedFrom = "on-this-mac" | "without-account" | "other";
+export type StartedFrom = "on-this-mac" | "other";
 export type SetUpHere = (name: string | undefined, from: StartedFrom) => void;
 
 function EntryRow({
@@ -184,13 +181,10 @@ function StartHere({
   );
 }
 
-type WelcomeView = "door" | "without-account" | "other-ways";
-
 /**
- * The first screen with nothing on this Mac yet. The Opensteer account is the front door: one
- * primary action, Sign in. Using Opensteer without an account stays a small link, and so do
- * the other ways in (a pairing code, an address). A build with no account to sign in to keeps
- * the welcome it always had. Signed in, the account decides what comes next.
+ * The first screen with nothing on this Mac yet. Signing in is required, so the account is the
+ * only door: one primary action, Sign in. A build with no account to sign in to keeps the
+ * welcome it always had. Signed in, the account decides what comes next.
  */
 export function DesktopWelcome({
   error,
@@ -207,7 +201,6 @@ export function DesktopWelcome({
   const account = snapshot.account;
   const [actionError, setActionError] = useState<string | null>(null);
   const [chosenName, setChosenName] = useState<string | null>(null);
-  const [view, setView] = useState<WelcomeView>("door");
   const macName = chosenName ?? snapshot.personalSetup?.name ?? null;
   usePlaceChecks(bridge, account.status === "signed-in");
   const run = (operation: () => Promise<void>) => {
@@ -227,21 +220,17 @@ export function DesktopWelcome({
     />
   );
 
-  if (view === "other-ways")
-    return <OtherWaysIn onBack={() => setView("door")} onConnect={onConnect} />;
-
   if (account.status === "signed-in") {
     return (
       <DesktopWhere
         error={actionError ?? error}
-        onOtherWays={() => setView("other-ways")}
         places={places}
         run={run}
         startHere={
           onSetUpHere
             ? startHere(
                 "on-this-mac",
-                "Free. Works while this Mac is awake.",
+                "Free. Runs while this Mac is awake.",
                 desktopFirstScreenWords.onThisMac,
               )
             : null
@@ -297,34 +286,10 @@ export function DesktopWelcome({
     );
   }
 
-  if (view === "without-account") {
-    return (
-      <OnboardingCard
-        bare
-        description="Opensteer runs on this Mac. You can sign in to your Opensteer account later, in Settings."
-        live
-        title="Use Opensteer without an account"
-      >
-        <ErrorNotice message={actionError ?? error} />
-        <div className="desktop-entry__rows">
-          {startHere("without-account", "Your agent lives and works here. No account needed.")}
-        </div>
-        <button
-          className="btn btn--ghost onboarding__back"
-          onClick={() => setView("door")}
-          type="button"
-        >
-          <Icon name="arrow-left" />
-          Back
-        </button>
-      </OnboardingCard>
-    );
-  }
-
   return (
     <OnboardingCard
       bare
-      description="Sign in with your Opensteer account. Your phone and connected agents can then reach your Opensteer from anywhere."
+      description="Sign in to start. Your browser opens so you can continue with Apple or Google."
       live
       title={desktopFirstScreenWords.welcomeTitle}
     >
@@ -350,69 +315,25 @@ export function DesktopWelcome({
           {desktopFirstScreenWords.signIn}
         </button>
       )}
-      <p className="desktop-entry__links">
-        <button className="link-btn" onClick={() => setView("without-account")} type="button">
-          Use without an account
-        </button>
-        <span aria-hidden>·</span>
-        <button className="link-btn" onClick={() => setView("other-ways")} type="button">
-          Other ways in
-        </button>
-      </p>
-    </OnboardingCard>
-  );
-}
-
-/** A pairing code or an address: the ways in that aren't the Opensteer account. */
-function OtherWaysIn({
-  children,
-  onBack,
-  onConnect,
-}: {
-  readonly children?: ReactNode;
-  readonly onBack: () => void;
-  readonly onConnect: (kind: ConnectKind) => void;
-}) {
-  return (
-    <OnboardingCard bare live title="Other ways in">
-      <div className="desktop-entry__rows">
-        <EntryRow
-          detail="From the Mac your Opensteer runs on."
-          icon="devices"
-          onClick={() => onConnect("pairing")}
-          title="Use a pairing code"
-        />
-        <EntryRow
-          detail="An Opensteer you run on your own server."
-          icon="server"
-          onClick={() => onConnect("address")}
-          title="Add a Home by address"
-        />
-        {children}
-      </div>
-      <button className="btn btn--ghost onboarding__back" onClick={onBack} type="button">
-        <Icon name="arrow-left" />
-        Back
-      </button>
     </OnboardingCard>
   );
 }
 
 /**
- * Signed in, and the account has no Opensteer yet: where should it live? On this Mac (free,
- * while it is awake), or on an Opensteer Cloud Computer at the price checkout sells now (always
- * on; this Mac becomes one of its devices). A list that couldn't be read may hold one, so the
- * way on is to read it again, never to start a second one beside it.
+ * Signed in, and the account has no Opensteer yet: which computer runs it, its main computer?
+ * This Mac (free, while it is awake), the default, or an Opensteer Cloud Computer at the price
+ * checkout sells now (always on; this Mac becomes one of its devices). Changing the main
+ * computer later isn't built, so this is the one moment the choice exists, and it says so. A
+ * list that couldn't be read may hold one, so the way on is to read it again, never to start a
+ * second one beside it.
  */
 function DesktopWhere({
   error,
-  onOtherWays,
   places,
   run,
   startHere,
 }: {
   readonly error: string | null;
-  readonly onOtherWays: () => void;
   readonly places: DesktopPlaces;
   readonly run: (operation: () => Promise<void>) => void;
   readonly startHere: ReactNode;
@@ -462,7 +383,7 @@ function DesktopWhere({
         bare
         description="Check your connection, then try again."
         live
-        title="Couldn’t load your Opensteers"
+        title="Couldn’t check your account"
       >
         <ErrorNotice message={error} />
         <button
@@ -522,7 +443,7 @@ function DesktopWhere({
   return (
     <OnboardingCard
       bare
-      description="Your browser profiles, apps, plugins, tasks and rules live in one Home. You can add devices to it later."
+      description="It keeps your tasks, automations, browser profiles and apps. Your phone and other devices open it from anywhere."
       {...(eyebrow ? { eyebrow } : {})}
       live
       title={desktopFirstScreenWords.whereTitle}
@@ -547,27 +468,18 @@ function DesktopWhere({
       ) : (
         <div className="desktop-entry__rows">
           {startHere}
-          {startHere && remoteAccessOnWhenSignedInStart ? (
-            <p className="desktop-entry__note">
-              Your phone and connected agents can reach it from anywhere. You can turn this off in
-              Settings.
-            </p>
-          ) : null}
           <EntryRow
             detail={cloudDetail}
             disabled={!offer?.plan || !portalOrigin}
             icon="cloud"
             onClick={openCheckout}
-            title="On an Opensteer Cloud Computer"
+            title="An Opensteer Cloud Computer"
           />
+          <p className="desktop-entry__note">
+            This is your main computer. Changing it later isn’t available yet.
+          </p>
         </div>
       )}
-      <p className="desktop-entry__links">
-        <span>Started Opensteer on another Mac without an account?</span>{" "}
-        <button className="link-btn" onClick={onOtherWays} type="button">
-          Other ways in
-        </button>
-      </p>
       {footer}
     </OnboardingCard>
   );
@@ -576,8 +488,6 @@ function DesktopWhere({
 export function DesktopChooser({
   error,
   notice = null,
-  onConnect,
-  onSetUpHere,
   places,
 }: {
   readonly error: string | null;
@@ -591,30 +501,16 @@ export function DesktopChooser({
     readonly signIn: boolean;
     readonly title: string;
   } | null;
-  readonly onConnect: (kind: ConnectKind) => void;
-  readonly onSetUpHere: SetUpHere | null;
   readonly places: DesktopPlaces;
 }) {
   const { bridge, snapshot } = places;
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-  const [confirmingStart, setConfirmingStart] = useState(false);
-  const [otherWays, setOtherWays] = useState(false);
   usePlaceChecks(bridge, true);
   const facts = useComputerFacts(places.facts, snapshot.deployments);
   const cloud = usePlaceCloudComputers(bridge);
   const rows = placeRows(snapshot, { thisComputer: thisComputerLabel(), facts, cloud });
-  const thisMac = thisComputerLabel().replace(/^This /u, "this ");
-  // Opensteers elsewhere this person could mean instead of a new one here. An
-  // Account listing that can't be opened right now still counts: its kind is
-  // unknown, and it may well be their Opensteer.
-  const others = [
-    ...snapshot.deployments.filter((row) => !row.onThisComputer).map(({ name }) => name),
-    ...snapshot.unavailable.map(({ name }) => name),
-  ];
-  // A list that couldn't be read may hold one too, so Start waits for it.
-  const startHere = snapshot.directoryFailure === null ? onSetUpHere : null;
   const run = (operation: () => Promise<void>) => {
     setPending(true);
     setActionError(null);
@@ -623,30 +519,7 @@ export function DesktopChooser({
       .finally(() => setPending(false));
   };
   const account = snapshot.account;
-  const title = notice?.title ?? (rows.length > 1 ? homesChooserTitle : "Open your Opensteer");
-  const startSeparate = startHere ? (
-    <EntryRow
-      detail={
-        others.length > 0
-          ? "A new, empty Opensteer here, with its own agent and tasks."
-          : "Your agent lives and works here."
-      }
-      disabled={pending}
-      icon="laptop"
-      onClick={() => (others.length > 0 ? setConfirmingStart(true) : startHere(undefined, "other"))}
-      title={
-        others.length > 0
-          ? `Start a separate Opensteer on ${thisMac}`
-          : `Start Opensteer on ${thisMac}`
-      }
-    />
-  ) : null;
-  if (otherWays && !confirmingStart)
-    return (
-      <OtherWaysIn onBack={() => setOtherWays(false)} onConnect={onConnect}>
-        {startSeparate}
-      </OtherWaysIn>
-    );
+  const title = notice?.title ?? (rows.length > 1 ? homesChooserTitle : "Open Opensteer");
   return (
     <OnboardingCard
       bare
@@ -717,31 +590,14 @@ export function DesktopChooser({
             </span>
             <span className="place-row__text">
               <span className="place-row__name">
-                {account.status === "authorizing"
-                  ? "Finish signing in in your browser"
-                  : "Connect to my Opensteer"}
+                {account.status === "authorizing" ? "Finish signing in in your browser" : "Sign in"}
               </span>
-              <span className="place-row__detail">Sign in to see your Opensteers</span>
+              <span className="place-row__detail">Sign in to open Opensteer</span>
             </span>
           </button>
         ) : null}
         <PlaceAccountFooter account={account} onSignOut={() => setSigningOut(true)} />
       </div>
-      <p className="desktop-entry__links">
-        <button className="link-btn" onClick={() => setOtherWays(true)} type="button">
-          Other ways in
-        </button>
-      </p>
-      {confirmingStart && startHere ? (
-        <StartSeparateDialog
-          onClose={() => setConfirmingStart(false)}
-          onStart={() => {
-            setConfirmingStart(false);
-            startHere(undefined, "other");
-          }}
-          others={others}
-        />
-      ) : null}
       {signingOut ? (
         <SignOutDialog
           bridge={bridge}
@@ -848,51 +704,5 @@ export function DesktopConnect({
         Back
       </button>
     </OnboardingCard>
-  );
-}
-
-/** "Home", "Home or Studio", "Home, Studio or Lab"; past three, "your other Opensteers". */
-function namesInWords(names: readonly string[]): string {
-  if (names.length > 3) return "your other Opensteers";
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} or ${names.at(-1)!}`;
-}
-
-/**
- * Starting an Opensteer here while the person already has one elsewhere is
- * rarely what they meant, so it says what it makes before it makes it.
- */
-function StartSeparateDialog({
-  onClose,
-  onStart,
-  others,
-}: {
-  readonly onClose: () => void;
-  readonly onStart: () => void;
-  readonly others: readonly string[];
-}) {
-  const titleId = useId();
-  const thisMac = thisComputerLabel().replace(/^This /u, "this ");
-  return (
-    <Dialog
-      footer={
-        <>
-          <button className="btn btn--ghost" onClick={onClose} type="button">
-            Cancel
-          </button>
-          <button className="btn btn--primary" onClick={onStart} type="button">
-            Start separate Opensteer
-          </button>
-        </>
-      }
-      labelledBy={titleId}
-      onClose={onClose}
-      title={<span id={titleId}>Start a separate Opensteer?</span>}
-    >
-      <p>
-        This makes a new, empty Opensteer on {thisMac}, with its own agent and tasks. Nothing from{" "}
-        {namesInWords(others)} comes with it.
-      </p>
-    </Dialog>
   );
 }

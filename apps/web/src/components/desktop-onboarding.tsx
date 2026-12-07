@@ -35,7 +35,8 @@ export function DesktopPersonalLoadFailure({
   readonly accountAvailable: boolean;
   readonly detail: string;
   readonly onAccount: () => void;
-  readonly onAddDeployment: () => void;
+  /** Absent where Opensteer is opened only through the account. */
+  readonly onAddDeployment?: (() => void) | undefined;
 }) {
   return (
     <OnboardingCard
@@ -62,12 +63,16 @@ export function DesktopPersonalLoadFailure({
           />
         ) : null}
       </div>
-      <div className="onboarding__rule" />
-      <p className="onboarding__switch">
-        <button onClick={onAddDeployment} type="button">
-          Connect to a server or another computer
-        </button>
-      </p>
+      {onAddDeployment ? (
+        <>
+          <div className="onboarding__rule" />
+          <p className="onboarding__switch">
+            <button onClick={onAddDeployment} type="button">
+              Connect to a server or another computer
+            </button>
+          </p>
+        </>
+      ) : null}
     </OnboardingCard>
   );
 }
