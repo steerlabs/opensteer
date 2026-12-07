@@ -22,6 +22,10 @@
 - **A plugin keeps its sandbox once it has one.** Publishing or activating a later version
   without a sandbox is refused, because the engine cannot switch a sandbox off while its
   schedules, webhooks and tools exist. Remove the plugin to drop its sandbox.
+- **An approved ask to publish or install a sandbox is last checked as asked when the sandbox goes
+  to the engine.** If the asking agent stops being able to ask for it while the sandbox builds, or
+  the computer that holds Agent home goes to sleep, that build still commits. The commit checks
+  that the asker still stands and that computer's Files switch.
 - **Approving a workflow's start approves its run; narrowing the starter's access afterwards refuses its next step rather than asking.**
 - **Disconnecting an agent does not end what a plugin does with its own connection.** What a
   plugin does with its own connection is ended by disconnecting the plugin, not the agent that
