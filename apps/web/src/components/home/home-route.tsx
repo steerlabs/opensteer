@@ -32,6 +32,7 @@ import { act, ActionNotDone, failureWords } from "../use-action.js";
 import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
+import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
 import { PhoneCard } from "./phone-card.js";
 import { TasksHome } from "./tasks-home.js";
 import { belongsToPreviousLogin, heldTaskStart } from "./task-start.js";
@@ -74,14 +75,17 @@ export function HomeRoute() {
       agentHome={snapshot.personalSettings?.agentHome.path ?? null}
       computer={selectedComputer}
       composer={
-        <NewTaskComposer
-          draftId={draftId}
-          folder={initialFolder}
-          key={draftId}
-          onClearFolder={clearFolderParam}
-          onComputerChange={setSelectedComputer}
-          suggestion={suggestion}
-        />
+        <>
+          <MainComputerHeldNotice />
+          <NewTaskComposer
+            draftId={draftId}
+            folder={initialFolder}
+            key={draftId}
+            onClearFolder={clearFolderParam}
+            onComputerChange={setSelectedComputer}
+            suggestion={suggestion}
+          />
+        </>
       }
       firstRun={firstRun}
       header={<AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />}

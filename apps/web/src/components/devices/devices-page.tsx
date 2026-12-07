@@ -9,8 +9,6 @@ import {
   hostsDeployment,
   type DeviceRowTone,
   type DeviceScreenRow,
-  type HomeSymbol,
-  type MainComputerView,
   type SignedInDeviceRow,
 } from "@opensteer/client/computers";
 import { otherDeviceLine } from "@opensteer/client/settings";
@@ -33,7 +31,7 @@ import { useThreadPath } from "../start-task.js";
 import { useToast } from "../toast.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddDeviceDialog } from "./add-device-dialog.js";
-import { AddLinuxComputerDialog } from "./add-linux-computer-dialog.js";
+import { MainComputerCard, MainComputerMovedNotice } from "./main-computer-card.js";
 import { useHomeKind, useMainComputerBackupAt } from "./home-facts.js";
 import { deviceRoute, otherDeviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
@@ -55,7 +53,6 @@ export function DevicesSection() {
   const toast = useToast();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
-  const [addingLinuxComputer, setAddingLinuxComputer] = useState(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The device whose sign-out did not happen: its confirmation says so, not the page behind it. */
@@ -91,6 +88,7 @@ export function DevicesSection() {
     deploymentName: homeName,
     devicesAvailable: snapshot.devicesAvailable === true,
     lastBackupAt,
+    mainComputer: snapshot.mainComputer,
   });
   const otherDevices = overview.data?.otherDevices ?? [];
   const machinesRead = useUnreadableResources(hostClient, deviceKinds);
@@ -152,8 +150,10 @@ export function DevicesSection() {
         <SettingsUnreadable label="your devices" onRetry={machinesRead.retry} />
       ) : (
         <>
-          <MainComputerSummary
+          <MainComputerMovedNotice home={home} />
+          <MainComputerCard
             glyph={view.computers.find((row) => row.main)?.machine ?? null}
+            home={home}
             main={view.main}
           />
           {view.computers.length > 0 ? (
@@ -166,27 +166,8 @@ export function DevicesSection() {
                   <DeviceListRow key={row.machine.id} row={row} />
                 ))}
               </ul>
-              <p className="settings-footnote">
-                <button
-                  className="link-btn"
-                  onClick={() => setAddingLinuxComputer(true)}
-                  type="button"
-                >
-                  Add a Linux computer for agents
-                </button>
-              </p>
             </section>
-          ) : (
-            <p className="settings-footnote">
-              <button
-                className="link-btn"
-                onClick={() => setAddingLinuxComputer(true)}
-                type="button"
-              >
-                Add a Linux computer for agents
-              </button>
-            </p>
-          )}
+          ) : null}
           {view.phones.length > 0 ? (
             <section aria-labelledby="devices-phones-title" className="settings-group">
               <h2 className="settings-group__title" id="devices-phones-title">
@@ -246,18 +227,9 @@ export function DevicesSection() {
       />
       {otherDevices.length > 0 ? <OtherDevices devices={otherDevices} /> : null}
       {adding ? <AddDeviceDialog homeName={homeName} onClose={() => setAdding(false)} /> : null}
-      {addingLinuxComputer ? (
-        <AddLinuxComputerDialog onClose={() => setAddingLinuxComputer(false)} />
-      ) : null}
     </>
   );
 }
-
-const homeIcons: Readonly<Record<HomeSymbol, IconName>> = {
-  laptop: "laptop",
-  server: "server",
-  cloud: "cloud",
-};
 
 /** One status word, one dot: asleep and needs-update are amber, offline is quiet. */
 const toneDots: Readonly<Record<DeviceRowTone, string>> = {
@@ -267,55 +239,6 @@ const toneDots: Readonly<Record<DeviceRowTone, string>> = {
   waiting: "busy",
   offline: "muted",
 };
-
-/**
- * The one line that says which computer is the main one. It names the same computer its row under
- * Computers names, and opens the same page; it is a summary, so it never looks like a list row.
- */
-function MainComputerSummary({
-  glyph,
-  main,
-}: {
-  /** Its machine, when listed: the summary then draws the same picture as its row. */
-  readonly glyph: DeviceScreenRow["machine"] | null;
-  readonly main: MainComputerView;
-}) {
-  const body = (
-    <>
-      <span aria-hidden className="devices-main__glyph">
-        <Icon
-          name={
-            glyph && main.symbol === "laptop"
-              ? computerIcon(computerGlyph(glyph))
-              : homeIcons[main.symbol]
-          }
-        />
-      </span>
-      <span className="devices-main__text">
-        <span className="devices-main__heading" id="devices-main-title">
-          <span className="devices-main__label">{deviceWords("devices.section.main")}:</span>{" "}
-          <span className="devices-main__name">{main.name}</span>
-        </span>
-        <span className="devices-main__status">
-          <span aria-hidden className={`status-dot status-dot--${toneDots[main.tone]}`} />
-          {main.summary}
-        </span>
-      </span>
-    </>
-  );
-  return (
-    <section aria-labelledby="devices-main-title" className="devices-main">
-      {main.machineId ? (
-        <Link className="devices-main__inner" to={deviceRoute(main.machineId)}>
-          {body}
-          <Icon className="devices-main__chevron" name="chevron-right" />
-        </Link>
-      ) : (
-        <div className="devices-main__inner">{body}</div>
-      )}
-    </section>
-  );
-}
 
 function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
   const { machine } = row;

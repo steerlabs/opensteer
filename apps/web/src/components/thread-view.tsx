@@ -6,6 +6,7 @@ import {
   useTabSource,
   useThreadTranscript,
 } from "@opensteer/client/react";
+import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
 import { useThreadVisits } from "@opensteer/client/react";
@@ -1779,6 +1780,7 @@ const ThreadView = memo(function ThreadView({
               ) : null}
 
               <div className="composer-dock">
+                <MainComputerHeldNotice />
                 {sessionView ? (
                   <SessionTaskBar threadId={thread.id} view={sessionView} />
                 ) : voiceThread ? (
