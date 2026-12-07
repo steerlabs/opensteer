@@ -95,6 +95,8 @@ export const CloudComputerDesiredSchema = z
     ipv6Enabled: z.boolean().optional(),
     restoreSnapshot: CloudComputerSnapshotSchema.optional(),
     bootCompleted: z.boolean().optional(),
+    // Booted far enough to wait for an Opensteer transfer; no readiness deadline while waiting.
+    waitingToAdopt: z.boolean().optional(),
     bootstrapReceiptRecorded: z.boolean().optional(),
     replacementVerified: z.boolean().optional(),
     dnsQuarantined: z.boolean().optional(),

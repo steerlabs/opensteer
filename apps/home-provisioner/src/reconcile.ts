@@ -309,8 +309,11 @@ export class Reconciler {
       observedIdentity: phase === "deleted" ? null : (computer.observedIdentity ?? null),
     });
     // The deadline is judged against the attempt this desired state names, and says so: the
-    // account accepts it only for its current attempt.
+    // account accepts it only for its current attempt. A computer waiting to adopt an existing
+    // Opensteer has booted far enough to poll for a transfer and has no readiness deadline while
+    // it waits for the owner to move.
     const unready = (phase: "provisioning" | "booting"): CloudComputerReport =>
+      !computer.waitingToAdopt &&
       computer.readinessStartedAt &&
       this.#now() - Date.parse(computer.readinessStartedAt) >= this.#options.readinessTimeoutMs
         ? {
@@ -788,16 +791,16 @@ export class Reconciler {
       this.#options.onError?.(error);
       if (error instanceof ProviderOutcomeUnknown) {
         if (state !== "active") return report(state === "deleted" ? "deleting" : "provisioning");
-        // An unobserved create or power-on, or a Home that has not booted: still provisioning,
-        // and the readiness deadline applies.
+        // An unobserved create or power-on, or a Home that has not booted (and is not waiting to
+        // adopt): still provisioning, and the readiness deadline applies.
         if (
-          !computer.bootCompleted ||
-          !computer.observedIdentity ||
+          (!computer.waitingToAdopt && (!computer.bootCompleted || !computer.observedIdentity)) ||
           [...pending.values()].some(({ kind }) => kind === "create" || kind === "power-on")
         )
           return unready("provisioning");
-        // This generation's Home booted; only a later write is unobserved. Report it as not
-        // confirmed this pass, never as a Home that missed its deadline.
+        // This generation's Home booted (or is waiting to adopt); only a later write is
+        // unobserved. Report it as not confirmed this pass, never as a Home that missed its
+        // deadline.
         return report("booting");
       }
       // A read that failed observed nothing, whatever its status: unknown stays unknown, nothing
