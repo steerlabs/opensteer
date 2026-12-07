@@ -9,7 +9,7 @@ import { Symbol } from "../ui/symbol.js";
 import { computerOptions, type HomeComputerChoice } from "./computer-options.js";
 
 /** Whether the computer Home starts tasks on can take one now. */
-export type HomeComputerStatus = "live" | "held" | "offline";
+export type HomeComputerStatus = "live" | "held" | "offline" | "unavailable";
 
 /**
  * Under Home's question, one line on where a task would run: whether that computer is here, its
@@ -26,6 +26,8 @@ export function HomeContextLine(props: {
   readonly agentHome: string | null;
   /** The computers to choose among; absent while there is only one. */
   readonly choice?: HomeComputerChoice | undefined;
+  /** Why the computer cannot take a task while `unavailable`, said in place of its folder. */
+  readonly detail?: string | undefined;
   /** The computer's name, as its row in the list of computers says it. */
   readonly name: string | null;
   readonly status: HomeComputerStatus;
@@ -33,10 +35,11 @@ export function HomeContextLine(props: {
   const { copied, copy } = useCopy();
   const centered = useInvitationCentered();
   const name = props.name?.trim() || "This computer";
+  const unavailable = props.status === "unavailable";
   const folder = props.agentHome === null ? null : folderName(props.agentHome);
   const label = [
-    `${name}, ${statusWords[props.status]}`,
-    props.agentHome === null ? null : `working in ${props.agentHome}`,
+    `${name}, ${unavailable && props.detail ? props.detail : statusWords[props.status]}`,
+    props.agentHome === null || unavailable ? null : `working in ${props.agentHome}`,
   ]
     .filter(Boolean)
     .join(", ");
@@ -54,7 +57,13 @@ export function HomeContextLine(props: {
         <AppText inline style={styles.name}>
           {name}
         </AppText>
-        {copied ? " · Path copied" : folder === null ? "" : ` · ${folder}`}
+        {copied
+          ? " · Path copied"
+          : unavailable && props.detail
+            ? ` · ${props.detail}`
+            : folder === null
+              ? ""
+              : ` · ${folder}`}
       </AppText>
     </>
   );
@@ -111,12 +120,14 @@ const statusWords: Record<HomeComputerStatus, string> = {
   held: "showing what was saved on this phone",
   live: "ready",
   offline: "not reachable right now",
+  unavailable: "can't take a task right now",
 };
 
 const dotColor: Record<HomeComputerStatus, string> = {
   held: color.amber,
   live: color.green,
   offline: color.mutedDim,
+  unavailable: color.red,
 };
 
 /** One line of caption: `type.caption`'s line height. */

@@ -753,12 +753,14 @@ function NewTask(props: {
                       }
                     : undefined
                 }
+                detail={selectedComputer?.detail}
                 name={selectedComputer?.name ?? computerName}
                 status={
-                  phase !== "ready"
+                  phase !== "ready" || (selectedComputer && !selectedComputer.online)
                     ? "offline"
-                    : selectedComputer && !selectedComputer.online
-                      ? "offline"
+                    : selectedComputer &&
+                        (!selectedComputer.canExecuteTasks || selectedComputer.agentsStopped)
+                      ? "unavailable"
                       : "live"
                 }
               />
