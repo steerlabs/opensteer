@@ -1858,7 +1858,7 @@ export async function createHostRuntime(
       providerCall: async (input, signal, elicit) => {
         if (!localProviders)
           throw new PluginServiceError("unavailable", "Local tools are starting");
-        return localProviders.call(input, signal, elicit);
+        return localProviders.providerCall(input, signal, elicit);
       },
       onResourcesChanged: (categories) => pluginsChanged(undefined, { categories }),
       onExecution: (execution) => pluginExecutions?.report(execution),
@@ -2498,7 +2498,7 @@ export async function createHostRuntime(
         tokens: pluginsTokens,
         stillGranted: packageStillGranted({
           store,
-          installed: (owner) => integrationPlatformStore.plugins.current(owner),
+          installed: (owner) => pluginStore.packages(owner),
         }),
       },
     });
@@ -3710,9 +3710,11 @@ export async function createHostRuntime(
       executionLeaseMs: config.executionLeaseMs,
       skillPolicy: (ownerUserId) => integrationPlatformStore.settings.skillPolicy(ownerUserId),
       pluginVersions: async (ownerUserId) => [
-        ...(await integrationPlatformStore.plugins.current(ownerUserId)).map(
-          ({ id, name, digest }) => ({ pluginId: id, name, digest }),
-        ),
+        ...(await pluginStore.packages(ownerUserId)).map(({ id, name, digest }) => ({
+          pluginId: id,
+          name,
+          digest,
+        })),
         ...(await pluginService!.skillCache.versions(await pluginAgentStore.settings(ownerUserId))),
       ],
       pluginsTokens,

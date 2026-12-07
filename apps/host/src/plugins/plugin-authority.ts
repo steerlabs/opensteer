@@ -323,7 +323,7 @@ export class PluginAuthority {
         : [];
     });
     const deployment = async (pluginId: string) =>
-      (await plugins.get(owner, pluginId))?.version?.sandbox?.deploymentId;
+      (await plugins.activeSandbox(owner, pluginId))?.deploymentId;
     // The person's switch on each plugin; a read-only entry comes only from a grant or a session.
     let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
       settings.flatMap((s) =>
@@ -353,7 +353,9 @@ export class PluginAuthority {
           (input.version && input.version !== pinned.version)
         )
           return { allowed: false };
-        if ((await deployment(pinned.pluginId)) !== pinned.version) return { allowed: false };
+        // The person's own call stands while the plugin is Off, so this read does not skip Off.
+        const current = await plugins.get(owner, pinned.pluginId);
+        if (current?.version?.sandbox?.deploymentId !== pinned.version) return { allowed: false };
       }
       const access = input.plugin ? (grants[input.plugin] ?? "all") : "all";
       if (

@@ -95,7 +95,9 @@ export class PluginHomeCalls {
     const active = await new PluginStore(this.#options.database).get(owner, input.plugin);
     // Only the active version calls anything; a version being replaced has lost the Home. The
     // person turned the plugin Off: nothing of it reaches the Home.
-    if (!active || active.version?.sandbox?.deploymentId !== input.deployment) return refused();
+    const version = active?.activeVersion;
+    if (!active || !version || active.version?.sandbox?.deploymentId !== input.deployment)
+      return refused();
     if (active.access === "off") return refused();
     const execution =
       input.execution === undefined ? undefined : await this.#execution(owner, input.execution);
@@ -103,7 +105,7 @@ export class PluginHomeCalls {
     const binding = {
       userId: owner,
       pluginId: input.plugin,
-      version: active.activeVersion,
+      version,
       generation: active.activationGeneration,
     };
     const operationKey = homeOperationKey(input);
@@ -143,7 +145,7 @@ export class PluginHomeCalls {
             input.name ?? "",
             toolInput(input.input),
             {
-              version: active.activeVersion,
+              version,
               generation: active.activationGeneration,
               ...identity,
             },
