@@ -492,7 +492,7 @@ it("leaves the active version's server running when the engine refuses to restor
  * A publish of a sandbox and a server whose engine reply is lost, as a cancelled or killed engine
  * loses it. `engine` is the engine's own commit of that publish, run when the test says so.
  */
-async function replyLost(f: Awaited<ReturnType<typeof fixture>>) {
+async function replyLost(f: Awaited<ReturnType<typeof fixture>>, onLost?: () => void) {
   const owner = f.home.userId;
   let lose = false;
   let engine: (() => Promise<unknown>) | undefined;
@@ -514,6 +514,7 @@ async function replyLost(f: Awaited<ReturnType<typeof fixture>>) {
       );
     if (lose) {
       engine = commits;
+      onLost?.();
       return hostError(
         new PluginServiceError(
           "cancelled",
@@ -619,6 +620,26 @@ it("refuses the late commit of a publish whose reply was lost once its staged se
     desiredState: "running",
     staged: null,
   });
+});
+
+it("reads unknown when the staged server of a publish whose reply was lost cannot be confirmed stopped, and still refuses its late commit", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  // The computer stops answering Stop once the server is staged and the engine has the sandbox.
+  const lost = await replyLost(f, f.loseStop);
+  const error = await lost.second().then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(error).toBeInstanceOf(OperationOutcomeUnknown);
+  expect(isConfirmedCommandFailure(error)).toBe(false);
+  // The stage is closed to its commit all the same: version 1 stays the active one.
+  expect(await f.store.get(owner, lost.pluginId)).toMatchObject({
+    version: 1,
+    staged: { version: 2, fenced: true },
+  });
+  await expect(lost.commits()).rejects.toMatchObject({ code: "conflict" });
+  expect(await f.plugins.get(owner, lost.pluginId)).toMatchObject({ version: { version: 1 } });
 });
 
 it("halts its failed staging generation and resumes the active version at a new generation", async (test) => {
