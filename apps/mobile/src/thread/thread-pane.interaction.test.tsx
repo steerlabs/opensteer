@@ -2350,7 +2350,7 @@ it("renders this thread's transcript, stream, requests, input queue, run queue a
     waiting.body,
   );
   await move({ runQueue: [] });
-  expect(hasButton(container, "Stop this run")).toBe(false);
+  expect(hasButton(container, "Stop the task")).toBe(false);
   await move({
     threads: snapshot.threads.map((thread) =>
       thread.id === workId ? { ...thread, status: "archived" } : thread,
@@ -4040,28 +4040,33 @@ describe("a task", () => {
         'button[aria-description="Hides this reply\'s steps"][aria-expanded="true"]',
       ),
     ).not.toBeNull();
-    expect(button(container, "Stop this run").dataset["kind"]).toBe("stop");
+    expect(button(container, "Stop the task").dataset["kind"]).toBe("stop");
     expect(hasButton(container, "Stop the reply")).toBe(false);
     expect(headers.at(-1)?.title).toBe(base.threads.find(({ id }) => id === workId)?.title);
   });
 
-  it("stops an idle parent whose delegated tasks are working", async () => {
-    const snapshot = snapshotFor({ entries: [], run: null, threadId: workId });
-    const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } };
-    const host = fakeHost({
-      ...snapshot,
-      threads: snapshot.threads.map((thread) =>
-        thread.id === workId ? { ...thread, work } : thread,
-      ),
-    });
-    const { container } = await mount(host, workId);
-    expect(text(container)).toContain("Waiting on 2 tasks");
-    await press(container, "Stop the task");
-    expect(host.stopTask).toHaveBeenCalledExactlyOnceWith(workId);
-    expect(host.stopRun).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    "stops a parent with delegated work and own Run active: %s",
+    async (active) => {
+      const task = taskAtWork();
+      const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } };
+      const host = fakeHost(
+        snapshotFor({
+          entries: active ? task.entries : [],
+          run: active ? { id: task.runId, status: "running" } : null,
+          threadId: workId,
+          work,
+        }),
+      );
+      const { container } = await mount(host, workId);
+      expect(text(container)).toContain("Waiting on 2 tasks");
+      await press(container, "Stop the task");
+      expect(host.stopTask).toHaveBeenCalledExactlyOnceWith(workId);
+      expect(host.stopRun).not.toHaveBeenCalled();
+    },
+  );
 
-  it("says an offline Stop didn't go out beside it, and lets the line go with the run", async () => {
+  it("says an offline task Stop didn't go out", async () => {
     const task = taskAtWork();
     const running = snapshotFor({
       entries: task.entries,
@@ -4071,71 +4076,90 @@ describe("a task", () => {
     const host = fakeHost({ ...running, network: "offline" });
     const { container } = await mount(host, workId);
 
-    await press(container, "Stop this run");
-    expect(host.stopRun).not.toHaveBeenCalled();
+    await press(container, "Stop the task");
+    expect(host.stopTask).not.toHaveBeenCalled();
     expect(text(container)).toContain("Not stopped");
-
-    // Back online the line still says what that tap came to, until the run ends by itself.
-    host.move({ ...running, network: "online" });
-    await settle();
-    host.move(snapshotFor({ entries: task.entries, run: null, threadId: workId }));
-    await settle();
-    expect(hasButton(container, "Stop this run")).toBe(false);
-    expect(text(container)).not.toContain("Not stopped");
   });
 
-  it("keeps a lost Stop reply uncertain while the original run is still active", async () => {
+  it("keeps a task Stop uncertain when only its own Run is known to be stopping", async () => {
     const task = taskAtWork();
-    const running = snapshotFor({
+    const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 1 } };
+    const running = {
       entries: task.entries,
-      run: { id: task.runId, status: "running" },
+      run: { id: task.runId, status: "running" as const },
       threadId: workId,
+      work,
+    };
+    const host = fakeHost(snapshotFor(running));
+    host.stopTask.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { container } = await mount(host, workId);
+    await press(container, "Stop the task");
+    expect(text(container)).toContain("Couldn't confirm");
+
+    const [ask, , ...rest] = task.entries;
+    host.move(
+      snapshotFor({
+        ...running,
+        entries: [ask!, ran(task.runId, { stopping: true }), ...rest],
+      }),
+    );
+    await settle();
+    expect(text(container)).toContain("Couldn't confirm");
+  });
+
+  it("keeps a lost reply Stop uncertain until the original Run starts stopping", async () => {
+    const chat = chatAtWork();
+    const running = snapshotFor({
+      entries: chat.entries,
+      run: { id: chat.runB, status: "running" },
+      threadId: conversationId,
     });
     const host = fakeHost(running);
     host.stopRun.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-    const { container } = await mount(host, workId);
-    await press(container, "Stop this run");
-    expect(host.stopRun).toHaveBeenCalledExactlyOnceWith(workId);
+    const { container } = await mount(host, conversationId);
+    await press(container, "Stop the reply");
+    expect(host.stopRun).toHaveBeenCalledExactlyOnceWith(conversationId);
     expect(text(container)).toContain("Couldn't confirm");
     host.move({ ...running, network: "offline" });
     host.move(running);
     await settle();
     expect(text(container)).toContain("Couldn't confirm");
     expect(text(container)).not.toContain("Not stopped");
-    // The stop fact lands after the reconnection's check: it settles the line by itself.
-    const [ask, , ...rest] = task.entries;
+
     host.move(
       snapshotFor({
-        entries: [ask!, ran(task.runId, { stopping: true }), ...rest],
-        run: { id: task.runId, status: "running" },
-        threadId: workId,
+        entries: chat.entries.map((entry) =>
+          entry.kind === "run" && entry.runId === chat.runB ? { ...entry, stopping: true } : entry,
+        ),
+        run: { id: chat.runB, status: "running" },
+        threadId: conversationId,
       }),
     );
     await settle();
     expect(text(container)).not.toContain("Couldn't confirm");
   });
 
-  it("settles an unconfirmed Stop for its original run when a different run starts", async () => {
-    const task = taskAtWork();
+  it("settles an unconfirmed reply Stop when a different Run starts", async () => {
+    const chat = chatAtWork();
     const running = snapshotFor({
-      entries: task.entries,
-      run: { id: task.runId, status: "running" },
-      threadId: workId,
+      entries: chat.entries,
+      run: { id: chat.runB, status: "running" },
+      threadId: conversationId,
     });
     const host = fakeHost(running);
     host.stopRun.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-    const { container } = await mount(host, workId);
-    await press(container, "Stop this run");
+    const { container } = await mount(host, conversationId);
+    await press(container, "Stop the reply");
     expect(text(container)).toContain("Couldn't confirm");
     const next = snapshotFor({
-      entries: task.entries,
+      entries: chat.entries,
       run: { id: createId("run"), status: "running" },
-      threadId: workId,
+      threadId: conversationId,
     });
     host.move({ ...running, network: "offline" });
     host.move(next);
     await settle();
-    expect(hasButton(container, "Stop this run")).toBe(true);
+    expect(hasButton(container, "Stop the reply")).toBe(true);
     expect(text(container)).not.toContain("Not stopped");
     expect(text(container)).not.toContain("Couldn't confirm");
   });

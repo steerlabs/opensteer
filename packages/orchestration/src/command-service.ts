@@ -338,6 +338,7 @@ export class CommandService {
       return {
         interruptedRunIds: result.interruptedRunIds,
         stopRequested: result.stopRequested,
+        ...(result.unconfirmedRunIds ? { unconfirmedRunIds: result.unconfirmedRunIds } : {}),
         wasDuplicate: result.wasDuplicate,
       };
     }

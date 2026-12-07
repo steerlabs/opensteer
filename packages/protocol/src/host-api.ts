@@ -1476,7 +1476,9 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("thread.stop"),
     /** Runs whose interrupts were recorded, including those awaiting confirmation. */
     interruptedRunIds: z.array(RunIdSchema),
-    /** At least one Run still needed Runner confirmation when the receipt was recorded. */
+    /** Runs whose replacement was stopped while finalization was pending. */
+    unconfirmedRunIds: z.array(RunIdSchema).optional(),
+    /** At least one interrupt was pending when the receipt was recorded. */
     stopRequested: z.boolean(),
     wasDuplicate: z.boolean(),
   }),

@@ -116,51 +116,61 @@ describe("a Thread's activity on the web", () => {
     },
   );
 
-  it("shows delegated work on the sidebar and stops an idle parent from its composer and menu", async () => {
-    const scenario = threadActivityScenarios(thread).find(({ work }) => work?.tasks.working === 2)!;
-    const node = await renderScenario(scenario);
-    const stopTask = vi.spyOn(client!, "stopTask").mockResolvedValue(undefined);
-    const stopRun = vi.spyOn(client!, "stopRun");
-    const row = node.querySelector(`[data-slot="sidebar-task"][data-thread-id="${thread.id}"]`);
-    expect(row?.querySelector(".side-task__work")?.textContent).toBe("Waiting on 2 tasks");
-    expect(row?.querySelector(".side-task__work-count")?.textContent).toBe("2");
+  it.each([false, true])(
+    "stops delegated work from the composer and menu with own Run active: %s",
+    async (active) => {
+      const scenarios = threadActivityScenarios(thread);
+      const delegated = scenarios.find(({ work }) => work?.tasks.working === 2)!;
+      const running = scenarios.find(({ runQueue }) => runQueue[0]?.status === "running")!;
+      const node = await renderScenario(
+        active ? { ...delegated, runQueue: running.runQueue, status: "running" } : delegated,
+      );
+      const stopTask = vi.spyOn(client!, "stopTask").mockResolvedValue(undefined);
+      const stopRun = vi.spyOn(client!, "stopRun");
+      const row = node.querySelector(`[data-slot="sidebar-task"][data-thread-id="${thread.id}"]`);
+      expect(row?.querySelector(".side-task__work")?.textContent).toBe("Waiting on 2 tasks");
+      expect(row?.querySelector(".side-task__work-count")?.textContent).toBe("2");
 
-    const composer = node.querySelector<HTMLButtonElement>(".composer__stop")!;
-    await act(async () => composer.click());
-    expect(stopTask).toHaveBeenCalledExactlyOnceWith(thread.id);
+      const composer = node.querySelector<HTMLButtonElement>(".composer__stop")!;
+      expect(composer.getAttribute("aria-label")).toBe("Stop the task");
+      await act(async () => composer.click());
+      expect(stopTask).toHaveBeenCalledExactlyOnceWith(thread.id);
 
-    await act(async () => node.querySelector<HTMLButtonElement>(".conv-header__menu")!.click());
-    const menuStop = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Stop task…",
-    );
-    expect(menuStop).toBeDefined();
-    await act(async () => menuStop!.click());
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Stop task",
-    );
-    expect(confirm).toBeDefined();
-    await act(async () => confirm!.click());
-    expect(stopTask.mock.calls).toEqual([[thread.id], [thread.id]]);
-    expect(stopRun).not.toHaveBeenCalled();
-  });
+      await act(async () => node.querySelector<HTMLButtonElement>(".conv-header__menu")!.click());
+      const menuStop = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === "Stop task…",
+      );
+      expect(menuStop).toBeDefined();
+      await act(async () => menuStop!.click());
+      const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === "Stop task",
+      );
+      expect(confirm).toBeDefined();
+      await act(async () => confirm!.click());
+      expect(stopTask.mock.calls).toEqual([[thread.id], [thread.id]]);
+      expect(stopRun).not.toHaveBeenCalled();
+    },
+  );
 
-  it("stops a Run still waiting for its AI account to get ready", async () => {
+  it("stops a task whose Run is still waiting for its AI account", async () => {
     const waiting = threadActivityScenarios(thread).find(
       ({ accountPreparing, runQueue }) => accountPreparing && runQueue[0]?.status === "queued",
     );
     if (!waiting) throw new Error("The waiting scenario is missing.");
     const node = await renderScenario(waiting);
-    const dispatch = vi
-      .spyOn(client!, "dispatch")
-      .mockResolvedValue({ type: "run.interrupt", wasDuplicate: false });
+    const dispatch = vi.spyOn(client!, "dispatch").mockResolvedValue({
+      type: "thread.stop",
+      interruptedRunIds: [],
+      stopRequested: true,
+      wasDuplicate: false,
+    });
 
     await act(async () => node.querySelector<HTMLButtonElement>(".composer__stop")?.click());
 
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
-        runId: waiting.runQueue[0]?.id,
         threadId: thread.id,
-        type: "run.interrupt",
+        type: "thread.stop",
       }),
     );
   });

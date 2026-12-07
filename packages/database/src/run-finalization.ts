@@ -812,7 +812,7 @@ async function finalizeRunOutcome(
     })
     .where("id", "=", run.id)
     .executeTakeFirstOrThrow();
-  if (!run.maintenance) mutation?.taskWorkChanged(run.threadId);
+  if (!run.maintenance) mutation?.ownWorkChanged(run.threadId);
   if (input.status === "failed" && input.failure?.code === runTerminationUnprovenCode) {
     await transaction
       .updateTable("threads")

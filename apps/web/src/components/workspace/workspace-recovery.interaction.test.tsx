@@ -570,11 +570,13 @@ describe("stopping a task and finishing it: one Stop", () => {
     });
   });
 
-  it("dismisses Stop when its run ends and never turns that review into a different action", async () => {
+  it("dismisses the task Stop review when its Run ends", async () => {
     const own = await startOwnTask("Review a short proposal");
     await openMenu();
     await click(menuRow("Stop task…")!);
-    expect(element(".conversation-menu__confirm").textContent).toContain("Its run stops now");
+    expect(element(".conversation-menu__confirm").textContent).toContain(
+      "This stops its work and the tasks it handed out",
+    );
     // Another client ends the run while this client is still reading the question.
     await act(async () => client.stopRun(own));
     await until("The ended run never dismissed Stop", () =>
@@ -587,7 +589,7 @@ describe("stopping a task and finishing it: one Stop", () => {
 
   it("a task stopped from its composer's square moves to Done, never resuming its paused input", async () => {
     const own = await startOwnTask("Price check standing desks");
-    await click(button("Stop the run")!);
+    await click(button("Stop the task")!);
     await until("Stop never paused the task's input", () =>
       expect(thread(own).inputQueuePaused).toBe(true),
     );

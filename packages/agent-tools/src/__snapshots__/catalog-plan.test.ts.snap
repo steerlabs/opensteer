@@ -3617,7 +3617,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Stop a task's current Run and pause its queue (omit taskId for this task). If the task has no active Run, pause its queue and stop the work it delegated. opensteer_task_resume releases a paused queue; opensteer_delegation_cancel stops a delegation for good.",
+    "description": "Pause a task's queue and stop its current Run and outstanding delegated work. Voice stops only its current Run. Omit taskId for this task. Use opensteer_task_resume to release the queue.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

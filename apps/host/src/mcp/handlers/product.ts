@@ -24,9 +24,7 @@ import type { DeviceAccessService } from "../../administration/device-access-ser
 import { threadWaitMaxMs } from "@opensteer/agent-tools/tools";
 import { toolRequestAnswerer } from "@opensteer/agent-tools/outputs";
 import {
-  readAgentTaskWork,
   readAgentThreadRecent,
-  withPersonalReadTransaction,
   readAgentThreadActivity,
   encodeThreadHistoryCursor,
   isThreadHistoryCursor,
@@ -582,14 +580,14 @@ export class ProductToolHandlers {
   }
 
   #readTaskWork(caller: AgentCaller, threadIds: readonly ThreadId[]) {
-    return withPersonalReadTransaction(this.#store.database, (tx) =>
-      readAgentTaskWork(tx, threadIds, {
-        ownerId: caller.userId,
-        reader: callerReader(caller),
-        ...lineageOption(caller),
-        nativeOnly: caller.kind === "connection",
-      }),
-    );
+    const connectionAuthority = connectionAuthorityForLineage(caller);
+    return this.#store.readAgentTaskWork(threadIds, {
+      ownerId: caller.userId,
+      reader: callerReader(caller),
+      ...lineageOption(caller),
+      ...(connectionAuthority ? { connectionAuthority } : {}),
+      nativeOnly: caller.kind === "connection",
+    });
   }
 
   async opensteer_task_list({ caller, input }: ToolCall<"opensteer_task_list">) {
@@ -935,43 +933,55 @@ export class ProductToolHandlers {
       operationId(caller, operationKey, "opensteer_task_interrupt"),
       "interrupt",
     );
-    const previous = await this.#store.database
+    const earlierInterrupt = await this.#store.database
       .selectFrom("commands")
-      .select(["runId", "type"])
+      .select("runId")
       .where("requestedBy", "=", caller.userId)
       .where("idempotencyKey", "=", interruptKey)
-      .where("type", "in", ["run.interrupt", "thread.stop"])
+      .where("type", "=", "run.interrupt")
       .executeTakeFirst();
-    const active = previous?.runId
-      ? { id: previous.runId }
-      : previous?.type === "thread.stop"
-        ? undefined
-        : await this.#store.database
+    const link = formatReferenceLink(threadId, thread.title);
+    if (earlierInterrupt?.runId || thread.purpose === "voice") {
+      const runId =
+        earlierInterrupt?.runId ??
+        (
+          await this.#store.database
             .selectFrom("runs")
             .select("id")
             .where("threadId", "=", threadId)
             .where("status", "in", ["queued", "starting", "running", "waiting"])
             .orderBy("runOrdinal", "asc")
             .limit(1)
-            .executeTakeFirst();
-    if (active)
-      await this.#threads.interrupt(caller, {
-        type: "run.interrupt",
-        threadId,
-        runId: active.id,
-        idempotencyKey: interruptKey,
-      });
-    let interruptedRunId = active?.id ?? null;
-    if (!active && thread.purpose !== "voice") {
-      const command = { type: "thread.stop", threadId, idempotencyKey: interruptKey } as const;
-      const result = await this.#through(caller, command, (door) =>
-        this.#threads.stopTask(caller, command, door),
-      );
-      interruptedRunId = result.interruptedRunIds[0] ?? null;
+            .executeTakeFirst()
+        )?.id;
+      if (runId)
+        await this.#threads.interrupt(caller, {
+          type: "run.interrupt",
+          threadId,
+          runId,
+          idempotencyKey: interruptKey,
+        });
+      return { interruptedRunId: runId ?? null, link };
     }
+
+    const command = { type: "thread.stop", threadId, idempotencyKey: interruptKey } as const;
+    const { interruptedRunIds, unconfirmedRunIds } = await this.#through(caller, command, (door) =>
+      this.#threads.stopTask(caller, command, door),
+    );
+    const rootRun =
+      interruptedRunIds.length > 1
+        ? await this.#store.database
+            .selectFrom("runs")
+            .select("id")
+            .where("threadId", "=", threadId)
+            .where("id", "in", interruptedRunIds)
+            .executeTakeFirst()
+        : undefined;
     return {
-      interruptedRunId,
-      link: formatReferenceLink(threadId, thread.title),
+      interruptedRunId: rootRun?.id ?? interruptedRunIds[0] ?? null,
+      ...(interruptedRunIds.length ? { interruptedRunIds } : {}),
+      ...(unconfirmedRunIds ? { unconfirmedRunIds } : {}),
+      link,
     };
   }
 

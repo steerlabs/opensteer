@@ -4112,7 +4112,7 @@ export async function ensureQueuedRun(
   await commitPersonalMutation(transaction, async (tx, mutation) => {
     mutation.react({ type: "continuationsChanged" });
     if (!options.maintenance) {
-      mutation.taskWorkChanged(thread.id);
+      mutation.ownWorkChanged(thread.id);
       await writeExecutionItem(tx, mutation, {
         id: `run:${runId}`,
         kind: "run",

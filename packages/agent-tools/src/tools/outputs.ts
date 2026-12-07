@@ -218,6 +218,8 @@ export const ThreadMessageOutputSchema = z.object({
 export const ThreadInterruptOutputSchema = z.object({
   link: AgentLinkSchema.optional(),
   interruptedRunId: RunSchema.shape.id.nullable(),
+  interruptedRunIds: z.array(RunSchema.shape.id).optional(),
+  unconfirmedRunIds: z.array(RunSchema.shape.id).optional(),
 });
 export const ThreadUpdateOutputSchema = z.object({
   link: AgentLinkSchema.optional(),

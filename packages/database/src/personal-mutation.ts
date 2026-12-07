@@ -255,7 +255,8 @@ class Mutation {
   #afterProjectionWrites?: ProjectionWrite[];
   readonly touchedThreads = new Set<ThreadId>();
   readonly #summaries = new Set<ThreadId>();
-  readonly taskWorkDirty = new Set<ThreadId>();
+  readonly ownWorkDirty = new Set<ThreadId>();
+  readonly subtreeWorkDirty = new Set<ThreadId>();
   readonly summariesWritten = new Set<ThreadId>();
   readonly #queues = new Map<ThreadId, Set<MessageId>>();
   readonly #inputQueues = new Set<ThreadId>();
@@ -465,8 +466,11 @@ class Mutation {
     this.#queues.clear();
     return queues;
   }
-  taskWorkChanged(threadId: ThreadId) {
-    this.taskWorkDirty.add(threadId);
+  ownWorkChanged(threadId: ThreadId) {
+    this.ownWorkDirty.add(threadId);
+  }
+  subtreeWorkChanged(threadId: ThreadId) {
+    this.subtreeWorkDirty.add(threadId);
   }
   deferSummary(threadId: ThreadId) {
     this.#summaries.add(threadId);
@@ -671,7 +675,8 @@ export type PersonalMutation = Pick<
   | "afterProjectionWrites"
   | "touchThread"
   | "deferSummary"
-  | "taskWorkChanged"
+  | "ownWorkChanged"
+  | "subtreeWorkChanged"
   | "deferQueue"
   | "firstInputQueueChange"
   | "summaryPending"
@@ -691,16 +696,17 @@ export function activePersonalMutation(
   return active.get(tx);
 }
 
-export function markTaskWorkChanged(tx: PersonalMutationTransaction, threadId: ThreadId) {
-  activePersonalMutation(tx)?.taskWorkChanged(threadId);
+export function markOwnWorkChanged(tx: PersonalMutationTransaction, threadId: ThreadId) {
+  activePersonalMutation(tx)?.ownWorkChanged(threadId);
 }
 
 export function markDelegationTaskWorkChanged(
   tx: PersonalMutationTransaction,
   edge: { readonly parentThreadId: ThreadId; readonly childThreadId: ThreadId },
 ) {
-  markTaskWorkChanged(tx, edge.parentThreadId);
-  markTaskWorkChanged(tx, edge.childThreadId);
+  const mutation = activePersonalMutation(tx);
+  mutation?.subtreeWorkChanged(edge.parentThreadId);
+  mutation?.subtreeWorkChanged(edge.childThreadId);
 }
 
 export async function commitPersonalMutation<Result>(
@@ -737,7 +743,7 @@ export async function commitPersonalMutation<Result>(
     const result = await action(tx, mutation);
     for (const id of [...mutation.touchedThreads].sort())
       if (await recountPendingRequests(tx, id)) {
-        mutation.taskWorkChanged(id);
+        mutation.subtreeWorkChanged(id);
         await publishThreadSummary(tx, id);
         await refreshAssignmentWorkerSummaries(tx, id);
       }
@@ -751,12 +757,14 @@ export async function commitPersonalMutation<Result>(
     }
     if (
       !isOfflineSettlement(tx) &&
-      (mutation.summariesWritten.size || mutation.taskWorkDirty.size)
+      (mutation.summariesWritten.size ||
+        mutation.ownWorkDirty.size ||
+        mutation.subtreeWorkDirty.size)
     ) {
       const work = await readTaskWorkClosure(
         tx,
-        [...mutation.taskWorkDirty],
-        [...mutation.summariesWritten],
+        [...mutation.subtreeWorkDirty],
+        [...new Set([...mutation.summariesWritten, ...mutation.ownWorkDirty])],
       );
       await publishThreadSummaryValues(tx, mutation, mutation.summariesWritten, work);
     }

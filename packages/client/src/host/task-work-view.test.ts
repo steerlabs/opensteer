@@ -1,7 +1,6 @@
 import { idleTaskWork, type TaskWork } from "@opensteer/core";
-import { describe, expect, it } from "vitest";
-import type { ThreadSummary } from "./client.js";
-import { taskStopScope, taskWorkView } from "./task-work-view.js";
+import { expect, it } from "vitest";
+import { taskWorkView } from "./task-work-view.js";
 
 const cases: ReadonlyArray<
   [
@@ -68,27 +67,4 @@ it.each(cases)("projects %j", ({ tasks, ...work }, line, tone, badge, stoppable,
       work: { ...idleTaskWork, ...work, tasks: { ...idleTaskWork.tasks, ...tasks } },
     }),
   ).toEqual({ line, tone, badge, stoppable, outstanding });
-});
-
-describe("taskStopScope", () => {
-  const work = (
-    tasks: Partial<TaskWork["tasks"]>,
-    phase: TaskWork["phase"] = "none",
-  ): Pick<ThreadSummary, "work"> => ({
-    work: { ...idleTaskWork, phase, tasks: { ...idleTaskWork.tasks, ...tasks } },
-  });
-
-  it("stops the whole tree while a child task still works or waits on the person", () => {
-    expect(taskStopScope(work({ working: 1 }), true)).toBe("task");
-    expect(taskStopScope(work({ needsYou: 1 }), false)).toBe("task");
-  });
-
-  it("stops only the Run under way when no child task works", () => {
-    expect(taskStopScope(work({ stalled: 2 }, "turn"), true)).toBe("run");
-  });
-
-  it("stops the task's leftover work without a Run to stop, and nothing when idle", () => {
-    expect(taskStopScope(work({}, "commands"), false)).toBe("task");
-    expect(taskStopScope(work({ stalled: 1 }), false)).toBeNull();
-  });
 });

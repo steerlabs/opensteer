@@ -1,14 +1,11 @@
 import { isOfflineSettlement, personalTransactionDatabase } from "./personal-transaction.js";
-import {
-  commitPersonalMutation,
-  markDelegationTaskWorkChanged,
-  wakeExecutionCommands,
-} from "./personal-mutation.js";
+import { commitPersonalMutation, markDelegationTaskWorkChanged } from "./personal-mutation.js";
 import { publishThreadCard } from "./message-visibility.js";
 import { transcriptPreview } from "./transcript-store.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { assignmentWasCancelled } from "./execution-authority.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
+import { persistRunnerControlCommand } from "./command-store.js";
 import { connectionRequests } from "./request-agent-response.js";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
 
@@ -853,29 +850,24 @@ export async function drainAssignmentCancellation(
         });
         return {};
       }
-      const command = await tx
-        .insertInto("commands")
-        .values({
-          actorPrincipalId: await principalIdForUser(tx, run.requestedBy),
-          authoritySource: jsonValue({
-            assignmentId: assignment.cancellationRootId,
-            kind: "assignment-cancel",
-          }),
-          dispatcherId: null,
-          environmentId: run.environmentId,
-          id: createId("command"),
-          idempotencyKey: `assignment-cancel:${assignment.cancellationRootId}:${run.id}`,
-          lastError: null,
-          payload: jsonValue({ runId: run.id, threadId: run.threadId, type: "run.interrupt" }),
-          requestedBy: run.requestedBy,
-          runId: run.id,
-          status: "pending",
-          threadId: run.threadId,
-          type: "run.interrupt",
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      await wakeExecutionCommands(tx);
+      const command = await persistRunnerControlCommand(tx, {
+        actorPrincipalId: await principalIdForUser(tx, run.requestedBy),
+        authoritySource: jsonValue({
+          assignmentId: assignment.cancellationRootId,
+          kind: "assignment-cancel",
+        }),
+        dispatcherId: null,
+        environmentId: run.environmentId,
+        id: createId("command"),
+        idempotencyKey: `assignment-cancel:${assignment.cancellationRootId}:${run.id}`,
+        lastError: null,
+        payload: jsonValue({ runId: run.id, threadId: run.threadId, type: "run.interrupt" }),
+        requestedBy: run.requestedBy,
+        runId: run.id,
+        status: "pending",
+        threadId: run.threadId,
+        type: "run.interrupt",
+      });
       const grants = await revokeRunGrants(tx, [run.id], "assignment-cancelled");
       return { command, grants };
     });

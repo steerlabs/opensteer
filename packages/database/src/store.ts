@@ -8,7 +8,8 @@ import { removeDevice } from "./device-removal-store.js";
 import * as deviceInventoryStore from "./device-inventory-store.js";
 import * as deviceDriverStore from "./device-driver-store.js";
 import * as waitingInputs from "./waiting-inputs.js";
-import { setExecutionClock } from "./personal-transaction.js";
+import { setExecutionClock, withPersonalReadTransaction } from "./personal-transaction.js";
+import { readAgentTaskWork } from "./task-work.js";
 import { pauseLineageTrigger, TriggerStore } from "./trigger-store.js";
 import {
   claimConnectionCleanup,
@@ -1524,6 +1525,15 @@ export class OpensteerStore {
     options?: Parameters<typeof threadStore.readTask>[4],
   ): Promise<Thread | null> {
     return threadStore.readTask(this.#database, reader, threadId, ownerId, options);
+  }
+
+  readAgentTaskWork(
+    threadIds: readonly ThreadId[],
+    options: Parameters<typeof readAgentTaskWork>[2],
+  ) {
+    return withPersonalReadTransaction(this.#database, (tx) =>
+      readAgentTaskWork(tx, threadIds, options),
+    );
   }
 
   /** A Run's attempts and subagents, for a person who can read its Thread; null otherwise. */

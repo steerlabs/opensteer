@@ -9,6 +9,8 @@ import {
 } from "@opensteer/core";
 import { sql, type RawBuilder } from "kysely";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
+import { connectionRequests } from "./request-agent-response.js";
+import type { ThreadCallerAuthority } from "./thread-caller.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { outstandingDelegation, runHoldsCompletion } from "./work-predicates.js";
 
@@ -28,7 +30,7 @@ export function readTaskWork(
 }
 
 /** Resolve the caller's visible set on each edge, without scanning all tasks in their Home. */
-export function readAgentTaskWork(
+export async function readAgentTaskWork(
   tx: PersonalMutationTransaction,
   threadIds: readonly ThreadId[],
   options: {
@@ -36,8 +38,13 @@ export function readAgentTaskWork(
     readonly reader: TaskReader;
     readonly lineageConnectionId?: string;
     readonly nativeOnly?: boolean;
+    readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
 ) {
+  if (!threadIds.length) return new Map<ThreadId, TaskWork>();
+  const requests = options.connectionAuthority
+    ? await connectionRequests(tx, options.connectionAuthority, { ownerVerified: true })
+    : undefined;
   return readWork(
     tx,
     threadIds,
@@ -55,16 +62,25 @@ export function readAgentTaskWork(
       }
       and ${readerSees(options.reader, sql.ref("visible.origin_connection_id"))}
   )`,
+    requests
+      ? sql<boolean>`t.pending_request_count > 0 and exists (
+          ${requests
+            .clearSelect()
+            .select("id")
+            .where("originatingThreadId", "=", sql<ThreadId>`t.id`)
+            .where("status", "=", "pending")}
+        )`
+      : undefined,
   );
 }
 
 /** Read dirty tasks, their outstanding ancestors, and any summaries this commit is publishing. */
 export function readTaskWorkClosure(
   tx: PersonalMutationTransaction,
-  dirtyIds: readonly ThreadId[],
-  summaryIds: readonly ThreadId[] = [],
+  subtreeIds: readonly ThreadId[],
+  ownIds: readonly ThreadId[] = [],
 ) {
-  return readWork(tx, summaryIds, dirtyIds, alwaysVisible);
+  return readWork(tx, ownIds, subtreeIds, alwaysVisible);
 }
 
 interface WorkRow {
@@ -82,17 +98,18 @@ interface WorkRow {
 async function readWork(
   tx: PersonalMutationTransaction,
   threadIds: readonly ThreadId[],
-  dirtyIds: readonly ThreadId[],
+  subtreeIds: readonly ThreadId[],
   visible: (id: string) => RawBuilder<boolean>,
+  needsYou = sql<boolean>`t.pending_request_count > 0`,
 ): Promise<Map<ThreadId, TaskWork>> {
-  if (!threadIds.length && !dirtyIds.length) return new Map();
+  if (!threadIds.length && !subtreeIds.length) return new Map();
   const { rows } = await sql<WorkRow>`
     with recursive
     ${
-      dirtyIds.length
+      subtreeIds.length
         ? sql`
       ancestors(id) as (
-        select unnest(${dirtyIds}::text[])
+        select unnest(${subtreeIds}::text[])
         union
         select d.parent_thread_id
         from ancestors a
@@ -106,7 +123,7 @@ async function readWork(
       select distinct requested.id
       from unnest(${threadIds}::text[]) as requested(id)
       where ${visible("requested.id")}
-      ${dirtyIds.length ? sql`union select id from ancestors` : sql``}
+      ${subtreeIds.length ? sql`union select id from ancestors` : sql``}
     ),
     direct as (
       select d.parent_thread_id, d.child_thread_id, d.status <> 'open' as owed
@@ -124,7 +141,7 @@ async function readWork(
     ),
     activity as (
       select s.parent_id, s.child_id,
-        bool_or(t.pending_request_count > 0) as needs_you,
+        bool_or(${needsYou}) as needs_you,
         bool_or(t.status in ('running','waiting') or exists (
           select 1 from delegations d
           where d.parent_thread_id = s.id and ${outstandingDelegation("d")}

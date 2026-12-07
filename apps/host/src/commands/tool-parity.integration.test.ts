@@ -975,7 +975,15 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "run.interrupt",
         tool: "opensteer_task_interrupt",
-        args: async (c) => ({ taskId: (await stoppableRun(c)).threadId }),
+        args: async (c) => {
+          const { threadId } = await stoppableRun(c);
+          await host.store.database
+            .updateTable("threads")
+            .set({ purpose: "voice" })
+            .where("id", "=", threadId)
+            .execute();
+          return { taskId: threadId };
+        },
         command: (c) => ({
           type: "run.interrupt",
           threadId: stoppable[c]?.threadId,

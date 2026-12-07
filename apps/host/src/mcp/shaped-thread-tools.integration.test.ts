@@ -2467,23 +2467,16 @@ describeStore("shaped agent task tools", (it) => {
       assignmentId: next.assignmentId,
       taskStatus: "completed",
     });
-    await storeFixture.database
-      .updateTable("runs")
-      .set({ status: "completed", completedAt: new Date() })
-      .where("threadId", "=", f.thread.id)
-      .execute();
+    const idle = await storeFixture.createRunFixture("shaped-idle-stop");
     expect(
       await s.product.opensteer_task_interrupt({
         caller: s.caller,
-        input: opensteer_task_interrupt.input.parse({}),
+        input: opensteer_task_interrupt.input.parse({ taskId: idle.threadId }),
         operationKey: randomUUID(),
       }),
     ).toEqual({
       interruptedRunId: null,
-      link: formatReferenceLink(
-        f.thread.id,
-        (await storeFixture.store.getThreadForOwner(f.thread.id, f.userId))!.title,
-      ),
+      link: formatReferenceLink(idle.threadId, idle.thread.title),
     });
   });
 

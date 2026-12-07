@@ -11,6 +11,7 @@ import type { PendingAgentEvent } from "@opensteer/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThreadService } from "../threads/thread-service.js";
 import type { ConnectionCaller } from "./agent-caller.js";
+import { idempotencyKey, operationId } from "./operations.js";
 import { ProductToolHandlers } from "./handlers/product.js";
 
 const integration = describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
@@ -318,6 +319,85 @@ integration("Task Stop", () => {
     ).toEqual([{ id: control.id }]);
   });
 
+  it.each(["steer", "recovery"] as const)(
+    "stops the rest of the tree and suppresses an in-progress %s replacement",
+    async (mode) => {
+      const f = await fixture.startRunFixture("replacement-root");
+      const worker = await delegate(f, f.run, "replacement-worker");
+      const sibling = await delegate(f, f.run, "sibling");
+      const bindingGeneration = await startWorker(f, worker);
+      const attempt = await fixture.database
+        .selectFrom("runAttempts")
+        .select("id")
+        .where("runId", "=", worker.run.id)
+        .where("bindingGeneration", "=", bindingGeneration)
+        .executeTakeFirstOrThrow();
+      await fixture.database
+        .updateTable("runs")
+        .set({
+          finishIntent: {
+            attemptId: attempt.id,
+            bindingGeneration,
+            completedAt: new Date().toISOString(),
+            mode,
+            outcome: "interrupted",
+            replyMessageId: null,
+            ...(mode === "steer"
+              ? {
+                  statement: {
+                    ordinal: 1,
+                    runnerId: f.runnerId,
+                    runnerBootId: f.runnerBootId,
+                    digest: "01".repeat(32),
+                  },
+                }
+              : { requestCancellationReason: "process-lost" }),
+          },
+        })
+        .where("id", "=", worker.run.id)
+        .execute();
+      if (mode === "recovery")
+        await fixture.database
+          .updateTable("commands")
+          .set({ status: "unknown" })
+          .where("id", "=", worker.command.id)
+          .execute();
+      await finish(f);
+
+      const receipt = await stop(f);
+      expect(receipt).toEqual({
+        interruptedRunIds: [worker.run.id, sibling.run.id].sort(),
+        unconfirmedRunIds: [worker.run.id],
+        stopRequested: true,
+        wasDuplicate: false,
+      });
+      expect(await paused(worker.thread.id)).toBe(true);
+      expect(await status(sibling.run.id)).toBe("interrupted");
+      expect(await status(worker.run.id)).toBe("running");
+
+      await fixture.store.drainRunFinish(worker.run.id);
+      expect(await status(worker.run.id)).toBe("interrupted");
+      expect(
+        await fixture.database
+          .selectFrom("commands")
+          .select("id")
+          .where("runId", "=", worker.run.id)
+          .where("type", "=", "run.execute")
+          .where("status", "=", "pending")
+          .execute(),
+      ).toEqual([]);
+      if (mode === "recovery")
+        await expect(
+          fixture.database
+            .selectFrom("commands")
+            .select("status")
+            .where("id", "=", worker.command.id)
+            .executeTakeFirstOrThrow(),
+        ).resolves.toEqual({ status: "unknown" });
+      expect(await stop(f)).toEqual({ ...receipt, wasDuplicate: true });
+    },
+  );
+
   it("has the same receipt and queue effects for a hidden branch and an absent branch", async () => {
     const f = await fixture.startRunFixture("hidden-root");
     const hidden = await delegate(f, f.run, "hidden");
@@ -408,9 +488,61 @@ integration("Task Stop", () => {
       operationKey: "mcp-stop",
     };
     const result = await handlers.opensteer_task_interrupt(call);
-    expect(result.interruptedRunId).toBe(child.run.id);
+    expect(result).toMatchObject({
+      interruptedRunId: child.run.id,
+      interruptedRunIds: [child.run.id],
+    });
     expect(await handlers.opensteer_task_interrupt(call)).toEqual(result);
     expect(await paused(child.thread.id)).toBe(true);
     expect(await status(child.run.id)).toBe("interrupted");
+  });
+  it("uses the same MCP Stop receipt concurrently while the parent has an active Run", async () => {
+    const f = await fixture.startRunFixture("active-mcp-parent");
+    const child = await delegate(f, f.run, "active-mcp-child");
+    const caller = await connect(f, { scope: "everything" });
+    const threads = new ThreadService({
+      store: fixture.store,
+      commands,
+      runners: {} as never,
+      placeContext: {} as never,
+      browser: {} as never,
+    });
+    const handlers = new ProductToolHandlers({
+      deploymentId: f.deploymentId,
+      store: fixture.store,
+      commands,
+      threads,
+    } as ConstructorParameters<typeof ProductToolHandlers>[0]);
+    const call = { caller, input: { taskId: f.threadId }, operationKey: "active-mcp-stop" };
+    const [first, replay] = await Promise.all([
+      handlers.opensteer_task_interrupt(call),
+      handlers.opensteer_task_interrupt(call),
+    ]);
+    expect(first).toMatchObject({
+      interruptedRunId: f.run.id,
+      interruptedRunIds: [f.run.id, child.run.id].sort(),
+    });
+    expect(replay).toEqual(first);
+    expect(await status(child.run.id)).toBe("interrupted");
+
+    const legacy = await fixture.startRunFixture("legacy-mcp-target");
+    const legacyCall = {
+      ...call,
+      input: { taskId: legacy.threadId },
+      operationKey: "legacy-mcp-stop",
+    };
+    await threads.interrupt(caller, {
+      type: "run.interrupt",
+      threadId: legacy.threadId,
+      runId: legacy.run.id,
+      idempotencyKey: idempotencyKey(
+        caller,
+        operationId(caller, legacyCall.operationKey, "opensteer_task_interrupt"),
+        "interrupt",
+      ),
+    });
+    const legacyReceipt = await handlers.opensteer_task_interrupt(legacyCall);
+    expect(legacyReceipt.interruptedRunId).toBe(legacy.run.id);
+    expect(legacyReceipt).not.toHaveProperty("interruptedRunIds");
   });
 });

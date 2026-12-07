@@ -1537,6 +1537,17 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       title: "Foreign child task",
     });
     const childRunB = await startPersonalQueuedRunFixture(storeFixture.store, childB.run.id);
+    const readParentWork = async (client: Client) => {
+      const result = await client.callTool({
+        name: "opensteer_task_read",
+        arguments: { taskId: taskB },
+      });
+      return TaskWorkSchema.parse(
+        (result.structuredContent as { task?: { work?: unknown } }).task?.work,
+      );
+    };
+    const beforeHiddenRequest = await readParentWork(agentA.client);
+    expect(beforeHiddenRequest.tasks).toEqual({ working: 1, needsYou: 0, stalled: 0 });
     await storeFixture.store.requests.create({
       callId: "handler-foreign-child-question",
       kind: "person.question",
@@ -1553,6 +1564,13 @@ describeStore("a selected connection reads only its own lineage", (it) => {
           { id: "answer", prompt: "Ready?", secret: false, custom: true, multiSelect: false },
         ],
       },
+    });
+
+    expect(await readParentWork(agentA.client)).toEqual(beforeHiddenRequest);
+    expect((await readParentWork(agentB.client)).tasks).toEqual({
+      working: 0,
+      needsYou: 1,
+      stalled: 0,
     });
 
     const unavailable = new Proxy(
@@ -1794,10 +1812,11 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     // Before P3: subagentRead=28, delegationStatus=78, settledWait=239 (each had a separate
     // 5-statement countPendingConnectionRequests transaction; folding dropped 4 statements each,
     // and merging 808b6d4b1 trimmed 1 more from delegationStatus and 2 from settledWait).
+    // TaskWork adds a grant check and one batched read in a read transaction to settledWait.
     expect(counts).toEqual({
       subagentRead: 24,
       delegationStatus: 73,
-      settledWait: 233,
+      settledWait: 237,
     });
   });
 });

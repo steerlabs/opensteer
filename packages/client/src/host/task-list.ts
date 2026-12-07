@@ -367,7 +367,7 @@ function rowOf(
     ...(failureCode ? { failureCode } : {}),
     line:
       tone === "waiting"
-        ? (taskWaitingReason(snapshot, thread.id)?.label ?? "Waiting")
+        ? (taskWaitingReason(snapshot, thread.id)?.label ?? work.line ?? "Waiting")
         : tone === "needs-you" && asks.length === 0
           ? "Needs you"
           : taskLine(entry, tone, asks, surface, work),
@@ -408,16 +408,14 @@ function placeName(surface: SurfaceItem): string | null {
   }
 }
 
-/**
- * Outstanding work keeps a task under way. A paused queue with nothing running
- * remains settled until the person resumes it.
- */
 function taskTone(thread: ThreadSummary, work: TaskWorkView): Exclude<TaskTone, "needs-you"> {
+  if (work.tone === "working") return "working";
   if (thread.status === "waiting") return "waiting";
-  if (work.outstanding) return work.tone;
-  if (thread.status === "running") return "working";
   if (thread.status === "failed") return "failed";
-  return "finished";
+  // Unawaited commands can leave the Run active while the task is idle.
+  if (work.outstanding && work.stoppable) return "idle";
+  if (thread.status === "running") return "working";
+  return work.outstanding ? "waiting" : "finished";
 }
 
 function taskLine(

@@ -85,11 +85,10 @@ function actionState(
   if (snapshot.connection !== "connected" || snapshot.session !== "authenticated" || !snapshot.user)
     return null;
   const viewer = snapshot.user.id;
+  const runQueue = detail?.runQueue ?? snapshot.runQueue;
   const stopTarget = (threadId: string) => {
     const thread = snapshot.threads.find((item) => item.id === threadId);
-    return thread
-      ? (threadStopTarget({ thread, runQueue: detail?.runQueue ?? snapshot.runQueue })?.id ?? null)
-      : null;
+    return thread ? (threadStopTarget({ thread, runQueue })?.id ?? null) : null;
   };
   switch (action.kind) {
     case "stop-node": {
@@ -109,8 +108,10 @@ function actionState(
     }
     case "stop-task": {
       const thread = heldThread(snapshot, action.threadId);
-      return thread && taskWorkView(thread).stoppable && stopTarget(action.threadId) === null
-        ? JSON.stringify([viewer, action])
+      if (!thread || thread.purpose === "voice") return null;
+      const runId = threadStopTarget({ thread, runQueue })?.id ?? null;
+      return runId !== null || taskWorkView(thread).stoppable
+        ? JSON.stringify([viewer, action, runId])
         : null;
     }
     case "stop-assignment": {

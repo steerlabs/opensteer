@@ -33,7 +33,6 @@ import {
   observedSequence,
   showTaskComputerLabel,
   taskComputerRemoved,
-  taskStopScope,
   taskWorkView,
   threadActivity,
   threadActivityIndicator,
@@ -773,8 +772,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const stopTarget =
     thread === null ? null : threadStopTarget({ runQueue: threadDetail.runQueue, thread });
   const workView = thread === null ? null : taskWorkView(thread);
-  const stopScope = thread === null ? null : taskStopScope(thread, stopTarget !== null);
-  const stoppable = stopScope !== null;
+  const stoppable = stopTarget !== null || (!conversational && workView?.stoppable === true);
   const keptStop = useKeptComputerStop(hostClient, stopTarget?.id ?? null);
   const computers = useMemo<TranscriptComputers>(
     () => ({ hostClient, kept: keptStop, machines: snapshot.machines }),
@@ -1955,19 +1953,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}
                   focusDraft={focusDraft}
                   running={stoppable}
-                  stopRunId={stopScope === "run" ? (stopTarget?.id ?? null) : null}
-                  // A task card in a conversation stops its own task, and a task's
-                  // title menu stops the task. In a conversation this ends only the
-                  // reply under way; in a task it leaves the task paused.
-                  stopLabel={
-                    stopScope !== "run"
-                      ? "Stop the task"
-                      : conversational
-                        ? "Stop the reply"
-                        : task?.open === true
-                          ? "Pause this task"
-                          : "Stop this run"
-                  }
+                  replyStopRunId={conversational ? (stopTarget?.id ?? null) : null}
+                  stopLabel={conversational ? "Stop the reply" : "Stop the task"}
                   runStopping={activity === "stopping"}
                   // The sheet's own guard, in the sheet's own words: the model pill
                   // and the access menu change the same settings from here, so a

@@ -52,7 +52,7 @@ export async function readHome(
       (task) =>
         task.status === "running" ||
         task.status === "waiting" ||
-        taskWorkView({ work: task.work ?? idleTaskWork }).outstanding,
+        taskWorkView({ work: task.work ?? idleTaskWork }).tone === "working",
     )
     .map((task) => {
       const connection = task.externalWork?.connection;

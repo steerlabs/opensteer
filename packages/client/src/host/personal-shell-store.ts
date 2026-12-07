@@ -1,4 +1,4 @@
-import { sameTaskWork } from "./task-work-view.js";
+import { reconcileTaskWorkRow } from "./task-work-state.js";
 import type { ScopedHostMessage } from "@opensteer/protocol/personal-sync";
 
 type Frame = Extract<
@@ -139,14 +139,16 @@ export class PersonalShellStore {
                 taskChanges.push({ id, removed: true });
                 if (prior) (tasks ??= new Map(old.tasks)).delete(id);
               } else {
-                const next = change.value;
-                if (
-                  newer(prior, next.revision) ||
-                  (prior?.revision === next.revision && !sameTaskWork(prior.work, next.work))
-                ) {
-                  this.#taskSequences.set(next, change.sequence);
-                  taskChanges.push(next);
-                  (tasks ??= new Map(old.tasks)).set(id, next);
+                const next = reconcileTaskWorkRow(
+                  prior,
+                  prior && this.taskSequence(prior),
+                  change.value,
+                  change.sequence,
+                );
+                if (next.row !== prior) {
+                  this.#taskSequences.set(next.row, next.sequence);
+                  taskChanges.push(next.row);
+                  (tasks ??= new Map(old.tasks)).set(id, next.row);
                 }
               }
               break;

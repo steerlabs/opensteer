@@ -979,7 +979,7 @@ async function projectRunPhase(
       threadId: run.threadId,
     });
   }
-  if (completionChanged) mutation.taskWorkChanged(run.threadId);
+  if (completionChanged) mutation.ownWorkChanged(run.threadId);
   if (phaseChanged || completionChanged) {
     await projectThreadState(transaction, run.threadId, new Date(event.emittedAt));
     await recordExecutionRunChange(transaction, mutation, {

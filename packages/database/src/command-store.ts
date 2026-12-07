@@ -3,7 +3,7 @@ import { assignmentWasCancelled, lineageExecutionStanding } from "./execution-au
 import { assertRequestRevision, refreshRequestState } from "./request-persistence.js";
 import {
   commitPersonalMutation,
-  markTaskWorkChanged,
+  markOwnWorkChanged,
   wakeExecutionCommands,
 } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -589,7 +589,7 @@ async function settleClaimedCommand(
     .returning(["type", "threadId"])
     .executeTakeFirst();
   if (from === "dispatched" && settled?.type === "run.interrupt" && settled.threadId)
-    markTaskWorkChanged(transaction, settled.threadId);
+    markOwnWorkChanged(transaction, settled.threadId);
   return settled;
 }
 
@@ -1131,13 +1131,12 @@ async function applyRunnerControl(
         cancelProposals: input.type === "run.interrupt",
       });
       // With nothing left to answer, the Run is running again until it stops.
-      const resumed = await transaction
+      await transaction
         .updateTable("runs")
         .set({ status: "running" })
         .where("id", "=", input.runId)
         .where("status", "=", "waiting")
         .executeTakeFirst();
-      if (resumed.numUpdatedRows > 0n) markTaskWorkChanged(transaction, thread.id);
       await updateExecutionThread(transaction, thread.id, new Date());
     }
   }
@@ -1239,7 +1238,7 @@ async function applyRunnerControl(
       : {}),
     requestedBy: input.requestedBy,
     runId: input.runId,
-    status: "pending",
+    status: endsHere ? "succeeded" : "pending",
     threadId: input.threadId,
     type: input.type,
   });
@@ -1269,18 +1268,8 @@ async function applyRunnerControl(
       runId: input.runId,
       status: "interrupted",
     });
-    const interruptedCommand = await transaction
-      .updateTable("commands")
-      .set({
-        lastError: null,
-        status: "succeeded",
-        updatedAt: new Date(),
-      })
-      .where("id", "=", command.id)
-      .returningAll()
-      .executeTakeFirstOrThrow();
     return {
-      command: interruptedCommand,
+      command,
       revokedGrants: [],
       wasDuplicate: false,
     };
@@ -2142,7 +2131,7 @@ export async function persistRunnerControlCommand(
     .executeTakeFirstOrThrow();
   if (command.status === "pending") {
     if (command.type === "run.interrupt" && command.threadId)
-      markTaskWorkChanged(transaction, command.threadId);
+      markOwnWorkChanged(transaction, command.threadId);
     await wakeExecutionCommands(transaction);
   }
   return command;

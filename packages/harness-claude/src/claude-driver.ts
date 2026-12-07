@@ -247,6 +247,12 @@ const claudeEffortOptionId = "effort";
  */
 const claudeEngineDefaultEffort = "default";
 const claudeFastModeOptionId = "fast";
+/** Claude's background shells and monitors: the commands `background_wait` may mark awaited. */
+const claudeCommandTaskTypes: ReadonlySet<string> = new Set([
+  "local_bash",
+  "monitor_mcp",
+  "monitor_ws",
+]);
 const localMcpServerName = "opensteer-local";
 const backgroundWaitTool = `mcp__${localMcpServerName}__background_wait`;
 const opensteerMcpServerNames = new Set(["opensteer", localMcpServerName]);
@@ -2859,7 +2865,7 @@ class ClaudeHarnessSession implements HarnessSession {
 
     if (message.type === "system" && message.subtype === "task_started") {
       active.knownTasks.add(message.task_id);
-      if (message.tool_use_id && message.task_type !== "local_bash") {
+      if (message.tool_use_id && !claudeCommandTaskTypes.has(message.task_type ?? "")) {
         const key = message.tool_use_id;
         active.agentCalls.set(message.task_id, key);
         const workflow = message.task_type === CLAUDE_WORKFLOW_TASK_TYPE;
@@ -3165,7 +3171,7 @@ class ClaudeHarnessSession implements HarnessSession {
     active.background.add(taskId);
     active.backgroundSeen.add(taskId);
     if (active.agentCalls.has(taskId) || (toolUseId && active.nodes.nodeId(toolUseId))) return;
-    if (taskType !== null && taskType !== "local_bash") return;
+    if (taskType !== null && !claudeCommandTaskTypes.has(taskType)) return;
     const key = `task:${taskId}`;
     this.#ensureRunStarted(active);
     active.nodes.ensure(key, {

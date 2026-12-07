@@ -215,7 +215,7 @@ export async function publishExecutionNode(
       .where("executionNodes.id", "=", id)
       .executeTakeFirstOrThrow();
     if (workChanged && (row.kind === "subagent" || row.kind === "task"))
-      mutation.taskWorkChanged(row.threadId);
+      mutation.ownWorkChanged(row.threadId);
     mutation.react({
       type: "nodeProgressPlacement",
       runId: row.runId,

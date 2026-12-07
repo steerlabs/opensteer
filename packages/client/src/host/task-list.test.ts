@@ -13,12 +13,14 @@ import {
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { mainDoneTasks, type HostSnapshot, type TaskEntry } from "./client.js";
 import {
+  attentionCount,
   doneTaskList,
   heldThread,
   listedRowThreadId,
   sameTaskRow,
   taskList,
   taskAfter,
+  taskAttention,
   taskRowLabel,
   taskTime,
   taskWaitingReason,
@@ -85,7 +87,7 @@ it("keeps outstanding work in the open activity group and counts only working ta
   expect(taskList(source)).toMatchObject({
     working: [
       { tone: "working", line: "Waiting on 2 tasks", badge: 2, stopped: false, quiet: false },
-      { tone: "idle", line: "1 task stopped", badge: 0, stopped: false, quiet: false },
+      { tone: "waiting", line: "1 task stopped", badge: 0, stopped: false, quiet: false },
       { tone: "idle", line: "1 command running", badge: 0, stopped: false, quiet: false },
     ],
     running: 1,
@@ -96,6 +98,30 @@ it("keeps outstanding work in the open activity group and counts only working ta
     { title: "Stalled child", statusLine: "1 task stopped" },
     { title: "Command", state: "idle", statusLine: "1 command running" },
   ]);
+});
+
+it("uses live work first, then the task status, without adding stalled children to attention", () => {
+  const stalled = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, stalled: 1 } };
+  const live = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 1 } };
+  const rows = [
+    [entry(1, "Failed parent", "failed", 1, 1), stalled],
+    [entry(2, "Running parent", "running", 2, 2), stalled],
+    [entry(3, "Waiting parent", "waiting", 3, 3), stalled],
+    [entry(4, "Idle parent", "idle", 4, 4), stalled],
+    [entry(5, "Live children", "waiting", 5, 5), live],
+  ] as const;
+  const source = snapshot(rows.map(([row, work]) => ({ ...row, thread: { ...row.thread, work } })));
+  const list = taskList(source);
+  expect(list.ready.map(({ tone }) => tone)).toEqual(["failed"]);
+  expect(list.working.map(({ title, tone }) => [title, tone])).toEqual([
+    ["Running parent", "working"],
+    ["Waiting parent", "waiting"],
+    ["Idle parent", "waiting"],
+    ["Live children", "working"],
+  ]);
+  expect(list.running).toBe(2);
+  expect(attentionCount(source.waitingRequests)).toBe(0);
+  expect(taskAttention(source)).toEqual([]);
 });
 
 function entry(

@@ -153,7 +153,7 @@ export async function recordExecutionRunChange(
     .returning("environmentId")
     .executeTakeFirstOrThrow();
   if (input.transition !== "usage-limit") {
-    mutation.taskWorkChanged(input.threadId);
+    mutation.ownWorkChanged(input.threadId);
     await publishTranscriptRun(tx, mutation, input.runId);
   }
   await publishRunQueue(tx, input.threadId);

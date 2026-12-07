@@ -203,6 +203,11 @@ export const PersonalTaskExternalWorkSchema = z.object({
 });
 export type PersonalTaskExternalWork = z.infer<typeof PersonalTaskExternalWorkSchema>;
 
+export const TaskWorkViewSchema = z.object({
+  ...TaskWorkSchema.shape,
+  tasks: z.object(TaskWorkSchema.shape.tasks.shape),
+});
+
 /**
  * One task row in the personal shell snapshot and live change feed: everything a task list,
  * search or mark resolver draws without opening the task's detail scope.
@@ -249,7 +254,7 @@ export const PersonalShellTaskSchema = z.object({
    * Home republishes the row at the same `revision` when only this changes: a reader takes this
    * field from the newest row it received, even at an equal revision. Absent means idle.
    */
-  work: TaskWorkSchema.optional(),
+  work: TaskWorkViewSchema.optional(),
 });
 export type PersonalShellTask = z.infer<typeof PersonalShellTaskSchema>;
 /** A task row plus the full Thread detail view, return hint included. */

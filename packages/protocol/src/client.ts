@@ -27,7 +27,6 @@ import {
   readableRequestList,
   RunRetryViewSchema,
   SequenceSchema,
-  TaskWorkSchema,
   ThreadRunQueueEntryViewSchema,
   ThreadIdSchema,
   ThreadViewSchema,
@@ -45,7 +44,7 @@ import { AgentConnectionIdSchema } from "./agent-connections.js";
 
 import { ProtocolErrorSchema, type RealtimeFrameDiagnostic } from "./common.js";
 import { ComputerUseSessionIdSchema, computerUseMaxSessionApps } from "./computer-use.js";
-import { PersonalTaskExternalWorkSchema } from "./personal-sync.js";
+import { PersonalTaskExternalWorkSchema, TaskWorkViewSchema } from "./personal-sync.js";
 import { ShellCloseReasonSchema, ShellSessionSummarySchema } from "./shell.js";
 
 const clientMessageBase = {} as const;
@@ -210,7 +209,7 @@ export const TaskEntryViewSchema = z.object({
   runQueued: z.boolean().optional(),
   /** Active provider retry on the task's executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
-  work: TaskWorkSchema.optional(),
+  work: TaskWorkViewSchema.optional(),
 });
 export type TaskEntryView = z.infer<typeof TaskEntryViewSchema>;
 

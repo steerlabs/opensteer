@@ -20,7 +20,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import {
   admitCommand,
-  admitsTaskStopWorker,
+  admittedTaskStopThreads,
   commandNotFoundMessage,
   type AuthoritySubject,
   type ExecutionAuthority,
@@ -48,6 +48,7 @@ interface StoppedRun {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly pending: boolean;
+  readonly replacement?: true;
 }
 
 interface TaskStopLedger {
@@ -72,24 +73,15 @@ async function admittedTree(
   execution: ExecutionAuthority | null,
   edges: readonly DelegationEdge[],
 ) {
-  const threads = await database
-    .selectFrom("threads")
-    .select("id")
-    .where("id", "in", [...new Set([input.threadId, ...edges.map((edge) => edge.childThreadId)])])
-    .where("createdBy", "=", input.requestedBy)
-    .where("removedAt", "is", null)
-    .orderBy("id")
-    .execute();
-  const existing = new Set(threads.map(({ id }) => id));
-  if (!existing.has(input.threadId))
-    throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
-  return admittedDelegationTree(
-    input.threadId,
-    edges,
-    async (threadId) =>
-      existing.has(threadId) &&
-      (!execution || (await admitsTaskStopWorker(database, execution, { ...input, threadId }))),
+  const admitted = await admittedTaskStopThreads(
+    database,
+    input.requestedBy,
+    [...new Set([input.threadId, ...edges.map((edge) => edge.childThreadId)])],
+    execution,
   );
+  if (!admitted.has(input.threadId))
+    throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+  return admittedDelegationTree(input.threadId, edges, (threadId) => admitted.has(threadId));
 }
 
 export async function taskStopScope(database: Kysely<DatabaseSchema>, input: TaskStopInput) {
@@ -128,9 +120,11 @@ async function scopeRuns(
 }
 
 function receipt(runs: readonly StoppedRun[], wasDuplicate: boolean) {
+  const unconfirmedRunIds = runs.filter(({ replacement }) => replacement).map(({ runId }) => runId);
   return {
     interruptedRunIds: runs.map(({ runId }) => runId),
     stopRequested: runs.some(({ pending }) => pending),
+    ...(unconfirmedRunIds.length ? { unconfirmedRunIds } : {}),
     wasDuplicate,
   };
 }
@@ -143,7 +137,7 @@ export function stopTask(
 ) {
   return commitPersonalMutation(
     database,
-    async (tx, mutation) => {
+    async (tx) => {
       await lockCommandIdempotency(tx, input.requestedBy, input.idempotencyKey);
       const execution = await admitRoot(tx, input);
       await requirePersonalOwner(tx, input.requestedBy);
@@ -204,15 +198,6 @@ export function stopTask(
       )
         throw new TransactionScopeChanged("Task changed while being stopped");
 
-      // A replacement settles an attempt and then requeues the same logical Run.
-      // Let it settle before selecting the interrupt for its new state.
-      if (
-        runs.some(
-          ({ finishIntent }) => finishIntent?.mode === "steer" || finishIntent?.mode === "recovery",
-        )
-      )
-        throw new TransactionScopeChanged("A task Run is changing attempts");
-
       // One Run can revoke grants before another's local finalization reaches its nodes and attempts.
       if (runIds.length) {
         await tx
@@ -257,8 +242,31 @@ export function stopTask(
       const interruptCommands: CommandRow[] = [];
       const revokedGrants: RevokedRunGrant[] = [];
       for (const run of runs) {
-        // A Run with terminal evidence already settling has no further interrupt to send.
-        if (run.finishIntent) continue;
+        const intent = run.finishIntent;
+        if (intent?.mode === "steer" || intent?.mode === "recovery") {
+          // Finish the stopped Run in place of requeuing it. A steer has a Runner's
+          // interruption statement; recovery retains the old attempt's lost-process outcome.
+          await tx
+            .updateTable("runs")
+            .set({
+              finishIntent: {
+                ...intent,
+                mode: intent.mode === "steer" ? "runner" : "host",
+                queuedInputCancellation: "activation-input",
+              },
+            })
+            .where("id", "=", run.id)
+            .execute();
+          interrupted.push({
+            runId: run.id,
+            threadId: run.threadId,
+            pending: true,
+            replacement: true,
+          });
+          continue;
+        }
+        // An ordinary terminal finish already ends the logical Run.
+        if (intent) continue;
         const stopped = await applyAdmittedTaskStopInterrupt(
           tx,
           links,
@@ -276,8 +284,6 @@ export function stopTask(
         interrupted.push({ runId: run.id, threadId: run.threadId, pending });
         if (pending) interruptCommands.push(stopped.command);
         revokedGrants.push(...stopped.revokedGrants);
-        // Bound Runs can keep their status while their stop is pending.
-        if (pending) mutation.taskWorkChanged(run.threadId);
       }
 
       const ledger: TaskStopLedger = { edges: scope.edges, runs: interrupted };

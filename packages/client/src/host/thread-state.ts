@@ -1,6 +1,6 @@
 import { compareSequence, type Sequence } from "@opensteer/core";
 import type { ThreadSummary } from "./client.js";
-import { sameTaskWork } from "./task-work-view.js";
+import { reconcileTaskWork, type SequencedTaskWork } from "./task-work-state.js";
 
 const unloadedThreadLimit = 128;
 
@@ -56,8 +56,7 @@ type ThreadState = OptionalThreadContext &
     readonly color?: ThreadSummary["color"] | undefined;
     readonly latestRunCompletedAt?: string | null | undefined;
     readonly stateSequence: Sequence;
-    readonly work?:
-      { readonly value: ThreadSummary["work"]; readonly sequence: Sequence } | undefined;
+    readonly work?: SequencedTaskWork<ThreadSummary["work"]> | undefined;
   };
 
 const stateFields = [
@@ -197,16 +196,8 @@ export class ThreadStateProjection {
 
   #accept(id: string, incoming: ThreadState, loaded = false): AcceptedThreadState {
     let previous = this.#loaded.get(id) ?? this.#unloaded.get(id);
-    // Work can move at the same row revision. Compare the cuts that supplied it.
-    let work = previous?.work;
-    if (incoming.work && (!work || compareSequence(incoming.work.sequence, work.sequence) >= 0)) {
-      work = {
-        sequence: incoming.work.sequence,
-        value:
-          work && sameTaskWork(work.value, incoming.work.value) ? work.value : incoming.work.value,
-      };
-      if (previous) previous = { ...previous, work };
-    }
+    const work = incoming.work ? reconcileTaskWork(previous?.work, incoming.work) : previous?.work;
+    if (previous && work !== previous.work) previous = { ...previous, work };
     const order = previous ? compareSequence(incoming.stateSequence, previous.stateSequence) : 1;
     if (previous && order < 0) return previous;
     let supplied = new Set(stateFields.filter((key) => incoming[key] !== undefined));

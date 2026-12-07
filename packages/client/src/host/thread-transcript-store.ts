@@ -1,4 +1,4 @@
-import { sameTaskWork } from "./task-work-view.js";
+import { reconcileTaskWorkRow } from "./task-work-state.js";
 import { utf8ByteLength, type AssignmentSummary } from "@opensteer/core";
 import { personalCheckpointMaxBytes } from "./personal-stream-cache.js";
 import type { PersonalResumeCursor, ScopedHostMessage } from "@opensteer/protocol/personal-sync";
@@ -370,18 +370,19 @@ export class ThreadTranscriptStore {
         let threadSequence = state.threadSequence;
         for (const change of frame.changes) {
           switch (change.entityKind) {
-            case "thread":
+            case "thread": {
               if (!snapshot) break;
               if (change.operation === "remove") return false;
-              if (
-                newer(snapshot.thread, change.value.revision) ||
-                (snapshot.thread.revision === change.value.revision &&
-                  !sameTaskWork(snapshot.thread.work, change.value.work))
-              ) {
-                snapshot = { ...snapshot, thread: change.value };
-                threadSequence = change.sequence;
-              }
+              const next = reconcileTaskWorkRow(
+                snapshot.thread,
+                threadSequence,
+                change.value,
+                change.sequence,
+              );
+              if (next.row !== snapshot.thread) snapshot = { ...snapshot, thread: next.row };
+              threadSequence = next.sequence;
               break;
+            }
             case "run-queue":
               if (!snapshot) break;
               if (change.operation === "upsert") {

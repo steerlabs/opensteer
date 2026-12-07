@@ -339,9 +339,8 @@ function sameRequester(left: RequesterLink | null, right: RequesterLink | null):
  * What can be done to the task on screen, under the list that switches away
  * from it: renaming, stopping it (asked once, as a task card asks), and moving
  * it to Done or back. A task handed out by someone stops
- * for good and they are told; any other running task stops as the composer's
- * Stop stops it, its run ended and its queue paused, and from there it can be
- * resumed or moved to Done.
+ * for good and they are told. The usual task Stop interrupts its work and the
+ * tasks it waits on, and pauses their queues.
  */
 const selectTranscriptRunQueue = (
   view: import("@opensteer/client/react").ThreadTranscriptSnapshot,
@@ -395,8 +394,12 @@ function TaskActions({
   useEffect(() => {
     onConfirming(review !== null);
   }, [onConfirming, review]);
-  const running = !handedOut && thread !== null && threadStopTarget({ runQueue, thread }) !== null;
-  const stoppable = handedOut || running || (thread !== null && taskWorkView(thread).stoppable);
+  const voice = thread?.purpose === "voice";
+  const stoppable =
+    handedOut ||
+    (thread !== null &&
+      (threadStopTarget({ runQueue, thread }) !== null ||
+        (!voice && taskWorkView(thread).stoppable)));
   if (!stoppable && !canBeDone && onRename === null && onChangeIcon === null) return null;
   if (review) {
     return (
@@ -407,7 +410,9 @@ function TaskActions({
             ? `It stops for good, and ${requester} is told. Nothing it already did is undone.`
             : review.action.kind === "stop-task"
               ? "This stops its work and the tasks it handed out. Nothing it already did is undone."
-              : "Its run stops now and it waits for you. Nothing it already did is undone."}
+              : review.action.kind === "stop-run"
+                ? "This stops the reply in progress. Nothing it already did is undone."
+                : "Its run stops now and it waits for you. Nothing it already did is undone."}
         </p>
         <div className="task-stop__actions">
           <button autoFocus className="btn btn--small btn--ghost" onClick={dismiss} type="button">
@@ -422,7 +427,7 @@ function TaskActions({
             }}
             type="button"
           >
-            Stop task
+            {review.action.kind === "stop-run" ? "Stop the reply" : "Stop task"}
           </button>
         </div>
       </div>
@@ -467,7 +472,7 @@ function TaskActions({
               ask(
                 handedOut && assignmentId !== null
                   ? { kind: "stop-assignment", assignmentId }
-                  : { kind: running ? "stop-run" : "stop-task", threadId },
+                  : { kind: voice ? "stop-run" : "stop-task", threadId },
               );
           }}
           type="button"
@@ -476,7 +481,9 @@ function TaskActions({
             <Icon name="stop" />
           </span>
           <span className="picker__label-stack">
-            <span className="picker__label">Stop task…</span>
+            <span className="picker__label">
+              {voice && !handedOut ? "Stop the reply…" : "Stop task…"}
+            </span>
             {stopBlocked ? <span className="picker__detail">{stopBlocked}</span> : null}
           </span>
         </button>

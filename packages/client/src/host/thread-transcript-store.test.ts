@@ -80,6 +80,71 @@ test("applies work changes from the detail feed at the same thread revision", ()
   expect(store.getSnapshot().snapshot?.thread.work).toBeUndefined();
 });
 
+test("updates a nested task's work after a reconnect stamped the row at the feed cut", () => {
+  const store = new ThreadTranscriptStore();
+  const base = { subscriptionId, scope };
+  const detail = detailThread({ ...thread, status: "idle", revision: "2" });
+  const row = {
+    ...detail,
+    thread: { ...detail.thread, listed: false, parentThreadId: createId("thread") },
+  };
+  const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 1 } };
+  store.begin(1, false);
+  expect(
+    store.apply({
+      ...base,
+      type: "host.snapshot",
+      generation: 1,
+      throughSequence: "2",
+      snapshot: {
+        thread: row,
+        items: [],
+        pendingRequests: [],
+        activeItems: [],
+        nextBefore: null,
+      },
+    }),
+  ).toBe(true);
+  expect(
+    store.apply({ ...base, type: "host.synchronized", generation: 1, throughSequence: "2" }),
+  ).toBe(true);
+
+  store.begin(2, true);
+  const push = (
+    value: typeof row & { work?: typeof work },
+    fromSequence: string,
+    sequence: string,
+  ) =>
+    store.apply({
+      ...base,
+      type: "host.changes",
+      generation: 2,
+      fromSequence,
+      throughSequence: sequence,
+      changes: [
+        {
+          operation: "upsert",
+          entityKind: "thread",
+          entityId: row.id,
+          sequence,
+          ordinal: 0,
+          value,
+        },
+      ],
+    });
+  expect(push({ ...row, revision: "5", work }, "2", "5")).toBe(true);
+  expect(
+    store.apply({ ...base, type: "host.synchronized", generation: 2, throughSequence: "5" }),
+  ).toBe(true);
+  expect(store.getSnapshot().snapshot?.thread.work).toEqual(work);
+
+  expect(push({ ...row, title: "Old title" }, "5", "6")).toBe(true);
+  const settled = store.getSnapshot();
+  expect(settled.threadSequence).toBe("6");
+  expect(settled.snapshot?.thread).toMatchObject({ revision: "5", title: row.title });
+  expect(settled.snapshot?.thread.work).toBeUndefined();
+});
+
 test("applies a whole commit while retaining structural identities on a content update", () => {
   const store = new ThreadTranscriptStore();
   store.begin(1, false);

@@ -138,6 +138,23 @@ describeStore("Task work", (it) => {
       parentThreadId: childId,
     });
     const grandchildEvent = await start(grandchild.run.id, grandchild.thread.id);
+    const anchorPublication = async () =>
+      (
+        await database
+          .selectFrom("clientChanges")
+          .select("sequence")
+          .where("scopeKey", "=", `thread:${f.threadId}`)
+          .where("entityKind", "=", "thread")
+          .where("entityId", "=", f.threadId)
+          .orderBy("sequence", "desc")
+          .executeTakeFirstOrThrow()
+      ).sequence;
+    const beforePhaseChange = await anchorPublication();
+    await grandchildEvent({ type: "run.phase", data: { phase: "background" } });
+    expect((await expectPublishedTaskWork(database, grandchild.thread.id))?.phase).toBe(
+      "background",
+    );
+    expect(await anchorPublication()).toBe(beforePhaseChange);
     await childEvent({ type: "run.completed", data: { status: "completed" } });
     await checkWork(working);
     expect((await expectPublishedTaskWork(database, childId))?.tasks).toEqual(working);
@@ -266,6 +283,31 @@ describeStore("Task work", (it) => {
         .where("id", "=", f.run.id)
         .executeTakeFirstOrThrow(),
     ).resolves.toEqual({ status: "running" });
+  });
+
+  it("publishes a cancellation drain's interrupt for a bound worker", async ({ storeFixture }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("task-work-assignment-cancel");
+    const worker = await store.delegateThread({
+      accessMode: f.thread.accessMode,
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: "worker-to-cancel",
+      modelSelection: testModelSelection,
+      origin: { kind: "run", parentRunId: f.run.id, parentThreadId: f.threadId },
+      task: [{ type: "text", text: "Work to cancel" }],
+      title: "Worker to cancel",
+    });
+    await startPersonalQueuedRunFixture(store, worker.run.id);
+    expect((await expectPublishedTaskWork(database, worker.thread.id))?.phase).toBe("turn");
+    const stopped = await store.cancelAssignment({
+      assignmentId: worker.assignment.id,
+      requestedBy: f.userId,
+      idempotencyKey: "cancel-worker",
+    });
+    expect(stopped.interruptCommands).toHaveLength(1);
+    expect((await expectPublishedTaskWork(database, worker.thread.id))?.phase).toBe("stopping");
   });
 
   it("uses the active and outstanding-parent partial indexes for pages and counts", async ({

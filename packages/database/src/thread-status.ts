@@ -337,7 +337,7 @@ export async function projectThreadState(
     )
       await publishThreadSummary(tx, threadId);
     if (status !== thread.status) {
-      mutation.taskWorkChanged(threadId);
+      mutation.subtreeWorkChanged(threadId);
       await refreshAssignmentWorkerSummaries(tx, threadId);
     }
   });

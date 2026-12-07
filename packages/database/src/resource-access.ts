@@ -55,7 +55,7 @@ import {
   type EffectClass,
 } from "@opensteer/protocol/command-table";
 import { sql, type Kysely, type RawBuilder } from "kysely";
-import type { BridgeSenders, DatabaseSchema } from "./schema.js";
+import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { connectionState } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
@@ -1799,8 +1799,6 @@ export async function admitCommand(
       (row.governs as (command: Command) => CommandResource)(input.command),
       input.command,
     );
-    if (input.command.type === "thread.stop" && !reach.ownWork)
-      return { execution, reach: outOfReach };
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -2056,21 +2054,27 @@ export async function assertCommandAdmitted(
   });
 }
 
-/** Tree Stop uses the same task reach and mode ceiling for each worker as for its root. */
-export async function admitsTaskStopWorker(
+/** Read worker reach under the same rules used to admit the root. */
+export async function admittedTaskStopThreads(
   database: Kysely<DatabaseSchema>,
-  execution: ExecutionAuthority,
-  command: Command<"thread.stop">,
-): Promise<boolean> {
-  const row = commandRow(command.type);
-  const reach = await commandReach(
-    database,
-    execution,
-    row as CommandRow,
-    row.governs(command),
-    command,
+  ownerId: UserId,
+  threadIds: readonly ThreadId[],
+  execution: ExecutionAuthority | null,
+): Promise<ReadonlySet<ThreadId>> {
+  const threads = await commandTaskFacts(database, execution)
+    .where("id", "in", threadIds)
+    .where("createdBy", "=", ownerId)
+    .where("removedAt", "is", null)
+    .execute();
+  return new Set(
+    threads
+      .filter((thread) => {
+        if (!execution) return true;
+        const reach = commandTaskReach(execution, thread, "thread.stop");
+        return reach.reach && reach.ownWork;
+      })
+      .map(({ id }) => id),
   );
-  return reach.reach && reach.ownWork;
 }
 
 function commandFaceFor(
@@ -2116,6 +2120,57 @@ function commandCallerKey(execution: ExecutionAuthority): string | null {
   return null;
 }
 
+function commandTaskFacts(
+  database: Kysely<DatabaseSchema>,
+  execution: ExecutionAuthority | null,
+  origin?: string | null,
+) {
+  const ownTask = execution?.threadId;
+  const reader: TaskReader = ownTask ? { kind: "work", threadId: ownTask } : { kind: "person" };
+  return database
+    .selectFrom("threads")
+    .select(["id", "createdBy", "accessMode", "originConnectionId", "environmentId"])
+    .select(
+      readerSees(
+        reader,
+        sql`threads.origin_connection_id`,
+        ...(origin ? [sql`${origin}::text`] : []),
+      ).as("visible"),
+    );
+}
+
+function commandTaskReach(
+  execution: ExecutionAuthority,
+  thread: Pick<
+    ThreadRow,
+    "id" | "createdBy" | "accessMode" | "originConnectionId" | "environmentId"
+  > & {
+    readonly visible: boolean;
+  },
+  type: Command["type"],
+  origin?: string | null,
+): CommandReach {
+  if (thread.createdBy !== execution.ownerUserId || !thread.visible) return outOfReach;
+  const connection = execution.agentConnection;
+  const lineage = origin === undefined ? thread.originConnectionId : origin;
+  // A connection's direct session is its own task, even without Tasks in the grant.
+  if (connection && thread.id !== execution.threadId) {
+    if (!agentGrantAllowsTasks(connection.grant) || !sendEligible(connection, lineage))
+      return outOfReach;
+  }
+  const mode =
+    type === "thread.stop" && connection && lineage === connection.agentConnectionId
+      ? minThreadAccessMode(thread.accessMode, connection.accessMode)
+      : thread.accessMode;
+  return {
+    reach: true,
+    ownWork: threadAccessModeAtMost(mode, execution.mode),
+    ownLineage: lineage === (connection ? connection.agentConnectionId : null),
+    taskMode: thread.accessMode,
+    environmentId: thread.environmentId,
+  };
+}
+
 /**
  * Whether the governed thing exists and is within this agent's reach, and whether a task row's
  * task is its own work. A task is reached in its lineage (a connection's own, or the person's
@@ -2140,41 +2195,11 @@ async function commandReach(
   /** The task this caller works in: what it opens is its own work, and only that. */
   const ownTask = execution.threadId;
   const own = (mode: ThreadAccessMode) => threadAccessModeAtMost(mode, execution.mode);
-  // What the caller may see, as the task reader has it (T3): work in a memory pass's own task tree
-  // sees only what ran with personal context; anything else reads exactly like nothing (rule 5).
-  const reader: TaskReader = ownTask ? { kind: "work", threadId: ownTask } : { kind: "person" };
   const task = async (threadId: string, origin?: string | null): Promise<CommandReach> => {
-    const thread = await database
-      .selectFrom("threads")
-      .select(["createdBy", "accessMode", "originConnectionId", "environmentId"])
-      .select(
-        readerSees(
-          reader,
-          sql`threads.origin_connection_id`,
-          ...(origin ? [sql`${origin}::text`] : []),
-        ).as("visible"),
-      )
+    const thread = await commandTaskFacts(database, execution, origin)
       .where("id", "=", threadId as ThreadId)
       .executeTakeFirst();
-    if (!thread || thread.createdBy !== owner || !thread.visible) return outOfReach;
-    const lineage = origin === undefined ? thread.originConnectionId : origin;
-    // A connection's own task (its direct session's) is its own, with or without Tasks.
-    if (connection && threadId !== ownTask) {
-      if (!agentGrantAllowsTasks(connection.grant)) return outOfReach;
-      if (!sendEligible(connection, lineage)) return outOfReach;
-    }
-    return {
-      reach: true,
-      ownWork: own(
-        command.type === "thread.stop" && connection && lineage === connection.agentConnectionId
-          ? minThreadAccessMode(thread.accessMode, connection.accessMode)
-          : thread.accessMode,
-      ),
-      // A connection's own lineage, or for your own agents the person's (no connection).
-      ownLineage: lineage === (connection ? connection.agentConnectionId : null),
-      taskMode: thread.accessMode,
-      environmentId: thread.environmentId,
-    };
+    return thread ? commandTaskReach(execution, thread, command.type, origin) : outOfReach;
   };
   const both = (left: CommandReach, right: CommandReach): CommandReach => ({
     reach: left.reach && right.reach,

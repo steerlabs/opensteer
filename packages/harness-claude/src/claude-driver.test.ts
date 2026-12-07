@@ -2132,119 +2132,122 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
-  it("marks and clears live commands through the SDK server even when the roster arrives first", async () => {
-    const called: { kind: string; result: unknown }[] = [];
-    const sdk = new FakeSdk((parameters) => {
-      const sessionId = providerSessionId(parameters.options);
-      const frame = (subtype: string, data: Record<string, unknown>) =>
-        message({
-          type: "system",
-          subtype,
-          session_id: sessionId,
-          uuid: randomProviderUuid(),
-          ...data,
+  it.each(["local_bash", "monitor_mcp", "monitor_ws"])(
+    "marks and clears live %s tasks through the SDK server even when the roster arrives first",
+    async (taskType) => {
+      const called: { kind: string; result: unknown }[] = [];
+      const sdk = new FakeSdk((parameters) => {
+        const sessionId = providerSessionId(parameters.options);
+        const frame = (subtype: string, data: Record<string, unknown>) =>
+          message({
+            type: "system",
+            subtype,
+            session_id: sessionId,
+            uuid: randomProviderUuid(),
+            ...data,
+          });
+        const server = parameters.options.mcpServers?.["opensteer-local"];
+        const command = {
+          task_id: "command-1",
+          task_type: taskType,
+          description: "Monitor build",
+        };
+        return generatedQuery(async function* () {
+          if (server?.type !== "sdk") throw new Error("Expected the local MCP server");
+          const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+          const client = new Client({ name: "claude-test", version: "1" });
+          await server.instance.connect(serverTransport);
+          await client.connect(clientTransport);
+          const wait = (ids: string[], waiting?: boolean) =>
+            client.callTool({
+              name: "background_wait",
+              arguments: { ids, ...(waiting === undefined ? {} : { waiting }) },
+            });
+          try {
+            yield initMessage(sessionId);
+            yield frame("background_tasks_changed", { tasks: [command] });
+            called.push({ kind: "mark", result: await wait([command.task_id]) });
+            yield frame("task_started", {
+              ...command,
+              tool_use_id: "monitor-call",
+              is_backgrounded: true,
+            });
+            yield successMessage(sessionId, "Monitoring the build.");
+            called.push({ kind: "clear", result: await wait([command.task_id], false) });
+            called.push({ kind: "stale", result: await wait([command.task_id, "stale-id"]) });
+            yield frame("background_tasks_changed", { tasks: [] });
+            called.push({ kind: "removed", result: await wait([command.task_id]) });
+            yield frame("task_notification", {
+              task_id: command.task_id,
+              tool_use_id: "monitor-call",
+              status: "completed",
+              summary: "Build finished.",
+            });
+            yield initMessage(sessionId);
+            yield successMessage(sessionId, "The build passed.");
+          } finally {
+            await client.close();
+            await server.instance.close();
+          }
         });
-      const server = parameters.options.mcpServers?.["opensteer-local"];
-      const command = {
-        task_id: "command-1",
-        task_type: "local_bash",
-        description: "Monitor build",
-      };
-      return generatedQuery(async function* () {
-        if (server?.type !== "sdk") throw new Error("Expected the local MCP server");
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-        const client = new Client({ name: "claude-test", version: "1" });
-        await server.instance.connect(serverTransport);
-        await client.connect(clientTransport);
-        const wait = (ids: string[], waiting?: boolean) =>
-          client.callTool({
-            name: "background_wait",
-            arguments: { ids, ...(waiting === undefined ? {} : { waiting }) },
-          });
-        try {
-          yield initMessage(sessionId);
-          yield frame("background_tasks_changed", { tasks: [command] });
-          called.push({ kind: "mark", result: await wait([command.task_id]) });
-          yield frame("task_started", {
-            ...command,
-            tool_use_id: "monitor-call",
-            is_backgrounded: true,
-          });
-          yield successMessage(sessionId, "Monitoring the build.");
-          called.push({ kind: "clear", result: await wait([command.task_id], false) });
-          called.push({ kind: "stale", result: await wait([command.task_id, "stale-id"]) });
-          yield frame("background_tasks_changed", { tasks: [] });
-          called.push({ kind: "removed", result: await wait([command.task_id]) });
-          yield frame("task_notification", {
-            task_id: command.task_id,
-            tool_use_id: "monitor-call",
-            status: "completed",
-            summary: "Build finished.",
-          });
-          yield initMessage(sessionId);
-          yield successMessage(sessionId, "The build passed.");
-        } finally {
-          await client.close();
-          await server.instance.close();
-        }
       });
-    });
-    const { adapter, session } = await openSession(sdk);
-    const observer = observe(session.events);
-    await send(session, "Monitor the build");
-    await session.stop();
-    await observer.done;
+      const { adapter, session } = await openSession(sdk);
+      const observer = observe(session.events);
+      await send(session, "Monitor the build");
+      await session.stop();
+      await observer.done;
 
-    expect(called).toEqual([
-      {
-        kind: "mark",
-        result: { content: [{ type: "text", text: "Marked background commands awaited." }] },
-      },
-      {
-        kind: "clear",
-        result: { content: [{ type: "text", text: "Cleared background command waits." }] },
-      },
-      {
-        kind: "stale",
-        result: {
-          isError: true,
-          content: [
-            { type: "text", text: expect.stringContaining("stale-id. Live IDs: command-1.") },
-          ],
+      expect(called).toEqual([
+        {
+          kind: "mark",
+          result: { content: [{ type: "text", text: "Marked background commands awaited." }] },
         },
-      },
-      {
-        kind: "removed",
-        result: {
-          isError: true,
-          content: [
-            { type: "text", text: expect.stringContaining("command-1. Live IDs: (none).") },
-          ],
+        {
+          kind: "clear",
+          result: { content: [{ type: "text", text: "Cleared background command waits." }] },
         },
-      },
-    ]);
-    expect(
-      observer.events.filter((event) => event.type === "run.phase").map((event) => event.data),
-    ).toEqual([
-      { phase: "background", holdsCompletion: true },
-      { phase: "background", holdsCompletion: false },
-      { phase: "background", holdsCompletion: true },
-      { phase: "turn" },
-    ]);
-    const nodes = observer.events.filter((event) => event.type.startsWith("node."));
-    expect(nodes).toMatchObject([
-      {
-        type: "node.started",
-        data: { kind: "task", nativeRef: "command-1", title: "Monitor build" },
-      },
-      { type: "node.updated", data: { awaited: true } },
-      { type: "node.updated", data: { originCallId: "monitor-call" } },
-      { type: "node.updated", data: { awaited: false } },
-      { type: "node.completed", data: { status: "completed", result: "Build finished." } },
-    ]);
-    expect(replies(observer.events)).toEqual(["Monitoring the build.", "The build passed."]);
-    await adapter.close();
-  });
+        {
+          kind: "stale",
+          result: {
+            isError: true,
+            content: [
+              { type: "text", text: expect.stringContaining("stale-id. Live IDs: command-1.") },
+            ],
+          },
+        },
+        {
+          kind: "removed",
+          result: {
+            isError: true,
+            content: [
+              { type: "text", text: expect.stringContaining("command-1. Live IDs: (none).") },
+            ],
+          },
+        },
+      ]);
+      expect(
+        observer.events.filter((event) => event.type === "run.phase").map((event) => event.data),
+      ).toEqual([
+        { phase: "background", holdsCompletion: true },
+        { phase: "background", holdsCompletion: false },
+        { phase: "background", holdsCompletion: true },
+        { phase: "turn" },
+      ]);
+      const nodes = observer.events.filter((event) => event.type.startsWith("node."));
+      expect(nodes).toMatchObject([
+        {
+          type: "node.started",
+          data: { kind: "task", nativeRef: "command-1", title: "Monitor build" },
+        },
+        { type: "node.updated", data: { awaited: true } },
+        { type: "node.updated", data: { originCallId: "monitor-call" } },
+        { type: "node.updated", data: { awaited: false } },
+        { type: "node.completed", data: { status: "completed", result: "Build finished." } },
+      ]);
+      expect(replies(observer.events)).toEqual(["Monitoring the build.", "The build passed."]);
+      await adapter.close();
+    },
+  );
 
   it("stops holding completion when the subagent ends and only the unmarked command remains", async () => {
     const sdk = new FakeSdk((parameters) => {

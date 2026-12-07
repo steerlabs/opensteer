@@ -40,7 +40,7 @@ export async function collectDelegationTree(
 export async function admittedDelegationTree(
   root: ThreadId,
   edges: readonly DelegationEdge[],
-  admits: (threadId: ThreadId) => Promise<boolean>,
+  admits: (threadId: ThreadId) => boolean | Promise<boolean>,
 ) {
   const children = new Map<ThreadId, DelegationEdge[]>();
   for (const edge of edges) {
