@@ -2064,6 +2064,9 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@opensteer/access':
+        specifier: workspace:*
+        version: link:../access
       '@opensteer/browser-runtime-core':
         specifier: workspace:*
         version: link:../browser-runtime-core

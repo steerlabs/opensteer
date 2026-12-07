@@ -13,7 +13,6 @@ import {
 import {
   PluginServerStore,
   pluginPlacement,
-  serverSnapshotDigest,
   type PluginPlacedServer,
   type PluginPlacement,
   type PluginServerDescriptor,
@@ -1078,20 +1077,24 @@ export class PluginStore {
           code: "conflict",
           message: "The staged server descriptor changed.",
         });
-      const priorTransport =
-        priorPlacement?.descriptor?.transportId ??
+      const previousServer =
+        priorPlacement?.descriptor ??
         (
           await versionsQuery(tx)
             .where("plugin.id", "=", input.pluginId)
-            .where(sql<boolean>`version.server ? 'transportId'`)
+            .where(sql<boolean>`version.server is not null`)
             .orderBy("version.version", "desc")
             .limit(1)
             .executeTakeFirst()
-        )?.server?.transportId;
-      if (input.server && (input.server.transportId ?? undefined) !== priorTransport)
+        )?.server;
+      if (
+        input.server &&
+        ((input.server.transportId ?? null) !== (previousServer?.transportId ?? null) ||
+          (input.server.dataKey ?? null) !== (previousServer?.dataKey ?? null))
+      )
         throw new OpensteerError({
           code: "conflict",
-          message: "The plugin's server transport identity changed.",
+          message: "The plugin's server transport or data identity changed.",
         });
       await tx
         .insertInto("pluginVersions")
@@ -1212,25 +1215,19 @@ export class PluginStore {
         })
         .where("id", "=", plugin.id)
         .execute();
+      const sameServer = Boolean(
+        prior && !prior.retired && isDeepStrictEqual(prior.descriptor, version.server),
+      );
       let retiredServer: PluginPlacedServer | null = null;
       if (!version.server) {
         retiredServer = await this.#retire(tx, plugin.id, prior);
-      } else if (prior && !isDeepStrictEqual(prior.descriptor, version.server)) {
-        const generation = Number(prior.generation) + 1;
-        await tx
-          .updateTable("pluginServers")
-          .set({
-            version: version.version,
-            desiredState: "stopped",
-            generation,
-            lastError: null,
-            launchPending: false,
-            launchDigest: serverSnapshotDigest(version.server),
-            retired: false,
-            updatedAt: new Date(),
-          })
-          .where("pluginId", "=", plugin.id)
-          .execute();
+      } else if (prior && !sameServer) {
+        await new PluginServerStore(tx).activatePlacement(
+          tx,
+          prior,
+          version.version,
+          version.server,
+        );
       } else if (prior) {
         await tx
           .updateTable("pluginServers")
@@ -1241,7 +1238,7 @@ export class PluginStore {
       const revokedAccess = isShareablePage(version.pageSource)
         ? []
         : await revokePluginAccess(tx, plugin.id);
-      if (prior && version.server && isDeepStrictEqual(prior.descriptor, version.server)) {
+      if (prior && sameServer) {
         await tx
           .selectFrom("pluginServerTools")
           .select("id")
@@ -1381,7 +1378,7 @@ export class PluginStore {
     if (input.hasPage !== undefined)
       query = query.where("version.pageSource", input.hasPage ? "is not" : "is", null);
     if (input.query) {
-      const pattern = input.query.replace(/[\x5c%_]/gu, (char) => String.fromCharCode(92) + char);
+      const pattern = input.query.replace(/[\\%_]/gu, (char) => `\\${char}`);
       query = query.where("plugin.name", "ilike", `%${pattern}%`);
     }
     if (input.cursor)
@@ -1448,11 +1445,15 @@ export class PluginStore {
     });
   }
 
-  async versions(owner: UserId, pluginId: string): Promise<PluginVersion[]> {
+  async versions(
+    owner: UserId,
+    pluginId: string,
+    includeDeleting = false,
+  ): Promise<PluginVersion[]> {
     return versionsQuery(this.database)
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
-      .where("plugin.deleting", "=", false)
+      .$if(!includeDeleting, (query) => query.where("plugin.deleting", "=", false))
       .where("plugin.activeVersion", "is not", null)
       .orderBy("version.version", "desc")
       .execute();
