@@ -309,13 +309,18 @@ export class IphoneService {
         ?.assignments.some(
           (a) => a.deviceId === previous.deviceId && a.generation === previous.driverGeneration,
         );
+      const working =
+        assigned &&
+        this.#roster.find((c) => c.localPhoneId === previous.localPhoneId)?.capabilities
+          ?.observe === null;
+      // Set up again: that same Device while it doesn't work, or, from the iPhone's own page, the
+      // row of it this Mac added before the app was signed in (the Host folds that row into it).
       if (
-        target?.kind !== "existing" ||
-        previous.deviceId !== target.deviceId ||
         previous.phase !== "bound" ||
-        (assigned &&
-          this.#roster.find((c) => c.localPhoneId === previous.localPhoneId)?.capabilities
-            ?.observe === null)
+        !(
+          (target?.kind === "existing" && previous.deviceId === target.deviceId && !working) ||
+          (target?.kind === "phone" && (previous.deviceId !== target.deviceId || !working))
+        )
       )
         throw new IphoneServiceError("phone-already-added");
       // Re-setup replaces stale native ownership while preserving the Host Device.

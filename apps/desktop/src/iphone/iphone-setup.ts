@@ -153,7 +153,7 @@ export class IphoneSetup {
           throw new IphoneServiceError("attach-conflict");
       } else {
         const target =
-          t.state.target?.kind === "existing"
+          t.state.target && t.state.target.kind !== "new"
             ? t.state.target
             : {
                 kind: "new" as const,
