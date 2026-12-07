@@ -188,7 +188,8 @@ export function compositeBackend(
   /**
    * A call the Host refuses: a direct call answers with the blocker as its value; inside a program
    * the call fails with the Host's code, message and next step, so the program cannot read a
-   * refusal as a result.
+   * refusal as a result. A lost answer (`outcome_unknown`) travels the same way; the engine then
+   * ends the direct call that holds one as interrupted, not completed (`directOutcomeUnknown`).
    */
   const refused = (blocked: Blocked) =>
     direct

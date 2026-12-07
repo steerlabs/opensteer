@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
@@ -27,6 +28,18 @@ import { RunFileRelay } from "../../agents/run-file-relay.js";
 import type { HomeFilesTransport } from "../../threads/rooted-file-reader.js";
 import type { PrivateMachineHost } from "../../runtime/private-machine-host.test-support.js";
 
+interface PluginFixture {
+  pluginFixtureFiles(revision: number): { readonly path: string; readonly content: string }[];
+  pluginFixtureRegistry(
+    waiting?: () => void,
+    catalogFiles?: readonly { readonly path: string; readonly content: string }[],
+  ): Promise<{ readonly origin: string; readonly address: string; close(): Promise<void> }>;
+}
+const pluginFixture = () =>
+  import(
+    fileURLToPath(new URL("../../../../../scripts/plugin-engine/fixture.ts", import.meta.url))
+  ) as Promise<PluginFixture>;
+
 const methods = String.raw`
 if (process.env.PLUGIN_DATA) {
   require("node:fs").writeFileSync(require("node:path").join(process.env.PLUGIN_DATA, "fixture.txt"), "retained");
@@ -45,7 +58,9 @@ const answer = (req) => {
       }, ...(process.env.PORT && process.env.PLUGIN_DATA ? [{
         name: "write_without_reply", inputSchema: { type: "object" },
         annotations: { readOnlyHint: false },
-      }] : [])] };
+      }] : []), ...(process.env.PORT ? [] : [{
+        name: "ask", inputSchema: { type: "object" }, annotations: { readOnlyHint: false },
+      }])] };
     case "tools/call":
       return { content: [{ type: "text", text: "from the real Runner" }] };
   }
@@ -55,11 +70,27 @@ const answer = (req) => {
 const stdio =
   methods +
   String.raw`
+const asking = new Map();
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const req = JSON.parse(line);
-  if ("id" in req) process.stdout.write(JSON.stringify({
-    jsonrpc: "2.0", id: req.id, result: answer(req),
-  }) + "\n");
+  // The answer to this server's own question ends the tool call that asked it.
+  if (!("method" in req)) {
+    const call = asking.get(req.id);
+    if (asking.delete(req.id)) send({ id: call, result: { content: [{
+      type: "text", text: "the question was answered: " + (req.result ? req.result.action : "refused"),
+    }] } });
+    return;
+  }
+  if (req.method === "tools/call" && req.params.name === "ask") {
+    asking.set("ask-" + req.id, req.id);
+    send({ id: "ask-" + req.id, method: "elicitation/create", params: {
+      message: "Which one?",
+      requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+    } });
+    return;
+  }
+  if ("id" in req) send({ id: req.id, result: answer(req) });
 });
 `;
 
@@ -112,7 +143,11 @@ require("node:http").createServer(async (request, reply) => {
 }).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
-it("publishes and disconnects all server variants and preserves data until removal on real Runners", async (test) => {
+/** A Host, one real Runner attached to it, and the HTTP server's source in Agent home. */
+async function runnerHome(
+  test: TestContext,
+  options: Pick<NonNullable<Parameters<typeof startPrivateMachineHost>[1]>, "pluginEngine"> = {},
+) {
   const platform = process.platform === "win32" ? "windows" : process.platform;
   const architecture = process.arch === "x64" ? "amd64" : process.arch;
   const supervisorName =
@@ -129,6 +164,8 @@ it("publishes and disconnects all server variants and preserves data until remov
   const database = await cloneTestDatabase("host");
   const work = await realpath(await mkdtemp(join(tmpdir(), "plugin-part-runner-")));
   test.onTestFinished(async () => {
+    // A Runner that lived long enough leaves its engine cache read-only.
+    execFileSync("chmod", ["-R", "u+w", work]);
     await rm(work, { recursive: true, force: true });
     await database.drop();
   });
@@ -140,6 +177,7 @@ it("publishes and disconnects all server variants and preserves data until remov
       relay,
       requestHomeFile: (...args) => sourceTransport.requestHomeFile(...args),
     },
+    ...options,
   });
   sourceTransport = createInProcessHomeFilesTransport({
     relay,
@@ -150,10 +188,14 @@ it("publishes and disconnects all server variants and preserves data until remov
   test.onTestFinished(() => host.close());
 
   const device = await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
-  const { database: db } = host.store;
   const source = join(host.agentHome.path, "source");
   await mkdir(source);
   await writeFile(join(source, "plugin.cjs"), http);
+  return { host, work, device, source, db: host.store.database };
+}
+
+it("publishes and disconnects all server variants and preserves data until removal on real Runners", async (test) => {
+  const { host, work, device, source, db } = await runnerHome(test);
 
   // Attach to an independent loopback program so stopping start is not evidence about attach.
   const port = await freePort();
@@ -257,6 +299,21 @@ it("publishes and disconnects all server variants and preserves data until remov
     });
     expect(called.ok, JSON.stringify(called)).toBe(true);
     expect(JSON.stringify(called)).toContain("from the real Runner");
+    if (kind === "launch") {
+      // The owner's direct call has nobody to put a question to: the Home declines the server's
+      // question at once, and the call settles on the answer the tool then gave.
+      const asked = await host.api["plugins.call"]({
+        pluginId,
+        tool: "ask",
+        input: {},
+        idempotencyKey: "owner-ask",
+      });
+      if (!asked.ok) throw new Error(asked.error.message);
+      expect(asked.data.result).toMatchObject({
+        status: "completed",
+        data: { content: [{ type: "text", text: "the question was answered: decline" }] },
+      });
+    }
     if (kind === "start") {
       const page = await host.api["plugins.page.view"]({ pluginId, theme: "dark" });
       if (!page.ok) throw new Error(page.error.message);
@@ -310,11 +367,10 @@ it("publishes and disconnects all server variants and preserves data until remov
       .where("operationKey", "=", lostWrite.operationKey)
       .execute(),
   ).toEqual([{ id: operationId, state: "unknown", effect: "write" }]);
-  expect((await agent.call("plugin_call", lostWrite)).structuredContent).toMatchObject({
-    operationId,
-    status: "unknown",
-    replayed: true,
-  });
+  // The same key reads the same receipt, and nothing is sent again.
+  expect((await agent.call("plugin_call", lostWrite)).structuredContent).toEqual(
+    outcome.structuredContent,
+  );
   expect(await readFile(join(oldData, "writes.txt"), "utf8")).toBe("wrote\n");
 
   const ended = await host.api["commands.dispatch"]({
@@ -419,6 +475,171 @@ it("publishes and disconnects all server variants and preserves data until remov
     ).toEqual([]);
   });
 }, 120_000);
+
+/** The plugin's own code calling its server tool, answering with what the call gave it. */
+const relaySource = `
+import { defineApp, object, mutation, router } from "apps";
+const relay = mutation({ input: object({}) }, async (ctx) => {
+  try {
+    return JSON.stringify({ value: await ctx.opensteer.tools.call("write_without_reply", {}) });
+  } catch (error) {
+    return JSON.stringify({ failed: { tag: error._tag, code: error.code, message: error.message } });
+  }
+});
+export default defineApp({}, { tools: router({ relay }) });`;
+
+it("reads a server write whose answer was lost as unknown from a batch, a program and the plugin's own code", async (test) => {
+  const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
+  const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
+  test.onTestFinished(() => registry.close());
+  const { host, device, db } = await runnerHome(test, {
+    pluginEngine: {
+      npmRegistry: registry.origin,
+      catalogUrl: `${registry.origin}/catalog`,
+      selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
+    },
+  });
+  for (const { path, content } of [
+    ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
+    { path: "index.ts", content: relaySource },
+  ]) {
+    const file = join(host.agentHome.path, "relay", path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content);
+  }
+  const published = await host.api["commands.dispatch"]({
+    type: "plugins.publish",
+    name: "Lost reply",
+    idempotencyKey: "lost-reply",
+    parts: {
+      sandbox: { path: "relay" },
+      server: {
+        kind: "start",
+        source: "source",
+        start: "node plugin.cjs",
+        page: false,
+        mcpPath: "/mcp",
+        targetDeviceId: device.id,
+      },
+    },
+  });
+  if (!published.ok) throw new Error(published.error.message);
+  const { pluginId } = z.object({ pluginId: z.string() }).parse(published.data);
+  const log = join(device.dataDirectory, "plugin-data", pluginId, "writes.txt");
+  const writes = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").length - 1;
+  const executions = () =>
+    db
+      .selectFrom("pluginExecutions")
+      .select(["id", "state", "result", "contactLostAt", "connectionId"])
+      .orderBy("createdAt")
+      .execute();
+
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const discovery = await agent.call("discover", { query: "Lost reply" });
+  const { items } = z
+    .object({ items: z.array(z.object({ id: z.string() })) })
+    .parse(discovery.structuredContent);
+  expect(items).toHaveLength(1);
+  const namespace = items[0]!.id;
+
+  // One lost answer in a batch leaves the whole call unknown: the read's answer is not returned
+  // as if the call had completed, and the same key reads the receipt without sending again.
+  const batch = {
+    calls: [
+      { path: `${namespace}.ping`, input: {} },
+      { path: `${namespace}.write_without_reply`, input: {} },
+    ],
+    operationKey: "lost-in-a-batch",
+  };
+  const outcome = await agent.call("plugin_call", batch);
+  expect(outcome.structuredContent).toMatchObject({ status: "unknown" });
+  expect(JSON.stringify(outcome.structuredContent)).not.toContain("from the real Runner");
+  const { operationId } = z.object({ operationId: z.string() }).parse(outcome.structuredContent);
+  expect(
+    await db
+      .selectFrom("agentOperations")
+      .select(["id", "state", "effect"])
+      .where("connectionId", "=", agent.id)
+      .where("operationKey", "=", batch.operationKey)
+      .execute(),
+  ).toEqual([{ id: operationId, state: "unknown", effect: "write" }]);
+  expect(await executions()).toMatchObject([
+    { state: "interrupted", result: null, connectionId: agent.id },
+  ]);
+  expect((await agent.call("plugin_call", batch)).structuredContent).toEqual(
+    outcome.structuredContent,
+  );
+  expect(await executions()).toHaveLength(1);
+  expect(await writes()).toBe(1);
+
+  // A program reads the same lost answer as data and decides for itself: it is not sent again.
+  const program = await agent.call("plugin_execute", {
+    namespace,
+    code: `try { return { value: await ${namespace}.write_without_reply({}) }; } catch (error) { return { caught: { code: error.code, message: error.message, next: error.next } }; }`,
+    operationKey: "lost-in-a-program",
+  });
+  // The program completed with what it caught: the Host's code and next step, as data.
+  const caught = z
+    .object({
+      status: z.literal("completed"),
+      result: z.object({
+        execution: z.object({
+          ok: z.literal(true),
+          value: z.object({ caught: z.object({ message: z.string() }) }),
+          toolCalls: z.array(z.object({ outcome: z.string() })),
+        }),
+      }),
+    })
+    .parse(program.structuredContent).result.execution;
+  expect(JSON.parse(caught.value.caught.message)).toMatchObject({
+    code: "outcome_unknown",
+    retryable: false,
+    recovery: { instructions: "Check current state before repeating the write." },
+  });
+  expect(caught.toolCalls).toMatchObject([{ outcome: "failure" }]);
+  expect(await writes()).toBe(2);
+
+  // The plugin's own code calling its server tool reads unknown as data, and that call's own
+  // execution settles unknown; the code's caller completes with what the code made of it.
+  const relayed = await host.api["plugins.call"]({
+    pluginId,
+    tool: "relay",
+    input: {},
+    idempotencyKey: "owner-relay",
+  });
+  if (!relayed.ok) throw new Error(relayed.error.message);
+  const outer = z
+    .object({
+      executionId: z.string(),
+      status: z.literal("completed"),
+      data: z.object({ execution: z.object({ value: z.object({ value: z.string() }) }) }),
+    })
+    .parse(relayed.data.result);
+  const read = z
+    .object({ value: z.object({ executionId: z.string(), status: z.string() }) })
+    .parse(JSON.parse(outer.data.execution.value.value)).value;
+  expect(read.status).toBe("unknown");
+  const rows = await executions();
+  expect(rows.find(({ id }) => id === read.executionId)).toMatchObject({
+    state: "interrupted",
+    result: null,
+    contactLostAt: expect.any(Date),
+  });
+  expect(rows.find(({ id }) => id === outer.executionId)).toMatchObject({ state: "completed" });
+  expect(rows).toHaveLength(4);
+  expect(await writes()).toBe(3);
+  // The same owner call reads its receipt: the plugin's code does not run again.
+  expect(
+    await host.api["plugins.call"]({
+      pluginId,
+      tool: "relay",
+      input: {},
+      idempotencyKey: "owner-relay",
+    }),
+  ).toEqual(relayed);
+  expect(await writes()).toBe(3);
+}, 240_000);
 
 async function startRunner(
   test: TestContext,

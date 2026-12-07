@@ -24,6 +24,24 @@ function isLocalPath(path: string) {
   return path.startsWith('tools["local-');
 }
 
+/**
+ * Whether a direct call reached a server or device tool whose answer was lost. Only the Host's own
+ * envelope says so: a sandbox tool's value is wrapped again, so it cannot claim it.
+ */
+export function directOutcomeUnknown(result: unknown) {
+  const parsed = z.object({ execution }).passthrough().safeParse(result);
+  if (!parsed.success) return false;
+  const { value } = parsed.data.execution;
+  return (Array.isArray(value) ? value : [value]).some((call) => {
+    const local = call.ok ? HostToolResultSchema.safeParse(call.value) : undefined;
+    return (
+      local?.success === true &&
+      local.data.kind === "blocked" &&
+      local.data.blocked.code === "outcome_unknown"
+    );
+  });
+}
+
 /** The direct backend envelopes its values before handing them to the engine. */
 export function projectDirectPluginTools(
   result: unknown,

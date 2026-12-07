@@ -19,7 +19,7 @@ import {
   homeInvocation,
   type EngineHomeOptions,
 } from "./engine-home-calls.js";
-import { projectDirectPluginTools } from "./local-tool-results.js";
+import { directOutcomeUnknown, projectDirectPluginTools } from "./local-tool-results.js";
 import {
   agentDefinitions,
   agentScheduledRun,
@@ -1008,6 +1008,11 @@ export async function startEngine(
           return update(record, { state: "interrupted", interaction: null });
         if (result.status === "unavailable" && result.reason === "expired")
           return update(record, { state: "expired", interaction: null });
+        // Unknown stays unknown for every caller: a direct call (one tool or a batch) that reached
+        // a server or device tool whose answer was lost ends interrupted, never completed, and
+        // nothing repeats it. A refusal the Host knows (Off, offline, outside the grant) is an
+        // answer and stays one; a program reads either as data and decides for itself.
+        const unknown = record.direct && directOutcomeUnknown(result);
         const pending = result.status === "approval-required" || result.status === "input-required";
         const presented =
           record.direct && !pending
@@ -1030,14 +1035,18 @@ export async function startEngine(
             reason: pluginResultTooLarge,
           });
         }
-        return update(record, {
-          state: pending ? "waiting" : "completed",
+        const answer = operations.execute.output.shape.result.parse(
+          JSON.parse(JSON.stringify(presented)),
+        );
+        const settled = update(record, {
+          state: pending ? "waiting" : unknown ? "interrupted" : "completed",
           targets: [...record.targets.values()],
           interaction: pending ? JSON.parse(JSON.stringify(result)) : null,
-          result: operations.execute.output.shape.result.parse(
-            JSON.parse(JSON.stringify(presented)),
-          ),
+          result: answer,
         });
+        // An interrupted execution keeps no result; the caller that made this call alone still
+        // reads which of its calls lost its answer.
+        return unknown ? { ...settled, result: answer } : settled;
       });
     const reconcileEnginePage = (app: AppId, version: VersionId) =>
       Effect.gen(function* () {

@@ -552,6 +552,15 @@ return { found, described, refused };`,
       },
     });
     expect(helper.invocations).toHaveLength(sent + 1);
+    // The call itself is never recorded as completed, and keeps no result.
+    expect(
+      await host.store.database
+        .selectFrom("pluginExecutions")
+        .select(["state", "result"])
+        .orderBy("createdAt", "desc")
+        .limit(1)
+        .execute(),
+    ).toEqual([{ state: "interrupted", result: null }]);
 
     // Offline: the task's listing says what the call says, in the task's own words, once on the
     // app; the call says it is offline and nothing is rerouted.
