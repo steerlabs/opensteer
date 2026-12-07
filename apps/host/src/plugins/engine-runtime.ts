@@ -1012,7 +1012,7 @@ export async function startEngine(
         // a server or device tool whose answer was lost ends interrupted, never completed, and
         // nothing repeats it. A refusal the Host knows (Off, offline, outside the grant) is an
         // answer and stays one; a program reads either as data and decides for itself.
-        const unknown = record.direct && directOutcomeUnknown(result);
+        const unknown = record.direct ? directOutcomeUnknown(result) : undefined;
         const pending = result.status === "approval-required" || result.status === "input-required";
         const presented =
           record.direct && !pending
@@ -1043,6 +1043,7 @@ export async function startEngine(
           targets: [...record.targets.values()],
           interaction: pending ? JSON.parse(JSON.stringify(result)) : null,
           result: answer,
+          ...(unknown ? { reason: unknown } : {}),
         });
         // An interrupted execution keeps no result; the caller that made this call alone still
         // reads which of its calls lost its answer.

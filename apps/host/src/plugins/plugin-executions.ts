@@ -778,9 +778,9 @@ export class PluginExecutions {
     await this.#reports;
     const result = await this.#consume(caller, execution);
     if (result.status !== "interrupted") return result;
-    if (caller.kind === "connection") throw new OperationOutcomeUnknown();
     // A direct call that lost a server or device tool's answer: the row is interrupted and keeps
-    // no result, and the task's own agent still reads which call it was and the rest in order.
+    // no result. Its reason names the call; the task's own agent also reads the rest in order.
+    if (caller.kind === "connection") throw new OperationOutcomeUnknown(result.reason);
     return execution.result ? { ...result, result: execution.result } : result;
   }
   async #consume(caller: AgentCaller, execution: PluginExecution) {

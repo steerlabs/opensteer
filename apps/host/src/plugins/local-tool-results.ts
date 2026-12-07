@@ -25,21 +25,26 @@ function isLocalPath(path: string) {
 }
 
 /**
- * Whether a direct call reached a server or device tool whose answer was lost. Only the Host's own
- * envelope says so: a sandbox tool's value is wrapped again, so it cannot claim it.
+ * Which calls of a direct call reached a server or device tool whose answer was lost, as one
+ * sentence naming each; `undefined` when none did. Only the Host's own envelope says so: a sandbox
+ * tool's value is wrapped again, so it cannot claim it.
  */
-export function directOutcomeUnknown(result: unknown) {
+export function directOutcomeUnknown(result: unknown): string | undefined {
   const parsed = z.object({ execution }).passthrough().safeParse(result);
-  if (!parsed.success) return false;
+  if (!parsed.success) return undefined;
   const { value } = parsed.data.execution;
-  return (Array.isArray(value) ? value : [value]).some((call) => {
+  const calls = Array.isArray(value) ? value : [value];
+  const lost = calls.flatMap((call, index) => {
     const local = call.ok ? HostToolResultSchema.safeParse(call.value) : undefined;
-    return (
-      local?.success === true &&
+    return local?.success === true &&
       local.data.kind === "blocked" &&
       local.data.blocked.code === "outcome_unknown"
-    );
+      ? [Array.isArray(value) ? `call ${index + 1} of ${calls.length} (${call.path})` : call.path]
+      : [];
   });
+  return lost.length
+    ? `No answer came back from ${lost.join(" and ")}, so it may have taken effect.`
+    : undefined;
 }
 
 /** The direct backend envelopes its values before handing them to the engine. */

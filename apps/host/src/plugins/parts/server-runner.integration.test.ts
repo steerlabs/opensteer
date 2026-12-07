@@ -530,7 +530,7 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
   const executions = () =>
     db
       .selectFrom("pluginExecutions")
-      .select(["id", "state", "result", "contactLostAt", "connectionId"])
+      .select(["id", "state", "result", "reason", "contactLostAt", "connectionId"])
       .orderBy("createdAt")
       .execute();
 
@@ -564,8 +564,16 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
       .where("operationKey", "=", batch.operationKey)
       .execute(),
   ).toEqual([{ id: operationId, state: "unknown", effect: "write" }]);
+  // The execution keeps no result, and says which call of the batch lost its answer.
   expect(await executions()).toMatchObject([
-    { state: "interrupted", result: null, connectionId: agent.id },
+    {
+      state: "interrupted",
+      result: null,
+      reason: expect.stringMatching(
+        /^No answer came back from call 2 of 2 \(.*write_without_reply\), so it may have taken effect\.$/u,
+      ),
+      connectionId: agent.id,
+    },
   ]);
   expect((await agent.call("plugin_call", batch)).structuredContent).toEqual(
     outcome.structuredContent,
