@@ -6,6 +6,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
+import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
@@ -18,8 +19,6 @@ import {
   liveAgentConnection,
   reachesTarget,
 } from "./resource-access.js";
-import { IntegrationPlatformStore } from "./integration-platform-store.js";
-import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
 
@@ -225,47 +224,28 @@ describeStore("an execution resolves to a known owner, an agent connection, or n
   });
 });
 
-/** A local MCP server a computer runs, as the Home stores one. */
+/** A migrated Runner server retains its transport ID beside the canonical plugin ID. */
 async function seedLocalServer(
   database: Parameters<typeof seedDevice>[0],
   runnerId: RunnerId,
   ownerId: UserId,
 ) {
   const serverId = createIntegrationId("server");
-  await new IntegrationPlatformStore(database).install({
-    actorUserId: ownerId,
-    requestId: "covered-server",
-    installation: {
-      id: createIntegrationId("installation"),
-      name: `server-${crypto.randomUUID()}`,
-      title: "DNS",
-      description: "",
-      sourceKind: "plugin",
-      trust: "administrator-approved",
-      manifest: {},
-      provenance: {},
-      status: "active",
-      version: null,
-    },
-    servers: [
-      {
-        id: serverId,
-        name: "dns",
-        transport: {
-          type: "runner",
-          runnerId,
-          launch: { type: "stdio", command: "node", args: [], cwd: "/tmp", env: {} },
-        },
-        connectionRequirement: { kind: "none" },
-        status: "active",
-        statusDetail: null,
-        catalog: { definitions: {}, tools: [] },
-      },
-    ],
+  const pluginId = `app_${crypto.randomUUID()}`;
+  await database.transaction().execute(async (tx) => {
+    await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+      values (${pluginId}, ${ownerId}, 'DNS', '{"origin":"package"}', 1, 1, now(), now())`.execute(
+      tx,
+    );
+    await sql`insert into plugin_versions (plugin_id, version, server, created_at)
+      values (${pluginId}, 1, jsonb_build_object(
+        'kind', 'launch', 'transportId', ${serverId}::text,
+        'launch', '{"type":"stdio","command":"node","args":[],"cwd":"/tmp","env":{},"secrets":[]}'::jsonb
+      ), now())`.execute(tx);
+    await sql`insert into plugin_servers (plugin_id, computer_id, version, desired_state)
+      values (${pluginId}, ${runnerId}, 1, 'running')`.execute(tx);
   });
-  const pluginId = await new PluginRegistryStore(database).localServerId(serverId);
-  expect(pluginId).not.toBeNull();
-  return { pluginId: pluginId!, serverId };
+  return { pluginId, serverId };
 }
 
 describeStore("a grant's covering resources", (it) => {

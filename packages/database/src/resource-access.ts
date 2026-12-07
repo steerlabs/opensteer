@@ -59,6 +59,7 @@ import {
   type EffectClass,
 } from "@opensteer/protocol/command-table";
 import { sql, type Kysely, type RawBuilder } from "kysely";
+import type { PluginServerDescriptor } from "./plugin-server-store.js";
 import type { BridgeSenders, DatabaseSchema } from "./schema.js";
 import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
@@ -162,13 +163,13 @@ export function grantCoverage(
       select entry->'target'->>'pluginId', entry->>'access' = 'read-write'
       from named where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
     ), server_parts as (
-      select plugin.id, coalesce(version.server->>'backendServerId', plugin.id) as transport_id,
+      select plugin.id, coalesce(version.server->>'transportId', plugin.id) as transport_id,
         case when bool_or(reached.writes) then 'read-write' else 'read' end as access
       from reached_servers reached join plugins plugin on plugin.id = reached.plugin_id
       join plugin_servers placement on placement.plugin_id = plugin.id and placement.version = plugin.active_version
       join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
-      where plugin.owner_id = ${ownerUserId} and not plugin.deleting and not plugin.source ? 'serverPreparation'
-        and (version.server->>'kind' in ('stdio', 'attach') or version.server->'spec'->>'mcpPath' is not null)
+      where plugin.owner_id = ${ownerUserId} and not plugin.deleting
+        and (version.server->>'kind' in ('launch', 'attach') or version.server->'spec'->>'mcpPath' is not null)
       group by plugin.id, transport_id
     )
     select jsonb_build_object(
@@ -2477,43 +2478,24 @@ async function commandReach(
     }
     if (readsHomeFiles && (await admitPluginHomeSource(database, execution)).answer === "not_found")
       return outOfReach;
-    const plugins = command.pluginId
-      ? await database
-          .selectFrom("plugins")
-          .leftJoin("pluginServers as placement", "placement.pluginId", "plugins.id")
-          .select(["plugins.id", "plugins.originConnectionId", "placement.computerId"])
-          .where("plugins.id", "=", command.pluginId)
-          .where("plugins.ownerId", "=", owner)
-          .where("plugins.deleting", "=", false)
-          .where(sql<boolean>`not plugins.source ? 'serverPreparation'`)
-          .execute()
-      : command.parts.sandbox || !part || part.kind === "start"
-        ? []
-        : await database
-            .selectFrom("plugins as plugin")
-            .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
-            .select(["plugin.id", "plugin.originConnectionId", "placement.computerId"])
-            .where(
-              sql<boolean>`plugin.source ? 'packageId'
-              and not plugin.source ? 'serverPreparation'
-              and coalesce(plugin.source->>'packageName', plugin.name) = ${command.name}`,
-            )
-            .where("plugin.ownerId", "=", owner)
-            .where("plugin.deleting", "=", false)
-            .execute();
-    if (command.pluginId && plugins.length === 0) return outOfReach;
-    for (const plugin of plugins) {
-      if (
-        !plugin.id ||
-        !(await reachesPluginForWrite(database, execution, plugin.id, plugin.computerId))
-      )
-        return outOfReach;
-    }
+    if (!command.pluginId) return { ...inReach, ownLineage: true };
+    const plugin = await database
+      .selectFrom("plugins")
+      .leftJoin("pluginServers as placement", "placement.pluginId", "plugins.id")
+      .select(["plugins.id", "plugins.originConnectionId", "placement.computerId"])
+      .where("plugins.id", "=", command.pluginId)
+      .where("plugins.ownerId", "=", owner)
+      .where("plugins.deleting", "=", false)
+      .where("plugins.activeVersion", "is not", null)
+      .executeTakeFirst();
+    if (
+      !plugin ||
+      !(await reachesPluginForWrite(database, execution, plugin.id, plugin.computerId))
+    )
+      return outOfReach;
     return {
       ...inReach,
-      ownLineage: plugins.every(
-        (plugin) => plugin.originConnectionId === (connection?.agentConnectionId ?? null),
-      ),
+      ownLineage: plugin.originConnectionId === (connection?.agentConnectionId ?? null),
     };
   }
   // Renaming a plugin or sharing its page changes it, ending a share too: a grant that only
@@ -2534,10 +2516,9 @@ async function commandReach(
     command.type === "plugins.hosted.cancel" ||
     command.type === "plugins.hosted.remove"
   ) {
-    // A plugin's cloud copy: only an app-backed plugin of its own (never a server component of
-    // another) has one. Deploying or removing it writes the plugin, whatever its lineage; lineage
-    // only decides whether the `lineage` face asks. Cancelling narrows, as stopping a server does:
-    // its own lineage still in its grant may, or a grant that writes the plugin.
+    // Deploying or removing the cloud copy writes the plugin. Lineage decides whether the
+    // `lineage` face asks. Cancelling narrows: its own lineage still in its grant may cancel,
+    // as may a grant that writes the plugin.
     const plugin = await database
       .selectFrom("plugins as plugin")
       .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
@@ -2550,9 +2531,7 @@ async function commandReach(
       .where("plugin.id", "=", command.pluginId)
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)
-      .where(
-        sql<boolean>`plugin.source->>'kind' = 'app' and not plugin.source ? 'serverPreparation'`,
-      )
+      .where("plugin.activeVersion", "is not", null)
       .executeTakeFirst();
     if (!plugin) return outOfReach;
     const ownLineage = plugin.originConnectionId === (connection?.agentConnectionId ?? null);
@@ -2588,14 +2567,15 @@ async function commandReach(
         ? (
             await database
               .selectFrom("pluginVersions")
-              .select("server")
+              .select(sql<PluginServerDescriptor | null>`server`.as("server"))
               .where("pluginId", "=", plugin.id)
               .where("version", "=", version)
+              .where("pageSource", "=", "server")
               .executeTakeFirst()
           )?.server
         : null;
       if (
-        server?.kind === "http" &&
+        server?.kind === "start" &&
         !server.spec.sourceOnTarget &&
         !server.spec.snapshotDigest &&
         (await admitPluginHomeSource(database, execution)).answer === "not_found"
@@ -2649,8 +2629,9 @@ async function commandReach(
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "placement.version"),
       )
-      .select(["placement.computerId", "plugin.originConnectionId", "version.server"])
-      .where(sql<boolean>`not plugin.source ? 'serverPreparation'`)
+      .select(["placement.computerId", "plugin.originConnectionId"])
+      .select(sql<PluginServerDescriptor | null>`version.server`.as("server"))
+      .where("plugin.activeVersion", "is not", null)
       .where("plugin.id", "=", pluginId)
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)
@@ -2673,7 +2654,7 @@ async function commandReach(
       if (
         command.type === "plugins.server.place" &&
         target !== placement.computerId &&
-        placement.server?.kind === "http" &&
+        placement.server?.kind === "start" &&
         !placement.server.spec.sourceOnTarget &&
         !placement.server.spec.snapshotDigest &&
         (await admitPluginHomeSource(database, execution)).answer === "not_found"
