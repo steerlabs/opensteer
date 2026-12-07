@@ -131,18 +131,17 @@ export class SavedLoginService {
     if (!this.#passwords.requestForSession) return unavailable(site, "unsupported");
     if (!(await input.scope.authorized(input.scope.tabGeneration)))
       return unavailable(site, "stopped");
-    // Before the person answers, a connected agent sees the same whether or not this Mac has a
-    // login or card for the site: with none, the person is not asked something that cannot
-    // succeed, and the call waits as an unanswered approval does until its deadline ends it.
+    // The person is asked whether or not this Mac has a login or card for the site, so a
+    // connected agent cannot tell which: the Mac's card says when nothing is saved, and Not now
+    // answers the agent exactly as it does for a saved one.
     if (input.credential === "card") {
       const available = await this.#passwords.probeCard(input.ownerId, vaultRunnerId);
-      if (available === "no-card") return asIfUnanswered(input.scope.signal);
-      if (available !== "has-card")
+      if (available !== "has-card" && available !== "no-card")
         return { status: "unavailable" as const, site, reason: available };
     } else {
       const available = await this.#passwords.probe(input.ownerId, vaultRunnerId, site);
-      if (available === "no-login") return asIfUnanswered(input.scope.signal);
-      if (available !== "has-login") return unavailable(site, availabilityReason(available));
+      if (available !== "has-login" && available !== "no-login")
+        return unavailable(site, availabilityReason(available));
     }
     return this.#passwords.requestForSession({
       ...(input.credential === "card" ? { credential: "card" as const } : {}),
@@ -397,15 +396,6 @@ export class SavedLoginService {
 function browserVault(target: BrowserSignInTarget, credential: "login" | "card"): RunnerId | null {
   const fills = credential === "card" ? target.cardFill === true : target.signIn;
   return fills && target.computer ? target.computer.runnerId : null;
-}
-
-/** Ends exactly as a sign-in left unanswered does: when the operation's own signal aborts. */
-async function asIfUnanswered(signal: AbortSignal): Promise<never> {
-  signal.throwIfAborted();
-  await new Promise<void>((resolve) =>
-    signal.addEventListener("abort", () => resolve(), { once: true }),
-  );
-  return signal.throwIfAborted() as never;
 }
 
 function offerKey(threadId: ThreadId, vaultRunnerId: RunnerId | null, site: string): string {

@@ -168,6 +168,54 @@ describe("desktop-lifetime Passwords authority", () => {
     expect(await f.seal()).toMatchObject({ type: "login.seal.result", status: "sealed" });
   });
 
+  it("asks the person with nothing saved when every sign-in asks, and ends at once otherwise", async () => {
+    const asked = fixture();
+    const nothingSaved = {
+      decision: { decision: "approve" as const, accounts: [] },
+      lifetime: new AbortController().signal,
+    };
+    vi.mocked(asked.broker.request).mockResolvedValueOnce(nothingSaved);
+    await asked.authority.control({ ...asked.command, alwaysAsk: true }, asked.emit);
+    await vi.waitFor(() =>
+      expect(asked.events).toContainEqual({
+        type: "login.needs",
+        operationId: asked.operationId,
+        need: "approval",
+      }),
+    );
+    expect(
+      await asked.authority.control(
+        { type: "login.get", operationId: asked.operationId },
+        asked.emit,
+      ),
+    ).toEqual({
+      type: "login.get.result",
+      card: { stage: "approval", accounts: [], permissionVersion: 6 },
+    });
+    expect(asked.events.some((event) => event.type === "login.result")).toBe(false);
+    await asked.authority.control(
+      { type: "login.cancel", operationId: asked.operationId, reason: "declined" },
+      asked.emit,
+    );
+    expect(asked.events.at(-1)).toEqual({
+      type: "login.needs",
+      operationId: asked.operationId,
+      need: null,
+    });
+
+    const remembered = fixture();
+    vi.mocked(remembered.broker.request).mockResolvedValueOnce(nothingSaved);
+    await remembered.authority.control(remembered.command, remembered.emit);
+    await vi.waitFor(() =>
+      expect(remembered.events).toContainEqual({
+        type: "login.result",
+        operationId: remembered.operationId,
+        outcome: { kind: "unavailable", reason: "no-saved-login" },
+      }),
+    );
+    expect(remembered.events.some((event) => event.type === "login.needs")).toBe(false);
+  });
+
   it("caps sealing at the lease, act deadline and the desktop clock's lifetime cap", async () => {
     const f = fixture();
     await f.authorize();

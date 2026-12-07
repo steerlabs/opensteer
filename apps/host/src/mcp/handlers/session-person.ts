@@ -112,106 +112,99 @@ export class SessionPersonTools {
         }
       : null;
     const tool = credential === "login" ? "saved_login_request" : "card_request";
-    // Whether the person was asked is not the agent's to see: a site with no saved login or card
-    // waits without a Request, and the two must read the same.
-    const withoutRequest = <Outcome extends { readonly status: string }>(outcome: Outcome) =>
-      outcome.status === "pending" ? { ...outcome, requestId: null } : outcome;
     return directResult(
-      withoutRequest(
-        await this.#options.sessions.run<CredentialResult>({
-          ownerUserId: caller.userId,
-          agentConnectionId: caller.connectionId,
-          taskId: session?.threadId,
-          operationKey,
-          tool,
-          input,
-          target: {
-            grant: { kind: "browser-profile", profileId },
-            name: target.profileName ?? "Browser profile",
-            device,
-          },
-          targetGeneration: String(tab.generation),
-          effect: "read",
-          calls: JSON.stringify({ tool, tabId, site: input.site }),
-          reason: input.reason,
-          passwordsApproval: true,
-          timeoutMs: 15 * 60_000,
-          replay: async (row) => {
-            const ready = await this.#options.logins.replaySessionCredential(row.id);
-            if (ready) return ready;
-            const status = row.resultSummary?.status;
-            const reason =
-              typeof row.resultSummary?.reason === "string" ? row.resultSummary.reason : undefined;
-            return {
-              ...(credential === "login"
-                ? { loginStatus: status === "declined" ? status : "unavailable" }
-                : { cardStatus: status === "declined" ? status : "unavailable" }),
-              ...(status === "ready" ? { reason: "expired" } : reason ? { reason } : {}),
-            };
-          },
-          execute: async (context) => {
-            await context.recheck();
-            const authorized = async (expectedGeneration: number) => {
-              try {
-                const execution = await this.#options.store.admitExecution({
-                  ownerUserId: caller.userId,
-                  subject: { kind: "binding", bindingId: context.bindingId },
-                });
-                if (execution.agentConnection?.grantRevision !== context.grantRevision)
-                  return false;
-                const live = await this.#options.browser.signInTarget({
-                  ownerId: caller.userId,
-                  agentBindingId: context.bindingId,
-                  tabId,
-                  sessionId: target.sessionId,
-                });
-                return (
-                  live?.live === true &&
-                  live.profileId === profileId &&
-                  live.tabGeneration === expectedGeneration &&
-                  matchesSite(live.tabUrl, site)
-                );
-              } catch {
-                return false;
-              }
-            };
-            const result = await this.#options.logins.useSessionCredential({
-              credential,
-              target,
-              ownerId: caller.userId,
-              taskId: context.taskId,
-              reason: input.reason,
-              site: input.site,
-              scope: {
-                bindingId: context.bindingId,
-                sessionId: context.sessionId,
-                operationId: context.operationId,
-                grantRevision: context.grantRevision,
-                profileId,
-                tabGeneration: tab.generation,
-                signal: context.signal,
-                authorized,
-              },
-            });
-            if (result.status === "ready") {
-              if (!(await authorized(tab.generation))) throw tabRefusal();
-              return "loginRef" in result
-                ? { loginStatus: "ready" as const, loginRef: result.loginRef }
-                : { cardStatus: "ready" as const, cardRef: result.cardRef };
+      await this.#options.sessions.run<CredentialResult>({
+        ownerUserId: caller.userId,
+        agentConnectionId: caller.connectionId,
+        taskId: session?.threadId,
+        operationKey,
+        tool,
+        input,
+        target: {
+          grant: { kind: "browser-profile", profileId },
+          name: target.profileName ?? "Browser profile",
+          device,
+        },
+        targetGeneration: String(tab.generation),
+        effect: "read",
+        calls: JSON.stringify({ tool, tabId, site: input.site }),
+        reason: input.reason,
+        passwordsApproval: true,
+        timeoutMs: 15 * 60_000,
+        replay: async (row) => {
+          const ready = await this.#options.logins.replaySessionCredential(row.id);
+          if (ready) return ready;
+          const status = row.resultSummary?.status;
+          const reason =
+            typeof row.resultSummary?.reason === "string" ? row.resultSummary.reason : undefined;
+          return {
+            ...(credential === "login"
+              ? { loginStatus: status === "declined" ? status : "unavailable" }
+              : { cardStatus: status === "declined" ? status : "unavailable" }),
+            ...(status === "ready" ? { reason: "expired" } : reason ? { reason } : {}),
+          };
+        },
+        execute: async (context) => {
+          await context.recheck();
+          const authorized = async (expectedGeneration: number) => {
+            try {
+              const execution = await this.#options.store.admitExecution({
+                ownerUserId: caller.userId,
+                subject: { kind: "binding", bindingId: context.bindingId },
+              });
+              if (execution.agentConnection?.grantRevision !== context.grantRevision) return false;
+              const live = await this.#options.browser.signInTarget({
+                ownerId: caller.userId,
+                agentBindingId: context.bindingId,
+                tabId,
+                sessionId: target.sessionId,
+              });
+              return (
+                live?.live === true &&
+                live.profileId === profileId &&
+                live.tabGeneration === expectedGeneration &&
+                matchesSite(live.tabUrl, site)
+              );
+            } catch {
+              return false;
             }
-            return {
-              ...(credential === "login"
-                ? { loginStatus: result.status }
-                : { cardStatus: result.status }),
-              ...("reason" in result ? { reason: result.reason } : {}),
-            };
-          },
-          summarize: (result) => ({
-            status: result.loginStatus ?? result.cardStatus,
-            ...(result.reason ? { reason: result.reason } : {}),
-          }),
+          };
+          const result = await this.#options.logins.useSessionCredential({
+            credential,
+            target,
+            ownerId: caller.userId,
+            taskId: context.taskId,
+            reason: input.reason,
+            site: input.site,
+            scope: {
+              bindingId: context.bindingId,
+              sessionId: context.sessionId,
+              operationId: context.operationId,
+              grantRevision: context.grantRevision,
+              profileId,
+              tabGeneration: tab.generation,
+              signal: context.signal,
+              authorized,
+            },
+          });
+          if (result.status === "ready") {
+            if (!(await authorized(tab.generation))) throw tabRefusal();
+            return "loginRef" in result
+              ? { loginStatus: "ready" as const, loginRef: result.loginRef }
+              : { cardStatus: "ready" as const, cardRef: result.cardRef };
+          }
+          return {
+            ...(credential === "login"
+              ? { loginStatus: result.status }
+              : { cardStatus: result.status }),
+            ...("reason" in result ? { reason: result.reason } : {}),
+          };
+        },
+        summarize: (result) => ({
+          status: result.loginStatus ?? result.cardStatus,
+          ...(result.reason ? { reason: result.reason } : {}),
         }),
-      ),
+      }),
     );
   }
 
