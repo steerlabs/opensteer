@@ -890,6 +890,7 @@ export class DeploymentAccessService {
     )
       throw new DeploymentAccessRefusal(homeGoneSentence(this.#nameOf(deploymentId)));
     const local = standing.here === "unlinked" ? this.#local : null;
+    const who = accountIdentity(this.#account);
     const deployment = this.#catalog.deployments.find(({ id }) => id === deploymentId);
     const openable =
       deployment !== undefined &&
@@ -898,6 +899,17 @@ export class DeploymentAccessService {
     // Opened first: a failure here throws with this Mac's own Opensteer untouched.
     if (openable) await this.#select(deploymentId);
     if (local) {
+      // Opening it took a while: retire nothing unless the account, this Mac's Opensteer and its
+      // standing are still the ones checked above. Another account, or none, never retires it.
+      const now = accountIdentity(this.#account);
+      if (
+        !who ||
+        !now ||
+        !sameIdentity(who, now) ||
+        this.#local?.deploymentId !== local.deploymentId ||
+        mainComputerStanding(this.#mainComputerFacts()).here !== "unlinked"
+      )
+        throw operationUnavailable("addThisMac");
       // Marked before it stops, so a crash partway still never starts it again.
       await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), retired: true });
       await port.park();

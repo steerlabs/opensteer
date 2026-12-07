@@ -3720,6 +3720,27 @@ describe("the main computer", () => {
       mac.service.dispose();
     });
 
+    it("retires nothing when another account signs in while the account's Opensteer opens", async () => {
+      const cloud = owned();
+      const mac = mainComputer({ deployments: [cloud] });
+      await mac.start();
+      const opening = deferred<void>();
+      const select = mac.fixture.select.getMockImplementation();
+      mac.fixture.select.mockImplementationOnce(async (deploymentId: string) => {
+        await opening.promise;
+        return select!(deploymentId);
+      });
+      const adding = mac.service.addThisMac(cloud.id);
+      await vi.waitFor(() => expect(mac.fixture.select).toHaveBeenCalledWith(cloud.id));
+      mac.fixture.emitAccount(signedInAccount(bea));
+      opening.resolve();
+      await expect(adding).rejects.toThrow();
+      expect(mac.storedMarks()).toBeNull();
+      expect(mac.port.marks.write).not.toHaveBeenCalled();
+      expect(mac.port.park).not.toHaveBeenCalled();
+      mac.service.dispose();
+    });
+
     it("retires this Mac's Opensteer for the account's one asleep, which opens once it answers", async () => {
       const cloud = owned({ connect: { livenessExpiresAt: null } });
       const mac = mainComputer({ deployments: [cloud] });
