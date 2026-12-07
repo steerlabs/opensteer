@@ -1906,6 +1906,105 @@ describe("ReconnectingHostConnection reconnect timers", () => {
     }
   });
 
+  it("says when it waits for its owner to sign in on it again, and keeps trying", async () => {
+    const environmentId = createId("environment");
+    const runnerId = createId("runner");
+    const server = createServer();
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const address = server.address() as AddressInfo;
+    const webSockets = new WebSocketServer({ path: "/internal/v1/runners", server });
+    let attempts = 0;
+    webSockets.on("connection", (socket) => {
+      attempts += 1;
+      // A restore refuses it until a session is bound with its key; then it is removed, which
+      // ends this test's loop.
+      if (attempts > 1) {
+        socket.close(4010, "Runner identity was revoked");
+        return;
+      }
+      socket.send(
+        JSON.stringify({
+          challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
+          expiresAt: new Date(Date.now() + 30_000).toISOString(),
+          hostSessionId: randomUUID(),
+          nonce: randomUUID(),
+          proofFormatVersion: 2,
+          runEventsVersion: 2,
+          type: "host.challenge",
+        }),
+      );
+      socket.once("message", () => {
+        socket.send(
+          JSON.stringify({
+            error: {
+              code: "forbidden",
+              message: "Opensteer was restored from a backup.",
+              reason: "runner-sign-in-required",
+              retryable: false,
+            },
+            type: "host.error",
+          }),
+        );
+        socket.close(4003, "Runner refused");
+      });
+    });
+    const pair = generateKeyPairSync("ed25519");
+    const identity = {
+      createdAt: new Date().toISOString(),
+      environmentId,
+      lastConnectionGeneration: 3,
+      privateKey: pair.privateKey,
+      publicKey: pair.publicKey,
+      publicKeyPem: pair.publicKey.export({ format: "pem", type: "spki" }).toString(),
+      runnerId,
+      version: 3 as const,
+    };
+    let signInRequired = 0;
+    const connection = new ReconnectingHostConnection({
+      bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+      config: {
+        browserBridge: undefined,
+        dataDirectory: "/tmp/opensteer-sign-in-required-test",
+        deploymentShape: { kind: "personal" },
+        environmentId,
+        hostUrl: new URL(`http://127.0.0.1:${address.port}`),
+        maxConcurrentTriggerPrograms: 4,
+        mode: "development",
+        modules: ["shell"],
+        name: "Restored Mac",
+        nodeExecutable: process.execPath,
+        runnerId,
+        runnerKind: "local",
+      } as unknown as RunnerConfig,
+      identity,
+      identityStore: { acceptHostConnection: async () => identity },
+      logger: { error: () => undefined, info: () => undefined },
+      onSignInRequired: () => {
+        signInRequired += 1;
+      },
+      runtimeVersion: "test",
+      shellModule: {
+        descriptor: {
+          hostPublicKey:
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+          platform: "darwin",
+        },
+        helperBinary: process.execPath,
+        hostKeyPath: "/runner/shell_host_ed25519",
+      },
+    });
+    try {
+      await connection.run(new AbortController().signal);
+      expect(signInRequired).toBe(1);
+      expect(attempts).toBe(2);
+    } finally {
+      connection.close();
+      for (const client of webSockets.clients) client.terminate();
+      await new Promise<void>((resolvePromise) => webSockets.close(() => resolvePromise()));
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    }
+  });
+
   it("reports settings.json in the Agent home its welcome names before it attaches", async () => {
     const agentHome = await realpath(await mkdtemp(join(tmpdir(), "opensteer-settings-attach-")));
     const settings = { backgroundModels: { naming: [{ engine: "codex" }] } };

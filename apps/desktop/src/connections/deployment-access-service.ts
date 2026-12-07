@@ -550,7 +550,10 @@ export class DeploymentAccessService {
    * isn't the main computer, signed in, with the account's list read.
    */
   #standing(): MainComputerStanding {
-    const standing = mainComputerStanding(this.#mainComputerFacts());
+    const found = mainComputerStanding(this.#mainComputerFacts());
+    const elsewhereId = found.elsewhere?.deploymentId ?? null;
+    const standing =
+      elsewhereId !== null && this.#joined.has(elsewhereId) ? { ...found, joined: true } : found;
     const moves = this.#ports.moves;
     if (!moves) return standing;
     const move = moves.move() ?? null;

@@ -1633,6 +1633,9 @@ async function runDesktop(
     },
     opened: () => {
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
+      void settleDeviceBecameMain().catch((error: unknown) =>
+        reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
+      );
     },
     log: reportNonFatal,
   });
@@ -1647,6 +1650,21 @@ async function runDesktop(
     await personal.retireMoved(home);
     mainComputerMove.movedAway(lastListed?.mainComputer?.name ?? null);
     await accountDirectoryRefresh.request("app-focus").catch(() => undefined);
+    // The old main computer is an ordinary device of that Opensteer now, with its own key: this
+    // Mac carries on as that device, never added again.
+    if (personalShelf)
+      await localRunner.continueAsDevice({
+        deploymentId: home.deploymentId,
+        identityDirectory: personalShelf.movedRunnerDirectory(home),
+        runnerName: await computerName(),
+      });
+  };
+  /** A Change made this Mac the main computer of an Opensteer it was a device of. */
+  const settleDeviceBecameMain = async () => {
+    // Until a move here finishes, it may still stop and leave this Mac the device it was.
+    if (mainComputerMove.active) return;
+    const manifest = await personalFiles.load();
+    if (manifest) await localRunner.becameMain(manifest.deploymentId, manifest.runnerId);
   };
   onPersonalSuperseded = (home) => {
     void retireMovedHome(home).catch((error: unknown) =>
@@ -1836,7 +1854,11 @@ async function runDesktop(
   });
   void mainComputerMove
     .resume()
-    .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error));
+    .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error))
+    .then(() => settleDeviceBecameMain())
+    .catch((error: unknown) =>
+      reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
+    );
   if (
     process.platform === "darwin" &&
     loaded.config.mode !== "test" &&

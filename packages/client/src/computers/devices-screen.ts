@@ -179,6 +179,9 @@ export function deviceScreenRow(
       detail: deviceWords("devices.status.needsUpdate", { device: machine.name }),
       tone: "attention",
     };
+  // Opensteer was restored from a backup: it comes back once its owner signs in on it again.
+  if (machine.signInRequired)
+    return { ...base, detail: deviceWords("devices.status.signInAgain"), tone: "attention" };
   // A Stop on the Device itself says more than its connection; its words are the Mac's.
   const stopped = deviceStoppedLabel(machine, options.now);
   if (stopped) return { ...base, detail: stopped, tone: "waiting" };

@@ -62,6 +62,18 @@ export class PersonalHomeShelf {
     await moveAside(root, `${root}${label}`);
   }
 
+  /** Where the Runner identity of a Home set aside by `setAsideMoved` is. */
+  movedRunnerDirectory(home: {
+    readonly deploymentId: string;
+    readonly hostInstanceId: string;
+  }): string {
+    const paths = desktopDeploymentPaths(this.#dataDirectory, home.deploymentId);
+    return path.join(
+      `${paths.rootDirectory}.moved-${home.hostInstanceId}`,
+      path.relative(paths.rootDirectory, paths.runnerDataDirectory),
+    );
+  }
+
   /** Clears the way for the Home made with `hostInstanceId`, for `deploymentId`. */
   async clearForAdoption(deploymentId: string, hostInstanceId: string): Promise<void> {
     const label = `.before-${hostInstanceId}`;

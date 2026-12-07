@@ -657,3 +657,17 @@ describe("temporary computers on the Devices screen", () => {
     ).toBe(true);
   });
 });
+
+describe("a device a restore keeps out", () => {
+  it("says it needs to sign in again rather than that it is offline", () => {
+    const now = new Date("2026-12-07T12:00:00.000Z");
+    const refused = machine("Work Mac", {
+      allowedModules: ["agents", "shell"],
+      signInRequired: true,
+      status: "offline",
+    });
+    expect(deviceScreenRow(refused, { thisDevice: false, devicesAvailable: true, now })).toEqual(
+      expect.objectContaining({ detail: "Needs to sign in again", tone: "attention" }),
+    );
+  });
+});
