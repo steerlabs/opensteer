@@ -40,6 +40,15 @@ export interface CatalogueRow {
   readonly localUrl: string | null;
 }
 
+/** One activation of a plugin's page: a new version or a rollback is another. */
+export interface PluginPage {
+  readonly name: string;
+  readonly version: number;
+  readonly generation: number;
+  readonly source: NonNullable<PluginInventoryItem["pageSource"]>;
+  readonly state: PluginServerSummaryView["state"];
+}
+
 const cursorSchema = z.object({ scope: z.string(), name: z.string(), id: z.string() });
 const versionKey = (version: PluginVersionView) => String(version.version).padStart(16, "0");
 
@@ -57,7 +66,7 @@ export class PluginCatalogue {
   }
 
   /** One page of the installed list, by name. A cursor from another filter is refused. */
-  async page(
+  async list(
     owner: UserId,
     filter: PluginsInstalledFilter = {},
     cursor?: string,
@@ -91,19 +100,35 @@ export class PluginCatalogue {
   }
 
   /**
-   * A plugin's page as its tab shows it: none when the plugin is Off or its active version has
-   * no page; open unless a server serves the page and is not running.
+   * A plugin's page as the gateway serves it: which activation, which part, and whether a server
+   * behind it runs. Null when the plugin is Off or its active version has no page. One statement.
    */
-  async pageState(owner: UserId, pluginId: string) {
+  async page(owner: UserId, pluginId: string): Promise<PluginPage | null> {
     const { items } = await this.#options.plugins.inventoryPage(owner, {
       pluginIds: [pluginId],
       limit: 1,
     });
     const item = items[0];
     if (!item || item.access === "off" || item.pageSource === null) return null;
-    if (item.pageSource !== "server") return { name: item.name, state: "open" as const };
-    const state = this.#state(item.placement);
-    return { name: item.name, state: state === "running" ? ("open" as const) : state };
+    return {
+      name: item.name,
+      version: item.version,
+      generation: item.activationGeneration,
+      source: item.pageSource,
+      // Static pages and a sandbox's page are always open; a server's page follows the server.
+      state: item.pageSource === "server" ? this.#state(item.placement) : "running",
+    };
+  }
+
+  /** A plugin's page as its tab shows it: open unless a server serves it and is not running. */
+  async pageState(owner: UserId, pluginId: string) {
+    const page = await this.page(owner, pluginId);
+    return (
+      page && {
+        name: page.name,
+        state: page.state === "running" ? ("open" as const) : page.state,
+      }
+    );
   }
 
   /**
