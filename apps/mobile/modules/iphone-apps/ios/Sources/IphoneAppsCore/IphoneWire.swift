@@ -187,9 +187,13 @@ public enum IphoneWire {
       let state = InvokeRules.permissionStatus(permissions[app] ?? .notDetermined, app: app)
       let detail = app == "iphone-location" && state.ready && locationAccuracy == "approximate"
         ? "Approximate location only (Precise Location is off in iPhone Settings)." : state.detail
+      let partial = InvokeRules.partialAccess(permissions[app] ?? .notDetermined, app: app)
       let operations: [[String: Any]] = InvokeRules.operations(app).keys.sorted().map { operation in
-        ["operation": operation, "state": state.ready ? "ready" : "permission-required",
+        var entry: [String: Any] = ["operation": operation, "state": state.ready ? "ready" : "permission-required",
          "detail": detail ?? NSNull(), "remedy": state.remedy ?? NSNull()]
+        // Sent only when iOS shares less than all of the app, so the Home can say so truthfully.
+        if let partial { entry["access"] = partial }
+        return entry
       }
       return ["definitionId": app, "operations": operations]
     }
