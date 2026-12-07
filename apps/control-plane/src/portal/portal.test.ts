@@ -259,6 +259,7 @@ describe("portal Deployment cards", () => {
 
   it("mints the browser grant only after the portal card is posted", async () => {
     const deployment = personalDeployment("ready");
+    const signedInAt = new Date("2026-08-21T11:59:00.000Z");
     const issueSessionGrant = vi.fn(async () => ({
       expiresAt: "2026-08-21T12:02:00.000Z",
       grant: `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`,
@@ -273,6 +274,7 @@ describe("portal Deployment cards", () => {
       portalSessions: {
         read: async () => ({
           accountId,
+          accountSessionCreatedAt: signedInAt,
           accountSessionId: "session-1",
           displayName: "Portal Owner",
           email: "owner@example.test",
@@ -315,6 +317,7 @@ describe("portal Deployment cards", () => {
         portalOrigin: "https://portal.test",
         targetKind: "personal-connect",
       }),
+      signedInAt,
     );
     expect(handoff.headers["cache-control"]).toBe("no-store");
     expect(handoff.headers["referrer-policy"]).toBe("no-referrer");
