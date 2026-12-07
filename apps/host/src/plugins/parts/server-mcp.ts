@@ -24,6 +24,7 @@ import {
   type ExecutionAuthority,
   type DatabaseSchema,
   type PluginAdmission,
+  type PluginServerFence,
   type PluginServerHandoff,
 } from "@opensteer/database";
 import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core/ids";
