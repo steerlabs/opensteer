@@ -1,9 +1,21 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:net";
 import { Header, list } from "tar";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -192,6 +204,47 @@ describe("the plaintext container", () => {
       ),
     ).rejects.toThrow(/EACCES/u);
     expect(output.destroyed).toBe(true);
+  });
+
+  it("archives only what is inside a tree: no symlinked folder, hard link, fifo or socket", async () => {
+    const home = join(root, "home");
+    const outside = join(root, "outside");
+    await mkdir(home);
+    await mkdir(outside);
+    await writeFile(join(outside, "host-private.pem"), "PRIVATE");
+    await writeFile(join(home, "notes.md"), "mine");
+    await symlink(outside, join(home, "elsewhere"));
+    await link(join(outside, "host-private.pem"), join(home, "linked.pem"));
+    execFileSync("mkfifo", [join(home, "pipe")]);
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(join(home, "socket"), resolve));
+    try {
+      await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+      await mkdir(join(root, "spool"));
+      const output = new PassThrough();
+      const archived = buffer(output);
+      const report = await packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      );
+      const archive = await archived;
+      expect(report.skipped.sort()).toEqual([
+        "agent-home/elsewhere",
+        "agent-home/linked.pem",
+        "agent-home/pipe",
+        "agent-home/socket",
+      ]);
+      expect(report.files).toBe(1);
+      expect(gunzipSync(archive).includes(Buffer.from("PRIVATE"))).toBe(false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("never overwrites a file already in a target", async () => {

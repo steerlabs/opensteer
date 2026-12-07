@@ -1,5 +1,5 @@
-import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
+import { constants as fsConstants, existsSync, type Stats } from "node:fs";
+import { lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -155,115 +155,271 @@ async function* handleEntry(
   yield padding(size);
 }
 
+/**
+ * Linux resolves `/proc/self/fd/<fd>/<name>` from the open directory itself, as `openat` does, so
+ * nothing on the way to an entry can be swapped. Elsewhere an entry is reached by its pathname and
+ * every directory on that path is proved afterwards to still be the one this walk opened; a
+ * directory swapped out and back in between two checks is the one race that proof cannot see.
+ */
+const procDirectories = process.platform === "linux" && existsSync("/proc/self/fd");
+
+interface OpenDirectory {
+  readonly path: string;
+  readonly handle: FileHandle;
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly mode: number;
+  readonly mtime: Date;
+  readonly parent: OpenDirectory | undefined;
+}
+
+function entryPath(directory: OpenDirectory, name: string): string {
+  return procDirectories
+    ? `/proc/self/fd/${directory.handle.fd}/${name}`
+    : join(directory.path, name);
+}
+
+async function stillInPlace(directory: OpenDirectory): Promise<boolean> {
+  if (procDirectories) return true;
+  for (let current: OpenDirectory | undefined = directory; current; current = current.parent) {
+    const stat = await lstat(current.path, { bigint: true }).catch(() => null);
+    if (!stat || stat.dev !== current.dev || stat.ino !== current.ino) return false;
+  }
+  return true;
+}
+
+function missing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR";
+}
+
+/** A directory opened without following a symlink; null when it is gone or is not one. */
+async function openDirectory(
+  path: string,
+  displayPath: string,
+  parent: OpenDirectory | undefined,
+): Promise<OpenDirectory | null> {
+  let handle: FileHandle;
+  try {
+    handle = await open(
+      path,
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | noFollowFlag() | fsConstants.O_NONBLOCK,
+    );
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
+  const stat = await handle.stat({ bigint: true });
+  return {
+    path: displayPath,
+    handle,
+    dev: stat.dev,
+    ino: stat.ino,
+    mode: Number(stat.mode),
+    mtime: stat.mtime,
+    parent,
+  };
+}
+
 async function* treeEntries(
   root: ArchiveTreeRoot,
   directory: string,
   spool: string,
   report: ArchiveWriteReport,
 ): AsyncGenerator<Buffer> {
-  const top = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+  const top = await openDirectory(directory, directory, undefined);
   // An archive missing a whole tree would restore without it: refuse to make one.
   if (!top)
     throw new ArchiveFormatError(
       `The ${root} folder ${directory} does not exist, so this Home cannot be exported`,
     );
-  if (!top.isDirectory()) throw new Error(`The ${root} directory is not a directory`);
-  yield header({ path: `${root}/`, type: "Directory", mode: top.mode, size: 0, mtime: top.mtime });
-  yield* walk(root, directory, spool, report);
+  try {
+    yield header({
+      path: `${root}/`,
+      type: "Directory",
+      mode: top.mode,
+      size: 0,
+      mtime: top.mtime,
+    });
+    yield* walk(root, top, spool, report);
+  } finally {
+    await top.handle.close();
+  }
+}
+
+/** A directory that moved while it was archived could now lead anywhere: the export stops. */
+function moved(logical: string): Error {
+  return new Error(`${logical} moved while it was being archived; export again`);
 }
 
 async function* walk(
   logical: string,
-  directory: string,
+  directory: OpenDirectory,
   spool: string,
   report: ArchiveWriteReport,
 ): AsyncGenerator<Buffer> {
-  const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
-    // Removed while a live Home was being archived: it is simply not in this archive.
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
+  const names = await readdir(
+    procDirectories ? `/proc/self/fd/${directory.handle.fd}` : directory.path,
+  );
+  if (!(await stillInPlace(directory))) throw moved(logical);
   for (const name of names.sort()) {
-    const path = join(directory, name);
+    const path = entryPath(directory, name);
     const entry = `${logical}/${name}`;
-    const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
+    const stat = await lstat(path).catch((error: unknown) => {
+      if (missing(error)) return null;
       throw error;
     });
+    // Removed while a live Home was being archived: it is simply not in this archive.
     if (!stat) continue;
     if (stat.isDirectory()) {
-      yield header({ path: `${entry}/`, type: "Directory", mode: stat.mode, size: 0 });
-      yield* walk(entry, path, spool, report);
+      const child = await openDirectory(path, join(directory.path, name), directory);
+      if (!child) {
+        report.skipped.push(entry);
+        continue;
+      }
+      try {
+        if (!(await stillInPlace(child))) throw moved(entry);
+        yield header({ path: `${entry}/`, type: "Directory", mode: child.mode, size: 0 });
+        yield* walk(entry, child, spool, report);
+      } finally {
+        await child.handle.close();
+      }
       continue;
     }
-    if (!stat.isFile()) {
+    // Symlinks, sockets, fifos and devices are never archived, nor a file with another name
+    // somewhere else: a hard link could be to anything on this computer.
+    if (!stat.isFile() || stat.nlink > 1) {
       report.skipped.push(entry);
       continue;
     }
-    yield* fileEntry(entry, path, spool, report);
+    yield* fileEntry(entry, path, directory, spool, report);
   }
 }
 
 async function* fileEntry(
   entry: string,
   path: string,
+  directory: OpenDirectory,
   spool: string,
   report: ArchiveWriteReport,
 ): AsyncGenerator<Buffer> {
-  let source = path;
-  let spooled: string | undefined;
-  const opened = await openRegularFile(path);
-  if (!opened) return;
-  let handle = opened;
+  let handle: FileHandle;
   try {
-    let stat = await handle.stat();
+    handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
+  } catch (error) {
+    if (missing(error)) return;
+    throw error;
+  }
+  let spooled: string | undefined;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink > 1) {
+      report.skipped.push(entry);
+      return;
+    }
+    if (!(await stillInPlace(directory))) throw moved(entry);
     if (stat.size <= inMemoryFileBytes) {
-      // One read of the whole file is one version of it.
-      const bytes = await handle.readFile();
+      const { bytes, version } = await steadily(entry, handle, (size) => readWhole(handle, size));
       report.files += 1;
       report.bytes += bytes.byteLength;
       yield header({
         path: entry,
         type: "File",
-        mode: stat.mode,
+        mode: version.mode,
         size: bytes.byteLength,
-        mtime: stat.mtime,
+        mtime: version.mtime,
       });
       yield bytes;
       yield padding(bytes.byteLength);
       return;
     }
-    await handle.close();
+    // A large file is copied aside from the handle already checked, so what the archive holds
+    // is one version of it, read at one moment.
     spooled = join(spool, `${report.files}-${Date.now()}`);
-    // A clone where the filesystem offers one, so a large file is one version of it.
-    await copyFile(source, spooled, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
-    source = spooled;
-    const reopened = await openRegularFile(source);
-    if (!reopened) throw new Error(`${entry} could not be copied aside`);
-    handle = reopened;
-    stat = await handle.stat();
-    report.files += 1;
-    report.bytes += stat.size;
-    yield* handleEntry(entry, handle, stat.size, stat.mode, stat.mtime);
+    const target = spooled;
+    const { version } = await steadily(entry, handle, async (size) => {
+      await rm(target, { force: true });
+      await copyHandle(handle, size, target);
+      return null;
+    });
+    const copy = await open(spooled, fsConstants.O_RDONLY | noFollowFlag());
+    try {
+      const size = (await copy.stat()).size;
+      report.files += 1;
+      report.bytes += size;
+      yield* handleEntry(entry, copy, size, version.mode, version.mtime);
+    } finally {
+      await copy.close();
+    }
   } finally {
     await handle.close().catch(() => undefined);
     if (spooled) await rm(spooled, { force: true });
   }
 }
 
-async function openRegularFile(path: string): Promise<FileHandle | null> {
+/** Reads `read` until the file is the same before and after it, a few times at most. */
+async function steadily<Value>(
+  entry: string,
+  handle: FileHandle,
+  read: (size: number) => Promise<Value>,
+): Promise<{ readonly bytes: Value; readonly version: Stats }> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const before = await handle.stat();
+    const bytes = await read(before.size);
+    const after = await handle.stat();
+    if (
+      after.size === before.size &&
+      after.mtimeMs === before.mtimeMs &&
+      after.ctimeMs === before.ctimeMs
+    )
+      return { bytes, version: after };
+  }
+  throw new Error(`${entry} kept changing while it was being archived; export again`);
+}
+
+/** Exactly `size` bytes from the start of `handle`, refusing a file that shrank under it. */
+async function readWhole(handle: FileHandle, size: number): Promise<Buffer> {
+  const bytes = Buffer.alloc(size);
+  let offset = 0;
+  while (offset < size) {
+    const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return bytes.subarray(0, offset);
+}
+
+async function copyHandle(handle: FileHandle, size: number, target: string): Promise<void> {
+  const output = await open(
+    target,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
+    0o600,
+  );
   try {
-    const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
-    if ((await handle.stat()).isFile()) return handle;
-    await handle.close();
-    return null;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ELOOP") return null;
-    throw error;
+    const buffer = Buffer.alloc(Math.min(1024 * 1024, Math.max(size, 1)));
+    let position = 0;
+    while (position < size) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        0,
+        Math.min(buffer.length, size - position),
+        position,
+      );
+      if (bytesRead === 0) break;
+      await writeAll(output, buffer.subarray(0, bytesRead));
+      position += bytesRead;
+    }
+  } finally {
+    await output.close();
+  }
+}
+
+/** Writes all of `bytes`: one `write` may take fewer. */
+async function writeAll(handle: FileHandle, bytes: Buffer): Promise<void> {
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset);
+    offset += bytesWritten;
   }
 }
 
