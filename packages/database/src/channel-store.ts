@@ -50,6 +50,11 @@ import {
   revokeChannelConnectionsInTransaction,
 } from "./channel-deliveries.js";
 import type {} from "./run-grants.js";
+import {
+  assertHomeMayStartWork,
+  assertHomeTakesInMessages,
+  homeWorkHeldAtClaim,
+} from "./resource-access.js";
 
 export interface CreateChannelConnectionInput {
   readonly account: {
@@ -704,6 +709,9 @@ export class ChannelStore {
   }> {
     const event = NormalizedChannelEventSchema.parse(eventInput);
     return commitPersonalMutation(this.#database, async (transaction, mutation) => {
+      // Sealed for a move, or moved: refused before it is kept, so the provider, never told it
+      // arrived, gives it to the computer Opensteer runs on next. Held shared so a seal waits.
+      await assertHomeTakesInMessages(transaction);
       const account = await transaction
         .selectFrom("channelAccounts")
         .innerJoin(
@@ -1035,6 +1043,9 @@ export class ChannelStore {
    */
   async claimDelivery(workerId: string, leaseMs = 30_000): Promise<ClaimedDeliveryRecord | null> {
     return commitPersonalMutation(this.#database, async (transaction) => {
+      // While this Home may not start work (sealed for a move, or waiting for its lease) nothing
+      // leaves it: every reply waits, unclaimed, for when it may.
+      if (await homeWorkHeldAtClaim(transaction)) return null;
       const now = new Date();
       await transaction
         .updateTable("bridgeDeliveries")
@@ -1188,12 +1199,31 @@ export class ChannelStore {
    */
   async startDeliveryAttempt(deliveryId: ChannelDeliveryId, claimToken: string): Promise<void> {
     const withdrawn = await commitPersonalMutation(this.#database, async (transaction) => {
+      // Sealed or waiting for the lease since it was claimed: it goes back to wait, unsent.
+      const held = await homeWorkHeldAtClaim(transaction);
       const delivery = await transaction
         .selectFrom("bridgeDeliveries")
         .select(["accountId", "bridgeId"])
         .where("id", "=", deliveryId)
         .executeTakeFirst();
       if (!delivery) throw staleClaim("delivery");
+      if (held) {
+        const back = await transaction
+          .updateTable("bridgeDeliveries")
+          .set({
+            claimExpiresAt: null,
+            claimOwner: null,
+            claimTokenHash: null,
+            status: "pending",
+            updatedAt: new Date(),
+          })
+          .where("id", "=", deliveryId)
+          .where("status", "=", "leased")
+          .where("claimTokenHash", "=", digest(claimToken))
+          .executeTakeFirst();
+        if (back.numUpdatedRows !== 1n) throw staleClaim("delivery");
+        return "held" as const;
+      }
       // Disconnect holds this row for update: once it commits, nothing more starts.
       const bridge = await transaction
         .selectFrom("agentConnections")
@@ -1239,6 +1269,7 @@ export class ChannelStore {
       if (result.numUpdatedRows !== 1n) throw staleClaim("delivery");
       return false;
     });
+    if (withdrawn === "held") await assertHomeMayStartWork(this.#database);
     if (withdrawn) {
       throw new OpensteerError({
         code: "conflict",

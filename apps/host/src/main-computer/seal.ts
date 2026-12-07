@@ -43,7 +43,8 @@ function busy(work: HomeWorkInFlight, commandsRunning: number): boolean {
     work.runs.length > 0 ||
     work.runningOccurrences > 0 ||
     work.dispatchedCommands > 0 ||
-    work.openOperations > 0
+    work.openOperations > 0 ||
+    work.activeDeliveries > 0
   );
 }
 

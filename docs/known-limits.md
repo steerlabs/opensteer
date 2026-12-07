@@ -152,6 +152,10 @@
   it was the automatic move to a bought Cloud Computer, and otherwise waits for the person to start
   it again. One made after the other computer already began adopting the backup reaches only the
   old computer: do it again on the new one.
+- **Chats wait while Opensteer moves or is paused.** No reply leaves while Opensteer is moving or
+  can't reach the account; it is sent when Opensteer continues, or by the new computer. A message
+  sent to a chat during a move is left with the chat's provider, which hands it to the computer
+  Opensteer runs on next, for as long as that provider keeps an undelivered message.
 - **A move does not catch up schedules.** A run due before the archive was made does not fire on
   the new computer; the automation continues from its next time and says once what it skipped.
 - **Restoring a backup loses the work after it, and runs nothing twice.** The old computer kept

@@ -93,7 +93,13 @@ describe("SealedHomeCommands", () => {
       inFlight: async () => {
         polls += 1;
         if (polls === 2) finish();
-        return { runs: [], runningOccurrences: 0, dispatchedCommands: 0, openOperations: 0 };
+        return {
+          runs: [],
+          runningOccurrences: 0,
+          dispatchedCommands: 0,
+          openOperations: 0,
+          activeDeliveries: 0,
+        };
       },
       commandsRunning: () => rule.running(),
       stopRun: async () => {},

@@ -37,6 +37,7 @@ function harness(input: {
         runningOccurrences: 0,
         dispatchedCommands: 0,
         openOperations: 0,
+        activeDeliveries: 0,
       };
     },
     stopWork: () => {
@@ -119,6 +120,7 @@ describe("MainComputerSeal", () => {
         runningOccurrences: 0,
         dispatchedCommands: 0,
         openOperations: 0,
+        activeDeliveries: 0,
       }),
       stopRun: async () => {
         steps.push("stop");

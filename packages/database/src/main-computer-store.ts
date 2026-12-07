@@ -431,6 +431,8 @@ export interface HomeWorkInFlight {
   readonly runningOccurrences: number;
   readonly dispatchedCommands: number;
   readonly openOperations: number;
+  /** Chat replies claimed or being sent: none may leave after the snapshot. */
+  readonly activeDeliveries: number;
 }
 
 /** What a sealed Home still has in flight; a quiesced backup waits until it is all settled. */
@@ -466,6 +468,13 @@ export async function readHomeWorkInFlight(
         .selectFrom("agentOperations")
         .select((eb) => eb.fn.countAll().as("count"))
         .where("state", "=", "handed-off")
+        .executeTakeFirst(),
+    ),
+    activeDeliveries: await count(
+      database
+        .selectFrom("bridgeDeliveries")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("status", "in", ["leased", "attempt-started"])
         .executeTakeFirst(),
     ),
   };
