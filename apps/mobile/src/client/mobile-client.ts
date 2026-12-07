@@ -645,11 +645,8 @@ export class MobileClient {
   openComputer(deploymentId: DeploymentId | string, signInProvider?: AccountSignInProvider): void {
     const id = DeploymentIdSchema.parse(deploymentId);
     const parsedHint = AccountSignInProviderSchema.safeParse(signInProvider);
-    if (parsedHint.success) {
-      this.#signInHint = parsedHint.data;
-      this.#signInHintUpdated = true;
-      void this.#signInHintFile.write(parsedHint.data).catch(noop);
-    }
+    // The hint belongs to this link: a link without one replaces an earlier link's.
+    this.#setSignInHint(parsedHint.success ? parsedHint.data : null);
     this.#pendingGeneration += 1;
     this.#pendingAccount = null;
     this.#pendingComputer = {
@@ -661,10 +658,26 @@ export class MobileClient {
   }
 
   cancelOpenComputer(): void {
+    this.#setSignInHint(null);
+    this.#dropPendingComputer();
+  }
+
+  #dropPendingComputer(): void {
     this.#pendingGeneration += 1;
     this.#pendingAccount = null;
     this.#pendingComputer = null;
     this.#publishPending();
+  }
+
+  /**
+   * The provider a Mac's link hinted lasts as long as that link: until it is replaced,
+   * cancelled, or opened, or the account signs out. It is kept across a relaunch meanwhile.
+   */
+  #setSignInHint(hint: AccountSignInProvider | null): void {
+    if (this.#signInHintUpdated && this.#signInHint === hint) return;
+    this.#signInHint = hint;
+    this.#signInHintUpdated = true;
+    void this.#signInHintFile.write(hint).catch(noop);
   }
 
   #publishPending(): void {
@@ -755,6 +768,7 @@ export class MobileClient {
         }
         this.#pendingComputer = null;
         this.#pendingAccount = null;
+        this.#setSignInHint(null);
         this.#publishPending();
         if (attempt !== null) void this.#attachSelection(pending.deploymentId, attempt).catch(noop);
       });
@@ -1425,7 +1439,8 @@ export class MobileClient {
   dispose(): void {
     if (this.#disposed) return;
     this.#authorizationEpoch += 1;
-    this.cancelOpenComputer();
+    // Closing the app leaves a link's hint for the next launch to use.
+    this.#dropPendingComputer();
     this.#disposed = true;
     for (const controller of this.#integrationReturnControllers.keys())
       controller.abort(new IntegrationAuthorizationCancelledError());

@@ -4091,7 +4091,7 @@ describe("pending computer destination", () => {
         fetch: accountFetch(),
       },
     );
-    client.openComputer(serverId);
+    client.openComputer(serverId, "apple");
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
       await client.catalog.upsert(
         asInput(
@@ -4113,9 +4113,42 @@ describe("pending computer destination", () => {
       timeout: 2000,
     });
     expect(client.getSnapshot().pendingComputer).toBeNull();
+    // The link is done, and the provider it hinted goes with it.
+    expect(client.getSnapshot().signInHint).toBeNull();
     verification.resolve("unreachable");
     client.dispose();
   });
+
+  it.each(["cancelled", "replaced by a link without a hint", "signed out"] as const)(
+    "forgets the provider a link hinted once that link is %s, here and after a relaunch",
+    async (end) => {
+      const files = new MemoryPrivateFilesystem();
+      const { client, opened } = open(testPort({ held: false }).factory, files, {
+        accountOrigin,
+        fetch: accountFetch(),
+      });
+      vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+      });
+      await client.initialize();
+      if (end === "signed out") await signInTestAccount(client, opened);
+      client.openComputer(serverId, "apple");
+      expect(client.getSnapshot().signInHint).toBe("apple");
+      if (end === "cancelled") client.cancelOpenComputer();
+      else if (end === "replaced by a link without a hint") client.openComputer(otherId);
+      else await client.signOutAccount();
+      expect(client.getSnapshot().signInHint).toBeNull();
+      await settle();
+      client.dispose();
+
+      const relaunched = open(testPort({ held: false }).factory, files, { accountOrigin });
+      await relaunched.client.initialize();
+      expect(relaunched.client.getSnapshot().signInHint).toBeNull();
+      relaunched.client.dispose();
+    },
+  );
 
   it.each(["not-listed", "offline"] as const)(
     "shows %s without selecting a manual entry",
