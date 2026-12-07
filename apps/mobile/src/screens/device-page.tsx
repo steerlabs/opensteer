@@ -933,6 +933,12 @@ function DevicePage(props: {
               ]
             : []),
         ]),
+        ...agents.setUp.map((row): NativeSettingsRow => ({
+          key: `set-up:${row.id}`,
+          kind: "text",
+          label: row.name,
+          detail: row.detail,
+        })),
       ],
     } satisfies NativeSettingsSection,
     ...(phoneCard === null

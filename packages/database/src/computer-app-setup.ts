@@ -142,11 +142,16 @@ export async function deleteComputerAppSetupRequestsInTransaction(
     readonly appKey?: string | null;
     readonly definitionId?: string;
     readonly deviceId?: DeviceId;
+    readonly deviceIds?: readonly DeviceId[];
   },
 ): Promise<readonly string[]> {
   let query = transaction.selectFrom("computerAppSetupRequests").select("id");
   if (scope.kind !== undefined) query = query.where("kind", "=", scope.kind);
   if (scope.deviceId !== undefined) query = query.where("runnerId", "=", scope.deviceId);
+  if (scope.deviceIds !== undefined) {
+    if (scope.deviceIds.length === 0) return [];
+    query = query.where("runnerId", "in", scope.deviceIds);
+  }
   if (scope.definitionId !== undefined) {
     query = query.where("definitionId", "=", scope.definitionId);
   }

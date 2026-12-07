@@ -22,7 +22,11 @@ import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
 import { attachPersonalSocket } from "./server/personal-socket.js";
 import { readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
-import { isLoopbackHostname, isPhoneDisplayDefinitionId } from "@opensteer/core";
+import {
+  iphoneScreenDefinitionId,
+  isLoopbackHostname,
+  isPhoneDisplayDefinitionId,
+} from "@opensteer/core";
 import type { TabService } from "./tabs/tab-service.js";
 import type { TabPreviewService } from "./tabs/tab-preview-service.js";
 import { registerTabPreviewRoutes } from "./tabs/tab-preview-routes.js";
@@ -1616,7 +1620,7 @@ export async function createHostServer(
             screenGeneration !== undefined &&
             dependencies.runners.identityForRunner(screenDriver.runnerId)?.connectionGeneration ===
               screenGeneration &&
-            dependencies.computerApps.attached(device.id),
+            dependencies.computerApps.attached(device.id, iphoneScreenDefinitionId),
           phoneAccess: connection?.computer?.access ?? null,
           approvals: connections.flatMap((entry) =>
             entry.computer?.deviceId === device.id &&

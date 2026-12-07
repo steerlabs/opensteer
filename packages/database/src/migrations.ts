@@ -90,6 +90,11 @@ import {
   deviceConnectedNoticesMigrationName,
 } from "./device-connected-notices-migration.js";
 export { deviceConnectedNoticesMigrationName } from "./device-connected-notices-migration.js";
+import {
+  applyIphoneDeviceKind,
+  iphoneDeviceKindMigrationName,
+} from "./iphone-device-kind-migration.js";
+export { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1427,6 +1432,7 @@ export function migrationProvider(options?: {
               [mainComputerMigrationName]: { up: applyMainComputer },
               [sessionSignedInAtMigrationName]: { up: applySessionSignedInAt },
               [deviceConnectedNoticesMigrationName]: { up: applyDeviceConnectedNotices },
+              [iphoneDeviceKindMigrationName]: { up: applyIphoneDeviceKind },
             }
           : {}),
       };

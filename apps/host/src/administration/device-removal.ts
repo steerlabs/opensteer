@@ -44,8 +44,7 @@ export async function finishDeviceRemoval(
     await dependencies.computerApps.refreshDeviceDrivers();
     for (const binding of removed.detachedDeviceBindings) {
       const remaining = await dependencies.store.listDeviceDrivers({ deviceId: binding.deviceId });
-      if (remaining.some((driver) => driver.role === "screen"))
-        dependencies.computerApps.invalidateDevice(binding);
+      if (remaining.length > 0) dependencies.computerApps.invalidateDevice(binding);
       else dependencies.computerApps.forgetDevice(binding.deviceId);
     }
     for (const sessionId of removed.closedBrowserSessions)

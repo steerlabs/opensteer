@@ -1351,3 +1351,145 @@ it("keeps iPhone Live View openable on demand after a failed link probe while pr
     reason: { kind: "not-connected" },
   });
 });
+
+it("lists one iPhone: the app's own row, under Phones, with its Screen through the Mac", () => {
+  const macId = createId("runner");
+  const phoneRunnerId = createId("runner");
+  const phoneId = DeviceIdSchema.parse(phoneRunnerId);
+  const mac = runner({
+    id: macId,
+    name: "Studio Mac",
+    device: { app: "opensteer", form: "laptop", platform: "macos" },
+  });
+  const iphone = runner({
+    id: phoneRunnerId,
+    name: "Tim’s iPhone",
+    deviceProfile: "iphone",
+    device: { form: "phone", platform: "ios" },
+    allowedModules: ["browser", "integrations"],
+    modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+    readiness: new Map([["integrations", ready]]),
+  });
+  const calendar = {
+    definitionId: "apple-calendar",
+    operations: [{ operation: "list_events", state: "ready" as const, detail: null, remedy: null }],
+  };
+  const screenStatus = {
+    type: "runner.integrations.device-status" as const,
+    module: "integrations" as const,
+    deviceId: phoneId,
+    driverGeneration: 1,
+    definitionId: "iphone-screen" as const,
+    operations: [{ operation: "observe", state: "ready" as const, detail: null, remedy: null }],
+    availability: { state: "ready" as const, reason: null },
+    navigationButtons: [],
+    actions: [],
+    wake: false,
+    lock: null,
+    displayVersion: 1 as const,
+    ownerViewVersion: 1 as const,
+    inputVersion: 1 as const,
+    powerVersion: null,
+    runnerId: macId,
+    bootId: "boot_test" as import("@opensteer/protocol").RunnerBootId,
+    connectionId: "rcn_test" as import("@opensteer/protocol").RunnerConnectionId,
+    connectionLeaseId: "rcl_test" as import("@opensteer/protocol").RunnerConnectionLeaseId,
+    connectionGeneration: 1,
+    auxiliaryStreamId: "aux_test" as import("@opensteer/protocol").RunnerAuxiliaryStreamId,
+  };
+  const phoneDevice = (attached: boolean) => ({
+    device: {
+      id: phoneId,
+      kind: "phone" as const,
+      platform: "ios" as const,
+      form: "phone" as const,
+      name: iphone.name,
+      ownerKind: "user" as const,
+      removedAt: null,
+      accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true, browser: false },
+    },
+    drivers: [
+      {
+        role: "self" as const,
+        runnerId: phoneRunnerId,
+        runnerName: iphone.name,
+        generation: 1,
+        attached: true,
+      },
+      ...(attached
+        ? [
+            {
+              role: "screen" as const,
+              runnerId: macId,
+              runnerName: mac.name,
+              generation: 1,
+              attached: true,
+            },
+          ]
+        : []),
+    ],
+    selfRunnerId: phoneRunnerId,
+    screenStatus: attached ? screenStatus : null,
+    screenConnected: attached,
+    phoneAccess: attached ? ("read" as const) : null,
+  });
+  const project = (attached: boolean) =>
+    projectMachines({
+      access: new Map(),
+      apps: new Map([[phoneRunnerId, [calendar]]]),
+      deploymentOwnsMainComputer: true,
+      pendingRunners: [],
+      runners: [mac, iphone],
+      threadsByEnvironment: new Map(),
+      devices: [
+        {
+          device: {
+            id: DeviceIdSchema.parse(macId),
+            kind: "home",
+            platform: "macos",
+            form: "laptop",
+            name: mac.name,
+            ownerKind: "deployment",
+            removedAt: null,
+            accessPolicy: { ...machineAccessPolicyDefault, use: true },
+          },
+          drivers: [
+            { role: "self", runnerId: macId, runnerName: mac.name, generation: 1, attached: true },
+          ],
+          selfRunnerId: macId,
+          screenStatus: null,
+          screenConnected: false,
+          phoneAccess: null,
+        },
+        phoneDevice(attached),
+      ],
+    });
+  // Before its device row reads as a phone, the app's own Runner already does.
+  expect(
+    projectMachines({
+      access: new Map(),
+      apps: new Map(),
+      deploymentOwnsMainComputer: true,
+      pendingRunners: [],
+      runners: [iphone],
+      threadsByEnvironment: new Map(),
+    })[0]?.kind,
+  ).toBe("phone");
+  const before = project(false).filter((machine) => machine.id === phoneId);
+  expect(before).toHaveLength(1);
+  expect(before[0]?.capabilities?.find(({ name }) => name === "Screen")).toMatchObject({
+    detail: "Not yet: plug this iPhone into Studio Mac",
+  });
+  const after = project(true).filter((machine) => machine.id === phoneId);
+  expect(after).toHaveLength(1);
+  expect(after[0]).toMatchObject({ kind: "phone", selfRunnerId: phoneRunnerId });
+  expect(after[0]?.capabilities?.find(({ name }) => name === "Screen")).toMatchObject({
+    id: "apps",
+    detail: "Through Studio Mac, with a cable",
+  });
+  expect(after[0]?.apps?.map(({ definitionId }) => definitionId)).toEqual([
+    "apple-calendar",
+    "iphone-screen",
+  ]);
+  expect(after[0]?.capabilities?.map(({ name }) => name)).toContain("Calendar");
+});

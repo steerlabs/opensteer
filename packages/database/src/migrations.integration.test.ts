@@ -1,3 +1,4 @@
+import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { personTaskReader } from "./task-reader.js";
 import { requestFromRow } from "./request-persistence.js";
@@ -2787,5 +2788,39 @@ it("gives every device its use switch, on where anything was on, and keeps what 
     dev_legacy: { reach: "nobody", ...shell, use: true },
     // The main computer is always in use.
     dev_main: { ...off, use: true },
+  });
+});
+
+it("lists the iPhone app's own device as a phone (0162)", async () => {
+  await migrateToLatest(database, migrationsBefore(iphoneDeviceKindMigrationName));
+  await seedPersonalFixture(database, "/tmp/opensteer-iphone-device-kind");
+  const { id: deploymentId } = await database
+    .selectFrom("deployments")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  const seed = async (id: string, kind: string, platform: string | null, form: string | null) =>
+    await sql`insert into devices(id, deployment_id, owner_kind, name, kind, platform, form, access_policy, access_policy_revision)
+      values (${id}, ${deploymentId}, 'deployment', ${id}, ${kind}, ${platform}, ${form}, '{}'::jsonb, 1)`.execute(
+      database,
+    );
+  await seed("dev_iphone_app", "unknown", "ios", "phone");
+  await seed("dev_linux", "unknown", "linux", null);
+  await seed("dev_agent_phone", "agent-phone", "android", "phone");
+
+  await migrateToLatest(database);
+
+  const kinds = Object.fromEntries(
+    (
+      await database
+        .selectFrom("devices")
+        .select(["id", "kind"])
+        .where("id", "in", ["dev_iphone_app", "dev_linux", "dev_agent_phone"] as never[])
+        .execute()
+    ).map(({ id, kind }) => [id, kind]),
+  );
+  expect(kinds).toEqual({
+    dev_iphone_app: "phone",
+    dev_linux: "unknown",
+    dev_agent_phone: "agent-phone",
   });
 });

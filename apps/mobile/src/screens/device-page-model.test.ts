@@ -55,6 +55,29 @@ describe("a device page's Agents section", () => {
     );
   });
 
+  it("lists an iPhone's Screen as set up through a Mac, not as something agents ask for", () => {
+    const iphone = machine({ device: { form: "phone", platform: "ios" } });
+    const view = deviceAgents({
+      ...iphone,
+      capabilities: [
+        ...(iphone.capabilities ?? []),
+        {
+          id: "iphone-screen",
+          name: "Screen",
+          allowed: false,
+          revocable: false,
+          detail: "Not yet: plug this iPhone into Studio Mac",
+          state: "unavailable",
+          reason: { kind: "setup-required" },
+        },
+      ],
+    });
+    expect(view.setUp).toEqual([
+      { id: "iphone-screen", name: "Screen", detail: "Not yet: plug this iPhone into Studio Mac" },
+    ]);
+    expect(view.footer ?? "").not.toMatch(/Screen(?! &)/u);
+  });
+
   it("gives the main computer no switch and protects its Files and Run commands", () => {
     const home = deviceAgents(
       machine({

@@ -289,6 +289,33 @@ describe("device capabilities view", () => {
     expect(deviceCapabilitiesView(phone).use?.label).toBe("Let agents use this phone");
   });
 
+  it("lists a Screen that needs setting up as its own row, not as something agents ask for", () => {
+    const iphone = device({
+      allowedModules: ["browser", "integrations"],
+      modules: ["browser"],
+      device: { form: "phone", platform: "ios" },
+    });
+    const view = deviceCapabilitiesView({
+      ...iphone,
+      capabilities: [
+        ...(iphone.capabilities ?? []),
+        {
+          id: "iphone-screen",
+          name: "Screen",
+          allowed: false,
+          revocable: false,
+          detail: "Not yet: plug this iPhone into Studio Mac",
+          state: "unavailable",
+          reason: { kind: "setup-required" },
+        },
+      ],
+    });
+    expect(view.setUp).toEqual([
+      { id: "iphone-screen", name: "Screen", detail: "Not yet: plug this iPhone into Studio Mac" },
+    ]);
+    expect(view.notYet ?? "").not.toContain("Screen");
+  });
+
   it("renders a capability the client has never heard of by the name it arrives with", () => {
     const laptop = device({ allowedModules: ["browser"], modules: ["browser"], device: mac });
     const view = deviceCapabilitiesView({

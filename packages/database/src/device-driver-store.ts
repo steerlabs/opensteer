@@ -9,7 +9,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { newDeviceAccessPolicy } from "@opensteer/protocol";
-import { type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
@@ -19,6 +19,13 @@ import { getSelfDeviceId } from "./device-inventory-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { jsonValue } from "./store-primitives.js";
 import { requestSettlementActor } from "./request-settlement.js";
+import { cancelPending } from "./request-cancellation.js";
+import { computerConnectionDeviceId } from "./integration-connections.js";
+import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
+import {
+  clearRemovedDeviceStopsInTransaction,
+  revokeDeviceBrowserSourcesInTransaction,
+} from "./device-removal-store.js";
 import type { DatabaseSchema } from "./schema.js";
 
 export interface IphoneScreenActor {
@@ -35,6 +42,7 @@ export interface AttachIphoneScreenInput extends IphoneScreenActor {
   readonly identityHash?: string | undefined;
   readonly target:
     | { readonly kind: "new"; readonly name: string }
+    | { readonly kind: "phone"; readonly deviceId: DeviceId }
     | {
         readonly kind: "existing";
         readonly deviceId: DeviceId;
@@ -49,6 +57,8 @@ export interface DetachIphoneScreenInput extends IphoneScreenActor {
 export interface IphoneScreenBindingResult {
   readonly deviceId: DeviceId;
   readonly generation: number;
+  /** Screen-only rows of this same iPhone folded into it (removed). */
+  readonly mergedDeviceIds?: readonly DeviceId[];
 }
 export interface IphoneScreenDetachResult extends IphoneScreenBindingResult {
   readonly remainingDrivers: number;
@@ -106,6 +116,7 @@ async function requireScreenPhone(
   deviceId: DeviceId,
   userId: UserId,
   deploymentId: import("@opensteer/core").DeploymentId,
+  options: { readonly selfSlot: "none" | "required" | "any" } = { selfSlot: "none" },
 ) {
   const device = await transaction
     .selectFrom("devices")
@@ -122,16 +133,201 @@ async function requireScreenPhone(
     (await deviceOwnershipIn(transaction, deviceId))?.effectiveOwner !== userId
   )
     throw refused();
-  // Even a detached self slot identifies an app-enrolled phone, never a screen-only target.
+  // Even a detached self slot identifies an app-enrolled phone: never a screen-only row, and the
+  // iPhone's own row only while its app is signed in.
   const self = await transaction
     .selectFrom("deviceDrivers")
-    .select("deviceId")
+    .select(["deviceId", "detachedAt"])
     .where("deviceId", "=", deviceId)
     .where("role", "=", "self")
     .executeTakeFirst();
-  if (self) throw refused();
+  if (
+    (options.selfSlot === "none" && self) ||
+    (options.selfSlot === "required" && (!self || self.detachedAt !== null))
+  )
+    throw refused();
   return device;
 }
+
+/**
+ * Which iPhone a screen attach is for, read before any lock (the attach locks and checks it
+ * again). The iPhone's own row (the app signed in on it) when the attach names it, when this
+ * screen's identity was stored on it, or, for a new setup, when it is the person's only iPhone
+ * and no other screen was joined to it yet. `fold` are screen-only rows of the same iPhone: the
+ * row being set up again, and any carrying this screen's identity.
+ */
+async function iphoneScreenJoin(
+  transaction: Transaction<DatabaseSchema>,
+  userId: UserId,
+  target: AttachIphoneScreenInput["target"],
+  identityHash: string | undefined,
+): Promise<{ readonly phoneId: DeviceId | null; readonly fold: readonly DeviceId[] }> {
+  const rows = await transaction
+    .selectFrom("devices")
+    .leftJoin("deviceDrivers as self", (join) =>
+      join.onRef("self.deviceId", "=", "devices.id").on("self.role", "=", "self"),
+    )
+    .select(["devices.id", "devices.screenIdentityHash", "self.detachedAt as selfDetachedAt"])
+    .select(sql<boolean>`self.device_id is not null`.as("hasSelf"))
+    .where("devices.ownerUserId", "=", userId)
+    .where("devices.removedAt", "is", null)
+    .where("devices.kind", "=", "phone")
+    .where("devices.platform", "=", "ios")
+    .orderBy("devices.id")
+    .execute();
+  const apps = rows.filter((row) => row.hasSelf && row.selfDetachedAt === null);
+  const byIdentity = identityHash
+    ? apps.filter((row) => row.screenIdentityHash === identityHash)
+    : [];
+  const phoneId =
+    target.kind === "phone"
+      ? target.deviceId
+      : target.kind === "existing" && apps.some((row) => row.id === target.deviceId)
+        ? target.deviceId
+        : byIdentity.length === 1
+          ? byIdentity[0]!.id
+          : target.kind === "new" && apps.length === 1 && apps[0]!.screenIdentityHash === null
+            ? apps[0]!.id
+            : null;
+  if (!phoneId) return { phoneId: null, fold: [] };
+  const fold = rows
+    .filter(
+      (row) =>
+        !row.hasSelf &&
+        row.id !== phoneId &&
+        ((target.kind === "existing" && row.id === target.deviceId) ||
+          (identityHash !== undefined && row.screenIdentityHash === identityHash)),
+    )
+    .map((row) => row.id);
+  return { phoneId, fold };
+}
+
+/**
+ * Folds a screen-only row into the iPhone's own row, in the attach that learned they are one
+ * phone: its screen approval moves to the phone (unless the phone has its own); its driver slots are fenced where they are, and the row is removed as
+ * removal would, so nothing of it is left under Devices. Its id reads as not found from now on.
+ * The caller holds the Runner, Device and driver-slot locks of both rows.
+ */
+async function foldScreenPhoneInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  input: { readonly from: DeviceId; readonly into: DeviceId; readonly ownerId: UserId },
+) {
+  const now = new Date();
+  const slots = await transaction
+    .selectFrom("deviceDrivers")
+    .select(["role", "runnerId", "generation", "detachedAt"])
+    .where("deviceId", "=", input.from)
+    .orderBy("role")
+    .orderBy("runnerId")
+    .execute();
+  let generation = slots.reduce((max, slot) => Math.max(max, Number(slot.generation)), 0);
+  for (const slot of slots.filter((slot) => slot.detachedAt === null))
+    await transaction
+      .updateTable("deviceDrivers")
+      .set({ generation: ++generation, detachedAt: now, updatedAt: now })
+      .where("deviceId", "=", input.from)
+      .where("role", "=", slot.role)
+      .where("runnerId", "=", slot.runnerId)
+      .execute();
+  await transaction
+    .updateTable("devices")
+    .set({ removedAt: now, updatedAt: now })
+    .where("id", "=", input.from)
+    .where("removedAt", "is", null)
+    .execute();
+  const screens = await transaction
+    .selectFrom("integrationConnections")
+    .select(["id", "deviceId"])
+    .where("connectionKind", "=", "computer")
+    .where("status", "!=", "revoked")
+    .where("integrationDefinitionId", "=", "iphone-screen")
+    .where(computerConnectionDeviceId, "in", [input.from, input.into])
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const moved = screens.find((row) => row.deviceId === input.from);
+  if (moved && !screens.some((row) => row.deviceId === input.into))
+    await transaction
+      .updateTable("integrationConnections")
+      .set({ deviceId: input.into, updatedAt: now })
+      .where("id", "=", moved.id)
+      .execute();
+  const revoked = await revokeComputerConnectionsInTransaction(transaction, {
+    deviceId: input.from,
+  });
+  await revokeDeviceBrowserSourcesInTransaction(transaction, [input.from], now);
+  await clearRemovedDeviceStopsInTransaction(transaction, [input.from]);
+  const pending = await transaction
+    .selectFrom("requests")
+    .select("id")
+    .where("kind", "=", "device.access")
+    .where("status", "=", "pending")
+    .where(sql<string>`payload->>'machineId'`, "=", input.from)
+    .execute();
+  await cancelPending(transaction, {
+    requestIds: pending.map((r) => r.id),
+    reason: "resource-deleted",
+    resolvedAt: now,
+  });
+  return revoked;
+}
+
+/**
+ * A person has one screen tab per phone: their tab of a folded row becomes the phone's. Tabs rank
+ * before Runners, so this runs before the attach locks any.
+ */
+async function moveScreenTabsInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  input: { readonly from: readonly DeviceId[]; readonly into: DeviceId; readonly ownerId: UserId },
+) {
+  if (!input.from.length) return;
+  const tabs = await transaction
+    .selectFrom("personalTabs")
+    .select(["id", "computerId", "closedAt"])
+    .where("ownerId", "=", input.ownerId)
+    .where("kind", "=", "phone")
+    .where("computerId", "in", [input.into, ...input.from])
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const now = new Date();
+  const openInto = tabs.some((row) => row.computerId === input.into && row.closedAt === null);
+  const move = !openInto
+    ? tabs.find((row) => row.computerId !== input.into && row.closedAt === null)
+    : undefined;
+  if (move)
+    await transaction
+      .updateTable("personalTabs")
+      .set({ computerId: input.into, updatedAt: now })
+      .where("id", "=", move.id)
+      .execute();
+  const redundant = tabs
+    .filter((row) => row.computerId !== input.into && row.closedAt === null && row.id !== move?.id)
+    .map((row) => row.id);
+  if (redundant.length)
+    await transaction
+      .updateTable("personalTabs")
+      .set({ closedAt: now, updatedAt: now })
+      .where("id", "in", redundant)
+      .execute();
+}
+
+export async function iphoneDeviceIds(
+  database: Kysely<DatabaseSchema>,
+  userId: UserId,
+): Promise<readonly DeviceId[]> {
+  const rows = await database
+    .selectFrom("devices")
+    .select("id")
+    .where("ownerUserId", "=", userId)
+    .where("removedAt", "is", null)
+    .where("kind", "=", "phone")
+    .where("platform", "=", "ios")
+    .orderBy("id")
+    .execute();
+  return rows.map(({ id }) => id);
+}
+
 export async function attachIphoneScreen(
   database: Kysely<DatabaseSchema>,
   input: AttachIphoneScreenInput,
@@ -153,15 +349,24 @@ export async function attachIphoneScreen(
         target,
       }),
       async () => {
-        const existingDrivers =
-          target.kind === "existing"
-            ? await transaction
-                .selectFrom("deviceDrivers")
-                .select("runnerId")
-                .where("deviceId", "=", target.deviceId)
-                .where("role", "=", "screen")
-                .execute()
-            : [];
+        const join = await iphoneScreenJoin(transaction, input.userId, target, input.identityHash);
+        const setUpAgain = target.kind === "existing" ? target.deviceId : null;
+        const deviceId = join.phoneId ?? setUpAgain ?? DeviceIdSchema.parse(createId("device"));
+        if (join.phoneId)
+          await moveScreenTabsInTransaction(transaction, {
+            from: join.fold,
+            into: join.phoneId,
+            ownerId: input.userId,
+          });
+        const involved = [
+          ...new Set([deviceId, ...(setUpAgain ? [setUpAgain] : []), ...join.fold]),
+        ].sort();
+        const existingDrivers = await transaction
+          .selectFrom("deviceDrivers")
+          .select("runnerId")
+          .where("deviceId", "in", involved)
+          .where("role", "=", "screen")
+          .execute();
         const runners = await transaction
           .selectFrom("runners")
           .selectAll()
@@ -192,13 +397,11 @@ export async function attachIphoneScreen(
           Number(runner.connectionGeneration) !== input.driverConnectionGeneration
         )
           throw refused();
-        const deviceId =
-          target.kind === "existing" ? target.deviceId : DeviceIdSchema.parse(createId("device"));
-        // Lock the driver's self Device and target together, before any binding slot.
+        // Lock the driver's self Device and every row of this iPhone together, before any slot.
         const devices = await transaction
           .selectFrom("devices")
           .selectAll()
-          .where("id", "in", [...new Set([selfId, deviceId])].sort())
+          .where("id", "in", [...new Set([selfId, ...involved])].sort())
           .orderBy("id")
           .forNoKeyUpdate()
           .execute();
@@ -212,8 +415,7 @@ export async function attachIphoneScreen(
             input.userId
         )
           throw refused();
-        let existingDevice: Awaited<ReturnType<typeof requireScreenPhone>> | undefined;
-        if (target.kind === "new")
+        if (target.kind === "new" && !join.phoneId)
           await transaction
             .insertInto("devices")
             .values({
@@ -236,17 +438,26 @@ export async function attachIphoneScreen(
               removedAt: null,
             })
             .execute();
-        else
-          existingDevice = await requireScreenPhone(
-            transaction,
-            deviceId,
-            input.userId,
-            deploymentId,
-          );
+        const phone = join.phoneId
+          ? await requireScreenPhone(transaction, join.phoneId, input.userId, deploymentId, {
+              selfSlot: "required",
+            })
+          : undefined;
+        const setUpAgainDevice = setUpAgain
+          ? setUpAgain === join.phoneId
+            ? phone
+            : await requireScreenPhone(transaction, setUpAgain, input.userId, deploymentId, {
+                selfSlot: "any",
+              })
+          : undefined;
+        // A screen-only row of this iPhone is folded only while it still is one.
+        const fold: DeviceId[] = [];
+        for (const id of join.fold)
+          fold.push((await requireScreenPhone(transaction, id, input.userId, deploymentId)).id);
         const slots = await transaction
           .selectFrom("deviceDrivers")
           .selectAll()
-          .where("deviceId", "in", [...new Set([selfId, deviceId])].sort())
+          .where("deviceId", "in", [...new Set([selfId, ...involved])].sort())
           .orderBy("deviceId")
           .orderBy("role")
           .orderBy("runnerId")
@@ -255,14 +466,14 @@ export async function attachIphoneScreen(
         const selfSlot = slots.find((slot) => slot.deviceId === selfId && slot.role === "self");
         if (!selfSlot || selfSlot.detachedAt || selfSlot.runnerId !== input.driverRunnerId)
           throw refused();
-        const screenSlots = slots.filter(
-          (slot) => slot.deviceId === deviceId && slot.role === "screen",
-        );
-        const maxGeneration = screenSlots.reduce(
-          (max, slot) => Math.max(max, Number(slot.generation)),
-          0,
-        );
+        const screenSlotsOf = (id: DeviceId) =>
+          slots.filter((slot) => slot.deviceId === id && slot.role === "screen");
         if (target.kind === "existing") {
+          const screenSlots = screenSlotsOf(target.deviceId);
+          const maxGeneration = screenSlots.reduce(
+            (max, slot) => Math.max(max, Number(slot.generation)),
+            0,
+          );
           const ownSlot = screenSlots.find((slot) => slot.runnerId === input.driverRunnerId);
           // When another Mac is still attached, detached rows are hidden from `machines.list`, so
           // clients only observe currently attached generations (e.g. Mac A at gen 1 after Mac B
@@ -276,45 +487,63 @@ export async function attachIphoneScreen(
                 slot.detachedAt === null && Number(slot.generation) === target.expectedGeneration,
             );
           if (screenSlots.length === 0 || !expectedMatchesVisible) throw conflict();
-          if (existingDevice) {
-            const otherAttached = screenSlots.some(
-              (slot) => slot.runnerId !== input.driverRunnerId && slot.detachedAt === null,
-            );
-            if (otherAttached) {
-              if (input.identityHash === undefined)
-                throw new OpensteerError({
-                  code: "conflict",
-                  message:
-                    "Update Opensteer on this Mac before adding it to an iPhone already paired with another Mac.",
-                });
-              if (existingDevice.screenIdentityHash === null)
-                throw new OpensteerError({
-                  code: "conflict",
-                  message:
-                    "Update and open Opensteer on the already-paired Mac first so it can verify this iPhone before adding another Mac.",
-                });
-              if (existingDevice.screenIdentityHash !== input.identityHash)
-                throw new OpensteerError({
-                  code: "conflict",
-                  message:
-                    "A different iPhone is connected. Plug in the same iPhone to add this Mac.",
-                });
-            } else {
-              // If an older Desktop re-attaches as the sole driver without supplying an identity
-              // hash, clear any previously stored hash to NULL so a different physical phone
-              // cannot inherit the old hash and pass later multi-Mac fencing.
-              const nextHash = input.identityHash ?? null;
-              if (existingDevice.screenIdentityHash !== nextHash) {
-                await transaction
-                  .updateTable("devices")
-                  .set({ screenIdentityHash: nextHash, updatedAt: new Date() })
-                  .where("id", "=", deviceId)
-                  .execute();
-              }
+        }
+        // The row the screen binds to must be this same iPhone.
+        const bound = phone ?? setUpAgainDevice;
+        if (bound) {
+          const otherAttached = screenSlotsOf(bound.id).some(
+            (slot) => slot.runnerId !== input.driverRunnerId && slot.detachedAt === null,
+          );
+          if (phone && phone.screenIdentityHash !== null && input.identityHash !== undefined) {
+            if (phone.screenIdentityHash !== input.identityHash)
+              throw new OpensteerError({
+                code: "conflict",
+                message: `A different iPhone is connected. Plug in ${phone.name} to set up its screen.`,
+              });
+          } else if (otherAttached) {
+            if (input.identityHash === undefined)
+              throw new OpensteerError({
+                code: "conflict",
+                message:
+                  "Update Opensteer on this Mac before adding it to an iPhone already paired with another Mac.",
+              });
+            if (bound.screenIdentityHash === null)
+              throw new OpensteerError({
+                code: "conflict",
+                message:
+                  "Update and open Opensteer on the already-paired Mac first so it can verify this iPhone before adding another Mac.",
+              });
+            if (bound.screenIdentityHash !== input.identityHash)
+              throw new OpensteerError({
+                code: "conflict",
+                message:
+                  "A different iPhone is connected. Plug in the same iPhone to add this Mac.",
+              });
+          } else {
+            // If an older Desktop re-attaches as the sole driver without supplying an identity
+            // hash, clear any previously stored hash to NULL so a different physical phone
+            // cannot inherit the old hash and pass later multi-Mac fencing.
+            const nextHash = input.identityHash ?? null;
+            if (bound.screenIdentityHash !== nextHash) {
+              await transaction
+                .updateTable("devices")
+                .set({ screenIdentityHash: nextHash, updatedAt: new Date() })
+                .where("id", "=", bound.id)
+                .execute();
             }
           }
         }
-        const generation = maxGeneration + 1;
+        for (const from of fold) {
+          await foldScreenPhoneInTransaction(transaction, {
+            from,
+            into: deviceId,
+            ownerId: input.userId,
+          });
+          await audit(transaction, input, "device.screen.merged", from, null, { into: deviceId });
+        }
+        const generation =
+          screenSlotsOf(deviceId).reduce((max, slot) => Math.max(max, Number(slot.generation)), 0) +
+          1;
         await transaction
           .insertInto("deviceDrivers")
           .values({
@@ -333,7 +562,7 @@ export async function attachIphoneScreen(
           )
           .execute();
         await audit(transaction, input, "device.screen.attached", deviceId, generation);
-        return { deviceId, generation };
+        return { deviceId, generation, ...(fold.length ? { mergedDeviceIds: fold } : {}) };
       },
     );
     await requestSettlementActor(transaction, input.userId, input.sessionId);
@@ -356,7 +585,9 @@ export async function detachIphoneScreen(
         expectedGeneration: input.expectedGeneration,
       }),
       async () => {
-        await requireScreenPhone(transaction, input.deviceId, input.userId, deploymentId);
+        await requireScreenPhone(transaction, input.deviceId, input.userId, deploymentId, {
+          selfSlot: "any",
+        });
         const bindings = await transaction
           .selectFrom("deviceDrivers")
           .selectAll()
@@ -444,7 +675,8 @@ async function audit(
   input: IphoneScreenActor,
   action: string,
   deviceId: DeviceId,
-  generation: number,
+  generation: number | null,
+  extra: Readonly<Record<string, string>> = {},
 ) {
   await transaction
     .insertInto("securityAudit")
@@ -453,7 +685,7 @@ async function audit(
       action,
       actorSessionId: input.sessionId,
       actorUserId: input.userId,
-      metadata: jsonValue({ generation }),
+      metadata: jsonValue({ generation, ...extra }),
       requestId: input.idempotencyKey,
       targetId: deviceId,
       targetType: "device",

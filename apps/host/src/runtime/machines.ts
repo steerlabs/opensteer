@@ -2,11 +2,11 @@ import {
   hasReportedDeviceFacts,
   isPhoneDisplayDefinitionId,
   runnerRunsItsDeployment,
-  sameStringSet,
   type DeviceFacts,
 } from "@opensteer/core";
 import {
   RunnerModuleNameSchema,
+  deviceKind,
   deviceAccess,
   AndroidPhoneNavigationSchema,
   runnerIntegrationsCompatibilityReason,
@@ -418,20 +418,11 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
                 ? false
                 : null)),
       id: runner.id,
-      kind: personalMain
-        ? "home"
-        : sameStringSet(runner.allowedModules, ["browser", "integrations"]) &&
-            runner.device?.form === "phone"
-          ? runner.device.app === "opensteer"
-            ? "phone"
-            : runner.device.platform === "android"
-              ? "agent-phone"
-              : "unknown"
-          : runner.device?.app === "opensteer"
-            ? "computer"
-            : runner.device?.form === "server"
-              ? "server"
-              : "unknown",
+      kind: deviceKind({
+        main: personalMain,
+        allowedModules: runner.allowedModules,
+        device: runner.device,
+      }),
       lastSeenAt: isoOrNull(runner.lastSeenAt),
       modules: projectModules(runner),
       name: runner.name,
@@ -510,6 +501,8 @@ export interface MachineDeviceInput {
 function projectDeviceMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
   const legacy = projectMachines({ ...input, devices: undefined });
   const result: MachineListSummary[] = [];
+  const main = input.devices?.find(({ device }) => device.kind === "home" && !device.removedAt);
+  const mainMacName = main?.device.platform === "macos" ? main.device.name : null;
   for (const {
     device,
     drivers,
@@ -705,13 +698,31 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
               : null,
         apps: self?.apps ?? [],
         approvals: approvals ?? [],
+        iphoneScreen:
+          device.kind !== "phone" || device.platform !== "ios"
+            ? null
+            : screen?.attached
+              ? {
+                  through: screen.runnerName,
+                  transport:
+                    orderedScreenDrivers?.find((driver) => driver.runnerId === screen.runnerId)
+                      ?.transport ?? null,
+                }
+              : { into: mainMacName },
       }),
       ...(phone
         ? {
             apps: screen
-              ? screenStatus
-                ? [{ definitionId: selected, operations: screenStatus.operations }]
-                : null
+              ? (() => {
+                  const own = self?.apps?.filter((app) => app.definitionId !== selected) ?? [];
+                  const combined = [
+                    ...own,
+                    ...(screenStatus
+                      ? [{ definitionId: selected, operations: screenStatus.operations }]
+                      : []),
+                  ];
+                  return combined.length > 0 ? combined : null;
+                })()
               : (self?.apps ?? null),
             computerUse: {
               ...phoneComputerUse,

@@ -656,7 +656,14 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
         phone &&
         (input.app !== null ||
           (input.definitionId === "iphone-screen"
-            ? device.kind !== "phone" || device.platform !== "ios" || selfRunnerId !== null
+            ? device.kind !== "phone" ||
+              device.platform !== "ios" ||
+              !(await transaction
+                .selectFrom("deviceDrivers")
+                .select("deviceId")
+                .where("deviceId", "=", input.deviceId)
+                .where("role", "=", "screen")
+                .executeTakeFirst())
             : !descriptor ||
               descriptor.kind !== "local" ||
               descriptor.device?.form !== "phone" ||

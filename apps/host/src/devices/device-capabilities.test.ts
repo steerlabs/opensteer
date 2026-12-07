@@ -120,4 +120,51 @@ describe("deviceCapabilities", () => {
     );
     expect(screen).toMatchObject({ id: "apps", name: "Screen", allowed: true, level: "read" });
   });
+
+  it("lists an iPhone's apps and its Screen in one list, with the Mac it goes through", () => {
+    const photos = { definitionId: "iphone-photos", operations: [op("ready", "limited")] };
+    const apps = [
+      { definitionId: "apple-calendar", operations: [op("ready", "write-only")] },
+      photos,
+    ];
+    const notYet = deviceCapabilities(
+      input({
+        policy: policy({ use: true, apps: true }),
+        modules: { browser: ready, integrations: ready },
+        apps,
+        iphoneScreen: { into: "Studio Mac" },
+      }),
+    );
+    expect(notYet.map(({ id, name, detail }) => [id, name, detail])).toEqual([
+      ["browser", "Browser", undefined],
+      ["apps", "Apps", undefined],
+      ["iphone-screen", "Screen", "Not yet: plug this iPhone into Studio Mac"],
+      ["apple-calendar", "Calendar", "Write-only"],
+      ["iphone-photos", "Photos", "Limited: only selected photos"],
+    ]);
+    expect(notYet.find(({ id }) => id === "iphone-screen")).toMatchObject({
+      allowed: false,
+      revocable: false,
+      state: "unavailable",
+      reason: { kind: "setup-required" },
+    });
+    const attached = deviceCapabilities(
+      input({
+        phoneDisplay: { control: { state: "ready", reason: null }, access: "read-write" },
+        policy: policy({ use: true, apps: true }),
+        modules: { browser: ready, integrations: ready },
+        apps,
+        iphoneScreen: { through: "Studio Mac", transport: "usb" },
+      }),
+    );
+    expect(attached.map(({ id, name, detail }) => [id, name, detail])).toEqual([
+      ["browser", "Browser", undefined],
+      ["apps", "Screen", "Through Studio Mac, with a cable"],
+      ["apple-calendar", "Calendar", "Write-only"],
+      ["iphone-photos", "Photos", "Limited: only selected photos"],
+    ]);
+    expect(deviceCapabilities(input({ iphoneScreen: { into: null } }))[0]?.detail).toBe(
+      "Not yet: plug this iPhone into a Mac with Opensteer",
+    );
+  });
 });

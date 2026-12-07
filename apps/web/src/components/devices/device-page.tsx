@@ -790,6 +790,27 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           onSetUse={(on) => void access.set("use", on)}
           pending={access.pending}
           remedy={remedy}
+          setUp={
+            // An iPhone's first screen is set up from Opensteer on the Mac it is plugged into.
+            desktopBridge !== null && hostClient.iphoneSetup && deploymentId.success
+              ? {
+                  "iphone-screen": (
+                    <button
+                      className="btn btn--small"
+                      onClick={() =>
+                        setSettingUpAgain({
+                          target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
+                          addingMac: false,
+                        })
+                      }
+                      type="button"
+                    >
+                      Set up
+                    </button>
+                  ),
+                }
+              : {}
+          }
         />
         {screenMac ? (
           <>

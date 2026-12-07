@@ -1336,13 +1336,13 @@ export async function revokeRunner(
             .where("sessionId", "in", closedBrowserSessions)
             .execute(databaseOperationOptions());
         }
-        const removals = [await revokeComputerConnectionsInTransaction(transaction, { runnerId })];
-        for (const deviceId of deviceEffects.removedDeviceIds)
-          removals.push(await revokeComputerConnectionsInTransaction(transaction, { deviceId }));
-        const revokedComputerConnections = {
-          cancelledRequestIds: removals.flatMap((r) => r.cancelledRequestIds),
-          connectionIds: removals.flatMap((r) => r.connectionIds),
-        };
+        const revokedComputerConnections = await revokeComputerConnectionsInTransaction(
+          transaction,
+          {
+            runnerId,
+            deviceIds: deviceEffects.removedDeviceIds,
+          },
+        );
 
         // A messaging service's accounts may move to another; a channel pinned
         // to this computer went with its app connection above. Each set of rows is

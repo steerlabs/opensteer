@@ -15,9 +15,9 @@ import {
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
 } from "@opensteer/core";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { iphoneScreenDefinitionId, isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
-import { RunnerModuleNameSchema } from "@opensteer/protocol";
+import { deviceAccess, RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
 import { callerLineage, type AgentCaller } from "../agent-caller.js";
 import { computerIds } from "../computer-ids.js";
@@ -250,7 +250,7 @@ export class AdministrationToolHandlers {
             !screenRunner.revokedAt &&
             runners.identityForRunner(screenRunner.id)?.connectionGeneration ===
               screenRunner.connectionGeneration &&
-            hub.attached(device.id),
+            hub.attached(device.id, iphoneScreenDefinitionId),
           screenStatus: hub.deviceStatus(device.id),
           phoneAccess:
             connections.find(
@@ -284,7 +284,9 @@ export class AdministrationToolHandlers {
             : {
                 browser: "unsupported" as const,
                 files: "unsupported" as const,
-                apps: device.accessPolicy.apps ? ("enabled" as const) : ("disabled" as const),
+                apps: deviceAccess(device.accessPolicy).apps
+                  ? ("enabled" as const)
+                  : ("disabled" as const),
                 agents: "unsupported" as const,
               };
           // A selected grant learns only that a granted Device exists and whether it is

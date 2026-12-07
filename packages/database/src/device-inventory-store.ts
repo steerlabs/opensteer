@@ -12,7 +12,6 @@ import {
   DeviceIdSchema,
   OpensteerError,
   emptyDeviceFacts,
-  sameStringSet,
   type DeviceFacts,
   type DeviceId,
   type EnvironmentId,
@@ -20,6 +19,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  deviceKind,
   MachineAccessPolicySchema,
   newDeviceAccessPolicy,
   type MachineAccessPolicy,
@@ -346,20 +346,11 @@ export function classifySelfDevice(input: {
   readonly device: RunnerDevice | null;
 }) {
   const device = input.device;
-  const kind =
-    input.kind === "main" && input.ownerKind === "deployment"
-      ? "home"
-      : sameStringSet(input.allowedModules, ["browser", "integrations"]) && device?.form === "phone"
-        ? device.app === "opensteer"
-          ? "phone"
-          : device.platform === "android"
-            ? "agent-phone"
-            : "unknown"
-        : device?.app === "opensteer"
-          ? "computer"
-          : device?.form === "server"
-            ? "server"
-            : "unknown";
+  const kind = deviceKind({
+    main: input.kind === "main" && input.ownerKind === "deployment",
+    allowedModules: input.allowedModules,
+    device,
+  });
   return { kind, platform: device?.platform ?? null, form: device?.form ?? null } as const;
 }
 export async function upsertSelfDeviceInTransaction(

@@ -427,7 +427,10 @@ export class ComputerAppApprovalService {
       {
         authorize: async () => {
           await input.authorize();
-          if (request.app && !(await this.#computerApps.attached(request.deviceId)))
+          if (
+            request.app &&
+            !(await this.#computerApps.attached(request.deviceId, request.definitionId))
+          )
             throw new OpensteerError({
               code: "conflict",
               reason: "device-offline",
@@ -506,7 +509,10 @@ export class ComputerAppApprovalService {
       });
     }
     const createRequest = async () => {
-      const incompatibility = await this.#computerApps.compatibilityReason(input.deviceId);
+      const incompatibility = await this.#computerApps.compatibilityReason(
+        input.deviceId,
+        definition.id,
+      );
       if (incompatibility) throw new OpensteerError({ code: "conflict", message: incompatibility });
       if (iphone) {
         const report = await this.#computerApps.reportsApp(input.deviceId, definition.id);
@@ -1052,7 +1058,7 @@ export class ComputerAppApprovalService {
           : unknownComputerUseMac(input.deviceId),
       });
     }
-    if (!(await this.#computerApps.attached(input.deviceId)))
+    if (!(await this.#computerApps.attached(input.deviceId, computerUseDefinitionId)))
       throw new ComputerUseError("offline", `${machine.name} is offline.`);
     let resolved;
     try {
@@ -1143,7 +1149,7 @@ export class ComputerAppApprovalService {
           : unknownPhone(input.deviceId),
       });
     }
-    if (!(await this.#computerApps.attached(input.deviceId)))
+    if (!(await this.#computerApps.attached(input.deviceId, phone.definitionId)))
       throw new ComputerUseError("offline", `${phone.name} is offline.`);
     const connection = (await this.#listConnections(input.ownerUserId)).find(
       (candidate) =>
@@ -1200,9 +1206,9 @@ export class ComputerAppApprovalService {
     // should wait on this Thread's name.
     const threadTitle = await computerUse.threadTitle(input.threadId, input.ownerUserId);
     const decision = await this.#computerApps.withAdmission(input.deviceId, async () => {
-      if (!(await this.#computerApps.attached(input.deviceId)))
+      if (!(await this.#computerApps.attached(input.deviceId, definitionId)))
         throw new ComputerUseError("offline", `${ask.computer} is offline.`);
-      await this.#computerApps.requireAgentAccess(input.deviceId);
+      await this.#computerApps.requireAgentAccess(input.deviceId, undefined, definitionId);
       return this.#store.requestDeviceComputerAppAccess({
         access: input.access,
         app: ask.app,

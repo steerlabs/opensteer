@@ -109,7 +109,10 @@ export function DeviceCapabilitiesSection({
   onSetUse,
   pending,
   remedy,
+  setUp = {},
 }: {
+  /** What sets up a capability the device still needs set up, beside its row. */
+  readonly setUp?: Readonly<Record<string, ReactNode>>;
   /** What manages an allowed capability further, under its row. */
   readonly editors: Readonly<Record<string, ReactNode>>;
   readonly machine: MachineSummary;
@@ -121,7 +124,8 @@ export function DeviceCapabilitiesSection({
   readonly remedy: Readonly<Record<string, ReactNode>>;
 }) {
   const view = deviceCapabilitiesView(machine);
-  if (!view.use && view.allowed.length === 0 && !view.notYet) return null;
+  if (!view.use && view.allowed.length === 0 && !view.notYet && view.setUp.length === 0)
+    return null;
   const changingUse = pending?.kind === "switch" && pending.name === "use";
   const useOn = view.use ? (changingUse ? pending.on : view.use.on) : true;
   return (
@@ -208,6 +212,21 @@ export function DeviceCapabilitiesSection({
             })}
           </div>
         </>
+      ) : null}
+      {view.setUp.length > 0 ? (
+        <div className="card device-uses__card" role="list">
+          {view.setUp.map((row) => (
+            <div className="device-uses__item" key={row.id} role="listitem">
+              <div className="card__row device-uses__row">
+                <span className="card__row-body">
+                  <span className="card__row-title">{row.name}</span>
+                  <span className="card__row-detail">{row.detail}</span>
+                </span>
+                {setUp[row.id] ? <span className="card__row-actions">{setUp[row.id]}</span> : null}
+              </div>
+            </div>
+          ))}
+        </div>
       ) : null}
       {view.notYet ? (
         <p className="settings-group__caption device-uses__not-yet">{view.notYet}</p>

@@ -18,6 +18,12 @@ export interface DeviceAgentsView {
   /** "Let agents use this iPhone"; null on the main computer, which has no switch. */
   readonly use: { readonly title: string; readonly detail: string; readonly value: boolean } | null;
   readonly allowed: readonly DeviceAllowedRow[];
+  /** What is set up on the device itself, such as an iPhone's Screen, with how. */
+  readonly setUp: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly detail: string;
+  }[];
   /** Not yet, the main computer's protected line, and why nothing here can change, if so. */
   readonly footer: string | null;
 }
@@ -48,6 +54,7 @@ export function deviceAgents(
   return {
     use: view.use ? { title: view.use.label, detail: view.summary, value: view.use.on } : null,
     allowed: view.allowed,
+    setUp: view.setUp,
     footer: footer === "" ? null : footer,
   };
 }
