@@ -64,8 +64,8 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  *
  * 68 removes the Chrome tab sharing grant and its associated wire fields.
  */
-export const hostApiVersion = 68;
-export const minimumHostApiVersion = 68;
+export const hostApiVersion = 69;
+export const minimumHostApiVersion = 69;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still
