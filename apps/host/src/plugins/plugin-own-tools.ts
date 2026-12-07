@@ -39,7 +39,7 @@ export async function callOwnPluginTool(
   if (!parsed.success)
     throw new OpensteerError({
       code: "bad_request",
-      message: parsed.error.issues[0]?.message ?? "Invalid plugin tool call.",
+      message: "Invalid plugin tool call.",
     });
   return withPluginToolSlot(pluginId, async () => {
     const { result } = await principal.call(parsed.data, identity.signal, identity.generation);
