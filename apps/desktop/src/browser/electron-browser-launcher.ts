@@ -2861,12 +2861,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         } catch (error) {
           this.#assertPlacementLive(owner);
           if (!signal.aborted) {
-            if (
-              error instanceof Error &&
-              /Frame navigated|preload is not active|Execution context was destroyed|Cannot find context|Not attached to an active page/i.test(
-                error.message,
-              )
-            )
+            const retryable =
+              /Frame navigated|preload is not active|Execution context was destroyed|Cannot find context|Not attached to an active page/i;
+            if (error instanceof Error && error.message.match(retryable))
               throw new BrowserPlacementRetryError(error.message, { cause: error });
             throw error;
           }

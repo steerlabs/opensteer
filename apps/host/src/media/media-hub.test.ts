@@ -1645,7 +1645,10 @@ describe("MediaHub + registerMediaRoutes", () => {
 
     view(2560);
     h.advance(2_000);
-    deliver(6, 30);
+    deliver(6, 30, 20_000);
+    h.advance(20);
+    deliver(7, 30, 20_000);
+    h.advance(400);
     h.hub.sweep();
     expect(rate()).toMatchObject({ maxLongSide: 2560 });
     viewer.close();

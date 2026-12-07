@@ -566,6 +566,45 @@ describe("StreamEncoderWorker", () => {
       }
     });
 
+    it("does not spend refine attempts while a source frame waits on credit past 1.2s", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env);
+      const ack = (sequence: number) =>
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, sequence) });
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        const encoder = env.encoders[0]!;
+        // Fill credit completely so the next source frame waits in #pending.
+        output(env, "key", 1_100_000);
+        env.enqueueFrame(1280, 800, 2_000);
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(encoder.encoded).toHaveLength(1);
+
+        // Once credit opens via ACK, the waiting source frame encodes AND starts its refine burst.
+        ack(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(encoder.encoded).toHaveLength(2);
+        // Fill credit again on the source frame so the first refine pass also defers past 1.2s.
+        output(env, "delta", 1_100_000);
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(encoder.encoded).toHaveLength(2);
+
+        // Once ACK arrives, the deferred refine pass runs and sharpens the static page.
+        ack(2);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(encoder.encoded).toHaveLength(3);
+        output(env, "delta", 6);
+        ack(3);
+        const last = env.posted.findLast((record) => record.type === MediaRecordType.FRAME);
+        expect(last!.header.flags & MediaFrameFlags.REFINE).toBe(MediaFrameFlags.REFINE);
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
+
     it("refines a downscaled static page within its frame budget and waits for quiescence to post", async () => {
       vi.useFakeTimers();
       const env = setupEnvironment();

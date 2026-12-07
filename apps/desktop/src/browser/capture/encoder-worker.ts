@@ -140,6 +140,7 @@ export class StreamEncoderWorker {
   #refineTimer: ReturnType<typeof setTimeout> | null = null;
   #refineStep = 0;
   #refineConverged = false;
+  #refineDeferred = false;
   #refineGeneration = 0;
   #posterEmittedForEpoch = 0;
   #posterInFlight = false;
@@ -324,8 +325,8 @@ export class StreamEncoderWorker {
     }
 
     this.#pending.replace(frame);
+    this.#clearRefineTimer();
     this.#tryEncodeNext();
-    this.#restartRefine();
   }
 
   #tryEncodeNext(force = false): void {
@@ -355,10 +356,14 @@ export class StreamEncoderWorker {
 
   #startEncode(frame: VideoFrame, refineGeneration: number | null = null): void {
     this.#encoding = true;
+    if (refineGeneration === null) this.#restartRefine();
     void this.#encodeFrame(frame, refineGeneration).finally(() => {
       this.#encoding = false;
-      if (!this.#closed && this.#pending.hasPending) {
+      if (this.#closed) return;
+      if (this.#pending.hasPending) {
         this.#tryEncodeNext();
+      } else if (this.#refineDeferred) {
+        this.#resumeDeferredRefine();
       }
     });
   }
@@ -672,6 +677,7 @@ export class StreamEncoderWorker {
           this.#ratePlan.acknowledged(acked.delayMs, now, this.#encoderWidth, this.#encoderHeight);
         }
         this.#tryEncodeNext();
+        if (!this.#pending.hasPending && this.#refineDeferred) this.#resumeDeferredRefine();
       } else if (rec.type === MediaRecordType.KEYREQ) {
         this.#needsKey = true;
         // On uplink connect/reconnect (epoch=0), reset producer credit so frames dropped
@@ -715,7 +721,6 @@ export class StreamEncoderWorker {
             this.#queueRetainedFrame();
             this.#tryEncodeNext(true);
           }
-          this.#restartRefine();
         }
         if (this.#pending.hasPending) {
           this.#clearCadenceTimer();
@@ -737,7 +742,6 @@ export class StreamEncoderWorker {
     }
     if (!this.#pending.hasPending) this.#queueRetainedFrame();
     this.#tryEncodeNext();
-    this.#restartRefine();
   }
 
   #owe(): void {
@@ -760,6 +764,7 @@ export class StreamEncoderWorker {
     this.#cadenceTimer = setTimeout(() => {
       this.#cadenceTimer = null;
       this.#tryEncodeNext();
+      if (!this.#pending.hasPending && this.#refineDeferred) this.#resumeDeferredRefine();
     }, delayMs);
   }
 
@@ -784,28 +789,70 @@ export class StreamEncoderWorker {
       REFINE_DELAYS_MS[this.#refineStep]! - (REFINE_DELAYS_MS[this.#refineStep - 1] ?? 0);
     this.#refineTimer = setTimeout(() => {
       this.#refineTimer = null;
-      if (this.#closed || this.#stale || !this.#retainedFrame) return;
-      this.#refineStep += 1;
-      const now = performance.now();
-      if (
-        !this.#refineConverged &&
-        !this.#pending.hasPending &&
-        !this.#encoding &&
-        now - this.#lastSubmittedMs >= this.#minFrameIntervalMs * 0.85 &&
-        this.#credit.canEncode(now, this.#encoder?.encodeQueueSize ?? 0)
-      ) {
-        try {
-          this.#startEncode(this.#retainedFrame.clone(), this.#refineGeneration);
-        } catch {
-          // Ignore clone errors.
+      if (this.#closed || this.#stale || !this.#retainedFrame || this.#pending.hasPending) return;
+      if (this.#refineConverged) {
+        this.#refineStep += 1;
+        if (this.#refineStep >= REFINE_DELAYS_MS.length) {
+          void this.#emitPosterIfNeeded(false);
+        } else {
+          this.#scheduleRefine();
         }
+        return;
       }
-      if (this.#refineStep >= REFINE_DELAYS_MS.length) {
-        void this.#emitPosterIfNeeded(false);
-      } else {
-        this.#scheduleRefine();
-      }
+      this.#runRefineStep();
     }, delay);
+  }
+
+  #resumeDeferredRefine(): void {
+    if (
+      !this.#refineDeferred ||
+      this.#closed ||
+      this.#stale ||
+      !this.#retainedFrame ||
+      this.#pending.hasPending
+    )
+      return;
+    if (this.#refineStep >= REFINE_DELAYS_MS.length) {
+      this.#refineDeferred = false;
+      return;
+    }
+    this.#refineDeferred = false;
+    this.#runRefineStep();
+  }
+
+  #runRefineStep(): void {
+    if (!this.#retainedFrame) return;
+    const now = performance.now();
+    if (this.#encoding) {
+      this.#refineDeferred = true;
+      return;
+    }
+    if (!this.#credit.canEncode(now, this.#encoder?.encodeQueueSize ?? 0)) {
+      this.#refineDeferred = true;
+      return;
+    }
+    if (
+      Number.isFinite(this.#lastSubmittedMs) &&
+      this.#minFrameIntervalMs > 0 &&
+      now - this.#lastSubmittedMs < this.#minFrameIntervalMs * 0.85
+    ) {
+      this.#refineDeferred = true;
+      this.#armCadenceTimer(
+        Math.max(1, Math.ceil(this.#minFrameIntervalMs - (now - this.#lastSubmittedMs))),
+      );
+      return;
+    }
+    this.#refineStep += 1;
+    try {
+      this.#startEncode(this.#retainedFrame.clone(), this.#refineGeneration);
+    } catch {
+      // Ignore clone errors.
+    }
+    if (this.#refineStep >= REFINE_DELAYS_MS.length) {
+      void this.#emitPosterIfNeeded(false);
+    } else {
+      this.#scheduleRefine();
+    }
   }
 
   async #emitPosterIfNeeded(force: boolean): Promise<void> {
@@ -874,6 +921,7 @@ export class StreamEncoderWorker {
   }
 
   #clearRefineTimer(): void {
+    this.#refineDeferred = false;
     if (this.#refineTimer !== null) {
       clearTimeout(this.#refineTimer);
       this.#refineTimer = null;
