@@ -73,7 +73,11 @@ export function ConnectAgentSheet(props: {
   /** What the token is for changed: the next one made is a new token. */
   readonly onTokenForm: (next: ConnectTokenForm) => void;
   readonly onClose: () => void;
-  readonly onRemoteAccess: () => void;
+  /**
+   * Opens Account, where Sign in is: null while Opensteer's own computer is signed in and
+   * connecting by itself, when there is nothing to press.
+   */
+  readonly onSignIn: (() => void) | null;
 }): ReactNode {
   const { reach } = props;
   return (
@@ -92,7 +96,7 @@ export function ConnectAgentSheet(props: {
           ) : props.connected !== null ? (
             <Connected label={props.connected.label} />
           ) : reach.kind === "off" && reach.thisComputer === null ? (
-            <TurnOn onTurnOn={props.onRemoteAccess} />
+            <SignIn onSignIn={props.onSignIn} />
           ) : (
             <>
               <View accessibilityRole="tablist" style={styles.tabs}>
@@ -126,11 +130,15 @@ export function ConnectAgentSheet(props: {
                   <AppText role="secondary" style={styles.grow} tone="muted">
                     {agentWords("agents.connect.offLocal")}
                   </AppText>
-                  <SecondaryButton
-                    compact
-                    label={agentWords("remoteAccess.strip.on")}
-                    onPress={props.onRemoteAccess}
-                  />
+                  {props.onSignIn ? (
+                    <SecondaryButton
+                      compact
+                      label={agentWords("remoteAccess.strip.signIn")}
+                      onPress={props.onSignIn}
+                    />
+                  ) : (
+                    <ActivityIndicator color={color.muted} size="small" />
+                  )}
                 </View>
               ) : null}
               {props.tab === "agent" ? (
@@ -138,7 +146,7 @@ export function ConnectAgentSheet(props: {
                   address={props.address}
                   onExpect={props.onExpect}
                   onPick={props.onPick}
-                  onRemoteAccess={props.onRemoteAccess}
+                  onSignIn={props.onSignIn}
                   onUseToken={() => props.onUseToken(null)}
                   picked={props.picked}
                   reach={reach}
@@ -204,7 +212,7 @@ function AgentTab(props: {
   readonly reach: ExternalAgentsReach;
   readonly onPick: (picked: ConnectPicked) => void;
   readonly onExpect: (agentId: string | null) => void;
-  readonly onRemoteAccess: () => void;
+  readonly onSignIn: (() => void) | null;
   readonly onUseToken: () => void;
 }): ReactNode {
   const { picked, reach } = props;
@@ -257,21 +265,20 @@ function AgentTab(props: {
       {blocked !== null ? (
         <View style={styles.stack}>
           <AppText role="secondary" tone="soft">
-            {agentWords(
-              blocked === "remote-off" ? "agents.connect.lockedOff" : "agents.connect.lockedCloud",
-              { product: agent.name },
-            )}
+            {agentWords("agents.connect.lockedOff", { product: agent.name })}
           </AppText>
           <View style={styles.start}>
-            <SecondaryButton
-              compact
-              label={
-                blocked === "remote-off"
-                  ? agentWords("remoteAccess.panel.title")
-                  : agentWords("agents.connect.switch")
-              }
-              onPress={props.onRemoteAccess}
-            />
+            {props.onSignIn ? (
+              <SecondaryButton
+                compact
+                label={agentWords("remoteAccess.strip.signIn")}
+                onPress={props.onSignIn}
+              />
+            ) : (
+              <AppText role="secondary" tone="muted">
+                {agentWords("remoteAccess.strip.turningOn")}
+              </AppText>
+            )}
           </View>
         </View>
       ) : card === null ? (
@@ -457,8 +464,8 @@ function Connected(props: { readonly label: string }): ReactNode {
   );
 }
 
-/** Remote access is off: turned on from Account, where signing in and linking happen. */
-function TurnOn(props: { readonly onTurnOn: () => void }): ReactNode {
+/** Opensteer isn't reachable from elsewhere: Sign in (on Account), or connecting by itself. */
+function SignIn(props: { readonly onSignIn: (() => void) | null }): ReactNode {
   return (
     <View style={styles.done}>
       <View style={styles.glyph}>
@@ -470,7 +477,17 @@ function TurnOn(props: { readonly onTurnOn: () => void }): ReactNode {
       <AppText role="secondary" style={styles.center} tone="muted">
         {agentWords("remoteAccess.panel.detail")}
       </AppText>
-      <PrimaryButton compact label={agentWords("remoteAccess.strip.on")} onPress={props.onTurnOn} />
+      {props.onSignIn ? (
+        <PrimaryButton
+          compact
+          label={agentWords("remoteAccess.strip.signIn")}
+          onPress={props.onSignIn}
+        />
+      ) : (
+        <AppText role="secondary" style={styles.center} tone="muted">
+          {agentWords("remoteAccess.strip.turningOn")}
+        </AppText>
+      )}
     </View>
   );
 }

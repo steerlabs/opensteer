@@ -71,8 +71,6 @@ export const connectedAgentsCopy = {
   "agents.connect.url.lead": "Streamable HTTP · OAuth",
   "agents.connect.thisMac": "This Mac only",
   "agents.connect.thisMacDetail": "For apps on this Mac. It doesn’t work from anywhere else.",
-  "agents.connect.lockedCloud": "{product} reaches Opensteer only through your Opensteer account.",
-  "agents.connect.switch": "Switch",
   "agents.connect.offLocal":
     "Opensteer can’t be reached from other devices. Apps on this Mac can still connect.",
   "agents.connect.lockedOff":
@@ -101,15 +99,14 @@ export const connectedAgentsCopy = {
   "agents.waiting.asked": "asked {time} ago",
   "agents.waiting.askedNow": "asked just now",
   "remoteAccess.strip.off": "Opensteer can’t be reached from other devices",
-  "remoteAccess.strip.offDetail": "Turn on access from anywhere so agents can reach Opensteer.",
+  "remoteAccess.strip.offDetail": "Sign in to connect an agent from another computer.",
   /** The web's words for the same strip. */
   "reach.strip.off": "Opensteer can’t be reached from other devices",
-  "remoteAccess.strip.on": "Turn on",
-  "remoteAccess.strip.signIn": "Sign in to turn on",
-  "remoteAccess.strip.turningOn": "Turning on…",
-  "remoteAccess.strip.healing": "Reconnecting…",
+  "remoteAccess.strip.signIn": "Sign in",
+  "remoteAccess.strip.turningOn": "Connecting…",
+  "remoteAccess.strip.healing": "Connecting…",
   "remoteAccess.strip.stalled": "Can’t reach Opensteer right now.",
-  "remoteAccess.panel.title": "Turn on access from anywhere",
+  "remoteAccess.panel.title": "Reach Opensteer from anywhere",
   "remoteAccess.panel.detail": "So Claude, ChatGPT and others can reach Opensteer.",
   "remoteAccess.unreadable": "Couldn’t check whether other devices can use Opensteer",
 

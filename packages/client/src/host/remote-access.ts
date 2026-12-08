@@ -78,31 +78,21 @@ export type RemoteAccessState =
   | "loading"
   | "unreadable"
   | "connect-unavailable"
-  | "off"
   | "off-signed-out"
-  | "turning-on"
+  | "connecting"
   | "turning-off"
   | "resetting-key"
   | "removing-link"
   | "waiting-for-app"
   | "on-connect"
-  | "on-private"
   | "turn-on-failed"
   | "change-failed"
-  | "link-activating"
   | "link-needs-repair"
   | "linked-elsewhere";
 
+/** What a person can press. There is no switch: signing in is how Opensteer becomes reachable. */
 export type RemoteAccessActionId =
-  | "turn-on"
-  | "turn-off"
-  | "cancel"
-  | "try-again"
-  | "finish-adding"
-  | "repair-link"
-  | "remove-link"
-  | "reset-key"
-  | "use-account";
+  "sign-in" | "try-again" | "repair-link" | "remove-link" | "reset-key";
 
 export interface RemoteAccessAction {
   readonly id: RemoteAccessActionId;
@@ -113,24 +103,17 @@ export interface RemoteAccessAction {
   readonly detail: string | null;
 }
 
-export interface RemoteAccessStep {
-  readonly label: string;
-  readonly state: "done" | "active" | "todo";
-}
-
 export interface RemoteAccessView {
   readonly state: RemoteAccessState;
   readonly tone: "neutral" | "busy" | "on" | "attention";
   /** One or two words: the status. */
   readonly title: string;
   readonly sentence: string;
-  /** Whether remote access is configured on; a switch shows this. */
+  /** Whether the Host holds a route other devices use (it may still be connecting). */
   readonly on: boolean;
   readonly primary: RemoteAccessAction | null;
-  readonly secondary: readonly RemoteAccessAction[];
   /** Rare, technical actions every surface keeps under Advanced. */
   readonly advanced: readonly RemoteAccessAction[];
-  readonly steps: readonly RemoteAccessStep[] | null;
   /** The address it is reachable at, when on. */
   readonly address: string | null;
 }
@@ -144,9 +127,7 @@ const action = (
   confirm: string | null = null,
   detail: string | null = null,
 ): RemoteAccessAction => ({ confirm, detail, id, label });
-const turnOn = action("turn-on", "Turn on");
-const turnOff = action("turn-off", "Turn off", remoteAccessDisconnectWarning);
-const cancel = action("cancel", "Cancel");
+const signIn = action("sign-in", "Sign in");
 const tryAgain = action("try-again", "Try again");
 
 /** The Host's link, sharpened by what the computer's own app knows about it. */
@@ -290,9 +271,9 @@ const unreadableSentence = "Couldn’t check this right now. Try again in a mome
 const connectUnavailableSentence =
   "Opening Opensteer from anywhere isn’t available in this version.";
 const elsewhereSentence = (name: string) =>
-  `${capitalized(name)} is in a different Opensteer account. Remove the link to add it to yours.`;
+  `${capitalized(name)} belongs to a different Opensteer account. Remove it from that account to use it with yours.`;
 const repairSentence = (name: string) =>
-  `${capitalized(name)}’s link to your account needs repair before this can turn on.`;
+  `Opensteer on ${name} needs repair before your other devices can reach it.`;
 
 function stepFailureSentence(step: RemoteAccessRunStep, name: string): string {
   switch (step) {
@@ -302,7 +283,7 @@ function stepFailureSentence(step: RemoteAccessRunStep, name: string): string {
     case "resume":
       return `Couldn’t add ${name} to your account. Try again.`;
     case "repair":
-      return `Couldn’t repair ${name}’s link to your account. Try again.`;
+      return `Couldn’t repair Opensteer on ${name}. Try again.`;
     default:
       return somethingWentWrong;
   }
@@ -322,47 +303,31 @@ export class RemoteAccessPortError extends Error {
   }
 }
 
-function turnOnSteps(facts: RemoteAccessFacts, name: string): readonly RemoteAccessStep[] {
-  const link = remoteAccessLink(facts);
-  const linked = link === "linked";
-  const done = [
-    ...(facts.signedIn === null
-      ? []
-      : [{ label: "Sign in to your Opensteer account", done: linked || facts.signedIn === true }]),
-    { label: `Add ${name} to your account`, done: linked },
-    { label: "Turn on the connection", done: facts.status?.access.mode === "connect" },
-  ];
-  const active = done.findIndex((step) => !step.done);
-  return done.map((step, index) => ({
-    label: step.label,
-    state: step.done ? "done" : index === active ? "active" : "todo",
-  }));
-}
-
 function view(
   state: RemoteAccessState,
   tone: RemoteAccessView["tone"],
   title: string,
   sentence: string,
-  options: Partial<
-    Pick<RemoteAccessView, "address" | "advanced" | "on" | "primary" | "secondary" | "steps">
-  > = {},
+  options: Partial<Pick<RemoteAccessView, "address" | "advanced" | "on" | "primary">> = {},
 ): RemoteAccessView {
   return {
     address: options.address ?? null,
     advanced: options.advanced ?? [],
     on: options.on ?? false,
     primary: options.primary ?? null,
-    secondary: options.secondary ?? [],
     state,
-    steps: options.steps ?? null,
     sentence,
     title,
     tone,
   };
 }
 
-/** The one status, sentence and action every surface shows. */
+/**
+ * The one status, sentence and action every surface shows. Signed in is the only state a
+ * person manages: a signed-in Opensteer is kept reachable by the computer it runs on (the Mac
+ * app's main-computer reconciler, or a Cloud Computer's Home), so anything short of reachable
+ * while signed in reads "Connecting…" with nothing to press, and signed out offers Sign in.
+ */
 export function remoteAccessView(
   facts: RemoteAccessFacts,
   run: RemoteAccessRunState = idle,
@@ -373,14 +338,14 @@ export function remoteAccessView(
   if (!status)
     return facts.statusUnreadable
       ? view("unreadable", "attention", "Can’t check", unreadableSentence)
-      : view("loading", "neutral", "Checking…", `Checking how ${name} can be opened.`);
+      : view("loading", "neutral", "Checking…", `Checking whether your devices can reach ${name}.`);
   const { access } = status;
   const on = access.mode !== "off";
   const address = access.route?.document.route.origin ?? null;
   const link = remoteAccessLink(facts);
   const operation = status.operation;
-  // While on, Off is always one tap away; while turning on, Cancel is.
-  const stopping = on ? [turnOff] : [];
+  const connecting = (sentence: string): RemoteAccessView =>
+    view("connecting", "busy", "Connecting…", sentence, { on });
 
   const busy = (goal: RemoteAccessGoal, detail: string | null): RemoteAccessView => {
     switch (goal) {
@@ -388,8 +353,8 @@ export function remoteAccessView(
         return view(
           "turning-off",
           "busy",
-          "Turning off…",
-          `${Name} will stop opening from anywhere.`,
+          "Disconnecting…",
+          `${Name} will stop being reachable from your other devices.`,
           { on },
         );
       case "reset-key":
@@ -401,7 +366,6 @@ export function remoteAccessView(
           {
             address,
             on,
-            secondary: stopping,
           },
         );
       case "remove-link":
@@ -410,90 +374,52 @@ export function remoteAccessView(
           "busy",
           "Removing…",
           `Removing ${name} from your Opensteer account…`,
-          {
-            on,
-            secondary: stopping,
-          },
+          { on },
         );
-      default: {
-        const step = run.kind === "running" ? run.step : null;
-        const linking =
-          step === "link" ||
-          step === "resume" ||
-          step === "repair" ||
-          ((goal === "turn-on" || goal === "finish-adding") && link !== "linked");
-        const sentence =
-          step === "sign-in"
-            ? "Finish signing in to your Opensteer account."
-            : linking
-              ? `Adding ${name} to your account…`
-              : (detail ?? "Setting up the connection…");
-        return view("turning-on", "busy", "Turning on…", sentence, {
-          on,
-          secondary: [cancel],
-          steps: goal === "turn-on" ? turnOnSteps(facts, name) : null,
-        });
-      }
+      default:
+        return run.kind === "running" && run.step === "sign-in"
+          ? connecting("Finish signing in in your browser.")
+          : connecting(reachingSentence(name));
     }
   };
 
   if (outstanding(operation)) {
     if (!status.executorConnected)
-      return view(
-        "waiting-for-app",
-        "busy",
-        "Waiting",
-        `Open Opensteer on ${name} to finish this change.`,
-        { on, secondary: [cancel] },
-      );
-    return busy(intentGoal(operation.intent), operation.detail);
+      return view("waiting-for-app", "busy", "Waiting", `Open Opensteer on ${name} to finish.`, {
+        on,
+      });
+    return busy(intentGoal(operation.intent), null);
   }
   if (run.kind === "running" && run.step !== "checking") return busy(run.goal, null);
 
-  // Settled from here on: Advanced is open.
-  const removeLink = action(
-    "remove-link",
-    "Remove from account",
-    remoteAccessDisconnectWarning,
-    "Your devices stop reaching this computer from anywhere.",
-  );
-  const linkedHere = access.accountLink !== null && link !== "linked-elsewhere";
   const settled = (
     state: RemoteAccessState,
     tone: RemoteAccessView["tone"],
     title: string,
     sentence: string,
     options: Parameters<typeof view>[4] = {},
-  ) =>
-    view(state, tone, title, sentence, {
-      address,
-      on,
-      ...options,
-    });
+  ) => view(state, tone, title, sentence, { address, on, ...options });
 
   const failure = (goal: RemoteAccessGoal, message: string): RemoteAccessView => {
-    if (!on && (goal === "turn-on" || goal === "recover" || goal === "finish-adding"))
-      return settled("turn-on-failed", "attention", "Couldn’t turn on", message, {
-        primary: tryAgain,
-      });
+    if (goal === "turn-on" || goal === "recover" || goal === "finish-adding")
+      return settled(
+        on ? "change-failed" : "turn-on-failed",
+        "attention",
+        "Couldn’t connect",
+        message,
+        {
+          primary: tryAgain,
+        },
+      );
     const title =
       goal === "turn-off"
-        ? "Couldn’t turn off"
+        ? "Couldn’t disconnect"
         : goal === "reset-key"
           ? "Couldn’t reset"
           : goal === "remove-link"
             ? "Couldn’t remove"
-            : goal === "repair-link"
-              ? "Couldn’t repair"
-              : "Couldn’t finish";
-    const stillOn =
-      on && (goal === "turn-off" || goal === "reset-key" || goal === "remove-link")
-        ? ` ${Name} can still be opened from anywhere.`
-        : "";
-    return settled("change-failed", "attention", title, `${message}${stillOn}`, {
-      primary: tryAgain,
-      secondary: goal === "turn-off" ? [] : stopping,
-    });
+            : "Couldn’t repair";
+    return settled("change-failed", "attention", title, message, { primary: tryAgain });
   };
   const standing = standingFailure(status);
   const failed =
@@ -503,7 +429,7 @@ export function remoteAccessView(
           goal: intentGoal(standing.intent),
           message: standing.detail ?? somethingWentWrong,
         };
-  // A link only Remove link or Repair can fix outranks a change it blocked.
+  // Only Remove or Repair can fix these, so they outrank a change they blocked.
   const linkFirst =
     !on &&
     (link === "linked-elsewhere" || link === "needs-repair") &&
@@ -515,10 +441,9 @@ export function remoteAccessView(
     return settled(
       "on-connect",
       "on",
-      "On",
+      "Connected",
       `Your phone and signed-in computers can open ${name} from anywhere.`,
       {
-        primary: turnOff,
         advanced: [
           action(
             "reset-key",
@@ -526,32 +451,9 @@ export function remoteAccessView(
             remoteAccessDisconnectWarning,
             "Only if you think it leaked. Your devices reconnect on their own.",
           ),
-          removeLink,
         ],
       },
     );
-  if (access.mode === "private") {
-    const advanced = [
-      ...(status.accountIssuer === null
-        ? []
-        : [
-            action(
-              "use-account",
-              "Use your Opensteer account instead",
-              remoteAccessDisconnectWarning,
-              "Open it from anywhere without your own network.",
-            ),
-          ]),
-      ...(linkedHere ? [removeLink] : []),
-    ];
-    return settled(
-      "on-private",
-      "on",
-      "On",
-      `Devices on your private network can open ${name} at this address.`,
-      { primary: turnOff, advanced },
-    );
-  }
   if (link === "linked-elsewhere")
     return settled("linked-elsewhere", "attention", "Another account", elsewhereSentence(name), {
       primary: action("remove-link", "Remove from that account", remoteAccessDisconnectWarning),
@@ -560,33 +462,25 @@ export function remoteAccessView(
     return settled("link-needs-repair", "attention", "Needs repair", repairSentence(name), {
       primary: action("repair-link", "Repair"),
     });
-  if (link === "activating")
-    return settled(
-      "link-activating",
-      "attention",
-      "Almost done",
-      `${Name} is saved to your account but not added yet.`,
-      {
-        primary: action("finish-adding", "Finish adding"),
-        secondary: [action("remove-link", "Remove")],
-      },
-    );
   if (status.accountIssuer === null)
     return settled("connect-unavailable", "neutral", "Off", connectUnavailableSentence);
-  const advanced = linkedHere ? [removeLink] : [];
-  if (facts.signedIn === false && link !== "linked")
+  // Signed in counts only from the computer's own app (where `link` is known): another device
+  // being signed in says nothing about the computer Opensteer runs on.
+  const signedInThere = facts.link !== null && facts.signedIn === true;
+  if (link === "unlinked" && !signedInThere)
     return settled(
       "off-signed-out",
       "neutral",
-      "Off",
-      `Only ${name} can use Opensteer. Turning this on asks you to sign in first.`,
-      { primary: turnOn, advanced },
+      "Signed out",
+      `Sign in to reach ${name} from your other devices.`,
+      { primary: signIn },
     );
-  return settled("off", "neutral", "Off", `Only ${name} can use Opensteer.`, {
-    primary: turnOn,
-    advanced,
-  });
+  // Signed in and not reachable yet: the computer it runs on is connecting it by itself.
+  return connecting(reachingSentence(name));
 }
+
+const reachingSentence = (name: string) =>
+  `Your other devices will be able to reach ${name} in a moment.`;
 
 /** The goal a view action starts, given the state it was offered in. */
 export function remoteAccessActionGoal(
@@ -595,18 +489,12 @@ export function remoteAccessActionGoal(
   run: RemoteAccessRunState,
 ): RemoteAccessGoal | null {
   switch (id) {
-    case "turn-on":
-    case "use-account":
+    case "sign-in":
       return "turn-on";
-    case "turn-off":
-    case "cancel":
-      return "turn-off";
     case "reset-key":
       return "reset-key";
     case "remove-link":
       return "remove-link";
-    case "finish-adding":
-      return "finish-adding";
     case "repair-link":
       return "repair-link";
     case "try-again": {
