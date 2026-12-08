@@ -2274,6 +2274,7 @@ export interface DatabaseSchema {
     buildId: string;
     platform: import("@opensteer/protocol").UiPlatform;
     createdAt: Timestamp;
+    /** The Host API version of the source it was made from (its stamp; the Home's without one). */
     hostApiVersion: number;
     files: JsonColumn<import("@opensteer/protocol").UiBuildFile[]>;
     sizeBytes: number;
@@ -2285,9 +2286,12 @@ export interface DatabaseSchema {
     publisherConnectionId: string | null;
     /** While active, the connection that made it active; null for the person or their Run. */
     activatorConnectionId: string | null;
-    /** The interface epoch of the Home that took it: it is served only in that epoch. */
+    /**
+     * The interface epoch of the source it was made from (its stamp; the first without one): it is
+     * served only in that epoch.
+     */
     epoch: number;
-    /** The Home's source revision when it was taken; null when unknown. */
+    /** The upstream revision its source is based on (its stamp); null when unknown. */
     sourceRevision: string | null;
     /**
      * The other connections whose Disconnect reverts it: those behind the build an update

@@ -35,6 +35,10 @@ The repository is public. An agent customizes the UI by cloning
 `https://github.com/steerlabs/opensteer` at that commit into Agent home (for example
 `<Agent home>/ui/opensteer`, branch `custom` for web and `custom-mobile` for mobile), editing
 `apps/web` or `apps/mobile`, building with the repository's own build, and publishing the output.
+That build writes `opensteer-interface.json` at the root of its output
+(`scripts/interface-stamp.mjs`): the `interfaceEpoch` and `hostApiVersion` of the source tree, and
+the upstream revision it is based on, the merge base of `HEAD` and `refs/opensteer/upstream`, which
+the clone and each update set to the Home's `sourceRevision` (null when Git cannot tell).
 An update (below) rebases that branch onto the Home's new `sourceRevision`, rebuilds and publishes
 again. Git is the merge tool; Opensteer ships no source bundle and no UI kit. The convention is how
 an update task finds the source: the Home records no source location.
@@ -56,7 +60,7 @@ Three commands through the door, each admitted by `admitCommand`:
 A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build,
 the kept builds, and the task updating the active build (`updateTaskId`, while that task is
 listed). Each build says whether it is served (`compatible`) and whether it was made from
-another source revision than the Home's (`behind`). Agents read the same through `opensteer_state` with
+another upstream revision than the Home's, or one it could not tell (`behind`). Agents read the same through `opensteer_state` with
 `area: "ui"`.
 Signed-in owner clients fetch the manifest at `/v1/ui/builds/:buildId/manifest` and individual
 files at `/v1/ui/builds/:buildId/files/*`.
@@ -87,25 +91,28 @@ changes reaches the Host's clients once it commits, as a Host transaction's does
 rolls back.
 
 **Storage:** builds are content-addressed blobs in the Home's data directory with one row per
-build (platform, files with sha256/size/content type, the `hostApiVersion`, interface epoch and
-`sourceRevision` the Home had at publish, author, time; for mobile, its runtime version and
-per-platform launch asset). The last
+build (platform, files with sha256/size/content type, the interface epoch, `hostApiVersion` and
+upstream revision its `opensteer-interface.json` says it was made from, author, time; for mobile,
+its runtime version and per-platform launch asset). A build without one is recorded in the first
+epoch, at the Home's `hostApiVersion`, from an unknown revision. The last
 ten builds per platform and the active one are kept.
 
-**Compatibility:** a build is served only while it was made in the Home's `interfaceEpoch` and
-its `hostApiVersion` meets `minimumHostApiVersion` (both in
+**Compatibility:** a build is served only while it was made from source of the Home's
+`interfaceEpoch` and its `hostApiVersion` meets `minimumHostApiVersion` (both in
 `packages/deployment-authority/src/authority.ts`). `minimumHostApiVersion` is the oldest apps the
 Home still answers; a release adds one to `interfaceEpoch` for a big redesign or a security fix in
 the interface, and leaves it for an ordinary release, whatever its wire changes. Otherwise the
-stock UI is served and the person and agent are told the build is no longer served; activating
-such a build is refused (`bad_request`). A wire change can never leave a broken UI. Builds from
-before interface updates are in the first epoch.
+stock UI is served and the person and agent are told the build is no longer served; publishing
+or activating such a build is refused (`bad_request`), so an earlier build published again does
+not pass for an updated one. A wire change can never leave a broken UI. Builds from before
+interface updates are in the first epoch.
 
 ### Updates
 
 An ordinary Home update never changes a custom interface: the build stays served, and once the
-Home's `sourceRevision` differs from the one the build was made from, Settings → Interface (web
-and mobile) says it was built for an earlier Opensteer and offers **Update** (`ui.update`). Agents
+Home's `sourceRevision` differs from the revision the build was made from (or that revision is
+unknown), Settings → Interface (web and mobile) says it was built for an earlier Opensteer and
+offers **Update** (`ui.update`). Agents
 see the same in `ui.get` and `opensteer_state`.
 
 The Home starts the update itself, asking no one first, when the active build needs one for a

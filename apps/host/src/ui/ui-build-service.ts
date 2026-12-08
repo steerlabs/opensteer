@@ -29,9 +29,11 @@ import {
 import {
   UiBuildFileSchema,
   UiBuildIdSchema,
+  UiBuildStampSchema,
   uiBuildAuthorLabelMax,
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
+  uiBuildStampPath,
   type UiBuild,
   type UiBuildFile,
   type UiBuildManifest,
@@ -442,6 +444,14 @@ export class UiBuildService {
           throw raisedBeforeEffect(error instanceof Error ? error : new Error(String(error)));
         },
       );
+      // A build is served only as what it was made from: an earlier dist published again is not.
+      const release = this.#release;
+      if (command.activate !== false && !served(row, release))
+        throw raisedBeforeEffect(
+          invalid(
+            `That build was made for interface epoch ${row.epoch} and Opensteer API ${row.hostApiVersion}, which this Home does not serve (interface epoch ${release.interfaceEpoch}, Opensteer API ${release.minimumHostApiVersion} or later). Rebase its source onto the Home's sourceRevision, build it with the repository's own build and publish it again.`,
+          ),
+        );
       return await this.#mutations.run(async () => {
         try {
           for (const [partial, sha256] of staged) {
@@ -806,6 +816,8 @@ export class UiBuildService {
 
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const manifest: UiBuildFile[] = [];
+    // The files the Home reads, by path: the build's stamp, and for mobile what `expo export` wrote.
+    const read = [uiBuildStampPath, ...(runtimeVersions ? mobileExportFiles : [])];
     const exported = new Map<string, string>();
     // Pipeline a few transfers through the Runner, waiting for them before pruning any blobs.
     for (let offset = 0; offset < files.length; offset += 8) {
@@ -815,7 +827,7 @@ export class UiBuildService {
       for (const result of batch) {
         if (result.status === "rejected") throw result.reason;
         manifest.push(result.value.file);
-        if (runtimeVersions && mobileExportFiles.includes(result.value.file.path))
+        if (read.includes(result.value.file.path))
           exported.set(result.value.file.path, result.value.partial);
       }
     }
@@ -827,14 +839,23 @@ export class UiBuildService {
       const problem = mobileExportProblem({ metadata, expoConfig }, paths, runtimeVersions);
       if (problem) throw invalid(problem);
     }
+    // What it was made from, as its stamp says. Without one: the first interface epoch, the
+    // Home's own Host API version, and an unknown revision.
+    const stamped = exported.get(uiBuildStampPath);
+    const stamp =
+      stamped === undefined ? undefined : UiBuildStampSchema.safeParse(await readJson(stamped));
+    if (stamp && !stamp.success)
+      throw invalid(
+        `${uiBuildStampPath} does not say what the build was made from: build it again with the repository's own build`,
+      );
     return {
       buildId: `uib_${randomUUID()}`,
       active: false,
       platform,
       createdAt: new Date(),
-      hostApiVersion: this.#release.hostApiVersion,
-      epoch: this.#release.interfaceEpoch,
-      sourceRevision: this.#release.sourceRevision,
+      hostApiVersion: stamp?.data.hostApiVersion ?? this.#release.hostApiVersion,
+      epoch: stamp?.data.interfaceEpoch ?? 1,
+      sourceRevision: stamp?.data.sourceRevision ?? null,
       files: manifest,
       sizeBytes,
       author,

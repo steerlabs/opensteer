@@ -77,10 +77,12 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
 export const hostApiVersion = 77;
 export const minimumHostApiVersion = 77;
 /**
- * The interface epoch: each published interface build records the one its Home had, and is
- * served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A
+ * The interface epoch: each interface build records the one of the source it was made from, and
+ * is served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A
  * release adds one for a big redesign or a security fix in the interface, which starts the update
- * of every custom interface; an ordinary release leaves it, whatever its wire changes.
+ * of every custom interface; an ordinary release leaves it, whatever its wire changes. The build
+ * reads it and `hostApiVersion` from this file (`scripts/interface-stamp.mjs`): keep each a
+ * literal.
  */
 export const interfaceEpoch = 1;
 /**

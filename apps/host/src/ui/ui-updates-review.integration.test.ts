@@ -8,6 +8,7 @@ import {
   interfaceEpoch,
   minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
+import { uiBuildStampPath } from "@opensteer/protocol";
 import { expect, it } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
@@ -101,9 +102,18 @@ it("keeps the replaced build's connection when a task the update task delegated 
         .selectFrom("personalSettings")
         .select("ownerId")
         .executeTakeFirstOrThrow();
+      // A web build, made from the source of the release at the time.
       const write = async (folder: string, text: string) => {
         await mkdir(join(home, folder), { recursive: true });
         await writeFile(join(home, folder, "index.html"), `<!doctype html><title>${text}</title>`);
+        await writeFile(
+          join(home, folder, uiBuildStampPath),
+          JSON.stringify({
+            interfaceEpoch: release.interfaceEpoch,
+            hostApiVersion: release.hostApiVersion,
+            sourceRevision: release.sourceRevision,
+          }),
+        );
       };
 
       // A connected agent's interface.

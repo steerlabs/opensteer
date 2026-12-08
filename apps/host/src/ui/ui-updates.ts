@@ -146,7 +146,7 @@ export function updateTaskMessage(input: {
     "",
     `Follow "Updating" in references/${guide} of opensteer:tasks:`,
     `1. Find the source: by convention the clone at ui/opensteer in Agent home, branch ${branch}; if it is not there, look for it in Agent home.`,
-    "2. Fetch the Home's source revision and rebase the branch onto it. Settle the conflicts whose answer is clear.",
+    "2. Fetch the Home's source revision, point refs/opensteer/upstream at it, and rebase the branch onto it. Settle the conflicts whose answer is clear.",
     "3. Install, typecheck and build with the repository's own build.",
     `4. Publish and activate it with ui.publish, from this task or a task you delegate to.${target}`,
     "",

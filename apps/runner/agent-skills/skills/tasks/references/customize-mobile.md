@@ -14,7 +14,9 @@ Run every step on the Home computer, in `<Agent home>`.
    pick the phone the person means (usually the first) and tell them the others keep the
    standard interface until their app is updated to the same version.
 2. Clone `https://github.com/steerlabs/opensteer` into `<Agent home>/ui/opensteer` (fetch if it
-   is already there) and run `git switch -c custom-mobile <sourceRevision>` in the clone.
+   is already there) and run `git switch -c custom-mobile <sourceRevision>` and
+   `git update-ref refs/opensteer/upstream <sourceRevision>` in the clone: the export records the
+   Opensteer revision your source is based on from that ref.
 3. Edit only JavaScript and TypeScript under `apps/mobile` (and the workspace packages it
    imports). Do not add or upgrade a dependency with native code, edit `app.config.ts`, its
    plugins or `apps/mobile/modules`: the build would carry another runtime version and no phone
@@ -28,7 +30,8 @@ Run every step on the Home computer, in `<Agent home>`.
    pnpm --silent --filter @opensteer/mobile exec expo config --type public --json > "$OUT/expoConfig.json"
    ```
 
-   `expoConfig.json` is required: the app reads its config from it while the build runs.
+   `expoConfig.json` is required: the app reads its config from it while the build runs. The
+   export also writes `opensteer-interface.json`, what it was made from, which the Home records.
 
 5. Call `opensteer_command` with `type: "ui.publish"`, `platform: "mobile"`,
    `path: "ui/mobile-dist"` and `runtimeVersions` set to the `runtimeVersion` you picked for each
@@ -59,9 +62,11 @@ Settings, or you with `ui.update`. In an update task:
    `phoneRuntimeVersions`.
 2. Find the clone at `<Agent home>/ui/opensteer`, branch `custom-mobile`. If it is not there, look
    for it in Agent home.
-3. Run `git fetch origin` and `git rebase <sourceRevision>` on the branch. Settle conflicts whose
-   answer is clear.
+3. Run `git fetch origin`, `git update-ref refs/opensteer/upstream <sourceRevision>` and
+   `git rebase <sourceRevision>` on the branch. Settle conflicts whose answer is clear.
 4. Install, typecheck (`pnpm --filter @opensteer/mobile typecheck`) and export as in step 4 above.
+   The Home refuses a build made from source it no longer serves: publishing the earlier export
+   again does not update it.
 5. Publish as in step 5 above, from the update task or a task it delegates to, for the runtime
    versions the person's phones run now: the new build keeps the agent connections behind the one
    it replaces.

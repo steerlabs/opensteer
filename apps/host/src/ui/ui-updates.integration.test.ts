@@ -10,7 +10,7 @@ import {
   interfaceEpoch,
   minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
-import type { UiPlatform } from "@opensteer/protocol";
+import { uiBuildStampPath, type UiPlatform } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
@@ -142,9 +142,27 @@ async function threadStatus(host: PersonalRuntime, threadId: ThreadId) {
   ).status;
 }
 
-async function writeWeb(home: string, folder: string, text: string) {
+/**
+ * A web build as the repository's own build writes it, made from the source of `from` (by
+ * default the shipped release); null writes no stamp.
+ */
+async function writeWeb(
+  home: string,
+  folder: string,
+  text: string,
+  from: UiRelease | null = shipped(),
+) {
   await mkdir(join(home, folder), { recursive: true });
   await writeFile(join(home, folder, "index.html"), `<!doctype html><title>${text}</title>`);
+  if (from)
+    await writeFile(
+      join(home, folder, uiBuildStampPath),
+      JSON.stringify({
+        interfaceEpoch: from.interfaceEpoch,
+        hostApiVersion: from.hostApiVersion,
+        sourceRevision: from.sourceRevision,
+      }),
+    );
 }
 
 const uiState = async (host: PersonalRuntime) =>
@@ -179,8 +197,9 @@ it("starts no update after an ordinary Home update, nor while the standard inter
       expect(await updateTasks(host, "web")).toEqual([]);
 
       // A custom interface, made from the Home's own source: nothing to offer.
-      await writeWeb(home, "mine", "Mine");
+      await writeWeb(home, "mine", "Mine", release);
       const mine = await publish(host, "mine");
+      const before = { ...release };
       expect((await uiState(host)).web.active).toMatchObject({ compatible: true, behind: false });
 
       // An ordinary release: another source revision and a wire change, the same epoch.
@@ -212,6 +231,16 @@ it("starts no update after an ordinary Home update, nor while the standard inter
       } finally {
         await agent.close();
       }
+
+      // A build from that earlier source, published after the Home moved on, is behind as well;
+      // so is one that does not say what it was made from, which is also of the first epoch.
+      await writeWeb(home, "older", "Older", before);
+      expect(await publish(host, "older")).toMatchObject({ compatible: true, behind: true });
+      await writeWeb(home, "unstamped", "Unstamped", null);
+      expect(await publish(host, "unstamped", false)).toMatchObject({
+        compatible: false,
+        behind: true,
+      });
     },
     { uiRelease: release, engineArguments: engine },
   );
@@ -276,6 +305,24 @@ it("starts one update task when the interface epoch moves past the active build,
       expect(web.active).toMatchObject({ buildId: mine.buildId, compatible: false, behind: true });
       expect(web.updateTaskId).toBe(taskId);
 
+      // The build records what it was made from, so publishing the same dist again is refused:
+      // the person keeps the standard interface, and the update is still the task's to finish.
+      const again = await say(
+        host,
+        taskId,
+        toolCall("opensteer_command", {
+          command: { type: "ui.publish", platform: "web", path: "mine" },
+        }),
+      );
+      expect(again.assistantText).toContain(`made for interface epoch ${interfaceEpoch}`);
+      expect(await (await page(host)).text()).toContain("Standard Opensteer");
+      expect((await uiState(host)).web).toMatchObject({
+        active: { buildId: mine.buildId, compatible: false },
+        builds: [{ buildId: mine.buildId }],
+        updateTaskId: taskId,
+      });
+      expect(await updates(host)).toEqual([{ platform: "web", cause, threadId: taskId }]);
+
       // The same cause after another restart starts nothing more.
       await host.restartHost();
       expect(await updates(host)).toEqual([{ platform: "web", cause, threadId: taskId }]);
@@ -320,6 +367,15 @@ it("starts an update when the Host API minimum rises past the active build, and 
         minimumHostApiVersion: release.minimumHostApiVersion,
       });
       expect((await firstTurn(host, first)).turn.status).toBe("completed");
+      // The same dist published again is still made for the older Host API.
+      const again = await say(
+        host,
+        first,
+        toolCall("opensteer_command", {
+          command: { type: "ui.publish", platform: "web", path: "mine" },
+        }),
+      );
+      expect(again.assistantText).toContain(`Opensteer API ${hostApiVersion}, which`);
 
       // A later release raises it again before the build was updated: a new cause, a new task.
       release.hostApiVersion += 1;
@@ -578,7 +634,7 @@ it("keeps every connection behind the replaced build and the agent that asked, s
         );
       /** A connected agent's interface, published through the door. */
       const publishAs = async (folder: string, text: string) => {
-        await writeWeb(home, folder, text);
+        await writeWeb(home, folder, text, release);
         const agent = await agentOf();
         try {
           const result = await agent.call("opensteer_command", {
@@ -605,7 +661,7 @@ it("keeps every connection behind the replaced build and the agent that asked, s
         epoch: release.interfaceEpoch,
       });
       expect((await firstTurn(host, taskId)).turn.status).toBe("completed");
-      await writeWeb(home, "updated", "Theirs, updated");
+      await writeWeb(home, "updated", "Theirs, updated", release);
       const published = await publishFromTask(taskId, "updated");
       expect(published.status).toBe("completed");
       expect(published.assistantText).not.toContain("failed");
@@ -646,7 +702,7 @@ it("keeps every connection behind the replaced build and the agent that asked, s
         await asker.close();
       }
       expect((await firstTurn(host, asked)).turn.status).toBe("completed");
-      await writeWeb(home, "asked", "Asked for");
+      await writeWeb(home, "asked", "Asked for", release);
       expect((await publishFromTask(asked, "asked")).assistantText).not.toContain("failed");
       expect(await activeBuild(host)).toMatchObject({
         publisherConnectionId: second.id,
@@ -673,7 +729,7 @@ it("keeps every connection behind the replaced build and the agent that asked, s
 
       // An agent that asked for an update and was disconnected before it published is dropped
       // from it: the update still publishes, and its build carries no connection.
-      await writeWeb(home, "mine", "Mine");
+      await writeWeb(home, "mine", "Mine", release);
       const mine = await publish(host, "mine");
       const leaver = await agentOf();
       let left: ThreadId;
@@ -698,7 +754,7 @@ it("keeps every connection behind the replaced build and the agent that asked, s
           .where("threadId", "=", left)
           .executeTakeFirstOrThrow(),
       ).toEqual({ requesterConnectionIds: [] });
-      await writeWeb(home, "left", "Left");
+      await writeWeb(home, "left", "Left", release);
       expect((await publishFromTask(left, "left")).assistantText).not.toContain("failed");
       expect(await activeBuild(host)).toMatchObject({
         buildId: expect.not.stringMatching(mine.buildId),

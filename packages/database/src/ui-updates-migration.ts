@@ -3,10 +3,10 @@ import { sql, type Kysely } from "kysely";
 export const uiUpdatesMigrationName = "0160_ui_updates";
 
 /**
- * Each interface build records the interface epoch and source revision of the Home that took it
- * (existing builds: the first epoch, revision unknown), and the connections besides its publisher
- * and activator whose Disconnect reverts it: those of the builds an update replaced, and of the
- * agents that asked for the update.
+ * Each interface build records the interface epoch and upstream revision of the source it was
+ * made from (existing builds: the first epoch, revision unknown), and the connections besides its
+ * publisher and activator whose Disconnect reverts it: those of the builds an update replaced, and
+ * of the agents that asked for the update.
  *
  * One row per update of a custom interface: the cause the Home started it for (null when someone
  * asked for it), the build it replaces with every connection behind that build, the agents that
