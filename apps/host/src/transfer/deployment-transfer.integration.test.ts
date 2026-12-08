@@ -695,6 +695,11 @@ it(
     try {
       const bin = await postgresTools(scratch);
       const { run, source } = await seedSource(bin, "change");
+      // Enough that the archive is many chunks, so its manifest arrives before its last one.
+      await writeFile(
+        join(source.config.personal!.agentHome, "noise.bin"),
+        randomBytes(512 * 1024),
+      );
       const archivePath = join(scratch, "home.osarchive");
       await exportSealed(source.config, archivePath, run.deploymentId, {
         quiesced: true,
@@ -713,8 +718,19 @@ it(
       const whileDownloading = {
         sealed: Readable.from(
           (async function* () {
-            for await (const chunk of createReadStream(archivePath)) yield chunk as Buffer;
+            const whole = await readFile(archivePath);
+            const last = sealedFrames(whole).frames.at(-1)!.start;
+            yield whole.subarray(0, last);
+            // Once the adoption checked the folder and is staging into it, before it ends.
+            await vi.waitFor(
+              async () =>
+                expect(
+                  (await readdir(agentHome)).some((name) => name.startsWith(".adopting-")),
+                ).toBe(true),
+              { timeout: 120_000, interval: 50 },
+            );
             await writeFile(theirs, "mine\n");
+            yield whole.subarray(last);
           })(),
         ),
         dataKey,
