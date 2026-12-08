@@ -38,7 +38,7 @@ describe("Cloud Computer reason codes", () => {
     expect(
       `${cloudComputerReasonSentence("account-opensteer-exists")} ${cloudComputerReasonNext("account-opensteer-exists")}`,
     ).toBe(
-      "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
     );
   });
 

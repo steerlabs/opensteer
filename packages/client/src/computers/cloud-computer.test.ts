@@ -299,14 +299,14 @@ describe("Cloud Computer Account client", () => {
           code: "conflict",
           status: 409,
           message:
-            "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+            "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
           reason: "account-opensteer-exists",
         }),
       ),
     ).toEqual({
       kind: "refused",
       message:
-        "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+        "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
     });
   });
 
@@ -460,7 +460,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       { id: "payment", label: "Payment confirmed", state: "done" },
       { id: "machine", label: "Setting up your computer", state: "failed" },
       { id: "opensteer", label: "Starting Opensteer", state: "pending" },
-      { id: "claim", label: "Linking it to your account", state: "pending" },
+      { id: "claim", label: "Adding it to your account", state: "pending" },
     ]);
   });
 

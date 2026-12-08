@@ -1609,7 +1609,7 @@ integration("Cloud Computer Account service", () => {
     expect(impostor.state.claims).toBe(0);
     expect(await cloud.show(id, account.id)).toMatchObject({
       status: "needs_attention",
-      reason: "Opensteer couldn’t link this Cloud Computer to your account. Contact support.",
+      reason: "Opensteer couldn’t add this Cloud Computer to your account. Contact support.",
     });
     expect(await claimer(impostor.fetch).runOnce()).toBe(0);
     await expect(directory.listDeployments(account.id)).resolves.toEqual([]);
@@ -4054,7 +4054,7 @@ integration("Cloud Computer Account service", () => {
     const cloudRefusal = {
       reason: "account-opensteer-exists",
       message:
-        "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+        "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
     };
 
     it("holds the slot from checkout, through payment and preparation, to the claimed Home", async () => {

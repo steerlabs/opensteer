@@ -73,8 +73,7 @@ export function CloudComputerEntryRow() {
       detail={cloudComputerEntryDetail(kind)}
       action={
         <Link className="btn btn--small" to={cloudComputerPath}>
-          <Icon name="cloud" />
-          {cloudWords("cloud.shortTitle")}
+          Open
         </Link>
       }
     />
