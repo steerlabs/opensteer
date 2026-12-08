@@ -1,5 +1,20 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { actingOccupants, type HostClient, type PlaceItem } from "@opensteer/client/host";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  actingOccupants,
+  type HostClient,
+  type PlaceItem,
+  type TabStripEntry,
+} from "@opensteer/client/host";
 import { usePlace, usePlaceActivity, useTabStrip } from "@opensteer/client/react";
 import type { TabGroup, TabId } from "@opensteer/core";
 import { observeResize } from "@opensteer/shared/resizeObserver";
@@ -20,6 +35,7 @@ import { useNewTab } from "./start-page.js";
 import { useTabCloser } from "./tab-closer.js";
 import { TabGroupEditor, tabGroupStyle } from "./tab-group.js";
 import { TabMenu } from "./tab-menu.js";
+import { NEW_TAB, useTabRow } from "./tab-row.js";
 import type { TaskDirectory } from "./task-directory.js";
 import { useWorkspace } from "./workspace-context.js";
 
@@ -28,8 +44,9 @@ import { useWorkspace } from "./workspace-context.js";
  * away on a wide window: the way back to the sidebar, the tabs in the Host's
  * one order, New tab, a gap that moves the window, All tabs once they
  * overflow, and the conversation's toggle at the far end. It stands in the
- * titlebar's height above the place, so the place's own bar meets the
- * conversation's head on one line, and it snaps in and out in one layout.
+ * window's top above the place, a tab tall, and snaps in and out in one
+ * layout; inside it a tab unfolds where it opens and folds away where it
+ * closes ([the row](./tab-row.ts)).
  */
 export function TabStrip({
   directory,
@@ -40,8 +57,11 @@ export function TabStrip({
   readonly hostClient: HostClient;
   readonly trailing: ReactNode;
 }) {
-  const { nav, selection, startPage } = useWorkspace();
-  const strip = useTabStrip(hostClient);
+  const { nav, selection } = useWorkspace();
+  // The Host's list lands at once and the address as a transition. Deferred, the list waits for
+  // the address: the tab New tab opens and the address moving to it are one commit, so the row
+  // never holds both that tab and New tab.
+  const strip = useDeferredValue(useTabStrip(hostClient));
   const presentations = useListedBrowserPresentations(hostClient);
   const newTab = useNewTab();
   const toast = useToast();
@@ -54,22 +74,24 @@ export function TabStrip({
   const [edges, setEdges] = useState({ overflow: false, start: false, end: false });
   const shownKey = selection.kind === "place" ? destinationPlaceKey(selection.destination) : null;
   const launcher = selection.kind === "launcher";
+  const { row, settle } = useTabRow(strip, launcher, shownKey);
 
   // Tabs past either end fade there; All tabs shows only while some are out of view.
+  const measure = useCallback(() => {
+    const node = scroller.current;
+    if (!node) return;
+    const overflow = node.scrollWidth > node.clientWidth + 1;
+    const start = overflow && node.scrollLeft > 1;
+    const end = overflow && node.scrollLeft + node.clientWidth < node.scrollWidth - 1;
+    setEdges((held) =>
+      held.overflow === overflow && held.start === start && held.end === end
+        ? held
+        : { overflow, start, end },
+    );
+  }, []);
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
-    const measure = () => {
-      const overflow = node.scrollWidth > node.clientWidth + 1;
-      const start = overflow && node.scrollLeft > 1;
-      const end = overflow && node.scrollLeft + node.clientWidth < node.scrollWidth - 1;
-      setEdges((held) =>
-        held.overflow === overflow && held.start === start && held.end === end
-          ? held
-          : { overflow, start, end },
-      );
-    };
-    measure();
     node.addEventListener("scroll", measure, { passive: true });
     const stop = observeResize(
       [node, ...(node.parentElement ? [node.parentElement] : [])],
@@ -79,14 +101,28 @@ export function TabStrip({
       node.removeEventListener("scroll", measure);
       stop();
     };
-  }, [strip, launcher]);
+  }, [measure]);
+  useLayoutEffect(measure, [measure, row]);
 
-  // The tab in the middle is never out of sight in the strip.
+  // The tab in the middle is never out of sight in the strip, at any width it has on its way in.
+  const activeKey = launcher ? NEW_TAB : shownKey;
+  const hasActive =
+    activeKey !== null && row.seats.includes(activeKey) && !row.leaving.has(activeKey);
   useEffect(() => {
-    scroller.current
-      ?.querySelector(".tab-strip__tab.is-active")
-      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [shownKey, launcher]);
+    if (!hasActive) return;
+    const shown = scroller.current?.querySelector<HTMLElement>(".tab-strip__tab.is-active");
+    if (!shown) return;
+    shown.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (shown.dataset.motion !== "arriving") return;
+    const stop = observeResize([shown], () => {
+      if (shown.dataset.motion !== "arriving") {
+        stop();
+        return;
+      }
+      shown.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    });
+    return stop;
+  }, [activeKey, hasActive]);
 
   const toggleGroup = (group: TabGroup) =>
     void act(
@@ -95,19 +131,54 @@ export function TabStrip({
       () => hostClient.updateTabGroup({ groupId: group.groupId, collapsed: !group.collapsed }),
     ).catch(toastFailure(toast));
 
-  const tab = (tabId: TabId, color?: TabGroup["color"]) => (
-    <StripTab
-      active={tabId === shownKey}
-      directory={directory}
-      groupColor={color}
-      hostClient={hostClient}
-      key={tabId}
-      onEditGroup={(groupId) => setEditingGroup(groupId ? { groupId } : null)}
-      placeKey={tabId}
-      presentation={presentations.byTab.get(tabId) ?? null}
-      showBadge={presentations.badges}
-    />
+  // Each chip's group, and the colour every grouped tab wears.
+  const { groups, colors } = useMemo(() => {
+    const groups = new Map<string, Extract<TabStripEntry, { kind: "group" }>>();
+    const colors = new Map<string, TabGroup["color"]>();
+    for (const entry of strip.entries) {
+      if (entry.kind !== "group") continue;
+      groups.set(entry.group.groupId, entry);
+      for (const tabId of entry.tabIds) colors.set(tabId, entry.group.color);
+    }
+    return { groups, colors };
+  }, [strip]);
+  const { showPlace, showPlaceWithConversation, threadPath } = nav;
+  const open = useCallback(
+    (destination: PlaceItem["destination"], threadId?: string) =>
+      threadId === undefined
+        ? showPlace(destination)
+        : showPlaceWithConversation(destination, threadPath(threadId)),
+    [showPlace, showPlaceWithConversation, threadPath],
   );
+  const editGroup = useCallback(
+    (groupId: string | null) => setEditingGroup(groupId ? { groupId } : null),
+    [],
+  );
+  const tab = (key: string) =>
+    key === NEW_TAB ? (
+      <NewTabTab
+        arrives={row.arriving.has(key)}
+        key={key}
+        leaving={row.leaving.has(key)}
+        onGone={settle}
+      />
+    ) : (
+      <StripTab
+        active={key === shownKey && !row.leaving.has(key)}
+        arrives={row.arriving.has(key)}
+        directory={directory}
+        groupColor={colors.get(key)}
+        hostClient={hostClient}
+        key={key}
+        leaving={row.leaving.has(key)}
+        onEditGroup={editGroup}
+        onGone={settle}
+        onOpen={open}
+        placeKey={key as TabId}
+        presentation={presentations.byTab.get(key as TabId) ?? null}
+        showBadge={presentations.badges}
+      />
+    );
 
   return (
     <div className="tab-strip" data-overflow={edges.overflow ? "" : undefined}>
@@ -117,6 +188,7 @@ export function TabStrip({
         className="tab-strip__tabs"
         data-fade-end={edges.end ? "" : undefined}
         data-fade-start={edges.start ? "" : undefined}
+        onAnimationEnd={measure}
         onWheel={(event) => {
           // A mouse wheel scrolls the tabs sideways, as a browser's strip does.
           const node = event.currentTarget;
@@ -124,9 +196,10 @@ export function TabStrip({
         }}
         ref={scroller}
       >
-        {strip.entries.map((entry) =>
-          entry.kind === "tab" ? (
-            tab(entry.tabId)
+        {row.seats.map((key) => {
+          const entry = groups.get(key);
+          return entry === undefined ? (
+            tab(key)
           ) : (
             <li
               className="tab-strip__group"
@@ -160,7 +233,7 @@ export function TabStrip({
                 title={entry.group.name}
                 type="button"
               >
-                {entry.group.name}
+                <span className="tab-strip__chip-name">{entry.group.name}</span>
               </button>
               {editingGroup?.groupId === entry.group.groupId &&
               groupAnchors.current.get(entry.group.groupId) ? (
@@ -172,31 +245,9 @@ export function TabStrip({
                   onClose={() => setEditingGroup(null)}
                 />
               ) : null}
-              {entry.group.collapsed ? null : (
-                <ul className="tab-strip__members">
-                  {entry.tabIds.map((tabId) => tab(tabId, entry.group.color))}
-                </ul>
-              )}
             </li>
-          ),
-        )}
-        {launcher ? (
-          <li className="tab-strip__tab is-active">
-            <button aria-current="true" className="tab-strip__main" type="button" title="New tab">
-              <Icon name="plus" />
-              <span className="tab-strip__title">New tab</span>
-            </button>
-            <button
-              aria-label="Close New tab"
-              className="tab-strip__close"
-              onClick={() => startPage.leave()}
-              title="Close"
-              type="button"
-            >
-              <Icon name="close" />
-            </button>
-          </li>
-        ) : null}
+          );
+        })}
       </ul>
       <button
         aria-keyshortcuts="Meta+T"
@@ -212,13 +263,90 @@ export function TabStrip({
       {edges.overflow ? (
         <AllTabs
           hostClient={hostClient}
-          onOpen={(place) => nav.showPlace(place.destination)}
+          onOpen={(place) => open(place.destination)}
           shownKey={shownKey}
           tabIds={strip.ordered}
         />
       ) : null}
       {trailing}
     </div>
+  );
+}
+
+/** How a tab stands in the row: whether it unfolds into it, and when it folds out of it. */
+interface Seat {
+  /** It opened into the row: it unfolds, once. */
+  readonly arrives: boolean;
+  /** Its tab has closed: it folds away, then says it is gone. */
+  readonly leaving: boolean;
+  readonly onGone: (key: string) => void;
+}
+
+/**
+ * A seat's element and the fold it is in. A seat folding away gives the
+ * keyboard to New tab at once, and is gone when its fold has played: at once
+ * where nothing moves.
+ */
+function useSeat(key: string, { arrives, leaving, onGone }: Seat) {
+  const ref = useRef<HTMLLIElement | null>(null);
+  const [arriving, setArriving] = useState(arrives);
+  const motion = leaving ? "leaving" : arriving ? "arriving" : undefined;
+  useLayoutEffect(() => {
+    const seat = ref.current;
+    if (!motion) return;
+    // A seat that never drew has nothing to fold: it is gone at once.
+    if (!seat) return motion === "leaving" ? onGone(key) : undefined;
+    if (motion === "leaving" && seat.contains(document.activeElement))
+      document.querySelector<HTMLElement>(".tab-strip__new")?.focus();
+    const animations = seat.getAnimations?.() ?? [];
+    if (animations.length === 0) {
+      if (motion === "leaving") onGone(key);
+      else setArriving(false);
+      return;
+    }
+    let live = true;
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (!live) return;
+      if (motion === "leaving") onGone(key);
+      else setArriving(false);
+    });
+    return () => {
+      live = false;
+    };
+  }, [key, motion, onGone]);
+  return { ref, motion };
+}
+
+/** The start page's own tab, at the row's end while it is in the middle. */
+function NewTabTab(seat: Seat) {
+  const { startPage } = useWorkspace();
+  const { ref, motion } = useSeat(NEW_TAB, seat);
+  return (
+    <li
+      className={`tab-strip__tab${seat.leaving ? "" : " is-active"}`}
+      data-motion={motion}
+      inert={seat.leaving}
+      ref={ref}
+    >
+      <button
+        aria-current={seat.leaving ? undefined : "true"}
+        className="tab-strip__main"
+        type="button"
+        title="New tab"
+      >
+        <Icon name="plus" />
+        <span className="tab-strip__title">New tab</span>
+      </button>
+      <button
+        aria-label="Close New tab"
+        className="tab-strip__close"
+        onClick={() => startPage.leave()}
+        title="Close"
+        type="button"
+      >
+        <Icon name="close" />
+      </button>
+    </li>
   );
 }
 
@@ -229,22 +357,33 @@ const StripTab = memo(function StripTab({
   groupColor,
   hostClient,
   onEditGroup,
+  onOpen,
   placeKey,
   presentation,
   showBadge,
-}: {
+  ...seat
+}: Seat & {
   readonly active: boolean;
   readonly directory: TaskDirectory;
   readonly groupColor: TabGroup["color"] | undefined;
   readonly hostClient: HostClient;
   readonly onEditGroup: (groupId: string | null) => void;
+  /** Shows the tab, with a task's conversation beside it when one is named. */
+  readonly onOpen: (destination: PlaceItem["destination"], threadId?: string) => void;
   readonly placeKey: TabId;
   readonly presentation: BrowserPresentation | null;
   /** Two or more identities are in use: site icons wear profile badges. */
   readonly showBadge: boolean;
 }) {
-  const { nav } = useWorkspace();
-  const place = usePlace(hostClient, placeKey);
+  // A tab folding away has left the Host's list: it is drawn as it last stood.
+  const open = usePlace(hostClient, placeKey);
+  const last = useRef(open);
+  if (open) last.current = open;
+  const place = last.current;
+  const lastGroupColor = useRef(groupColor);
+  if (!seat.leaving) lastGroupColor.current = groupColor;
+  const color = seat.leaving ? lastGroupColor.current : groupColor;
+  const { ref, motion } = useSeat(placeKey, seat);
   const activity = usePlaceActivity(hostClient, placeKey);
   const occupants = useMemo(
     () => (place ? actingOccupants(place.occupants, activity) : []),
@@ -264,13 +403,15 @@ const StripTab = memo(function StripTab({
     "tab-strip__tab",
     active ? "is-active" : "",
     unavailable ? "is-unavailable" : "",
-    groupColor ? "tab-strip__tab--grouped" : "",
+    color ? "tab-strip__tab--grouped" : "",
   ];
   return (
     <li
       className={classes.filter(Boolean).join(" ")}
       data-kind={place.kind}
+      data-motion={motion}
       data-place-key={placeKey}
+      inert={seat.leaving}
       onAuxClick={(event) => {
         // The wheel button closes a tab, as on a browser's tab strip.
         if (event.button === 1) requestClose(place);
@@ -282,14 +423,15 @@ const StripTab = memo(function StripTab({
       onMouseDown={(event) => {
         if (event.button === 1) event.preventDefault();
       }}
-      style={groupColor ? tabGroupStyle(groupColor) : undefined}
+      ref={ref}
+      style={color ? tabGroupStyle(color) : undefined}
     >
       <button
         aria-current={active ? "true" : undefined}
         aria-haspopup="menu"
         aria-label={place.asleep ? `${tip}, asleep` : tip}
         className="tab-strip__main"
-        onClick={() => nav.showPlace(place.destination)}
+        onClick={() => onOpen(place.destination)}
         onKeyDown={(event) => {
           if (!(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
           event.preventDefault();
@@ -314,9 +456,7 @@ const StripTab = memo(function StripTab({
         className="tab-strip__marks"
         directory={marksDirectory}
         fallbackFocus={() => mainRef.current}
-        onOpen={(threadId) =>
-          nav.showPlaceWithConversation(place.destination, nav.threadPath(threadId))
-        }
+        onOpen={(threadId) => onOpen(place.destination, threadId)}
         occupants={occupants}
         placeTitle={place.title}
         size={16}
@@ -330,7 +470,7 @@ const StripTab = memo(function StripTab({
       >
         <Icon name="close" />
       </button>
-      {menuAt && mainRef.current ? (
+      {menuAt && !seat.leaving && mainRef.current ? (
         <TabMenu
           anchor={mainRef.current}
           at={menuAt}
@@ -364,13 +504,13 @@ function AllTabs({
       <button
         aria-expanded={open}
         aria-haspopup="menu"
-        className="tab-strip__all"
+        aria-label="All tabs"
+        className="icon-btn tab-strip__all"
         onClick={() => setOpen((value) => !value)}
         ref={anchor}
         title="All tabs"
         type="button"
       >
-        <span>All tabs</span>
         <Icon name="chevron-down" />
       </button>
       {open && anchor.current ? (
