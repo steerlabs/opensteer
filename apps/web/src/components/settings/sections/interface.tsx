@@ -173,7 +173,7 @@ export function InterfaceGroup() {
               action={
                 active ? (
                   <>
-                    {active.behind ? (
+                    {active.behind || !active.compatible ? (
                       <button
                         className="btn"
                         type="button"

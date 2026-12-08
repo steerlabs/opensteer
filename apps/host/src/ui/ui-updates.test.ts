@@ -29,13 +29,17 @@ it("serves a build of the Home's interface epoch that meets its Host API minimum
   expect(served(build, { ...release, hostApiVersion: 95 })).toBe(true);
   expect(served({ ...build, epoch: 1 }, release)).toBe(false);
   expect(served({ ...build, hostApiVersion: 77 }, release)).toBe(false);
+  // Nor one made from a later Opensteer than the Home.
+  expect(served({ ...build, hostApiVersion: 80 }, release)).toBe(true);
+  expect(served({ ...build, hostApiVersion: 81 }, release)).toBe(false);
 });
 
-it("calls a build behind when it was made from another source revision than the Home's", () => {
+it("calls a build behind when it was made from another source revision than the Home's, or either is unknown", () => {
   expect(behind(build, release)).toBe(true);
   expect(behind({ sourceRevision: release.sourceRevision }, release)).toBe(false);
   expect(behind({ sourceRevision: null }, release)).toBe(true);
-  expect(behind({ sourceRevision: null }, { ...release, sourceRevision: null })).toBe(false);
+  expect(behind(build, { ...release, sourceRevision: null })).toBe(true);
+  expect(behind({ sourceRevision: null }, { ...release, sourceRevision: null })).toBe(true);
 });
 
 it("reads the cause of an update from state alone", () => {

@@ -82,7 +82,8 @@ describe("Settings → Interface on the web", () => {
   });
 
   it("offers an update for a build the Home no longer serves, and none for one up to date", async () => {
-    const unserved = { ...build, compatible: false, behind: true };
+    // Not served, though made from the Home's own source (a build from a later Opensteer, say).
+    const unserved = { ...build, compatible: false, behind: false };
     const container = await render({ active: unserved, builds: [unserved] });
     expect(container.textContent).toContain("The selected build needs to be rebuilt");
     expect(update()).not.toBeNull();

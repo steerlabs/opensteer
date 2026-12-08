@@ -42,7 +42,7 @@ export function interfaceSettingModel(
   if (!active.compatible)
     return {
       title: "Standard",
-      detail: `Your interface was built for an earlier Opensteer, so the standard one is shown until it is updated.${task}`,
+      detail: `Your interface was built for another Opensteer, so the standard one is shown until it is updated.${task}`,
       custom: false,
       updatable: true,
     };

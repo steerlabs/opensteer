@@ -19,12 +19,19 @@ type BuildRow = Selectable<DatabaseSchema["uiBuilds"]>;
 type BuildFacts = Pick<BuildRow, "epoch" | "hostApiVersion" | "sourceRevision">;
 export type UiUpdateRow = Selectable<DatabaseSchema["uiUpdates"]>;
 
-/** Served: made in this Home's interface epoch, for apps the Home still answers. */
+/**
+ * Served: made from source of this Home's interface epoch, for a Host API the Home answers (from
+ * its minimum to its own: a build from a later Opensteer than the Home is not).
+ */
 export const served = (build: Pick<BuildRow, "epoch" | "hostApiVersion">, release: UiRelease) =>
-  build.epoch === release.interfaceEpoch && build.hostApiVersion >= release.minimumHostApiVersion;
+  build.epoch === release.interfaceEpoch &&
+  build.hostApiVersion >= release.minimumHostApiVersion &&
+  build.hostApiVersion <= release.hostApiVersion;
 
-/** Made from another source revision than the Home's: an update would rebuild it. */
+/** Made from another source revision than the Home's, or either is unknown: an update rebuilds it. */
 export const behind = (build: Pick<BuildRow, "sourceRevision">, release: UiRelease) =>
+  build.sourceRevision === null ||
+  release.sourceRevision === null ||
   build.sourceRevision !== release.sourceRevision;
 
 /**

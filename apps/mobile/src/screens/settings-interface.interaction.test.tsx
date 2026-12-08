@@ -275,11 +275,12 @@ describe("Settings → Interface", () => {
   });
 
   it("says the standard interface stands in until a build the Home no longer serves is updated", async () => {
-    const home = homeWith({ ...build, compatible: false, behind: true });
+    // Not served, though made from the Home's own source (a build from a later Opensteer, say).
+    const home = homeWith({ ...build, compatible: false, behind: false });
     await render(home.client, runningStock);
     expect(text()).toContain("Standard");
     expect(text()).toContain(
-      "Your interface was built for an earlier Opensteer, so the standard one is shown until it is updated.",
+      "Your interface was built for another Opensteer, so the standard one is shown until it is updated.",
     );
     expect(button("Use standard interface")).toBeNull();
     await act(async () => button("Update")?.click());

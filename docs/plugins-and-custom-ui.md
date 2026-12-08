@@ -99,8 +99,9 @@ was recorded for them: the first epoch, at the `hostApiVersion` of the Home that
 an unknown revision. The last ten builds per platform and the active one are kept.
 
 **Compatibility:** a build is served only while it was made from source of the Home's
-`interfaceEpoch` and its `hostApiVersion` meets `minimumHostApiVersion` (both in
-`packages/deployment-authority/src/authority.ts`). `minimumHostApiVersion` is the oldest apps the
+`interfaceEpoch` and its `hostApiVersion` is from `minimumHostApiVersion` to the Home's own
+`hostApiVersion` (all in `packages/deployment-authority/src/authority.ts`): a build from a later
+Opensteer than the Home is not served either. `minimumHostApiVersion` is the oldest apps the
 Home still answers; a release adds one to `interfaceEpoch` for a big redesign or a security fix in
 the interface, and leaves it for an ordinary release, whatever its wire changes. Otherwise the
 stock UI is served and the person and agent are told the build is no longer served; publishing
@@ -112,8 +113,9 @@ interface updates are in the first epoch.
 
 An ordinary Home update never changes a custom interface: the build stays served, and once the
 Home's `sourceRevision` differs from the revision the build was made from (or that revision is
-unknown), Settings → Interface (web and mobile) says it was built for an earlier Opensteer and
-offers **Update** (`ui.update`). Agents
+unknown, or the Home's own is), Settings → Interface (web and mobile) says it was built for an
+earlier Opensteer and offers **Update** (`ui.update`), as it does for a build no longer served.
+Agents
 see the same in `ui.get` and `opensteer_state`.
 
 The Home starts the update itself, asking no one first, when the active build needs one for a

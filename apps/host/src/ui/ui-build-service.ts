@@ -396,7 +396,9 @@ export class UiBuildService {
               .executeTakeFirst();
       if (row === undefined) throw notFound();
       if (row && !served(row, this.#release))
-        throw invalid("That build was made for an older Home. Rebuild it and publish it again.");
+        throw invalid(
+          "That build was made for an interface epoch or Opensteer API this Home does not serve. Rebuild it with the repository's own build and publish it again.",
+        );
       await this.#setActive(tx, platform, buildId, activator);
       // An update that makes a kept build active keeps every connection behind the one it replaces.
       if (row && carried)
@@ -449,7 +451,7 @@ export class UiBuildService {
       if (command.activate !== false && !served(row, release))
         throw raisedBeforeEffect(
           invalid(
-            `That build was made for interface epoch ${row.epoch} and Opensteer API ${row.hostApiVersion}, which this Home does not serve (interface epoch ${release.interfaceEpoch}, Opensteer API ${release.minimumHostApiVersion} or later). Rebase its source onto the Home's sourceRevision, build it with the repository's own build and publish it again.`,
+            `That build was made for interface epoch ${row.epoch} and Opensteer API ${row.hostApiVersion}, which this Home does not serve (interface epoch ${release.interfaceEpoch}, Opensteer API ${release.minimumHostApiVersion} to ${release.hostApiVersion}). Rebase its source onto the Home's sourceRevision, build it with the repository's own build and publish it again.`,
           ),
         );
       return await this.#mutations.run(async () => {

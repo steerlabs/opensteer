@@ -135,7 +135,9 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
       .set({ hostApiVersion: minimumHostApiVersion - 1 })
       .where("buildId", "=", a.buildId)
       .execute();
-    await expect(activate(host, a.buildId)).rejects.toThrow(/older Home/u);
+    await expect(activate(host, a.buildId)).rejects.toThrow(
+      /Opensteer API this Home does not serve/u,
+    );
     // The active build, once the Home no longer accepts it, is not served: the stock UI is.
     await host.host.store.database
       .updateTable("uiBuilds")
