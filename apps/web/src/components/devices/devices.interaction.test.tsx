@@ -132,7 +132,7 @@ function Shell({ setup }: { readonly setup: Awaited<ReturnType<typeof attach>> }
   if (device.step) return <SetUpThisMac bridge={setup.bridge} device={device} />;
   return (
     <div>
-      <FinishSetupBar device={device} homeId={null} onNavigate={() => undefined} />
+      <FinishSetupBar device={device} />
       <p data-testid="membership">{device.membership.state}</p>
       <p data-testid="cause">{device.cause?.kind ?? "none"}</p>
       <p>{device.cause && "detail" in device.cause ? device.cause.detail : null}</p>

@@ -56,7 +56,7 @@ export const mainComputerCopy = {
   "change.move": "Move Opensteer",
   "change.moving": "Moving…",
   "change.phone": "Change it from a computer",
-  "move.title": "Moving Opensteer to {target}…",
+  "move.title": "Moving to {target}…",
   "move.preparing": "Getting ready",
   "move.backingUp": "Backing up · {percent}%",
   "move.waiting": "Waiting for {target}",
@@ -65,7 +65,7 @@ export const mainComputerCopy = {
   "move.stopTitle": "Stop moving Opensteer?",
   "move.stopDetail": "Opensteer stays on {name}.",
   "move.held": "Sends when the move finishes",
-  "move.heldDetail": "New tasks, messages and approvals send when the move finishes.",
+  "move.heldDetail": "Sends when done",
   "moved.title": "Opensteer now runs on {target}. This Mac is one of your devices.",
   "paused.title": "Opensteer is paused",
   "paused.held": "Sends when Opensteer continues",
@@ -164,7 +164,7 @@ export function mainComputerTargetName(target: MainComputerStatus["target"]): st
 /** A move in progress, as every app shows it in place of the main computer and the composer. */
 export interface MainComputerMoveView {
   readonly kind: "moving";
-  /** "Moving Opensteer to Studio Mac…" */
+  /** "Moving to Studio Mac…": with the step and Stop, one line each at phone width. */
   readonly title: string;
   /** The honest step: "Getting ready", "Backing up · 40%", "Waiting for Studio Mac". */
   readonly step: string;

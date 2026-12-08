@@ -154,7 +154,7 @@ export function connectionOrigins(connection: AttachmentConnection): readonly Co
 
 export class HostRouteUnavailableError extends Error {
   constructor() {
-    super("That computer has no live remote access route right now.");
+    super("That computer can’t be reached from here right now.");
     this.name = "HostRouteUnavailableError";
   }
 }

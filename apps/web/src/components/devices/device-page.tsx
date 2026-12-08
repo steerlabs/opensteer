@@ -918,11 +918,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         {home ? (
           <>
             <HomeFacts machine={machine} />
-            {/* Where "Finish setup" (set-up-this-mac.tsx) lands; signed in, a loopback Home is
-                reachable from anywhere by itself, so there is no control to show here. */}
-            {snapshot.identityConfig?.exposure === "loopback" ? (
-              <div id="use-from-anywhere" />
-            ) : null}
             <HomeCloudComputerRow />
             {snapshot.personalSettings ? (
               <section aria-labelledby="device-home-folder" className="settings-group">

@@ -31,7 +31,7 @@ export function remoteAccessProgressDetail(phase: DesktopPersonalRemoteAccessPha
     case "provisioning":
       return "Setting up the connection…";
     case "revoking":
-      return "Turning off the connection…";
+      return "Disconnecting…";
     default:
       return null;
   }

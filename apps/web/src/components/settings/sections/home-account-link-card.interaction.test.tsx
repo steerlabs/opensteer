@@ -70,10 +70,10 @@ describe("the Opensteer account card on a Home at its own address", () => {
   it("offers nothing to change on a Cloud Computer, and says a failure plainly", async () => {
     const { container } = await mount({
       ...idle,
-      actionError: "A Cloud Computer stays linked to the Opensteer account that owns it.",
+      actionError: "A Cloud Computer always stays in the Opensteer account that owns it.",
       status: status("active", true),
     });
     expect(button(container)).toBeNull();
-    expect(container.textContent).toContain("stays linked to the Opensteer account that owns it");
+    expect(container.textContent).toContain("always stays in the Opensteer account that owns it");
   });
 });

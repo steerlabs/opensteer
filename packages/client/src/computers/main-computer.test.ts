@@ -73,7 +73,7 @@ describe("Opensteer moving or paused", () => {
   it("says where it moves and the honest step, with Stop while it can stop", () => {
     expect(mainComputerHold(status("moving"))).toEqual({
       kind: "moving",
-      title: "Moving Opensteer to Alex's MacBook Pro…",
+      title: "Moving to Alex's MacBook Pro…",
       step: "Getting ready",
       canStop: true,
       held: "Sends when the move finishes",

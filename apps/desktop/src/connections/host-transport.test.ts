@@ -1566,7 +1566,9 @@ describe("DesktopHostTransport", () => {
       };
 
       await expect(transport.selection()).resolves.toMatchObject(selection);
-      await expect(get(transport, "/v1/bootstrap")).rejects.toThrow("no live remote access route");
+      await expect(get(transport, "/v1/bootstrap")).rejects.toThrow(
+        "can’t be reached from here right now",
+      );
       expect(request).not.toHaveBeenCalled();
       expect(openWebSocket).not.toHaveBeenCalled();
 
@@ -1584,7 +1586,9 @@ describe("DesktopHostTransport", () => {
       expect(transport.currentKey()).toBeNull();
       expect(networkSocket.close).toHaveBeenCalledExactlyOnceWith(4_001, "Deployment changed");
       await transport.selection();
-      await expect(get(transport, "/v1/bootstrap")).rejects.toThrow("no live remote access route");
+      await expect(get(transport, "/v1/bootstrap")).rejects.toThrow(
+        "can’t be reached from here right now",
+      );
       expect(networkSocket.close).toHaveBeenCalledTimes(1);
       expect(request).not.toHaveBeenCalled();
 

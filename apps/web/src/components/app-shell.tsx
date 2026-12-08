@@ -130,7 +130,6 @@ import {
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
-import { hostsDeployment } from "@opensteer/client/computers";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
 import {
   deviceNotificationsOn,
@@ -1220,13 +1219,7 @@ export function AppShell({
                       title={accountSignIn.title}
                     />
                   ) : null}
-                  {thisDevice ? (
-                    <FinishSetupBar
-                      device={thisDevice}
-                      homeId={snapshot.machines.find(hostsDeployment)?.id ?? null}
-                      onNavigate={(path) => void navigateTo(path)}
-                    />
-                  ) : null}
+                  {thisDevice ? <FinishSetupBar device={thisDevice} /> : null}
                   <DeviceConnectedNoticeBar />
                   <VoiceIsland ask={<VoiceAsk />} />
                   <SidebarChromeProvider

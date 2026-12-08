@@ -148,7 +148,7 @@ it("asks nothing from a Mac that doesn't run this Opensteer", async () => {
   expect(container.textContent).toBe("");
 });
 
-it("is not shown on an Opensteer that already reaches its devices over a private network", async () => {
+it("invites an Opensteer an earlier app set up at a private address too: signing in is the one way", async () => {
   home({ available: true, status: "signed-out" });
   shell.hostClient.rpc["personal.remoteAccess.get"].mockResolvedValue({
     data: {
@@ -167,5 +167,5 @@ it("is not shown on an Opensteer that already reaches its devices over a private
     ok: true,
   });
   await mount();
-  expect(container.textContent).toBe("");
+  expect(container.textContent).toContain("Use Opensteer from anywhere");
 });

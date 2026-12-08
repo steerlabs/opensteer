@@ -138,7 +138,7 @@ const flowOf = (client: never, sign: ReturnType<typeof surface>) =>
 
 describe("plugin sign-in choices", () => {
   it.each([
-    ["account-not-linked", "One-click sign-in needs a linked Opensteer account."],
+    ["account-not-linked", "One-click sign-in needs you signed in to your Opensteer account."],
     ["no-provider-app", "Opensteer has no sign-in app for Linear."],
   ])("explains why one-click sign-in is unavailable (%s)", (reason, message) => {
     const input = prepared();

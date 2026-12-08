@@ -355,7 +355,7 @@ export function App({
       <OnboardingCard
         description={
           screen.action === "sign-in-as-owner"
-            ? "The Opensteer account signed in to this browser doesn’t own this Home."
+            ? "The Opensteer account signed in to this browser doesn’t own this Opensteer."
             : "Go back to the Opensteer app you were signing in from and start again."
         }
         eyebrow="Authorization"

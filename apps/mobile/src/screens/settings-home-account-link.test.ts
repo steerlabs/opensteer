@@ -46,7 +46,7 @@ describe("the phone's Opensteer account card for a Home at its own address", () 
   it("offers nothing to change on a Cloud Computer, and says a failure plainly", () => {
     const { section } = rows({
       ...idle,
-      actionError: "A Cloud Computer stays linked to the Opensteer account that owns it.",
+      actionError: "A Cloud Computer always stays in the Opensteer account that owns it.",
       status: status("active", true),
     });
     expect(section.rows.filter((row) => row.kind === "button")).toEqual([]);

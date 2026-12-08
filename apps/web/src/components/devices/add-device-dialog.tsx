@@ -157,21 +157,27 @@ function IphoneScreenOnMac() {
   );
 }
 
-/** Reachability off on a Mac's own Opensteer: nothing else can reach it, so it says so first. */
-function useRemoteAccessOff(): boolean {
+/**
+ * A Mac's own Opensteer that nobody is signed in to: nothing else can reach it, so it says so
+ * first. Signed in, it connects by itself, and there is nothing to say.
+ */
+function useSignedOut(): boolean {
   const { hostClient, snapshot } = useShell();
   // A networked Home is reached at its own address; only a loopback one publishes a route.
   const networked = snapshot.identityConfig?.exposure === "networked";
   const remote = usePersonalRemoteAccess(networked ? null : hostClient);
-  return remote.status?.access.mode === "off";
+  const access = remote.status?.access;
+  return access?.mode === "off" && access.accountLink === null;
 }
 
-function RemoteAccessOffNotice({ homeName }: { readonly homeName: string }) {
-  return useRemoteAccessOff() ? (
+function SignedOutNotice({ homeName }: { readonly homeName: string }) {
+  if (!useSignedOut()) return null;
+  const words = mainComputerAwayWords(homeName, true);
+  return (
     <p className="notice" role="status">
-      {mainComputerAwayWords(homeName).title}. {mainComputerAwayWords(homeName).detail}
+      {words.title}. {words.detail}
     </p>
-  ) : null;
+  );
 }
 
 /** The Opensteer account's door to the Mac app: it sends the person to the current download. */
@@ -180,63 +186,48 @@ function macDownloadUrl(portalOrigin: string): string {
 }
 
 /**
- * Adding a Mac, in the order a person does it. With an Opensteer account behind this Home, the
- * app comes from the account's download page, and signing in there opens this Home: choosing
- * Connect makes the Mac one of the devices. Without an Account portal, a networked Home is opened
- * directly at its own address.
+ * Adding a Mac, in the order a person does it, the same for an Opensteer on a Mac or a Cloud
+ * Computer: install the app, sign in with the same account, and the Mac finds this Opensteer by
+ * itself. The download comes from the account's page when this Opensteer knows it.
  */
 function AddMac({ homeName }: { readonly homeName: string }) {
   const { snapshot } = useShell();
   const portal = snapshot.identityConfig?.portalOrigin ?? null;
   const link = portal ? macDownloadUrl(portal) : null;
-  const networked = snapshot.identityConfig?.exposure === "networked";
-  const publicOrigin = snapshot.identityConfig?.publicOrigin ?? null;
-  // The name the Mac app lists this Home by, and asks to connect to.
+  // The name the Mac app lists this Opensteer by, and asks to connect to.
   const name = snapshot.identityConfig?.deployment.name ?? homeName;
   const [copied, setCopied] = useState(false);
-  if (!link)
-    return (
-      <div className="add-device__panel">
-        <p>
-          {networked && publicOrigin ? (
-            <>
-              Open <code>{publicOrigin}</code> on that Mac and sign in.
-            </>
-          ) : (
-            "Adding another Mac requires an Opensteer account."
-          )}
-        </p>
-      </div>
-    );
   return (
     <div className="add-device__panel">
       <ol className="add-device__steps">
         <li>
           Install Opensteer on the Mac.
-          <span className="add-device__get">
-            <a className="btn btn--primary" href={link} rel="noopener noreferrer" target="_blank">
-              <Icon name="download" />
-              Get Opensteer for Mac
-            </a>
-            <button
-              className="btn btn--small"
-              onClick={() =>
-                void navigator.clipboard
-                  ?.writeText(link)
-                  .then(() => setCopied(true))
-                  .catch(() => undefined)
-              }
-              type="button"
-            >
-              <Icon name="copy" />
-              {copied ? "Copied" : "Copy address"}
-            </button>
-          </span>
+          {link ? (
+            <span className="add-device__get">
+              <a className="btn btn--primary" href={link} rel="noopener noreferrer" target="_blank">
+                <Icon name="download" />
+                Get Opensteer for Mac
+              </a>
+              <button
+                className="btn btn--small"
+                onClick={() =>
+                  void navigator.clipboard
+                    ?.writeText(link)
+                    .then(() => setCopied(true))
+                    .catch(() => undefined)
+                }
+                type="button"
+              >
+                <Icon name="copy" />
+                {copied ? "Copied" : "Copy address"}
+              </button>
+            </span>
+          ) : null}
         </li>
         <li>Sign in with the same Opensteer account.</li>
         <li>{`Open ${name} there and choose Connect. You choose what your agent can use on the Mac.`}</li>
       </ol>
-      <RemoteAccessOffNotice homeName={homeName} />
+      <SignedOutNotice homeName={homeName} />
     </div>
   );
 }
@@ -262,7 +253,7 @@ function AddPhone({
   return (
     <div className="add-device__panel">
       <p>Get the Opensteer app on the phone and sign in with the same Opensteer account.</p>
-      <RemoteAccessOffNotice homeName={homeName} />
+      <SignedOutNotice homeName={homeName} />
       {link ? (
         <div className="add-device__qr">
           <QrCode

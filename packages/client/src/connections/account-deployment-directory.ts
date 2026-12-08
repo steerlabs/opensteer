@@ -283,7 +283,7 @@ export class AccountDeploymentDirectoryService {
     const completion = CompletePersonalHostAccountLinkResponseSchema.safeParse(response);
     if (!completion.success)
       throw new Error(
-        "The Opensteer account service must be updated before this Host can be linked. Update the Account service, then try linking again.",
+        "Opensteer accounts need an update before this Opensteer can be added. Try again later.",
       );
     return completion.data;
   }

@@ -85,12 +85,12 @@ describe("a Home's Account link, without Remote access", () => {
 
     const refused = fixture(
       { ...unlinked, accountLink: link("active") },
-      "A Cloud Computer stays linked to the Opensteer account that owns it.",
+      "A Cloud Computer always stays in the Opensteer account that owns it.",
     );
     await refused.client.refresh();
     await refused.client.unlink();
     expect(refused.client.getSnapshot()).toMatchObject({
-      actionError: "A Cloud Computer stays linked to the Opensteer account that owns it.",
+      actionError: "A Cloud Computer always stays in the Opensteer account that owns it.",
       working: false,
     });
   });

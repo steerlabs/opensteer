@@ -166,7 +166,7 @@ export function useThisDeviceLifecycle(input: {
     opened.current = deploymentId;
     const storedDeferred = deferredSetup(deploymentId);
     // Desktop main owns enrollment: a Mac that is already active and enrolled cannot be stuck in
-    // a stale "not connected yet" or "turn on Remote access" bar from an earlier window.
+    // a stale "not connected yet" or "sign in on the main computer" bar from an earlier window.
     const deferred =
       enrolledRunnerId !== null &&
       (storedDeferred === "failed" || storedDeferred === "use-from-anywhere")

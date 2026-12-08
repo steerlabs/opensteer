@@ -157,10 +157,15 @@ export function ExternalAgentsSettingsController(): ReactNode {
   }, [readFailed, revealing]);
   const connectDisabled =
     connections === null || readFailed || reach.kind === "loading" || reach.kind === "unavailable";
-  const openRemoteAccess = () => {
-    close();
-    if (deploymentId) navigation.navigate("SettingsAccount", { deploymentId });
-  };
+  // Signed in on Opensteer's computer (its account entry exists): it connects by itself, so
+  // there is nothing to press. Otherwise Sign in is on Account.
+  const openAccount =
+    remote.status?.access.accountLink != null
+      ? null
+      : () => {
+          close();
+          if (deploymentId) navigation.navigate("SettingsAccount", { deploymentId });
+        };
   const openConnect = () => {
     // Connect starts from the loaded list, so a later arrival is the new agent.
     if (connections === null || connectDisabled) return;
@@ -273,7 +278,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
     reach,
     repairing: repairBusy,
     repairError,
-    onTurnOn: openRemoteAccess,
+    onSignIn: openAccount,
     onRepair: () => {
       if (!host || repairBusy) return;
       setRepairing(true);
@@ -387,7 +392,7 @@ export function ExternalAgentsSettingsController(): ReactNode {
             void expectAgentConnection(host, agentId).catch(() => undefined);
         }}
         onPick={setPicked}
-        onRemoteAccess={openRemoteAccess}
+        onSignIn={openAccount}
         onTab={setTab}
         onUseToken={(name) => {
           if (name !== null && name !== tokenForm.name) changeToken({ ...tokenForm, name });
@@ -407,14 +412,14 @@ export function ExternalAgentsSettingsController(): ReactNode {
 }
 
 /**
- * Where agents reach Opensteer, said only when they can't: Remote access off (with the way to
- * turn it on), healing (with Try again once it stalls), or unreadable.
+ * Where agents reach Opensteer, said only when they can't: signed out (with Sign in), connecting
+ * (with Try again once it stalls), or unreadable.
  */
 function reachSection(input: {
   readonly reach: ReturnType<typeof externalAgentsReach>;
   readonly repairing: boolean;
   readonly repairError: string | null;
-  readonly onTurnOn: () => void;
+  readonly onSignIn: (() => void) | null;
   readonly onRepair: () => void;
 }): NativeSettingsSection | null {
   const { reach } = input;
@@ -431,7 +436,8 @@ function reachSection(input: {
         },
       ],
     };
-  if (reach.kind === "off")
+  const { onSignIn } = input;
+  if (reach.kind === "off" && onSignIn)
     return {
       key: "notice",
       title: "",
@@ -443,12 +449,18 @@ function reachSection(input: {
           detail: agentWords("remoteAccess.strip.offDetail"),
         },
         {
-          key: "turn-on",
+          key: "sign-in",
           kind: "button",
-          label: agentWords("remoteAccess.strip.on"),
-          onPress: input.onTurnOn,
+          label: agentWords("remoteAccess.strip.signIn"),
+          onPress: onSignIn,
         },
       ],
+    };
+  if (reach.kind === "off")
+    return {
+      key: "notice",
+      title: "",
+      rows: [{ key: "notice", kind: "text", label: agentWords("remoteAccess.strip.healing") }],
     };
   if (reach.kind !== "connecting") return null;
   return {

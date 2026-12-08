@@ -84,11 +84,11 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugin.remove": "Remove a local server",
   "integration.server.secrets.set": "Enter a local server's secrets",
   "settings.plugin.enabled.set": "Turn a plugin, device app or skill on or off",
-  "personal.remoteAccess.request": "Change Remote access",
-  "personal.accountLink.approve": "Link this Home to an Opensteer account",
-  "personal.accountLink.complete": "Finish linking an Opensteer account",
-  "personal.accountLink.resume": "Resume linking an Opensteer account",
-  "personal.accountLink.unlink": "Unlink the Opensteer account",
+  "personal.remoteAccess.request": "Change whether your devices reach Opensteer",
+  "personal.accountLink.approve": "Add Opensteer to an Opensteer account",
+  "personal.accountLink.complete": "Finish adding Opensteer to an Opensteer account",
+  "personal.accountLink.resume": "Resume adding Opensteer to an Opensteer account",
+  "personal.accountLink.unlink": "Remove Opensteer from its Opensteer account",
   "backup.run": "Back up Opensteer now",
   "mainComputer.change.start": "Move Opensteer to another main computer",
   "mainComputer.change.cancel": "Stop moving Opensteer",
@@ -440,7 +440,7 @@ export function commandGives(
     case "machine.access.update":
       return "It turns on something agents may use on this device.";
     case "personal.remoteAccess.request":
-      return "Your other devices could reach this Home over the internet.";
+      return "Your other devices could reach Opensteer over the internet.";
     case "runner.enrollment.createLocal":
     case "runner.enrollment.createPhone":
       return "It adds a device your agents may then use.";

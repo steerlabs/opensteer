@@ -2,16 +2,15 @@ import type { RemoteAccessAction, RemoteAccessView } from "@opensteer/client/hos
 import type {
   NativeSettingsRow,
   NativeSettingsSection,
-  NativeSettingsStep,
   NativeSettingsTone,
 } from "./native-settings-page.types.js";
 import { addressDetail } from "../ui/sentence-parts.js";
 
 /**
- * "Remote access" on a phone. What it says and offers is the shared
- * `RemoteAccessView`, word for word the same as on the computer; this file only
- * lays it out as native rows. The phone adds one thing the view leaves to each
- * surface: re-reading after a failed read.
+ * Whether the person's other devices can reach this Opensteer, on a phone. What it says and
+ * offers is the shared `RemoteAccessView`, word for word the same as on the computer; this file
+ * only lays it out as native rows. The phone adds one thing the view leaves to each surface:
+ * re-reading after a failed read.
  */
 export type RemoteAccessRowAction =
   { readonly kind: "view"; readonly action: RemoteAccessAction } | { readonly kind: "reload" };
@@ -34,24 +33,14 @@ function tone(view: RemoteAccessView): NativeSettingsTone {
   return "neutral";
 }
 
-const stepState: Record<
-  NonNullable<RemoteAccessView["steps"]>[number]["state"],
-  NativeSettingsStep["state"]
-> = {
-  active: "current",
-  done: "done",
-  todo: "pending",
-};
-
-const destructive = (action: RemoteAccessAction) =>
-  action.id === "turn-off" || action.id === "remove-link";
+const destructive = (action: RemoteAccessAction) => action.id === "remove-link";
 
 export function remoteAccessSections(
   input: RemoteAccessSectionsInput,
   act: (action: RemoteAccessRowAction) => void,
 ): readonly NativeSettingsSection[] {
   const { view } = input;
-  const { primary, secondary } = view;
+  const { primary } = view;
   const rows: NativeSettingsRow[] = [
     {
       key: "status",
@@ -59,11 +48,6 @@ export function remoteAccessSections(
       tone: tone(view),
       label: view.title,
       ...(view.address === null ? {} : addressDetail(view.address)),
-      ...(view.steps === null
-        ? {}
-        : {
-            steps: view.steps.map((step) => ({ label: step.label, state: stepState[step.state] })),
-          }),
     },
     ...(primary
       ? [
@@ -84,13 +68,6 @@ export function remoteAccessSections(
             },
           ]
         : []),
-    ...secondary.map((action) => ({
-      key: action.id,
-      kind: "button" as const,
-      label: action.label,
-      destructive: destructive(action),
-      onPress: () => act({ kind: "view", action }),
-    })),
   ];
 
   const advanced: NativeSettingsRow[] = view.advanced.map((action) => ({
