@@ -7,6 +7,8 @@ import {
   remoteAccessActionGoal,
   remoteAccessStallMs,
   remoteAccessView,
+  remoteRoute,
+  remoteRouteStallsAt,
   type RemoteAccessActionId,
   type RemoteAccessFacts,
   type RemoteAccessLink,
@@ -41,18 +43,32 @@ export function useRemoteAccess(input: {
 }): RemoteAccessController {
   const { computerName, hostClient, link, online = null, port, remote, signedIn } = input;
   const [connectingStalled, setConnectingStalled] = useState(false);
+  // Read again the moment the Host's "connecting" has gone on long enough to offer Try again.
+  const [tick, setTick] = useState(0);
   const facts = useMemo<RemoteAccessFacts>(
     () => ({
       computerName,
       connectingStalled,
       link,
+      now: Date.now(),
       online,
       signedIn,
       status: remote.status,
       statusUnreadable: remote.status === null && remote.error !== null,
     }),
-    [computerName, connectingStalled, link, online, remote.error, remote.status, signedIn],
+    // `tick` only asks for a fresh `now`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [computerName, connectingStalled, link, online, remote.error, remote.status, signedIn, tick],
   );
+  const stallsAt = facts.status ? remoteRouteStallsAt(remoteRoute(facts.status, facts.now)) : null;
+  useEffect(() => {
+    if (stallsAt === null) return;
+    const timer = setTimeout(
+      () => setTick((value) => value + 1),
+      Math.max(0, stallsAt - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [stallsAt]);
   const hostClientRef = useRef(hostClient);
   hostClientRef.current = hostClient;
   const [runner] = useState(

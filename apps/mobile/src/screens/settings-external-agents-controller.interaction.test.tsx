@@ -3,7 +3,7 @@
 import { act } from "react";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
-import { HostClientRequestError, reachStallMs } from "@opensteer/client/host";
+import { HostClientRequestError, remoteAccessStallMs } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
@@ -314,7 +314,7 @@ describe("Connected agents on the phone", () => {
     state.exposure = "loopback";
     state.remote = healing({
       state: "connecting",
-      since: new Date(start.getTime() - reachStallMs + 5_000).toISOString(),
+      since: new Date(start.getTime() - remoteAccessStallMs + 5_000).toISOString(),
     });
     await open(new MockHostClient({ latencyMs: 0 }));
     expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Connecting…"]);
