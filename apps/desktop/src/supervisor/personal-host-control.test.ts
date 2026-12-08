@@ -603,14 +603,18 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
   it.each([
     "personal-account-link-reservation-expired",
     "personal-account-link-cancelled",
-  ] as const)("surfaces %s as an actionable dead end on consume and resume", async (reason) => {
+  ] as const)("surfaces %s as a dead end on consume and resume", async (reason) => {
     await expect(
       refusal(reason, 409).consumeAccountLink(runtime, consumeInput),
     ).rejects.toMatchObject({ code: reason, name: "PersonalAccountLinkReservationLostError" });
-    await expect(refusal(reason, 409).resumeAccountLink(runtime)).rejects.toMatchObject({
+    const resumed = refusal(reason, 409).resumeAccountLink(runtime);
+    await expect(resumed).rejects.toMatchObject({
       code: reason,
-      // The message names the move the owner has, since no refresh can help.
-      message: expect.stringContaining("Remove it from your account"),
+      message: expect.stringMatching(/^Adding Opensteer to your account /u),
+    });
+    // No screen offers removing it from the account, so the sentence never names that.
+    await expect(resumed).rejects.not.toMatchObject({
+      message: expect.stringMatching(/Remove|remove/u),
     });
   });
 

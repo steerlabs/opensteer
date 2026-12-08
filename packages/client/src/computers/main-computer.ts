@@ -79,9 +79,20 @@ export const mainComputerCopy = {
   "moveHere.start":
     "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
   "moveHere.account": "Can’t reach your account right now. Opensteer keeps trying.",
+  "moveHere.copying": "Copying Opensteer to this Mac",
+  "moveHere.settingUp": "Setting it up here",
+  "moveHere.starting": "Starting it",
+  "moveHere.keepOn":
+    "Keep this Mac on. If it sleeps or Opensteer quits, this continues when it’s back.",
+  "moveHere.signIn": "Sign in again to keep going",
+  "moveHere.update": "Update Opensteer on this Mac to finish. It continues after the update.",
   "moveHere.tryAgain": "Try again",
   "moveHere.cancel": "Cancel",
+  "notice.moveStopped": "Opensteer didn’t move to this Mac. Nothing on this Mac changed.",
+  "notice.restoreStopped": "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.",
+  "notice.restoreFailed": "Opensteer couldn’t restore here. Try again.",
   "target.cloud": "your Cloud Computer",
+  "target.thisMac": "this Mac",
   "target.unknown": "another computer",
 } as const;
 

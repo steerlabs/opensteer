@@ -647,9 +647,9 @@ function RestoreHere({
 }
 
 const moveSteps = [
-  { step: "fetching", words: "Copying Opensteer to this Mac" },
-  { step: "adopting", words: "Setting it up here" },
-  { step: "starting", words: "Starting it" },
+  { step: "fetching", words: mainComputerWords("moveHere.copying") },
+  { step: "adopting", words: mainComputerWords("moveHere.settingUp") },
+  { step: "starting", words: mainComputerWords("moveHere.starting") },
 ] as const;
 
 /**
@@ -689,9 +689,9 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
   return (
     <OnboardingCard
       bare
-      description="Keep this Mac on. If it sleeps or Opensteer quits, this continues when it’s back."
+      description={mainComputerWords("moveHere.keepOn")}
       live
-      title="Moving Opensteer to this Mac…"
+      title={mainComputerWords("move.title", { target: mainComputerWords("target.thisMac") })}
     >
       <ol className="moving-here__steps" role="list">
         {moveSteps.map(({ step, words }, index) => (
@@ -712,7 +712,7 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
       </ol>
       {move.problem === "sign-in" ? (
         <div className="place-card place-card--attention" role="status">
-          <p className="place-card__title">Sign in again to keep going</p>
+          <p className="place-card__title">{mainComputerWords("moveHere.signIn")}</p>
           <ErrorNotice message={error} />
           <button
             className="btn btn--small btn--ghost"
@@ -725,7 +725,7 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
         </div>
       ) : move.problem === "update" ? (
         <p className="desktop-entry__note" role="status">
-          Update Opensteer on this Mac to finish. It continues after the update.
+          {mainComputerWords("moveHere.update")}
         </p>
       ) : move.problem === "download" ? (
         <div className="place-card place-card--attention" role="status">
@@ -763,13 +763,15 @@ export function mainComputerNoticeWords(
 ): string {
   switch (notice.kind) {
     case "moved-away":
-      return `Opensteer now runs on ${notice.computerName ?? "another computer"}.`;
+      return mainComputerWords("moved.title", {
+        target: notice.computerName ?? mainComputerWords("target.unknown"),
+      });
     case "move-stopped":
-      return "Opensteer didn’t move to this Mac. Nothing on this Mac changed.";
+      return mainComputerWords("notice.moveStopped");
     case "restore-stopped":
-      return "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.";
+      return mainComputerWords("notice.restoreStopped");
     case "restore-failed":
-      return "Opensteer couldn’t restore here. Try again.";
+      return mainComputerWords("notice.restoreFailed");
     case "start-new-later":
       return notice.until
         ? `You can start new on this Mac at ${timeOfDay(notice.until)}.`

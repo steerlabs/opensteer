@@ -30,7 +30,17 @@ export interface RemoteAccessFacts {
   /** Whether this device is signed in to the Opensteer account; null where linking signs in itself. */
   readonly signedIn: boolean | null;
   readonly computerName: string | null;
+  /** The computer's own app knows it is offline (false); null or absent where nobody knows. */
+  readonly online?: boolean | null;
+  /**
+   * Signed in, and "Connecting…" has gone on for `remoteAccessStallMs` without becoming
+   * reachable: the screen stops waiting quietly and offers Try again, which finds the cause.
+   */
+  readonly connectingStalled?: boolean;
 }
+
+/** How long signed in but not reachable reads "Connecting…" before it offers Try again. */
+export const remoteAccessStallMs = 60_000;
 
 /**
  * The platform's half of turning this on, bound to one computer. Each call
@@ -80,6 +90,8 @@ export type RemoteAccessState =
   | "connect-unavailable"
   | "off-signed-out"
   | "connecting"
+  | "offline"
+  | "connect-stalled"
   | "turning-off"
   | "resetting-key"
   | "removing-link"
@@ -475,9 +487,22 @@ export function remoteAccessView(
       `Sign in to reach ${name} from your other devices.`,
       { primary: signIn },
     );
-  // Signed in and not reachable yet: the computer it runs on is connecting it by itself.
+  // Signed in and not reachable yet: the computer it runs on is connecting it by itself, unless
+  // its own app knows it has no internet, or it has been trying for a while. A line that never
+  // resolves is never shown: it says what is true and offers Try again, which names the cause.
+  if (signedInThere && facts.online === false)
+    return settled("offline", "attention", "Offline", offlineSentence(name));
+  if (signedInThere && facts.connectingStalled)
+    return settled("connect-stalled", "attention", "Couldn’t connect", stalledSentence(name), {
+      primary: tryAgain,
+    });
   return connecting(reachingSentence(name));
 }
+
+const offlineSentence = (name: string) =>
+  `${capitalized(name)} isn’t connected to the internet. Your other devices can reach it once it’s back online.`;
+const stalledSentence = (name: string) =>
+  `Your other devices can’t reach ${name} yet. Try again to see why.`;
 
 const reachingSentence = (name: string) =>
   `Your other devices will be able to reach ${name} in a moment.`;
@@ -499,6 +524,10 @@ export function remoteAccessActionGoal(
       return "repair-link";
     case "try-again": {
       if (run.kind === "failed") return run.goal;
+      // Connecting has gone on too long: trying to turn it on again runs the step that is
+      // missing, and its refusal, if any, is what the screen says next.
+      if (facts.connectingStalled && facts.link !== null && facts.signedIn === true)
+        return "turn-on";
       const failed = facts.status ? standingFailure(facts.status) : null;
       if (!failed || failed.intent.action === "recover") return null;
       return intentGoal(failed.intent);
