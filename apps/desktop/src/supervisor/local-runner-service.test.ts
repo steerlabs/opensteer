@@ -1216,7 +1216,10 @@ describe("LocalRunnerService", () => {
           (await running.service.status(removed.deploymentId)).membership?.state === "removed",
       );
       gone.emit("message", { type: "runner.worker.sign-in-required" });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await eventually(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return (await running.service.status(removed.deploymentId)).membership?.state === "removed";
+      });
       expect(running.host.binds).toEqual([]);
     } finally {
       const stopped = running.service.shutdown();
@@ -1316,7 +1319,7 @@ describe("LocalRunnerService", () => {
     const account = {
       kind: "account",
       issuer: "https://accounts.opensteer.test",
-      subject: "acct_a",
+      subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
     } as const satisfies DeploymentConnectionSource;
     const after = {
       ...moved,
@@ -1329,9 +1332,15 @@ describe("LocalRunnerService", () => {
     const membership = { hostAuthority: before.authority, provenance: account };
     expect(hostFollows(membership, { ...before, source: account })).toBe(true);
     expect(hostFollows(membership, { ...after, source: account })).toBe(true);
-    expect(hostFollows(membership, { ...after, source: { ...account, subject: "acct_b" } })).toBe(
-      false,
-    );
+    expect(
+      hostFollows(membership, {
+        ...after,
+        source: {
+          ...account,
+          subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+        },
+      }),
+    ).toBe(false);
     expect(
       hostFollows(
         { hostAuthority: before.authority, provenance: { kind: "manual" } },
