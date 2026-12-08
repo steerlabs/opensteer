@@ -370,7 +370,12 @@ it("passes a theme change to the existing frame without reloading the interactiv
     });
     expect(post).toHaveBeenCalledWith({ type: "opensteer-app:theme", theme: "light" }, "*");
     expect(container.querySelector("iframe")).toBe(frame);
-    expect(read).toHaveBeenCalledExactlyOnceWith(pluginId, "dark", expect.any(AbortSignal));
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      pluginId,
+      "dark",
+      expect.any(AbortSignal),
+      undefined,
+    );
   } finally {
     await act(async () => {
       document.documentElement.style.colorScheme = previous;
