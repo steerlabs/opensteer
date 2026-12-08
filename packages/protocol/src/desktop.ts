@@ -1250,6 +1250,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
         "restore-stopped",
         /** Restore, asked before a sign-in it needed, didn't go through after it. */
         "restore-failed",
+        /** Restore here didn't start: another account's move onto this Mac is unfinished. */
+        "restore-blocked",
         /** Start new, asked before a sign-in it needed: the old main computer's lease still runs. */
         "start-new-later",
         /** Start new, asked before a sign-in it needed, didn't go through after it. */

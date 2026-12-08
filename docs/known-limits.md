@@ -195,6 +195,10 @@
   is still signed in, it carries on. Remove it again under Devices.
 - **Restoring onto a Mac that was already a device may leave its device row listed** beside the
   Mac as main computer, asking to sign in again. Remove it under Devices.
+- **One move onto a Mac at a time, for whichever account began it.** While a move onto a Mac is
+  unfinished, it goes on only while the account that began it is signed in there, and Restore here
+  for another account says it can't start until that account finishes or cancels it. A Restore
+  still waiting for the old main computer's lease is kept only while the app stays open.
 - **The old computer's messaging service is removed** by either kind of move; the new computer's
   Host enrolls its own.
 - **A live backup is not a filesystem snapshot of every folder.** The database dump is one

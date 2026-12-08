@@ -161,6 +161,12 @@ export interface MainComputerMoveStandingPort {
   move(): DesktopMainComputerStanding["move"];
   notice(): DesktopMainComputerStanding["notice"];
   subscribe(listener: () => void): () => void;
+  /**
+   * Stops the move acting for the account signed in until released, as the reconciler's
+   * `suspend` does: once it resolves, nothing a move began before it is still under way on this
+   * Mac's Home, and nothing more is done for that account.
+   */
+  suspend?(): Promise<() => void>;
 }
 
 export interface DeploymentAccessPorts {
@@ -470,7 +476,7 @@ export class DeploymentAccessService {
     // A Sign out that didn't finish before this launch is finished first, before any pass of
     // the reconciler could start what it stopped: its suspension is held until it is settled.
     if (this.#signOutInterrupted() && this.#mainComputer)
-      this.#interruptedSignOut = await this.#mainComputer.suspend();
+      this.#interruptedSignOut = await this.#suspendAccountWork();
     if (initialCatalogRead > this.#catalogAppliedRead) {
       this.#catalogAppliedRead = initialCatalogRead;
       this.#catalog = catalogResult.catalog;
@@ -809,20 +815,34 @@ export class DeploymentAccessService {
   }
 
   /**
+   * Suspends both workers that act for the account signed in (the main computer's reconciler and
+   * Opensteer moving onto this Mac), each the way its `suspend` says; the release lets both go.
+   */
+  async #suspendAccountWork(): Promise<() => void> {
+    const releases = await Promise.all([
+      this.#mainComputer?.suspend(),
+      this.#ports.moves?.suspend?.(),
+    ]);
+    return () => {
+      for (const release of releases) release?.();
+    };
+  }
+
+  /**
    * Signing out on the main computer stops Opensteer on this Mac first: its Host and Runner
    * stop the way a quit stops them, nothing is deleted, and it is marked as waiting for this
    * account, so signing back in as it starts it again with no setup. Anywhere else, signing out
    * is only signing out (and leaving the Opensteers this Mac joined, below the account port).
    *
-   * The reconciler is suspended for the whole of it, from before the mark is written until the
-   * signed-out state is installed (or a failure is rolled back), so it never sees "parked by
-   * the account still signed in" mid-way and starts what Sign out is stopping.
+   * The reconciler and a move onto this Mac are suspended for the whole of it, from before the
+   * mark is written until the signed-out state is installed (or a failure is rolled back), so
+   * neither sees the account still signed in mid-way and starts what Sign out is stopping.
    */
   async signOut(): Promise<void> {
     this.#assertActive();
     if (this.#account.status !== "signed-in") throw operationUnavailable("signOut");
     await this.#exclusive({ kind: "sign-out-of-app" }, async (operationId) => {
-      const release = (await this.#mainComputer?.suspend()) ?? (() => undefined);
+      const release = await this.#suspendAccountWork();
       try {
         await this.#accountOperationTurn(operationId, () => this.#signOutParking());
       } finally {

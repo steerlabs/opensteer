@@ -3290,6 +3290,35 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("holds a move onto this Mac for the whole of Sign out, as it holds the main computer", async () => {
+    const order: string[] = [];
+    const moves: NonNullable<DeploymentAccessPorts["moves"]> = {
+      restoreOffer: () => null,
+      move: () => null,
+      notice: () => null,
+      subscribe: () => () => undefined,
+      suspend: async () => {
+        order.push("moves suspended");
+        return () => order.push("moves released");
+      },
+    };
+    const mac = mainComputer({ moves });
+    await mac.start();
+    mac.port.park.mockImplementation(async () => {
+      order.push("park");
+    });
+    mac.fixture.signOut.mockImplementation(async () => {
+      order.push("account sign-out");
+      return {
+        account: { available: true, detail: null, identity: null, status: "signed-out" },
+        schemaVersion: 2,
+      };
+    });
+    await mac.service.signOut();
+    expect(order).toEqual(["moves suspended", "park", "account sign-out", "moves released"]);
+    mac.service.dispose();
+  });
+
   it("stops Opensteer on Sign out, deleting nothing, and starts it again when the same account signs in", async () => {
     const mac = mainComputer();
     await mac.start();

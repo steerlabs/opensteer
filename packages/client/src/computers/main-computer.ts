@@ -93,6 +93,8 @@ export const mainComputerCopy = {
   "notice.moveStopped": "Opensteer didn’t move to this Mac. Nothing on this Mac changed.",
   "notice.restoreStopped": "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.",
   "notice.restoreFailed": "Opensteer couldn’t restore here. Try again.",
+  "notice.restoreBlocked":
+    "Opensteer can’t restore here yet: another account’s Opensteer is still moving to this Mac. Sign in with that account to finish or cancel it.",
   "target.cloud": "your Cloud Computer",
   "target.thisMac": "this Mac",
   "target.unknown": "another computer",

@@ -5,6 +5,7 @@ import {
   MoveArchiveRefusedError,
   MoveUpdateRequiredError,
   classifyAccountFailure,
+  moveHoldsHome,
   type ListedOpensteer,
   type MoveAdoptInput,
   type MoveRecord,
@@ -70,7 +71,11 @@ function world() {
     opened: [] as string[],
     startedNew: [] as string[],
     asked: [] as string[],
-    crashAfter: null as null | "claim" | "download" | "adopt" | "start",
+    crashAfter: null as null | "claim" | "download" | "adopt" | "start" | "remove-attempt",
+    /** While set, the named call waits for it: something else can happen in between. */
+    gates: {} as Partial<Record<"read" | "adopt" | "restore", Promise<void>>>,
+    resumed: 0,
+    adoptBegun: 0,
     updateRequired: false,
     /** How many adoptions in a row find the archive doesn't authenticate. */
     refuseArchive: 0,
@@ -107,6 +112,7 @@ function world() {
     account: {
       identity: () => state.account,
       async read() {
+        if (state.gates.read) await state.gates.read;
         if (state.unreachable) throw new TypeError("fetch failed");
         // A started Host completes as soon as it can reach the Account.
         const adopted = state.adopted.at(-1);
@@ -183,6 +189,7 @@ function world() {
         if (state.transfer?.transferId === transferId) state.transfer.state = "cancelled";
       },
       async restore() {
+        if (state.gates.restore) await state.gates.restore;
         if (state.unreachable) throw new TypeError("fetch failed");
         if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
         state.asked.push("restore");
@@ -237,10 +244,16 @@ function world() {
           if (key.startsWith(`${transferId}/`)) state.secrets.delete(key);
         state.archives.delete(transferId);
         state.steps.push("remove-attempt");
+        crash("remove-attempt");
       },
     },
     home: {
       async adopt(input) {
+        state.adoptBegun += 1;
+        if (state.gates.adopt) await state.gates.adopt;
+        // As `deployment-transfer adopt` does: without its completion token it can't go on.
+        if (!state.secrets.has(`${input.transferId}/completion-token`))
+          throw new Error("The completion token file is missing.");
         if (state.updateRequired) throw new MoveUpdateRequiredError();
         if (state.refuseArchive > 0) {
           state.refuseArchive -= 1;
@@ -265,6 +278,9 @@ function world() {
         state.parked.push(hostInstanceId);
         state.started.delete(hostInstanceId);
         for (const home of state.homes) home.setAside = false;
+      },
+      async resume() {
+        state.resumed += 1;
       },
     },
     device: { runnerFor: async () => "run_this_mac" },
@@ -304,6 +320,15 @@ function world() {
     };
   };
   return { move, state, settle, relaunch, changeHere, listed };
+}
+
+/** A gate: the call it holds waits until `open`. */
+function gate() {
+  let open = () => {};
+  const closed = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { closed, open };
 }
 
 describe("a Change aimed at this Mac", () => {
@@ -565,6 +590,136 @@ describe("a Change aimed at this Mac", () => {
   });
 });
 
+describe("a quit at any point of setting a refused download aside", () => {
+  it("never leaves the move adopting files that are gone", async () => {
+    const first = world();
+    first.changeHere();
+    first.state.refuseArchive = 1;
+    // The refused download's files are removed, and the app quits before anything after it.
+    first.state.crashAfter = "remove-attempt";
+    first.move.observe(first.listed());
+    await first.move.nudge();
+    // What the record says is the next thing to do is never adopting files that are gone.
+    expect(first.state.record?.step).toBe("fetching");
+    const second = first.relaunch();
+    await second.move.resume();
+    await second.settle();
+    const { state } = second;
+    expect(state.opened).toEqual([deploymentId]);
+    // The refused try's Home was set aside (once per pass that saw it), and a fresh claim made.
+    expect(new Set(state.parked)).toEqual(new Set([state.adopted[0]!.hostInstanceId]));
+    expect(state.claims).toBe(2);
+    expect(state.record).toBeNull();
+  });
+
+  it("holds every ordinary start while it adopts or sets a Home aside, and only then", async () => {
+    const { move, state, changeHere, listed } = world();
+    changeHere();
+    state.refuseArchive = 1;
+    state.crashAfter = "remove-attempt";
+    move.observe(listed());
+    await move.nudge();
+    // Written down, not yet finished: the refused try's Home is still to be set aside.
+    expect(state.record).toMatchObject({
+      step: "fetching",
+      setAside: state.adopted[0]!.hostInstanceId,
+    });
+    expect(moveHoldsHome(state.record)).toBe(true);
+    const { setAside: _, ...fetching } = state.record!;
+    expect(moveHoldsHome(fetching)).toBe(false);
+    expect(moveHoldsHome({ ...fetching, step: "adopting" })).toBe(true);
+    expect(moveHoldsHome({ ...fetching, step: "starting" })).toBe(false);
+    expect(moveHoldsHome(null)).toBe(false);
+  });
+});
+
+describe("Sign out while a move runs", () => {
+  /** A move that was adopting when the app quit, and the account's answer still on its way. */
+  async function adoptingWithReadPending() {
+    const first = world();
+    first.changeHere();
+    first.state.updateRequired = true;
+    first.move.observe(first.listed());
+    await first.settle();
+    expect(first.state.record?.step).toBe("adopting");
+    first.state.updateRequired = false;
+    const second = first.relaunch();
+    second.state.adoptBegun = 0;
+    const read = gate();
+    second.state.gates.read = read.closed;
+    const resumed = second.move.resume();
+    return { ...second, read, resumed };
+  }
+
+  it("never adopts or starts for the account after Sign out began, even if its answer arrives", async () => {
+    const { move, state, read, resumed } = await adoptingWithReadPending();
+    const steps = state.steps.length;
+    const release = await move.suspend();
+    // The account's answer arrives after Sign out began, while the account is still signed in.
+    read.open();
+    await resumed;
+    expect(state.steps.slice(steps)).toEqual([]);
+    expect(state.adopted).toEqual([]);
+    // Sign out finishes; another account signs in: nothing is done for the move's account.
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    release();
+    await move.nudge();
+    expect(state.adopted).toEqual([]);
+    expect(state.started.size).toBe(0);
+  });
+
+  it("waits for a step already under way on this Mac before Sign out goes on", async () => {
+    const { move, state, read, settle } = await adoptingWithReadPending();
+    const adopting = gate();
+    state.gates.adopt = adopting.closed;
+    read.open();
+    await vi.waitFor(() => expect(state.adoptBegun).toBe(1));
+    let suspended = false;
+    const suspending = move.suspend().then((release) => {
+      suspended = true;
+      return release;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(suspended).toBe(false);
+    adopting.open();
+    const release = await suspending;
+    expect(state.adopted).toHaveLength(1);
+    // Adopted, but not carried on: no start while suspended.
+    await move.nudge();
+    expect(state.started.size).toBe(0);
+    release();
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("begins nothing from a Restore whose answer arrived after another account signed in", async () => {
+    const { move, state } = world();
+    const answer = gate();
+    state.gates.restore = answer.closed;
+    const restoring = move.restore(deploymentId);
+    await Promise.resolve();
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    answer.open();
+    await restoring;
+    expect(state.record).toBeNull();
+    expect(move.view()).toBeNull();
+  });
+
+  it("tells another account its Restore didn't start while the first account's move is unfinished", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.hostCompletes = false;
+    move.observe(listed());
+    await settle(3);
+    expect(state.record?.step).toBe("starting");
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    await move.restore(deploymentId);
+    expect(state.asked).toEqual([]);
+    expect(move.notice()).toEqual({ kind: "restore-blocked" });
+  });
+});
+
 describe("a move that can't finish by itself", () => {
   it("downloads again by itself when the archive didn't authenticate, then finishes", async () => {
     const { move, state, settle, changeHere, listed } = world();
@@ -678,6 +833,45 @@ describe("Restore here", () => {
     });
     state.leaseEndsAt = null;
     await expect(move.startNew(deploymentId)).resolves.toEqual({ status: "abandoned" });
+  });
+});
+
+describe("a Restore waiting for the old lease when the Account wants a fresh sign-in", () => {
+  it("offers Sign in again instead of asking forever, and restores right after it", async () => {
+    const { move, state, settle } = world();
+    state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
+    await move.restore(deploymentId);
+    // The lease ends, and by then the sign-in is no longer recent.
+    state.leaseEndsAt = null;
+    state.notFresh = true;
+    await settle();
+    expect(move.view()).toMatchObject({ step: "waiting", problem: "sign-in" });
+    // Nothing more is asked by itself: only a sign-in gets past this.
+    expect(state.asked).toEqual(["restore"]);
+    state.notFresh = false;
+    move.signedIn();
+    await vi.waitFor(() => expect(state.asked).toEqual(["restore", "restore"]));
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
+  });
+});
+
+describe("a Restore waiting while another account is signed in", () => {
+  it("waits quietly, shows nothing to that account, and goes on when its own account is back", async () => {
+    const { move, state, settle } = world();
+    // Already past by the time the other account is signed in (the clock here is the real one).
+    state.leaseEndsAt = "2020-01-01T00:00:00.000Z";
+    await move.restore(deploymentId);
+    state.leaseEndsAt = null;
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    await settle();
+    expect(state.asked).toEqual(["restore"]);
+    expect(move.view()).toBeNull();
+    state.account = { issuer: "https://account.example", subject: "acct_tim" };
+    move.signedIn();
+    await vi.waitFor(() => expect(state.asked).toEqual(["restore", "restore"]));
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
   });
 });
 

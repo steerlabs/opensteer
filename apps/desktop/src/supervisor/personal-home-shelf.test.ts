@@ -138,3 +138,137 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     ]);
   });
 });
+
+describe("a quit at any point of setting an adopted Home aside", () => {
+  // The same Opensteer this Mac kept before (a Restore onto the Mac it was on): the adopted
+  // Home's folder is in the very place the older one goes back to.
+  const same = { deploymentId: older.deploymentId, hostInstanceId: moving.hostInstanceId };
+  const deployments = () => path.join(data, "deployments");
+  const manifest = () => path.join(data, "personal-deployment.v1.json");
+  const root = () => path.join(deployments(), same.deploymentId);
+  /** Every rename setting it aside makes, in order. */
+  const renames = () => [
+    [manifest(), `${manifest()}.parking-${same.hostInstanceId}`],
+    [root(), `${root()}.unfinished-${same.hostInstanceId}`],
+    [agentHome, `${agentHome}.unfinished-${same.hostInstanceId}`],
+    [
+      `${manifest()}.parking-${same.hostInstanceId}`,
+      `${manifest()}.unfinished-${same.hostInstanceId}`,
+    ],
+    [`${root()}.before-${same.hostInstanceId}`, root()],
+    [`${agentHome}.before-${same.hostInstanceId}`, agentHome],
+    [`${manifest()}.before-${same.hostInstanceId}`, manifest()],
+  ];
+
+  for (let done = 0; done <= 7; done += 1)
+    it(`converges after a quit with ${done} of its renames done`, async () => {
+      await home(older, "older");
+      await mkdir(agentHome, { recursive: true });
+      await writeFile(path.join(agentHome, "notes.md"), "mine");
+      await new PersonalHomeShelf({ dataDirectory: data, agentHome }).clearForAdoption(
+        same.deploymentId,
+        same.hostInstanceId,
+      );
+      await home(same, "adopted");
+      await mkdir(agentHome, { recursive: true });
+      await writeFile(path.join(agentHome, "from-archive.md"), "theirs");
+      const { rename } = await import("node:fs/promises");
+      for (const [from, to] of renames().slice(0, done)) await rename(from!, to!);
+
+      const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+      await shelf.parkAdopted(same.hostInstanceId);
+      // Repeating it changes nothing.
+      await new PersonalHomeShelf({ dataDirectory: data, agentHome }).parkAdopted(
+        same.hostInstanceId,
+      );
+
+      expect(await shelf.current()).toEqual(older);
+      expect(await readFile(path.join(root(), "postgres", "marker"), "utf8")).toBe("older");
+      expect(
+        await readFile(
+          path.join(`${root()}.unfinished-${same.hostInstanceId}`, "postgres", "marker"),
+          "utf8",
+        ),
+      ).toBe("adopted");
+      expect(await readFile(path.join(agentHome, "notes.md"), "utf8")).toBe("mine");
+      expect(
+        await readFile(
+          path.join(`${agentHome}.unfinished-${same.hostInstanceId}`, "from-archive.md"),
+          "utf8",
+        ),
+      ).toBe("theirs");
+      expect(await listing(directory)).toEqual(
+        ["Opensteer", `Opensteer.unfinished-${same.hostInstanceId}`, "data"].sort(),
+      );
+      expect(await listing(data)).toEqual(
+        [
+          "deployments",
+          "personal-deployment.v1.json",
+          `personal-deployment.v1.json.unfinished-${same.hostInstanceId}`,
+        ].sort(),
+      );
+    });
+
+  it("puts nothing back over something in its place, and the older record last", async () => {
+    await home(older, "older");
+    const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+    await shelf.clearForAdoption(same.deploymentId, same.hostInstanceId);
+    await home(same, "adopted");
+    // Something that isn't the adopted Home's sits where the older folder goes back.
+    await rm(path.join(data, "personal-deployment.v1.json"));
+    await writeFile(path.join(root(), "postgres", "marker"), "someone else's");
+    await writeFile(
+      `${manifest()}.unfinished-${same.hostInstanceId}`,
+      JSON.stringify({ deploymentId: same.deploymentId, hostInstanceId: same.hostInstanceId }),
+    );
+    await expect(shelf.parkAdopted(same.hostInstanceId)).rejects.toThrow(/in the way/u);
+    // The older record isn't put back to name a folder that isn't its own.
+    expect(await shelf.current()).toBeNull();
+    expect(await readFile(path.join(root(), "postgres", "marker"), "utf8")).toBe("someone else's");
+  });
+});
+
+describe("a former main computer carrying on as a device", () => {
+  it("finishes the handoff at the next launch after a quit right after its Home was set aside", async () => {
+    const { finishFormerMainHandoff } = await import("./former-main-handoff.js");
+    await home(older, "older");
+    await new PersonalHomeShelf({ dataDirectory: data, agentHome }).setAsideMoved(older);
+    // The app quits here: no record of this Mac's Opensteer is left, and no device membership.
+    const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+    expect(await shelf.current()).toBeNull();
+    const continued: { deploymentId: string; identityDirectory: string }[] = [];
+    const ports = {
+      shelf,
+      retire: (at: typeof older) => shelf.setAsideMoved(at),
+      continueAsDevice: async (input: { deploymentId: string; identityDirectory: string }) => {
+        continued.push(input);
+      },
+    };
+    await finishFormerMainHandoff(ports);
+    expect(continued).toEqual([
+      { deploymentId: older.deploymentId, identityDirectory: shelf.movedRunnerDirectory(older) },
+    ]);
+    expect(await shelf.pendingHandoff()).toBeNull();
+    // Done once: a later launch adds nothing again.
+    await finishFormerMainHandoff(ports);
+    expect(continued).toHaveLength(1);
+  });
+
+  it("makes no device of an Opensteer moved back here since", async () => {
+    const { finishFormerMainHandoff } = await import("./former-main-handoff.js");
+    await home(older, "older");
+    const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+    await shelf.setAsideMoved(older);
+    await home({ deploymentId: older.deploymentId, hostInstanceId: moving.hostInstanceId }, "back");
+    const continued: unknown[] = [];
+    await finishFormerMainHandoff({
+      shelf,
+      retire: async () => undefined,
+      continueAsDevice: async (input) => {
+        continued.push(input);
+      },
+    });
+    expect(continued).toEqual([]);
+    expect(await shelf.pendingHandoff()).toBeNull();
+  });
+});

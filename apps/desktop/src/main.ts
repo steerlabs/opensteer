@@ -29,10 +29,12 @@ import {
   MoveArchiveRefusedError,
   MoveUpdateRequiredError,
   classifyAccountFailure,
+  moveHoldsHome,
   type ListedOpensteer,
 } from "./connections/main-computer-move.js";
 import { NativeMoveFiles } from "./connections/main-computer-move-files.js";
 import { PersonalHomeShelf } from "./supervisor/personal-home-shelf.js";
+import { finishFormerMainHandoff } from "./supervisor/former-main-handoff.js";
 import { desktopPersonalDataReset } from "./app/personal-data-reset.js";
 import { TabCaptureService } from "./browser/capture/tab-capture-service.js";
 import { configureDesktopBrowserUserAgent } from "./browser/electron-browser-launcher.js";
@@ -889,8 +891,18 @@ async function runDesktop(
     readonly deploymentId: string;
     readonly hostInstanceId: string;
   }) => void = () => undefined;
+  // The record of Opensteer moving onto this Mac, the one authority for an unfinished move: while
+  // it says the move is adopting, no ordinary start opens a Home here. One that can't be read
+  // moves nothing on either (the move waits on it too), so it holds nothing.
+  const moveRecords = new NativeMoveFiles({ dataDirectory: loaded.config.dataDirectory });
   const personal = new PersonalDeploymentSupervisor({
-    ...(personalShelf ? { shelf: personalShelf } : {}),
+    ...(personalShelf
+      ? {
+          shelf: personalShelf,
+          moveHoldsHome: async () =>
+            moveHoldsHome(await moveRecords.readRecord().catch(() => null)),
+        }
+      : {}),
     onSuperseded: (home) => onPersonalSuperseded(home),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onContainedBoot: (mode: string) => localStop.noteContainedBoot(mode),
@@ -1643,8 +1655,8 @@ async function runDesktop(
         await personal.start();
       },
       hostState: (hostInstanceId) => personal.hostState(hostInstanceId),
-      park: async (hostInstanceId) => {
-        await personal.parkAdopted(hostInstanceId);
+      park: (hostInstanceId) => personal.parkAdopted(hostInstanceId),
+      resume: async () => {
         // Back to a device of that Opensteer, and whatever Home this Mac kept before is back.
         await localRunner.reconcile().catch(() => undefined);
         void personal
@@ -1669,6 +1681,20 @@ async function runDesktop(
   });
   shutdown.signal.addEventListener("abort", () => mainComputerMove.dispose(), { once: true });
   let lastListed: ListedOpensteer | null = null;
+  /**
+   * The old main computer is an ordinary device of that Opensteer now, with its own key: this Mac
+   * carries on as that device, never added again. The shelf wrote the handoff down before the
+   * Home's record went, so a quit anywhere in it is finished at the next launch.
+   */
+  const finishHandoff = async () => {
+    if (!personalShelf) return;
+    await finishFormerMainHandoff({
+      shelf: personalShelf,
+      retire: (home) => personal.retireMoved(home),
+      continueAsDevice: async (input) =>
+        localRunner.continueAsDevice({ ...input, runnerName: await computerName() }),
+    });
+  };
   /** Opensteer moved to another computer: this Mac's own copy stops and is set aside. */
   const retireMovedHome = async (home: {
     readonly deploymentId: string;
@@ -1677,15 +1703,8 @@ async function runDesktop(
     if (mainComputerMove.active) return;
     await personal.retireMoved(home);
     mainComputerMove.movedAway(lastListed?.mainComputer?.name ?? null);
+    await finishHandoff();
     await accountDirectoryRefresh.request("app-focus").catch(() => undefined);
-    // The old main computer is an ordinary device of that Opensteer now, with its own key: this
-    // Mac carries on as that device, never added again.
-    if (personalShelf)
-      await localRunner.continueAsDevice({
-        deploymentId: home.deploymentId,
-        identityDirectory: personalShelf.movedRunnerDirectory(home),
-        runnerName: await computerName(),
-      });
   };
   /** A Change made this Mac the main computer of an Opensteer it was a device of. */
   const settleDeviceBecameMain = async () => {
@@ -1766,6 +1785,7 @@ async function runDesktop(
           : null;
       },
       subscribe: (listener) => mainComputerMove.subscribe(listener),
+      suspend: () => mainComputerMove.suspend(),
     },
     account: {
       available: loaded.config.accountUrl !== null,
@@ -1877,6 +1897,9 @@ async function runDesktop(
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
   });
+  void finishHandoff().catch((error: unknown) =>
+    reportNonFatal("desktop.main-computer.handoff-failed", error),
+  );
   void mainComputerMove
     .resume()
     .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error))
