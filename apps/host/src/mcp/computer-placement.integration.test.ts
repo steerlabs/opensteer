@@ -108,15 +108,17 @@ async function seedComputer(
       .where("id", "=", runnerId)
       .execute();
   const deviceId = await store.requireSelfDeviceId(runnerId);
-  if (input.agentsOn === false) {
-    await store.database
-      .updateTable("devices")
-      .set({
-        accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, agents: false })}::jsonb`,
-      })
-      .where("id", "=", deviceId)
-      .execute();
-  }
+  // A new device starts with "Let agents use" off; adding it is where the person turns it on.
+  await store.database
+    .updateTable("devices")
+    .set({
+      accessPolicy: sql`${JSON.stringify({
+        ...machineAccessPolicyDefault,
+        ...(input.agentsOn === false ? { agents: false } : {}),
+      })}::jsonb`,
+    })
+    .where("id", "=", deviceId)
+    .execute();
   if (input.removed) {
     await store.database
       .updateTable("devices")

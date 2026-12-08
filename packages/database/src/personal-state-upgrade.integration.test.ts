@@ -995,6 +995,11 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
     await sql`alter table runners add column if not exists sign_in_required_at timestamptz`.execute(
       database,
     );
+    // And whether Opensteer is moving, which an enrollment asks of 0159's table: it stands in
+    // for this enrollment alone and goes again, so 0159 still creates it below.
+    await sql`create table main_computer (singleton_key text primary key, sealed_at timestamptz, superseded_epoch integer)`.execute(
+      database,
+    );
     const removedRunnerId = createId("runner");
     await enrollTestRunner(store, {
       createdBy: owner.userId,
@@ -1006,6 +1011,7 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       allowedModules: personalComputerGrant,
       modules: { browser: { runtimeId: removedRunnerId, wireVersion: 2 } },
     });
+    await sql`drop table main_computer`.execute(database);
 
     const deletedLocalProfile = createId("browserProfile");
     const deletedCommandProfile = createId("browserProfile");
