@@ -37,10 +37,14 @@ export class PrivateResourceStore implements PrivateResourceStorePort {
   }
 
   async assertOwner(actor: PrivateResourceActor): Promise<void> {
-    const owner = await assertPersonalOwner(this.database, actor.ownerId);
+    await this.#assertOwner(this.database, actor);
+  }
+
+  async #assertOwner(database: Kysely<DatabaseSchema>, actor: PrivateResourceActor): Promise<void> {
+    const owner = await assertPersonalOwner(database, actor.ownerId);
     if (owner.deploymentId !== actor.deploymentId) throw unavailable();
     if (actor.threadId) {
-      const task = await this.database
+      const task = await database
         .selectFrom("threads")
         .select("id")
         .where("id", "=", actor.threadId)
@@ -49,7 +53,7 @@ export class PrivateResourceStore implements PrivateResourceStorePort {
       if (!task) throw unavailable();
     }
     if (actor.runId) {
-      const run = await this.database
+      const run = await database
         .selectFrom("runs")
         .select("threadId")
         .where("id", "=", actor.runId)
@@ -77,7 +81,7 @@ export class PrivateResourceStore implements PrivateResourceStorePort {
     const connectionId =
       grant.connectionId === null ? null : IntegrationConnectionIdSchema.parse(grant.connectionId);
     await withPersonalTransaction(this.database, async (tx) => {
-      await this.assertOwner(actor);
+      await this.#assertOwner(tx, actor);
       await writeIntegrationGrantInTransaction(tx, {
         access: grant.access,
         alias: grant.alias ?? "Default",

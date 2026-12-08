@@ -509,9 +509,9 @@ export class PersonalResources {
         };
       }
       case "owner-profile":
-        return { kind, ownerProfile: (await ownerProfile?.view()) ?? null };
+        return { kind, ownerProfile: (await ownerProfile?.view(tx)) ?? null };
       case "identity":
-        return { kind, identity: await authenticator.identity.configuration() };
+        return { kind, identity: await authenticator.identity.configuration(tx) };
       case "browser-availability":
         return { kind, available: await this.#browserAvailable(tx, ownerId) };
     }

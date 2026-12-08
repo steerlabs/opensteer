@@ -277,7 +277,11 @@ it("tells the person where a kept page handle works, with no holder record of th
       expect(done).toBe(false);
       // The Home holds no record of the task in either tab.
       for (const tab of [first, second]) {
-        const state = await home.service.pageTabs.state!(j.task.userId, await row(j, tab));
+        const state = await home.service.pageTabs.state!(
+          j.task.userId,
+          await row(j, tab),
+          j.database,
+        );
         expect(state.usedBy.some(({ taskId }) => taskId === threadId)).toBe(false);
       }
       const last = work.workingIn.at(-1)!;
@@ -482,7 +486,7 @@ it("clears the tab badge and Watch before publishing a connected agent's task as
     const { id, threadId } = await sessionOf(j, work.agent.id);
     expect(await watchLands(j, home, threadId, work.workingIn)).toBe(tabId);
     const holder = async () =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId))).usedBy;
+      (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy;
     expect(await holder()).toContainEqual(expect.objectContaining({ taskId: threadId }));
     const published = Promise.withResolvers<{
       watch: readonly AgentPlace[];
@@ -567,7 +571,8 @@ it("clears where an agent works when the person closes that tab, and tells the o
     const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
     const { threadId, id: sessionId } = await sessionOf(j);
     const saved = await row(j, tab);
-    const readHold = async () => (await home.service.pageTabs.state!(j.task.userId, saved)).usedBy;
+    const readHold = async () =>
+      (await home.service.pageTabs.state!(j.task.userId, saved, j.database)).usedBy;
     expect(await readHold()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
     expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
       { threadId, sessionId, tabId: tab },
@@ -627,9 +632,9 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
     );
     const { threadId, id: sessionId } = await sessionOf(j);
     const holds = async (tabId: string) =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId))).usedBy.some(
-        ({ taskId }) => taskId === threadId,
-      );
+      (
+        await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)
+      ).usedBy.some(({ taskId }) => taskId === threadId);
     expect([await holds(own.id), await holds(mine)]).toEqual([true, true]);
     expect(work.sessions.liveWork.places(j.task.userId)).toHaveLength(1);
     expect(attachments.length).toBeGreaterThan(0);
@@ -728,9 +733,9 @@ it("records no hold for a bind that a narrowing ended while it ran", async () =>
     await cleaning;
     await binding.catch(() => undefined);
     expect(
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, own.id))).usedBy.some(
-        ({ taskId }) => taskId === threadId,
-      ),
+      (
+        await home.service.pageTabs.state!(j.task.userId, await row(j, own.id), j.database)
+      ).usedBy.some(({ taskId }) => taskId === threadId),
     ).toBe(false);
   } finally {
     release.resolve();
@@ -763,7 +768,7 @@ it.each([false, true])(
       expect(result.isError, text(result)).not.toBe(true);
       const { threadId, id: sessionId } = await sessionOf(j);
       const holders = async (tabId: string) =>
-        (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId))).usedBy;
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy;
       const keptHolders = await holders(kept);
       expect(keptHolders).toEqual([{ taskId: threadId, since: expect.any(String) }]);
       expect(await holders(person.id)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
@@ -883,7 +888,7 @@ it("keeps a later call's tab and Watch until it settles across two narrowings", 
     await firstPrune.promise;
 
     const holders = async (tab: string) =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tab))).usedBy;
+      (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy;
     expect.soft(await holders(tabB)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
     expect
       .soft(work.sessions.liveWork.places(j.task.userId))
@@ -918,7 +923,7 @@ it.each([false, true])(
       const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
       const { threadId, id: sessionId } = await sessionOf(j);
       const holders = async () =>
-        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab))).usedBy;
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy;
       expect(await holders()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
       const run = work.sessions.run.bind(work.sessions);
       vi.spyOn(work.sessions, "run").mockImplementationOnce((operation) =>
@@ -961,7 +966,8 @@ it.each([false, true])(
           { threadId, sessionId, tabId: nextTab },
         ]);
         expect(
-          (await home.service.pageTabs.state!(j.task.userId, await row(j, nextTab))).usedBy,
+          (await home.service.pageTabs.state!(j.task.userId, await row(j, nextTab), j.database))
+            .usedBy,
         ).toEqual([{ taskId: threadId, since: expect.any(String) }]);
         return;
       }
@@ -1019,7 +1025,7 @@ it.each(["idle", "interrupted"] as const)(
       expect(held.isError, text(held)).not.toBe(true);
       const { threadId } = await sessionOf(j);
       const readTab = async () =>
-        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab))).usedBy;
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy;
       let shown = await readTab();
       expect(shown).toEqual([{ taskId: threadId, since: expect.any(String) }]);
       if (phase === "interrupted") {
@@ -1252,9 +1258,9 @@ it.each([
       const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
       const { threadId, id: sessionId } = await sessionOf(j);
       const holds = async () =>
-        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab))).usedBy.some(
-          ({ taskId }) => taskId === threadId,
-        );
+        (
+          await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)
+        ).usedBy.some(({ taskId }) => taskId === threadId);
       expect(await holds()).toBe(true);
       expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
         { threadId, sessionId, tabId: tab },
@@ -1340,9 +1346,9 @@ it("names the task as the holder of the tab it works in while the person's viewe
       });
     const { threadId } = await sessionOf(j);
     const holds = async () =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tab.id))).usedBy.some(
-        ({ taskId }) => taskId === threadId,
-      );
+      (
+        await home.service.pageTabs.state!(j.task.userId, await row(j, tab.id), j.database)
+      ).usedBy.some(({ taskId }) => taskId === threadId);
     await j.untilTabs(async () => expect(await holds()).toBe(true));
     // A second viewer of the same tab, while the call works in it.
     const second = j.viewer(home, (await row(j, tab.id)).pageBinding!.sessionId, "control");

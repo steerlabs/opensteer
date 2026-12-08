@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { Migrator } from "kysely/migration";
 import { Client, Pool } from "pg";
+import { checkoutSession, createDatabase, withDatabaseTransaction } from "./connection.js";
 import * as checker from "./lock-order-checker.test-support.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as lockOrder from "./lock-order.js";
@@ -24,6 +26,104 @@ integration("PostgreSQL global lock order checker", () => {
     await client.end();
     if (inheritedMode === undefined) delete process.env.OPENSTEER_LOCK_ORDER_MODE;
     else process.env.OPENSTEER_LOCK_ORDER_MODE = inheritedMode;
+  });
+  describe("nested pool checkouts", () => {
+    const connectionString = process.env.OPENSTEER_TEST_DATABASE_URL!;
+    const pool = new Pool({ connectionString, max: 2 });
+    const otherPool = new Pool({ connectionString, max: 2 });
+    const db = new Kysely({ dialect: new PostgresDialect({ pool }) });
+    const database = createDatabase({ connectionString }, pool);
+    const nestedCheckout = "nested checkout from a pool this call already holds";
+
+    afterAll(async () => {
+      await Promise.all([pool.end(), otherPool.end()]);
+    });
+
+    const nested = [
+      {
+        name: "a pool query from a transaction",
+        run: () => db.transaction().execute(() => pool.query("select 1")),
+      },
+      {
+        name: "a session checkout from a budget-wrapped executor",
+        run: () =>
+          withDatabaseTransaction(database, async () => {
+            const session = await checkoutSession(database);
+            session.release();
+          }),
+      },
+      {
+        name: "a pool query from a reserved connection",
+        run: () => db.connection().execute(() => pool.query("select 1")),
+      },
+    ];
+
+    it.each(nested)("rejects $name and traces both checkout sites", async ({ run }) => {
+      await expect(run()).rejects.toThrow(/nested checkout/u);
+      expect(checker.recordedLockOrderViolations).toEqual([nestedCheckout]);
+      const trace = readFileSync(process.env.OPENSTEER_LOCK_ORDER_TRACE!, "utf8");
+      const record = JSON.parse(trace.trimEnd().split("\n").at(-1)!);
+      expect(record).toMatchObject({
+        type: "violation",
+        message: nestedCheckout,
+        prior: { stack: expect.any(String) },
+        current: { stack: expect.any(String) },
+      });
+      expect(checker.isLockOrderFixture(record)).toBe(true);
+    });
+
+    it.each(nested)("records $name and allows it to finish", async ({ run }) => {
+      await checker.withLockOrderMode("record", async () => {
+        await run();
+      });
+      expect(checker.recordedLockOrderViolations).toEqual([nestedCheckout]);
+    });
+
+    it("accepts a query on a different pool from a transaction", async () => {
+      await db.transaction().execute(() => otherPool.query("select 1"));
+      expect(checker.recordedLockOrderViolations).toEqual([]);
+    });
+
+    it("accepts queries on the transaction handle", async () => {
+      await db.transaction().execute(async (tx) => {
+        await sql`select 1`.execute(tx);
+        await sql`select 2`.execute(tx);
+      });
+      expect(checker.recordedLockOrderViolations).toEqual([]);
+    });
+
+    it("accepts transactions while an independently checked-out session remains held", async () => {
+      const session = await checkoutSession(database);
+      try {
+        await withDatabaseTransaction(database, (tx) => sql`select 1`.execute(tx));
+        await withDatabaseTransaction(database, (tx) => sql`select 2`.execute(tx));
+      } finally {
+        session.release();
+      }
+      expect(checker.recordedLockOrderViolations).toEqual([]);
+    });
+
+    it("accepts concurrent pool queries started at the top level", async () => {
+      await Promise.all([pool.query("select 1"), pool.query("select 2")]);
+      expect(checker.recordedLockOrderViolations).toEqual([]);
+    });
+
+    it("accepts a continuation registered inside a transaction and executed after commit", async () => {
+      const afterCommit = Promise.withResolvers<void>();
+      const { later } = await db.transaction().execute(async () => ({
+        later: afterCommit.promise.then(() => pool.query("select 1")),
+      }));
+      afterCommit.resolve();
+      await later;
+      expect(checker.recordedLockOrderViolations).toEqual([]);
+    });
+
+    it("does not check nested checkouts in off mode", async () => {
+      await db
+        .transaction()
+        .execute(() => checker.withLockOrderMode("off", () => pool.query("select 1")));
+      expect(checker.recordedLockOrderViolations).toEqual([]);
+    });
   });
   it.each([
     "select * from client_sync_state for update",

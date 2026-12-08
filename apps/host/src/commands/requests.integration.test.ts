@@ -32,7 +32,7 @@ import {
 } from "@opensteer/database/test-support/store";
 import { hostApi, type HostApiCommand, type HostApiServerContext } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { commandContinuation } from "../agents/continuation-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { personActor, type PersonActor } from "./actor.js";
@@ -44,7 +44,7 @@ import {
 } from "./dispatch.js";
 import type { CommandRegistry } from "./registry.js";
 import { CommandRequestService, proposerLineageKey, type ProposerLineageKey } from "./requests.js";
-import { commandActivity } from "./activity.js";
+import { commandActivity, reconcileCommandActivity } from "./activity.js";
 import { everyFieldCommand } from "@opensteer/protocol/test-support/command-samples";
 import { commandSentence } from "@opensteer/protocol/command-words";
 import { commandReviewFields, commandReviewText } from "@opensteer/protocol/command-review";
@@ -2553,44 +2553,74 @@ describeStore("command Requests at the Home", (it) => {
     expect((await store.requests.get(asked.requestId as never))!.status).toBe("pending");
   });
 
-  it("answers an approval whose receipt cannot be written with what is known, runs nothing twice, and settles the record later with no read (M4)", async ({
-    storeFixture,
-  }) => {
-    const { store, ran, run, door, rename, approve, commandStore, later, runLater } =
-      await setup(storeFixture);
-    const proposed = (await dispatchCommand(run, rename("Work"), door(run))) as {
-      requestId: string;
-    };
-    const asked = (await store.requests.get(proposed.requestId as never))!;
-    const settle = commandStore.settle.bind(commandStore);
-    let lose = 2;
-    commandStore.settle = async (...args) => {
-      if (lose > 0) {
-        lose -= 1;
-        throw new Error("fixture: lost receipt");
+  it.for(["reading activity", "writing later"] as const)(
+    "answers a lost approval receipt with what is known and settles it by %s (M4)",
+    async (recovery, { storeFixture }) => {
+      const {
+        f,
+        database,
+        service,
+        store,
+        ran,
+        run,
+        door,
+        rename,
+        approve,
+        commandStore,
+        later,
+        runLater,
+      } = await setup(storeFixture);
+      const proposed = (await dispatchCommand(run, rename("Work"), door(run))) as {
+        requestId: string;
+      };
+      const asked = (await store.requests.get(proposed.requestId as never))!;
+      const settle = commandStore.settle.bind(commandStore);
+      let lose = 2;
+      commandStore.settle = async (...args) => {
+        if (lose > 0) {
+          lose -= 1;
+          throw new Error("fixture: lost receipt");
+        }
+        return settle(...args);
+      };
+      const key = randomUUID();
+      expect(await approve(proposed.requestId, asked.command!.command, key)).toEqual({
+        status: "done",
+        result: expect.anything(),
+      });
+      expect(ran).toHaveLength(1);
+      // The record is still the lost receipt's; its one later read waits to be run.
+      expect((await store.requests.get(proposed.requestId as never))!.command!.outcome).toEqual({
+        status: "running",
+      });
+      expect(later).toHaveLength(1);
+      if (recovery === "reading activity") {
+        const activity = { userId: f.userId, threadId: f.threadId };
+        const read = vi.fn(() => commandActivity(database, { name: async () => null }, activity));
+        const rows = await reconcileCommandActivity(read, service);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(rows.find(({ requestId }) => requestId === proposed.requestId)).toMatchObject({
+          status: "approved",
+          outcome: "unknown",
+        });
+        read.mockClear();
+        const reconcileShown = vi.fn(service.reconcileShown.bind(service));
+        expect(await reconcileCommandActivity(read, { reconcileShown })).toEqual(rows);
+        expect(read).toHaveBeenCalledOnce();
+        expect(reconcileShown).not.toHaveBeenCalled();
+      } else {
+        await runLater();
       }
-      return settle(...args);
-    };
-    const key = randomUUID();
-    expect(await approve(proposed.requestId, asked.command!.command, key)).toEqual({
-      status: "done",
-      result: expect.anything(),
-    });
-    expect(ran).toHaveLength(1);
-    // The record is still the lost receipt's; its one later read waits to be run.
-    expect((await store.requests.get(proposed.requestId as never))!.command!.outcome).toEqual({
-      status: "running",
-    });
-    expect(later).toHaveLength(1);
-    // With no read asking, that later read takes the record from its attempt.
-    await runLater();
-    expect((await store.requests.get(proposed.requestId as never))!.command!.outcome).not.toEqual({
-      status: "running",
-    });
-    // A second press runs nothing again.
-    await approve(proposed.requestId, asked.command!.command, key);
-    expect(ran).toHaveLength(1);
-  });
+      expect((await store.requests.get(proposed.requestId as never))!.command!.outcome).not.toEqual(
+        {
+          status: "running",
+        },
+      );
+      // A second press runs nothing again.
+      await approve(proposed.requestId, asked.command!.command, key);
+      expect(ran).toHaveLength(1);
+    },
+  );
 
   it("closes a connection's ask in its cleanup only where its standing no longer reaches it, and an expired connection's with nothing said (Q1)", async ({
     storeFixture,
@@ -2917,13 +2947,13 @@ describeStore("command Requests at the Home", (it) => {
       resolvedBy: f.userId,
       response: { kind: "form", answers: { decision: ["done-myself"] } },
     });
-    const rows = await commandActivity(
+    const { entries } = await commandActivity(
       database,
       { name: async () => null },
       { userId: f.userId, threadId: f.threadId } as never,
       { reaches: async () => true },
     );
-    expect(rows.find(({ requestId }) => requestId === asked.requestId)).toMatchObject({
+    expect(entries.find(({ requestId }) => requestId === asked.requestId)).toMatchObject({
       status: "person-says-done",
     });
   });

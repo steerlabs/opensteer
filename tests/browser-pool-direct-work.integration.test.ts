@@ -100,7 +100,7 @@ it.each([
                   async (tab) =>
                     [
                       tab.id,
-                      (await home!.service.pageTabs.state!(j.task.userId, tab)).usedBy,
+                      (await home!.service.pageTabs.state!(j.task.userId, tab, j.database)).usedBy,
                     ] as const,
                 ),
               ),
@@ -141,7 +141,11 @@ it.each([
       await vi.waitFor(
         async () => {
           expect(done).toBe(false);
-          const state = await home!.service.pageTabs.state!(j.task.userId, await row(j, tabId));
+          const state = await home!.service.pageTabs.state!(
+            j.task.userId,
+            await row(j, tabId),
+            j.database,
+          );
           expect(state.usedBy).toEqual([{ taskId: threadId, since: expect.any(String) }]);
           // And the person's row says so: the last time it was published, it named the task.
           const last = (await Promise.all(published)).filter((rows) => rows.has(tabId)).at(-1);
@@ -184,7 +188,7 @@ it("names a second connection's task as the holder of its tab, after the person 
                 async (tab) =>
                   [
                     tab.id,
-                    (await home!.service.pageTabs.state!(j.task.userId, tab)).usedBy,
+                    (await home!.service.pageTabs.state!(j.task.userId, tab, j.database)).usedBy,
                   ] as const,
               ),
             ),
@@ -242,7 +246,11 @@ it("names a second connection's task as the holder of its tab, after the person 
     await vi.waitFor(
       async () => {
         expect(done).toBe(false);
-        const state = await home!.service.pageTabs.state!(j.task.userId, await row(j, second));
+        const state = await home!.service.pageTabs.state!(
+          j.task.userId,
+          await row(j, second),
+          j.database,
+        );
         expect(state.usedBy).toEqual([{ taskId: threadId, since: expect.any(String) }]);
         const last = (await Promise.all(published)).filter((rows) => rows.has(second)).at(-1);
         expect(last?.get(second)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
@@ -286,7 +294,8 @@ it("says which of a task's tabs its work took up last, and tells the person when
     const first = await open("one");
     const second = await open("two");
     const since = async (tabId: string) =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId))).usedBy[0]?.since;
+      (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy[0]
+        ?.since;
     expect(await since(second)).toBeDefined();
     expect((await since(second))! > (await since(first))!).toBe(true);
     const before = published.length;
@@ -356,7 +365,11 @@ it("names a connected agent's task as the holder of the tab its script binds, so
     await vi.waitFor(
       async () => {
         expect(done).toBe(false);
-        const state = await home.service.pageTabs.state!(j.task.userId, await row(j, tab.id));
+        const state = await home.service.pageTabs.state!(
+          j.task.userId,
+          await row(j, tab.id),
+          j.database,
+        );
         expect(state.usedBy).toEqual([{ taskId: threadId, since: expect.any(String) }]);
       },
       { timeout: 4_000 },

@@ -55,6 +55,7 @@ import {
   type ThreadAccessMode,
 } from "../packages/core/src/index.js";
 import { connectionAttempts } from "../packages/database/src/connection-disconnect.js";
+import { withPersonalSyncRead } from "../packages/database/src/personal-sync-store.js";
 import { BrowserSourceStore } from "../packages/database/src/browser-source-store.js";
 import { createStoreFixture } from "../packages/database/src/store.integration.test-support.js";
 import { ownTestDatabaseProducer } from "../packages/database/src/test-database.test-support.js";
@@ -177,6 +178,10 @@ it
           url: "https://fixture.test/popup",
           openerShareId: shareId,
         });
+      const visible = await withPersonalSyncRead(fixture.database, (tx) =>
+        homeTabs.tabPlaces(ownerId, { kind: "person" }, tx),
+      );
+      expect(visible.map(({ tabId }) => tabId)).toContain(shareId);
       const port = homeTabs.browserUsePort(async () => authority, shareId);
       await port.openPage(shareId, {
         contextKey: "fixture",

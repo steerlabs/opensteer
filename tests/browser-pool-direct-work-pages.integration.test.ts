@@ -1224,7 +1224,8 @@ it("releases the badge and Watch when a script closes its page", async () => {
     );
     const saved = await row(j, tab);
     const { threadId, id: sessionId } = await sessionOf(j);
-    const readHold = async () => (await home.service.pageTabs.state!(j.task.userId, saved)).usedBy;
+    const readHold = async () =>
+      (await home.service.pageTabs.state!(j.task.userId, saved, j.database)).usedBy;
     expect(await readHold()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
     expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
       { threadId, sessionId, tabId: tab },
