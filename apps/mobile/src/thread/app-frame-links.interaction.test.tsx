@@ -47,12 +47,15 @@ vi.mock("react-native-reanimated", () => ({
   useSharedValue: (value: unknown) => ({ value }),
   withTiming: (value: unknown) => value,
 }));
-vi.mock("@opensteer/client/react", () => ({
-  useAppView: () => ({
+const appView = vi.hoisted(() => ({
+  shown: {
     view: { title: "Leads", url: "https://host.test/v1/plugin-pages/app_1/dark/token/" },
     failed: false,
-    retry: () => undefined,
-  }),
+    reason: null,
+  } as { view: { title: string; url: string } | null; failed: boolean; reason: string | null },
+}));
+vi.mock("@opensteer/client/react", () => ({
+  useAppView: () => ({ ...appView.shown, retry: () => undefined }),
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
@@ -72,7 +75,10 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("@expo/ui/community/menu", () => ({ MenuView: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
-vi.mock("../ui/primitives.js", () => ({ AppText: () => null, monoFontFamily: "Menlo" }));
+vi.mock("../ui/primitives.js", () => ({
+  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  monoFontFamily: "Menlo",
+}));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 
 import type { IphoneAppsController } from "../iphone-apps/controller.js";
@@ -283,4 +289,18 @@ it("gates mobile UI actions on native focus and one action per native touch", ()
   });
   post();
   expect(onUiAction).toHaveBeenCalledTimes(1);
+});
+
+it("says a page can't open on a Home with no separate address for pages, with no retry", () => {
+  const shown = appView.shown;
+  appView.shown = { view: null, failed: true, reason: "app-address-unavailable" };
+  try {
+    app("nothing");
+    expect(document.body.textContent).toContain(
+      "Pages can’t open on this Home: it has no separate address for them.",
+    );
+    expect(document.body.textContent).not.toContain("Tap to retry");
+  } finally {
+    appView.shown = shown;
+  }
 });

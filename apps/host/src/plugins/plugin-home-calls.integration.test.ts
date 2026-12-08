@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -714,9 +714,10 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         { ...command, idempotencyKey: randomUUID() } as never,
         owner(),
       ) as Promise<Record<string, unknown>>;
-    const layout = `${folder}-phone-layout.json`;
+    const layout = `${folder}-phone`;
+    await mkdir(join(host.agentHome.path, layout), { recursive: true });
     await writeFile(
-      join(host.agentHome.path, layout),
+      join(host.agentHome.path, layout, "layout.json"),
       JSON.stringify({
         version: 1,
         sidebar: [{ id: "mine", title: name, rows: { plugin: pluginId, tool: "list" } }],

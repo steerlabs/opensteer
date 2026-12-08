@@ -1,5 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
@@ -12,7 +23,7 @@ import {
   uiSafeModeCookie,
 } from "@opensteer/protocol";
 import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
 import {
@@ -30,6 +41,7 @@ import {
   writeLayout,
   writeStamp,
 } from "./ui-builds.test-support.js";
+import { UiBuildService } from "./ui-build-service.js";
 
 function digest(text: string) {
   return createHash("sha256").update(text).digest("hex");
@@ -561,6 +573,46 @@ it("lets no narrowly granted agent publish or choose an interface, on either pla
     const platforms = unwrapRpcResult(await host.api["ui.get"]({})).platforms;
     expect(platforms.web.builds).toEqual([]);
     expect(platforms.mobile.builds).toEqual([]);
+  });
+});
+
+it("refuses screens on a Home with no separate address for pages, and takes the layout alone", async () => {
+  await withHome(async (host, home) => {
+    const plugin = await installPagePlugin(host, home);
+    await writeLayout(home, "ui/phone", screenLayout(plugin), screenFiles);
+    await writeLayout(home, "ui/plain", sampleLayout(plugin));
+    const { ownerId } = await host.host.store.database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    // This Home's own interface service, as a Home behind one address builds it.
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-ui-no-address-"));
+    const prepare = vi.fn();
+    const service = new UiBuildService({
+      database: host.host.store.database,
+      dataDirectory: directory,
+      files: host.host.files,
+      pages: { prepare } as never,
+      appAddresses: false,
+    });
+    const publishFolder = (path: string) =>
+      service.command(
+        { kind: "person", userId: ownerId } as never,
+        { type: "ui.publish", platform: "mobile", path, idempotencyKey: randomUUID() },
+        null,
+      );
+    try {
+      await expect(publishFolder("ui/phone")).rejects.toThrow(
+        "This Home has no separate address for pages, so a phone interface here can't have screens.",
+      );
+      expect(prepare).not.toHaveBeenCalled();
+      await expect(publishFolder("ui/plain")).resolves.toMatchObject({
+        build: { platform: "mobile" },
+      });
+    } finally {
+      await service.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
 
