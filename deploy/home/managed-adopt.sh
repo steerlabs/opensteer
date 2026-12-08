@@ -115,6 +115,9 @@ case "$action" in
 
   reset-attempt)
     [[ $# == 0 ]] || fail "Usage: managed-adopt.sh reset-attempt"
+    # Dropping every volume is safe here, unlike on a Mac: a Cloud Computer's volumes are its own,
+    # made fresh for this adoption, and nothing of the person's reaches them before the adopted
+    # Host completes the move (no one has a shell here, and that Host starts no work until then).
     # --remove-orphans takes the adopt tool's one-off container too: one a power loss left
     # behind would keep its volumes in use, and `down` would leave them (and still succeed).
     compose down --volumes --remove-orphans
