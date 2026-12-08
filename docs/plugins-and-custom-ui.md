@@ -206,12 +206,14 @@ names a plugin's read tool, which returns rows (`id`, `title`, `subtitle?`, `sta
 `time?`, `open?`), and may name the screen a tapped row opens (`open: { screen: "/thread" }`, with
 the row's id as `?row=`). A row in a section without a screen opens its own plugin's page at a
 path, a task, or an `https` link. Rows are untrusted data, bounded by one schema
-(`PhoneLayoutRowsSchema`); a section that fails, or whose plugin is Off or gone, shows a quiet line
-of its own. The phone calls the tool as the person with `plugins.call { readOnly: true }`, which the
+(`PhoneLayoutRowSchema`, read by `readPhoneLayoutRows`): a row that doesn't fit is left out, and a
+section whose answer has no rows list, that fails or times out, or whose plugin is Off or gone,
+shows a quiet line of its own. The phone calls the tool as the person with `plugins.call { readOnly: true }`, which the
 Home refuses before it runs unless the tool is a read of a plugin that is on: a section needs no
-new permission and can change nothing. It reads a section once, again on the plugin's own data
-notice (`ctx.opensteer.changed()`, and after a reconnect, when one may have been missed), on pull
-to refresh, and every minute while the sidebar is in view, keeping the last rows meanwhile. With
+new permission and can change nothing. It reads a section when first shown, again on the plugin's
+own data notice (`ctx.opensteer.changed()`, and after a reconnect, when one may have been missed),
+on pull to refresh, and when the sidebar opens with rows older than 30 seconds, keeping the last
+rows meanwhile. Nothing reads on a timer, so a Home whose parts sleep when idle stays asleep. With
 the standard interface there is nothing to read or draw. The Home screen stays native: a page in
 its place would have to share it with the composer and the task list, so a phone interface does
 not replace it.
@@ -223,13 +225,17 @@ served by the plugin page gateway as a page of their own whose id is derived fro
 page and no other build), a sealed view cookie and bridge token, all bound to that id. Only the
 active build's screens are served: activating another build, the standard interface, or a
 Disconnect that reverts it ends the build's tickets, cookies, bridge tokens and open streams at
-once (`UiBuildService.onScreensRevoked`, the same revocation as a plugin's page). The phone opens
+once (`UiBuildService.onScreensRevoked`, the same revocation as a plugin's page), and so does a
+failed read of which build is active. Each time a build is made active is a generation of its
+page (`ui_builds.activations`), so a build made active again serves none of the sessions of the
+time before. A Disconnect reverts inside a personal mutation, whose settings notice is what makes
+the Home read again; `publishEndedConnections` refuses to revert one outside it. The phone opens
 a screen in the same `AppFrame` as any app, under a native header with back swipe; one that fails
 to load says so quietly, with the header's way back. A screen's bridge
 (`apps/host/src/ui/phone-screens-bridge.ts`) has only `plugins.call` as the person, with its
 result (`unknown` is never retried), and each plugin's data notices (`plugins.onChanged`); no
 storage, connection or Home tools. A screen can open another screen, a plugin's page at a path,
-a task, a link, or close itself. No credential is in the web view. A Home with no separate
+a task, a link, or close itself; a plugin's page opened from the layout can't open the screens. No credential is in the web view. A Home with no separate
 address for pages (a networked Home without an app host suffix) refuses screens at publish, and a
 row's page there says it can't open.
 

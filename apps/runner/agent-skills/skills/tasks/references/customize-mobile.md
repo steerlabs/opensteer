@@ -4,8 +4,8 @@ The phone app's frame is native and always stays: navigation, the Home switcher,
 the composer, the live browser, Needs you and Settings. A phone interface adds to it, and is
 published from one folder in Agent home with nothing to build:
 
-- `layout.json`: sections drawn natively in the sidebar, below Tasks. Each shows the rows a
-  plugin's read tool returns.
+- `layout.json`, at the folder's root: sections drawn natively in the sidebar, below Tasks. Each
+  shows the rows a plugin's read tool returns.
 - Optionally the interface's own web screens: static files beside it, with `index.html` at the
   root. A section names the screen its rows open. Screens run as the person, with a native header
   and back swipe.
@@ -46,27 +46,37 @@ The tool's value is `{ "rows": [...] }`, at most 50 rows with unique ids:
 | `time`     | ISO date-time, shown as "4m"                                                      |
 | `open`     | `{ "page": { "path": "/x" } }`, `{ "task": "thr_…" }` or `{ "url": "https://…" }` |
 
-`page` opens the section's own plugin's page at that path. Unknown fields are dropped. A section
-whose rows don't fit says so quietly and the others still show; an Off or removed plugin gets its
-own line.
+`page` opens the section's own plugin's page at that path. Unknown fields are dropped, and so is a
+row that doesn't fit; a value with no `rows` list makes the section say so quietly, and the others
+still show. An Off or removed plugin gets its own line.
 
-The phone reads a section once, again when its plugin calls `ctx.opensteer.changed()`, every
-minute while the sidebar is in view, and on pull to refresh. Call `changed()` from the plugin
-whenever its rows change.
+A section reads only: it can't call a write tool. A screen can (below).
+
+The phone reads a section when it is first shown, when its plugin calls
+`ctx.opensteer.changed()`, on pull to refresh, and when the sidebar opens with rows older than
+half a minute. Nothing reads on a timer, so call `changed()` from the plugin whenever its rows
+change.
 
 ## Screens
 
-Plain static files: build them first if you use a bundler, and publish the output folder. Every
-path without a file of its own is answered by `index.html`, so route on `location.pathname` and
-read the row from `new URLSearchParams(location.search).get("row")`. `window.opensteer` is there:
+Plain static files: build them first if you use a bundler, and publish the output folder with
+`layout.json` copied into it (a bundler's output folder has none of its own). Every path without a
+file of its own is answered by `index.html`, so route on `location.pathname`, read the row from
+`new URLSearchParams(location.search).get("row")`, and load assets by root-absolute URLs
+(`/app.js`, not `app.js`: at `/thread` a relative one would still resolve, at `/thread/1` it
+would not). `window.opensteer` is there:
 
-- `plugins.call(pluginId, tool, input?)`: any plugin of the person's, as the person, with the
-  `plugins.call` result (`completed` with `value`, `refused`, `failed`, `unknown` or `pending`;
+- `plugins.call(pluginId, tool, input?)`: any plugin of the person's, as the person, read or
+  write tools alike, with the `plugins.call` result (`completed` with `value`, `refused`, `failed`, `unknown` or `pending`;
   read before acting again after `unknown`).
 - `plugins.onChanged(pluginId, listener)`: read again when the plugin's data changes.
 - `ui.theme`, `ui.onTheme`, and `--os-*` CSS tokens.
 - `ui.navigate({ screen: "/path" })`, `ui.navigate({ appId, path })` for a plugin's page,
   `ui.navigate({ taskId })`, `ui.openLink(url)` and `ui.close()`.
+
+The phone takes one `ui` action per press, within about 1.5 seconds of it. Call it straight from
+the tap's handler: one sent later, such as after an awaited `plugins.call`, does nothing, and says
+nothing. A plugin's own page can't open the interface's screens; only a screen can.
 
 A screen has nothing else: no storage, no connection, no Home tools. It runs at its own address,
 apart from every plugin page and from the screens of every other build.
