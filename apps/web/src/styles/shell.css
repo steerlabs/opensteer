@@ -23,7 +23,9 @@ html.sidebar-drawer-open body {
 
 /* ---- Seams ----
    The gap between a pane and the sheet beside it is the handle that sizes the
-   pane; there is no line. Reached for (after a moment, so passing over it
+   pane; there is no line. That gap is the sheet's own gutter (workspace.css),
+   so a seam takes no room: it lies over the gutter, and neither it nor the
+   pane adds to it. Reached for (after a moment, so passing over it
    draws nothing), a pill finds the pointer along the gap with a little light
    around it. Held, the pill takes the ember; pulled past a limit it strains,
    and far enough to hide its pane it shrinks to a dot beside what letting go
@@ -40,9 +42,29 @@ html.sidebar-drawer-open body {
 }
 
 .seam[aria-orientation="vertical"] {
-  width: calc(var(--sheet-gutter) + 1px);
+  width: var(--sheet-gutter);
   height: 100%;
   cursor: col-resize;
+}
+
+/* It stands at its pane's edge and lies over the gutter past it. */
+.seam[data-pane-side="left"] {
+  margin-right: calc(-1 * var(--sheet-gutter));
+}
+
+.seam[data-pane-side="right"] {
+  margin-left: calc(-1 * var(--sheet-gutter));
+}
+
+/* The sidebar's seam follows the main column in the document, so that in the
+   desktop window it is a hole in the gutter that otherwise moves the window;
+   it is laid out between the two. */
+.app-shell > .seam {
+  order: 1;
+}
+
+.app-shell__main {
+  order: 2;
 }
 
 /* The grip reaches a little into the pane it sizes, never across the gap into
@@ -249,6 +271,10 @@ html.sidebar-drawer-open body {
   width: var(--sidebar-width);
   height: 100%;
   flex: none;
+  /* On the ground, it keeps a gutter from the window's edge; the sheet beside
+     it brings the gutter between them (workspace.css). Nothing it holds adds
+     an inset of its own towards either. */
+  padding-left: var(--sheet-gutter);
   border-right: 1px solid var(--line);
   background: var(--surface);
   transition: width var(--duration-med) var(--ease-out);
@@ -606,7 +632,8 @@ html.sidebar-drawer-open body {
     transform: translateX(-102%);
     transition: transform var(--duration-med) var(--ease-out);
     box-shadow: none;
-    padding-left: env(safe-area-inset-left, 0px);
+    /* A drawer stands alone: it keeps the gutter from both its edges. */
+    padding-inline: calc(var(--sheet-gutter) + env(safe-area-inset-left, 0px)) var(--sheet-gutter);
     overscroll-behavior: contain;
   }
 

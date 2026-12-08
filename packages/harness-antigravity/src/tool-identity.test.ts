@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { acpMcpTool, acpToolArguments } from "@opensteer/harness-acp";
-import { antigravityToolIdentity } from "./tool-identity.js";
+import { antigravityToolHoldsCompletion, antigravityToolIdentity } from "./tool-identity.js";
 
 const context = {
   agentTools: { tools: ["opensteer_task_read", "opensteer_automation_list"] },
@@ -102,5 +102,47 @@ describe("Antigravity tool identity", () => {
     expect(
       antigravityToolIdentity({ id: "p3", kind: "other", title: "Running tool_search" }, context),
     ).toEqual({ name: "tool_search", namespace: "opensteer" });
+  });
+
+  it("treats only explicit IsDaemon execute calls as not holding completion", () => {
+    expect(
+      antigravityToolHoldsCompletion({
+        id: "t1",
+        kind: "other",
+        title: "Running schedule",
+        rawInput: { DurationSeconds: 900, Prompt: "Check wave 2" },
+      }),
+    ).toBe(true);
+    expect(
+      antigravityToolHoldsCompletion({
+        id: "t2",
+        kind: "execute",
+        title: "python3 process_media.py",
+        rawInput: { CommandLine: "python3 process_media.py", IsDaemon: false },
+      }),
+    ).toBe(true);
+    expect(
+      antigravityToolHoldsCompletion({
+        id: "t3",
+        kind: "execute",
+        title: "python3 process_media.py",
+      }),
+    ).toBe(true);
+    expect(
+      antigravityToolHoldsCompletion({
+        id: "t4",
+        kind: "execute",
+        title: "pnpm dev",
+        rawInput: { CommandLine: "pnpm dev", IsDaemon: true },
+      }),
+    ).toBe(false);
+    expect(
+      antigravityToolHoldsCompletion({
+        id: "t5",
+        kind: "other",
+        title: "Running schedule",
+        rawInput: { CronExpression: "*/5 * * * *", IsDaemon: true },
+      }),
+    ).toBe(true);
   });
 });

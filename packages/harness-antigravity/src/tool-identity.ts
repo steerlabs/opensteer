@@ -54,3 +54,19 @@ export function antigravityToolIdentity(
       : { name, namespace: antigravityToolNamespace },
   );
 }
+
+/**
+ * Antigravity background commands and `schedule` timers hold the task's
+ * completion until they wake the agent. Only an explicit daemon command
+ * (`IsDaemon: true`) runs independently without holding completion.
+ */
+export function antigravityToolHoldsCompletion(call: AcpToolCall): boolean {
+  if (call.kind !== "execute") return true;
+  const input = call.rawInput;
+  return !(
+    typeof input === "object" &&
+    input !== null &&
+    !Array.isArray(input) &&
+    (input as { readonly IsDaemon?: unknown }).IsDaemon === true
+  );
+}

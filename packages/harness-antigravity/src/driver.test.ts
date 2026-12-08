@@ -34,6 +34,7 @@ import {
   extractAntigravityPermissionQuestion,
 } from "./questions.js";
 import * as antigravityRuntime from "./runtime.js";
+import { antigravityToolHoldsCompletion, antigravityToolIdentity } from "./tool-identity.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -373,6 +374,7 @@ describe("Antigravity ACP policy", () => {
 type TurnScenario =
   | "ask-question-permission"
   | "ask-question-video-launch"
+  | "background-schedule-wake"
   | "skills"
   | "credits-split"
   | "credits-stderr-first"
@@ -688,6 +690,8 @@ async function setupTurn(scenario: TurnScenario, deadlineMs = 500) {
         normalizeUpdate: normalizeAntigravityUpdate,
         permissionChoices: () => [],
         permissionDisposition: antigravityPermissionDisposition,
+        toolHoldsCompletion: antigravityToolHoldsCompletion,
+        toolIdentity: antigravityToolIdentity,
       },
       launch: () => ({
         args: [fixture, scenario],
@@ -1051,6 +1055,82 @@ describe("Antigravity ACP native questions end-to-end", () => {
       expect(JSON.parse(responseText)).toEqual({
         outcome: { optionId: "pause", outcome: "selected" },
       });
+    } finally {
+      await session.stop();
+      await observer.done;
+      await fixture.adapter.close();
+    }
+  });
+
+  it("normalizes Antigravity usage_update as reply-ended while preserving unknown updates as ignore", () => {
+    expect(
+      normalizeAntigravityUpdate({ sessionUpdate: "usage_update", used: 9_000, size: 1_048_576 }),
+    ).toEqual([{ kind: "reply-ended" }]);
+    expect(
+      normalizeAntigravityUpdate({
+        sessionUpdate: "usage_update",
+        usage: { inputTokens: 10, outputTokens: 5 },
+      }),
+    ).toEqual([{ kind: "usage", inputTokens: 10, outputTokens: 5 }, { kind: "reply-ended" }]);
+    expect(normalizeAntigravityUpdate({ sessionUpdate: "unknown_custom_update" })).toEqual([
+      { kind: "ignore" },
+    ]);
+  });
+
+  it("flushes status replies and enters background phase while waiting on schedule and background commands", async () => {
+    const fixture = await setupTurn("background-schedule-wake");
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    try {
+      const running = session.execute(fixture.turn("Run media wave"));
+      await vi.waitFor(() =>
+        expect(
+          observer.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      const beforeWake = [...observer.events];
+      const firstMessageIndex = beforeWake.findIndex(
+        (event) =>
+          event.type === "assistant.message" &&
+          event.data.content.some(
+            (part) => part.type === "text" && part.text.includes("Media wave is running"),
+          ),
+      );
+      const bgIndex = beforeWake.findIndex(
+        (event) => event.type === "run.phase" && event.data.phase === "background",
+      );
+      expect(firstMessageIndex).toBeGreaterThanOrEqual(0);
+      expect(bgIndex).toBeGreaterThan(firstMessageIndex);
+      expect(beforeWake[bgIndex]).toMatchObject({
+        data: { holdsCompletion: true, phase: "background" },
+        type: "run.phase",
+      });
+
+      await running;
+      const turnIndex = observer.events.findIndex(
+        (event, idx) => idx > bgIndex && event.type === "run.phase" && event.data.phase === "turn",
+      );
+      const wakeDeltaIndex = observer.events.findIndex(
+        (event, idx) =>
+          idx > bgIndex &&
+          event.type === "assistant.delta" &&
+          event.data.text.includes("Media wave finished"),
+      );
+      expect(turnIndex).toBeGreaterThan(bgIndex);
+      expect(wakeDeltaIndex).toBeGreaterThan(turnIndex);
+      expect(
+        observer.events
+          .filter((event) => event.type === "assistant.message")
+          .map((event) =>
+            event.data.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+          ),
+      ).toEqual([
+        "Media wave is running; watching on a 15m timer.",
+        "Media wave finished cleanly.",
+      ]);
+      expect(observer.events.some((event) => event.type === "run.completed")).toBe(true);
     } finally {
       await session.stop();
       await observer.done;

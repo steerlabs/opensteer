@@ -139,15 +139,19 @@ interface ActiveTurn {
   openAssistant: { sourceMessageId: string | null; text: string } | null;
   openReasoning: { readonly blockId: string; sourceMessageId: string | null; text: string } | null;
   pendingSteers: number;
+  phase: "turn" | "background";
+  backgroundHoldsCompletion: boolean | null;
   promptSequence: number;
   promptWritten: boolean;
+  replyEndedDuringSteer: boolean;
+  replyStartedTool: boolean;
   started: boolean;
   terminal: boolean;
   stderrStart: number;
   usage?: NonNullable<Awaited<ReturnType<AcpProtocolClient["prompt"]>>["usage"]>;
 }
 
-type PendingInteraction =
+type PendingInteraction = { readonly root: boolean } & (
   | {
       readonly kind: "choice";
       readonly offered: ReadonlySet<string>;
@@ -164,7 +168,8 @@ type PendingInteraction =
       readonly kind: "elicitation";
       readonly respond: (answers: RequestFormAnswers) => AcpElicitationResponse;
       readonly settlement: Deferred<AcpElicitationResponse | null>;
-    };
+    }
+);
 
 /** Shared process and native-session owner for ACP engine drivers. */
 export class AcpHarnessAdapter implements HarnessAdapter {
@@ -384,8 +389,12 @@ class AcpHarnessSession implements HarnessSession {
       openAssistant: null,
       openReasoning: null,
       pendingSteers: 0,
+      phase: "turn",
+      backgroundHoldsCompletion: null,
       promptSequence: 0,
       promptWritten: false,
+      replyEndedDuringSteer: false,
+      replyStartedTool: false,
       started: false,
       terminal: false,
       stderrStart: this.#stderrPosition(),
@@ -748,6 +757,7 @@ class AcpHarnessSession implements HarnessSession {
     };
     active.prompts.set(sequence, entry);
     active.livePrompts.add(sequence);
+    const startedInBackground = active.phase === "background";
     active.pendingSteers += 1;
     const promptPromise = this.#client.prompt(
       this.providerSessionReference,
@@ -805,6 +815,8 @@ class AcpHarnessSession implements HarnessSession {
           "ACP follow-up steer was interrupted after delivery began",
         );
       }
+      active.replyEndedDuringSteer = false;
+      this.#setPhase(active, "turn");
       this.#flushAssistant(active);
       this.#flushReasoning(active);
       entry.acknowledged = true;
@@ -824,6 +836,9 @@ class AcpHarnessSession implements HarnessSession {
         const current = active.prompts.get(active.promptSequence);
         if (current?.settled && active.pendingSteers === 0 && !active.terminal) {
           void this.#resumeSettledPrompt(active, current);
+        } else if (active.replyEndedDuringSteer && active.pendingSteers === 0 && !active.terminal) {
+          active.replyEndedDuringSteer = false;
+          this.#enterBackgroundIfIdle(active);
         }
         const detail =
           outcome.error instanceof Error && outcome.error.message
@@ -876,13 +891,21 @@ class AcpHarnessSession implements HarnessSession {
     }
 
     // Accepted without refusal: flush pre-steer trace above `message.injected`
-    // and let this prompt own turn completion.
+    // and let this prompt own turn completion. If a fast steer reply already
+    // ended during the admission window, re-evaluate background entry once the
+    // steer is acknowledged.
+    const replyEnded = active.replyEndedDuringSteer;
+    active.replyEndedDuringSteer = false;
+    this.#setPhase(active, "turn");
     this.#flushAssistant(active);
     this.#flushReasoning(active);
     entry.acknowledged = true;
     active.promptSequence = sequence;
     active.stderrStart = stderrStart;
     void this.#followPrompt(active, entry, promptPromise);
+    if (startedInBackground && replyEnded && active.pendingSteers === 0) {
+      this.#enterBackgroundIfIdle(active);
+    }
     return;
   }
 
@@ -1211,6 +1234,10 @@ class AcpHarnessSession implements HarnessSession {
       if (update.kind === "assistant") active.nodes.progress(update.nodeKey, update.text);
       return;
     }
+    if (update.kind === "reply-ended" && update.nodeKey) {
+      this.#flushChild(active, update.nodeKey);
+      return;
+    }
     if (active.assistantHoldActive && update.kind !== "assistant" && update.kind !== "plan") {
       this.#flushHeldAssistant(active);
       active.assistantHoldActive = false;
@@ -1232,6 +1259,11 @@ class AcpHarnessSession implements HarnessSession {
           return;
         }
         if (!update.text) return;
+        active.replyEndedDuringSteer = false;
+        this.#setPhase(active, "turn");
+        // Model prose after a tool call implies earlier open tools are async,
+        // so a single reply-ended after tool_call + status text still enters background.
+        active.replyStartedTool = false;
         this.#flushReasoning(active);
         const sourceMessageId = update.messageId || null;
         if (
@@ -1253,6 +1285,8 @@ class AcpHarnessSession implements HarnessSession {
       }
       case "thought": {
         if (!update.text) return;
+        active.replyEndedDuringSteer = false;
+        this.#setPhase(active, "turn");
         this.#flushAssistant(active);
         const sourceMessageId = update.messageId || null;
         if (
@@ -1292,6 +1326,10 @@ class AcpHarnessSession implements HarnessSession {
         update = { ...update, key: active.childSessions.get(update.key) ?? update.key };
         if (active.settledNodes.has(update.key)) return;
         if (update.state === "started") {
+          if (!active.nodes.nodeId(update.key) && !update.nodeKey && !update.parentKey) {
+            active.replyEndedDuringSteer = false;
+            this.#setPhase(active, "turn");
+          }
           active.nodes.ensure(update.key, {
             parentKey: update.parentKey ?? null,
             originCallId: update.originCallId ?? null,
@@ -1322,6 +1360,19 @@ class AcpHarnessSession implements HarnessSession {
       case "usage":
         active.usage = update;
         return;
+      case "reply-ended": {
+        this.#flushReasoning(active);
+        this.#flushAssistant(active);
+        const startedTool = active.replyStartedTool;
+        active.replyStartedTool = false;
+        if (startedTool) return;
+        if (active.pendingSteers > 0) {
+          active.replyEndedDuringSteer = true;
+          return;
+        }
+        this.#enterBackgroundIfIdle(active);
+        return;
+      }
       case "compaction":
       case "plan":
       case "ignore":
@@ -1355,6 +1406,10 @@ class AcpHarnessSession implements HarnessSession {
     const earlier = active.tools.get(toolKey);
     const merged = { ...earlier, ...call };
     const terminal = isTerminalAcpToolCall(merged);
+    if (!nodeKey && !earlier) {
+      active.replyEndedDuringSteer = false;
+      active.replyStartedTool = true;
+    }
     if (terminal) {
       active.tools.delete(toolKey);
       active.finishedTools.add(toolKey);
@@ -1371,6 +1426,7 @@ class AcpHarnessSession implements HarnessSession {
     if (!active.startedTools.has(toolKey) && !waitingForProxyInput) {
       active.startedTools.add(toolKey);
       if (!nodeKey) {
+        this.#setPhase(active, "turn");
         this.#flushAssistant(active);
         this.#flushReasoning(active);
       }
@@ -1598,8 +1654,10 @@ class AcpHarnessSession implements HarnessSession {
           const optionId = question.respond(answers);
           return optionId !== null && offered.has(optionId) ? optionId : null;
         },
+        root: !nodeKey,
         settlement,
       });
+      if (!nodeKey) this.#setPhase(active, "turn");
       this.#publish({
         data: {
           request: {
@@ -1628,7 +1686,8 @@ class AcpHarnessSession implements HarnessSession {
     if (choices.length === 0) return null;
     const settlement = new Deferred<string | null>();
     const requestId = createId("request");
-    this.#pending.set(requestId, { kind: "choice", offered, settlement });
+    this.#pending.set(requestId, { kind: "choice", offered, root: !nodeKey, settlement });
+    if (!nodeKey) this.#setPhase(active, "turn");
     this.#publish({
       data: {
         request: {
@@ -1683,8 +1742,10 @@ class AcpHarnessSession implements HarnessSession {
       fields: form.fields,
       kind: "elicitation",
       respond: form.respond,
+      root: !nodeKey,
       settlement,
     });
+    if (!nodeKey) this.#setPhase(active, "turn");
     this.#publish({
       data: {
         request: {
@@ -1782,6 +1843,62 @@ class AcpHarnessSession implements HarnessSession {
     }
     this.#cancelPending("process-lost");
     this.#publisher.closeStream(error);
+  }
+
+  #openRootTools(active: ActiveTurn): readonly AcpToolCall[] {
+    const tools: AcpToolCall[] = [];
+    for (const [key, call] of active.tools) {
+      if (key.startsWith("[null,")) tools.push(call);
+    }
+    return tools;
+  }
+
+  #hasRootPendingInteraction(): boolean {
+    for (const interaction of this.#pending.values()) {
+      if (interaction.root) return true;
+    }
+    return false;
+  }
+
+  #enterBackgroundIfIdle(active: ActiveTurn): void {
+    const rootTools = this.#openRootTools(active);
+    if (
+      !active.started ||
+      (rootTools.length === 0 && active.nodes.liveKeys().length === 0) ||
+      this.#hasRootPendingInteraction() ||
+      active.pendingSteers > 0 ||
+      active.interruptRequested ||
+      active.runSignal.aborted
+    ) {
+      return;
+    }
+    const toolHolds = this.#options.hooks.toolHoldsCompletion;
+    const holdsCompletion =
+      active.nodes.liveKeys().some((key) => active.nodes.state(key)?.kind !== "task") ||
+      rootTools.some((call) => toolHolds?.(call) ?? true);
+    this.#setPhase(active, "background", holdsCompletion);
+  }
+
+  #setPhase(active: ActiveTurn, phase: "turn" | "background", holdsCompletion?: boolean): void {
+    if (active.terminal || !active.started) return;
+    if (phase === "turn") {
+      if (active.phase === "turn") return;
+      active.phase = "turn";
+      active.backgroundHoldsCompletion = null;
+      this.#publish({ data: { phase: "turn" }, type: "run.phase" });
+      return;
+    }
+    const nextHolds = holdsCompletion ?? active.backgroundHoldsCompletion ?? true;
+    if (active.phase === "background" && active.backgroundHoldsCompletion === nextHolds) return;
+    active.phase = "background";
+    active.backgroundHoldsCompletion = nextHolds;
+    this.#publish({
+      data:
+        holdsCompletion !== undefined
+          ? { holdsCompletion, phase: "background" }
+          : { phase: "background" },
+      type: "run.phase",
+    });
   }
 
   #ensureRunStarted(active: ActiveTurn): void {

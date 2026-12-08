@@ -4,8 +4,9 @@
  * line; a pill finds the pointer after a moment and follows it; held, its pane follows the pointer
  * with React committing almost nothing; past a limit the pane gives and springs back; it catches
  * at the default; pulled far enough, the sidebar and the conversation hide and come back at the
- * width kept; a double-click springs home, or lands at once for reduced motion. Screenshots of
- * each state land in the artifact directory.
+ * width kept; a double-click springs home, or lands at once for reduced motion. And every gap
+ * between surfaces is the one gutter, whatever stands beside the sheet. Screenshots of each state
+ * land in the artifact directory.
  */
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -78,7 +79,8 @@ const commitCounter = `(() => {
   };
 })();`;
 
-async function openWork(context: BrowserContext): Promise<Page> {
+/** A page on the mock Host's Home, before any place is open. */
+async function openHome(context: BrowserContext): Promise<Page> {
   await context.route(
     (url) => url.origin !== web.origin,
     (route) => route.fulfill({ body: "", status: 204 }),
@@ -87,6 +89,11 @@ async function openWork(context: BrowserContext): Promise<Page> {
   await context.addInitScript(commitCounter);
   const page = await context.newPage();
   await page.goto(web.origin);
+  return page;
+}
+
+async function openWork(context: BrowserContext): Promise<Page> {
+  const page = await openHome(context);
   const tab = page.locator('.side-tab[data-kind="page"]').first();
   await tab.waitFor();
   await tab.locator(".side-tab__main").click();
@@ -208,6 +215,91 @@ async function hold(page: Page, name: string, pane: string, dx: number, steps = 
 const shot = (page: Page, name: string) =>
   page.screenshot({ path: path.join(artifactDirectory, name) });
 
+/**
+ * Every gap around the sheet (the place, its tab strip above it, or the conversation alone) and
+ * around what the panes on the ground draw, with the gutter they should each be.
+ */
+const measureGaps = (page: Page) =>
+  page.evaluate(() => {
+    const box = (selector: string) => {
+      const element = [...document.querySelectorAll(selector)].find(
+        (each) =>
+          each.getClientRects().length > 0 && getComputedStyle(each).visibility !== "hidden",
+      );
+      return element ? element.getBoundingClientRect() : null;
+    };
+    const gutter = parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue("--sheet-gutter"),
+    );
+    const work = !!document.querySelector(".workspace--work");
+    const sheet = box(work ? ".place" : ".workspace__conversation")!;
+    const strip = work ? box(".tab-strip") : null;
+    const gaps: Record<string, number> = {
+      "sheet to the window's top": (strip ?? sheet).top,
+      "sheet to the window's bottom": innerHeight - sheet.bottom,
+    };
+    // The sidebar's rimmed Tabs and its footer's line, or the window's edge.
+    const sidebarShown = !document.querySelector(".app-shell--sidebar-collapsed");
+    const tabs = sidebarShown ? box(".sidebar .side-section--tabs") : null;
+    const footer = sidebarShown ? box(".sidebar .sidebar__footer") : null;
+    if (tabs && footer) {
+      gaps["window's edge to Tabs' rim"] = tabs.left;
+      gaps["Tabs' rim to the sheet"] = sheet.left - tabs.right;
+      gaps["window's edge to the sidebar's foot"] = footer.left;
+      gaps["sidebar's foot to the sheet"] = sheet.left - footer.right;
+    } else gaps["window's edge to the sheet"] = sheet.left;
+    // The docked conversation's head (its line) and its rimmed composer, or the window's edge.
+    const docked = work && !document.querySelector(".workspace--dock-closed");
+    const head = docked ? box(".workspace__conversation .conv-header") : null;
+    const composer = docked ? box(".workspace__conversation .composer") : null;
+    let composerInsets: { fromSheet: number; fromWindow: number } | null = null;
+    if (docked) {
+      gaps["sheet to the conversation's head"] = head!.left - sheet.right;
+      gaps["conversation's head to the window's edge"] = innerWidth - head!.right;
+      composerInsets = {
+        fromSheet: composer!.left - sheet.right,
+        fromWindow: innerWidth - composer!.right,
+      };
+    } else gaps["sheet to the window's edge"] = innerWidth - sheet.right;
+    const seams = [...document.querySelectorAll('.seam[aria-orientation="vertical"]')]
+      .filter((seam) => getComputedStyle(seam).visibility !== "hidden")
+      .map((seam) => {
+        const rect = seam.getBoundingClientRect();
+        const left = seam.getAttribute("data-pane-side") === "left";
+        // A seam lies exactly over the sheet's gutter, off the sheet itself.
+        return left
+          ? { offSheet: sheet.left - rect.right, width: rect.width }
+          : { offSheet: rect.left - sheet.right, width: rect.width };
+      });
+    return { gutter, gaps, composerInsets, seams };
+  });
+
+/** Checks one layout: each gap one gutter, each seam over a gutter, the composer centred. */
+async function expectGutters(page: Page, state: string) {
+  await settle(page);
+  const observed = { state, ...(await measureGaps(page)) };
+  for (const [name, gap] of Object.entries(observed.gaps))
+    expectThat(
+      observed,
+      Math.abs(gap - observed.gutter) < 0.5,
+      `${state}: ${name} is ${gap}px, not the gutter`,
+    );
+  for (const seam of observed.seams)
+    expectThat(
+      observed,
+      Math.abs(seam.offSheet) < 0.5 && Math.abs(seam.width - observed.gutter) < 0.5,
+      `${state}: a seam does not lie over the sheet's gutter`,
+    );
+  const composer = observed.composerInsets;
+  expectThat(
+    observed,
+    !composer || Math.abs(composer.fromSheet - composer.fromWindow) < 0.5,
+    `${state}: the docked composer stands nearer one side than the other`,
+  );
+  await shot(page, `gaps-${state.replaceAll(/[^a-z0-9]+/g, "-")}.png`);
+  return observed;
+}
+
 try {
   const context = await web.browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await openWork(context);
@@ -226,10 +318,10 @@ try {
       );
       return { seamWidth: side.width, gap: place.left - sidebar.right, pills };
     });
-    expectThat(observed, observed.seamWidth === 7, "the sidebar's seam is not the sheets' gutter");
+    expectThat(observed, observed.seamWidth === 6, "the sidebar's seam is not the sheets' gutter");
     expectThat(
       observed,
-      Math.abs(observed.gap - 7) < 0.5,
+      Math.abs(observed.gap - 6) < 0.5,
       "the place does not stand a gutter off the sidebar",
     );
     expectThat(
@@ -411,7 +503,7 @@ try {
     await settle(page);
     const closed = await page.evaluate(() => !!document.querySelector(".workspace--dock-closed"));
     await shot(page, "06-dock-hidden.png");
-    await page.locator(".place .chat-toggle__main").click();
+    await page.locator(".workspace__middle .chat-toggle__main").click();
     await settle(page);
     const back = await widthOf(page, dock.pane);
     const observed = { kept, edge, closed, back };
@@ -466,6 +558,36 @@ try {
     return result;
   });
   await context.close();
+
+  await check(
+    "every gap between surfaces is one gutter, whatever stands beside the sheet",
+    async () => {
+      const fresh = await web.browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await openHome(fresh);
+      await page.locator(".workspace--talk .composer").waitFor();
+      const collapse = () => page.getByRole("button", { name: "Collapse sidebar" }).click();
+      const restore = () => page.locator(".sidebar__restore").first().click();
+      const toggleDock = () => page.locator(".workspace__middle .chat-toggle__main").click();
+      const observed = [await expectGutters(page, "talk, sidebar shown")];
+      await collapse();
+      observed.push(await expectGutters(page, "talk, sidebar away"));
+      await restore();
+      await page.locator('.side-tab[data-kind="page"]').first().locator(".side-tab__main").click();
+      await page.locator(".workspace--work .place").waitFor();
+      observed.push(await expectGutters(page, "work, sidebar shown, dock open"));
+      await toggleDock();
+      observed.push(await expectGutters(page, "work, sidebar shown, dock closed"));
+      await collapse();
+      observed.push(await expectGutters(page, "work, sidebar away, dock closed"));
+      await toggleDock();
+      observed.push(await expectGutters(page, "work, sidebar away, dock open"));
+      // Narrower than 1200px the sidebar is a drawer and the sheet meets the window's edge.
+      await page.setViewportSize({ width: 1000, height: 800 });
+      observed.push(await expectGutters(page, "work, sidebar a drawer, dock open"));
+      await fresh.close();
+      return { observed };
+    },
+  );
 
   await check("with reduced motion, a double-click lands at once", async () => {
     const still = await web.browser.newContext({

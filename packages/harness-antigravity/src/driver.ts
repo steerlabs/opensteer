@@ -99,7 +99,7 @@ import {
   isNativeAntigravitySessionId,
   removeTemporaryAntigravitySession,
 } from "./session-files.js";
-import { antigravityToolIdentity } from "./tool-identity.js";
+import { antigravityToolHoldsCompletion, antigravityToolIdentity } from "./tool-identity.js";
 import {
   brokenAntigravitySessionError,
   invalidThinkingSignaturePattern,
@@ -459,6 +459,14 @@ function classifyError(error: unknown): OpensteerError {
 
 export function normalizeAntigravityUpdate(update: unknown): readonly AcpNormalizedUpdate[] {
   const normalized = normalizeAcpUpdate(update);
+  if (
+    typeof update === "object" &&
+    update !== null &&
+    !Array.isArray(update) &&
+    (update as { readonly sessionUpdate?: unknown }).sessionUpdate === "usage_update"
+  ) {
+    return [...normalized, { kind: "reply-ended" }];
+  }
   return normalized.length > 0 ? normalized : [{ kind: "ignore" }];
 }
 
@@ -1253,6 +1261,7 @@ class AntigravityAdapter implements HarnessAdapter {
         normalizeUpdate: normalizeAntigravityUpdate,
         permissionChoices,
         permissionDisposition: antigravityPermissionDisposition,
+        toolHoldsCompletion: antigravityToolHoldsCompletion,
         toolIdentity: antigravityToolIdentity,
         transformStdout: (stdout) => transformAntigravityStdout(stdout),
         watchPromptOutcome: ({ context, providerSessionReference }) =>
