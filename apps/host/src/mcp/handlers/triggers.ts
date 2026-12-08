@@ -80,7 +80,7 @@ export interface TriggerToolHandlerOptions {
   readonly database?: Kysely<DatabaseSchema>;
   readonly requests?: () => CommandRequestService | undefined;
   readonly secretDigestKey?: Buffer;
-  /** Counts an agent's command for the seal's drain (`SealedHomeCommands.count`). */
+  /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
   readonly counted?: AgentCommandDoor["counted"];
   /** Unit-test seam when no PostgreSQL database is wired. */
   readonly door?: (caller: AgentCaller, registry: CommandRegistry) => AgentCommandDoor;

@@ -92,7 +92,7 @@ export interface CommandDoor {
   readonly afterPerson?: (actor: PersonActor, command: HostApiCommand) => Promise<void>;
   /**
    * The one rule for the person's changes while this Home is sealed for a move
-   * (`SealedHomeCommands.run`): refused, or, when it only takes authority away, applied after the
+   * (`SealedHome.run`): refused, or, when it only takes authority away, applied after the
    * move ends.
    */
   readonly sealedHome?: <T>(command: HostApiCommand, apply: () => Promise<T>) => Promise<T>;
@@ -101,7 +101,7 @@ export interface CommandDoor {
 export interface AgentCommandDoor extends CommandDoor {
   /**
    * Counts this command as running from before its admission until it finishes
-   * (`SealedHomeCommands.count`), so a seal for a move waits for it and its change is in the
+   * (`SealedHome.count`), so a seal for a move waits for it and its change is in the
    * snapshot.
    */
   readonly counted?: <T>(apply: () => Promise<T>) => Promise<T>;

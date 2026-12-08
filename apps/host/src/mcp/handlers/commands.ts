@@ -86,7 +86,7 @@ export class CommandTools {
     readonly sessions?: unknown;
     readonly administration: AdministrationToolHandlers;
     readonly secretDigestKey: Buffer;
-    /** Counts an agent's command for the seal's drain (`SealedHomeCommands.count`). */
+    /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
     readonly counted?: AgentCommandDoor["counted"];
   }) {
     this.#database = options.database;
