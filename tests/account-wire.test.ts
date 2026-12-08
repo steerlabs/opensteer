@@ -1,0 +1,164 @@
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import {
+  accountWire,
+  accountWireBreaks,
+  cutOffRefusals,
+  readers,
+  servedReleases,
+} from "../scripts/account-wire.js";
+
+const day = 86_400_000;
+const tags = ["desktop-v0.1.900", "desktop-v0.1.685", "desktop-v0.1.808", "v0.1.950-insider"];
+
+describe("the releases the Account still serves", () => {
+  it("serves every Stable from servedSince on, oldest first", () => {
+    expect(servedReleases(tags, "0.1.808")).toEqual(["desktop-v0.1.808", "desktop-v0.1.900"]);
+  });
+
+  const refusals = (since: string, publishedDaysAgo: number) =>
+    cutOffRefusals({
+      since,
+      tags,
+      published: () => 100 * day,
+      now: (100 + publishedDaysAgo) * day,
+    });
+
+  it("lets servedSince move to a release that has been out for the whole window", () => {
+    expect(refusals("0.1.900", 30)).toEqual([]);
+  });
+
+  it("refuses to cut older releases off before people had the window to update", () => {
+    expect(refusals("0.1.900", 29)).toEqual([
+      "servedSince 0.1.900 cuts off every older release, but desktop-v0.1.900 was published 29 days ago. People get 30 days to update before the release they are on stops being served.",
+    ]);
+  });
+
+  it("starts from the first recorded release without asking when it was published", () => {
+    const published = vi.fn(() => 0);
+    expect(cutOffRefusals({ since: "0.1.808", tags, published, now: 0 })).toEqual([]);
+    expect(published).not.toHaveBeenCalled();
+  });
+
+  it("refuses a servedSince that names no Stable release", () => {
+    expect(refusals("0.1.950", 400)).toEqual([
+      "servedSince 0.1.950 is not a Stable release: no desktop-v0.1.950 tag is here. Fetch tags if it exists.",
+    ]);
+  });
+
+  it("refuses rather than guesses when the published date cannot be read", () => {
+    const published = () => {
+      throw new Error("gh: not signed in");
+    };
+    expect(cutOffRefusals({ since: "0.1.900", tags, published, now: 0 })).toEqual([
+      "Cannot tell when desktop-v0.1.900 was published: gh: not signed in",
+    ]);
+  });
+});
+
+describe("what a served release cannot live with", () => {
+  const wire = (schemas: Record<string, z.ZodType>) => accountWire(schemas);
+
+  it("records whole bodies, not the parts inside them", () => {
+    const PartSchema = z.enum(["a", "b"]);
+    const ListThingsResponseSchema = z.object({ parts: z.array(PartSchema) });
+    expect(Object.keys(wire({ PartSchema, ListThingsResponseSchema }))).toEqual([
+      "ListThingsResponseSchema",
+    ]);
+  });
+
+  it("lets a response gain fields its readers ignore, even ones always sent", () => {
+    const before = wire({ ReadThingResponseSchema: z.object({ id: z.string() }) });
+    const after = wire({
+      ReadThingResponseSchema: z.object({ id: z.string(), epoch: z.number(), note: z.string() }),
+    });
+    expect(accountWireBreaks(before, after)).toEqual([]);
+  });
+
+  it("refuses a response that drops a field, or adds one where readers refuse unknown fields", () => {
+    const before = wire({
+      ReadThingResponseSchema: z.object({ id: z.string(), access: z.literal("owner") }),
+      ThingClaimsSchema: z.strictObject({ sub: z.string() }),
+    });
+    const after = wire({
+      ReadThingResponseSchema: z.object({ id: z.string() }),
+      ThingClaimsSchema: z.strictObject({ sub: z.string(), signedInAt: z.number().optional() }),
+    });
+    expect(accountWireBreaks(before, after)).toEqual([
+      "ReadThingResponseSchema/properties/access was removed",
+      "ThingClaimsSchema/properties/signedInAt was added where readers refuse unknown fields",
+    ]);
+  });
+
+  it("refuses a response value older readers have no case for", () => {
+    const before = wire({ ReadThingResponseSchema: z.object({ status: z.enum(["on", "off"]) }) });
+    const after = wire({
+      ReadThingResponseSchema: z.object({ status: z.enum(["on", "off", "waiting"]) }),
+    });
+    expect(accountWireBreaks(before, after)).toEqual([
+      "ReadThingResponseSchema/properties/status/enum changed",
+    ]);
+  });
+
+  it("lets a request widen, and refuses one that asks older senders for more", () => {
+    const before = wire({ SendThingRequestSchema: z.strictObject({ kind: z.enum(["a"]) }) });
+    expect(
+      accountWireBreaks(
+        before,
+        wire({
+          SendThingRequestSchema: z.strictObject({
+            kind: z.enum(["a", "b"]),
+            note: z.string().optional(),
+          }),
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      accountWireBreaks(
+        before,
+        wire({ SendThingRequestSchema: z.strictObject({ kind: z.enum(["a"]), who: z.string() }) }),
+      ),
+    ).toEqual(["SendThingRequestSchema/properties/who was added as required"]);
+  });
+
+  it("checks every branch of a union, even ones no literal tells apart", () => {
+    const begin = z.strictObject({ operation: z.enum(["begin", "resume"]), revision: z.number() });
+    const finish = z.strictObject({ operation: z.enum(["finish", "abandon"]) });
+    const before = wire({
+      SendThingRequestSchema: z.discriminatedUnion("operation", [begin, finish]),
+    });
+    expect(accountWireBreaks(before, before)).toEqual([]);
+    expect(
+      accountWireBreaks(
+        before,
+        wire({
+          SendThingRequestSchema: z.discriminatedUnion("operation", [
+            begin,
+            finish.extend({ token: z.string() }),
+          ]),
+        }),
+      ),
+    ).toEqual(["SendThingRequestSchema/oneOf[object]/properties/token was added as required"]);
+    // Order is not part of the wire.
+    expect(
+      accountWireBreaks(
+        before,
+        wire({ SendThingRequestSchema: z.discriminatedUnion("operation", [finish, begin]) }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses removing a schema a served release uses", () => {
+    expect(accountWireBreaks(wire({ GoneResponseSchema: z.object({}) }), {})).toEqual([
+      "GoneResponseSchema was removed",
+    ]);
+  });
+
+  it("reads who a schema is for from its name", () => {
+    expect(readers("ListThingsResponseSchema")).toBe("peers");
+    expect(readers("SendThingRequestSchema")).toBe("service");
+    expect(readers("TelemetryBatchEnvelopeSchema")).toBe("service");
+    expect(readers("TelemetryBatchResponseSchema")).toBe("peers");
+    expect(readers("AccountHostSessionGrantClaimsSchema")).toBe("both");
+  });
+});

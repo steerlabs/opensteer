@@ -82,7 +82,9 @@ export function breakingChanges(
       }
       for (const name of Object.keys(nextProperties)) {
         if (name in oldProperties) continue;
-        if (required.has(name)) breaks.push(`${at}/${name} was added as required`);
+        // A reader that ignores unknown fields is not troubled by one that is always sent.
+        if (required.has(name) && direction === "input")
+          breaks.push(`${at}/${name} was added as required`);
         else if (direction === "output" && old.additionalProperties === false)
           breaks.push(`${at}/${name} was added where readers refuse unknown fields`);
       }
@@ -94,31 +96,40 @@ export function breakingChanges(
           ? [...nextRequired].filter(
               (name) => !oldRequired.has(name) && name in record(old.properties),
             )
-          : [...oldRequired].filter((name) => !nextRequired.has(name));
+          : [...oldRequired].filter(
+              (name) => !nextRequired.has(name) && name in record(next.properties),
+            );
       for (const name of narrowed)
         breaks.push(
           `${path}/properties/${name} became ${direction === "input" ? "required" : "optional"}`,
         );
     } else if (key === "anyOf" || key === "oneOf") {
-      const members = (value: unknown) =>
-        new Map(
-          (Array.isArray(value) ? value : []).map((member) => [
-            memberKey(record(member)),
-            member as unknown,
-          ]),
-        );
+      const members = (value: unknown) => {
+        const named = new Map<string, unknown[]>();
+        for (const member of Array.isArray(value) ? value : []) {
+          const name = memberKey(record(member));
+          named.set(name, [...(named.get(name) ?? []), member]);
+        }
+        return named;
+      };
       const oldMembers = members(old[key]),
         nextMembers = members(next[key]);
-      for (const [name, member] of oldMembers) {
-        if (!nextMembers.has(name)) breaks.push(`${at}[${name}] was removed`);
+      for (const [name, sharing] of oldMembers) {
+        const candidates = nextMembers.get(name);
+        if (!candidates) breaks.push(`${at}[${name}] was removed`);
+        // Members no literal tells apart are each held to the current one they fit best.
         else
-          breaks.push(
-            ...breakingChanges(member, nextMembers.get(name), direction, `${at}[${name}]`),
-          );
+          for (const member of sharing)
+            breaks.push(
+              ...candidates
+                .map((candidate) => breakingChanges(member, candidate, direction, `${at}[${name}]`))
+                .reduce((best, found) => (found.length < best.length ? found : best)),
+            );
       }
       if (direction === "output" && !skipsUnknownMembers)
-        for (const name of nextMembers.keys())
-          if (!oldMembers.has(name)) breaks.push(`${at}[${name}] was added`);
+        for (const [name, sharing] of nextMembers)
+          if (sharing.length > (oldMembers.get(name)?.length ?? 0))
+            breaks.push(`${at}[${name}] was added`);
     } else if (key === "enum") {
       const nextValues = (next.enum as unknown[] | undefined) ?? [];
       const oldValues = (old.enum as unknown[] | undefined) ?? [];
@@ -159,7 +170,7 @@ export function wireBreaks(before: Wire, after: Wire): string[] {
   );
 }
 
-function inlineReferences(value: unknown): unknown {
+export function inlineReferences(value: unknown): unknown {
   const root = record(value);
   const walk = (node: unknown, active: ReadonlySet<string> = new Set()): unknown => {
     if (Array.isArray(node)) return node.map((entry) => walk(entry, active));
