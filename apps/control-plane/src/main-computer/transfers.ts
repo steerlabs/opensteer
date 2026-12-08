@@ -37,7 +37,7 @@ import {
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { personalReachability, verifyHostEnvelope } from "../account/personal-host-proof.js";
-import { abandonDeployment } from "./abandon.js";
+import { abandonDeployment, keepsNoLeaseRefusal } from "./abandon.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
@@ -48,6 +48,7 @@ import type { DeploymentBackupService, ProtectedBackups } from "./backups.js";
 import {
   deploymentTakeover,
   freshLease,
+  keepsLease,
   presentedHostCredentialHash,
   type LeaseTransferLookup,
 } from "./lease.js";
@@ -112,6 +113,8 @@ export interface DeploymentTransferServiceOptions {
   readonly cloudComputers?: TransferCloudComputers;
   /** Settles the Connect revoke a flip left owed; failures are retried by the sweep. */
   readonly settleConnectHandoff?: (deploymentId: DeploymentId) => Promise<void>;
+  /** Rebuilds a Cloud Computer left waiting by an abandoned Opensteer (`abandonDeployment`). */
+  readonly freshBoot?: (computerId: string) => Promise<void>;
 }
 
 interface TransferRow {
@@ -186,6 +189,7 @@ export class DeploymentTransferService {
   readonly #now: () => Date;
   readonly #cloudComputers: TransferCloudComputers | undefined;
   readonly #settleConnectHandoff: (deploymentId: DeploymentId) => Promise<void>;
+  readonly #freshBoot: ((computerId: string) => Promise<void>) | undefined;
 
   constructor(
     database: Kysely<ControlPlaneDatabaseSchema>,
@@ -198,6 +202,7 @@ export class DeploymentTransferService {
     this.#now = options.now ?? (() => new Date());
     this.#cloudComputers = options.cloudComputers;
     this.#settleConnectHandoff = options.settleConnectHandoff ?? (async () => undefined);
+    this.#freshBoot = options.freshBoot;
   }
 
   /** The main computer starts a change; starting the same one again returns it. */
@@ -338,6 +343,7 @@ export class DeploymentTransferService {
   ): Promise<AccountDeploymentRestoreResponse> {
     return this.#database.transaction().execute(async (tx) => {
       const deployment = await lockOwnedDeployment(tx, accountId, deploymentId);
+      if (!keepsLease(deployment)) throw keepsNoLeaseRefusal();
       const now = this.#now();
       const open = await openTransfer(tx, deploymentId);
       if (open?.kind === "change")
@@ -388,10 +394,11 @@ export class DeploymentTransferService {
   abandon(
     accountId: ControlPlaneAccountId,
     deploymentId: DeploymentId,
-    connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff" | "revoke">,
+    connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff">,
   ) {
     return abandonDeployment(this.#database, accountId, deploymentId, {
       ...(connectLifecycle ? { connectLifecycle } : {}),
+      ...(this.#freshBoot ? { freshBoot: this.#freshBoot } : {}),
       now: this.#now,
     });
   }
@@ -642,14 +649,6 @@ export class DeploymentTransferService {
           updatedAt: now,
         })
         .where("deploymentId", "=", deploymentId)
-        .execute();
-      // A former instance's sealed answer is of no use to anyone once this flip commits.
-      await tx
-        .updateTable("deploymentTransfers")
-        .set({ sealedResult: null })
-        .where("deploymentId", "=", deploymentId)
-        .where("state", "=", "completed")
-        .where("sealedResult", "is not", null)
         .execute();
       await tx
         .updateTable("deploymentTransfers")
@@ -909,7 +908,7 @@ async function lockOwnedDeployment(
 ) {
   const deployment = await tx
     .selectFrom("deployments")
-    .select(["id", "epoch", "leaseExpiresAt"])
+    .select(["id", "epoch", "leaseExpiresAt", "mainComputerKind"])
     .where("id", "=", deploymentId)
     .where("ownerAccountId", "=", accountId)
     .where("lifecycle", "=", "active")

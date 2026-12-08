@@ -1,3 +1,4 @@
+import { keepsLease } from "../main-computer/lease.js";
 import { cancelAndRefundCheckout } from "./checkout-compensation.js";
 import {
   CloudComputerCancelledLate,
@@ -2640,6 +2641,10 @@ export class CloudComputerStore {
             oidcClientId: row.oidcClientId,
             ownerAccountId: job.accountId,
             updatedAt: now,
+            // A Cloud Computer keeps a lease (`keepsLease`), from its claim on.
+            mainComputerKind: "cloud-computer",
+            mainComputerName: "Cloud Computer",
+            mainComputerSeenAt: now,
           })
           .executeTakeFirstOrThrow();
         await tx
@@ -3789,19 +3794,22 @@ async function requireOpensteerSlotForCloudComputer(
   return movable;
 }
 
-/** The account's Opensteer when it runs anywhere but one of its Cloud Computers: a Mac's. */
+/**
+ * The account's Opensteer when it runs on a Mac: anywhere but one of its Cloud Computers, and
+ * keeping a lease (a self-hosted Home never moves).
+ */
 async function movableDeployment(
   tx: TransactionDb,
   accountId: ControlPlaneAccountId,
 ): Promise<string | undefined> {
   const row = await tx
     .selectFrom("deployments")
-    .select("id")
+    .select(["id", "mainComputerKind"])
     .where("ownerAccountId", "=", accountId)
     .where("oidcClientId", "is", null)
     .orderBy("id")
     .executeTakeFirst();
-  return row?.id;
+  return row && keepsLease(row) ? row.id : undefined;
 }
 
 async function lockOwner(tx: TransactionDb, accountId: ControlPlaneAccountId, now: Date) {

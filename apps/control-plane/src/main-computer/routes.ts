@@ -60,7 +60,7 @@ export function registerMainComputerRoutes(
   app: FastifyInstance,
   dependencies: MainComputerRouteDependencies,
   authenticator: ControlPlaneAuthenticator,
-  connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff" | "revoke">,
+  connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff">,
 ): void {
   app.post(hostLeasePath, async (request, reply) => {
     const response = await dependencies.lease.renew(

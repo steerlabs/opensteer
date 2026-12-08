@@ -6,6 +6,7 @@ import { AgentDirectoryStore } from "../agent-directory/store.js";
 import { CloudComputerClaimer, HttpManagedHomeClient } from "../cloud-computers/claim.js";
 import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
+import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { CloudComputerStripe } from "../cloud-computers/stripe.js";
 import { appleClientSecret } from "../auth/apple-sign-in.js";
 import {
@@ -210,6 +211,19 @@ export async function startControlPlane(
           protectedBackups: transferProtectedBackups,
         })
       : undefined;
+    // A Cloud Computer left waiting by an abandoned Opensteer installs a new one instead.
+    const freshBoot = cloudComputers
+      ? async (computerId: string) => {
+          await cloudComputers
+            .mutate(CloudComputerIdSchema.parse(computerId), "reissue")
+            .catch((error: unknown) =>
+              (logger ?? console).error(
+                { err: error, computerId },
+                "Rebuilding a Cloud Computer left waiting by an abandoned Opensteer failed",
+              ),
+            );
+        }
+      : undefined;
     const deploymentTransfers = deploymentBackups
       ? new DeploymentTransferService(database, {
           backups: deploymentBackups,
@@ -217,6 +231,7 @@ export async function startControlPlane(
           issuer: config.publicOrigin,
           ...(cloudComputers ? { cloudComputers: cloudComputerTransfers(() => runBilling()) } : {}),
           settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
+          ...(freshBoot ? { freshBoot } : {}),
         })
       : undefined;
     const server = await createControlPlaneServer(
@@ -231,7 +246,10 @@ export async function startControlPlane(
         mainComputer: {
           lease: new MainComputerLeaseStore(database, { openTransfer: leaseTransfer }),
           abandon: (accountId, deploymentId) =>
-            abandonDeployment(database, accountId, deploymentId, { connectLifecycle }),
+            abandonDeployment(database, accountId, deploymentId, {
+              connectLifecycle,
+              ...(freshBoot ? { freshBoot } : {}),
+            }),
           ...(deploymentBackups
             ? { backups: deploymentBackups, kickBackupSweep: () => runDeploymentBackupSweep() }
             : {}),

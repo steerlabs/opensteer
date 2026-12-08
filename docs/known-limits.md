@@ -162,6 +162,17 @@
   added again. The devices' apps do not yet say why they were refused.
 - **The old computer's messaging service is removed** by either kind of move; the new computer's
   Host enrolls its own.
+- **A main computer whose Opensteer was removed is not told so; it waits.** After "Start new"
+  (possible only once its lease ran out) or account deletion, the Account refuses its credential
+  like any credential it does not know. A Host never stops for good on a refused credential (that
+  can also be a race with its own first registration), so it keeps asking and starts nothing; the
+  Mac app learns of the removal from the account's own listing.
+- **A paid Cloud Computer waiting for an Opensteer its owner abandoned is rebuilt as a new
+  Opensteer.** If that rebuild fails after the old Opensteer is gone, the computer keeps waiting
+  until an operator reissues it.
+- **A Home on your own Linux server keeps no lease,** so the Account never restores, abandons or
+  moves it. A Mac counts the same until its first lease renewal right after it links: buying a
+  Cloud Computer in those seconds is refused.
 
 ## Moving Opensteer onto a Mac, and away from it
 

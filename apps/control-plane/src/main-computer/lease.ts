@@ -42,6 +42,18 @@ export async function deploymentTakeover(
   return row && { allowed: leaseRunOut(row.leaseExpiresAt, now), leaseEndsAt: row.leaseExpiresAt };
 }
 
+/**
+ * Whether this Deployment keeps a lease with the Account at all, by the kind of main computer
+ * recorded for it: a Cloud Computer's from its claim or a move onto it, a Mac's from its Host's
+ * first lease renewal. A Home on the owner's own server never records one, so the Account never
+ * restores, abandons or moves it as a lost main computer.
+ */
+export function keepsLease(deployment: {
+  readonly mainComputerKind: "mac" | "cloud-computer" | null;
+}): boolean {
+  return deployment.mainComputerKind !== null;
+}
+
 export function leaseRunOut(leaseExpiresAt: Date, now: Date): boolean {
   return leaseExpiresAt.getTime() <= now.getTime();
 }
@@ -145,15 +157,27 @@ export class MainComputerLeaseStore {
         })
         .where("id", "=", deployment.id)
         .executeTakeFirstOrThrow();
-      // Renewing with the credential a completed move handed over shows it is installed: the move
-      // need not answer it again.
-      await transaction
-        .updateTable("deploymentTransfers")
-        .set({ sealedResult: null })
+      // Renewing with the credential a completed move handed over shows it is installed: no move
+      // need answer it again.
+      const answered = await transaction
+        .selectFrom("deploymentTransfers")
+        .select("id")
         .where("deploymentId", "=", deployment.id)
         .where("state", "=", "completed")
         .where("sealedResult", "is not", null)
+        .orderBy("id")
+        .forUpdate()
         .execute();
+      if (answered.length > 0)
+        await transaction
+          .updateTable("deploymentTransfers")
+          .set({ sealedResult: null })
+          .where(
+            "id",
+            "in",
+            answered.map((row) => row.id),
+          )
+          .execute();
       const transferOpen =
         transfer.view !== null &&
         (transfer.view.state === "preparing" || transfer.view.state === "ready");
