@@ -590,8 +590,21 @@ export class UiBuildService {
    * activated, and when what a waiting update needs arrives. True owes a retry.
    */
   async #reconcileUpdates(onError: (error: unknown) => void): Promise<boolean> {
-    const owner = await personalDeploymentOwner(this.#database);
-    if (!owner) return false;
+    // A Home serving only the standard interface, with no update waiting, has nothing to do.
+    const work = await this.#database
+      .selectFrom("uiBuilds")
+      .select("platform")
+      .where("active", "=", true)
+      .union(
+        this.#database
+          .selectFrom("uiUpdates")
+          .select("platform")
+          .where("threadId", "is", null)
+          .where("refusal", "is", null),
+      )
+      .limit(1)
+      .executeTakeFirst();
+    if (!work) return false;
     const phones = await this.#phones.read();
     for (const platform of ["web", "mobile"] as const)
       await this.#mutations.run(() =>

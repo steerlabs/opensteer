@@ -312,7 +312,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * ancestry and app access tier removal, hosted publishes resumed from their durable plugin
  * attempts, and plugins as parts: startup reads placements, open attempts and pending data
  * removals through the one server path, with the old app, local server, package and installation
- * stores' reads gone, and the grant's server read names `transportId` and `launch`.
+ * stores' reads gone, and the grant's server read names `transportId` and `launch`. Interface
+ * updates add one startup read: whether any custom build is active or any update waits.
  * Task work adds visibility-scoped work reads and counts outstanding delegations in the task windows.
  * A statement added, removed or changed on any of these paths fails it. Two paths pin
  * your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
