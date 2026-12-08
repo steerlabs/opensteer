@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
   lstat,
@@ -12,7 +12,7 @@ import {
   rmdir,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { sql } from "kysely";
 import type { HostConfig } from "@opensteer/config";
@@ -263,11 +263,9 @@ async function assertEmptyDirectory(path: string): Promise<void> {
     throw error;
   });
   if (!stat) return;
-  if (!stat.isDirectory() || (await readdir(path)).length > 0)
-    throw new OpensteerError({
-      code: "conflict",
-      message: `${path} is not empty; move its contents aside first`,
-    });
+  if (!stat.isDirectory()) throw notOurs(path);
+  const [first] = await readdir(path);
+  if (first !== undefined) throw notOurs(join(path, first));
 }
 
 async function assertAbsent(path: string): Promise<void> {
@@ -409,6 +407,10 @@ export async function adoptDeployment(
     // and the trees and key the journal lists.
     staged = undefined;
     const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
+    // Each folder held only its staging when the archive began; anything that arrived since (a file
+    // the person saved while this ran) stops the adoption before it places anything.
+    for (const root of archiveTreeRoots)
+      await assertOnlyStaging(directories[root], manifest.archiveId);
     await restoreDatabase({
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
@@ -418,14 +420,20 @@ export async function adoptDeployment(
     for (const root of archiveTreeRoots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);
-      await recordPlaced(work, target);
-      // The folder was empty before the archive was read: its staging moves up into it.
-      for (const name of await readdir(staging))
-        await rename(join(staging, name), join(target, name));
+      // Each entry is journaled by what it is (device and inode, which a rename keeps), before
+      // any moves: a retry takes back an entry only while it is still the one placed here.
+      const names = await readdir(staging);
+      const entries: PlacedEntry[] = [];
+      for (const name of names) {
+        await assertNothingAt(join(target, name));
+        entries.push({ tree: target, name, ...(await identity(join(staging, name))) });
+      }
+      await recordPlaced(work, entries);
+      for (const name of names) await rename(join(staging, name), join(target, name));
       await rmdir(staging);
       await syncDirectory(target);
     }
-    await recordPlaced(work, keyPath);
+    await recordPlaced(work, [{ file: keyPath, sha256: keyFileDigest(credentialKey) }]);
     await writeCredentialKey(keyPath, credentialKey);
     await migrateToLatest(database);
     await new CredentialService({
@@ -484,8 +492,59 @@ export async function adoptDeployment(
 
 const journalName = "placed.json";
 
-/** Lists a place before this adoption puts anything there, so a retry can take it back. */
-async function recordPlaced(work: string, path: string): Promise<void> {
+/**
+ * What an adoption put on this computer, journaled before it is put there: a tree entry by its
+ * identity, the credential key file by its contents.
+ */
+const PlacedEntrySchema = z.union([
+  z.object({
+    tree: z.string().min(1),
+    name: z.string().min(1),
+    dev: z.string(),
+    ino: z.string(),
+  }),
+  z.object({ file: z.string().min(1), sha256: z.string() }),
+]);
+type PlacedEntry = z.infer<typeof PlacedEntrySchema>;
+
+async function identity(path: string): Promise<{ dev: string; ino: string }> {
+  const stat = await lstat(path, { bigint: true });
+  return { dev: String(stat.dev), ino: String(stat.ino) };
+}
+
+function keyFileDigest(key: Buffer): string {
+  return createHash("sha256").update(credentialKeyFileText(key)).digest("hex");
+}
+
+function credentialKeyFileText(key: Buffer): string {
+  return `${key.toString("base64url")}\n`;
+}
+
+/** The sentence a person reads when something of theirs is where Opensteer is being set up. */
+function notOurs(path: string): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    message: `Opensteer didn't put ${path} there. Move it to another folder, then try again.`,
+  });
+}
+
+async function assertNothingAt(path: string): Promise<void> {
+  const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (stat) throw notOurs(path);
+}
+
+/** The folder holds this adoption's staging and nothing else. */
+async function assertOnlyStaging(target: string, archiveId: string): Promise<void> {
+  const staging = basename(stagingDirectory(target, archiveId));
+  const other = (await readdir(target)).find((name) => name !== staging);
+  if (other !== undefined) throw notOurs(join(target, other));
+}
+
+/** Adds entries to the journal before this adoption puts them anywhere, so a retry can take them back. */
+async function recordPlaced(work: string, entries: readonly PlacedEntry[]): Promise<void> {
   const journal = join(work, journalName);
   const placed = await readPlaced(work);
   const next = `${journal}.next`;
@@ -496,7 +555,7 @@ async function recordPlaced(work: string, path: string): Promise<void> {
     0o600,
   );
   try {
-    await handle.writeFile(JSON.stringify([...placed, path]));
+    await handle.writeFile(JSON.stringify([...placed, ...entries]));
     await handle.sync();
   } finally {
     await handle.close();
@@ -505,42 +564,50 @@ async function recordPlaced(work: string, path: string): Promise<void> {
   await syncDirectory(work);
 }
 
-async function readPlaced(work: string): Promise<string[]> {
+async function readPlaced(work: string): Promise<PlacedEntry[]> {
   const text = await readFile(join(work, journalName), "utf8").catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return "[]";
       throw error;
     },
   );
-  return z.array(z.string().min(1)).parse(JSON.parse(text));
+  return z.array(PlacedEntrySchema).parse(JSON.parse(text));
 }
 
 /**
- * Takes back what an unfinished adoption of this archive put on this computer: what is in the
- * places its journal lists (each was empty or absent before it; a folder stays, emptied), its
- * staging and its work folder. Nothing else is touched; whatever else is here still has to be
- * empty for the adoption to go on.
+ * Takes back what an unfinished adoption of this archive put on this computer: each journaled
+ * entry that is still the one it placed, its staging and its work folder. Anything else where an
+ * entry was (the person's own file under the same name) stops it before anything is removed, and
+ * whatever else is in the folders still has to be moved away for the adoption to go on. A folder
+ * the person made inside a placed folder goes with it; nothing outside the placed entries does.
  */
 async function discardAdoption(
   work: string,
   archiveId: string,
   directories: Readonly<Record<ArchiveTreeRoot, string>>,
 ): Promise<void> {
-  for (const path of await readPlaced(work)) await emptyPlace(path);
+  const remove: string[] = [];
+  for (const entry of await readPlaced(work)) {
+    const path = "tree" in entry ? join(entry.tree, entry.name) : entry.file;
+    const present = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!present) continue;
+    const ours =
+      "tree" in entry
+        ? await identity(path).then(({ dev, ino }) => dev === entry.dev && ino === entry.ino)
+        : present.isFile() &&
+          createHash("sha256")
+            .update(await readFile(path))
+            .digest("hex") === entry.sha256;
+    if (!ours) throw notOurs(path);
+    remove.push(path);
+  }
+  for (const path of remove) await rm(path, { recursive: true, force: true });
   for (const target of Object.values(directories))
     await rm(stagingDirectory(target, archiveId), { recursive: true, force: true });
   await rm(work, { recursive: true, force: true });
-}
-
-/** Removes a file, or everything in a folder but not the folder, which may be a mount point. */
-async function emptyPlace(path: string): Promise<void> {
-  const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (!stat?.isDirectory()) return rm(path, { force: true });
-  for (const name of await readdir(path))
-    await rm(join(path, name), { recursive: true, force: true });
 }
 
 /**
@@ -572,7 +639,7 @@ export async function writeCredentialKey(keyPath: string, key: Buffer): Promise<
     0o600,
   );
   try {
-    await handle.writeFile(`${key.toString("base64url")}\n`);
+    await handle.writeFile(credentialKeyFileText(key));
     await handle.sync();
   } finally {
     await handle.close();

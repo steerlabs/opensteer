@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   writeFile,
@@ -681,6 +682,103 @@ it(
       await source.close();
     } finally {
       await chmod(parent, 0o700).catch(() => undefined);
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs * 2,
+);
+
+it(
+  "never removes what the person put in a folder it adopts into, and says what to move",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-theirs-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { run, source } = await seedSource(bin, "change");
+      // Enough that the archive is many chunks, so its manifest arrives before its last one.
+      await writeFile(
+        join(source.config.personal!.agentHome, "noise.bin"),
+        randomBytes(512 * 1024),
+      );
+      const archivePath = join(scratch, "home.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+      const target = await emptyDatabase();
+      const destination = await computer("theirs", target.url, bin);
+      const agentHome = destination.config.personal!.agentHome;
+      const theirs = join(agentHome, "notes.txt");
+      const memory = join(agentHome, "MEMORY.md");
+      const ownFile =
+        /Opensteer didn't put .+ there\. Move it to another folder, then try again\./u;
+
+      // The person saves a file while the archive downloads: nothing is placed beside it, and the
+      // adoption (which would also have failed after placing) stops naming it.
+      const whileDownloading = {
+        sealed: Readable.from(
+          (async function* () {
+            const whole = await readFile(archivePath);
+            const last = sealedFrames(whole).frames.at(-1)!.start;
+            yield whole.subarray(0, last);
+            // Once the adoption checked the folder and is staging into it, before it ends.
+            await vi.waitFor(
+              async () =>
+                expect(
+                  (await readdir(agentHome)).some((name) => name.startsWith(".adopting-")),
+                ).toBe(true),
+              { timeout: 120_000, interval: 50 },
+            );
+            await writeFile(theirs, "mine\n");
+            yield whole.subarray(last);
+          })(),
+        ),
+        dataKey,
+      };
+      await expect(
+        adoptDeployment(destination.config, whileDownloading, {
+          kind: "change",
+          promoteRunnerId: createId("runner"),
+        }),
+      ).rejects.toThrow(ownFile);
+      expect(await readFile(theirs, "utf8")).toBe("mine\n");
+      // A retry takes back only what it placed, and the person's file still stops it.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+      ).rejects.toThrow(ownFile);
+      expect(await readFile(theirs, "utf8")).toBe("mine\n");
+      await rm(theirs);
+
+      // Interrupted after everything was placed, then the person saves a file and replaces one
+      // the adoption placed: the retry removes neither, nor anything else.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), {
+          kind: "change",
+          promoteRunnerId: createId("runner"),
+        }),
+      ).rejects.toThrow(/not one of the owner's computers/u);
+      await writeFile(theirs, "mine\n");
+      // Written beside it first, so it is a different file, never the placed one's inode reused.
+      await writeFile(`${memory}.new`, "my own memory\n");
+      await rename(`${memory}.new`, memory);
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+      ).rejects.toThrow(ownFile);
+      expect(await readFile(theirs, "utf8")).toBe("mine\n");
+      expect(await readFile(memory, "utf8")).toBe("my own memory\n");
+      await rm(memory);
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+      ).rejects.toThrow(ownFile);
+      expect(await readFile(theirs, "utf8")).toBe("mine\n");
+
+      // Once the person moved their file away, the same archive completes.
+      await rm(theirs);
+      await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+      expect(await readFile(memory, "utf8")).toBe("remember\n");
+      await destination.close();
+      await source.close();
+    } finally {
       await rm(scratch, { recursive: true, force: true });
     }
   },
