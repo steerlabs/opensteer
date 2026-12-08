@@ -205,10 +205,11 @@ export const PluginLocalToolViewSchema = PluginLocalToolSummaryViewSchema.extend
 export type PluginLocalToolView = z.infer<typeof PluginLocalToolViewSchema>;
 
 const pageCursor = z.string().min(1).max(2_048);
-/** Which installed plugins a list shows: those with a page (the Apps page), or by name. */
+/** Which installed plugins a list shows: those with a page (the Apps page), by name, or one by ID. */
 export const PluginsInstalledFilterSchema = z.strictObject({
   hasPage: z.boolean().optional(),
   query: z.string().trim().min(1).max(200).optional(),
+  pluginId: PluginIdSchema.optional(),
 });
 export type PluginsInstalledFilter = z.infer<typeof PluginsInstalledFilterSchema>;
 export const PluginsInstalledViewSchema = z.object({
@@ -409,8 +410,8 @@ export const PluginCatalogPageViewSchema = z.object({
   cursor: z.string().max(2_048).nullable(),
   /**
    * Whether the Host could read the catalog. `unavailable`: it can't be reached
-   * right now, `items` is empty and asking again later may list it. An older
-   * Host omits it.
+   * right now, `items` holds only the Home's own defaults the person does not
+   * have, and asking again later may list it. An older Host omits it.
    */
   catalog: z.enum(["listed", "unavailable"]).optional(),
 });

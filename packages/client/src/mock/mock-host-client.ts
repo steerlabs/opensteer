@@ -167,10 +167,16 @@ import {
   mockPluginAccountConsent,
   mockPluginPagePath,
   mockPluginRequests,
+  mockSuggestionsPluginId,
 } from "./mock-plugins.js";
 import { MockSettingsFixtures } from "./settings-fixtures.js";
 import type { PasswordSignInCard } from "@opensteer/protocol";
 import { BrowserCursorStore } from "../host/browser-cursor.js";
+import {
+  homeSuggestionsKey,
+  type HomeSetupState,
+  type HomeSuggestion,
+} from "../host/home-suggestions.js";
 import type { PersonShowMessage, PluginRow } from "@opensteer/protocol";
 import { RunPlaceStore } from "../host/run-place.js";
 import { compareTaskOrder } from "../host/task-entries.js";
@@ -1900,6 +1906,10 @@ export interface MockHostClientOptions {
   desktopUpdates?: MockDesktopUpdateScenario;
   /** The plugin side's state, as the web's `?mock-plugins=` picks it. */
   plugins?: MockPluginScenario;
+  readonly suggestions?: {
+    readonly setup?: HomeSetupState;
+    readonly items?: readonly HomeSuggestion[];
+  };
 
   agentPlugins?: { id: string; name: string }[];
   memoryPasses?: "active" | "off" | "waiting-for-model";
@@ -7699,6 +7709,7 @@ class MockHostState {
         );
       },
       ...(options.plugins ? { scenario: options.plugins } : {}),
+      suggestions: options.suggestions,
     });
     this.tabCatalog.bind(
       () => this.snapshot,
@@ -7828,6 +7839,12 @@ class MockHostState {
         ...(options.exposure === "networked"
           ? { publicOrigin: "https://opensteer.example.com" }
           : {}),
+      };
+    // The Home records the Suggestions it installed in Personal settings, where clients find it.
+    if (options.suggestions && initial.personalSettings)
+      initial.personalSettings = {
+        ...initial.personalSettings,
+        defaultPlugins: { [homeSuggestionsKey]: mockSuggestionsPluginId },
       };
     const firstRun = options.world === "first-run";
     this.snapshot = firstRun ? firstRunWorld(initial) : initial;

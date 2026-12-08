@@ -23,7 +23,7 @@ afterEach(async () => {
 describe("Runner Agent Skills", () => {
   it("loads exactly the bundled skills named by the Host", async () => {
     const bundle = await loadAgentSkillBundle(bundleDirectory);
-    const names = ["opensteer:automations", "opensteer:browser"];
+    const names = ["opensteer:automations", "opensteer:browser", "opensteer:home-setup"];
     expect(skillNames(bundle, names)).toEqual(names);
     expect(skillNames(bundle, [])).toEqual([]);
     expect(() => planAgentSkills(bundle, ["opensteer:missing"])).toThrow();
@@ -42,6 +42,7 @@ describe("Runner Agent Skills", () => {
     const files: string[] = [];
     for (const path of Object.values(bundle.paths)) {
       files.push(await readFile(join(path, "SKILL.md"), "utf8"));
+      if (!(await readdir(path)).includes("references")) continue;
       for (const file of await readdir(join(path, "references")))
         if (file.endsWith(".md"))
           files.push(await readFile(join(path, "references", file), "utf8"));

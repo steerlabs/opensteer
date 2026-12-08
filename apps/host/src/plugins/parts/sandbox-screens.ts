@@ -5,6 +5,7 @@ import {
   pluginReads,
   pluginRunsMax,
   type InstalledPluginView,
+  type PluginCatalogEntryView,
   type PluginRequirementView,
   type PluginSummaryView,
   type PluginToolView,
@@ -457,23 +458,24 @@ export async function detailPage(
   );
 }
 
-/** A page of the catalog as the person browses it. */
+/** A page of the catalog as the person browses it, after `shipped`: the Home's own entries. */
 export async function catalogPage(
   service: Pick<PluginService, "catalogList">,
   input: { search?: string | undefined; cursor?: string | undefined; limit?: number | undefined },
+  shipped: readonly PluginCatalogEntryView[] = [],
 ) {
   const page = await call(
     service.catalogList(
       {
         ...(input.search?.trim() ? { search: input.search.trim() } : {}),
         ...(input.cursor ? { cursor: input.cursor } : {}),
-        limit: input.limit ?? 30,
+        limit: Math.max(1, (input.limit ?? 30) - shipped.length),
       },
       owner,
     ),
   );
   return {
-    items: page.items.map(catalogEntry),
+    items: [...shipped, ...page.items.map(catalogEntry)],
     cursor: page.cursor && page.cursor.length <= 2_048 ? page.cursor : null,
     // The engine lists an unread feed as empty; the person must not read that as no plugins.
     catalog: page.feed.status === "listed" ? ("listed" as const) : ("unavailable" as const),

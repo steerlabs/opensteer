@@ -16,6 +16,7 @@ import {
   pluginWorkflowAuthorityMigrationName,
   uiBuildConnectionsMigrationName,
   pluginServerAdmissionMigrationName,
+  defaultPluginsMigrationName,
   uiUpdatesMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -287,6 +288,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     .execute();
   expect(upgrade.results).toEqual([
     { migrationName: pluginServerAdmissionMigrationName, direction: "Up", status: "Success" },
+    { migrationName: defaultPluginsMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiUpdatesMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
@@ -333,6 +335,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: pluginWorkflowAuthorityMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiBuildConnectionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerAdmissionMigrationName, direction: "Up", status: "Success" },
+    { migrationName: defaultPluginsMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiUpdatesMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);

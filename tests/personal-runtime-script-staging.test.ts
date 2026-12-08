@@ -12,6 +12,10 @@ import {
   stageWorkerdWindowsLibraries,
 } from "../apps/desktop/scripts/build-personal-runtime.js";
 import type { ComputerReplResult } from "../apps/host/src/computer-use/computer-repl/computer-repl-service.js";
+import {
+  readDefaultPluginSources,
+  type DefaultPluginSources,
+} from "../apps/host/src/plugins/default-plugin-source.js";
 import { hostProcessEntries } from "../apps/host/src/process-entries.js";
 
 it("omits debugger maps while retaining runnable script code and runtime metadata within the manifest budget", async () => {
@@ -48,6 +52,7 @@ describe("the desktop runtime's Host bundle", () => {
   let bundled: {
     readonly computer: (code: string) => Promise<ComputerReplResult>;
     readonly browser: (code: string) => Promise<ComputerReplResult>;
+    readonly defaultPluginSources: DefaultPluginSources;
   };
   beforeAll(async () => {
     root = await mkdtemp(path.join(tmpdir(), "runtime-host-"));
@@ -60,6 +65,7 @@ describe("the desktop runtime's Host bundle", () => {
       main,
       `import { ComputerReplService } from ${source("computer-use/computer-repl/computer-repl-service.ts")};
 import { BrowserReplService } from ${source("browser-use/browser-repl-service.ts")};
+export { defaultPluginSources } from ${source("plugins/default-plugin-source.ts")};
 const target = { tabId: "tab", targetId: "target", sessionId: "session" };
 async function run(service, execute) {
   try {
@@ -102,7 +108,11 @@ export const browser = (code) =>
       ),
     );
     bundled = z
-      .object({ computer: z.function(), browser: z.function() })
+      .object({
+        computer: z.function(),
+        browser: z.function(),
+        defaultPluginSources: z.record(z.string(), z.unknown()),
+      })
       .parse(await import(pathToFileURL(script).href)) as typeof bundled;
   });
   afterAll(async () => {
@@ -128,6 +138,16 @@ export const browser = (code) =>
     );
     expect(result).toEqual({ content: [{ type: "text", text: JSON.stringify("Bundled") }] });
   });
+
+  it("carries the default plugins' source as the checkout has it", () => {
+    const sources = readDefaultPluginSources();
+    expect(sources.suggestions?.map(({ path }) => path)).toEqual([
+      "index.ts",
+      "migrations/0001_suggestions.sql",
+      "package.json",
+    ]);
+    expect(bundled.defaultPluginSources).toEqual(sources);
+  });
 });
 
 it("refuses to load a Host bundled without its guest modules", async () => {
@@ -151,6 +171,33 @@ it("refuses to load a Host bundled without its guest modules", async () => {
     });
     await expect(import(pathToFileURL(path.join(root, "host.mjs")).href)).rejects.toThrow(
       /carries no browser guest modules/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses to load a Host bundled without its default plugin sources", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "runtime-host-no-defaults-"));
+  try {
+    const main = path.join(root, "main.ts");
+    await writeFile(
+      main,
+      `export { defaultPluginSources } from ${JSON.stringify(
+        path.join(import.meta.dirname, "../apps/host/src/plugins/default-plugin-source.ts"),
+      )};`,
+    );
+    await build({
+      config: false,
+      entry: { host: main },
+      format: ["esm"],
+      outDir: root,
+      outExtension: () => ({ js: ".mjs" }),
+      platform: "node",
+      silent: true,
+    });
+    await expect(import(pathToFileURL(path.join(root, "host.mjs")).href)).rejects.toThrow(
+      /carries no default plugin sources/u,
     );
   } finally {
     await rm(root, { recursive: true, force: true });

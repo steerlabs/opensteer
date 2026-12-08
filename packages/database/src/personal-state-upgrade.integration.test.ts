@@ -191,6 +191,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0156_plugin_workflow_authority",
         "0157_ui_build_connections",
         "0158_plugin_server_admission",
+        "0159_default_plugins",
         "0160_ui_updates",
       ]);
       const endings = await sql<{ name: string; definition: string }>`

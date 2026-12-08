@@ -47,6 +47,11 @@ import { PluginPages } from "../plugins/plugin-page-gateway.js";
 import { PluginCatalogue } from "../plugins/plugin-catalogue.js";
 import { PluginHosting } from "../plugins/plugin-hosting.js";
 import { PluginPublisher } from "../plugins/plugin-publisher.js";
+import {
+  defaultCatalog,
+  DefaultPluginSeeder,
+  type DefaultPlugin,
+} from "../plugins/default-plugins.js";
 import { PagesPart } from "../plugins/parts/pages-part.js";
 import { SandboxPart } from "../plugins/parts/sandbox-part.js";
 import { ServerPart } from "../plugins/parts/server-part.js";
@@ -509,8 +514,9 @@ export interface HostRuntimeOptions {
   /** Where the plugin engine fetches packages and its catalog; tests point it at a fixture. */
   readonly pluginEngine?: Pick<
     import("../plugins/plugin-service.js").PluginServiceOptions,
-    "npmRegistry" | "catalogUrl" | "selfOrigin" | "limits" | "processEntry" | "bridge"
+    "npmRegistry" | "catalogUrl" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
   >;
+  readonly defaultPlugins?: readonly DefaultPlugin[];
   /** Override the REPL worker entry; test Hosts run the built JS worker instead of source under tsx. */
   readonly replWorkerEntry?: URL;
   readonly onPersonalScopeCut?: (
@@ -630,6 +636,7 @@ export async function createHostRuntime(
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
   let taskQuestions: TaskQuestionNotices | undefined;
   let pluginService: PluginService | undefined;
+  let defaultPluginsSeeder: DefaultPluginSeeder | undefined;
   let pluginOAuth: PluginOAuthService | undefined;
   let pluginExecutions: PluginExecutions | undefined;
   let localProviders: HostProviders | undefined;
@@ -682,7 +689,9 @@ export async function createHostRuntime(
         .then(async (execution) => {
           // The owner's first name is in place before anyone reads it.
           if (execution) await ownerProfile.seed(config.ownerNameSeed ?? null);
-          return (initializedPersonal = execution);
+          initializedPersonal = execution;
+          if (execution) defaultPluginsSeeder?.wake();
+          return execution;
         })
         .finally(() => {
           initializingPersonal = undefined;
@@ -2452,6 +2461,7 @@ export async function createHostRuntime(
           break;
         case "runChanged":
           pluginExecutions?.observe(reaction);
+          if (reaction.transition === "started") reconcileMemoryPasses?.();
           if (reaction.transition === "restarted") wakeExecutionCoordinator();
           if (reaction.transition === "background") notifyIntegrationContinuations();
           if (
@@ -3479,6 +3489,7 @@ export async function createHostRuntime(
               catalogConvergence?.wake();
               reconcileMemoryPasses?.();
               uiBuilds?.updatesMayProceed();
+              defaultPluginsSeeder?.wake();
             }
           },
         ),
@@ -4331,18 +4342,20 @@ export async function createHostRuntime(
     hosting.onRevoked((pluginId, accessIds) => {
       if (!accessIds) pluginRevoked(pluginId);
     });
+    const sandboxPart = new SandboxPart({
+      service: pluginService,
+      folder: (directory) =>
+        withFolderPluginPackage({ directory, files, install: pluginSourceFiles }),
+    });
     const publisher = new PluginPublisher({
       database,
       plugins: pluginStore,
       pages: pagesPart,
-      sandbox: new SandboxPart({
-        service: pluginService,
-        folder: (directory) =>
-          withFolderPluginPackage({ directory, files, install: pluginSourceFiles }),
-      }),
+      sandbox: sandboxPart,
       server: servers,
       hosting,
       connections: connectionStore,
+      defaultPlugins: options.defaultPlugins ?? [],
       agentHome: agentHomeFolder,
       deviceRunner: async (deviceId) =>
         (await integrationPlatformStore.getDeviceSelfRunnerId(deviceId)) ?? undefined,
@@ -4359,6 +4372,14 @@ export async function createHostRuntime(
     await personalDeploymentOwner(database)
       .then((owner) => publisher.collectGarbage(owner))
       .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
+    const listDefaults = (owner: UserId, search?: string) =>
+      defaultCatalog(options.defaultPlugins ?? [], pluginStore, owner, search);
+    defaultPluginsSeeder = new DefaultPluginSeeder({
+      defaultPlugins: options.defaultPlugins ?? [],
+      plugins: pluginStore,
+      publisher,
+      onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
+    });
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
       localProviders: providerNames,
@@ -4371,6 +4392,7 @@ export async function createHostRuntime(
       removed: pluginRevoked,
       changed: pluginsChanged,
       owner: () => pluginOwnerApi,
+      defaultCatalog: listDefaults,
       exportFiles: async (caller, directory, source, authorize, signal) => {
         requirePluginRun(caller);
         await exportPluginSource(files, directory, source.files, authorize, signal);
@@ -4381,6 +4403,7 @@ export async function createHostRuntime(
       publisher,
       catalogue,
       plugins: pluginStore,
+      defaultCatalog: listDefaults,
       hosting,
       server: servers,
       connections: connectionStore,
@@ -4416,6 +4439,7 @@ export async function createHostRuntime(
       accountLinked: (input) => pluginTools.accountLinked(input),
     });
     void pluginService.start().catch(() => undefined);
+    defaultPluginsSeeder.wake();
     // An external agent's direct work: sessions, operations and the person's answers to them.
     let reportAgentSessionError: (error: unknown) => void = () => {};
     // The browser for connected agents: scripts kept to the reviewed profile, and raw CDP.
@@ -5201,6 +5225,7 @@ export async function createHostRuntime(
         await step("task result returns", () => assignmentReturns?.close());
         await step("memory passes", () => memoryPasses.close());
         await step("interface updates", () => ui.close());
+        await step("default plugins", () => defaultPluginsSeeder?.close());
         await step("Request deadlines", () => deadlines?.close());
         removeMutationHooks?.();
         await step("plugin change notices", () => notices.close());
@@ -5221,6 +5246,7 @@ export async function createHostRuntime(
   } catch (error) {
     await closeTemporaryComputers?.();
     await managedBrowserPool?.close();
+    await defaultPluginsSeeder?.close();
     await pluginService?.close();
     await pluginExecutions?.close();
     await taskQuestions?.close();

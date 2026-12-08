@@ -85,6 +85,7 @@ import {
   applyPluginServerAdmission,
   pluginServerAdmissionMigrationName,
 } from "./plugin-server-admission-migration.js";
+import { applyDefaultPlugins, defaultPluginsMigrationName } from "./default-plugins-migration.js";
 import { applyUiUpdates, uiUpdatesMigrationName } from "./ui-updates-migration.js";
 export { uiUpdatesMigrationName } from "./ui-updates-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
@@ -111,6 +112,7 @@ import { TASK_WORK_SQL, taskWorkMigrationName } from "./task-work-migration.js";
 export const assignmentCancellationMigrationName = "0152_assignment_cancellation_scope";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 export { pluginServerAdmissionMigrationName } from "./plugin-server-admission-migration.js";
+export { defaultPluginsMigrationName } from "./default-plugins-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1445,6 +1447,7 @@ export function migrationProvider(options?: {
               [pluginWorkflowAuthorityMigrationName]: { up: applyPluginWorkflowAuthority },
               [uiBuildConnectionsMigrationName]: { up: applyUiBuildConnections },
               [pluginServerAdmissionMigrationName]: { up: applyPluginServerAdmission },
+              [defaultPluginsMigrationName]: { up: applyDefaultPlugins },
               [uiUpdatesMigrationName]: { up: applyUiUpdates },
             }
           : {}),

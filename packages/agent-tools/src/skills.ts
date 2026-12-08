@@ -11,6 +11,7 @@ export const OpensteerAgentSkillNameSchema = z.enum([
   "opensteer:devices",
   "opensteer:skills",
   "opensteer:memory",
+  "opensteer:home-setup",
 ]);
 export type OpensteerAgentSkillName = z.infer<typeof OpensteerAgentSkillNameSchema>;
 
@@ -19,13 +20,17 @@ export const opensteerAgentSkillNames: readonly OpensteerAgentSkillName[] = Obje
   ...OpensteerAgentSkillNameSchema.options,
 ]);
 
-/** A driver's skill is offered only with the capability it explains. */
+export function isOpensteerPersonalContextSkill(name: string): boolean {
+  return name === "opensteer:memory" || name === "opensteer:home-setup";
+}
+
+/** Offer skills with the context and driver capabilities they need. */
 export function opensteerAgentSkillsFor(options: {
   readonly personalContext?: boolean;
   readonly capabilities: RunToolCapabilities;
 }): readonly OpensteerAgentSkillName[] {
   return opensteerAgentSkillNames.filter((name) => {
-    if (name === "opensteer:memory") return options.personalContext !== false;
+    if (isOpensteerPersonalContextSkill(name)) return options.personalContext !== false;
     if (name === "opensteer:browser") return options.capabilities.pages;
     if (name === "opensteer:computer-use") return options.capabilities.computerUse;
     return true;

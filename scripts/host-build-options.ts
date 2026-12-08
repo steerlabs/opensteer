@@ -1,5 +1,6 @@
 import type { Plugin } from "esbuild";
 import { readBrowserGuestModules } from "../apps/host/src/browser-use/browser-guest-source.js";
+import { readDefaultPluginSources } from "../apps/host/src/plugins/default-plugin-source.js";
 import {
   checkoutSourceRevision,
   validSourceRevision,
@@ -23,5 +24,8 @@ export const hostBuildPlugins: readonly Plugin[] = [
   ),
   embedSource("browser-guest-modules", "__OPENSTEER_BROWSER_GUEST_MODULES__", () =>
     readBrowserGuestModules(),
+  ),
+  embedSource("default-plugins", "__OPENSTEER_DEFAULT_PLUGIN_SOURCES__", () =>
+    readDefaultPluginSources(),
   ),
 ];

@@ -65,6 +65,9 @@ export async function findPersonalSettings(database: Kysely<DatabaseSchema>) {
         ownerId: row.ownerId,
         agentHome: { computerId: row.agentHomeComputerId, path: row.agentHomePath },
         voiceThreadId: row.voiceThreadId,
+        defaultPlugins: Object.fromEntries(
+          Object.entries(row.defaultPlugins).map(([key, { pluginId }]) => [key, pluginId]),
+        ),
       })
     : null;
 }

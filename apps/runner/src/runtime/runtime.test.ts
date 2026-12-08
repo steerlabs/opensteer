@@ -129,6 +129,7 @@ const testAgentSkills = {
   paths: {
     "opensteer:skills": "/runner/agent-skills/skills/skills",
     "opensteer:memory": "/runner/agent-skills/skills/memory",
+    "opensteer:home-setup": "/runner/agent-skills/skills/home-setup",
     "opensteer:plugins": "/runner/agent-skills/skills/plugins",
     "opensteer:browser": "/runner/agent-skills/skills/browser",
     "opensteer:computer-use": "/runner/agent-skills/skills/computer-use",
@@ -6063,7 +6064,7 @@ describe("RunnerRuntime", () => {
     }
   });
 
-  it("scans no Agent home skills for a Run without personal context, before it or after it ends", async () => {
+  it("excludes personal skills from a Run without personal context", async () => {
     const temporaryRoot = await realpath(
       await mkdtemp(join(tmpdir(), "opensteer-skill-scan-none-test-")),
     );
@@ -6098,6 +6099,7 @@ describe("RunnerRuntime", () => {
     });
     try {
       const base = executeCommand(environmentId, "claude");
+      base.context.agentTools.skills.push("opensteer:memory");
       const command = {
         ...base,
         workspace: {
@@ -6111,7 +6113,10 @@ describe("RunnerRuntime", () => {
         runtime.handleCommand(command, { send: async () => undefined }),
       ).resolves.toEqual({ status: "accepted" });
       await waitUntil(() => runtime.activeRunIds().length === 0);
-      expect(driver.context).toBeDefined();
+      const skills = driver.context?.skills?.skills.map(({ fullName }) => fullName);
+      expect(skills).toContain("opensteer:skills");
+      expect(skills).not.toContain("opensteer:memory");
+      expect(skills).not.toContain("opensteer:home-setup");
       // The Run had no Agent home, so nothing of it was read for the Home's skill catalog.
       expect(scans).toEqual([]);
     } finally {
@@ -6262,6 +6267,12 @@ describe("RunnerRuntime", () => {
             localName: "automations",
             fullName: "opensteer:automations",
             path: "/runner/agent-skills/skills/automations",
+          },
+          {
+            plugin: "opensteer",
+            localName: "home-setup",
+            fullName: "opensteer:home-setup",
+            path: "/runner/agent-skills/skills/home-setup",
           },
           {
             plugin: "example",
@@ -9641,6 +9652,7 @@ function executeCommand(
           "opensteer:computers",
           "opensteer:tasks",
           "opensteer:automations",
+          "opensteer:home-setup",
         ],
       },
       runToken: "opaque-agent-tools-token",

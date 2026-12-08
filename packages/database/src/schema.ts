@@ -2740,7 +2740,16 @@ export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
 };
 
+/** What the Home last installed of a default plugin: which plugin, its version and its source. */
+export interface DefaultPluginRecord {
+  readonly pluginId: string;
+  readonly version: number;
+  /** The SHA-256 of the shipped source that version was built from. */
+  readonly digest: string;
+}
+
 export interface PersonalSettingsTable {
+  defaultPlugins: Generated<Record<string, DefaultPluginRecord>>;
   idleCompactionPolicy: Generated<import("@opensteer/core").IdleCompactionPolicy>;
   singletonKey: "personal";
   ownerId: UserId;

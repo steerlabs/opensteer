@@ -36,6 +36,7 @@ import {
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import type { CommandProposal } from "../commands/actor.js";
+import { defaultCatalogEntry, type DefaultPlugin } from "./default-plugins.js";
 import { hostError, installFailure } from "./parts/sandbox-part.js";
 import {
   accountReview,
@@ -106,6 +107,8 @@ export interface PluginOwnerApiOptions {
   /** The inventory every plugin list, screen and version list reads. */
   readonly catalogue: Pick<PluginCatalogue, "list" | "row" | "detail" | "versions">;
   readonly plugins: Pick<PluginStore, "get" | "rename">;
+  /** The defaults this Home ships that the person does not have, which the catalog lists first. */
+  readonly defaultCatalog?: (owner: UserId, search?: string) => Promise<readonly DefaultPlugin[]>;
   /** Who a page is shared with, and its cloud copy. */
   readonly hosting: Pick<
     PluginHosting,
@@ -224,6 +227,10 @@ export class PluginOwnerApi {
     return accountReview(this.#options, input, userId, signal);
   }
 
+  async #defaultCatalog(owner: UserId, search?: string) {
+    return (await this.#options.defaultCatalog?.(owner, search)) ?? [];
+  }
+
   async callTool(...args: Parameters<NonNullable<PluginOwnerApiOptions["call"]>>) {
     if (!this.#options.call) throw notFound();
     return this.#options.call(...args);
@@ -313,13 +320,21 @@ export class PluginOwnerApi {
         return rpcSuccess({ versions: page.items, cursor: page.cursor });
       },
       "plugins.catalog.list": async (input, context) => {
-        await this.#owner(context);
-        return rpcSuccess(await catalogPage(service, input));
+        const session = await this.#owner(context);
+        const shipped = input.cursor
+          ? []
+          : await this.#defaultCatalog(session.user.id, input.search);
+        return rpcSuccess(await catalogPage(service, input, shipped.map(defaultCatalogEntry)));
       },
       "plugins.catalog.get": async (input, context) => {
-        await this.#owner(context);
+        const session = await this.#owner(context);
+        const shipped = (await this.#defaultCatalog(session.user.id)).find(
+          ({ catalogId }) => catalogId === input.catalogId,
+        );
         return rpcSuccess(
-          catalogEntry(await this.#call(service.catalogDetail({ id: input.catalogId }, owner))),
+          shipped
+            ? defaultCatalogEntry(shipped)
+            : catalogEntry(await this.#call(service.catalogDetail({ id: input.catalogId }, owner))),
         );
       },
       "plugins.icons.get": async (input, context) => {

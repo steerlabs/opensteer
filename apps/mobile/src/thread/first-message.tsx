@@ -77,6 +77,7 @@ import { ComposerAction } from "../ui/composer-action.js";
 import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { useReadingColumn } from "../ui/screen.js";
+import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
@@ -445,6 +446,8 @@ export function FirstMessageComposer(props: {
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly onChangeText: (text: string) => void;
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
+  readonly onDismissStarter?: ((id: string) => void) | undefined;
+  readonly onPickStarter?: ((starter: TaskStarter) => void) | undefined;
   readonly onSend: (selection: ExecutionSelection | null, committedText?: string) => void;
   /** What waits on the person, pinned at the top of the stage: Home's Needs-you card. */
   readonly pinned?: ReactNode;
@@ -741,13 +744,23 @@ export function FirstMessageComposer(props: {
         ? props.starters
         : pageStarters;
   const pickStarter = (starter: TaskStarter): void => {
+    props.onPickStarter?.(starter);
     changeText(starter.text);
     props.inputRef.current?.focus();
   };
   // At an accessibility text size the ways to begin are rows that scroll with
   // the stage: in the dock they would stand over most of the screen.
-  const dockStarters = stacked ? [] : starters;
-  const stageStarters = stacked ? starters : [];
+  const starterList =
+    starters.length === 0 ? null : auto !== null && !stacked ? (
+      <StarterChips centered={stage.centered} onPick={pickStarter} starters={starters} />
+    ) : (
+      <StarterRows
+        inStage={stacked}
+        onDismiss={auto === null ? props.onDismissStarter : undefined}
+        onPick={pickStarter}
+        starters={starters}
+      />
+    );
   const topInset = props.topInset ?? 0;
   const paddingTop = topInset + (props.started ? space[8] : space[12]);
   // The stage's own height, the pane's less what stands over it, sizes the question.
@@ -830,9 +843,7 @@ export function FirstMessageComposer(props: {
             owner={owner}
           />
           <VoiceDock />
-          {dockStarters.length === 0 ? null : (
-            <StarterChips centered={stage.centered} onPick={pickStarter} starters={dockStarters} />
-          )}
+          {stacked ? null : starterList}
           <ComposerBar
             shelf={
               <ComposerShelf
@@ -1003,11 +1014,7 @@ export function FirstMessageComposer(props: {
                 room: paneHeight === 0 ? null : paneHeight - paddingTop - clearance,
               })}
               pinned={props.pinned}
-              starters={
-                stageStarters.length === 0 ? null : (
-                  <StarterRows onPick={pickStarter} starters={stageStarters} />
-                )
-              }
+              starters={stacked ? starterList : null}
             >
               {props.children}
             </FirstMessageStage>
@@ -1131,10 +1138,8 @@ export function FirstMessageInvitation(props: {
 }
 
 /**
- * Ways to begin, each a title and its detail, in the dock above the bar: one
- * row the thumb slides along, or, centred in a wide pane, all of them wrapped.
- * Each only ever puts its sentence in the field: nothing is sent until the
- * reader sends it.
+ * Ways to begin with the attached page: one row the thumb slides along, or,
+ * centred in a wide pane, all of them wrapped.
  */
 function StarterChips(props: {
   readonly centered: boolean;
@@ -1163,7 +1168,7 @@ function StarterChips(props: {
       accessibilityHint="Puts this in the message field to edit or send"
       accessibilityLabel={`${starter.title}, ${starter.detail}`}
       accessibilityRole="button"
-      key={starter.title}
+      key={starter.id ?? starter.title}
       onLayout={props.centered ? undefined : (event) => measureChip(index, event)}
       onPress={() => props.onPick(starter)}
       style={({ pressed }) => [styles.chip, pressed && styles.chipPressed]}
@@ -1201,27 +1206,65 @@ function StarterChips(props: {
   );
 }
 
-/** At an accessibility text size: the ways to begin as plain rows, under the invitation. */
 function StarterRows(props: {
+  readonly inStage: boolean;
+  readonly onDismiss?: ((id: string) => void) | undefined;
   readonly onPick: (starter: TaskStarter) => void;
   readonly starters: readonly TaskStarter[];
 }): ReactNode {
+  const { onDismiss } = props;
   return (
-    <View style={styles.rows} testID="starters">
-      {props.starters.slice(0, 3).map((starter) => (
-        <Pressable
-          accessibilityHint="Puts this in the message field to edit or send"
-          accessibilityLabel={`${starter.title}, ${starter.detail}`}
-          accessibilityRole="button"
-          key={starter.title}
-          onPress={() => props.onPick(starter)}
-          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-        >
-          <AppText role="secondaryMedium" tone="soft">
-            {starter.title}
-          </AppText>
-        </Pressable>
-      ))}
+    <View style={[styles.rows, props.inStage && styles.stageRows]} testID="starters">
+      {props.starters.map((starter) => {
+        const { id } = starter;
+        return (
+          <View
+            key={id ?? starter.title}
+            style={[
+              styles.row,
+              props.inStage && styles.stageRow,
+              starter.featured && material.attention,
+            ]}
+          >
+            <Pressable
+              accessibilityHint="Puts this in the message field to edit or send"
+              accessibilityLabel={`${starter.title}, ${starter.detail}`}
+              accessibilityRole="button"
+              onPress={() => props.onPick(starter)}
+              style={({ pressed }) => [
+                styles.rowPick,
+                !props.inStage && styles.dockRowPick,
+                pressed && styles.rowPressed,
+              ]}
+            >
+              <AppText
+                {...(props.inStage ? {} : { numberOfLines: 1 })}
+                role="secondaryMedium"
+                tone="soft"
+              >
+                {starter.title}
+              </AppText>
+              <AppText {...(props.inStage ? {} : { numberOfLines: 2 })} role="caption" tone="muted">
+                {starter.detail}
+              </AppText>
+            </Pressable>
+            {onDismiss === undefined || id === undefined ? null : (
+              <Pressable
+                accessibilityLabel={`Dismiss ${starter.title}`}
+                accessibilityRole="button"
+                onPress={() => onDismiss(id)}
+                style={({ pressed }) => [
+                  styles.rowDismiss,
+                  props.inStage && styles.stageRowDismiss,
+                  pressed && styles.rowPressed,
+                ]}
+              >
+                <Symbol name="xmark" size={14} tint={color.muted} />
+              </Pressable>
+            )}
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -1259,6 +1302,7 @@ const styles = StyleSheet.create({
   chipsRow: { gap: space[8] },
   chipsWrapped: { flexDirection: "row", flexWrap: "wrap", gap: space[8], justifyContent: "center" },
   content: { flexGrow: 1, gap: space[16] },
+  dockRowPick: { flex: 1 },
   group: { gap: space[16] },
   invitation: { alignItems: "flex-start", gap: space[10] },
   invitationCentered: { alignItems: "center" },
@@ -1266,13 +1310,30 @@ const styles = StyleSheet.create({
   leading: { flexDirection: "row" },
   reason: { paddingHorizontal: space[12] },
   row: {
-    borderBottomColor: color.line,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    ...material.plate,
+    alignItems: "center",
+    borderRadius: radius.lg,
+    flexDirection: "row",
+  },
+  rowDismiss: {
+    alignItems: "center",
+    borderRadius: radius.full,
     justifyContent: "center",
     minHeight: touchTarget,
-    paddingVertical: space[10],
+    width: touchTarget,
+  },
+  rowPick: {
+    borderRadius: radius.lg,
+    gap: space[2],
+    justifyContent: "center",
+    minHeight: touchTarget,
+    paddingHorizontal: space[12],
+    paddingVertical: space[6],
   },
   rowPressed: { backgroundColor: color.surfacePressed },
-  rows: { paddingBottom: stageMinimumBelow },
+  rows: { gap: space[6] },
   stage: { flexGrow: 1 },
+  stageRow: { alignItems: "stretch", flexDirection: "column", gap: space[2] },
+  stageRowDismiss: { alignSelf: "flex-end" },
+  stageRows: { paddingBottom: stageMinimumBelow },
 });

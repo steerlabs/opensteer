@@ -143,6 +143,8 @@ it("matches the caller-visible MCP context byte budget", async () => {
     }
     expect(plan.skills.includes("opensteer:browser")).toBe(run.capabilities.pages);
     expect(plan.skills.includes("opensteer:computer-use")).toBe(run.capabilities.computerUse);
+    expect(plan.skills.includes("opensteer:memory")).toBe(run.personalContext);
+    expect(plan.skills.includes("opensteer:home-setup")).toBe(run.personalContext);
   }
   const deferredProxyPlan = agentToolsPlanForRun({
     purpose: "task",
@@ -165,6 +167,7 @@ it("matches the caller-visible MCP context byte budget", async () => {
     metrics["bundledSkills.openaiMetadataBytes"] += bytes(
       await readFile(join(path, "agents/openai.yaml"), "utf8"),
     );
+    if (!(await readdir(path)).includes("references")) continue;
     for (const file of await readdir(join(path, "references"))) {
       if (file.endsWith(".md"))
         metrics["bundledSkills.referenceBytes"] += bytes(

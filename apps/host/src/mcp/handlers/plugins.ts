@@ -31,6 +31,7 @@ import {
   type AgentCaller,
   type ConnectionCaller,
 } from "../agent-caller.js";
+import type { DefaultPlugin } from "../../plugins/default-plugins.js";
 import type { PluginService } from "../../plugins/plugin-service.js";
 import type { PluginAuthority } from "../../plugins/plugin-authority.js";
 import type { PluginOwnerApi } from "../../plugins/plugin-owner-api.js";
@@ -81,6 +82,8 @@ export class PluginToolHandlers {
     /** Tells the owner's clients their plugins changed. */
     changed?: (owner: UserId, change?: PluginChange) => void;
     removed?: (plugin: string) => void;
+    /** The defaults this Home ships that the person does not have, which the catalog lists first. */
+    defaultCatalog?: (owner: UserId, search?: string) => Promise<readonly DefaultPlugin[]>;
   };
   constructor(options: PluginToolHandlers["options"]) {
     this.options = options;
@@ -841,19 +844,32 @@ export class PluginToolHandlers {
           o.authority.admit(c.caller),
           c.signal,
         );
+        // A default the person removed is listed first, from the Home itself.
+        const shipped = c.input.cursor
+          ? []
+          : ((await o.defaultCatalog?.(c.caller.userId, c.input.search)) ?? []);
         // The engine lists an unread feed as empty, which is not "no such plugin".
-        if (page.feed.status !== "listed") throw new ToolBlockedError(catalogUnavailable);
+        if (page.feed.status !== "listed" && shipped.length === 0)
+          throw new ToolBlockedError(catalogUnavailable);
         return {
-          items: page.items.map((entry) => ({
-            id: entry.id,
-            name: entry.name.slice(0, 120),
-            description: entry.description.split("\n")[0]!.slice(0, 300),
-            accounts: entry.auth
-              .slice(0, 8)
-              .map((method) =>
-                String(method.label ?? method.method ?? method.kind ?? "Account").slice(0, 80),
-              ),
-          })),
+          items: [
+            ...shipped.map(({ catalogId, name, description }) => ({
+              id: catalogId,
+              name,
+              description,
+              accounts: [],
+            })),
+            ...page.items.map((entry) => ({
+              id: entry.id,
+              name: entry.name.slice(0, 120),
+              description: entry.description.split("\n")[0]!.slice(0, 300),
+              accounts: entry.auth
+                .slice(0, 8)
+                .map((method) =>
+                  String(method.label ?? method.method ?? method.kind ?? "Account").slice(0, 80),
+                ),
+            })),
+          ],
           cursor: page.cursor,
         };
       },
