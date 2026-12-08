@@ -67,6 +67,11 @@ export function AppFrame(props: {
     props.path,
   );
   const failure = reason === appAddressUnavailable ? noAppAddress : null;
+  // A page whose address names no host never reaches the web view: it is a failed page.
+  const source = view
+    ? frameSource(view.url, props.client?.handleAppBridgeMock !== undefined)
+    : null;
+  const unusable = view !== null && source === null;
   useEffect(() => {
     if (view) onTitle?.(view.title);
   }, [view, onTitle]);
@@ -81,22 +86,25 @@ export function AppFrame(props: {
   if (tab !== undefined)
     return (
       <TabFrame
-        failed={failed}
+        failed={failed || unusable}
         failure={failure}
         onUiAction={onUiAction}
         retry={retry}
+        source={source}
         tab={tab}
         uiActionsEnabled={uiActionsEnabled}
         url={view?.url ?? null}
       />
     );
-  if (failed) return <AppFailure message={failure} retry={retry} />;
-  if (!view) return <ActivityIndicator accessibilityLabel="Loading app" style={styles.notice} />;
+  if (failed || unusable) return <AppFailure message={failure} retry={retry} />;
+  if (!view || !source)
+    return <ActivityIndicator accessibilityLabel="Loading app" style={styles.notice} />;
   return (
     <CardDocument
       key={view.url}
       onUiAction={onUiAction}
       retry={retry}
+      source={source}
       uiActionsEnabled={uiActionsEnabled}
       url={view.url}
     />
@@ -149,6 +157,34 @@ function useAppLinks(): (url: string) => void {
   };
 }
 
+/** What a page's web view loads. */
+type FrameSource = { readonly uri: string } | { readonly html: string };
+
+/**
+ * What a page's frame loads: its address, which must be http(s) with a host (a web view takes
+ * any other for a file, which iOS refuses by ending the app), or, from a mock Home, the page
+ * itself when the mock gives it as a `data:` page. Null: nothing to load, so the page failed.
+ */
+export function frameSource(url: string, mock: boolean): FrameSource | null {
+  if (mock && /^data:text\/html[;,]/iu.test(url)) {
+    const comma = url.indexOf(",");
+    if (url.slice(0, comma).toLowerCase().includes(";base64")) return null;
+    try {
+      return { html: decodeURIComponent(url.slice(comma + 1)) };
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname
+      ? { uri: url }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What every copy of an app is held to: no shared storage, and only its own pages inside.
  * The WebView opens a window only for a person's tap (it may not open one on its own), and the
@@ -156,9 +192,9 @@ function useAppLinks(): (url: string) => void {
  * of the app's frame says nothing reliable about a tap (Android omits its kind, and a script's
  * synthetic click reads as one on iOS), so it goes to the system, as every app link once did.
  */
-function isolation(url: string, open: (url: string) => void): WebViewProps {
+function isolation(url: string, source: FrameSource, open: (url: string) => void): WebViewProps {
   return {
-    source: { uri: url },
+    source,
     // Route every scheme through our policy; WebView otherwise opens non-whitelisted URLs itself.
     originWhitelist: ["*"],
     // A link preview offers Copy and Share of a URL that can carry the private view token.
@@ -279,6 +315,7 @@ function CardDocument(props: {
   readonly onUiAction?: ((action: AppUiAction) => void) | undefined;
   readonly uiActionsEnabled: boolean;
   readonly url: string;
+  readonly source: FrameSource;
   readonly retry: () => void;
 }) {
   const [height, setHeight] = useState(280);
@@ -316,7 +353,7 @@ function CardDocument(props: {
         </Pressable>
       ) : null}
       <WebView
-        {...isolation(props.url, open)}
+        {...isolation(props.url, props.source, open)}
         {...events}
         ref={webView}
         style={frameStyle}
@@ -341,6 +378,7 @@ function TabFrame(props: {
   readonly failure: string | null;
   readonly onUiAction?: ((action: AppUiAction) => void) | undefined;
   readonly retry: () => void;
+  readonly source: FrameSource | null;
   readonly tab: AppTabFrame;
   readonly uiActionsEnabled: boolean;
   readonly url: string | null;
@@ -384,7 +422,7 @@ function TabFrame(props: {
               <ActivityIndicator accessibilityLabel="Loading app" color={color.muted} />
             </View>
           ) : null}
-          {props.url === null ? null : (
+          {props.url === null || props.source === null ? null : (
             <TabDocument
               chrome={chrome}
               failureStyle={statusStyle}
@@ -394,6 +432,7 @@ function TabFrame(props: {
               onUiAction={props.onUiAction}
               reloadRef={props.tab.reloadRef}
               retry={props.retry}
+              source={props.source}
               uiActionsEnabled={props.uiActionsEnabled}
               url={props.url}
             />
@@ -414,6 +453,7 @@ function TabDocument(props: {
   readonly onUiAction?: ((action: AppUiAction) => void) | undefined;
   readonly reloadRef: RefObject<(() => void) | null>;
   readonly retry: () => void;
+  readonly source: FrameSource;
   readonly uiActionsEnabled: boolean;
   readonly url: string;
 }): ReactNode {
@@ -449,7 +489,7 @@ function TabDocument(props: {
   return (
     <Animated.View onTouchEnd={noteTouch} onTouchStart={noteTouch} style={[styles.fill, reveal]}>
       <WebView
-        {...isolation(props.url, open)}
+        {...isolation(props.url, props.source, open)}
         {...events}
         automaticallyAdjustContentInsets={false}
         containerStyle={styles.fill}
