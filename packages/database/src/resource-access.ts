@@ -1573,6 +1573,11 @@ export type ResourceAccessInput = AuthorityScope & {
   readonly connectionCeiling?: ResourceAccessLevel | null;
   /** The concrete thing the effect touches. Without one, a `selected` grant is refused. */
   readonly grantTarget?: AgentGrantTarget;
+  /**
+   * A listing of what the caller may use: it starts nothing, so it is answered while this Home
+   * waits (`assertHomeMayStartWork` is for starting work; reads never ask it).
+   */
+  readonly listing?: true;
 };
 
 export function authoritySubject(input: AuthorityScope): AuthoritySubject {
@@ -1595,7 +1600,7 @@ export async function resolveResourceAccess(
     ...(input.threadId && (input.agentBindingId || input.agentConnectionId)
       ? { threadId: input.threadId }
       : {}),
-    ...(input.explicitAccess === "read" ? { allowWhileHomeHeld: true } : {}),
+    ...(input.explicitAccess === "read" || input.listing ? { allowWhileHomeHeld: true } : {}),
   });
   const runAccess = executionAccessCeiling(execution);
   const grantAccess = input.grantTarget

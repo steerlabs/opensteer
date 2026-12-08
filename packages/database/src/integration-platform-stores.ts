@@ -1393,7 +1393,10 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       this.activeGrants({ ownerUserId: input.ownerUserId }),
     ]);
     const { connections } = authority;
-    const requesterAccess = await resolveResourceAccess(this.database, requesterSubject(input));
+    const requesterAccess = await resolveResourceAccess(this.database, {
+      ...requesterSubject(input),
+      listing: true,
+    });
     const lineageGrant = requesterAccess.execution.agentConnection?.grant;
     // A connected agent's readiness for what the person approved on their devices is what the
     // rule lends it, as at listing and execution; your own agents read their grants as before.
@@ -1821,8 +1824,8 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
   async requesterGrant(input: IntegrationRequester) {
     if (!input.agentBindingId && !input.connectionId && !input.threadId) return null;
     return (
-      (await resolveResourceAccess(this.database, requesterSubject(input))).execution
-        .agentConnection?.grant ?? null
+      (await resolveResourceAccess(this.database, { ...requesterSubject(input), listing: true }))
+        .execution.agentConnection?.grant ?? null
     );
   }
 
@@ -1832,7 +1835,8 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
     // The caller's authority is read when the answer is returned, not when the read began: a
     // grant narrowed while the cache was being filled applies to this answer.
     const permitted = async (personal: readonly CallableIntegrationTool[]) => {
-      const subject = requesterSubject(input);
+      // A listing: it is answered while this Home waits, as every read is.
+      const subject = { ...requesterSubject(input), listing: true as const };
       const lending = await resolveResourceAccess(this.database, subject);
       const connection = lending.execution.agentConnection;
       // A connected agent's access to what the person approved on their devices is the rule's

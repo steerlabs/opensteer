@@ -1368,11 +1368,9 @@ integration.sequential("Computer use for a connected agent, through its session"
           index > lending && sql.startsWith('select "id", "label", "grant", "grant_revision"'),
       );
       expect(reread).toBeGreaterThan(lending);
-      // The full admission: whether this Home may start work, then the owner's check.
-      expect(across.sent.slice(reread + 1, reread + 3)).toEqual([
-        expect.stringMatching(/from "main_computer"/u),
-        expect.stringMatching(/from "deployments"/u),
-      ]);
+      // Admitted again in full. A listing starts nothing, so it never asks whether this Home may
+      // start work: it is answered while the Home waits.
+      expect(across.sent[reread + 1]).toMatch(/from "deployments"/u);
       const fresh = await s.world.platform.devices.store.grants.listCallableTools(requester);
       const names = (tools: readonly { readonly tool: { readonly name: string } }[]) =>
         tools.map(({ tool }) => tool.name).sort();

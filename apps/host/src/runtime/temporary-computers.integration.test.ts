@@ -28,8 +28,6 @@ async function connectTemporaryComputer(home: Awaited<ReturnType<typeof startPri
     ephemeral: true,
     idempotencyKey: randomUUID(),
     name: "Cloud worker",
-    // Added to run tasks: a new computer starts with "Let agents use" off unless its adding says.
-    access: { use: true, browser: true, apps: true, files: false },
     type: "runner.enrollment.createLocal",
   });
   if (!minted.ok) throw new Error(minted.error.message);

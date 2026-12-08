@@ -2307,7 +2307,11 @@ export async function enrollRunnerConnection(
             commands: enrollment.initialAccess.commands ?? enrollment.initialAccess.files,
             forwarding: true,
           }
-        : newDeviceAccessPolicy,
+        : enrollment.ephemeral
+          ? // A temporary computer exists only to run the task it was added for, and adding it was
+            // the person's to approve: agents may use it from the start, as they always could.
+            { ...machineAccessPolicyDefault, use: true }
+          : newDeviceAccessPolicy,
     );
     await bindRunnerEnvironments(transaction, input.descriptor, enrollment.name);
     const connection = await activateRunnerConnection(transaction, input.descriptor);
