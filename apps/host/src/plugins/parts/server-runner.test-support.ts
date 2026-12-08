@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { integrationBundleEntry } from "@opensteer/shared/test-support/integrationRunnerBuild";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { sql } from "kysely";
 import { vi, type TestContext } from "vitest";
@@ -31,6 +32,8 @@ interface PluginFixture {
     catalogFiles?: readonly { readonly path: string; readonly content: string }[],
   ): Promise<{ readonly origin: string; readonly address: string; close(): Promise<void> }>;
 }
+const repository = fileURLToPath(new URL("../../../../../", import.meta.url));
+
 export const pluginFixture = () =>
   import(
     fileURLToPath(new URL("../../../../../scripts/plugin-engine/fixture.ts", import.meta.url))
@@ -206,7 +209,9 @@ export async function startRunner(
   await Promise.all(
     [fixtureHome, fixtureTemp].map((directory) => mkdir(directory, { recursive: true })),
   );
-  const runner = spawn(process.execPath, ["--import", "tsx", resolve("apps/runner/src/main.ts")], {
+  // The Runner as the integration launcher built it: transpiling its source at each start cost
+  // several CPU-seconds, which starved the files running beside this one.
+  const runner = spawn(process.execPath, [await integrationBundleEntry(repository, "runner")], {
     env: {
       PATH: process.env.PATH,
       HOME: fixtureHome,

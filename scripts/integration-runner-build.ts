@@ -2,6 +2,7 @@ import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import {
+  integrationBundleKinds,
   integrationBundleSpec,
   integrationBuildRefused,
   integrationManifestSchema,
@@ -56,7 +57,7 @@ async function configurationInputs(root: string, app: string, sources: readonly 
 
 export async function invalidateIntegrationBundles(root: string): Promise<void> {
   await Promise.all(
-    (["recovery", "desktop"] as const).map((kind) =>
+    integrationBundleKinds.map((kind) =>
       rm(integrationBundleSpec(root, kind).manifest, { force: true }),
     ),
   );
