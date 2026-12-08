@@ -417,7 +417,7 @@ test("release native proof and release builds share a toolchain; release caches 
   assert.deepEqual(
     caches.map((cache) => cache.with.path.trim().split("\n")),
     [
-      ["${{ runner.temp }}/macos-build/postgres"],
+      ["${{ runner.temp }}/macos-build/postgres", "${{ runner.temp }}/macos-build/postgres-17"],
       [
         "${{ runner.temp }}/native-products/computer-use/${{ steps.native-cache.outputs.computer-use }}",
       ],
