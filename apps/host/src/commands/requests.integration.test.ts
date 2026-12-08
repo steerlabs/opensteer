@@ -32,7 +32,7 @@ import {
 } from "@opensteer/database/test-support/store";
 import { hostApi, type HostApiCommand, type HostApiServerContext } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { commandContinuation } from "../agents/continuation-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { personActor, type PersonActor } from "./actor.js";
@@ -2596,12 +2596,18 @@ describeStore("command Requests at the Home", (it) => {
       expect(later).toHaveLength(1);
       if (recovery === "reading activity") {
         const activity = { userId: f.userId, threadId: f.threadId };
-        await reconcileCommandActivity(database, service, activity);
-        const rows = await commandActivity(database, { name: async () => null }, activity);
+        const read = vi.fn(() => commandActivity(database, { name: async () => null }, activity));
+        const rows = await reconcileCommandActivity(read, service);
+        expect(read).toHaveBeenCalledTimes(2);
         expect(rows.find(({ requestId }) => requestId === proposed.requestId)).toMatchObject({
           status: "approved",
           outcome: "unknown",
         });
+        read.mockClear();
+        const reconcileShown = vi.fn(service.reconcileShown.bind(service));
+        expect(await reconcileCommandActivity(read, { reconcileShown })).toEqual(rows);
+        expect(read).toHaveBeenCalledOnce();
+        expect(reconcileShown).not.toHaveBeenCalled();
       } else {
         await runLater();
       }
@@ -2941,13 +2947,13 @@ describeStore("command Requests at the Home", (it) => {
       resolvedBy: f.userId,
       response: { kind: "form", answers: { decision: ["done-myself"] } },
     });
-    const rows = await commandActivity(
+    const { entries } = await commandActivity(
       database,
       { name: async () => null },
       { userId: f.userId, threadId: f.threadId } as never,
       { reaches: async () => true },
     );
-    expect(rows.find(({ requestId }) => requestId === asked.requestId)).toMatchObject({
+    expect(entries.find(({ requestId }) => requestId === asked.requestId)).toMatchObject({
       status: "person-says-done",
     });
   });

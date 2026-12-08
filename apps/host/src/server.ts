@@ -3078,8 +3078,10 @@ export async function createHostServer(
             ? async (input) => {
                 const database = dependencies.store.database;
                 const requests = dependencies.commandRequests!;
-                await reconcileCommandActivity(database, requests, input);
-                return commandActivity(database, requests, input);
+                return reconcileCommandActivity(
+                  () => commandActivity(database, requests, input),
+                  requests,
+                );
               }
             : undefined,
         )

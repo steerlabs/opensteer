@@ -3984,31 +3984,23 @@ integration("Cloud Computer Account service", () => {
   it("rate limits boot attempts and admits only signed Stripe webhooks", async () => {
     const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
     const path = cloudComputerBootPath(id);
-    // The listener also served boot requests in earlier tests. Put these requests in one
-    // fresh window so a long integration run cannot reset the counter between attempts.
-    const windowStart = Date.now() + 60_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(windowStart);
-    try {
-      for (let attempt = 0; attempt < 20; attempt++) {
-        const response = await http({
-          method: "POST",
-          url: path,
-          payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
-        });
-        expect(response.statusCode).toBe(401);
-        expect(response.body).not.toContain("guessed");
-      }
-      const limited = await http({
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const response = await http({
         method: "POST",
         url: path,
         payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
       });
-      expect(limited.statusCode).toBe(429);
-      expect(limited.headers["retry-after"]).toBe("60");
-      expect(logs.join("")).not.toContain("guessed");
-    } finally {
-      clock.mockRestore();
+      expect(response.statusCode).toBe(401);
+      expect(response.body).not.toContain("guessed");
     }
+    const limited = await http({
+      method: "POST",
+      url: path,
+      payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
+    });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBe("60");
+    expect(logs.join("")).not.toContain("guessed");
     const forged = await http({
       method: "POST",
       url: cloudComputerStripeWebhookPath,

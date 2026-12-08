@@ -1199,6 +1199,7 @@ export function installLockOrderChecker(): void {
           }
           return Promise.reject(error);
         }
+        break;
       }
       if (hold?.acquiring && hold.pool === undefined) hold.pool = this;
     }

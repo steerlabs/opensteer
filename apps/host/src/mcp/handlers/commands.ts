@@ -19,6 +19,7 @@ import {
   commandSubject,
   connectionRequests,
   grantedDeviceApprovals,
+  listAgentOperations,
   requestFromRow,
   stillReaches,
   storedProposal,
@@ -598,23 +599,23 @@ export class CommandTools {
                   ? caller.thread.id
                   : (caller as Extract<AgentCaller, { kind: "program" }>).anchor.id,
             };
-        const view = connectionId
-          ? await read("connections.activity", { connectionId })
-          : await read("threads.activity", of);
+        const activity = { userId: caller.userId, ...of };
+        const operations = await listAgentOperations(this.#database, { ...activity, limit: 50 });
         // The door's commands as an agent reads them: no Home sentence or looked-up name, and,
         // under a connection's grant, only what it still reaches now, read in one transaction.
         const subject = commandSubject(caller.key);
-        const activity = { userId: caller.userId, ...of };
-        const requests = this.#requests();
-        if (requests) await reconcileCommandActivity(this.#database, requests, activity);
-        const commands = await withDatabaseTransaction(this.#database, (transaction) =>
-          commandActivity(transaction, { name: async () => null }, activity, {
-            reaches: async (command) =>
-              !connectionId ||
-              stillReaches(transaction, caller.userId, subject, command as HostApiCommand),
-          }),
+        const commands = await reconcileCommandActivity(
+          () =>
+            withDatabaseTransaction(this.#database, (transaction) =>
+              commandActivity(transaction, { name: async () => null }, activity, {
+                reaches: async (command) =>
+                  !connectionId ||
+                  stillReaches(transaction, caller.userId, subject, command as HostApiCommand),
+              }),
+            ),
+          this.#requests(),
         );
-        return { area: input.area, view: { ...view, commands: [...commands] } };
+        return { area: input.area, view: { ...operations, commands: [...commands] } };
       }
       case "problems": {
         // Home-wide, like settings: an everything grant or the person's own agents only.

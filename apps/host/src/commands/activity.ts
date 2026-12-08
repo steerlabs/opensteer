@@ -56,39 +56,24 @@ interface ActivityAgent {
   readonly reaches: (command: Command) => Promise<boolean>;
 }
 
-function asksOf(database: Kysely<DatabaseSchema>, input: ActivityInput) {
-  let asks = database
-    .selectFrom("requests")
-    .where("requestedBy", "=", input.userId)
-    .where("command", "is not", null);
-  asks = input.connectionId
-    ? asks.where(sql<string>`command->'proposer'->>'key'`, "=", `connection:${input.connectionId}`)
-    : asks.where("originatingThreadId", "=", input.threadId!);
-  if (input.before) asks = asks.where("createdAt", "<", input.before.createdAt);
-  if (input.since) asks = asks.where("createdAt", ">=", input.since);
-  return asks;
+interface RunningAsk {
+  readonly id: string;
+  readonly command: unknown;
+}
+interface CommandActivityPage<Entry> {
+  readonly entries: readonly Entry[];
+  readonly runningRows: readonly RunningAsk[];
 }
 
-/**
- * Settles lost approval receipts before reading activity. The request store writes through its
- * own connection, so call this before opening any transaction for the activity read.
- */
-export async function reconcileCommandActivity(
-  database: Kysely<DatabaseSchema>,
-  requests: {
-    reconcileShown(
-      rows: readonly { readonly id: string; readonly command: unknown }[],
-    ): Promise<void>;
-  },
-  input: ActivityInput,
-): Promise<void> {
-  const rows = await asksOf(database, input)
-    .select(["id", "command"])
-    .where(sql<string>`command->'outcome'->>'status'`, "=", "running")
-    .orderBy("createdAt", "desc")
-    .limit(pageLimit)
-    .execute();
-  await requests.reconcileShown(rows);
+/** Repair lost receipts for asks on the page, after its read has released any transaction. */
+export async function reconcileCommandActivity<Entry>(
+  read: () => Promise<CommandActivityPage<Entry>>,
+  requests?: { reconcileShown(rows: readonly RunningAsk[]): Promise<void> },
+): Promise<readonly Entry[]> {
+  const page = await read();
+  if (!requests || !page.runningRows.length) return page.entries;
+  await requests.reconcileShown(page.runningRows);
+  return (await read()).entries;
 }
 
 /** The person's activity: its own list of statuses. */
@@ -96,14 +81,14 @@ export async function commandActivity(
   database: Kysely<DatabaseSchema>,
   naming: ActivityNaming,
   input: ActivityInput,
-): Promise<readonly AgentCommandActivity[]>;
+): Promise<CommandActivityPage<AgentCommandActivity>>;
 /** An agent's activity: an ask reads its one value-free status. */
 export async function commandActivity(
   database: Kysely<DatabaseSchema>,
   naming: ActivityNaming,
   input: ActivityInput,
   agent: ActivityAgent,
-): Promise<readonly CommandActivityEntry[]>;
+): Promise<CommandActivityPage<CommandActivityEntry>>;
 export async function commandActivity(
   database: Kysely<DatabaseSchema>,
   naming: ActivityNaming,
@@ -113,8 +98,8 @@ export async function commandActivity(
    * (a row reads as its command's type and status), and a row is there only while the caller
    * still reaches its command now.
    */
-  agent?: { readonly reaches: (command: Command) => Promise<boolean> },
-): Promise<readonly CommandActivityEntry[]> {
+  agent?: ActivityAgent,
+): Promise<CommandActivityPage<CommandActivityEntry>> {
   const callerKey = sql<string>`commands.authority_source->>'callerKey'`;
   let ledger = database
     .selectFrom("commands")
@@ -134,9 +119,18 @@ export async function commandActivity(
       );
   if (input.before) ledger = ledger.where("commands.createdAt", "<", input.before.createdAt);
   if (input.since) ledger = ledger.where("commands.createdAt", ">=", input.since);
+  let asks = database
+    .selectFrom("requests")
+    .where("requestedBy", "=", input.userId)
+    .where("command", "is not", null);
+  asks = input.connectionId
+    ? asks.where(sql<string>`command->'proposer'->>'key'`, "=", `connection:${input.connectionId}`)
+    : asks.where("originatingThreadId", "=", input.threadId!);
+  if (input.before) asks = asks.where("createdAt", "<", input.before.createdAt);
+  if (input.since) asks = asks.where("createdAt", ">=", input.since);
   const [done, asked] = await Promise.all([
     ledger.orderBy("commands.createdAt", "desc").limit(pageLimit).execute(),
-    asksOf(database, input)
+    asks
       .select(["id", "status", "command", "createdAt", "response"])
       .orderBy("createdAt", "desc")
       .limit(pageLimit)
@@ -185,6 +179,7 @@ export async function commandActivity(
       createdAt: row.createdAt.toISOString(),
     });
   }
+  const running = new Map<string, RunningAsk>();
   for (const row of asked) {
     const part = CommandRequestPartSchema.safeParse(row.command);
     if (!part.success || !Object.hasOwn(commandTable, part.data.type)) continue;
@@ -195,6 +190,7 @@ export async function commandActivity(
     const what = stored.startsWith(`${title}: `) ? stored.slice(title.length + 2) : null;
     const state = commandRequestState(row);
     if (agent && !(await agent.reaches({ ...part.data.command, type } as Command))) continue;
+    if (part.data.outcome?.status === "running") running.set(row.id, row);
     entries.push({
       id: row.id,
       type,
@@ -237,11 +233,20 @@ export async function commandActivity(
       createdAt: row.createdAt.toISOString(),
     });
   }
-  return entries
+  const page = entries
     .sort((a, b) =>
       a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1,
     )
     .slice(0, pageLimit);
+  return {
+    entries: page,
+    runningRows: running.size
+      ? page.flatMap(({ requestId }) => {
+          const row = requestId === null ? undefined : running.get(requestId);
+          return row ? [row] : [];
+        })
+      : [],
+  };
 }
 
 interface Sender {
