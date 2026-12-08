@@ -1097,6 +1097,21 @@ export class ControlPlaneStore {
     const input: ConnectProjectionRequest = ConnectProjectionRequestSchema.parse(inputInput);
     assertFence(authority, input.hostInstanceId);
     return this.#database.transaction().execute(async (transaction) => {
+      // Lock order: the Deployment row, then its Connect resource, then (in the authority
+      // check) its credential, as a Change's completion and Abandon take them. Checking the
+      // credential first and the resource after closes a cycle with both.
+      await transaction
+        .selectFrom("deployments")
+        .select("id")
+        .where("id", "=", authority.deploymentId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      await transaction
+        .selectFrom("deploymentConnectResources")
+        .select("deploymentId")
+        .where("deploymentId", "=", authority.deploymentId)
+        .forShare()
+        .executeTakeFirst();
       await requireCurrentAuthority(transaction, authority);
       const deployment = await transaction
         .selectFrom("deployments")

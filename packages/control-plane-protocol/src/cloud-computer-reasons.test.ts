@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  cloudComputerOpensteerStaysError,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   cloudComputerSetupIssue,
@@ -43,6 +44,9 @@ describe("Cloud Computer reason codes", () => {
   });
 
   it("gives a customer safe explanation for provisioning failures", () => {
+    expect(cloudComputerSetupIssue(cloudComputerOpensteerStaysError)).toBe(
+      "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
+    );
     expect(
       cloudComputerSetupIssue("A bootstrap token is required to create this Cloud Computer."),
     ).toBe("Opensteer couldn’t finish setting up this Cloud Computer. Contact support.");

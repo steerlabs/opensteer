@@ -5354,6 +5354,130 @@ integration("Cloud Computer Account service", () => {
       await expect(cloud.claimDue()).resolves.toBeUndefined();
     });
 
+    /** Its Opensteer on the owner's own server: a Deployment that keeps no lease. */
+    const selfHosted = async (accountId: ControlPlaneAccountId) => {
+      const id = await ownedMac(accountId);
+      await database
+        .updateTable("deployments")
+        .set({ mainComputerKind: null, mainComputerName: null, mainComputerSeenAt: null })
+        .where("id", "=", id)
+        .execute();
+      return id;
+    };
+    const accountDeployments = (accountId: ControlPlaneAccountId) =>
+      database
+        .selectFrom("deployments")
+        .select(["id", "mainComputerKind"])
+        .where("ownerAccountId", "=", accountId)
+        .execute();
+
+    it("refunds a purchase rather than adopt an Opensteer that keeps no lease, appearing while payment was open", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      const home = await selfHosted(account.id);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      expect(stripe.refundCheckout).toHaveBeenCalledWith(order.session);
+      await expect(
+        database
+          .selectFrom("cloudComputerCheckouts")
+          .select("status")
+          .where("accountId", "=", account.id)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ status: "refunded" });
+      await expect(
+        database
+          .selectFrom("cloudComputers")
+          .select("id")
+          .where("accountId", "=", account.id)
+          .execute(),
+      ).resolves.toEqual([]);
+      await expect(accountDeployments(account.id)).resolves.toEqual([
+        { id: home, mainComputerKind: null },
+      ]);
+    });
+
+    it("refunds a re-subscription of a cancelled Cloud Computer rather than adopt an Opensteer that keeps no lease", async () => {
+      const account = await createAccount();
+      const first = purchase(account.id);
+      expect((await startCheckout(account, first.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", first.session)).statusCode).toBe(200);
+      const { id } = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      await database
+        .updateTable("cloudComputers")
+        .set({ billingStatus: "canceled" })
+        .where("id", "=", id)
+        .execute();
+      const again = purchase(account.id);
+      expect((await startCheckout(account, again.requestId)).statusCode).toBe(200);
+      const home = await selfHosted(account.id);
+      expect((await webhook("checkout.session.completed", again.session)).statusCode).toBe(200);
+      expect(stripe.refundCheckout).toHaveBeenCalledWith(again.session);
+      await expect(
+        database
+          .selectFrom("cloudComputers")
+          .select(["adoptDeploymentId", "deploymentId", "stripeSubscriptionId"])
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({
+        adoptDeploymentId: null,
+        deploymentId: null,
+        stripeSubscriptionId: first.subscription,
+      });
+      await expect(accountDeployments(account.id)).resolves.toEqual([
+        { id: home, mainComputerKind: null },
+      ]);
+    });
+
+    it("stops a claim with a reason the person sees, rather than adopt an Opensteer that keeps no lease", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const { id } = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      const computer = (await getDesired(id))!;
+      const booted = await bootable(computer);
+      expect((await complete(computer)).statusCode).toBe(200);
+      expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
+
+      // An Opensteer on the owner's own server appears before the claim records its Deployment.
+      const home = await selfHosted(account.id);
+      expect(
+        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
+      ).toBe(1);
+
+      await expect(
+        database
+          .selectFrom("cloudComputers")
+          .select(["generation", "adoptDeploymentId", "deploymentId", "bootstrapReceiptAt"])
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({
+        generation: computer.generation,
+        adoptDeploymentId: null,
+        deploymentId: expect.stringMatching(/^dep_/u),
+        bootstrapReceiptAt: null,
+      });
+      expect(await cloud.show(id, account.id)).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-claim-failed",
+        reason:
+          "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
+      });
+      await expect(accountDeployments(account.id)).resolves.toEqual([
+        { id: home, mainComputerKind: null },
+      ]);
+      await expect(cloud.claimDue()).resolves.toBeUndefined();
+    });
+
     it("refuses a Mac owner's checkout before Stripe when transfers are not configured", async () => {
       const noTransferStripe = {
         ...stripe,
