@@ -980,8 +980,11 @@ it("honours a grant cut that arrives while the browser is parked, refusing befor
     await p.connection.update(p.work.agent.id, {
       grant: { scope: "selected", tasks: false, resources: [] },
     });
-    // A connection names only what it holds: with no browser profile left, the tool is gone.
-    await expect(p.work.use(p.read)).rejects.toThrow("Method not found");
+    // A connection names only what it holds: with no browser profile left, the tool is gone, and
+    // a name the session does not offer reads as not found.
+    const refused = await p.work.use(p.read);
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/not found/iu);
     expect(p.j.controller.effects).toEqual(parkedEffects);
     expect(await p.j.slot()).toMatchObject({ phase: "parked" });
   } finally {
