@@ -246,6 +246,10 @@ export function harnessTurnPreamble(
  * stopped, and how the Thread's previous task ended. Facts only; the agent
  * decides what they mean. A Run outside any task is named as such only where
  * an earlier task could make its reply look like a return.
+ *
+ * They ride the turn because providers cache a prompt's prefix byte for byte,
+ * tools first, then the system text, then history: a value that changes per
+ * Run in either of the first two would miss that cache on every Run.
  */
 export function harnessThreadContextPrompt(
   context: HarnessRunContext,
