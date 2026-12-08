@@ -263,7 +263,7 @@ import { createChannelRpcHandlers } from "./channels/channel-handlers.js";
 import type { ChannelService } from "./channels/channel-service.js";
 import type { PlaceContextService } from "./computer-use/place-context-service.js";
 import { HostAuthenticator } from "./identity/auth.js";
-import { createPresenceCheck } from "./commands/presence.js";
+import { createPresenceCheck, presenceFor } from "./commands/presence.js";
 import { registerPersonalRemoteExecutor } from "./access/personal-remote-administration-routes.js";
 import type { PersonalTelemetryRelay } from "./access/personal-telemetry.js";
 import {
@@ -2503,7 +2503,14 @@ export async function createHostServer(
                 return;
               }
               case "integration.access": {
-                const result = await dependencies.integrations.access.resolve(input);
+                // Allowing makes or raises a standing grant of an app's data: the person present
+                // confirms it, asked under the grant's lock only when it is new or raised, as the
+                // direct edit (`integration.grant.create`) asks. Declining, or installing the app
+                // or choosing its server first, never asks.
+                const result = await dependencies.integrations.access.resolve({
+                  ...input,
+                  widens: presenceFor(presence, session, command, context),
+                });
                 if (result.request.status === "fulfilled")
                   dependencies.integrations.continuations.notify();
                 return;

@@ -1627,6 +1627,85 @@ integration.sequential("PostgreSQL computer app connections", () => {
     });
   });
 
+  it("allowing an agent's ask for an app's data asks the person present only when it makes or raises the grant", async ({
+    storeFixture,
+  }) => {
+    const { fixture, setApprovedComputerConnection, definition, platform, store } = storeFixture;
+    const run = await runningRunFixture(store, "access-request-presence");
+    const setup = await fixture("access-request-presence", run.userId);
+    const own = await setApprovedComputerConnection({
+      access: "read-write",
+      actorUserId: run.userId,
+      createIfMissing: true,
+      definitionId: definition.id,
+      requestId: "presence-connect",
+      runnerId: setup.runnerId,
+      tools: setup.tools("read-write"),
+    });
+    const open = async (callId: string, access: "read" | "read-write") =>
+      (
+        await platform.integrationRequests.createIntegrationAccessRequest({
+          access,
+          callId,
+          installationId: setup.installationId,
+          originatingRunId: run.runId,
+          originatingThreadId: run.threadId,
+          reason: "Read my messages",
+          requestedBy: run.userId,
+          requestedConnectionId: own.connection.id,
+          requestedServerId: setup.serverId,
+        })
+      ).request.id;
+    const answer = async (
+      requestId: Awaited<ReturnType<typeof open>>,
+      widens: () => Promise<void>,
+      value: Record<string, unknown>,
+    ) =>
+      platform.integrationRequests.resolveIntegrationAccessRequest({
+        requestId,
+        expectedRevision: (await platform.requests.revision(requestId))!,
+        resolvedBy: run.userId,
+        response: { kind: "external", value: value as never },
+        widens,
+      });
+    const allow = (access: "read" | "read-write") => ({
+      connectionId: own.connection.id,
+      decision: "fulfilled",
+      access,
+      alias: "Messages",
+      isDefault: true,
+    });
+    const refuse = vi.fn(async () => {
+      throw new Error("Confirm it’s you to continue.");
+    });
+    // Declining never asks.
+    const declined = await open("presence-decline", "read");
+    await answer(declined, refuse, { decision: "declined" });
+    expect(refuse).not.toHaveBeenCalled();
+    await expect(platform.requests.get(declined)).resolves.toMatchObject({ status: "declined" });
+    // A new grant asks; not confirmed, nothing is written and the Request still waits.
+    const first = await open("presence-new", "read");
+    await expect(answer(first, refuse, allow("read"))).rejects.toThrow("Confirm");
+    expect(refuse).toHaveBeenCalledTimes(1);
+    await expect(platform.requests.get(first)).resolves.toMatchObject({ status: "pending" });
+    expect(await platform.listGrants({ ownerUserId: run.userId })).toEqual([]);
+    // Confirmed, the grant is made.
+    const confirm = vi.fn(async () => undefined);
+    await answer(first, confirm, allow("read"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await expect(platform.requests.get(first)).resolves.toMatchObject({ status: "fulfilled" });
+    // Raising it asks again; the same access does not.
+    const raised = await open("presence-raise", "read-write");
+    await answer(raised, confirm, allow("read-write"));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    const same = await open("presence-same", "read");
+    await answer(same, confirm, allow("read-write"));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(
+      (await platform.listGrants({ ownerUserId: run.userId })).map(({ access }) => access),
+    ).toEqual(["read-write"]);
+  });
+
   it("scopes Request cancellation to removed computers until the installation is removed", async ({
     storeFixture,
   }) => {

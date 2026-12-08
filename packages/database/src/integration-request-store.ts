@@ -101,6 +101,8 @@ export class IntegrationRequestStore {
     readonly resolvedBy: UserId;
     readonly settlementSessionId?: string;
     readonly response: RequestResponse;
+    /** Asked by the grant writer, under its lock, when allowing makes or raises the grant. */
+    readonly widens?: () => Promise<void>;
   }): Promise<ResolvedIntegrationAccessRequest> {
     return commitPersonalMutation(this.#database, async (transaction) => {
       const observed = await transaction
@@ -282,6 +284,7 @@ export class IntegrationRequestStore {
               installationId: row.detailInstallationId,
               ownerUserId: input.resolvedBy,
               requestedServerId: row.detailRequestedServerId,
+              ...(input.widens ? { widens: input.widens } : {}),
             })
           : null;
       // Resource and grant fences precede Request projection; a changed discovery
@@ -1085,6 +1088,7 @@ async function createPersonalIntegrationGrantForRequest(
     readonly installationId: IntegrationInstallationId;
     readonly ownerUserId: UserId;
     readonly requestedServerId: IntegrationServerId | null;
+    readonly widens?: () => Promise<void>;
   },
 ): Promise<IntegrationGrant> {
   const grantStore = new IntegrationGrantStore(transaction);
@@ -1123,5 +1127,6 @@ async function createPersonalIntegrationGrantForRequest(
     installationId: input.installationId,
     isDefault: input.isDefault,
     ownerUserId: input.ownerUserId,
+    ...(input.widens ? { widens: input.widens } : {}),
   });
 }

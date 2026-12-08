@@ -142,6 +142,13 @@ describe("sending a command that needs the person present", () => {
     expect(presenceReason(subject!, () => null)).toBe("add a phone");
   });
 
+  it("says allowing an agent's ask for an app's data lets agents use an app", () => {
+    // The Home asks this of `request.respond` only when allowing makes or raises such a grant.
+    expect(presenceReason({ type: "request.respond", input: {} }, () => null)).toBe(
+      "let agents use an app",
+    );
+  });
+
   it("names where Opensteer moves in the prompt to move it", () => {
     const move = (target: Readonly<Record<string, unknown>>) =>
       presenceReason({ type: "mainComputer.change.start", input: { target } }, (id) =>

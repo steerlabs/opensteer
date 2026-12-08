@@ -125,8 +125,9 @@
   lasts may accept that proof once more, for the same command and input.
 - **Approving an agent's ask always asks.** Signing out a session, changing what agents may use
   on a device, editing a connected agent, setting a device app's access or a plugin's access for
-  agents asks you only when it removes a device or lets agents do more; approving an agent's ask
-  for one of these asks you whatever it changes. Approving an agent's sign-in and starting a chat
+  agents, and allowing an agent's ask for an app's data on its card ask you only when they remove
+  a device or let agents do more; approving an agent's proposal of one of these asks you whatever
+  it changes. Approving an agent's sign-in and starting a chat
   others can write in always ask; declining, renaming and narrowing never do.
 
 ## iPhone screens
