@@ -24,19 +24,36 @@ export const UiRuntimeVersionsSchema = z
     message: "Name at least one mobile runtime version",
   });
 
+const SourceRevisionSchema = z.string().regex(/^[0-9a-f]{40}$/u);
+
+/**
+ * What a build was made from, which the repository's own build writes at the root of its output
+ * (`scripts/interface-stamp.mjs`): the interface epoch and Host API version of its source tree,
+ * and the upstream Opensteer revision that source is based on (null when the build could not
+ * tell). The Home records it as it publishes the build.
+ */
+export const uiBuildStampPath = "opensteer-interface.json";
+export const UiBuildStampSchema = z.object({
+  interfaceEpoch: z.number().int().positive(),
+  hostApiVersion: z.number().int().positive(),
+  sourceRevision: SourceRevisionSchema.nullable(),
+});
+export type UiBuildStamp = z.infer<typeof UiBuildStampSchema>;
+
 export const UiBuildSchema = z.object({
   buildId: UiBuildIdSchema,
   platform: UiPlatformSchema,
   createdAt: z.iso.datetime(),
+  /** The Host API version of the source it was made from. */
   hostApiVersion: z.number().int().positive(),
   /**
-   * The Home serves it: made in the Home's interface epoch, and its `hostApiVersion` meets the
-   * Home's minimum.
+   * The Home serves it: made from source of the Home's interface epoch, and its `hostApiVersion`
+   * meets the Home's minimum.
    */
   compatible: z.boolean(),
   /**
-   * Made from another source revision than this Home's: `ui.update` rebuilds it. A Home from
-   * before interface updates leaves it out.
+   * Made from another upstream revision than this Home's, or one it could not tell: `ui.update`
+   * rebuilds it. A Home from before interface updates leaves it out.
    */
   behind: z.boolean().optional(),
   fileCount: z.number().int().min(1).max(uiBuildMaximumFiles),
@@ -81,10 +98,7 @@ export const UiPlatformStateSchema = z.object({
 export type UiPlatformState = z.infer<typeof UiPlatformStateSchema>;
 
 export const UiStateSchema = z.object({
-  sourceRevision: z
-    .string()
-    .regex(/^[0-9a-f]{40}$/u)
-    .nullable(),
+  sourceRevision: SourceRevisionSchema.nullable(),
   hostApiVersion: z.number().int().positive(),
   platforms: z.object({ web: UiPlatformStateSchema, mobile: UiPlatformStateSchema }),
 });

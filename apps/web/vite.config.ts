@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
+import { interfaceStamp, interfaceStampPath } from "../../scripts/interface-stamp.mjs";
 import { resolveWebPort } from "./src/development/dev-server-port.js";
 import {
   localHostProxyRoutes,
@@ -62,6 +63,19 @@ export default defineConfig(({ mode }) => {
       ),
     },
     plugins: [
+      {
+        // What the build was made from, which the Home records when it is published as the
+        // person's interface.
+        apply: "build",
+        generateBundle() {
+          this.emitFile({
+            type: "asset",
+            fileName: interfaceStampPath,
+            source: `${JSON.stringify(interfaceStamp(repositoryRoot))}\n`,
+          });
+        },
+        name: "opensteer-interface-stamp",
+      },
       {
         configurePreviewServer(server) {
           installLocalBoundary(server);
