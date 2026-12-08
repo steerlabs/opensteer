@@ -1,4 +1,5 @@
 import type { HostApiCommand } from "@opensteer/protocol";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { describe, expect, it } from "vitest";
 import { MemoryMainComputerState } from "./main-computer.test-support.js";
 import { MainComputerSeal } from "./seal.js";
@@ -86,7 +87,9 @@ describe("SealedHomeCommands", () => {
           finish = () => resolve("done");
         }),
     );
-    await inside;
+    await withTimeout(inside, 5_000, {
+      timeoutError: () => new Error("the change never started"),
+    });
     let polls = 0;
     const seal = new MainComputerSeal({
       state,
