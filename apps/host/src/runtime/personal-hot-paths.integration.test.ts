@@ -291,8 +291,9 @@ it.skipIf(Boolean(reportPath))(
       const shell = await personal.api["personal.shell.get"]({});
       tracing = undefined;
       expect(shell).toMatchObject({ ok: true, data: { session: { role: "owner" } } });
-      // One work read covers the shell's task windows together.
-      expect(shellSql).toHaveLength(19);
+      // One work read covers the shell's task windows together; one more reads the main
+      // computer's row, which the shell shows (paused, moving, moved).
+      expect(shellSql).toHaveLength(20);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -328,7 +329,11 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * that refuses a team server's database before migrating it. Task work changes the active and
  * recent windows and counts to account for outstanding delegations, adds batched work and summary
  * reads at publication, and gives each MCP task read one visibility-scoped work query in a read
- * transaction. Two paths pin your own agents' tool calls
+ * transaction. One Opensteer on one main computer adds single-row reads of `main_computer`: a
+ * direct operation reads it where it admits work (held while paused or moving) and, with a
+ * shared lock, where it mints a session and an operation (the seal for a move waits for them);
+ * issuing a CDP endpoint reads it once; Home startup reads it, its predecessors' keys and
+ * addresses and the token derivation salt. Two paths pin your own agents' tool calls
  * as rule 7 asks (B9): "Run MCP task read", a native Run's, and "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
  * run with OPENSTEER_POOL_PARITY_REPORT set to a file path on the base.
