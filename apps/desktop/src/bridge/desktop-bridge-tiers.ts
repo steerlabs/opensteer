@@ -89,6 +89,7 @@ export const desktopBridgeChannelTiers = {
   openExternalUrl: "home",
   openInChrome: "home",
   listInstalledBrowsers: "home",
+  clipboardWriteText: "home",
   writeViewerClipboard: "home",
   pasteViewerClipboard: "home",
   setViewerKeyboardActive: "home",
