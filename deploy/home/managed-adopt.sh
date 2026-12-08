@@ -27,11 +27,14 @@ case "$action" in
     [[ -f $token_file && ! -L $token_file ]] || fail "Missing completion token file."
     [[ $kind == change || $kind == restore ]] || fail "Invalid adoption kind."
 
-    # Stage tiny secret copies owned by uid 10001 (the Host container user) with mode 0600
-    # inside a root-only directory so deployment-transfer's 0600 check succeeds without
-    # loosening permissions on the VM's root-owned boot/adopt files.
-    stage=$(mktemp -d "$home_dir/adopt-run.XXXXXX")
+    # Copies of the two secrets owned by uid 10001 (the Host container user), mode 0600, so the
+    # tool can read them without loosening the root-owned originals. They live in one fixed
+    # private folder beside the originals, which the controller also removes on resume, after
+    # every adopt and on completion: a power loss that skips this trap leaves no other copy.
+    stage="$(dirname -- "$data_key_file")/run"
+    rm -rf -- "$stage"
     trap 'rm -rf -- "$stage"' EXIT
+    install -d -m 0700 "$stage"
     install -o 10001 -g 10001 -m 0600 "$data_key_file" "$stage/data.key"
     install -o 10001 -g 10001 -m 0600 "$token_file" "$stage/completion.token"
 
@@ -39,8 +42,9 @@ case "$action" in
     compose up -d --wait --wait-timeout 240 --pull never postgres
     status=0
     # The sealed archive goes to the Host's own adopt tool, which places nothing until the whole
-    # archive has authenticated under the data key the account issued for it.
-    compose run --rm -T --no-deps --network none \
+    # archive has authenticated under the data key the account issued for it. It runs with no
+    # network (compose.adopt.yaml): PostgreSQL is its socket volume, the archive its stdin.
+    compose_adopt=true compose run --rm -T --no-deps \
       -v "$stage/data.key:/run/adopt/data.key:ro" \
       -v "$stage/completion.token:/run/adopt/completion.token:ro" \
       host node dist/deployment-transfer.js adopt \
@@ -111,7 +115,9 @@ case "$action" in
 
   reset-attempt)
     [[ $# == 0 ]] || fail "Usage: managed-adopt.sh reset-attempt"
-    compose down --volumes
+    # --remove-orphans takes the adopt tool's one-off container too: one a power loss left
+    # behind would keep its volumes in use, and `down` would leave them (and still succeed).
+    compose down --volumes --remove-orphans
     ;;
 
   *)

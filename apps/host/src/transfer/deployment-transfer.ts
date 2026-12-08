@@ -12,7 +12,7 @@ import {
   rmdir,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { sql } from "kysely";
 import type { HostConfig } from "@opensteer/config";
@@ -272,9 +272,13 @@ async function assertAbsent(path: string): Promise<void> {
     });
 }
 
-/** Each tree waits beside its place until the whole archive is proved, on the same filesystem. */
+/**
+ * Each tree waits inside its own folder until the whole archive is proved: on the same filesystem,
+ * and needing nothing of the folder's parent. The folder itself is never replaced, only filled,
+ * since it may be a mount point (a Cloud Computer's Agent home is a volume).
+ */
 function stagingDirectory(target: string, archiveId: string): string {
-  return join(dirname(target), `.${basename(target)}.adopting-${archiveId}`);
+  return join(target, `.adopting-${archiveId}`);
 }
 
 /** Where an adoption keeps its database dump until the whole archive is proved. */
@@ -317,7 +321,9 @@ export async function adoptDeployment(
     config.deploymentIdentity?.hostInstanceId,
   );
   const database = openDatabase(config);
-  let staged: { readonly work: string; readonly trees: readonly string[] } | undefined;
+  // What goes if the archive is not proved: this adoption's work, its staging, and each tree
+  // folder (or the first missing folder above it) that it made to stage in.
+  let staged: string[] | undefined;
   let authority: DeploymentAuthorityLease | undefined;
   try {
     // The lock a Host takes to start, held on its own connection from the first check until the
@@ -380,10 +386,12 @@ export async function adoptDeployment(
           stagingDirectory(directories[root], manifest.archiveId),
         ]),
       ) as Record<ArchiveTreeRoot, string>;
-      staged = { work, trees: Object.values(trees) };
+      staged = [work];
       await mkdir(work, { mode: 0o700 });
-      for (const staging of Object.values(trees))
-        await mkdir(dirname(staging), { recursive: true, mode: 0o700 });
+      for (const root of archiveTreeRoots) {
+        const made = await mkdir(directories[root], { recursive: true, mode: 0o700 });
+        staged.push(made ?? trees[root]);
+      }
       return { databaseDumpPath: join(work, "database.dump"), trees };
     });
     // The whole archive is proved: only now does any of it go where it is used. From here an
@@ -399,13 +407,13 @@ export async function adoptDeployment(
     await rm(join(work, "database.dump"));
     for (const root of archiveTreeRoots) {
       const target = directories[root];
+      const staging = stagingDirectory(target, manifest.archiveId);
       await recordPlaced(work, target);
-      // Only an empty folder can stand in the way: it was checked before the archive was read.
-      await rmdir(target).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
-      await rename(stagingDirectory(target, manifest.archiveId), target);
-      await syncDirectory(dirname(target));
+      // The folder was empty before the archive was read: its staging moves up into it.
+      for (const name of await readdir(staging))
+        await rename(join(staging, name), join(target, name));
+      await rmdir(staging);
+      await syncDirectory(target);
     }
     await recordPlaced(work, keyPath);
     await writeCredentialKey(keyPath, credentialKey);
@@ -458,9 +466,7 @@ export async function adoptDeployment(
     return { manifest, adoption };
   } finally {
     // Staging is this adoption's own and was never used: it goes whatever happened.
-    if (staged)
-      for (const path of [staged.work, ...staged.trees])
-        await rm(path, { recursive: true, force: true });
+    for (const path of staged ?? []) await rm(path, { recursive: true, force: true });
     await authority?.close().catch(() => undefined);
     await database.destroy();
   }
@@ -500,19 +506,31 @@ async function readPlaced(work: string): Promise<string[]> {
 }
 
 /**
- * Takes back what an unfinished adoption of this archive put on this computer: the places its
- * journal lists (each was empty or absent before it), its staging and its work folder. Nothing
- * else is touched; whatever else is here still has to be empty for the adoption to go on.
+ * Takes back what an unfinished adoption of this archive put on this computer: what is in the
+ * places its journal lists (each was empty or absent before it; a folder stays, emptied), its
+ * staging and its work folder. Nothing else is touched; whatever else is here still has to be
+ * empty for the adoption to go on.
  */
 async function discardAdoption(
   work: string,
   archiveId: string,
   directories: Readonly<Record<ArchiveTreeRoot, string>>,
 ): Promise<void> {
-  for (const path of await readPlaced(work)) await rm(path, { recursive: true, force: true });
+  for (const path of await readPlaced(work)) await emptyPlace(path);
   for (const target of Object.values(directories))
     await rm(stagingDirectory(target, archiveId), { recursive: true, force: true });
   await rm(work, { recursive: true, force: true });
+}
+
+/** Removes a file, or everything in a folder but not the folder, which may be a mount point. */
+async function emptyPlace(path: string): Promise<void> {
+  const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat?.isDirectory()) return rm(path, { force: true });
+  for (const name of await readdir(path))
+    await rm(join(path, name), { recursive: true, force: true });
 }
 
 /**

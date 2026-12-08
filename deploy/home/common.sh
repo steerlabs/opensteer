@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 home_dir=${OPENSTEER_HOME_DIR:-/etc/opensteer-home}
-unset release_env volume_env stage_project
+unset release_env volume_env stage_project compose_adopt
 services=(host gateway runner browser-runtime browser-egress channel-runtime)
 default_home_dir=/etc/opensteer-home
 # A Home keeps each release whole in its own directory, releases/<id>: these files (the installer
@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.egress-pending.yaml managed-egress.sh compose.apparmor.yaml compose.ipv6.yaml compose.browser-pool.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.egress-pending.yaml managed-egress.sh compose.apparmor.yaml compose.ipv6.yaml compose.browser-pool.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -60,6 +60,8 @@ compose() {
   if [[ -s "$home_dir/secrets/oidc_client_secret" ]]; then
     oidc_path=/run/secrets/oidc_client_secret
   fi
+  # Last, so it overrides every layer above: the adoption tool's container has no network.
+  if [[ ${compose_adopt:-} == true ]]; then args+=(-f "$release_dir/compose.adopt.yaml"); fi
   if [[ -n ${volume_env:-} ]]; then args+=(--env-file "$volume_env");
   elif [[ -f "$home_dir/volumes.env" ]]; then args+=(--env-file "$home_dir/volumes.env"); fi
   # Always named, so no release's own Compose files can move the Home to another project.
@@ -1056,7 +1058,7 @@ compose_down_home() {
 # Everything an install, its operations and its interrupted ones leave in the Home directory.
 remove_home_files() {
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
-  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,pool-network,Caddyfile,adopt-run}.??????
+  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,pool-network,Caddyfile}.??????
   rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,egress.pending,host.pid,managed,superseded,ipv6.enabled,browser-pool,pool-network,pool-network-asked,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 

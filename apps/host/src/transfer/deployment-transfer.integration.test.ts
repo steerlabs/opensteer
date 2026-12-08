@@ -8,6 +8,7 @@ import {
   readFile,
   realpath,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -610,6 +611,62 @@ it(
       await destination.close();
       await source.close();
     } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs * 2,
+);
+
+it(
+  "adopts into an Agent home it can only fill, never replace (a Cloud Computer's volume), and takes back only its contents",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-mounted-")));
+    // Its parent cannot be written and so the folder cannot be renamed, removed or given a
+    // sibling, as with a mount point. (Root ignores the mode; elsewhere this is the proof.)
+    const parent = join(scratch, "volume-parent");
+    try {
+      const bin = await postgresTools(scratch);
+      const { run, source } = await seedSource(bin, "change");
+      const archivePath = join(scratch, "home.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+      const whole = await readFile(archivePath);
+      const cut = join(scratch, "cut.osarchive");
+      await writeFile(cut, whole.subarray(0, sealedFrames(whole).frames.at(-1)!.start));
+      const agentHome = join(parent, "workspaces");
+      await mkdir(agentHome, { recursive: true, mode: 0o700 });
+      const folder = (await stat(agentHome)).ino;
+      await chmod(parent, 0o555);
+
+      const target = await emptyDatabase();
+      const destination = await computer("mounted", target.url, bin);
+      await expect(
+        adoptDeployment(destination.config, sealedFile(cut), { kind: "change", agentHome }),
+      ).rejects.toThrow();
+      expect(await readdir(agentHome)).toEqual([]);
+
+      // Interrupted after everything was placed: a retry empties the folder and starts over.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), {
+          kind: "change",
+          agentHome,
+          promoteRunnerId: createId("runner"),
+        }),
+      ).rejects.toThrow(/not one of the owner's computers/u);
+      expect(await readdir(agentHome)).toEqual(["MEMORY.md"]);
+      await adoptDeployment(destination.config, sealedFile(archivePath), {
+        kind: "change",
+        agentHome,
+      });
+      expect(await readdir(agentHome)).toEqual(["MEMORY.md"]);
+      expect(await readFile(join(agentHome, "MEMORY.md"), "utf8")).toBe("remember\n");
+      expect((await stat(agentHome)).ino).toBe(folder);
+      await destination.close();
+      await source.close();
+    } finally {
+      await chmod(parent, 0o700).catch(() => undefined);
       await rm(scratch, { recursive: true, force: true });
     }
   },
