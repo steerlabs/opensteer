@@ -820,6 +820,15 @@ integration("external MCP OAuth over HTTP", () => {
     // A client that signed in at a Mac's own loopback address, which cannot follow a Change.
     const loopback = await signIn(f.oauth, origin, "local");
     const loopbackRotated = await refreshAt(f.oauth, origin, "local", loopback);
+    // An access token made for a script, whose answer is also lost before the move.
+    const tokenCommand = {
+      type: "connection.token.create" as const,
+      idempotencyKey: "token-before-the-move",
+      label: "Script",
+      accessMode: "approval-required" as const,
+      grant: { scope: "everything" as const },
+    };
+    const lostToken = await f.oauth.createToken(f.owner.user.id, tokenCommand);
 
     // Change main computer: the database moves (with the credential key the refresh secret comes
     // from); the new computer's Host has a signing key of its own and answers at another origin.
@@ -886,6 +895,8 @@ integration("external MCP OAuth over HTTP", () => {
         refreshToken: rotated.refresh_token,
       });
       expect(retried).toEqual(lost);
+      // So does the retried create: the same connection and token, never a second connection.
+      expect(await adopted.createToken(f.owner.user.id, tokenCommand)).toEqual(lostToken);
       const next = await refreshAt(adopted, stable, "remote", {
         clientId: remote.clientId,
         refreshToken: retried.refresh_token,

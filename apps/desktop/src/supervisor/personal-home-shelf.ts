@@ -84,7 +84,12 @@ export class PersonalHomeShelf {
       await rm(this.#root(current.deploymentId), { force: true, recursive: true });
       await rm(this.manifestPath, { force: true });
       await syncDirectory(this.#dataDirectory);
-      await moveAside(this.#agentHome, `${this.#agentHome}.unfinished-${hostInstanceId}`);
+      // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
+      if (!(await emptyOrAbsent(this.#agentHome)))
+        await moveAside(
+          this.#agentHome,
+          await unused(`${this.#agentHome}.unfinished-${hostInstanceId}`),
+        );
       return;
     }
     if (current) await moveAside(this.manifestPath, `${this.manifestPath}${label}`);
@@ -108,7 +113,7 @@ export class PersonalHomeShelf {
       const root = this.#root(current.deploymentId);
       await moveAside(root, `${root}${parked}`);
       if (!(await emptyOrAbsent(this.#agentHome)))
-        await moveAside(this.#agentHome, `${this.#agentHome}${parked}`);
+        await moveAside(this.#agentHome, await unused(`${this.#agentHome}${parked}`));
       else await rm(this.#agentHome, { force: true, recursive: true });
     }
     await moveAside(`${this.manifestPath}${label}`, this.manifestPath);
@@ -143,6 +148,14 @@ async function emptyOrAbsent(directory: string): Promise<boolean> {
   } catch (error) {
     if (nodeErrorCode(error) === "ENOENT") return true;
     throw error;
+  }
+}
+
+/** `name`, or the first of `name-2`, `name-3`, … that nothing holds yet. */
+async function unused(name: string): Promise<string> {
+  for (let attempt = 1; ; attempt += 1) {
+    const candidate = attempt === 1 ? name : `${name}-${attempt}`;
+    if (!(await exists(candidate))) return candidate;
   }
 }
 

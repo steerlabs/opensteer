@@ -226,6 +226,7 @@ interface ConnectionOAuthOptions {
    * The secret a refresh's successor is derived from. It is the Opensteer's own, not this Host's
    * (`refreshSuccessorKey`), so it moves with the Opensteer: a refresh retried on the computer
    * Opensteer moved to, after its answer was lost on the one it left, gets the very same pair.
+   * A direct access token is derived from it too (`createToken`), for the same reason.
    */
   readonly refreshKey: Buffer;
   /**
@@ -857,8 +858,9 @@ export class ConnectionOAuth {
   }
   /**
    * Creates a direct access-token connection for an agent or script that cannot sign in with OAuth.
-   * Both the connection id and bearer token are deterministically derived from the Home signing key
-   * and idempotency key so a retried command returns the same token without storing raw secrets.
+   * Both the connection id and bearer token are derived from the secret that moves with the
+   * Opensteer (`refreshSuccessorKey`) and the idempotency key, so a retried command returns the
+   * same token without storing raw secrets, on whichever computer the retry lands.
    */
   async createToken(
     userId: UserId,
@@ -868,19 +870,14 @@ export class ConnectionOAuth {
     readonly connection: AgentConnection;
     readonly token: string;
   }> {
-    const idSeed = sign(
-      null,
-      Buffer.from(`opensteer-mcp-direct-id-v1.${userId}.${command.idempotencyKey}`),
-      this.#options.signingKey,
-    );
-    const connectionId = `mcn_${uuidV8FromBytes(createHash("sha256").update(idSeed).digest())}`;
-    const tokenSeed = sign(
-      null,
-      Buffer.from(`opensteer-mcp-direct-v1.${connectionId}`),
-      this.#options.signingKey,
-    );
+    const derived = (label: string) =>
+      createHmac("sha256", this.#options.refreshKey).update(label).digest();
+    const connectionId = `mcn_${uuidV8FromBytes(
+      derived(`opensteer-mcp-direct-id-v2.${userId}.${command.idempotencyKey}`),
+    )}`;
     const token =
-      connectionCredentialPrefix + createHash("sha256").update(tokenSeed).digest("base64url");
+      connectionCredentialPrefix +
+      derived(`opensteer-mcp-direct-v2.${connectionId}`).toString("base64url");
     const { connection, created } = await this.store.createToken({
       userId,
       connectionId,

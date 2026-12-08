@@ -101,6 +101,22 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     );
   });
 
+  it("keeps each try's Agent home under its own name, so a third try is never stopped by the second", async () => {
+    const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+    await shelf.clearForAdoption(moving.deploymentId, moving.hostInstanceId);
+    for (const attempt of ["second", "third"]) {
+      await home(moving, "half-adopted");
+      await mkdir(agentHome, { recursive: true });
+      await writeFile(path.join(agentHome, "notes.txt"), attempt);
+      await shelf.clearForAdoption(moving.deploymentId, moving.hostInstanceId);
+      // The way is clear for the next try: nothing of the last one is left in Agent home.
+      expect(await listing(agentHome)).toEqual([]);
+    }
+    const aside = `Opensteer.unfinished-${moving.hostInstanceId}`;
+    expect(await readFile(path.join(directory, aside, "notes.txt"), "utf8")).toBe("second");
+    expect(await readFile(path.join(directory, `${aside}-2`, "notes.txt"), "utf8")).toBe("third");
+  });
+
   it("sets nothing aside when this Mac's record names another Home", async () => {
     await home(older, "older");
     const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
