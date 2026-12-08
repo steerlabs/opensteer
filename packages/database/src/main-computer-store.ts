@@ -66,6 +66,7 @@ export function mainComputerStatus(
     return { state, lastBackupAt: null, backingUp: false, change: null, target };
   return {
     state,
+    ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
     lastBackupAt: row.lastBackupAt?.toISOString() ?? null,
     backingUp: row.backupStartedAt !== null,
     change: !change?.step
@@ -156,26 +157,90 @@ export async function ensureMainComputerRow(database: Kysely<DatabaseSchema>): P
     .execute();
 }
 
-/** A lease the Account granted, counted from when it was asked for. Never after superseded. */
+/**
+ * A lease the Account granted, counted from when it was asked for. Never after superseded, and,
+ * given the generation it was asked under, never once a release or a newer Host start moved past
+ * it: an answer that arrives after Sign out released the lease is not recorded. The renewal is also
+ * the latest time this Home has seen; the Account just confirmed the present.
+ */
 export async function recordLeaseRenewed(
   database: Kysely<DatabaseSchema>,
-  input: { readonly leaseUntil: Date; readonly renewedAt: Date },
-): Promise<void> {
+  input: { readonly leaseUntil: Date; readonly renewedAt: Date; readonly generation?: number },
+): Promise<boolean> {
+  let update = database
+    .updateTable("mainComputer")
+    .set({
+      leaseUntil: input.leaseUntil,
+      leaseRenewedAt: input.renewedAt,
+      clockSeenAt: input.renewedAt,
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .where("supersededEpoch", "is", null);
+  if (input.generation !== undefined)
+    update = update.where("leaseGeneration", "=", input.generation);
+  const result = await update.executeTakeFirst();
+  return result.numUpdatedRows > 0n;
+}
+
+/**
+ * The lease is over (a clock said so, or Sign out released it). Cleared, not shortened, so no clock
+ * set back later can make it current again; only a new renewal holds one.
+ */
+export async function endLease(database: Kysely<DatabaseSchema>): Promise<void> {
   await database
     .updateTable("mainComputer")
-    .set({ leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt, updatedAt: new Date() })
+    .set({ leaseUntil: null, updatedAt: new Date() })
     .where("singletonKey", "=", "primary")
-    .where("supersededEpoch", "is", null)
+    .where("leaseUntil", "is not", null)
     .execute();
 }
 
-/** The lease is over now (a monotonic clock said so, or a wall clock went back). */
-export async function endLease(database: Kysely<DatabaseSchema>, now: Date): Promise<void> {
+/**
+ * Sign out: the lease ends here, durably, before the release leaves for the Account, and the
+ * generation moves on so an answer to a renewal already in flight is never recorded.
+ */
+export async function releaseLeaseLocally(database: Kysely<DatabaseSchema>): Promise<void> {
   await database
     .updateTable("mainComputer")
-    .set({ leaseUntil: sql<Date>`least(lease_until, ${now})`, updatedAt: new Date() })
+    .set({
+      leaseUntil: null,
+      leaseGeneration: sql<number>`lease_generation + 1`,
+      updatedAt: new Date(),
+    })
     .where("singletonKey", "=", "primary")
-    .where("leaseUntil", ">", now)
+    .execute();
+}
+
+/** A Host starts: its renewals count from a new generation. Answers it (0 without a row). */
+export async function beginLeaseGeneration(database: Kysely<DatabaseSchema>): Promise<number> {
+  const row = await database
+    .updateTable("mainComputer")
+    .set({ leaseGeneration: sql<number>`lease_generation + 1` })
+    .where("singletonKey", "=", "primary")
+    .returning("leaseGeneration")
+    .executeTakeFirst();
+  return row?.leaseGeneration ?? 0;
+}
+
+/** The wall clock read `now`: the latest time seen only ever moves forward here. */
+export async function recordClockSeen(database: Kysely<DatabaseSchema>, now: Date): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ clockSeenAt: sql<Date>`greatest(clock_seen_at, ${now})` })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/** The Account refused this computer's proof for its time (`at`), or accepted it (null). */
+export async function recordClockWrong(
+  database: Kysely<DatabaseSchema>,
+  at: Date | null,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ clockWrongAt: at })
+    .where("singletonKey", "=", "primary")
     .execute();
 }
 
@@ -221,6 +286,7 @@ export async function recordTransferCompleted(
         pendingCompletionToken: null,
         leaseUntil: null,
         leaseRenewedAt: null,
+        clockWrongAt: null,
         updatedAt: now,
       })
       .where("singletonKey", "=", "primary")

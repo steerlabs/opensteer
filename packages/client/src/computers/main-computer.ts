@@ -71,6 +71,8 @@ export const mainComputerCopy = {
   "paused.held": "Sends when Opensteer continues",
   "paused.detail":
     "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
+  "paused.detailClock":
+    "Check this computer’s date and time. Opensteer isn’t starting tasks or automations until they’re right, then it continues by itself.",
   "moveHere.download":
     "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
   "moveHere.space":
@@ -192,7 +194,7 @@ export function mainComputerHold(
     return {
       kind: "paused",
       title: mainComputerWords("paused.title"),
-      detail: mainComputerWords("paused.detail"),
+      detail: mainComputerWords(status.clockWrong ? "paused.detailClock" : "paused.detail"),
       held: mainComputerWords("paused.held"),
     };
   if (status.state === "moved") return null;

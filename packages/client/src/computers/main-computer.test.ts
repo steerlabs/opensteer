@@ -91,6 +91,14 @@ describe("Opensteer moving or paused", () => {
     });
   });
 
+  it("asks to check the date and time when the account refused this computer's clock", () => {
+    expect(mainComputerHold({ ...status("paused"), clockWrong: true })).toMatchObject({
+      kind: "paused",
+      detail:
+        "Check this computer’s date and time. Opensteer isn’t starting tasks or automations until they’re right, then it continues by itself.",
+    });
+  });
+
   it("says it is paused, and offers no button", () => {
     expect(mainComputerHold(status("paused"))).toEqual({
       kind: "paused",

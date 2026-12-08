@@ -983,11 +983,15 @@ function verifyProof(
     document.hostInstanceId !== authority.hostInstanceId ||
     document.completionTokenSha256 !== tokenHash ||
     expiresAt <= issuedAt ||
-    expiresAt - issuedAt > proofWindowMilliseconds ||
-    issuedAt > now.getTime() + proofSkewMilliseconds ||
-    expiresAt <= now.getTime()
+    expiresAt - issuedAt > proofWindowMilliseconds
   )
     throw new ControlPlaneError("forbidden", "The completion proof is invalid");
+  // Signed by this Host for this transfer, only at the wrong time: its clock is off. Said so, so
+  // the computer can ask its person to check the date and time; it waits and tries again.
+  if (issuedAt > now.getTime() + proofSkewMilliseconds || expiresAt <= now.getTime())
+    throw new ControlPlaneError("conflict", "This computer's clock is wrong", {
+      reason: "main-computer-clock-wrong",
+    });
 }
 
 function sameHash(left: string, right: string): boolean {

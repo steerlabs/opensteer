@@ -33,6 +33,11 @@ export const HostLeaseRequestSchema = z.strictObject({
   hostInstanceId: HostInstanceIdSchema,
   /** The epoch this Host believes it holds, from its own database. */
   epoch: z.number().int().min(1),
+  /**
+   * Counts up each time this Host starts. A release fences out every renewal of its generation or
+   * older, so a renewal already in flight at Sign out cannot undo it. Absent counts as 0.
+   */
+  leaseGeneration: z.number().int().min(0).max(2_147_483_647).optional(),
   /** The computer's own name as its owner sees it ("Tim's MacBook Pro"), for other devices. */
   mainComputer: z.strictObject({
     kind: MainComputerKindSchema,
@@ -47,6 +52,11 @@ export const HostLeaseReleaseRequestSchema = z.strictObject({
   hostInstanceId: HostInstanceIdSchema,
   /** The epoch this Host believes it holds, from its own database. */
   epoch: z.number().int().min(1),
+  /**
+   * Counts up each time this Host starts. A release fences out every renewal of its generation or
+   * older, so a renewal already in flight at Sign out cannot undo it. Absent counts as 0.
+   */
+  leaseGeneration: z.number().int().min(0).max(2_147_483_647).optional(),
 });
 export type HostLeaseReleaseRequest = z.infer<typeof HostLeaseReleaseRequestSchema>;
 

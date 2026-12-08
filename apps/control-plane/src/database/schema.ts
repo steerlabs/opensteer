@@ -295,6 +295,8 @@ export interface DeploymentTable {
   mainComputerKind: Generated<"mac" | "cloud-computer" | null>;
   /** Set when the main computer deliberately released its lease at Sign out; cleared on next lease. */
   mainComputerSignedOutAt: Generated<Date | null>;
+  /** The newest lease generation its Host renewed or released with; null after an epoch flip. */
+  mainComputerLeaseGeneration: Generated<number | null>;
 }
 
 /** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */

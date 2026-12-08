@@ -329,6 +329,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0165_restore_signs_in_again",
       "0167_main_computer_auto_move_declined",
       "0169_predecessor_public_origin",
+      "0171_main_computer_lease_fence",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

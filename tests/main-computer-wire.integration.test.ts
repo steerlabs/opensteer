@@ -7,7 +7,10 @@ import {
   ControlPlaneAuthenticator,
   createControlPlaneAuth,
 } from "../apps/control-plane/src/auth/auth.js";
-import { hashCredential } from "../apps/control-plane/src/auth/credentials.js";
+import {
+  createHostCredential,
+  hashCredential,
+} from "../apps/control-plane/src/auth/credentials.js";
 import { loadCloudComputerConfig } from "../apps/control-plane/src/cloud-computers/config.js";
 import { browserPoolRelease } from "../apps/control-plane/src/cloud-computers/pool-release.test-support.js";
 import { CloudComputerSecretCipher } from "../apps/control-plane/src/cloud-computers/secret-cipher.js";
@@ -495,6 +498,99 @@ integration("main computer wire agreement: real Host client against real Account
       ).rejects.toMatchObject({ status: 409 });
     } finally {
       keeper.close();
+    }
+  });
+
+  it("waits through a same-instance credential rotation and resumes with the new credential by itself", async () => {
+    const owner = await createSessionAccount();
+    const { host, credential } = await insertMacDeployment(database, owner.id);
+    let current = credential;
+    const state = new MemoryMainComputerState();
+    const keeper = new MainComputerLeaseKeeper({
+      state,
+      account: makeHostClient(() => current),
+      clock,
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      kind: "mac",
+      fallbackName: () => "rotated.local",
+      linked: async () => true,
+      bootTimeoutMs: 5_000,
+    });
+    try {
+      await keeper.start();
+      expect(mainComputerStanding(await state.read(), now())).toBe("ok");
+      // Signing in again on this Mac rotates the credential for the same deployment, epoch and
+      // instance (`adoptExistingDeployment`); a renewal still carrying the old one gets a 401.
+      const rotated = createHostCredential();
+      await database
+        .updateTable("deploymentCredentials")
+        .set({ tokenHash: hashCredential(rotated), rotatedAt: new Date() })
+        .where("deploymentId", "=", host.deploymentId)
+        .executeTakeFirstOrThrow();
+      await keeper.renewNow();
+      expect(keeper.superseded).toBe(false);
+      expect(state.row?.supersededEpoch).toBeNull();
+      // The sign-in stores the new credential on this Home; the next renewal reads it.
+      current = rotated;
+      clock.advance(60_000);
+      await keeper.renewNow();
+      expect(state.row?.leaseRenewedAt?.getTime()).toBe(clock.wall());
+      expect(mainComputerStanding(await state.read(), now())).toBe("ok");
+    } finally {
+      keeper.close();
+    }
+  });
+
+  it("signs out for good: the release fences the old Host's renewals until a Host started after Sign in renews", async () => {
+    const owner = await createSessionAccount();
+    const { host, credential } = await insertMacDeployment(database, owner.id);
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    const keeperFor = () =>
+      new MainComputerLeaseKeeper({
+        state,
+        account: makeHostClient(() => credential),
+        clock,
+        deploymentId: host.deploymentId,
+        hostInstanceId: host.hostInstanceId,
+        kind: "mac",
+        fallbackName: () => "signed-out.local",
+        linked: async () => true,
+        bootTimeoutMs: 5_000,
+      });
+    const before = keeperFor();
+    let after: MainComputerLeaseKeeper | undefined;
+    try {
+      await before.start();
+      const generation = state.row!.leaseGeneration;
+      await before.release();
+      expect(mainComputerStanding(await state.read(), now())).toBe("waiting-to-confirm");
+      expect(await store.listDeployments(owner.id)).toEqual([
+        expect.objectContaining({ mainComputer: expect.objectContaining({ signedOut: true }) }),
+      ]);
+      // A renewal of that Host's generation reaching the Account after the release is refused.
+      await expect(
+        makeHostClient(() => credential).lease({
+          deploymentId: host.deploymentId,
+          hostInstanceId: host.hostInstanceId,
+          epoch: 1,
+          leaseGeneration: generation,
+          mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
+        }),
+      ).rejects.toMatchObject({ status: 409, refusal: "main-computer-signed-out" });
+      before.close();
+
+      // Signed in again: a newly started Host gets a fresh grant.
+      after = keeperFor();
+      await after.start();
+      expect(mainComputerStanding(await state.read(), now())).toBe("ok");
+      expect(await store.listDeployments(owner.id)).toEqual([
+        expect.objectContaining({ mainComputer: expect.objectContaining({ signedOut: false }) }),
+      ]);
+    } finally {
+      before.close();
+      after?.close();
     }
   });
 

@@ -1,14 +1,18 @@
 import {
+  beginLeaseGeneration,
   endLease,
   ensureMainComputerRow,
   readMainComputer,
   readMainComputerName,
   recordBackupCompleted,
   recordBackupRunning,
+  recordClockSeen,
+  recordClockWrong,
   recordDeclinedCloudComputer,
   recordLeaseRenewed,
   recordSuperseded,
   recordTransferCompleted,
+  releaseLeaseLocally,
   sealMainComputer,
   unsealMainComputer,
   writeMainComputerChange,
@@ -23,8 +27,20 @@ export interface MainComputerState {
   /** The epoch this Home's Deployment holds. */
   epoch(): Promise<number>;
   ensure(): Promise<void>;
-  recordLeaseRenewed(input: { readonly leaseUntil: Date; readonly renewedAt: Date }): Promise<void>;
-  endLease(now: Date): Promise<void>;
+  /** Whether it was recorded: never for an older generation than the row's. */
+  recordLeaseRenewed(input: {
+    readonly leaseUntil: Date;
+    readonly renewedAt: Date;
+    readonly generation: number;
+  }): Promise<boolean>;
+  /** Clears the lease, so no clock can make it current again. */
+  endLease(): Promise<void>;
+  /** Sign out: clears the lease and moves the generation on, before the release is sent. */
+  releaseLocally(): Promise<void>;
+  /** A Host start: the generation its renewals carry. */
+  beginGeneration(): Promise<number>;
+  recordClockSeen(now: Date): Promise<void>;
+  recordClockWrong(at: Date | null): Promise<void>;
   recordSuperseded(input: { readonly epoch: number; readonly at: Date }): Promise<void>;
   recordTransferCompleted(input: {
     readonly transferId: string;
@@ -53,7 +69,11 @@ export function databaseMainComputerState(database: Kysely<DatabaseSchema>): Mai
       ).epoch,
     ensure: () => ensureMainComputerRow(database),
     recordLeaseRenewed: (input) => recordLeaseRenewed(database, input),
-    endLease: (now) => endLease(database, now),
+    endLease: () => endLease(database),
+    releaseLocally: () => releaseLeaseLocally(database),
+    beginGeneration: () => beginLeaseGeneration(database),
+    recordClockSeen: (now) => recordClockSeen(database, now),
+    recordClockWrong: (at) => recordClockWrong(database, at),
     recordSuperseded: (input) => recordSuperseded(database, input),
     recordTransferCompleted: (input) => recordTransferCompleted(database, input),
     seal: (input) => sealMainComputer(database, input),

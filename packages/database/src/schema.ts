@@ -199,6 +199,12 @@ export interface MainComputerTable {
   pendingCompletionToken: Generated<string | null>;
   /** Cloud Computer ids that an automatic move failed or was cancelled for, so it does not loop. */
   declinedCloudComputerIds: Generated<readonly string[]>;
+  /** Counts up at each Host start; a renewal answered for an older generation is not recorded. */
+  leaseGeneration: Generated<number>;
+  /** The latest wall-clock time this Home has seen; a clock behind it went back. */
+  clockSeenAt: Generated<Date | null>;
+  /** The Account refused this computer's proof for its time: its date and time are wrong. */
+  clockWrongAt: Generated<Date | null>;
   updatedAt: Generated<Date>;
 }
 

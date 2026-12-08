@@ -8,11 +8,15 @@ import {
 } from "./index.js";
 import { commandRow, type CommandRow } from "@opensteer/protocol/command-table";
 import {
+  beginLeaseGeneration,
   ensureMainComputerRow,
   endLease,
   mainComputerStatus,
   readMainComputer,
+  recordClockSeen,
+  recordClockWrong,
   recordLeaseRenewed,
+  releaseLeaseLocally,
   recordSuperseded,
   recordTransferCompleted,
   sealMainComputer,
@@ -91,7 +95,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     await assertHomeMayStartWork(database);
 
     // The lease ends early (a monotonic clock said so).
-    await endLease(database, new Date());
+    await endLease(database);
     expect(await listed()).toBe(false);
     await recordLeaseRenewed(database, {
       leaseUntil: new Date(Date.now() + hour),
@@ -131,6 +135,75 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       .where("runs.id", "=", run.id)
       .executeTakeFirstOrThrow();
     expect(after).toEqual({ status: "queued", commandStatus: "pending" });
+  });
+
+  it("clears an ended lease, fences renewals answered after Sign out, and keeps the latest time seen", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    await ensureMainComputerRow(database);
+    const generation = await beginLeaseGeneration(database);
+    expect(generation).toBe(1);
+    const renewedAt = new Date();
+    expect(
+      await recordLeaseRenewed(database, {
+        leaseUntil: new Date(renewedAt.getTime() + hour),
+        renewedAt,
+        generation,
+      }),
+    ).toBe(true);
+    expect((await readMainComputer(database))?.clockSeenAt).toEqual(renewedAt);
+
+    // Ended: gone, not shortened, so no clock set back later finds it current.
+    await endLease(database);
+    expect((await readMainComputer(database))?.leaseUntil).toBeNull();
+
+    // Sign out: the lease ends here before the release is sent, and an answer to a renewal that
+    // was in flight is not recorded.
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + hour),
+      renewedAt: new Date(),
+      generation,
+    });
+    await releaseLeaseLocally(database);
+    expect(
+      await recordLeaseRenewed(database, {
+        leaseUntil: new Date(Date.now() + hour),
+        renewedAt: new Date(),
+        generation,
+      }),
+    ).toBe(false);
+    const released = await readMainComputer(database);
+    expect(released?.leaseUntil).toBeNull();
+    expect(mainComputerStatus(released, new Date())?.state).toBe("waiting-to-confirm");
+    // Started again after Sign in: a new generation, granted afresh.
+    const next = await beginLeaseGeneration(database);
+    expect(next).toBeGreaterThan(generation);
+    expect(
+      await recordLeaseRenewed(database, {
+        leaseUntil: new Date(Date.now() + hour),
+        renewedAt: new Date(),
+        generation: next,
+      }),
+    ).toBe(true);
+
+    // The latest time seen only moves forward.
+    const later = new Date(Date.now() + 10 * 60_000);
+    await recordClockSeen(database, later);
+    await recordClockSeen(database, new Date(later.getTime() - hour));
+    expect((await readMainComputer(database))?.clockSeenAt).toEqual(later);
+
+    // Refused for its time: the apps say to check the date and time while it waits.
+    await endLease(database);
+    await recordClockWrong(database, new Date());
+    expect(mainComputerStatus(await readMainComputer(database), new Date())).toMatchObject({
+      state: "waiting-to-confirm",
+      clockWrong: true,
+    });
+    await recordClockWrong(database, null);
+    expect(
+      mainComputerStatus(await readMainComputer(database), new Date())?.clockWrong,
+    ).toBeUndefined();
   });
 
   it("fires no schedule while the Home may not start work, and fires it once it may", async ({
