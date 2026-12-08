@@ -6,7 +6,12 @@
 /* ---- Layout: Talk and Work ---- */
 
 .workspace {
-  --place-row-height: 43px;
+  /* A place's row: a page's toolbar, at the height it has in any browser. */
+  --toolbar-height: 43px;
+  --place-row-height: var(--toolbar-height);
+  /* A tab, and the strip of them above the place: a tab under a little air. */
+  --tab-height: 34px;
+  --tab-strip-height: calc(var(--tab-height) + var(--space-2));
   /* The dock's slide: long enough to follow, short enough never to wait for. */
   --duration-dock: 200ms;
   position: relative;
@@ -174,36 +179,49 @@
 
 /* ---- The tab strip: the tabs across the top while the sidebar is put away ---- */
 
-/* The strip stands in the titlebar's height above the place, so the place's
-   rim meets the conversation's head on one line across the split. The active
-   tab is cut from the place's own sheet: it overlaps the place's top rim by
-   its last pixel and the two read as one piece. */
+/* The strip is the window's top above the place, a tab tall under a little
+   air. The active tab is cut from the place's own sheet: it overlaps the
+   place's top rim by its last pixel and the two read as one piece. */
 .workspace__middle:has(> .tab-strip) {
   flex-direction: column;
 }
 
+/* Beside the strip the conversation's head is the strip's height and its bar
+   a tab's: their names stand on one line, and the head's rule meets the
+   place's rim across the split. */
+.workspace:has(> .workspace__middle > .tab-strip) .conv-header {
+  --conv-header-height: calc(var(--sheet-gutter) + var(--tab-strip-height));
+}
+
+.workspace:has(> .workspace__middle > .tab-strip) .conv-header__bar {
+  padding-top: calc(var(--conv-header-height) - var(--tab-height));
+}
+
 .tab-strip {
-  --tab-strip-height: calc(50px - var(--sheet-gutter));
-  --tab-height: calc(var(--tab-strip-height) - var(--space-6));
+  /* Its controls are a step smaller than a tab, so none reads as one. */
+  --control-height: calc(var(--tab-height) - var(--space-6));
   --tab-control-drop: calc((var(--tab-height) - var(--control-height)) / 2);
+  --tab-radius: var(--radius-sm);
+  --tab-width: 240px;
+  --tab-close-size: 18px;
   position: relative;
   z-index: 1;
   display: flex;
   flex: none;
   align-items: flex-end;
-  gap: var(--space-4);
+  gap: var(--space-2);
   min-width: 0;
   height: var(--tab-strip-height);
   margin-bottom: -1px;
 }
 
 /* Controls stand centred on the tabs beside them. */
-.tab-strip > :is(.drawer-btn, .icon-btn, .tab-strip__all, .chat-toggle) {
+.tab-strip > :is(.drawer-btn, .icon-btn, .chat-toggle) {
   margin-bottom: var(--tab-control-drop);
 }
 
-/* The tabs, one box that holds still while they scroll inside it. An end
-   with tabs past it fades. */
+/* The tabs, one box that holds still while they scroll inside it, with room
+   at each end for the feet of a tab in front. An end with tabs past it fades. */
 .tab-strip__tabs {
   display: flex;
   flex: 0 1 auto;
@@ -211,7 +229,7 @@
   align-self: stretch;
   min-width: 0;
   margin: 0;
-  padding: 0;
+  padding: 0 var(--tab-radius);
   overflow-x: auto;
   overflow-y: hidden;
   list-style: none;
@@ -224,62 +242,64 @@
 }
 
 .tab-strip__tabs[data-fade-start] {
-  mask-image: linear-gradient(to right, transparent, #000 24px);
+  mask-image: linear-gradient(to right, transparent, var(--mask-ink) var(--space-24));
 }
 
 .tab-strip__tabs[data-fade-end] {
-  mask-image: linear-gradient(to left, transparent, #000 24px);
+  mask-image: linear-gradient(to left, transparent, var(--mask-ink) var(--space-24));
 }
 
 .tab-strip__tabs[data-fade-start][data-fade-end] {
   mask-image: linear-gradient(
     to right,
     transparent,
-    #000 24px,
-    #000 calc(100% - 24px),
+    var(--mask-ink) var(--space-24),
+    var(--mask-ink) calc(100% - var(--space-24)),
     transparent
   );
 }
 
-/* A group's chip leads its tabs, which stand in the strip as any tab does. */
-.tab-strip__group,
-.tab-strip__members {
+/* A group's chip leads its tabs in the one line of them. */
+.tab-strip__group {
   display: contents;
 }
 
 .tab-strip__chip {
   flex: none;
   max-width: 120px;
-  margin: 0 var(--space-2) calc((var(--tab-height) - 20px) / 2) var(--space-4);
   height: 20px;
+  margin: 0 var(--space-6) calc((var(--tab-height) - 20px) / 2);
   overflow: hidden;
-  padding: 0 var(--space-8);
+  padding-left: var(--space-8);
   border-radius: var(--radius-xs);
   background: var(--tab-group-color);
   color: var(--ink-on-tab-group);
   font-size: var(--text-sm);
   font-weight: var(--weight-strong);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Tabs share the width, each no wider than a name needs and never narrower
-   than one still reads; past that the strip scrolls. */
+/* Tabs share the width evenly, none wider than a browser's. As they narrow
+   they give way as a browser's do, down to a site's icon; only past that does
+   the strip scroll. Each tab is the container its own parts ask how wide it
+   is, so what it holds cannot size it: it asks for its full width itself. */
 .tab-strip__tab {
   --ring-bg: var(--ground);
   position: relative;
   display: flex;
   flex: 1 1 0;
   align-items: center;
-  gap: var(--space-4);
-  min-width: 116px;
-  max-width: 220px;
+  justify-content: center;
+  min-width: 56px;
+  max-width: var(--tab-width);
   height: var(--tab-height);
-  padding: 0 var(--space-4) 0 var(--space-10);
+  padding: 0 var(--space-8);
   border: 1px solid transparent;
   border-bottom: 0;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  color: var(--muted);
+  border-radius: var(--tab-radius) var(--tab-radius) 0 0;
+  color: var(--text-soft);
+  container: tab / inline-size;
+  contain-intrinsic-inline-size: var(--tab-width);
   transition:
     color var(--duration-fast) var(--ease-out),
     background-color var(--duration-fast) var(--ease-out);
@@ -287,44 +307,127 @@
 
 .tab-strip__tab:hover:not(.is-active) {
   --ring-bg: var(--cutout-quiet);
-  color: var(--text-soft);
+  color: var(--text);
   background-color: var(--fill-quiet);
 }
 
+/* The tab in front is the sheet itself, come up into the strip: the sheet's
+   fill, rim and lit edge, never narrower than its name and its close, and at
+   its foot the rim turns out into the sheet's own on either side. */
 .tab-strip__tab.is-active {
   --ring-bg: var(--fill-sheet);
   z-index: 1;
+  min-width: 116px;
   border-color: var(--rim-sheet);
   color: var(--text);
   background: var(--fill-sheet);
+  box-shadow: var(--edge-sheet);
+}
+
+.tab-strip__tab.is-active::before,
+.tab-strip__tab.is-active::after {
+  --foot: var(--tab-radius);
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: calc(var(--foot) + 1px);
+  height: calc(var(--foot) + 1px);
+  /* The rim's colour where it lies on the ground, opaque: a foot covers the
+     end of the tab's side and of the sheet's top, and may not add to them. */
+  background: radial-gradient(
+    circle at var(--foot-turn),
+    transparent calc(var(--foot) - 0.5px),
+    var(--cutout-selected) var(--foot),
+    var(--cutout-selected) calc(var(--foot) + 0.5px),
+    var(--fill-sheet) calc(var(--foot) + 1px)
+  );
+  pointer-events: none;
+}
+
+.tab-strip__tab.is-active::before {
+  --foot-turn: 0 0;
+  right: 100%;
+}
+
+.tab-strip__tab.is-active::after {
+  --foot-turn: 100% 0;
+  left: 100%;
 }
 
 /* A hairline between two quiet tabs. */
-.tab-strip__tab:not(.is-active, :hover) + .tab-strip__tab:not(.is-active, :hover)::before {
+.tab-strip__tab:not(.is-active, :hover, [data-motion])
+  + .tab-strip__tab:not(.is-active, :hover, [data-motion])::before {
   content: "";
   position: absolute;
-  top: 9px;
-  bottom: 9px;
+  top: var(--space-10);
+  bottom: var(--space-10);
   left: -1px;
   width: 1px;
   background-color: var(--line);
 }
 
-/* A grouped tab wears its group's colour along its foot, or its top when it
-   is the one cut into the sheet. */
+/* A group's colour runs unbroken along the foot of its tabs; the one in
+   front wears it along its top instead. */
 .tab-strip__tab--grouped:not(.is-active)::after {
   content: "";
   position: absolute;
-  right: var(--space-8);
+  right: -1px;
   bottom: 1px;
-  left: var(--space-8);
+  left: -1px;
   height: 2px;
-  border-radius: 1px;
   background: var(--tab-group-color);
 }
 
 .tab-strip__tab--grouped.is-active {
-  border-top-color: var(--tab-group-color);
+  box-shadow: inset 0 2px 0 var(--tab-group-color);
+}
+
+/* A tab opens from nothing where it stands and closes back to nothing, as a
+   browser's does: its width is the motion, and the tabs beside it give and
+   take the room as it goes. Growth, both width limits and the padding fold
+   together, so the width runs the whole way whether the tabs stand at their
+   widest or share the strip. What it holds is squeezed with it. */
+.tab-strip__tab[data-motion="arriving"] {
+  animation: tab-unfold var(--duration-med) var(--ease-out) backwards;
+}
+
+.tab-strip__tab[data-motion="leaving"] {
+  animation: tab-fold var(--duration-med) var(--ease-out) forwards;
+  pointer-events: none;
+}
+
+.tab-strip__tab[data-motion] > * {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+@keyframes tab-unfold {
+  from {
+    flex-grow: 0;
+    min-width: 0;
+    max-width: 0;
+    padding-inline: 0;
+    border-inline-width: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes tab-fold {
+  to {
+    flex-grow: 0;
+    min-width: 0;
+    max-width: 0;
+    padding-inline: 0;
+    border-inline-width: 0;
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-strip__tab[data-motion] {
+    animation: none;
+  }
 }
 
 .tab-strip__main {
@@ -350,12 +453,33 @@
   height: 14px;
 }
 
+/* A long name fades out at the tab's edge instead of ending in an ellipsis,
+   as the sidebar's rows do. The name fills the tab, so a short one never
+   reaches the fade. */
+.tab-strip__title,
+.tab-strip__chip-name {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, var(--mask-ink) calc(100% - var(--fade)), transparent);
+}
+
 .tab-strip__title {
+  --fade: var(--space-20);
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+/* The chip's own inset is the fade's width, so a name that fits is whole. */
+.tab-strip__chip-name {
+  --fade: var(--space-8);
+  padding-right: var(--fade);
+}
+
+/* A profile's badge stays clear of the name beside it. */
+.tab-strip .pbadge {
+  right: -4px;
+  bottom: -4px;
 }
 
 .tab-strip__tab.is-unavailable .tab-strip__main {
@@ -364,23 +488,42 @@
 
 .tab-strip__marks {
   flex: none;
+  margin-left: var(--space-4);
 }
 
-/* The close shows on the tab in front, and on a tab pointed at. */
+/* The close takes no room until the tab is pointed at, focused or in front,
+   so the name runs to the tab's edge; it opens in place and the name's fade
+   moves with it, as a sidebar row's action does. Without hover there is
+   nothing to reveal it, so it stays open. */
 .tab-strip__close {
   display: grid;
   flex: none;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 0;
+  height: var(--tab-close-size);
+  margin-left: 0;
+  overflow: hidden;
   border-radius: var(--radius-xs);
   color: var(--muted);
   opacity: 0;
-  transition: opacity var(--duration-fast) var(--ease-out);
+  transition:
+    width var(--duration-fast) var(--ease-out),
+    margin-left var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
 }
 
 .tab-strip__tab:is(:hover, :focus-within, .is-active) .tab-strip__close {
+  width: var(--tab-close-size);
+  margin-left: var(--space-4);
   opacity: 1;
+}
+
+@media (hover: none) {
+  .tab-strip__close {
+    width: var(--tab-close-size);
+    margin-left: var(--space-4);
+    opacity: 1;
+  }
 }
 
 .tab-strip__close:hover {
@@ -389,11 +532,32 @@
 }
 
 .tab-strip__close svg {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
 }
 
-.tab-strip__new.icon-btn {
+/* What gives way as a tab narrows, in a browser's order: first its close
+   (the wheel button and its menu still close it), then its name. Its site and
+   the agents in it stay. The tab in front never narrows this far. The widths
+   are of what a tab holds, inside its padding. */
+@container tab (width < 94px) {
+  .tab-strip__close {
+    display: none;
+  }
+}
+
+@container tab (width < 58px) {
+  .tab-strip__title {
+    display: none;
+  }
+
+  .tab-strip__main {
+    flex: none;
+  }
+}
+
+.tab-strip__new.icon-btn,
+.tab-strip__all.icon-btn {
   flex: none;
 }
 
@@ -402,39 +566,21 @@
   height: 16px;
 }
 
-/* Always some titlebar left to move the window by. */
-.tab-strip__drag {
-  flex: 1 0 36px;
-  align-self: stretch;
-  min-width: 36px;
+.tab-strip__all.icon-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
-.tab-strip__all {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-4);
-  height: var(--control-height);
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-sm);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-  transition:
-    color var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out);
-}
-
-.tab-strip__all:hover,
 .tab-strip__all[aria-expanded="true"] {
   color: var(--text);
   background-color: var(--fill-quiet);
 }
 
-.tab-strip__all svg {
-  width: 12px;
-  height: 12px;
+/* Always some titlebar left to move the window by. */
+.tab-strip__drag {
+  flex: 1 0 36px;
+  align-self: stretch;
+  min-width: 36px;
 }
 
 .all-tabs__row {
@@ -459,11 +605,15 @@
   height: 12px;
 }
 
+/* A finger's targets keep a finger's size. */
 @media (any-pointer: coarse) {
-  .tab-strip__close {
-    width: var(--control-height);
-    height: var(--control-height);
-    opacity: 1;
+  .workspace {
+    --tab-height: var(--touch-target);
+  }
+
+  .tab-strip {
+    --control-height: var(--touch-target);
+    --tab-close-size: calc(var(--tab-height) - var(--space-6));
   }
 }
 
@@ -3578,8 +3728,6 @@ button.start-apps__row--away:focus-visible {
 
   .workspace--phone-stage .workspace__middle {
     flex: 1 1 auto;
-    /* A phone's place fills the screen edge to edge, over voice.css's reserve. */
-    padding: 0;
   }
 
   .workspace--phone-stage .place {

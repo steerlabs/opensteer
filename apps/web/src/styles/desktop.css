@@ -14,8 +14,11 @@ html.electron-shell {
   --desktop-titlebar-trailing-inset: 0px;
 }
 
+/* A Mac's window controls: the room they take, and the line their centres
+   stand on (`trafficLightPosition` in the desktop's window options). */
 html.electron-shell.electron-shell--macos {
   --desktop-titlebar-leading-inset: 76px;
+  --desktop-window-controls-center: 25px;
 }
 
 html.electron-shell.window-controls-overlay {
@@ -144,6 +147,16 @@ html.electron-shell .workspace--dock-closed .place .surface-row {
    the two meet at one height across the split. */
 html.electron-shell .workspace {
   --place-row-height: calc(var(--desktop-titlebar-height) - 5px);
+  /* The window's own controls overlay the titlebar's whole height: the strip keeps it. */
+  --tab-strip-height: calc(var(--desktop-titlebar-height) - var(--sheet-gutter));
+}
+
+/* A Mac's controls only stand in the titlebar: the strip is as short as a tab
+   whose centre is on their line. */
+html.electron-shell--macos .workspace {
+  --tab-strip-height: calc(
+    var(--desktop-window-controls-center) + var(--tab-height) / 2 - var(--sheet-gutter)
+  );
 }
 
 html.electron-shell .place .surface-row {
@@ -154,9 +167,9 @@ html.electron-shell .place .surface-row {
 /* The tab strip is the titlebar while the sidebar is put away: its gaps move
    the window; the tabs are one hole that holds still while they scroll, and
    every control is its own. It clears the window's own controls at both ends,
-   and the place's bar under it no longer has to. */
+   and the place's bar under it no longer has to: that bar is a page's toolbar
+   again, at a toolbar's height. */
 html.electron-shell .tab-strip {
-  --tab-strip-height: calc(var(--desktop-titlebar-height) - var(--sheet-gutter));
   padding-left: var(--desktop-pane-leading-inset);
   app-region: drag;
   user-select: none;
@@ -171,7 +184,12 @@ html.electron-shell .tab-strip__tabs {
   app-region: no-drag;
 }
 
+html.electron-shell .workspace__middle:has(> .tab-strip) {
+  --place-row-height: var(--toolbar-height);
+}
+
 html.electron-shell .workspace__middle:has(> .tab-strip) .place .surface-row {
+  min-height: var(--place-row-height);
   padding-left: var(--space-10);
   padding-right: var(--space-8);
 }
