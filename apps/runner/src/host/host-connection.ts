@@ -550,8 +550,9 @@ export class ReconnectingHostConnection {
     let failures = 0;
     let reportedUnenrollable = false;
     while (!signal.aborted) {
+      const session: { servedMs?: number } = {};
       try {
-        await this.#connectOnce(signal);
+        await this.#connectOnce(signal, session);
         failures = 0;
         reportedUnenrollable = false;
       } catch (error) {
@@ -570,6 +571,17 @@ export class ReconnectingHostConnection {
           return;
         }
         if (!this.#reconnectForEngines && !this.#wakeReconnect) {
+          // A connection that authenticated and then served for a whole
+          // reconnect ceiling ended the outage before it, so the disconnect
+          // that ends it is the first failure of a new one. One the Host drops
+          // sooner still counts on: a Host that keeps accepting and dropping,
+          // or two Runners holding one identity and superseding each other,
+          // must not turn into a tight loop.
+          if (
+            session.servedMs !== undefined &&
+            session.servedMs >= this.#reconnectCeiling(failures)
+          )
+            failures = 0;
           failures += 1;
           // Without a credential no amount of retrying can succeed, so say once
           // what would fix it rather than repeating the same failure every few
@@ -599,15 +611,7 @@ export class ReconnectingHostConnection {
         failures = 0;
         continue;
       }
-      const ceiling = this.#unenrollable()
-        ? unenrollableReconnectDelayMs
-        : Math.min(
-            (this.#agents?.runtime.attachInventory().length ?? 0) > 0 ||
-              (this.#agents?.runtime.attachFiringInventory().length ?? 0) > 0
-              ? reconnectDelayHoldingRunsMs
-              : maximumReconnectDelayMs,
-            500 * 2 ** Math.min(failures, 6),
-          );
+      const ceiling = this.#reconnectCeiling(failures);
       const sleep = new AbortController();
       this.#reconnectSleep = sleep;
       try {
@@ -623,6 +627,18 @@ export class ReconnectingHostConnection {
         failures = 0;
       }
     }
+  }
+
+  /** The longest a reconnect waits after this many failures in a row. */
+  #reconnectCeiling(failures: number): number {
+    if (this.#unenrollable()) return unenrollableReconnectDelayMs;
+    const holdingRuns =
+      (this.#agents?.runtime.attachInventory().length ?? 0) > 0 ||
+      (this.#agents?.runtime.attachFiringInventory().length ?? 0) > 0;
+    return Math.min(
+      holdingRuns ? reconnectDelayHoldingRunsMs : maximumReconnectDelayMs,
+      500 * 2 ** Math.min(failures, 6),
+    );
   }
 
   /** True when no credential is held and the persisted identity cannot be used. */
@@ -743,7 +759,8 @@ export class ReconnectingHostConnection {
     advertised.socket.close(1000, "Runner engines changed");
   }
 
-  async #connectOnce(signal: AbortSignal): Promise<void> {
+  /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
+  async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
       handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
@@ -799,6 +816,7 @@ export class ReconnectingHostConnection {
     socket.once("error", onError);
 
     let sink: CausallyOrderedRunnerSink | undefined;
+    let authenticatedAt: number | undefined;
     try {
       await waitForOpen(socket, signal);
       const iterator = inbox[Symbol.asyncIterator]();
@@ -808,6 +826,7 @@ export class ReconnectingHostConnection {
         signal,
       );
       this.#authenticatedSocket = socket;
+      authenticatedAt = performance.now();
       sink = new CausallyOrderedRunnerSink(
         new WebSocketMessageSink(socket, this.#fence),
         (runId) => this.#refreshRunCredentials(socket, runId),
@@ -867,6 +886,7 @@ export class ReconnectingHostConnection {
       if (socket.readyState < WebSocket.CLOSING) socket.close(1008, "Runner connection failed");
       throw closeCode === revokedIdentityCloseCode ? new RunnerIdentityRevokedError() : error;
     } finally {
+      if (authenticatedAt !== undefined) session.servedMs = performance.now() - authenticatedAt;
       connectionLifetime.abort(new Error("Host connection stopped"));
       signal.removeEventListener("abort", abort);
       inbox.close();
