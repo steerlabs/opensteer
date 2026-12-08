@@ -223,27 +223,41 @@ integration("computer apps", () => {
       host.ownerId,
     );
     if (!readRequest) throw new Error("The read access Request was not created");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        idempotencyKey: "messages-read-access",
-        requestId: readRequest.request.id,
-        expectedRevision: (await host.store.requests.revision(readRequest.request.id))!,
-        response: {
-          kind: "external",
-          value: {
-            access: "read",
-            alias: "Messages on Studio Mac",
-            connectionId: enabled.connection.id,
-            decision: "fulfilled",
-            isDefault: true,
+    const allowRead = async (key: string) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          idempotencyKey: key,
+          requestId: readRequest.request.id,
+          expectedRevision: (await host.store.requests.revision(readRequest.request.id))!,
+          response: {
+            kind: "external",
+            value: {
+              access: "read",
+              alias: "Messages on Studio Mac",
+              connectionId: enabled.connection.id,
+              decision: "fulfilled",
+              isDefault: true,
+            },
           },
+          type: "request.respond",
         },
-        type: "request.respond",
-      },
-      { headers: host.ownerHeaders },
-    );
+        { headers: host.ownerHeaders },
+      );
+    // Allowing makes a standing grant: from a sign-in long ago with no device to prompt, the person
+    // is asked to confirm it's them, nothing is granted and the card still waits.
+    await host.store.database
+      .updateTable("authSessions")
+      .set({ signedInAt: new Date(Date.now() - 60 * 60_000) })
+      .where("userId", "=", host.ownerId)
+      .execute();
+    await expect(allowRead("messages-read-access-absent")).rejects.toThrow(/presence-required/u);
+    await expect(host.store.requests.get(readRequest.request.id)).resolves.toMatchObject({
+      status: "pending",
+    });
+    await ownerSignedInMomentsAgo(host);
+    await allowRead("messages-read-access");
     await expect(held.result).resolves.toMatchObject({ status: "fulfilled" });
     const messagesNamespace = localNamespace(
       "messages-studio-mac",

@@ -134,6 +134,8 @@ export function presenceReason(
     case "integration.computer.setup.respond":
     case "integration.computer.setup.set":
     case "integration.grant.create":
+    // Answering a Request asks only when allowing an agent's ask for an app's data.
+    case "request.respond":
       return "let agents use an app";
     case "plugins.access.set":
       return "let agents do more with a plugin";

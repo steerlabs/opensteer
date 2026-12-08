@@ -1,6 +1,7 @@
 import { projectMachines } from "../../runtime/machines.js";
 import {
   deviceAccessStates,
+  deviceSwitchAdmits,
   grantedDeviceApprovals,
   type PersonalEnvironmentRecord,
 } from "@opensteer/database";
@@ -292,7 +293,12 @@ export class AdministrationToolHandlers {
           // A selected grant learns only that a granted Device exists and whether it is
           // reachable: nothing of its other apps, drivers, switches, shells or capabilities.
           if (grantedDevices) {
-            const display = grantedPhones.has(device.id) ? summary?.phoneDisplay : null;
+            // "Let agents use" off, read as every tool's admission reads it: the device is still
+            // listed, so the agent can say the person may turn it on, but it is named and said to
+            // be off, with nothing it reports now (memory, load, power, running tasks, screen).
+            const agentsMayUse = deviceSwitchAdmits(device.accessPolicy, "use");
+            const display =
+              agentsMayUse && grantedPhones.has(device.id) ? summary?.phoneDisplay : null;
             const phoneDisplay =
               display &&
               lentPhoneDisplay(display, (runnerId) =>
@@ -305,6 +311,7 @@ export class AdministrationToolHandlers {
                 ),
               );
             const holdsDevice =
+              agentsMayUse &&
               self !== undefined &&
               selectedLent !== null &&
               agentGrantAllows(selectedLent.grant, { kind: "shell", deviceId: device.id }, "read");
@@ -328,7 +335,7 @@ export class AdministrationToolHandlers {
               access: {
                 browser: "unsupported" as const,
                 files: "unsupported" as const,
-                apps: "enabled" as const,
+                apps: agentsMayUse ? ("enabled" as const) : ("disabled" as const),
               },
               sessions: [],
             };

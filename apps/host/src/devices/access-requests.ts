@@ -171,6 +171,11 @@ export class AccessRequests {
     readonly resolvedBy: UserId;
     readonly settlementSessionId?: string;
     readonly response: RequestResponse;
+    /**
+     * The person present confirms an approval that makes or raises a standing grant, asked by the
+     * grant writer under its lock; refused, nothing is written and the Request still waits.
+     */
+    readonly widens?: () => Promise<void>;
   }): Promise<{
     readonly grant: IntegrationGrant | null;
     readonly installation: IntegrationInstallation | null;
@@ -244,6 +249,7 @@ export class AccessRequests {
         resolvedBy: input.resolvedBy,
         ...settlement,
         response,
+        ...(input.widens ? { widens: input.widens } : {}),
       });
     };
     if (

@@ -1387,11 +1387,73 @@ it("refuses to fold a screen-only row set up again while another iPhone is plugg
   });
 });
 
+it("refuses to set up a screen-only row again with a different iPhone, nothing folding", async () => {
+  const driver = await mac();
+  // Screen-only row A, of the iPhone whose identity is 1, approved and granted to an agent.
+  const a = await screenAttach(driver, { kind: "new", name: "Phone A screen" }, udidHash(1));
+  const approvalA = await approveScreen(a.deviceId);
+  const grantOfA = phoneScreenGrant(approvalA, a.deviceId);
+  const readGrant = await screenAgent([grantOfA]);
+  // Its driver detaches.
+  const detached = await store.detachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    idempotencyKey: randomUUID(),
+    deviceId: a.deviceId,
+    expectedGeneration: a.generation,
+  });
+  // "Set up again" on A with iPhone B plugged in; B has no row of its own, so nothing folds.
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: driver.runnerId,
+      driverConnectionGeneration: driver.generation,
+      negotiatedScreenDrivers: 1,
+      idempotencyKey: randomUUID(),
+      identityHash: udidHash(2),
+      target: { kind: "existing", deviceId: a.deviceId, expectedGeneration: detached.generation },
+    }),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: "A different iPhone is connected. Plug in Phone A screen to set up its screen.",
+  });
+  expect(await store.getDevice(a.deviceId)).toMatchObject({
+    screenIdentityHash: udidHash(1),
+    removedAt: null,
+  });
+  expect(await readGrant()).toEqual({
+    grant: { scope: "selected", resources: [grantOfA] },
+    grantRevision: 1,
+  });
+  // The same iPhone sets it up again.
+  expect(
+    await store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: driver.runnerId,
+      driverConnectionGeneration: driver.generation,
+      negotiatedScreenDrivers: 1,
+      idempotencyKey: randomUUID(),
+      identityHash: udidHash(1),
+      target: { kind: "existing", deviceId: a.deviceId, expectedGeneration: detached.generation },
+    }),
+  ).toEqual({ deviceId: a.deviceId, generation: detached.generation + 1 });
+});
+
 it("a fold never lets a grant reach more of the iPhone's screen than the folded approval gave", async () => {
   const driver = await mac();
+  const switchOn = (deviceId: ReturnType<typeof DeviceIdSchema.parse>, on: boolean) =>
+    db
+      .updateTable("devices")
+      .set({
+        accessPolicy: jsonValue({ ...machineAccessPolicyDefault, use: on, apps: true }) as never,
+      })
+      .where("id", "=", deviceId)
+      .execute();
   const fold = async (
     n: number,
-    from: { access: "read" | "read-write"; blocked?: boolean },
+    from: { access: "read" | "read-write"; blocked?: boolean; off?: boolean },
     into: "read" | "read-write",
   ) => {
     // The iPhone's own row with a screen set up by an older Mac app (no identity) and approved.
@@ -1418,6 +1480,10 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
       })
       .where("id", "=", fromApproval)
       .execute();
+    // "Let agents use" with its Screen allowed is on for the phone, and for the screen-only row
+    // unless the person turned it off there.
+    await switchOn(phone, true);
+    await switchOn(screenOnly.deviceId, !from.off);
     const readGrant = await screenAgent([phoneScreenGrant(fromApproval, screenOnly.deviceId)]);
     expect(await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(n))).toEqual({
       deviceId: phone,
@@ -1435,6 +1501,13 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
   // A blocked approval gave nothing; it never becomes a usable one.
   const blocked = await fold(4, { access: "read-write", blocked: true }, "read");
   expect(await blocked.readGrant()).toEqual({
+    grant: { scope: "selected", resources: [] },
+    grantRevision: 2,
+  });
+  // "Let agents use" off on the screen-only row gave nothing: the same level on a phone whose
+  // switch is on would give the agent the screen again, so the agent asks again.
+  const switchedOff = await fold(6, { access: "read", off: true }, "read");
+  expect(await switchedOff.readGrant()).toEqual({
     grant: { scope: "selected", resources: [] },
     grantRevision: 2,
   });

@@ -37,7 +37,13 @@ describe("a phone screen as a selected grant reads it", () => {
 
   it("opensteer_state's device view projects the screen the same way", () => {
     const view = lentMachineView(
-      { id: "dev_phone", name: "iPhone", kind: "phone", phoneDisplay: display },
+      {
+        id: "dev_phone",
+        name: "iPhone",
+        kind: "phone",
+        access: { policy: { use: true, apps: true, reach: "nobody" } },
+        phoneDisplay: display,
+      },
       [
         {
           definitionId: "iphone-screen",
@@ -53,5 +59,43 @@ describe("a phone screen as a selected grant reads it", () => {
     );
     expect(view.phoneDisplay).toEqual(lentPhoneDisplay(display, lent));
     expect(JSON.stringify(view)).not.toContain("Hidden Mac");
+  });
+});
+
+describe('a device whose "Let agents use" is off, as a selected grant reads it', () => {
+  const mac = (use: boolean) => ({
+    id: "dev_mac",
+    name: "Studio Mac",
+    kind: "computer",
+    status: "online",
+    access: { policy: { use, apps: true, reach: "nobody" } },
+    apps: [{ definitionId: "apple-messages" }],
+    live: { memory: { usedBytes: 1, totalBytes: 2 }, runningTasks: 3, power: { onBattery: true } },
+    computerUse: { state: "ready" },
+  });
+  const held = [
+    {
+      definitionId: "apple-messages",
+      target: { kind: "plugin", target: { kind: "device-account" } },
+    },
+  ] as never;
+  it("is named and said to be off, with no live facts and nothing a task could use", () => {
+    expect(
+      lentMachineView(mac(false), held, { holdsDevice: true, canRunTasks: true, lentRunner: lent }),
+    ).toEqual({
+      id: "dev_mac",
+      name: "Studio Mac",
+      kind: "computer",
+      status: "online",
+      access: { policy: { use: false, apps: true } },
+    });
+  });
+  it("switched on, a device held whole still says its live facts", () => {
+    const view = lentMachineView(mac(true), held, {
+      holdsDevice: true,
+      canRunTasks: true,
+      lentRunner: lent,
+    });
+    expect(view).toMatchObject({ live: mac(true).live, canRunTasks: true });
   });
 });
