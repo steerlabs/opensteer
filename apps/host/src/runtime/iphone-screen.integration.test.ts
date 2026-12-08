@@ -881,7 +881,7 @@ integration("iPhone screen routing on an authenticated Mac", () => {
         },
         { headers: host.ownerHeaders },
       ),
-    ).rejects.toThrow(/already-paired Mac/i);
+    ).rejects.toThrow(/Mac this iPhone already works with/i);
 
     // Mac A emits device-status with its identityHash -> Host backfills screen_identity_hash in DB.
     await macA.port.status(first.deviceId, { state: "ready", reason: null }, 1, 1, "wifi", hashA);

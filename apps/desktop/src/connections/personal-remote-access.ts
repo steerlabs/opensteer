@@ -475,6 +475,8 @@ function emptyStatus(): DesktopPersonalRemoteAccessStatus {
 }
 
 function publicError(error: unknown): string {
-  const value = error instanceof Error ? error.message : "Personal remote access failed.";
-  return value.replace(/[\r\n]+/gu, " ").slice(0, 1_000) || "Personal remote access failed.";
+  const value = error instanceof Error ? error.message : "Couldn’t finish this change. Try again.";
+  return (
+    value.replace(/[\r\n]+/gu, " ").slice(0, 1_000) || "Couldn’t finish this change. Try again."
+  );
 }

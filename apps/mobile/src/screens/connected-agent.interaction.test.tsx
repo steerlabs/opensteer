@@ -675,7 +675,7 @@ describe("a chat on the phone", () => {
     expect(row("chat-speakers", "speakers")).toMatchObject({
       label: "You, as “Tim”",
       detail:
-        "Only messages you send as “Tim” give this agent work. To use another account, link it on Messaging: the new one replaces this one.",
+        "Only messages you send as “Tim” give this agent work. To use another account, add it on Messaging: the new one replaces this one.",
     });
     expect(section("chat-speakers")?.footer?.text).toBe(
       "This is chosen when the chat is added and can’t be changed. To change it, disconnect this chat and add it again.",
@@ -949,9 +949,9 @@ describe("a chat on the phone", () => {
   it("says who can give a chat work when nobody is linked as you yet", async () => {
     await open(chat(4), chats());
     expect(row("chat-speakers", "speakers")).toMatchObject({
-      label: "You, once you link your account",
+      label: "You, once you add your account",
       detail:
-        "No Slack account is linked as you yet. Link yours on Messaging; until then, nothing sent here gives this agent work.",
+        "Opensteer doesn’t know which Slack account is yours yet. Add yours on Messaging; until then, nothing sent here gives this agent work.",
     });
   });
 

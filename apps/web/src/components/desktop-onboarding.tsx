@@ -50,7 +50,7 @@ export function DesktopPersonalLoadFailure({
         {accountAvailable ? (
           <OptionRow
             as="button"
-            detail="Open another computer or server while this one is unavailable."
+            detail="Open Opensteer on another computer while this one is unavailable."
             framed
             leading={
               <span className="option-row__glyph">
@@ -93,7 +93,7 @@ export function DesktopVerifiedDeployment({
   return (
     <OnboardingCard
       bare
-      description="Opensteer verified this server’s identity. Continue with the sign-in its owner set up."
+      description="Opensteer checked that this is the computer it says it is. Continue with the sign-in its owner set up."
       eyebrow="Server"
       live
       title={deployment.name}

@@ -271,7 +271,7 @@ export function agentHomeName(snapshot: Pick<HostSnapshot, "machines" | "identit
   return (
     snapshot.machines.find((machine) => hostsDeployment(machine))?.name ??
     snapshot.identityConfig?.deployment.name ??
-    "your Home"
+    "your Opensteer"
   );
 }
 

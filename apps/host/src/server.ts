@@ -1900,7 +1900,10 @@ export async function createHostServer(
     "problems.get": async (_input, context) => {
       requireRpcSession(context);
       if (!dependencies.problems)
-        throw new OpensteerError({ code: "not_found", message: "This Home has no problem view" });
+        throw new OpensteerError({
+          code: "not_found",
+          message: "This Opensteer has no problem report",
+        });
       return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
     },
     "machines.list": async (_input, context) => {
@@ -2371,7 +2374,7 @@ export async function createHostServer(
         if (!dependencies.agentOperations)
           throw new OpensteerError({
             code: "conflict",
-            message: "Connected agents' direct work is unavailable on this Home.",
+            message: "Connected agents can’t work directly in this Opensteer.",
           });
         const result = await dependencies.agentOperations.stopSession({
           ownerUserId: userId,
@@ -2415,7 +2418,7 @@ export async function createHostServer(
               if (!dependencies.agentOperations)
                 throw new OpensteerError({
                   code: "conflict",
-                  message: "Connected agents' direct work is unavailable on this Home.",
+                  message: "Connected agents can’t work directly in this Opensteer.",
                 });
               await dependencies.agentOperations.respond(input);
               return;
@@ -2635,7 +2638,8 @@ export async function createHostServer(
         if (!installation) {
           throw new OpensteerError({
             code: "conflict",
-            message: "This Runner does not support installed AI engine updates",
+            message:
+              "Opensteer on that computer can’t update this AI engine yet. Update Opensteer there first",
           });
         }
         if (installation.update === "manual") {
@@ -2714,7 +2718,8 @@ export async function createHostServer(
         if (!install) {
           throw new OpensteerError({
             code: "conflict",
-            message: "This Runner does not offer in-place installation for this AI engine",
+            message:
+              "Opensteer on that computer can’t install this AI engine itself yet. Update Opensteer there first",
           });
         }
         if (install.status === "manual") {
@@ -3037,7 +3042,7 @@ export async function createHostServer(
         if (!service)
           throw new OpensteerError({
             code: "not_found",
-            message: "Opensteer Account linking is unavailable",
+            message: "Signing in to an Opensteer account isn’t available here",
           });
         // The Mac app's two steps, or both at once as the person's other apps send it.
         if (command.step === "revoke-sessions")
@@ -3055,7 +3060,7 @@ export async function createHostServer(
         if (!service)
           throw new OpensteerError({
             code: "not_found",
-            message: "Opensteer Account linking is unavailable",
+            message: "Signing in to an Opensteer account isn’t available here",
           });
         const caller = { session };
         if (command.type === "personal.accountLink.approve")
@@ -3309,7 +3314,7 @@ export async function createHostServer(
       if (!service)
         throw new OpensteerError({
           code: "not_found",
-          message: "Opensteer Account linking is unavailable",
+          message: "Signing in to an Opensteer account isn’t available here",
         });
       return rpcSuccess(await service.accountLinkStatus(context.session!));
     },

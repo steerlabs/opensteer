@@ -495,11 +495,11 @@ export class AgentSessionService {
     for (const attempt of this.#running.values())
       if (attempt.pooled)
         attempt.controller.abort(
-          new OpensteerError({ code: "conflict", message: "The Home stopped." }),
+          new OpensteerError({ code: "conflict", message: "Opensteer stopped." }),
         );
     for (const [id, entry] of this.#sessions) {
       entry.controller.abort(
-        new OpensteerError({ code: "conflict", message: "The Home stopped." }),
+        new OpensteerError({ code: "conflict", message: "Opensteer stopped." }),
       );
       this.#sessions.delete(id);
     }

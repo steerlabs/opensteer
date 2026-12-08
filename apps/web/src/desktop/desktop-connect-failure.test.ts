@@ -6,10 +6,12 @@ describe("adding an Opensteer by address on desktop", () => {
     expect(
       desktopConnectFailure(
         new Error(
-          "Error invoking remote method 'opensteer.desktop.access.connect-private': Error: This Opensteer has no owner yet. Open the setup link from your server to claim it.",
+          "Error invoking remote method 'opensteer.desktop.access.connect-private': Error: This Opensteer has no owner yet. Open the setup address shown where it was installed to claim it.",
         ),
       ),
-    ).toBe("This Opensteer has no owner yet. Open the setup link from your server to claim it.");
+    ).toBe(
+      "This Opensteer has no owner yet. Open the setup address shown where it was installed to claim it.",
+    );
     expect(desktopConnectFailure(new Error("That address needs https."))).toBe(
       "That address needs https.",
     );

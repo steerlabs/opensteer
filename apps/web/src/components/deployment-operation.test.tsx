@@ -36,7 +36,7 @@ describe("the one foreground operation", () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain("The Account link records disagree.");
     expect(html).toContain("Try again");
-    expect(html).toContain("Repair account link");
+    expect(html).toContain("Repair sign-in");
     expect(html).toContain("notice--error");
   });
 

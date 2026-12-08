@@ -138,11 +138,11 @@ const maxLogTailDetailChars = 240;
  */
 const maxRestartAttempts = 5;
 
-const notEnrolledDetail = "This Mac is not in this Deployment.";
+const notEnrolledDetail = "This Mac isn’t one of this Opensteer’s devices.";
 const neverEnrolledDetail = "This Mac isn’t connected to this Opensteer yet.";
-const revokedDetail = "This Mac was removed from this Deployment.";
+const revokedDetail = "This Mac was removed from this Opensteer’s devices.";
 const stoppedDetail = "This device connection is stopped on this Mac.";
-const removedBeforeConnectedMessage = "This Mac left the Deployment before its Runner connected.";
+const removedBeforeConnectedMessage = "This Mac was removed before it finished connecting.";
 const stillRunningMessage =
   "The Runner on this Mac is still running, so nothing was deleted. Try again in a moment.";
 
@@ -604,7 +604,7 @@ export class LocalRunnerService {
       )
         throw new Error("Resume this Mac's sign-in before setting it up.");
       if (!hostFollows(current, target))
-        throw new Error("This Deployment's Host identity changed.");
+        throw new Error("This Opensteer changed. Add this Mac again.");
       const identity = await new FileRunnerIdentityStore({
         dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
       }).loadOrCreate();
@@ -733,7 +733,7 @@ export class LocalRunnerService {
     await this.#finishLegacyLeaves(parsed.deploymentId);
     const membership = (await readMemberships(this.#preferencePath)).runners[parsed.deploymentId];
     if (this.#fenced.has(parsed.deploymentId) || (membership && membership.state !== "active"))
-      throw new Error("This Mac was removed. Choose Connect again before joining this Deployment.");
+      throw new Error("This Mac was removed. Add it again to use it with this Opensteer.");
     this.#cancelRestart(parsed.deploymentId);
     const slot = this.#slot(parsed.deploymentId);
     const intentGeneration = this.#enableIntent(slot);
@@ -750,7 +750,7 @@ export class LocalRunnerService {
       )
         throw new Error("This enrollment does not belong to the prepared setup attempt.");
       if (!hostFollows(membership, target))
-        throw new Error("This Deployment's Host identity changed. Connect this Mac again.");
+        throw new Error("This Opensteer changed. Add this Mac again.");
       slot.waiting = false;
       this.#assertCurrentIntent(slot, intentGeneration);
       // Membership is durable before the worker exists. A crash between the
@@ -1112,12 +1112,12 @@ export class LocalRunnerService {
     const slot = this.#slot(deploymentId);
     const generation = slot.intentGeneration;
     if (this.#fenced.has(deploymentId) || membership?.state !== "active" || !membership.runnerId)
-      throw new Error("This Mac is not an active device in this Deployment.");
+      throw new Error("This Mac isn’t one of this Opensteer’s devices right now.");
     const runnerId = membership.runnerId;
     await this.assertSessionAllowed(deploymentId);
     const target = await this.#targets.resolve(deploymentId);
     if (!hostFollows(membership, target))
-      throw new Error("This Deployment's Host identity changed. Connect this Mac again.");
+      throw new Error("This Opensteer changed. Add this Mac again.");
     const host = this.#hostApi(deploymentId, target.hostUrl);
     const session = hostApiData(await host["sessions.list"]({})).sessions.find(
       (candidate) => candidate.current,
@@ -1296,7 +1296,7 @@ export class LocalRunnerService {
     if (row?.state === "removed")
       slot.detail = row.legacyLeaves.length
         ? "Signed out here. This older Host still needs removal confirmed after you sign in again."
-        : "This Mac has left this Deployment.";
+        : "This Mac is no longer one of this Opensteer’s devices.";
   }
 
   async #prepareLeave(deploymentId: DeploymentId): Promise<void> {
@@ -1310,7 +1310,7 @@ export class LocalRunnerService {
         /* The saved authority still owns offline leave. */
       }
       if (target && !hostFollows(stored, target))
-        throw new Error("This Deployment's Host identity changed.");
+        throw new Error("This Opensteer changed. Add this Mac again.");
       const current = target
         ? {
             ...(stored ?? membershipIntent(await this.#computerName())),
@@ -1553,7 +1553,7 @@ export class LocalRunnerService {
   async retryDeviceConnection(input: { deploymentId: string }): Promise<void> {
     const id = DeploymentIdSchema.parse(input.deploymentId);
     const row = (await readMemberships(this.#preferencePath)).runners[id];
-    if (row?.state !== "active") throw new Error("This Mac is not connected to this Deployment.");
+    if (row?.state !== "active") throw new Error("This Mac isn’t connected to this Opensteer.");
     const slot = this.#slot(id);
     if (!row.confirmingSession && slot.child && slot.state !== "failed") {
       this.#postWake(slot.child);
@@ -1592,7 +1592,7 @@ export class LocalRunnerService {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     if (this.#fenced.has(deploymentId) || (row && row.state !== "active"))
-      throw new Error("This Mac was removed. Choose Connect again to reconnect.");
+      throw new Error("This Mac was removed. Add it again to use it with this Opensteer.");
     assertDeviceSessionAllowed(
       row
         ? {
@@ -1818,7 +1818,7 @@ export class LocalRunnerService {
           if (error instanceof LocalRunnerDeploymentUnavailableError) {
             this.#cancelRestart(deploymentId);
             slot.waiting = true;
-            slot.detail = "Waiting for this Deployment's verified route.";
+            slot.detail = "Waiting for this Opensteer to be reachable.";
             slot.state = "disabled";
           } else {
             slot.detail = safeDetail(error);
@@ -1832,7 +1832,7 @@ export class LocalRunnerService {
           this.#disableIntent(slot);
           await this.#stop(slot);
           slot.state = "failed";
-          slot.detail = "This Deployment's Host identity changed. Connect this Mac again.";
+          slot.detail = "This Opensteer changed. Add this Mac again.";
           this.#emit();
           return;
         }
@@ -1940,7 +1940,7 @@ export class LocalRunnerService {
     this.#assertCurrentIntent(slot, intentGeneration);
     if (!(await this.#targets.isCurrent(target))) {
       slot.state = "failed";
-      slot.detail = "The deployment route changed before this computer could connect.";
+      slot.detail = "Opensteer’s address changed before this computer could connect.";
       throw new Error(slot.detail);
     }
     this.#assertCurrentIntent(slot, intentGeneration);

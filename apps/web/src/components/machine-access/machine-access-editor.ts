@@ -46,7 +46,7 @@ export function machineReachOptions(input: {
   }
   if (input.ownership === "deployment") {
     options.push({
-      detail: "Agents working for anyone in this deployment.",
+      detail: "Agents working for anyone who uses this Opensteer.",
       label: `Everyone in ${input.deploymentName}`,
       reach: "deployment",
     });
@@ -307,7 +307,7 @@ export function machineAccessEndReasonLabel(reason: ShellCloseReason): string {
     case "machine-disconnected":
       return "the computer went away";
     case "host-shutdown":
-      return "the deployment restarted";
+      return "Opensteer restarted";
     case "protocol-error":
       return "the connection broke";
     case "idle-timeout":

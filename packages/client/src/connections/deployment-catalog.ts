@@ -229,8 +229,8 @@ export class HostVersionMismatchError extends ClientOperationError {
   constructor(code: Exclude<HostApiCompatibility, "compatible">) {
     super(
       code === "host-too-old"
-        ? "This deployment speaks an older Opensteer protocol than this app."
-        : "This deployment speaks a newer Opensteer protocol than this app.",
+        ? "This Opensteer is older than this app. Update Opensteer on its computer."
+        : "This Opensteer is newer than this app. Update this app.",
       "blocked",
       { code, reason: code, retryable: false, provenance: "protocol", kind: "session" },
     );

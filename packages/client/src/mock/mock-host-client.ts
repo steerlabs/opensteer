@@ -4732,9 +4732,19 @@ export class MockHostClient implements HostClient {
   setPersonalRemoteAccessStatus(
     access: import("@opensteer/protocol").PersonalRemoteAccessStatus,
   ): void {
+    // As a Home reports it: a live report only while Connect is on, reachable unless a test
+    // says otherwise (`setPersonalRemoteReach`).
+    const reach =
+      access.mode !== "connect"
+        ? null
+        : (this.#state.remoteAdministration.reach ?? {
+            since: new Date().toISOString(),
+            state: "live" as const,
+          });
     this.#state.remoteAdministration = {
       ...this.#state.remoteAdministration,
       access,
+      reach,
       revision: this.#state.remoteAdministration.revision + 1,
     };
     for (const listener of this.#state.remoteAdministrationListeners) listener();
@@ -5692,7 +5702,7 @@ export class MockHostClient implements HostClient {
     };
     for (const listener of this.#state.remoteAdministrationListeners) listener();
   }
-  /** How reachable Connect is now, as the Home reports it; null reads as reachable. */
+  /** How reachable Connect is now, as the Home reports it; null is no report yet (connecting). */
   setPersonalRemoteReach(reach: import("@opensteer/protocol").PersonalRemoteReach | null): void {
     this.#state.remoteAdministration = {
       ...this.#state.remoteAdministration,

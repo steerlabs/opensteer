@@ -367,7 +367,7 @@ export async function adoptDeployment(
         throw new OpensteerError({
           code: "conflict",
           message:
-            "This archive was made while Opensteer was running, so it can only be restored, not adopted as a move",
+            "This backup was made while Opensteer was running, so it can be restored but not used to move Opensteer",
         });
       const missing = archiveTreeRoots.filter((root) => !manifest.trees.includes(root));
       if (missing.length > 0)
@@ -381,7 +381,7 @@ export async function adoptDeployment(
       )
         throw new OpensteerError({
           code: "conflict",
-          message: "This computer is set up for another Opensteer than the archive's",
+          message: "This computer is set up for a different Opensteer than this backup",
         });
       const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
       // The same archive again: what its unfinished adoption left goes, and it starts over.

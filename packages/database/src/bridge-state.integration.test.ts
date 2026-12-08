@@ -293,7 +293,7 @@ describeStore("a chat is live, waiting or ended, and every layer reads which", (
         .executeTakeFirstOrThrow(),
     ).toMatchObject({ state: "cancelled" });
     expect(claimed!.terminalFailure).toBe(
-      "Its message came from an account that is no longer linked as you.",
+      "Its message came from an account that no longer counts as you.",
     );
     // The chat hears nothing about it.
     expect(

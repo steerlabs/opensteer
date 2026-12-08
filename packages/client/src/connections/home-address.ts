@@ -87,7 +87,7 @@ const addressRefusals = {
   "address-needs-pairing":
     "That address belongs to a Mac. Sign in with your Opensteer account to open it.",
   "address-needs-owner":
-    "This Opensteer has no owner yet. Open the setup link from your server to claim it.",
+    "This Opensteer has no owner yet. Open the setup address shown where it was installed to claim it.",
 } as const;
 
 function deploymentAddressRefusal(reason: keyof typeof addressRefusals): ClientOperationError {

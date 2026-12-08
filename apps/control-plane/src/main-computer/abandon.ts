@@ -212,7 +212,7 @@ async function decideAbandon(
 export function keepsNoLeaseRefusal(): ControlPlaneError {
   return new ControlPlaneError(
     "conflict",
-    "This Opensteer runs on its own server and keeps no lease; manage it there",
+    "This Opensteer runs on a computer of its own; manage it there",
   );
 }
 

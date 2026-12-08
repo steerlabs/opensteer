@@ -250,7 +250,7 @@ export function iphoneSetupWords(
           lines: ["Restart the iPhone, plug it back in, and try again."],
         },
         recovery: "check",
-        title: "Wi‑Fi pairing didn’t finish",
+        title: "Wi‑Fi setup didn’t finish",
         yours: true,
       };
     case "wifi-transport-unsupported":
@@ -574,7 +574,7 @@ export function iphoneSetupWords(
 const stageWords: Readonly<Record<DesktopIphoneSetupStage, string>> = {
   mac: "checking this Mac",
   connect: "finding the iPhone",
-  trust: "pairing with the iPhone",
+  trust: "asking the iPhone to trust this Mac",
   "developer-mode": "checking Developer Mode",
   prepare: "getting the iPhone ready",
   wifi: "setting up Wi‑Fi access",

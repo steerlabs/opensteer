@@ -657,7 +657,7 @@ export function iphoneAnswerFailure(outcome: IphoneAnswerOutcome, name: string):
         : `iPhone Settings doesn't let Opensteer use ${name}, so it wasn't allowed. Allow it in Settings, or don't allow the request.`;
     case "not-offered":
       return outcome.by === "host"
-        ? `Opensteer on this Deployment no longer offers ${name}. Update it or decline this request.`
+        ? `This Opensteer no longer offers ${name}. Update it or decline this request.`
         : `This version of Opensteer on this iPhone doesn't offer ${name}. Update it to answer; the request is still waiting.`;
     case "unknown":
       return "Opensteer may or may not have this answer. This page shows it once Opensteer can be reached.";

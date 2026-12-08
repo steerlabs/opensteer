@@ -503,7 +503,7 @@ describe("LocalRunnerService", () => {
         await running.service.reconcile();
         expect(running.fork).toHaveBeenCalledOnce();
         await expect(running.service.start(startInput(target.deploymentId))).rejects.toThrow(
-          "Connect again",
+          "Add it again",
         );
       }
     },
@@ -758,10 +758,10 @@ describe("LocalRunnerService", () => {
     await removing;
     expect(clear).toHaveBeenCalledWith(first.deploymentId);
     await expect(running.service.assertSessionAllowed(first.deploymentId)).rejects.toThrow(
-      "Connect again",
+      "Add it again",
     );
     await expect(running.service.bindDeviceSession(first.deploymentId)).rejects.toThrow(
-      "not an active device",
+      "devices right now",
     );
     expect(running.host.binds).toHaveLength(1);
     await expect(
@@ -1396,7 +1396,7 @@ describe("LocalRunnerService", () => {
         (await running.service.status(target.deploymentId)).membership?.state === "removed",
     );
     await expect(running.service.assertSessionAllowed(target.deploymentId)).rejects.toThrow(
-      "Connect again",
+      "Add it again",
     );
     await running.service.shutdown();
     running.service.dispose();
@@ -1821,7 +1821,7 @@ describe("LocalRunnerService", () => {
     });
     const fresh = running.service.bindDeviceSession(target.deploymentId);
     expect(fresh).not.toBe(stale);
-    await expect(fresh).rejects.toThrow("not an active device");
+    await expect(fresh).rejects.toThrow("devices right now");
     reply.resolve();
     expect(await settled).toBeInstanceOf(Error);
     expect(
@@ -2157,12 +2157,12 @@ describe("LocalRunnerService", () => {
     // preference alone would read the status mid-reconcile.
     await eventually(async () => {
       const status = await running.service.status(target.deploymentId);
-      return status.runner.detail === "Waiting for this Deployment's verified route.";
+      return status.runner.detail === "Waiting for this Opensteer to be reachable.";
     });
 
     await expect(running.service.hasEnrolledRunners()).resolves.toBe(true);
     await expect(running.service.status(target.deploymentId)).resolves.toMatchObject({
-      runner: { detail: "Waiting for this Deployment's verified route.", state: "disabled" },
+      runner: { detail: "Waiting for this Opensteer to be reachable.", state: "disabled" },
     });
   });
 
@@ -2642,7 +2642,7 @@ describe("LocalRunnerService", () => {
 
     await expect(removeDevice(relaunched.service, target.deploymentId)).resolves.toMatchObject({
       membership: { state: "removed" },
-      runner: { detail: "This Mac was removed from this Deployment.", state: "disabled" },
+      runner: { detail: "This Mac was removed from this Opensteer’s devices.", state: "disabled" },
     });
     await expect(relaunched.service.hasEnrolledRunners()).resolves.toBe(false);
     await expect(
@@ -2886,7 +2886,7 @@ describe("LocalRunnerService", () => {
       await eventually(
         async () =>
           (await running.service.status(target.deploymentId)).runner.detail ===
-          "This Mac was removed from this Deployment.",
+          "This Mac was removed from this Opensteer’s devices.",
       );
       await expect(lstat(dataDirectory)).rejects.toThrow();
       await expect(running.service.hasEnrolledRunners()).resolves.toBe(false);
@@ -2936,7 +2936,7 @@ describe("LocalRunnerService", () => {
     await eventually(
       async () =>
         (await running.service.status(target.deploymentId)).runner.detail ===
-        "This Mac was removed from this Deployment.",
+        "This Mac was removed from this Opensteer’s devices.",
     );
   });
 
@@ -3071,7 +3071,7 @@ describe("LocalRunnerService", () => {
 
     await expect(removing).resolves.toMatchObject({
       runner: {
-        detail: "This Mac was removed from this Deployment.",
+        detail: "This Mac was removed from this Opensteer’s devices.",
         enrolled: false,
         environmentId: null,
         runnerId: null,
@@ -3104,7 +3104,7 @@ describe("LocalRunnerService", () => {
 
     await expect(removing).resolves.toMatchObject({ runner: { state: "disabled" } });
     await expect(startOutcome).resolves.toMatchObject({
-      message: "This Mac left the Deployment before its Runner connected.",
+      message: "This Mac was removed before it finished connecting.",
     });
     await expect(running.service.hasEnrolledRunners()).resolves.toBe(false);
   });

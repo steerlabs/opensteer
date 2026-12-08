@@ -1379,7 +1379,7 @@ export class BrowserSourceService {
     if (fence === "deployment-unavailable") {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Personal deployment is unavailable",
+        message: "Opensteer is unavailable right now",
       });
     }
     const admitted = await this.#browser.signInTarget({

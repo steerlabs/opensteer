@@ -42,7 +42,7 @@ export function RunningNowScreen(props: RunningNowScreenProps): ReactNode {
         <SheetBar onClose={() => navigation.goBack()} title="Running now" />
         <View style={styles.gone}>
           <AppText role="secondary" tone="muted">
-            This Home is no longer open.
+            This Opensteer is no longer open.
           </AppText>
         </View>
       </View>

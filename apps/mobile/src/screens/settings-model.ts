@@ -184,7 +184,7 @@ function accountInitial(identity: string): string | null {
  * than repeated in every state above it: the Account is the only thing that
  * can reach this phone, so a deployment it does not list cannot notify at all.
  */
-const notificationFooter = "Only deployments your Opensteer account lists can notify this phone.";
+const notificationFooter = "Only an Opensteer in your account can notify this phone.";
 
 /**
  * The notification state machine translated into the one useful next action,

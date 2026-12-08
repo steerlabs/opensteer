@@ -59,7 +59,7 @@ function PlaceMenuBody({
     setError(null);
     void act(
       null,
-      { label: "change this place", done: "changed", happened: "this place changed" },
+      { label: "switch computers", done: "switched", happened: "the computer changed" },
       operation,
     )
       .then(then)
@@ -117,7 +117,7 @@ function PlaceMenuBody({
           <span aria-hidden className="place-row__mark">
             <Icon name="plus" />
           </span>
-          <span className="place-row__name">Add a computer or server</span>
+          <span className="place-row__name">Add a computer</span>
         </button>
       )}
       <PlaceSignInCard

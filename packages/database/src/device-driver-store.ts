@@ -586,13 +586,13 @@ export async function attachIphoneScreen(
               throw new OpensteerError({
                 code: "conflict",
                 message:
-                  "Update Opensteer on this Mac before adding it to an iPhone already paired with another Mac.",
+                  "Update Opensteer on this Mac before adding it to an iPhone that another Mac already uses.",
               });
             if (bound.screenIdentityHash === null)
               throw new OpensteerError({
                 code: "conflict",
                 message:
-                  "Update and open Opensteer on the already-paired Mac first so it can verify this iPhone before adding another Mac.",
+                  "Update and open Opensteer on the Mac this iPhone already works with, so it can confirm this iPhone before another Mac is added.",
               });
             if (bound.screenIdentityHash !== input.identityHash)
               throw new OpensteerError({

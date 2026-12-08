@@ -1461,7 +1461,7 @@ integration("Cloud Computer Account service", () => {
     ).toEqual({ downAt: now, unstableSince: reissuedAt });
     expect((await getDesired(id))?.observedIdentity).toEqual(identity);
 
-    await expect(cloud.mutate(id, "reissue")).rejects.toThrow("working Home");
+    await expect(cloud.mutate(id, "reissue")).rejects.toThrow("still working can only be replaced");
     await expect(cloud.mutate(id, "replace")).rejects.toThrow("no active Opensteer");
     // Record the claimed deployment and a completed backup so replace restores from it without
     // deleting the Deployment or its recovery backups.
@@ -3809,7 +3809,7 @@ integration("Cloud Computer Account service", () => {
       status: "ready",
       deploymentId: depId,
     });
-    await expect(cloud.mutate(id, "reissue")).rejects.toThrow("working Home");
+    await expect(cloud.mutate(id, "reissue")).rejects.toThrow("still working can only be replaced");
   });
 
   it("reissues an unready replacement generation while keeping the Deployment, backups, and restore transfer", async () => {

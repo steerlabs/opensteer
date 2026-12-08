@@ -33,14 +33,62 @@ export interface RemoteAccessFacts {
   /** The computer's own app knows it is offline (false); null or absent where nobody knows. */
   readonly online?: boolean | null;
   /**
-   * Signed in, and "Connecting…" has gone on for `remoteAccessStallMs` without becoming
-   * reachable: the screen stops waiting quietly and offers Try again, which finds the cause.
+   * Signed in on the computer's own app, Opensteer not turned on there yet, and "Connecting…"
+   * has gone on for `remoteAccessStallMs`: the screen stops waiting quietly and offers Try
+   * again, which finds the cause. (Once it is on, the Host's own report says when it stalled.)
    */
   readonly connectingStalled?: boolean;
+  /** The clock `remoteRoute` reads the Host's report against; now when absent. */
+  readonly now?: number;
 }
 
-/** How long signed in but not reachable reads "Connecting…" before it offers Try again. */
+/** How long "Connecting…" goes on before a screen says it couldn't connect and offers Try again. */
 export const remoteAccessStallMs = 60_000;
+
+/**
+ * Whether the person's other devices can open Opensteer right now, read from the Host's live
+ * report. This is the one reading: Account settings, the phone's Account section and Connected
+ * agents all take "Connected" and "Couldn't connect" from it, so none can say Connected while
+ * the Host says the route is down.
+ */
+export type RemoteRoute =
+  | { readonly kind: "off" }
+  | { readonly kind: "live" }
+  | {
+      readonly kind: "connecting";
+      /** When the Host's report entered its current state; null when it has none yet. */
+      readonly since: string | null;
+      /** The Host says it is down, or it has been connecting for `remoteAccessStallMs`. */
+      readonly stalled: boolean;
+    };
+
+export function remoteRoute(
+  status: Pick<PersonalRemoteAdministrationStatus, "access" | "reach">,
+  now: number = Date.now(),
+): RemoteRoute {
+  const { mode, route } = status.access;
+  if (mode === "off") return { kind: "off" };
+  if (route === null) return { kind: "connecting", since: null, stalled: false };
+  // A private address an earlier release set up has no live report: it answers when its
+  // network does.
+  if (mode !== "connect") return { kind: "live" };
+  const reach = status.reach ?? null;
+  if (reach?.state === "live") return { kind: "live" };
+  if (reach === null) return { kind: "connecting", since: null, stalled: false };
+  const since = Date.parse(reach.since);
+  return {
+    kind: "connecting",
+    since: reach.since,
+    stalled: reach.state === "down" || (!Number.isNaN(since) && now - since >= remoteAccessStallMs),
+  };
+}
+
+/** When a connecting route will have gone on long enough to offer Try again; null if never. */
+export function remoteRouteStallsAt(route: RemoteRoute): number | null {
+  if (route.kind !== "connecting" || route.stalled || route.since === null) return null;
+  const since = Date.parse(route.since);
+  return Number.isNaN(since) ? null : since + remoteAccessStallMs;
+}
 
 /**
  * The platform's half of turning this on, bound to one computer. Each call
@@ -65,9 +113,9 @@ export type RemoteAccessGoal =
   | "turn-off"
   | "reset-key"
   | "remove-link"
-  | "finish-adding"
   | "repair-link"
-  | "recover";
+  /** Opensteer is on but the Host says other devices can't reach it: ask the Host to repair it. */
+  | "repair-route";
 
 export type RemoteAccessRunStep = "checking" | "sign-in" | "link" | "resume" | "repair" | "request";
 
@@ -160,13 +208,17 @@ function outstanding(
   return operation?.state === "pending" || operation?.state === "running";
 }
 
-function intentGoal(intent: PersonalRemoteAdministrationOperation["intent"]): RemoteAccessGoal {
+/** The goal a Host change carries out; null for a bare recover an earlier release left. */
+function intentGoal(
+  intent: PersonalRemoteAdministrationOperation["intent"],
+): RemoteAccessGoal | null {
   // A private address an earlier release set up turns access on too; trying it again turns on
   // through the account, the one way any surface offers now.
   if (intent.action === "configure") return intent.mode === "off" ? "turn-off" : "turn-on";
   if (intent.action === "rotate") return "reset-key";
   if (intent.action === "unlink") return "remove-link";
-  return "recover";
+  if (intent.action === "repair") return "repair-route";
+  return null;
 }
 
 function goalIntent(goal: RemoteAccessGoal): PersonalRemoteAdministrationIntent | null {
@@ -179,6 +231,8 @@ function goalIntent(goal: RemoteAccessGoal): PersonalRemoteAdministrationIntent 
       return { action: "rotate" };
     case "remove-link":
       return { action: "unlink" };
+    case "repair-route":
+      return { action: "repair" };
     default:
       return null;
   }
@@ -203,6 +257,22 @@ function standingFailure(
   status: PersonalRemoteAdministrationStatus,
 ): PersonalRemoteAdministrationOperation | null {
   return status.operation?.state === "failed" ? status.operation : null;
+}
+
+/**
+ * The Host's failed change a screen shows, with the goal its Try again runs. A failure Try
+ * again could do nothing about (what it tried is true anyway, or an earlier release left one
+ * that can't be tried again) is not shown: the screen says what is true now instead.
+ */
+function standingGoal(facts: RemoteAccessFacts): {
+  readonly goal: RemoteAccessGoal;
+  readonly operation: PersonalRemoteAdministrationOperation;
+} | null {
+  const operation = facts.status ? standingFailure(facts.status) : null;
+  const goal = operation ? intentGoal(operation.intent) : null;
+  if (!operation || !goal) return null;
+  // Which steps remain never depends on the port, only whether a step can run.
+  return nextRemoteAccessStep(goal, facts, {}).kind === "done" ? null : { goal, operation };
 }
 
 /** What `goal` needs next, from live state; `done` once nothing is left for this device. */
@@ -235,24 +305,26 @@ export function nextRemoteAccessStep(
   // Only the very change this goal names is tried again; another device's
   // failure is never replayed in its place.
   const retry = failed !== null && intent !== null && sameIntent(failed.intent, intent);
-  if (goal === "recover" && !retry) return { kind: "done" };
+  if (
+    goal === "repair-route" &&
+    !retry &&
+    (status.access.mode !== "connect" || remoteRoute(status, facts.now).kind === "live")
+  )
+    return { kind: "done" };
   if (goal === "repair-link") {
     if (link !== "needs-repair") return { kind: "done" };
     return port.repair ? { kind: "repair" } : { kind: "blocked", message: repairSentence(name) };
   }
-  if (goal === "turn-on" || goal === "finish-adding") {
-    if (goal === "turn-on" && status.access.mode === "connect" && !retry) return { kind: "done" };
-    if (goal === "turn-on" && status.accountIssuer === null)
+  if (goal === "turn-on") {
+    if (status.access.mode === "connect" && !retry) return { kind: "done" };
+    if (status.accountIssuer === null)
       return { kind: "blocked", message: connectUnavailableSentence };
     if (link === "linked-elsewhere") return { kind: "blocked", message: elsewhereSentence(name) };
     if (link === "needs-repair") return { kind: "blocked", message: repairSentence(name) };
     if (link === "unlinking") return { kind: "done" };
     if (link === "activating") return { kind: "resume" };
-    if (link === "unlinked") {
-      if (goal === "finish-adding") return { kind: "done" };
+    if (link === "unlinked")
       return facts.signedIn === false && port.signIn ? { kind: "sign-in" } : { kind: "link" };
-    }
-    if (goal === "finish-adding") return { kind: "done" };
   }
   if (goal === "turn-off") {
     if (outstanding(status.operation)) {
@@ -400,7 +472,7 @@ export function remoteAccessView(
       return view("waiting-for-app", "busy", "Waiting", `Open Opensteer on ${name} to finish.`, {
         on,
       });
-    return busy(intentGoal(operation.intent), null);
+    return busy(intentGoal(operation.intent) ?? "turn-on", null);
   }
   if (run.kind === "running" && run.step !== "checking") return busy(run.goal, null);
 
@@ -413,7 +485,7 @@ export function remoteAccessView(
   ) => view(state, tone, title, sentence, { address, on, ...options });
 
   const failure = (goal: RemoteAccessGoal, message: string): RemoteAccessView => {
-    if (goal === "turn-on" || goal === "recover" || goal === "finish-adding")
+    if (goal === "turn-on" || goal === "repair-route")
       return settled(
         on ? "change-failed" : "turn-on-failed",
         "attention",
@@ -433,13 +505,13 @@ export function remoteAccessView(
             : "Couldn’t repair";
     return settled("change-failed", "attention", title, message, { primary: tryAgain });
   };
-  const standing = standingFailure(status);
+  const standing = standingGoal(facts);
   const failed =
     run.kind === "failed"
       ? run
       : standing && {
-          goal: intentGoal(standing.intent),
-          message: standing.detail ?? somethingWentWrong,
+          goal: standing.goal,
+          message: standing.operation.detail ?? somethingWentWrong,
         };
   // Only Remove or Repair can fix these, so they outrank a change they blocked.
   const linkFirst =
@@ -449,6 +521,18 @@ export function remoteAccessView(
     failed?.goal !== "repair-link";
   if (failed && !linkFirst) return failure(failed.goal, failed.message);
 
+  // On: Connected only once the Host says the route is up. Until then it is connecting by
+  // itself, unless this computer knows it is offline, or the Host says it stalled.
+  const route = remoteRoute(status, facts.now);
+  if (access.mode === "connect" && route.kind !== "live") {
+    if (facts.online === false)
+      return settled("offline", "attention", "Offline", offlineSentence(name));
+    if (route.kind === "connecting" && route.stalled)
+      return settled("connect-stalled", "attention", "Couldn’t connect", stalledSentence(name), {
+        primary: tryAgain,
+      });
+    return connecting(reachingSentence(name));
+  }
   if (access.mode === "connect")
     return settled(
       "on-connect",
@@ -523,14 +607,15 @@ export function remoteAccessActionGoal(
     case "repair-link":
       return "repair-link";
     case "try-again": {
+      // Try again does what the screen it was pressed on is about: the failure it shows, or
+      // for a connection that stalled, the step that is missing. That step's refusal, if any,
+      // is what the screen says next.
       if (run.kind === "failed") return run.goal;
-      // Connecting has gone on too long: trying to turn it on again runs the step that is
-      // missing, and its refusal, if any, is what the screen says next.
-      if (facts.connectingStalled && facts.link !== null && facts.signedIn === true)
-        return "turn-on";
-      const failed = facts.status ? standingFailure(facts.status) : null;
-      if (!failed || failed.intent.action === "recover") return null;
-      return intentGoal(failed.intent);
+      const standing = standingGoal(facts);
+      if (standing) return standing.goal;
+      const { state } = remoteAccessView(facts, run);
+      if (state !== "connect-stalled") return null;
+      return facts.status?.access.mode === "connect" ? "repair-route" : "turn-on";
     }
   }
 }

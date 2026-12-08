@@ -3478,7 +3478,7 @@ function permanentStartFailure(error: unknown): boolean {
   );
 }
 
-const hostedStopProblem = "Couldn't confirm that one task on this Mac's Home stopped.";
+const hostedStopProblem = "Couldn't confirm that one task on this Mac stopped.";
 
 async function waitForRunnerBoot(file: string): Promise<boolean> {
   const deadline = AbortSignal.timeout(10_000);

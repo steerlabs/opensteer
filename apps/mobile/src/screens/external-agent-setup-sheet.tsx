@@ -351,7 +351,7 @@ function SetupAction(props: {
   return (
     <View style={styles.stack}>
       <CodeBlock
-        label={agentWords("agents.connect.installLink")}
+        label={agentWords("agents.connect.installLink", { product: props.name })}
         onCopy={props.onExpect}
         text={action.value}
       />

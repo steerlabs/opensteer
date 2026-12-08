@@ -5,8 +5,7 @@ export type HostTransportErrorCode =
 
 const details = {
   "response-too-large": {
-    message:
-      "The Host's answer was larger than this app accepts. Ask the deployment administrator to reduce the response size.",
+    message: "Opensteer’s answer was larger than this app accepts. Try asking for less at once.",
     retryable: false,
   },
   "timed-out": {

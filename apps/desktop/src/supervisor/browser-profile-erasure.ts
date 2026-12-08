@@ -44,7 +44,7 @@ export class DesktopBrowserProfileErasure {
       if (await this.#pending(deploymentId)) {
         if (!(await this.#finish(deploymentId))) {
           throw new Error(
-            "Restart Opensteer to finish removing this Deployment's browser profiles.",
+            "Restart Opensteer to finish removing this Opensteer’s browser profiles.",
           );
         }
       }

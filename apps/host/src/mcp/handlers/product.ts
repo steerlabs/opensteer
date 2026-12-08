@@ -1582,7 +1582,7 @@ export class ProductToolHandlers {
       !isAbsoluteThreadFolder(normalizedFolder) &&
       environment.kind !== "main"
     ) {
-      throw badRequest("Relative task folders are only supported on the Home computer");
+      throw badRequest("A folder given by a relative path works only on the main computer");
     }
     const create = {
       type: "thread.create" as const,
@@ -1722,7 +1722,7 @@ export class ProductToolHandlers {
           !isAbsoluteThreadFolder(normalizedFolder) &&
           environment.kind !== "main"
         ) {
-          throw badRequest("Relative task folders are only supported on the Home computer");
+          throw badRequest("A folder given by a relative path works only on the main computer");
         }
         const delegateInput = {
           ...(placement.harnessRevision === undefined

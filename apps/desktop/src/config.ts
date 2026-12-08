@@ -251,7 +251,7 @@ export function readDesktopConfiguration(
       ? "a released app takes no certificate authority from its environment"
       : path.isAbsolute(extraAuthoritiesValue)
         ? null
-        : "not an absolute path, so not passed to this Mac's Home";
+        : "not an absolute path, so not passed to Opensteer on this Mac";
   const extraAuthorities =
     extraAuthoritiesValue && extraAuthoritiesIgnored === null ? extraAuthoritiesValue : null;
   const accountKeyValue = optional(parsed.OPENSTEER_DESKTOP_ACCOUNT_CERTIFICATE_KEY);

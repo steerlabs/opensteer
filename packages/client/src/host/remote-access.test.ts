@@ -9,8 +9,11 @@ import {
   RemoteAccessPortError,
   RemoteAccessRunner,
   remoteAccessActionGoal,
+  remoteAccessStallMs,
   remoteAccessView,
+  type RemoteAccessActionId,
   type RemoteAccessFacts,
+  type RemoteAccessGoal,
   type RemoteAccessPort,
   type RemoteAccessRunState,
 } from "./remote-access.js";
@@ -65,7 +68,11 @@ function facts(overrides: Partial<RemoteAccessFacts> = {}): RemoteAccessFacts {
   };
 }
 
-const on = status({ mode: "connect", route: route("https://studio.connect.test") });
+const live = { since: "2026-12-01T00:00:00.000Z", state: "live" } as const;
+const on = status(
+  { mode: "connect", route: route("https://studio.connect.test") },
+  { reach: live },
+);
 const running = (goal: "turn-on", step: "sign-in" | "link"): RemoteAccessRunState => ({
   goal,
   kind: "running",
@@ -368,6 +375,46 @@ describe("remoteAccessView", () => {
       remoteAccessView(facts({ signedIn: false, status: status({ accountLink: null }) })).primary
         ?.confirm,
     ).toBeNull();
+  });
+
+  it("says Connected only once the Host says other devices can reach it", () => {
+    const now = Date.parse("2026-12-01T00:10:00.000Z");
+    const reach = (state: "connecting" | "down" | "live", ago: number) => ({
+      since: new Date(now - ago).toISOString(),
+      state,
+    });
+    const at = (report: ReturnType<typeof reach> | null, more: Partial<RemoteAccessFacts> = {}) =>
+      facts({
+        now,
+        status: status(
+          { mode: "connect", route: route("https://studio.connect.test") },
+          { reach: report },
+        ),
+        ...more,
+      });
+    // On, but the Host has no report yet or is still connecting: nothing says Connected.
+    expect(remoteAccessView(at(null))).toMatchObject({ state: "connecting", primary: null });
+    expect(remoteAccessView(at(reach("connecting", 5_000)))).toMatchObject({
+      state: "connecting",
+      title: "Connecting…",
+    });
+    // The Host says it is down, or it has been connecting too long: every device says so.
+    for (const report of [reach("down", 1_000), reach("connecting", remoteAccessStallMs)])
+      expect(remoteAccessView(at(report))).toMatchObject({
+        state: "connect-stalled",
+        tone: "attention",
+        title: "Couldn’t connect",
+        primary: { id: "try-again" },
+      });
+    // A Mac that lost its internet says that, not a green Connected.
+    expect(remoteAccessView(at(reach("down", 1_000), { online: false }))).toMatchObject({
+      state: "offline",
+      title: "Offline",
+    });
+    expect(remoteAccessView(at(reach("live", 1_000)))).toMatchObject({
+      state: "on-connect",
+      title: "Connected",
+    });
   });
 
   it("tries a failed change again as the change that failed", () => {
@@ -692,5 +739,165 @@ describe("RemoteAccessRunner", () => {
     await expect(test.settled()).resolves.toMatchObject({ kind: "failed" });
     test.set({ status: on });
     expect(test.runner.getSnapshot()).toEqual({ kind: "idle" });
+  });
+
+  it("repairs a route the Host says is down, and shows it working until the Host settles it", async () => {
+    const down = facts({
+      status: { ...on, reach: { since: "2026-12-01T00:00:00.000Z", state: "down" } },
+    });
+    expect(remoteAccessView(down).state).toBe("connect-stalled");
+    const goal = remoteAccessActionGoal("try-again", down, { kind: "idle" });
+    expect(goal).toBe("repair-route");
+    const test = harness(down);
+    test.runner.start(goal!);
+    await expect(test.settled()).resolves.toEqual({ kind: "idle" });
+    expect(test.requests).toEqual([{ action: "repair" }]);
+    // The Host holds the repair now: the screen says it is connecting, with nothing to press.
+    const sent = test.request.mock.results[0]!
+      .value as Promise<PersonalRemoteAdministrationOperation>;
+    const holding = { ...down, status: { ...down.status!, operation: await sent } };
+    expect(remoteAccessView(holding)).toMatchObject({ state: "connecting", primary: null });
+  });
+
+  it("tries a failed repair again as recover of the operation the person saw", async () => {
+    const failed = operation({ action: "repair" }, "failed", "Couldn’t reach Opensteer.");
+    const seen = facts({
+      status: {
+        ...on,
+        operation: failed,
+        reach: { since: "2026-12-01T00:00:00.000Z", state: "down" },
+      },
+    });
+    expect(remoteAccessView(seen)).toMatchObject({
+      title: "Couldn’t connect",
+      sentence: "Couldn’t reach Opensteer.",
+      primary: { id: "try-again" },
+    });
+    const test = harness(seen);
+    test.runner.start(remoteAccessActionGoal("try-again", seen, { kind: "idle" })!);
+    await test.settled();
+    expect(test.requests).toEqual([{ action: "recover", operationId: failed.id }]);
+  });
+
+  it("shows no failure whose Try again could do nothing, and says what is true instead", () => {
+    // An earlier release's bare recover can't be tried again.
+    const bare = facts({
+      status: { ...on, operation: operation({ action: "recover" } as never, "failed") },
+    });
+    expect(remoteAccessView(bare).state).toBe("on-connect");
+    expect(remoteAccessActionGoal("try-again", bare, { kind: "idle" })).toBeNull();
+    // An earlier private address that failed, once Opensteer is on through the account anyway.
+    const privateFailed = facts({
+      status: {
+        ...on,
+        operation: operation(
+          { action: "configure", mode: "private", privateOrigin: "https://a.example" },
+          "failed",
+        ),
+      },
+    });
+    expect(remoteAccessView(privateFailed).state).toBe("on-connect");
+  });
+
+  /**
+   * Every state that shows Try again: pressing it shows the run working and ends in a request
+   * to the Host, a step on this device, or a sentence saying what is wrong; never nothing.
+   */
+  describe("every Try again does something", () => {
+    const downReach = { since: "2026-12-01T00:00:00.000Z", state: "down" } as const;
+    const onDown = { ...on, reach: downReach };
+    const failedRun = (goal: RemoteAccessGoal): RemoteAccessRunState => ({
+      goal,
+      kind: "failed",
+      message: "That didn’t work. Try again.",
+    });
+    it.each<{
+      readonly name: string;
+      readonly facts: RemoteAccessFacts;
+      readonly run?: RemoteAccessRunState;
+    }>([
+      {
+        name: "failed to connect, still off",
+        facts: facts({ status: status({}, { operation: operation(connect, "failed") }) }),
+      },
+      {
+        name: "failed to connect after the mode changed",
+        facts: facts({ status: { ...on, operation: operation(connect, "failed") } }),
+      },
+      {
+        name: "failed to disconnect",
+        facts: facts({ status: status({}, { operation: operation(off, "failed") }) }),
+      },
+      {
+        name: "failed key reset",
+        facts: facts({ status: { ...on, operation: operation({ action: "rotate" }, "failed") } }),
+      },
+      {
+        name: "failed sign out",
+        facts: facts({ status: { ...on, operation: operation({ action: "unlink" }, "failed") } }),
+      },
+      {
+        name: "failed repair",
+        facts: facts({
+          status: { ...onDown, operation: operation({ action: "repair" }, "failed") },
+        }),
+      },
+      {
+        name: "stalled while turning on, on the computer's own app",
+        facts: facts({
+          connectingStalled: true,
+          link: "unlinked",
+          signedIn: true,
+          status: status({ accountLink: null }),
+        }),
+      },
+      {
+        name: "on, and the Host says it is down",
+        facts: facts({ status: onDown }),
+      },
+      {
+        name: "signing in didn't finish",
+        facts: facts({ signedIn: false, status: status({ accountLink: null }) }),
+        run: failedRun("turn-on"),
+      },
+      {
+        name: "a key reset this device sent was refused",
+        facts: facts({ status: on }),
+        run: failedRun("reset-key"),
+      },
+      {
+        name: "a sign out this device sent was refused",
+        facts: facts({ status: on }),
+        run: failedRun("remove-link"),
+      },
+      {
+        name: "a repair this device sent was refused",
+        facts: facts({ status: onDown }),
+        run: failedRun("repair-route"),
+      },
+      {
+        name: "this computer's repair didn't finish",
+        facts: facts({ link: "needs-repair", status: status() }),
+        run: failedRun("repair-link"),
+      },
+    ])("$name", async ({ facts: seen, run = { kind: "idle" } }) => {
+      const shown = remoteAccessView(seen, run);
+      expect(shown.primary?.id).toBe("try-again" satisfies RemoteAccessActionId);
+      const goal = remoteAccessActionGoal("try-again", seen, run);
+      expect(goal).not.toBeNull();
+      const signIn = vi.fn(async () => {});
+      const repair = vi.fn(async () => {});
+      const test = harness(seen, { repair, signIn }, 20);
+      test.runner.start(goal!);
+      const ended = await test.settled();
+      const acted =
+        test.requests.length > 0 ||
+        vi.mocked(test.port.link).mock.calls.length > 0 ||
+        signIn.mock.calls.length > 0 ||
+        repair.mock.calls.length > 0;
+      // It did something and showed that it was working, or it says what is wrong.
+      if (acted) expect(test.states[0]).toMatchObject({ kind: "running" });
+      else expect(ended).toMatchObject({ kind: "failed", message: expect.any(String) });
+    });
   });
 });

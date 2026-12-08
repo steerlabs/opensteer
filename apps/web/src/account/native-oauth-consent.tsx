@@ -44,18 +44,18 @@ export function NativeOAuthConsent({
   }
   return (
     <OnboardingCard
-      description="Allow the Opensteer app that sent you here to access this deployment as you?"
+      description="Allow the Opensteer app that sent you here to use Opensteer as you?"
       eyebrow="Authorization"
       footnote={
         <>
           <Icon name="shield" />
           <span>
-            Approving grants the app your access to this deployment. You can end it any time from
-            Settings.
+            Allowing signs that app in as you, with everything you can do in Opensteer. You can sign
+            it out any time from Settings.
           </span>
         </>
       }
-      title="Connect Opensteer"
+      title="Sign in to Opensteer"
       titleId="native-authorization-heading"
     >
       <ErrorNotice message={error} />

@@ -24,6 +24,7 @@ import type { HostClient } from "./client.js";
 import type { ChatScreenHost } from "./chat-screen-host.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
 import { formatRelativeTime } from "./thread-list-model.js";
+import { remoteRoute, remoteRouteStallsAt } from "./remote-access.js";
 
 export interface ConnectedAgentsSnapshot {
   readonly connections: readonly AgentConnection[] | null;
@@ -367,9 +368,6 @@ export type ExternalAgentsReach =
       readonly thisComputer: string | null;
     };
 
-/** How long Remote access may stay unreachable before the person is offered Try again. */
-export const reachStallMs = 2 * 60_000;
-
 export function externalAgentsReach(input: {
   readonly identity: Pick<IdentityConfig, "exposure" | "publicOrigin"> | null;
   readonly remote: {
@@ -396,24 +394,20 @@ export function externalAgentsReach(input: {
   });
   const thisComputer = personal && input.local === true ? loopback : null;
   if (!personal && remote) return { kind: "ready", personal, ...remote, thisComputer: null };
-  const mode = status?.access.mode ?? "off";
-  if (mode === "off") return { kind: "off", thisComputer };
-  // A Home that says nothing of reach, or Private network mode, reads as reachable.
-  const reach = status?.reach ?? null;
-  if (mode === "connect" && (remote === null || (reach !== null && reach.state !== "live"))) {
-    const since = reach?.since ?? null;
-    const now = (input.now ?? new Date()).getTime();
+  // Whether it is reachable is the Host's live report, read the one way every screen reads it.
+  const route =
+    status === null
+      ? ({ kind: "off" } as const)
+      : remoteRoute(status, (input.now ?? new Date()).getTime());
+  if (route.kind === "off") return { kind: "off", thisComputer };
+  if (route.kind === "connecting" || remote === null)
     return {
       kind: "connecting",
-      since,
-      stalled:
-        reach?.state === "down" || (since !== null && now - Date.parse(since) >= reachStallMs),
+      since: route.kind === "connecting" ? route.since : null,
+      stalled: route.kind === "connecting" && route.stalled,
       thisComputer,
     };
-  }
-  return remote === null
-    ? { kind: "connecting", since: null, stalled: false, thisComputer }
-    : { kind: "ready", personal, ...remote, thisComputer };
+  return { kind: "ready", personal, ...remote, thisComputer };
 }
 
 /**
@@ -466,9 +460,7 @@ export function tokenConnectAddress(reach: ExternalAgentsReach): string | null {
 
 /** When a reconnecting Remote access will have been unreachable long enough to offer Try again. */
 export function reachStallsAt(reach: ExternalAgentsReach): number | null {
-  if (reach.kind !== "connecting" || reach.stalled || reach.since === null) return null;
-  const since = Date.parse(reach.since);
-  return Number.isNaN(since) ? null : since + reachStallMs;
+  return reach.kind === "connecting" ? remoteRouteStallsAt({ ...reach, kind: "connecting" }) : null;
 }
 
 /**

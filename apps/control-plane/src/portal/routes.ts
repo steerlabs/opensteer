@@ -227,7 +227,7 @@ export function registerControlPlaneRoutes(
       if (grantRequest.clientSurface === "browser") {
         throw new ControlPlaneError(
           "forbidden",
-          "Open your Home from the Opensteer website to sign in through your browser.",
+          "Open Opensteer from the Opensteer website to sign in through your browser.",
         );
       }
       const response = await service.issueSessionGrant(

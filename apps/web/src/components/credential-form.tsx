@@ -151,7 +151,7 @@ export function CredentialForm({
       {!withForm && !withProviders ? (
         <p className="notice notice--error" role="alert">
           <Icon name="alert-circle" />
-          <span>This deployment has no sign-in method configured. Contact its administrator.</span>
+          <span>This Opensteer has no way to sign in set up yet. Ask the person who runs it.</span>
         </p>
       ) : null}
     </>
