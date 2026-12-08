@@ -9,9 +9,9 @@ export const uiUpdatesMigrationName = "0160_ui_updates";
  * agents that asked for the update.
  *
  * One row per update of a custom interface: the cause the Home started it for (null when someone
- * asked for it), the build it replaces with every connection behind that build and the agents that
- * asked, the task doing it once started, and a refusal that will not clear. A cause is started at
- * most once per platform, even after its task is stopped or deleted.
+ * asked for it), the build it replaces with every connection behind that build, the agents that
+ * asked and are still connected, the task doing it once started, and a refusal that will not
+ * clear. A cause is started at most once per platform, even after its task is stopped or deleted.
  */
 export async function applyUiUpdates(database: Kysely<unknown>): Promise<void> {
   await sql.raw(statements).execute(database);
@@ -31,6 +31,7 @@ create table ui_updates (
   publisher_connection_id text references agent_connections(id),
   activator_connection_id text references agent_connections(id),
   carried_connection_ids text[] not null default '{}',
+  requester_connection_ids text[] not null default '{}',
   thread_id text,
   refusal text,
   created_at timestamptz not null

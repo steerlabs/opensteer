@@ -139,9 +139,11 @@ task is the update task or descends from it (a task it delegated to) records the
 published and activated the build it replaces, and those it carried, never the person, so that
 agent's Disconnect still reverts it. A connection that asks for the update (`ui.update`) is
 recorded on it too, and the build it publishes carries that connection: its Disconnect reverts the
-build as well. When a connection behind the replaced build, or one that asked for the update, has
-ended, the update publishes nothing (`interface-connection-ended`): nothing a connection started
-lands after its Disconnect. The person can stop that task and start another. An ended
+build as well. Disconnected before the update publishes, it is dropped from the update, which still
+publishes: an update is the Home's work, and a connection only asked for it. When a connection
+behind the replaced build has ended, the update publishes nothing (`interface-connection-ended`):
+nothing of that connection's lands after its Disconnect. The person can stop that task and start
+another. An ended
 connection's build was already replaced by the stock one, which starts no update.
 
 ### Web

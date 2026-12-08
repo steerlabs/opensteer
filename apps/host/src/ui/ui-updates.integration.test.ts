@@ -434,9 +434,9 @@ it("starts the same update task from Settings and through the command door", asy
         (
           await database()
             .selectFrom("uiUpdates")
-            .select("carriedConnectionIds")
+            .select("requesterConnectionIds")
             .executeTakeFirstOrThrow()
-        ).carriedConnectionIds;
+        ).requesterConnectionIds;
 
       // The person's Update in Settings.
       const started = unwrapRpcResult(await update(host));
@@ -670,6 +670,43 @@ it("keeps every connection behind the replaced build and the agent that asked, s
       expect(after.builds.map((build) => build.buildId)).toEqual(
         before.builds.map((build) => build.buildId),
       );
+
+      // An agent that asked for an update and was disconnected before it published is dropped
+      // from it: the update still publishes, and its build carries no connection.
+      await writeWeb(home, "mine", "Mine");
+      const mine = await publish(host, "mine");
+      const leaver = await agentOf();
+      let left: ThreadId;
+      try {
+        const result = await leaver.call("opensteer_command", {
+          command: { type: "ui.update", platform: "web" },
+        });
+        expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
+          status: "done",
+        });
+        left = (result.structuredContent as { result: { taskId: ThreadId } }).result.taskId;
+      } finally {
+        await leaver.close();
+      }
+      expect((await firstTurn(host, left)).turn.status).toBe("completed");
+      await disconnect(leaver.id);
+      expect((await uiState(host)).web.active).toMatchObject({ buildId: mine.buildId });
+      expect(
+        await host.host.store.database
+          .selectFrom("uiUpdates")
+          .select("requesterConnectionIds")
+          .where("threadId", "=", left)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ requesterConnectionIds: [] });
+      await writeWeb(home, "left", "Left");
+      expect((await publishFromTask(left, "left")).assistantText).not.toContain("failed");
+      expect(await activeBuild(host)).toMatchObject({
+        buildId: expect.not.stringMatching(mine.buildId),
+        publisherConnectionId: null,
+        activatorConnectionId: null,
+        carriedConnectionIds: [],
+      });
+      expect(await (await page(host)).text()).toContain("Left");
     },
     { uiRelease: release, engineArguments: engine },
   );
