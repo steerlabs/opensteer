@@ -124,6 +124,9 @@ import {
   type ThreadVisit,
   type IconName,
   type MessageRevisionView,
+  archiveDownloadPresenceAction,
+  presenceHeader,
+  presenceRequiredReason,
 } from "@opensteer/core";
 import { apiVersionQueryParameter } from "@opensteer/deployment-authority";
 import {
@@ -814,13 +817,36 @@ export class HttpHostClient {
   }
   async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
     const url = new URL("/maintenance/v1/archive", this.#baseUrl).toString();
-    const response = await this.#fetch(url, { method: "POST" });
-    if (!response.ok)
-      throw new HostClientRequestError({
-        code: response.status === 403 ? "forbidden" : "unavailable",
-        status: response.status,
-        message: "Couldn’t download everything. Try again in a moment.",
-      });
+    // It holds the credential key: the Home asks for the person present, proven as for a command.
+    const subject = { type: archiveDownloadPresenceAction, input: {} };
+    const response = await sendWithPresence({
+      sessionId: this.#snapshot.sessionId ?? null,
+      prover: this.#presence,
+      subject: () => subject,
+      reason: (asked) => presenceReason(asked, () => null),
+      send: async (presence) => {
+        const sent = await this.#fetch(url, {
+          method: "POST",
+          ...(presence ? { headers: { [presenceHeader]: presence } } : {}),
+        });
+        if (sent.ok) return sent;
+        const body = (await sent.json().catch(() => null)) as {
+          readonly error?: { readonly reason?: unknown; readonly message?: unknown };
+        } | null;
+        throw new HostClientRequestError({
+          code:
+            sent.status === 403 ? "forbidden" : sent.status === 409 ? "conflict" : "unavailable",
+          status: sent.status,
+          ...(body?.error?.reason === presenceRequiredReason
+            ? { reason: presenceRequiredReason }
+            : {}),
+          message:
+            sent.status === 409 && typeof body?.error?.message === "string"
+              ? body.error.message
+              : "Couldn’t download everything. Try again in a moment.",
+        });
+      },
+    });
     const disposition = response.headers.get("content-disposition") ?? "";
     const named = /filename="([^"]+)"/u.exec(disposition)?.[1];
     return {

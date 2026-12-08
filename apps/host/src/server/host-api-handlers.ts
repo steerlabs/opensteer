@@ -152,7 +152,7 @@ export function createHostApiHandlers(
                 },
                 (person, approved) => dispatchCommand(person, approved, door, context),
                 (proposal) => personActor(context, proposal),
-                (approved) => requirePresence(door, actor, approved, context),
+                (approved) => requirePresence(door, actor, approved, context, true),
               ),
             }),
           }

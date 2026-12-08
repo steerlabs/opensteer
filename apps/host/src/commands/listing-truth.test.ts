@@ -192,6 +192,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // Removing pairing codes (`personal.remoteAccess.pairing.create`) dropped one ask-by-rule
     // command (55 to 54).
     // Adding a device asks in person (54 to 52): an agent never proves the person present.
+    // Changing what agents may use on a device asks in person too (one fewer in each list): turning
+    // something on needs the person present, and its handler decides that.
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

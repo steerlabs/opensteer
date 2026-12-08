@@ -1,4 +1,5 @@
 import {
+  archiveDownloadPresenceAction,
   encodePresenceProof,
   presenceInputDigest,
   presenceRequiredReason,
@@ -103,6 +104,11 @@ export function presenceReason(
     }
     case "session.revoke":
       return "sign out another device";
+    case "machine.access.update": {
+      const id = subject.input.deviceId ?? subject.input.runnerId;
+      const name = id === undefined ? null : deviceName(String(id));
+      return name ? `let agents use more on ${name}` : "let agents use more on this device";
+    }
     case "mainComputer.change.start": {
       const target = subject.input.target as
         | { readonly kind: "device"; readonly deviceId: string }
@@ -117,6 +123,8 @@ export function presenceReason(
     }
     case "connection.token.create":
       return "show an agent's access token";
+    case archiveDownloadPresenceAction:
+      return "download a copy of your Opensteer";
     case "runner.enrollment.createLocal":
       return "add a computer";
     case "runner.enrollment.createPhone":

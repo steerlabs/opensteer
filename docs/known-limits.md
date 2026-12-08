@@ -113,6 +113,16 @@
   there goes ahead without a prompt.
 - **A used proof is remembered in memory.** A Home that restarts inside the two minutes a proof
   lasts may accept that proof once more, for the same command and input.
+- **Approving an agent's ask always asks.** Signing out a session or changing what agents may use
+  on a device asks you only when it removes a device or turns something on; approving an agent's
+  ask for one of these asks you whatever it changes.
+
+## iPhone screens
+
+- **Opensteer cannot tell which signed-in iPhone a plugged-in screen is.** The Mac reads the
+  phone's hardware identity; the Opensteer app on the phone cannot read it. A screen added from
+  Add a device is its own device until you add it from that iPhone's own page, or until the
+  same screen was added there before.
 
 ## One account, one Opensteer
 

@@ -239,17 +239,20 @@ export interface CommandRow<K extends CommandType = CommandType> {
   readonly effect?: "database";
   /**
    * It runs only with the person present: the person's own call carries a presence proof for
-   * exactly this command and input (`dispatchCommand` checks it, nowhere else does), and an
+   * exactly this command and input (the door's one presence check, called by `dispatchCommand`
+   * or, for `if-the-change-needs-it`, by the handler), and an
    * agent's call, whatever its access, is always put to the person, whose approval carries it.
    * `unless-own-device`: not when the session's own device is the device it governs (removing
-   * the device in your hand). `unless-own-key`: not when the command carries the key the joining
-   * device made for itself (`preparedIdentity`): what comes back is useless without that key, so
-   * nothing is revealed, and signing in is all it takes for a person's own device to join.
-   * `if-it-signs-out-a-device`: only when the session it governs is bound to a device other than
-   * the main computer, since signing that out removes the device, and not when that device is the
-   * one in your hand.
+   * the device in your hand). `unless-own-key`: not when the command carries the key of the
+   * device this session is bound to (`preparedIdentity`, the device in your hand setting itself
+   * up again); a key the session is not bound to is any other device, which needs presence.
+   * `if-the-change-needs-it`: the handler decides, inside the transaction that makes the change,
+   * against what is stored there, and calls the door's presence check only then: signing out a
+   * session bound to a device other than the main computer (and not the device in your hand),
+   * or turning on something agents may use on a device. A change that only narrows never asks.
+   * An agent's call is put to the person all the same, and approving it needs presence.
    */
-  readonly presence?: true | "unless-own-device" | "unless-own-key" | "if-it-signs-out-a-device";
+  readonly presence?: true | "unless-own-device" | "unless-own-key" | "if-the-change-needs-it";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -718,6 +721,7 @@ export const commandTable: CommandTable = {
     face: stored,
     governsKinds: ["device"],
     governs: (c) => resource("device", "deviceId" in c ? c.deviceId : c.runnerId),
+    presence: "if-the-change-needs-it",
   },
   "machine.rename": {
     family: "devices",
@@ -1026,7 +1030,7 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["session"],
     governs: (c) => resource("session", c.sessionId),
-    presence: "if-it-signs-out-a-device",
+    presence: "if-the-change-needs-it",
   },
 
   // Connected agents

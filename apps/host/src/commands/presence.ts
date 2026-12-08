@@ -6,16 +6,11 @@ import {
   presenceProofLifetimeMs,
   presenceRecentSignInMs,
   presenceRequiredReason,
-  type AuthSessionId,
   type AuthenticatedSession,
 } from "@opensteer/core";
-import {
-  deviceSignedOutWith,
-  readPresenceStanding,
-  type DatabaseSchema,
-} from "@opensteer/database";
+import { readPresenceStanding, type DatabaseSchema } from "@opensteer/database";
 import type { HostApiServerContext } from "@opensteer/protocol";
-import { verifyPresenceSignature } from "@opensteer/runner-auth";
+import { canonicalRunnerPublicKeyPem, verifyPresenceSignature } from "@opensteer/runner-auth";
 import type { Kysely } from "kysely";
 
 /** One action that needs the person present, as the Home is about to do it. */
@@ -30,10 +25,10 @@ export interface PresenceAction {
   /** The device it removes, when the device in your hand removing itself needs no prompt. */
   readonly unlessOwnDevice?: string | null;
   /**
-   * The session it signs out: presence is needed only when that removes a device, and not when
-   * it is the device in your hand.
+   * The key of the device it sets up, when the device in your hand setting itself up again needs
+   * no prompt: only a session bound to the device with exactly this key is that device.
    */
-  readonly signsOut?: AuthSessionId;
+  readonly unlessOwnKey?: string | null;
 }
 
 /**
@@ -67,20 +62,15 @@ export function createPresenceCheck(
   const used = new Map<string, { readonly until: number; readonly by: string }>();
   return {
     async require(action) {
-      const signedOut = action.signsOut
-        ? await deviceSignedOutWith(database, action.signsOut, action.session.user.id)
-        : undefined;
-      // Signing out a session that removes no device is no removal: nothing to confirm.
-      if (signedOut === null) return;
       const standing = await readPresenceStanding(database, action.session.id);
       if (!standing) throw presenceRequired();
-      const ownDevice = signedOut?.deviceId ?? action.unlessOwnDevice;
       if (
-        ownDevice !== undefined &&
-        ownDevice !== null &&
         standing.deviceId !== null &&
         standing.devicePublicKeyPem !== null &&
-        standing.deviceId === ownDevice
+        ((action.unlessOwnDevice !== undefined && standing.deviceId === action.unlessOwnDevice) ||
+          (action.unlessOwnKey !== undefined &&
+            action.unlessOwnKey !== null &&
+            sameKey(standing.devicePublicKeyPem, action.unlessOwnKey)))
       )
         return;
       const at = now();
@@ -123,4 +113,12 @@ export function createPresenceCheck(
       throw presenceRequired();
     },
   };
+}
+
+function sameKey(stored: string, offered: string): boolean {
+  try {
+    return canonicalRunnerPublicKeyPem(stored) === canonicalRunnerPublicKeyPem(offered);
+  } catch {
+    return false;
+  }
 }

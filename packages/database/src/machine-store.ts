@@ -30,6 +30,7 @@ import {
 import {
   deviceAccess,
   deviceAllowed,
+  machineAccessWidens,
   isDevicePolicyCapability,
   type MachineAccessPolicy,
   type RunnerShellModule,
@@ -297,6 +298,12 @@ export async function updateDeviceAccessPolicy(
     readonly deviceId: DeviceId;
     readonly legacyRunnerId?: RunnerId;
     readonly requestReview?: { readonly requestId: RequestId; readonly revision: string };
+    /**
+     * Called inside this transaction, against the stored policy at the revision this write
+     * commits against, when the change lets agents use more than it does; throws to refuse
+     * (the presence rule). A change that only narrows never calls it.
+     */
+    readonly widens?: () => Promise<void>;
   },
 ): Promise<
   | { readonly outcome: "conflict"; readonly replayed: boolean }
@@ -342,7 +349,7 @@ export async function updateDeviceAccessPolicy(
     }
     const stored = await transaction
       .selectFrom("devices")
-      .select(["accessPolicy", "kind", "ownerKind"])
+      .select(["accessPolicy", "accessPolicyRevision", "kind", "ownerKind"])
       .where("id", "=", input.deviceId)
       .where("removedAt", "is", null)
       .forNoKeyUpdate()
@@ -462,6 +469,12 @@ export async function updateDeviceAccessPolicy(
       apps: before.apps !== after.apps,
       agents: before.agents !== after.agents,
     };
+    if (
+      input.widens &&
+      stored.accessPolicyRevision === input.expectedRevision &&
+      machineAccessWidens(stored.accessPolicy, policy)
+    )
+      await input.widens();
     const updated = await transaction
       .updateTable("devices")
       .set({

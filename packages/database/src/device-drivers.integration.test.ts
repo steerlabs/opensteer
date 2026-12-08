@@ -841,12 +841,20 @@ it("lists the iPhone app's own row as a phone", async () => {
   expect(await store.getDevice(phone)).toMatchObject({ kind: "phone", platform: "ios" });
 });
 
-it("joins a screen to the iPhone's own row: from its page, or as the only iPhone", async () => {
+it("joins a screen to the iPhone's own row only when the person names it or its identity matches", async () => {
   const driver = await mac();
   const phone = await iphoneApp();
-  // The person's only iPhone, never joined to a screen: a new setup is that iPhone.
-  const joined = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(1));
-  expect(joined).toEqual({ deviceId: phone, generation: 1 });
+  // The person's only signed-in iPhone may still be another phone: a new setup is its own row.
+  const plugged = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(1));
+  expect(plugged.deviceId).not.toBe(phone);
+  expect(await store.getDevice(phone)).toMatchObject({ screenIdentityHash: null });
+  expect(await store.listDeviceDrivers({ deviceId: phone })).toEqual([
+    expect.objectContaining({ role: "self" }),
+  ]);
+  // Set up from that iPhone's own page: the person says which phone it is, and the earlier row
+  // of the same screen folds into it.
+  const joined = await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(1));
+  expect(joined).toEqual({ deviceId: phone, generation: 1, mergedDeviceIds: [plugged.deviceId] });
   expect(await store.getDevice(phone)).toMatchObject({ screenIdentityHash: udidHash(1) });
   expect(
     (await store.listDeviceDrivers({ deviceId: phone })).map(({ role }) => role).sort(),
@@ -907,6 +915,34 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
     })
     .execute();
   const approval = await approveScreen(screenOnly.deviceId);
+  // A connected agent was given that screen, and only it.
+  const screenGrant = {
+    kind: "computer-app" as const,
+    approvalId: approval,
+    deviceId: screenOnly.deviceId,
+    app: { kind: "phone-screen" as const, definitionId: "iphone-screen" as never },
+  };
+  const connectionId = `con_${randomUUID()}`;
+  await db
+    .insertInto("agentConnections")
+    .values({
+      accessMode: "approval-required",
+      clientFingerprint: null,
+      clientName: "screen-agent",
+      consentVersion: 2,
+      createdAt: new Date(),
+      credential: "oauth",
+      expiresAt: new Date(Date.now() + 86_400_000),
+      grant: jsonValue({ scope: "selected", resources: [screenGrant] }) as never,
+      id: connectionId,
+      label: "Screen agent",
+      lastUsedAt: null,
+      resource: "https://example.test/mcp",
+      revokedAt: null,
+      connectedAt: new Date(),
+      userId: fixture.userId,
+    })
+    .execute();
   const first = await iphoneApp("Phone A");
   const second = await iphoneApp("Phone B");
   // Set up from the phone's own page: the attach names the row it is for.
@@ -945,6 +981,17 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
       .where("id", "=", approval)
       .executeTakeFirstOrThrow(),
   ).toEqual({ deviceId: first, status: "connected" });
+  // The agent's grant of that screen names it on the phone now, as exactly that screen.
+  expect(
+    await db
+      .selectFrom("agentConnections")
+      .select(["grant", "grantRevision"])
+      .where("id", "=", connectionId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({
+    grant: { scope: "selected", resources: [{ ...screenGrant, deviceId: first }] },
+    grantRevision: 2,
+  });
   // Removing the phone takes its connection and its screen slot together.
   const removed = await store.removeDevice(first, fixture.userId);
   expect(removed.removedDeviceIds).toEqual([first]);

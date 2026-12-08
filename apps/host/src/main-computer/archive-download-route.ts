@@ -1,7 +1,8 @@
 import { PassThrough, type Writable } from "node:stream";
-import type { UserId } from "@opensteer/core";
+import { OpensteerError, archiveDownloadPresenceAction, type UserId } from "@opensteer/core";
 import type { FastifyInstance } from "fastify";
 import type { HostAuthenticator } from "../identity/auth.js";
+import type { PresenceCheck } from "../commands/presence.js";
 
 export const archiveDownloadPath = "/maintenance/v1/archive";
 
@@ -14,13 +15,18 @@ export function archiveDownloadFilename(now: Date): string {
  * The person's own copy of their whole Opensteer, as a plain (unencrypted) archive streamed as it
  * is written: signed in as the owner, never an agent (an agent's MCP token is refused by the
  * session check, and no tool or command reaches this route). It holds the credential key, so it
- * is sent only to the owner and never cached. Written live (`quiesced: false`).
+ * is sent only to the owner present for exactly this (the door's one presence check, before a
+ * byte is written), never from a Host Opensteer moved away from, and never cached. Written live
+ * (`quiesced: false`).
  */
 export function registerArchiveDownload(
   app: FastifyInstance,
   auth: Pick<HostAuthenticator, "authenticateSession">,
   /** Refuses anyone but this Opensteer's owner (`requirePersonalOwner`). */
   requireOwner: (userId: UserId) => Promise<void>,
+  /** False once Opensteer moved to another computer, or this one sealed and finished its move. */
+  stillMain: () => Promise<boolean>,
+  presence: PresenceCheck,
   exportArchive: (output: Writable) => Promise<unknown>,
   now: () => Date = () => new Date(),
 ): void {
@@ -28,6 +34,17 @@ export function registerArchiveDownload(
   app.post(archiveDownloadPath, async (request, reply) => {
     const session = await auth.authenticateSession(request.headers, { mutation: true });
     await requireOwner(session.user.id);
+    if (!(await stillMain()))
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Opensteer moved to another computer. Download a copy there.",
+      });
+    await presence.require({
+      session,
+      name: archiveDownloadPresenceAction,
+      input: {},
+      request: { headers: request.headers, requestId: request.id },
+    });
     const body = new PassThrough();
     const abandon = () => body.destroy(new Error("The download was abandoned"));
     reply.raw.once("close", () => {

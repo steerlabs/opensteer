@@ -2322,6 +2322,14 @@ integration("IdentityService", () => {
       email: "owner@personal.opensteer.invalid",
     });
     await expect(identity.configuration()).resolves.toMatchObject({ setupState: "complete" });
+    // The machine claiming its own owner is no person signing in: it is never presence.
+    await expect(
+      database
+        .selectFrom("authSessions")
+        .select("signedInAt")
+        .where("id", "=", first.data.session.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ signedInAt: null });
     await expect(
       identity.signInPassword(
         { email: "owner@personal.opensteer.invalid", password: "not exposed" },
@@ -2701,6 +2709,20 @@ integration("IdentityService", () => {
     await expect(database.selectFrom("users").select("id").execute()).resolves.toEqual([
       { id: claimed.data.session.user.id },
     ]);
+    // The person typed their password moments ago: that counts as presence, here and on the
+    // next password sign-in, where no device can prompt.
+    const signedIn = await identity.signInPassword(
+      { email: "owner@example.com", password: "correct horse battery staple" },
+      new Headers({ origin }),
+    );
+    for (const id of [claimed.data.session.id, signedIn.data.session.id]) {
+      const { signedInAt } = await database
+        .selectFrom("authSessions")
+        .select("signedInAt")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      expect(Date.now() - signedInAt!.getTime()).toBeLessThan(60_000);
+    }
   });
 });
 

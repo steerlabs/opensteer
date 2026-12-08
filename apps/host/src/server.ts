@@ -15,6 +15,8 @@ import {
   IntegrationPlatformStore,
   OpensteerStore,
   listIntegrationConnections,
+  mainComputerStanding,
+  readMainComputer,
 } from "@opensteer/database";
 import { DeviceIdSchema } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
@@ -1020,11 +1022,24 @@ export async function createHostServer(
     dependencies.personalRemoteAccess?.service.desktopUpdates ?? null,
     dependencies.store.database,
   );
+  /** The one presence check: the command door's, and any route that acts like a command. */
+  const presence = createPresenceCheck(dependencies.store.database);
   if (dependencies.exportArchive)
     registerArchiveDownload(
       app,
       dependencies.authenticator,
       (userId) => requirePersonalOwner(dependencies.store.database, userId),
+      async () => {
+        if (dependencies.superseded?.()) return false;
+        const row = await readMainComputer(dependencies.store.database);
+        const standing = mainComputerStanding(row, new Date());
+        // Moved, or sealed with its move's last backup written: the copy that counts is elsewhere.
+        return (
+          standing !== "moved" &&
+          !(standing === "moving" && (row?.change as { step?: string } | null)?.step === "waiting")
+        );
+      },
+      presence,
       dependencies.exportArchive,
     );
   /**
@@ -2907,6 +2922,14 @@ export async function createHostServer(
             ...("requestReview" in command && command.requestReview
               ? { requestReview: command.requestReview }
               : {}),
+            // Turning on something agents may use needs the person present; narrowing never does.
+            widens: () =>
+              presence.require({
+                session,
+                name: command.type,
+                input: command as unknown as Readonly<Record<string, unknown>>,
+                request: context,
+              }),
           });
           if (result.outcome === "updated" && !result.replayed) {
             if (runnerId && result.changed.shell)
@@ -3197,9 +3220,6 @@ export async function createHostServer(
     readmit?: CommandProposal["readmit"],
   ) =>
     hostApi["commands.dispatch"].success.parse(await executeCoreCommand(command, context, readmit));
-
-  /** The one presence check: the command door's, and any route that acts like a command. */
-  const presence = createPresenceCheck(dependencies.store.database);
 
   const identityRpcHandlers = createIdentityRpcHandlers(
     dependencies.authenticator,
