@@ -9,7 +9,7 @@ import {
 } from "@opensteer/deployment-authority";
 import { uiBuildStampPath } from "@opensteer/protocol";
 import { expect, it } from "vitest";
-import { publish, withHome } from "./ui-builds.test-support.js";
+import { withHome } from "./ui-builds.test-support.js";
 
 /**
  * Final review of the build stamp. docs/plugins-and-custom-ui.md, Compatibility: publishing a
@@ -30,11 +30,20 @@ it("does not serve an unstamped build published again after the Host API minimum
   };
   await withHome(
     async (host, home) => {
-      // A build from before the stamp: the repository's own build wrote none.
+      // A build from before the stamp: the repository's own build wrote none. It is refused.
       await mkdir(join(home, "mine"), { recursive: true });
       await writeFile(join(home, "mine", "index.html"), "<!doctype html><title>Mine</title>");
-      const first = await publish(host, "mine");
-      expect(first.compatible).toBe(true);
+      const first = await host.api["commands.dispatch"]({
+        type: "ui.publish",
+        platform: "web",
+        path: "mine",
+        activate: true,
+        idempotencyKey: randomUUID(),
+      });
+      expect(first, JSON.stringify(first)).toMatchObject({
+        ok: false,
+        error: { code: "bad_request", message: expect.stringContaining("repository's own build") },
+      });
 
       // A Home update changes the wire: the minimum rises past the build.
       release.hostApiVersion += 1;
@@ -42,7 +51,7 @@ it("does not serve an unstamped build published again after the Host API minimum
       release.sourceRevision = "2".repeat(40);
       await host.restartHost();
       const before = unwrapRpcResult(await host.api["ui.get"]({})).platforms.web;
-      expect(before.active).toMatchObject({ buildId: first.buildId, compatible: false });
+      expect(before.active).toBeNull();
 
       // The agent publishes the same old folder again, rebuilding nothing.
       const again = await host.api["commands.dispatch"]({

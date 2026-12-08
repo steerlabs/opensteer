@@ -50,7 +50,8 @@ Three commands through the door, each admitted by `admitCommand`:
 - `ui.publish { platform: "web" | "mobile", path, activate?, runtimeVersions? }` stores a build from a folder in
   Agent home on the Home's own computer (default `activate: true`). For mobile, supply
   `runtimeVersions: { ios?, android? }` with at least one runtime version and publish an Expo
-  export whose `metadata.json` names the corresponding bundles.
+  export whose `metadata.json` names the corresponding bundles. A folder without
+  `opensteer-interface.json` is refused (`bad_request`): build it with the repository's own build.
 - `ui.activate { platform, buildId: string | null }` makes a stored build active; `null` returns to the
   stock UI. Rolling back is activating an earlier build.
 - `ui.update { platform }` starts an update of the active build (see Updates) and answers with
@@ -93,9 +94,9 @@ rolls back.
 **Storage:** builds are content-addressed blobs in the Home's data directory with one row per
 build (platform, files with sha256/size/content type, the interface epoch, `hostApiVersion` and
 upstream revision its `opensteer-interface.json` says it was made from, author, time; for mobile,
-its runtime version and per-platform launch asset). A build without one is recorded in the first
-epoch, at the Home's `hostApiVersion`, from an unknown revision. The last
-ten builds per platform and the active one are kept.
+its runtime version and per-platform launch asset). Builds published before the stamp keep what
+was recorded for them: the first epoch, at the `hostApiVersion` of the Home that took them, from
+an unknown revision. The last ten builds per platform and the active one are kept.
 
 **Compatibility:** a build is served only while it was made from source of the Home's
 `interfaceEpoch` and its `hostApiVersion` meets `minimumHostApiVersion` (both in

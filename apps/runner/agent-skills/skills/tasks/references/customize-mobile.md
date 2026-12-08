@@ -31,7 +31,7 @@ Run every step on the Home computer, in `<Agent home>`.
    ```
 
    `expoConfig.json` is required: the app reads its config from it while the build runs. The
-   export also writes `opensteer-interface.json`, what it was made from, which the Home records.
+   export also writes `opensteer-interface.json`, what it was made from, which the Home requires.
 
 5. Call `opensteer_command` with `type: "ui.publish"`, `platform: "mobile"`,
    `path: "ui/mobile-dist"` and `runtimeVersions` set to the `runtimeVersion` you picked for each

@@ -24,6 +24,7 @@ import {
   waitForCondition,
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
+import { writeStamp } from "../ui/ui-builds.test-support.js";
 import { publishSandbox } from "./plugin-publish.test-support.js";
 import {
   createInProcessHomeFilesTransport,
@@ -739,7 +740,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     expect(JSON.stringify(ownerCall.result)).toContain("ticked owner UI");
 
     const custom = join(host.agentHome.path, "custom-plugin-owner-ui");
-    await mkdir(custom, { recursive: true });
+    await writeStamp(custom);
     await writeFile(
       join(custom, "index.html"),
       '<!doctype html><title>Custom Opensteer</title><iframe></iframe><script src="/owner.js"></script>',

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import {
   startPrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
+import { writeStamp } from "../ui/ui-builds.test-support.js";
 import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
@@ -707,7 +708,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       ) as Promise<Record<string, unknown>>;
     const exported = `${folder}-phone-export`;
     const exportFolder = join(host.agentHome.path, exported);
-    await mkdir(exportFolder, { recursive: true });
+    await writeStamp(exportFolder);
     await writeFile(join(exportFolder, "ios.hbc"), `${name}'s ios bundle`);
     await writeFile(
       join(exportFolder, "metadata.json"),

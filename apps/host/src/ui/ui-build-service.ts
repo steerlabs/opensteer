@@ -819,6 +819,11 @@ export class UiBuildService {
     });
     const paths = new Set(files.map((file) => file.relPath));
     if (paths.size !== files.length) throw invalid("Interface build has duplicate file names");
+    // The stamp says what the build was made from; the repository's own build writes it.
+    if (!paths.has(uiBuildStampPath))
+      throw invalid(
+        `Interface build must contain ${uiBuildStampPath} at its root: build it with the repository's own build, which writes it, and publish the build as it is.`,
+      );
     for (const required of platform === "web" ? ["index.html"] : mobileExportFiles)
       if (!paths.has(required))
         throw invalid(`Interface build must contain ${required} at its root`);
@@ -852,12 +857,9 @@ export class UiBuildService {
       const problem = mobileExportProblem({ metadata, expoConfig }, paths, runtimeVersions);
       if (problem) throw invalid(problem);
     }
-    // What it was made from, as its stamp says. Without one: the first interface epoch, the
-    // Home's own Host API version, and an unknown revision.
-    const stamped = exported.get(uiBuildStampPath);
-    const stamp =
-      stamped === undefined ? undefined : UiBuildStampSchema.safeParse(await readJson(stamped));
-    if (stamp && !stamp.success)
+    // What it was made from, as its stamp says.
+    const stamp = UiBuildStampSchema.safeParse(await readJson(exported.get(uiBuildStampPath)!));
+    if (!stamp.success)
       throw invalid(
         `${uiBuildStampPath} does not say what the build was made from: build it again with the repository's own build`,
       );
@@ -866,9 +868,9 @@ export class UiBuildService {
       active: false,
       platform,
       createdAt: new Date(),
-      hostApiVersion: stamp?.data.hostApiVersion ?? this.#release.hostApiVersion,
-      epoch: stamp?.data.interfaceEpoch ?? 1,
-      sourceRevision: stamp?.data.sourceRevision ?? null,
+      hostApiVersion: stamp.data.hostApiVersion,
+      epoch: stamp.data.interfaceEpoch,
+      sourceRevision: stamp.data.sourceRevision,
       files: manifest,
       sizeBytes,
       author,

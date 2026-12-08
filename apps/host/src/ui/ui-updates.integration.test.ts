@@ -233,14 +233,13 @@ it("starts no update after an ordinary Home update, nor while the standard inter
       }
 
       // A build from that earlier source, published after the Home moved on, is behind as well;
-      // so is one that does not say what it was made from, which is also of the first epoch.
+      // one that does not say what it was made from is refused.
       await writeWeb(home, "older", "Older", before);
       expect(await publish(host, "older")).toMatchObject({ compatible: true, behind: true });
       await writeWeb(home, "unstamped", "Unstamped", null);
-      expect(await publish(host, "unstamped", false)).toMatchObject({
-        compatible: false,
-        behind: true,
-      });
+      await expect(publish(host, "unstamped", false)).rejects.toThrow(
+        /opensteer-interface\.json at its root: build it with the repository's own build/u,
+      );
     },
     { uiRelease: release, engineArguments: engine },
   );

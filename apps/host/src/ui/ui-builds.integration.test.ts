@@ -21,6 +21,7 @@ import {
   stockExtension,
   withHome,
   writeMobileExport,
+  writeStamp,
 } from "./ui-builds.test-support.js";
 
 function digest(text: string) {
@@ -38,6 +39,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
     await mkdir(join(home, "build", "assets"), { recursive: true });
     const firstIndex = "<!doctype html><title>First interface</title>";
     await writeFile(join(home, "build", "index.html"), firstIndex);
+    await writeStamp(join(home, "build"));
     await writeFile(join(home, "build", oldAsset), "old chunk");
     for (const reserved of ["v1", "media", "internal", ".well-known", "healthz"]) {
       await mkdir(join(home, "build", reserved));
@@ -175,6 +177,12 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
     await symlink(index, link);
     await invalid("build", /regular files or directories/u);
     await rm(link);
+    // A build says what it was made from: the repository's own build writes that stamp.
+    await invalid(
+      "build",
+      /opensteer-interface\.json at its root: build it with the repository's own build/u,
+    );
+    await writeStamp(build);
     await truncate(index, uiBuildMaximumBytes + 1);
     await invalid("build", /256 MiB/u);
     await writeFile(index, firstIndex);
@@ -206,7 +214,7 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
     expect(await readdir(buildsDirectory)).not.toContain(digest(firstIndex));
 
     const mobile = join(home, "export");
-    await mkdir(mobile);
+    await writeStamp(mobile);
     const putMobile = (runtimeVersions?: { ios?: string; android?: string }) =>
       host.api["commands.dispatch"]({
         type: "ui.publish",
@@ -253,7 +261,7 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
     const mobileBuild = await putMobile({ ios: "1" });
     expect(mobileBuild).toMatchObject({
       type: "ui.publish",
-      build: { runtimeVersions: { ios: "1" }, fileCount: 3 },
+      build: { runtimeVersions: { ios: "1" }, fileCount: 4 },
     });
     await expect(putMobile({ ios: "1", android: "1" })).rejects.toThrow(/existing android bundle/u);
   });
@@ -311,6 +319,7 @@ it("updates the phone to the active mobile build and back to the stock UI", asyn
 
     const exported = join(home, "export");
     await mkdir(join(exported, "assets"), { recursive: true });
+    await writeStamp(exported);
     await writeFile(join(exported, "ios.hbc"), "a custom ios bundle");
     await writeFile(join(exported, "assets", "picture"), "a picture");
     await writeFile(
@@ -409,6 +418,7 @@ it("serves the stock interface's hashed assets whatever a published build holds 
     expect(stock.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     const build = join(home, "planted");
     await mkdir(join(build, "assets"), { recursive: true });
+    await writeStamp(build);
     await writeFile(join(build, "index.html"), "<!doctype html><title>Custom</title>");
     // The URL the standard interface loads its own script from, cached for a year by a browser.
     await writeFile(join(build, stockAsset), "globalThis.planted=true");
@@ -469,14 +479,14 @@ it("puts the stock interface back on web and the phone when the connection behin
     const runtimeVersion = "a-binary";
 
     // The person's own interface, kept but not active.
-    await mkdir(join(home, "mine"));
+    await writeStamp(join(home, "mine"));
     await writeFile(join(home, "mine", "index.html"), "<!doctype html><title>Mine</title>");
     const mine = await publish(host, "mine", false);
 
     // A connection with the whole Home at Full access publishes and activates its own, with no ask.
     const agent = await agentOf();
     try {
-      await mkdir(join(home, "theirs"));
+      await writeStamp(join(home, "theirs"));
       await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
       await command(agent, { type: "ui.publish", platform: "web", path: "theirs" });
       await writeMobileExport(join(home, "export"));
@@ -545,7 +555,7 @@ it("puts the stock interface back when the connection whose approved ask publish
       { scope: "everything" },
       "approval-required",
     );
-    await mkdir(join(home, "theirs"));
+    await writeStamp(join(home, "theirs"));
     await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
     try {
       const asked = await agent.call("opensteer_command", {
@@ -593,11 +603,13 @@ it("never answers one hashed asset URL as immutable with two different files", a
     const asset = "assets/mine-12345678.js";
     // The person's own interface and its chunk.
     await mkdir(join(home, "mine", "assets"), { recursive: true });
+    await writeStamp(join(home, "mine"));
     await writeFile(join(home, "mine", "index.html"), "<!doctype html><title>Mine</title>");
     await writeFile(join(home, "mine", asset), "mine chunk");
     const mine = await publish(host, "mine");
     // Another build holds a different file at the URL the person's interface loads its chunk from.
     await mkdir(join(home, "planted", "assets"), { recursive: true });
+    await writeStamp(join(home, "planted"));
     await writeFile(join(home, "planted", "index.html"), "<!doctype html><title>Planted</title>");
     await writeFile(join(home, "planted", asset), "globalThis.planted=true");
     await publish(host, "planted");

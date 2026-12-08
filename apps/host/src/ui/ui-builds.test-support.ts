@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createId } from "@opensteer/core";
 import { unwrapRpcResult } from "@opensteer/client/host";
+import { hostApiVersion, interfaceEpoch } from "@opensteer/deployment-authority";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
-import { personalWebBuildId, type UiPlatform } from "@opensteer/protocol";
+import { personalWebBuildId, uiBuildStampPath, type UiPlatform } from "@opensteer/protocol";
 import { expect } from "vitest";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import {
@@ -133,9 +134,32 @@ export async function phoneBuild(host: PersonalRuntime, runtimeVersion: string) 
   return response.json<{ buildId: string | null }>().buildId;
 }
 
-/** An `expo export` folder for iOS, as the agent would publish it. */
-export async function writeMobileExport(folder: string) {
+/**
+ * The stamp the repository's own build writes into a build: made from source of `from`, by
+ * default this Opensteer's at an unknown revision.
+ */
+export async function writeStamp(
+  folder: string,
+  from: Pick<UiRelease, "interfaceEpoch" | "hostApiVersion" | "sourceRevision"> = {
+    interfaceEpoch,
+    hostApiVersion,
+    sourceRevision: null,
+  },
+) {
   await mkdir(folder, { recursive: true });
+  await writeFile(
+    join(folder, uiBuildStampPath),
+    JSON.stringify({
+      interfaceEpoch: from.interfaceEpoch,
+      hostApiVersion: from.hostApiVersion,
+      sourceRevision: from.sourceRevision,
+    }),
+  );
+}
+
+/** An `expo export` folder for iOS, as the agent would publish it after the repository's build. */
+export async function writeMobileExport(folder: string, from?: Parameters<typeof writeStamp>[1]) {
+  await writeStamp(folder, from);
   await writeFile(join(folder, "ios.hbc"), "a custom ios bundle");
   await writeFile(
     join(folder, "metadata.json"),

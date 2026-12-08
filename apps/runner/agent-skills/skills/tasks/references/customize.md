@@ -11,7 +11,7 @@
    `pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist" --emptyOutDir` (the folder is
    outside the clone, so Vite empties it only when told: a build that keeps an earlier build's
    files publishes them again). The build writes `opensteer-interface.json` beside `index.html`:
-   what it was made from, which the Home records. Publish it as it is.
+   what it was made from, which the Home requires. Publish it as it is.
 4. Call `opensteer_command` with `type: "ui.publish"`, `platform: "web"` and
    `path: "ui/web-dist"`. Open the Home to verify it and check the active build in `opensteer_state`.
 
