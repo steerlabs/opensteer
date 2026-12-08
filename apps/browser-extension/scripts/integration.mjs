@@ -138,7 +138,7 @@ const nativeServer = createNetServer((socket) => {
   socket.once("close", () => nativeSockets.delete(socket));
   socket.once("error", () => socket.destroy());
   void (async () => {
-    if (process.platform === "darwin") {
+    if (process.platform === "darwin" || process.platform === "linux") {
       await new Promise((resolve, reject) => {
         const child = spawn(nativeHostBinary, ["--verify-peer", nativeHostBinary], {
           stdio: ["ignore", "ignore", "pipe", socket],

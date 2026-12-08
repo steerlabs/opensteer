@@ -9,8 +9,8 @@ const shell = vi.hoisted(() => ({
   hostClient: {
     dispatch: vi.fn(async () => ({ status: "done" })),
     exportEverything: vi.fn(async () => ({
-      blob: new Blob(["opensteer"]),
-      filename: "opensteer-2026-12-07.tar",
+      blob: new Blob(["opensteer"], { type: "application/gzip" }),
+      filename: "opensteer-2026-12-07.tar.gz",
     })) as (() => Promise<{ blob: Blob; filename: string }>) | undefined,
   },
   snapshot: { mainComputer: undefined as unknown },
@@ -74,7 +74,7 @@ describe("Backups and Export in Settings › Account", () => {
       expect(node.textContent).not.toContain("Back up now");
       await act(async () => button(node, "Download")!.click());
       expect(shell.hostClient.exportEverything).toHaveBeenCalledOnce();
-      expect(clicked).toEqual(["opensteer-2026-12-07.tar"]);
+      expect(clicked).toEqual(["opensteer-2026-12-07.tar.gz"]);
     } finally {
       click.mockRestore();
     }

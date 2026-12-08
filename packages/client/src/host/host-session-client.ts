@@ -851,7 +851,7 @@ export class HttpHostClient {
     const named = /filename="([^"]+)"/u.exec(disposition)?.[1];
     return {
       blob: await response.blob(),
-      filename: named ?? `opensteer-${new Date().toISOString().slice(0, 10)}.tar`,
+      filename: named ?? `opensteer-${new Date().toISOString().slice(0, 10)}.tar.gz`,
     };
   }
   async uploadTabPreview(

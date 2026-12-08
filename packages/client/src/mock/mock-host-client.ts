@@ -5622,8 +5622,8 @@ export class MockHostClient implements HostClient {
   /** The mock Home's export: a small file standing in for everything. */
   async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
     return {
-      blob: new Blob(["opensteer"], { type: "application/x-tar" }),
-      filename: `opensteer-${new Date().toISOString().slice(0, 10)}.tar`,
+      blob: new Blob(["opensteer"], { type: "application/gzip" }),
+      filename: `opensteer-${new Date().toISOString().slice(0, 10)}.tar.gz`,
     };
   }
 

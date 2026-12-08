@@ -1265,7 +1265,7 @@ async function startNativeMessagingBridge(input: {
     socket.once("close", () => sockets.delete(socket));
     socket.once("error", () => socket.destroy());
     void (async () => {
-      if (process.platform === "darwin") {
+      if (process.platform === "darwin" || process.platform === "linux") {
         await verifyMacNativePeer(input.helperPath, socket);
       }
       if (socket.destroyed) return;

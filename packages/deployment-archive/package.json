@@ -14,7 +14,7 @@
   "dependencies": {
     "@opensteer/core": "workspace:*",
     "@opensteer/shared": "workspace:*",
-    "tar": "7.5.22",
+    "tar": "8.1.5",
     "zod": "catalog:"
   },
   "devDependencies": {

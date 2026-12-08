@@ -6,9 +6,9 @@ import type { PresenceCheck } from "../commands/presence.js";
 
 export const archiveDownloadPath = "/maintenance/v1/archive";
 
-/** `opensteer-2026-12-07.tar`: the day it was written, in UTC. */
+/** `opensteer-2026-12-07.tar.gz`: the day it was written, in UTC. */
 export function archiveDownloadFilename(now: Date): string {
-  return `opensteer-${now.toISOString().slice(0, 10)}.tar`;
+  return `opensteer-${now.toISOString().slice(0, 10)}.tar.gz`;
 }
 
 /**
@@ -63,7 +63,7 @@ export function registerArchiveDownload(
       .header("cache-control", "no-store")
       .header("content-disposition", `attachment; filename="${archiveDownloadFilename(now())}"`)
       .header("x-content-type-options", "nosniff")
-      .type("application/x-tar")
+      .type("application/gzip")
       .send(body);
   });
 }

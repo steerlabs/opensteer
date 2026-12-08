@@ -93,8 +93,9 @@ describe("the Opensteer archive download", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-disposition"]).toBe(
-      'attachment; filename="opensteer-2026-12-07.tar"',
+      'attachment; filename="opensteer-2026-12-07.tar.gz"',
     );
+    expect(response.headers["content-type"]).toBe("application/gzip");
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.body).toBe("archive-bytes");
     expect(exports).toHaveLength(1);
@@ -154,7 +155,7 @@ describe("the Opensteer archive download", () => {
 
   it("names the file by the day it was written", () => {
     expect(archiveDownloadFilename(new Date("2027-01-02T00:00:00.000Z"))).toBe(
-      "opensteer-2027-01-02.tar",
+      "opensteer-2027-01-02.tar.gz",
     );
   });
 

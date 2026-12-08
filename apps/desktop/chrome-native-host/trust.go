@@ -65,6 +65,33 @@ func browserOf(path string) (chromiumBrowser, bool) {
 	return chromiumBrowser{}, false
 }
 
+var linuxBrowserExecutables = map[string]struct{}{
+	"chrome":                 {},
+	"chrome-headless-shell":  {},
+	"headless_shell":         {},
+	"chromium":               {},
+	"chromium-browser":       {},
+	"google-chrome":          {},
+	"google-chrome-stable":   {},
+	"google-chrome-beta":     {},
+	"google-chrome-unstable": {},
+	"brave":                  {},
+	"brave-browser":          {},
+	"msedge":                 {},
+	"microsoft-edge":         {},
+	"vivaldi-bin":            {},
+}
+
+// linuxBrowserAllowed reports whether `path` is the executable of a supported Chromium-family
+// browser on Linux.
+func linuxBrowserAllowed(path string) bool {
+	if path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	_, ok := linuxBrowserExecutables[filepath.Base(filepath.Clean(path))]
+	return ok
+}
+
 const packagedHelperDirectory = ".app/Contents/Resources/chrome-native-host/"
 
 // serverExecutableAllowed accepts, for a helper inside `<App>.app`, only that app's own main

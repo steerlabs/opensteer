@@ -140,10 +140,11 @@ describe("the plaintext container", () => {
   it("is a standard gzip tar in its fixed order and unpacks with modes kept", async () => {
     const archive = await sourceArchive();
     const listed: string[] = [];
-    await new Promise<void>((resolve, reject) => {
-      const parser = list({ onReadEntry: (entry) => listed.push(entry.path) });
-      parser.on("end", resolve).on("error", reject);
-      parser.end(archive);
+    await list({
+      input: archive,
+      onEntry: (entry) => {
+        listed.push(entry.path);
+      },
     });
     expect(listed[0]).toBe("manifest.json");
     expect(listed[1]).toBe("database.dump");

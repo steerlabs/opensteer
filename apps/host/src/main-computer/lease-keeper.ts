@@ -114,6 +114,8 @@ export class MainComputerLeaseKeeper {
   #expiryTimer: ReturnType<typeof setTimeout> | undefined;
   /** When the lease ends on the monotonic clock; null when this process holds none. */
   #monotonicEnd: number | null = null;
+  /** Bumped on every lease arm/clear under `#exclusive` so older expiry timers discard themselves. */
+  #leaseSeq = 0;
   #failures = 0;
   #closed = false;
   #superseded = false;
@@ -150,16 +152,21 @@ export class MainComputerLeaseKeeper {
    * If the Account cannot be reached, this Home waits to confirm and keeps trying with backoff.
    */
   async start(): Promise<void> {
-    const row = await this.#options.state.read();
-    if (row?.supersededEpoch != null) {
-      this.#superseded = true;
-      this.#standing = "moved";
-      return;
-    }
-    if (row) {
-      await this.#options.state.endLease();
-      await this.#options.state.recordLeaseTaken(null);
-    }
+    const superseded = await this.#exclusive(async () => {
+      const row = await this.#options.state.read();
+      if (row?.supersededEpoch != null) {
+        this.#superseded = true;
+        this.#standing = "moved";
+        return true;
+      }
+      if (row) {
+        this.#clearExpiryLocked();
+        await this.#options.state.endLease();
+        await this.#options.state.recordLeaseTaken(null);
+      }
+      return false;
+    });
+    if (superseded) return;
     const timeout = this.#options.bootTimeoutMs ?? 20_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -169,7 +176,9 @@ export class MainComputerLeaseKeeper {
       }),
     ]);
     clearTimeout(timer);
-    this.#standing ??= await this.#readStanding();
+    await this.#exclusive(async () => {
+      this.#standing ??= await this.#readStanding();
+    });
   }
 
   /** Renews now (a boot, a wake, a change that needs the Account's latest answer). */
@@ -223,8 +232,10 @@ export class MainComputerLeaseKeeper {
 
   close(): void {
     this.#closed = true;
+    this.#leaseSeq += 1;
     clearTimeout(this.#timer);
     clearTimeout(this.#expiryTimer);
+    this.#expiryTimer = undefined;
   }
 
   async #renew(): Promise<void> {
@@ -277,11 +288,15 @@ export class MainComputerLeaseKeeper {
           this.#released = true;
         if (refusal === "main-computer-lease-ended") {
           this.#generation = null;
-          await this.#options.state
-            .recordLeaseTaken(new Date(this.#clock.wall()))
-            .catch((cause: unknown) => this.#options.onError?.(cause));
+          await this.#exclusive(async () => {
+            this.#clearExpiryLocked();
+            await this.#options.state.recordLeaseTaken(new Date(this.#clock.wall()));
+            await this.#options.state.endLease();
+            await this.#refreshStandingLocked();
+          }).catch((cause: unknown) => this.#options.onError?.(cause));
+        } else {
+          await this.#endLocally().catch((cause: unknown) => this.#options.onError?.(cause));
         }
-        await this.#endLocally().catch((cause: unknown) => this.#options.onError?.(cause));
       } else {
         await this.#checkExpiry().catch((cause: unknown) => this.#options.onError?.(cause));
       }
@@ -349,11 +364,12 @@ export class MainComputerLeaseKeeper {
 
   /** Durable before anything else: from this write on, nothing starts here, ever. */
   async #finish(epoch: number): Promise<void> {
-    await this.#options.state.recordSuperseded({ epoch, at: new Date(this.#clock.wall()) });
-    this.#superseded = true;
-    this.#monotonicEnd = null;
-    clearTimeout(this.#expiryTimer);
-    this.#standing = "moved";
+    await this.#exclusive(async () => {
+      await this.#options.state.recordSuperseded({ epoch, at: new Date(this.#clock.wall()) });
+      this.#superseded = true;
+      this.#clearExpiryLocked();
+      this.#standing = "moved";
+    });
     this.#options.onSuperseded?.(epoch);
   }
 
@@ -391,17 +407,20 @@ export class MainComputerLeaseKeeper {
     this.#generation = answer.leaseGeneration;
     const lifetime = answer.leaseSeconds * 1_000 - hostLeaseClockMarginMilliseconds;
     const leaseUntil = sentWall + lifetime;
-    const recorded = await this.#exclusive(async () => {
-      // Not recorded once Sign out released the lease while this renewal was in flight.
-      if (this.#released || this.#closed) return false;
-      return this.#options.state.recordLeaseRenewed({
+    const applied = await this.#exclusive(async () => {
+      // Not recorded once Sign out released the lease, or the keeper closed/superseded, while this renewal was in flight.
+      if (this.#released || this.#closed || this.#superseded) return null;
+      const recorded = await this.#options.state.recordLeaseRenewed({
         leaseUntil: new Date(leaseUntil),
         renewedAt: new Date(sentWall),
       });
+      if (!recorded) return null;
+      this.#armExpiryLocked(sentMonotonic + lifetime, leaseUntil);
+      const becameOk = await this.#refreshStandingLocked();
+      return { becameOk };
     });
-    if (!recorded) return;
-    this.#holdUntil(sentMonotonic + lifetime, leaseUntil);
-    await this.#refreshStanding();
+    if (!applied) return;
+    if (applied.becameOk && !this.#closed) this.#options.onWorkMayStart?.();
     this.#options.onTransfer?.(answer.transfer, new Date(sentWall));
     if (answer.waitingCloudComputer)
       this.#options.onWaitingCloudComputer?.(answer.waitingCloudComputer);
@@ -409,10 +428,11 @@ export class MainComputerLeaseKeeper {
 
   /** The lease ends here, durably, before anything else this keeper does. */
   async #endLocally(): Promise<void> {
-    this.#monotonicEnd = null;
-    clearTimeout(this.#expiryTimer);
-    await this.#exclusive(() => this.#options.state.endLease());
-    await this.#refreshStanding();
+    await this.#exclusive(async () => {
+      this.#clearExpiryLocked();
+      await this.#options.state.endLease();
+      await this.#refreshStandingLocked();
+    });
   }
 
   #exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -421,8 +441,17 @@ export class MainComputerLeaseKeeper {
     return run;
   }
 
-  /** Arms the expiry check for whichever clock ends the lease first. */
-  #holdUntil(monotonicEnd: number, wallEnd: number): void {
+  #clearExpiryLocked(): void {
+    this.#leaseSeq += 1;
+    this.#monotonicEnd = null;
+    clearTimeout(this.#expiryTimer);
+    this.#expiryTimer = undefined;
+  }
+
+  /** Arms the expiry check for whichever clock ends the lease first. Must run under `#exclusive`. */
+  #armExpiryLocked(monotonicEnd: number, wallEnd: number): void {
+    if (this.#closed || this.#superseded || this.#released) return;
+    const seq = ++this.#leaseSeq;
     this.#monotonicEnd = monotonicEnd;
     clearTimeout(this.#expiryTimer);
     const remaining = Math.max(
@@ -430,7 +459,7 @@ export class MainComputerLeaseKeeper {
       Math.min(monotonicEnd - this.#clock.monotonic(), wallEnd - this.#clock.wall()),
     );
     this.#expiryTimer = setTimeout(
-      () => void this.#checkExpiry().catch((error: unknown) => this.#options.onError?.(error)),
+      () => void this.#checkExpiry(seq).catch((error: unknown) => this.#options.onError?.(error)),
       Math.min(remaining, hostLeaseLifetimeMilliseconds) + 1,
     );
   }
@@ -438,30 +467,37 @@ export class MainComputerLeaseKeeper {
   /**
    * Whichever clock says the lease is over first ends it, and ending it clears it from the
    * database: a lease that once ran out never becomes current again, however a clock moves later.
+   * Serialized with renewals under `#exclusive` so an expiry check for an older lease never clears
+   * a freshly renewed one.
    */
-  async #checkExpiry(): Promise<void> {
-    if (this.#monotonicEnd !== null) {
-      const row = await this.#options.state.read();
-      const wallEnd = row?.leaseUntil?.getTime() ?? 0;
-      if (this.#clock.monotonic() < this.#monotonicEnd && wallEnd > this.#clock.wall()) {
-        // Woken early (a wall clock moved): wait on for whichever clock still runs.
-        this.#holdUntil(this.#monotonicEnd, wallEnd);
-      } else {
-        this.#monotonicEnd = null;
-        await this.#exclusive(() => this.#options.state.endLease());
+  async #checkExpiry(expectedSeq?: number): Promise<void> {
+    const becameOk = await this.#exclusive(async () => {
+      if (this.#closed || this.#superseded) return false;
+      if (expectedSeq !== undefined && expectedSeq !== this.#leaseSeq) return false;
+      if (this.#monotonicEnd !== null) {
+        const row = await this.#options.state.read();
+        const wallEnd = row?.leaseUntil?.getTime() ?? 0;
+        if (this.#clock.monotonic() < this.#monotonicEnd && wallEnd > this.#clock.wall()) {
+          // Woken early (a wall clock moved): wait on for whichever clock still runs.
+          this.#armExpiryLocked(this.#monotonicEnd, wallEnd);
+        } else {
+          this.#clearExpiryLocked();
+          await this.#options.state.endLease();
+        }
       }
-    }
-    await this.#refreshStanding();
+      return this.#refreshStandingLocked();
+    });
+    if (becameOk && !this.#closed) this.#options.onWorkMayStart?.();
   }
 
   async #readStanding(): Promise<MainComputerStanding> {
     return mainComputerStanding(await this.#options.state.read(), new Date(this.#clock.wall()));
   }
 
-  async #refreshStanding(): Promise<void> {
+  async #refreshStandingLocked(): Promise<boolean> {
     const before = this.#standing;
     const now = await this.#readStanding();
     this.#standing = now;
-    if (now === "ok" && before !== "ok") this.#options.onWorkMayStart?.();
+    return now === "ok" && before !== "ok";
   }
 }

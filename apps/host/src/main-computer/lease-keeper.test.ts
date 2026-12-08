@@ -705,4 +705,52 @@ describe("MainComputerLeaseKeeper", () => {
     expect(await standing()).toBe("ok");
     lease.close();
   });
+
+  it("never clears a freshly renewed lease when an older expiry timer overlaps with renewal", async () => {
+    const { state, account, keeper: lease, clock, standing } = keeper();
+    await lease.start();
+    expect(await standing()).toBe("ok");
+
+    // Advance to just before the first lease expires, then start a renewal whose DB write
+    // overlaps with the first lease's expiry timer firing.
+    const almostExpired = hostLeaseLifetimeMilliseconds - hostLeaseClockMarginMilliseconds - 50;
+    clock.advance(almostExpired);
+
+    let finishRenewal!: () => void;
+    const originalLease = account.lease.bind(account);
+    vi.spyOn(account, "lease").mockImplementationOnce(
+      (request) =>
+        new Promise((resolve) => {
+          finishRenewal = () => resolve(originalLease(request));
+        }),
+    );
+
+    const renewing = lease.renewNow();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const originalRecord = state.recordLeaseRenewed.bind(state);
+    let releaseRecord!: () => void;
+    const recordStarted = Promise.withResolvers<void>();
+    vi.spyOn(state, "recordLeaseRenewed").mockImplementationOnce(async (input) => {
+      recordStarted.resolve();
+      await new Promise<void>((resolve) => {
+        releaseRecord = resolve;
+      });
+      return originalRecord(input);
+    });
+
+    finishRenewal();
+    await recordStarted.promise;
+
+    // Cross the first lease's expiry deadline while the second renewal holds `#exclusive`.
+    clock.advance(200);
+    await vi.advanceTimersByTimeAsync(almostExpired + 200);
+    releaseRecord();
+    await renewing;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(state.row?.leaseUntil).not.toBeNull();
+    expect(await standing()).toBe("ok");
+    lease.close();
+  });
 });

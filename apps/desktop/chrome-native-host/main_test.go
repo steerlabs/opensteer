@@ -314,19 +314,42 @@ func TestBrowserOf(t *testing.T) {
 
 // `go test` is started by the go tool, not a browser: the real check refuses it.
 func TestVerifyCallerRefusesThisTest(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin only")
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("darwin/linux only")
 	}
 	if err := verifyCaller(); err == nil {
 		t.Fatal("expected a non-browser parent to be refused")
 	}
 }
 
+func TestLinuxBrowserAllowed(t *testing.T) {
+	for _, path := range []string{
+		"/opt/google/chrome/chrome",
+		"/usr/bin/chromium",
+		"/home/runner/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome",
+		"/home/runner/.cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell",
+	} {
+		if !linuxBrowserAllowed(path) {
+			t.Fatalf("expected %s to be allowed", path)
+		}
+	}
+	for _, path := range []string{
+		"/bin/sh",
+		"/usr/bin/node",
+		"chrome",
+		"/tmp/chrome-wrapper",
+	} {
+		if linuxBrowserAllowed(path) {
+			t.Fatalf("expected %s to be refused", path)
+		}
+	}
+}
+
 // A helper inside an app bundle refuses a socket served by any other executable: here the test
 // binary serves it.
 func TestVerifySocketServerRefusesAnotherExecutable(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin only")
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("darwin/linux only")
 	}
 	dir, err := os.MkdirTemp("/tmp", "os-srv-")
 	if err != nil {

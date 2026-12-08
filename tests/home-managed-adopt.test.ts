@@ -1017,7 +1017,8 @@ env() {
   if [[ " $* " == *" run "* ]]; then
     printf 'stdin=%s\\n' "$(cat)" >> "${calls}"
     printf 'run=%s\\n' "$(ls "${run}" | tr '\\n' ' ')" >> "${calls}"
-    printf 'mode=%s\\n' "$(stat -f %Lp "${run}" 2>/dev/null || stat -c %a "${run}")" >> "${calls}"
+    case $(uname -s) in Darwin) m=$(/usr/bin/stat -f %Lp "${run}") ;; *) m=$(stat -c %a "${run}") ;; esac
+    printf 'mode=%s\\n' "$m" >> "${calls}"
   fi
 }
 install() {
