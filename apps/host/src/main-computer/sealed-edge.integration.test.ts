@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { UserId } from "@opensteer/core";
 import {
   beginAgentSession,
@@ -8,7 +8,8 @@ import {
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApi } from "@opensteer/protocol";
-import { expect, it } from "vitest";
+import { createDeviceLeaveSignature } from "@opensteer/runner-auth";
+import { expect, it, vi } from "vitest";
 import { startPrivateMachineHost } from "../runtime/private-machine-host.test-support.js";
 import { registeredHostRoutes } from "../server.js";
 import { routesWhileSealed, whileSealed } from "./sealed-edge.js";
@@ -96,6 +97,128 @@ it("refuses every route and RPC method while sealed unless it says why it may pa
     await unsealMainComputer(store.database, "trf_sealed_edge");
     sealedHome.fence(false);
     expect(await token()).not.toBe(503);
+  } finally {
+    await host.close();
+    await database.drop?.();
+  }
+}, 300_000);
+
+/**
+ * A change that only narrows stops the move from its handler, once the caller is known: a request
+ * that fails authentication, or a device leave that is not signed by the device, gets its
+ * ordinary refusal and leaves the move alone.
+ */
+it("stops a move for a narrowing change only once its caller is authenticated", async () => {
+  const database = await cloneTestDatabase("host");
+  const host = await startPrivateMachineHost(database.url, { logger: false });
+  try {
+    const { app, sealedHome, store } = host.runtime;
+    await ensureMainComputerRow(store.database);
+    await sealMainComputer(store.database, { transferId: "trf_narrowing", at: new Date() });
+    sealedHome.fence(true);
+    const sessions = async () =>
+      Number(
+        (
+          await store.database
+            .selectFrom("authSessions")
+            .select((eb) => eb.fn.countAll<string>().as("count"))
+            .executeTakeFirstOrThrow()
+        ).count,
+      );
+    // The Account, as the move sees it: a stop it confirms unseals this Home.
+    const stops: number[] = [];
+    vi.spyOn(sealedHome, "stopMove").mockImplementation(async () => {
+      stops.push(await sessions());
+      await unsealMainComputer(store.database, "trf_narrowing");
+      sealedHome.fence(false);
+    });
+    const { cookie: _cookie, ...signedOut } = host.ownerHeaders;
+    const signOut = (headers: Record<string, string>) =>
+      app.inject({ method: "POST", url: "/v1/rpc/auth.signOut", headers, payload: {} });
+
+    // No session, and a session that is not one: refused as ever, the move untouched.
+    for (const headers of [signedOut, { ...signedOut, cookie: "better-auth.session_token=gone" }]) {
+      const refused = await signOut(headers);
+      expect(refused.statusCode, refused.body).toBe(401);
+      expect(refused.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+    }
+    const revoke = await app.inject({
+      method: "POST",
+      url: "/v1/rpc/apps.api.revoke",
+      headers: signedOut,
+      payload: { appId: "app_00000000000000000000000000" },
+    });
+    expect(revoke.statusCode, revoke.body).toBe(401);
+    // Signed by a key that is not the device's.
+    const deployment = await store.database
+      .selectFrom("deployments")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const context = {
+      deploymentId: deployment.id,
+      runnerId: host.hostingComputerId,
+      issuedAt: new Date().toISOString(),
+    };
+    const forged = await app.inject({
+      method: "POST",
+      url: "/v1/runner/leave",
+      payload: {
+        ...context,
+        signature: createDeviceLeaveSignature(generateKeyPairSync("ed25519").privateKey, context),
+      },
+    });
+    expect(forged.statusCode, forged.body).toBe(403);
+    expect(stops).toEqual([]);
+    expect(sealedHome.sealed()).toBe(true);
+    expect(sealedHome.running()).toBe(0);
+
+    // The person signing out: the move stops first, with the session still there, then it ends.
+    const before = await sessions();
+    const signedOff = await signOut(host.ownerHeaders);
+    expect(signedOff.statusCode, signedOff.body).toBe(200);
+    expect(stops).toEqual([before]);
+    expect(await sessions()).toBe(before - 1);
+    expect(sealedHome.sealed()).toBe(false);
+    expect(sealedHome.running()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+    await host.close();
+    await database.drop?.();
+  }
+}, 300_000);
+
+/** Ways in that looked like reads but write: counted before the seal, refused while sealed. */
+it("refuses the reads that write while sealed", async () => {
+  const database = await cloneTestDatabase("host");
+  const host = await startPrivateMachineHost(database.url, { logger: false });
+  try {
+    const { app, sealedHome, store } = host.runtime;
+    await ensureMainComputerRow(store.database);
+    await sealMainComputer(store.database, { transferId: "trf_reads", at: new Date() });
+    sealedHome.fence(true);
+    const input = encodeURIComponent(
+      JSON.stringify({ environmentId: host.ownerEnvironmentId, harnessInstanceId: "x" }),
+    );
+    for (const request of [
+      {
+        method: "POST",
+        url: "/v1/rpc/channel.connection.check",
+        payload: { connectionId: randomUUID() },
+      },
+      { method: "GET", url: `/v1/rpc/harness.authentication.get?input=${input}` },
+      {
+        method: "POST",
+        url: "/v1/auth/account-adoption/proofs",
+        payload: { account: { issuer: "https://account.invalid", subject: "x" } },
+      },
+    ] as const) {
+      const response = await app.inject({ ...request, headers: host.ownerHeaders });
+      expect(response.statusCode, `${request.url} ${response.body}`).toBe(409);
+      expect(response.json()).toMatchObject({
+        error: { reason: "home-waiting", retryable: true },
+      });
+    }
+    expect(sealedHome.running()).toBe(0);
   } finally {
     await host.close();
     await database.drop?.();

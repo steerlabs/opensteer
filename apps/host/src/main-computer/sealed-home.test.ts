@@ -80,6 +80,19 @@ describe("SealedHome", () => {
     expect(steps).toEqual(["stop-move"]);
   });
 
+  it("stops the move for a narrowing route only while sealed, and lets nothing apply if it cannot", async () => {
+    const open = await harness(false);
+    await open.rule.beforeNarrowing();
+    expect(open.steps).toEqual([]);
+    const sealed = await harness(true);
+    await sealed.rule.beforeNarrowing();
+    expect(sealed.steps).toEqual(["stop-move"]);
+    const unreachable = await harness(true, async () => {
+      throw new Error("Couldn't reach Opensteer to stop the move. Try again in a moment.");
+    });
+    await expect(unreachable.rule.beforeNarrowing()).rejects.toThrow("Couldn't reach Opensteer");
+  });
+
   it("lets the move's own commands and any change on an unsealed Home through untouched", async () => {
     const sealed = await harness(true);
     await expect(sealed.run(stopMove)).resolves.toBe("mainComputer.change.cancel");

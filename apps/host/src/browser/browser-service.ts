@@ -259,7 +259,7 @@ import { browserViewerEditingVersion, browserViewerMessage } from "./browser-vie
 import { BrowserRuntimeProtocolFailure } from "./runner-browser-runtime.js";
 import type { ShadowCatalog, ShadowInventory } from "./shadow-comparison.js";
 import { ShadowHostSession, ShadowReader } from "./shadow-host.js";
-import { PasskeyService, type PasskeyViewer } from "./passkey-service.js";
+import { PasskeyService, passkeyRefused, type PasskeyViewer } from "./passkey-service.js";
 
 const olderBrowserDialogSchema = BrowserDialogSchema.omit({ id: true });
 
@@ -11784,7 +11784,28 @@ export class HostedBrowserBroker {
               },
             })),
           result: (message) => {
-            void this.#sendCommand(message).catch(() => undefined);
+            // A website's passkey answered in the viewer signs that site in: the person's act,
+            // admitted like any other viewer send and counted until handed to the browser, so
+            // while this Home is sealed for a move it is refused instead. A refusal changes
+            // nothing and always goes.
+            const answers = message.outcome.kind !== "refused";
+            const release = answers ? this.#admitViewerSend?.() : undefined;
+            const outgoing =
+              answers && this.#admitViewerSend && !release
+                ? { ...message, outcome: passkeyRefused }
+                : message;
+            let pending = release;
+            const handedOff = () => {
+              pending?.();
+              pending = undefined;
+            };
+            try {
+              void this.#sendCommand(outgoing, undefined, handedOff)
+                .catch(() => undefined)
+                .finally(handedOff);
+            } catch {
+              handedOff();
+            }
           },
         })
       : undefined;
@@ -14170,6 +14191,21 @@ export class HostedBrowserBroker {
       release?.();
       release = undefined;
     };
+    // Released on every path, once handed off or refused: a count never released holds every
+    // later seal's drain.
+    try {
+      return this.#sendAdmittedViewerMessage(outlet, message, handedOff).finally(handedOff);
+    } catch (error) {
+      handedOff();
+      throw error;
+    }
+  }
+
+  #sendAdmittedViewerMessage(
+    outlet: BrowserConsumerOutlet,
+    message: BrowserClientMessage,
+    handedOff: () => void,
+  ): Promise<void> {
     // The Host is the one source of a viewer's identity, sequence and generation: a viewer says
     // none of them, and anything it says is replaced. Its generation advances on its cancel and
     // on each re-target, here and nowhere else.
@@ -14231,17 +14267,11 @@ export class HostedBrowserBroker {
       () => !outlet.closed,
       undefined,
       outlet.commands,
-    )
-      .catch((error: unknown) => {
-        if (navigationId) this.#historyNavigations.delete(navigationId);
-        // Written and then lost: it may have reached the page (rule 4).
-        return this.#refuseViewer(
-          outlet,
-          outgoing,
-          submitted ? browserViewerInputUnknown() : error,
-        );
-      })
-      .finally(handedOff);
+    ).catch((error: unknown) => {
+      if (navigationId) this.#historyNavigations.delete(navigationId);
+      // Written and then lost: it may have reached the page (rule 4).
+      return this.#refuseViewer(outlet, outgoing, submitted ? browserViewerInputUnknown() : error);
+    });
   }
 
   /**

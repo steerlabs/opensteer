@@ -32,7 +32,12 @@ import {
   renewConnectionCleanupClaim,
   settleLineageRequests,
 } from "./connection-disconnect.js";
-import { bindDeviceSession, revokeDeviceSession, leaveDevice } from "./device-store.js";
+import {
+  bindDeviceSession,
+  revokeDeviceSession,
+  leaveDevice,
+  verifyDeviceLeave,
+} from "./device-store.js";
 import { enqueueNodeStop } from "./node-control.js";
 import { listEligibleBrowserRunners } from "./browser-home-store.js";
 import { readAgentHomeSettings } from "./agent-home-settings-store.js";
@@ -483,6 +488,10 @@ export class OpensteerStore {
   }
   async leaveDevice(input: Parameters<typeof leaveDevice>[2]) {
     return leaveDevice(this.#database, this.#links, input);
+  }
+  /** Reads only: whether `leaveDevice` would accept this proof (throws `forbidden` if not). */
+  async verifyDeviceLeave(input: Parameters<typeof verifyDeviceLeave>[1]): Promise<void> {
+    await verifyDeviceLeave(this.#database, input);
   }
   async renameRunner(
     runnerId: RunnerId,

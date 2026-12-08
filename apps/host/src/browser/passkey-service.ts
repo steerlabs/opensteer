@@ -33,7 +33,8 @@ interface Pending {
   consumer: string | null;
   answering: boolean;
 }
-const refused: PasskeyOutcome = { kind: "refused", error: "NotAllowedError" };
+export const passkeyRefused: PasskeyOutcome = { kind: "refused", error: "NotAllowedError" };
+const refused = passkeyRefused;
 /** One runtime connection generation and session. Requests never travel between instances. */
 export class PasskeyService {
   readonly #options: PasskeyServiceOptions;

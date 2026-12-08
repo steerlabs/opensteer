@@ -28,8 +28,9 @@ export interface SealedHomePorts {
  *   asks `admit` itself. Never counted.
  * - `own-rule`: its handler applies a finer rule of its own (the command door; the agents' tools,
  *   whose admission refuses while the Home is held). Counted when admitted before the seal.
- * - `narrows`: only takes authority away or removes something. While sealed the move stops first,
- *   confirmed by the Account, and then it applies.
+ * - `narrows`: only takes authority away or removes something. Counted and let through to its
+ *   handler, which, once it has authenticated the caller and checked the change, calls
+ *   `beforeNarrowing` (while sealed the move stops first, confirmed by the Account) and applies.
  * - `refused`: refused while sealed, before its handler runs, retryably; `as: "oauth"` answers in
  *   the shape an OAuth client retries, `as: "service"` with the 503 an outside service retries.
  */
@@ -54,7 +55,8 @@ function governsTheMove(command: HostApiCommand): boolean {
  * applies, and a new move takes a new snapshot. Reads keep working.
  *
  * One counter: every change admitted is counted from before it read the seal until it finished
- * (an HTTP request until its response is sent, a live lane's send until it is handed off). The
+ * (an HTTP request until its handler settled and its response ended, a live lane's send until it
+ * is handed off). The
  * seal's drain waits for the count to reach zero, so none lands after the snapshot.
  *
  * Whether this Home is sealed is held here, in memory, from the seal mark itself (`fence`): it is
@@ -120,6 +122,16 @@ export class SealedHome {
     return this.#ports.stopMove();
   }
 
+  /**
+   * A change that only narrows, called by its handler once it has authenticated the caller and
+   * checked the change, right before it applies: while sealed the move ends first, on the
+   * Account's word, and this throws when it could not (nothing may then apply). Never called
+   * before the caller is known, so a request that fails authentication never stops a move.
+   */
+  async beforeNarrowing(): Promise<void> {
+    if (this.#sealed) await this.stopMove();
+  }
+
   /** Counted from before the seal is read until `apply` settles. */
   async count<T>(apply: () => Promise<T>): Promise<T> {
     const release = this.enter();
@@ -135,7 +147,7 @@ export class SealedHome {
     return this.count(async () => {
       if (this.#sealed && !governsTheMove(command)) {
         if (!commandMayNarrow(command as Command)) throw await this.refusal();
-        await this.stopMove();
+        await this.beforeNarrowing();
       }
       return apply();
     });
