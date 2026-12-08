@@ -187,7 +187,7 @@ export async function runnerHome(
   const source = join(host.agentHome.path, "source");
   await mkdir(source);
   await writeFile(join(source, "plugin.cjs"), http);
-  return { host, work, device, source, db: host.store.database };
+  return { host, work, device, source, db: host.store.database, databaseUrl: database.url };
 }
 
 export async function startRunner(

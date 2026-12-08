@@ -173,7 +173,7 @@ export class ServerPart {
       secrets: (server) => this.secrets.values(server),
       runtimeSpec: (server) => this.#spec(server),
       beginHttpCall: (input) => this.#beginHttpCall(input),
-      validateHandoff: (attempt) => this.#validateHandoff(attempt),
+      validateHandoff: (attempt, database) => this.#validateHandoff(attempt, database),
       confirmStop: (attempt) => this.#confirmAttempt(attempt),
       authorize: (tx, server) => this.#authorizeTool(tx, server),
       ended: (server, attempt, evidence, error) =>
@@ -1436,10 +1436,10 @@ export class ServerPart {
     await this.availability(server.runnerId, tx);
   }
 
-  async #validateHandoff(attempt: ServerAttempt) {
+  async #validateHandoff(attempt: ServerAttempt, database = this.#options.store.database) {
     const execution = attempt.execution;
     if (execution?.agentConnection) {
-      const live = await admitExecution(this.#options.store.database, {
+      const live = await admitExecution(database, {
         ownerUserId: execution.ownerUserId,
         subject: execution.subject,
       }).catch(() => null);
@@ -1449,7 +1449,8 @@ export class ServerPart {
       )
         throw notFound();
     }
-    if (!(await this.#options.store.validateHandoff(attempt, attempt.id))) throw notFound();
+    if (!(await this.#options.store.validateHandoff(attempt, attempt.id, database)))
+      throw notFound();
   }
 
   #confirmAttempt(attempt: ServerAttempt) {

@@ -368,7 +368,11 @@ interface ServerMcpOptions {
   readonly secrets: (server: ServerGeneration) => Promise<Readonly<Record<string, string>>>;
   readonly deviceId: (runnerId: RunnerId) => Promise<DeviceId>;
   readonly beginHttpCall: (input: ServerToolCall) => Promise<ServerAttempt>;
-  readonly validateHandoff: (attempt: ServerAttempt) => Promise<void>;
+  /** The session's attempt still stands; read in `database` when a transaction holds one. */
+  readonly validateHandoff: (
+    attempt: ServerAttempt,
+    database?: Kysely<DatabaseSchema>,
+  ) => Promise<void>;
   readonly confirmStop: (attempt: ServerAttempt) => Promise<unknown>;
   readonly authorize: (database: Kysely<DatabaseSchema>, server: ServerGeneration) => Promise<void>;
   readonly ended: (
@@ -457,6 +461,8 @@ export class ServerMcp {
         await withPersonalTransaction(this.#options.database, async (tx) => {
           await input.authorize(tx);
           await this.#options.authorize(tx, server);
+          // An HTTP server's call is checked here, on this transaction, not again as it is sent.
+          if (http) await this.#options.validateHandoff(session.attempt, tx);
           active.signal.throwIfAborted();
           if (input.recordOwnerHandoff) await input.recordOwnerHandoff(tx);
           else submit();
@@ -704,6 +710,7 @@ async function listTools(
 class HttpMcpTransport extends StreamableHTTPClientTransport {
   handoffToolCall: ((send: () => Promise<void>) => Promise<void>) | undefined;
   readonly #status: { sent: boolean; settled: boolean; deleted?: number };
+  readonly #check: () => Promise<void>;
   #ending: Promise<boolean> | undefined;
 
   constructor(
@@ -735,7 +742,8 @@ class HttpMcpTransport extends StreamableHTTPClientTransport {
           request.signal,
           ...(ending ? [AbortSignal.timeout(3_000)] : [signal]),
         ]);
-        if (!ending) await check();
+        // A POST is checked as its message is sent (`send`); the stream it opens, here.
+        if (request.method === "GET") await check();
         lifetime.throwIfAborted();
         status.sent = true;
         const reply = await requestAppHttp({
@@ -782,16 +790,19 @@ class HttpMcpTransport extends StreamableHTTPClientTransport {
       },
     });
     this.#status = status;
+    this.#check = check;
   }
 
-  override send(
+  override async send(
     ...[message, options]: Parameters<StreamableHTTPClientTransport["send"]>
   ): Promise<void> {
     if (!Array.isArray(message) && "method" in message && "id" in message) {
       this.#status.settled = false;
+      // The handoff checks a tool call in its own transaction before it leaves.
       if (message.method === "tools/call" && this.handoffToolCall)
         return this.handoffToolCall(() => super.send(message, options));
     }
+    await this.#check();
     return super.send(message, options);
   }
 

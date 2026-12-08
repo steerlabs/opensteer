@@ -5,7 +5,12 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import type { AgentGrant } from "@opensteer/core";
-import { beginAgentSession, PluginStore, pluginListLimit } from "@opensteer/database";
+import {
+  beginAgentSession,
+  createDatabase,
+  PluginStore,
+  pluginListLimit,
+} from "@opensteer/database";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { sql } from "kysely";
@@ -153,7 +158,7 @@ it("reconciles an agent's launch with the widened grant after reconnect", async 
 }, 120_000);
 
 it("reconciles under the starter's connection row, so a Disconnect holding it lands first and nothing is handed off", async (test) => {
-  const { host, work, device, db } = await runnerHome(test);
+  const { host, work, device, db, databaseUrl } = await runnerHome(test);
   const agent = await connectAgent(host, { scope: "everything" });
   test.onTestFinished(() => agent.close());
   const pluginId = await publishLaunchAs(agent, device.id);
@@ -173,7 +178,9 @@ it("reconciles under the starter's connection row, so a Disconnect holding it la
         and query ilike '%agent_connections%for share%'`.execute(db);
     return rows[0]?.waiting ?? 0;
   };
-  await db.transaction().execute(async (tx) => {
+  // The Disconnect stands apart from the Home's pool, which the test keeps reading meanwhile.
+  await using disconnect = createDatabase({ connectionString: databaseUrl, maxConnections: 1 });
+  await disconnect.transaction().execute(async (tx) => {
     // A Disconnect holds its connection family this way while it ends the connection's work.
     await tx
       .selectFrom("agentConnections")

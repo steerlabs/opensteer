@@ -772,20 +772,24 @@ export class PluginServerStore {
     return attemptId;
   }
 
-  async validateHandoff(handoff: PluginServerHandoff, attemptId: string): Promise<boolean> {
+  async validateHandoff(
+    handoff: PluginServerHandoff,
+    attemptId: string,
+    database = this.database,
+  ): Promise<boolean> {
     const [attempt, placed] = await Promise.all([
-      exactAttempt(this.database, handoff)
+      exactAttempt(database, handoff)
         .selectAll()
         .where("id", "=", attemptId)
         .where("contactLostAt", "is", null)
         .executeTakeFirst(),
-      this.#handoffPlacement(handoff),
+      this.#handoffPlacement(handoff, database),
     ]);
     return Boolean(attempt && placed && sameTransport(attempt, handoff));
   }
 
-  async #handoffPlacement(handoff: PluginServerHandoff) {
-    const placement = await placedServers(this.database)
+  async #handoffPlacement(handoff: PluginServerHandoff, database = this.database) {
+    const placement = await placedServers(database)
       .where("placement.pluginId", "=", handoff.resourceId)
       .where("plugin.deleting", "=", false)
       .executeTakeFirst();
