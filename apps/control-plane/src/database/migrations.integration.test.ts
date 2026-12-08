@@ -307,8 +307,68 @@ integration("one Opensteer per Account migration", () => {
         deployment_id, account_id, generation, present, observed_at, updated_at
       ) values (${deployment("5")}, ${account("a")}, 1, true, now(), now())
     `.execute(database);
+    const ownerDeviceId = uuid("c");
+    const formerMemberDeviceId = uuid("a");
+    await sql`
+      insert into public.notification_devices(
+        id, account_id, installation_id, application, platform, aps_environment,
+        token_ciphertext, token_hash, approvals_enabled, run_outcomes_enabled
+      ) values
+        (${ownerDeviceId}, ${account("c")}, 'install-owner-device-c', 'mobile', 'ios',
+         'production', 'sealed-c', ${"c".repeat(43)}, true, true),
+        (${formerMemberDeviceId}, ${account("a")}, 'install-member-device-a', 'mobile', 'ios',
+         'production', 'sealed-a', ${"a".repeat(43)}, true, true)
+    `.execute(database);
+    const ownerNotificationId = `ntf_${uuid("c")}`;
+    const memberNotificationId = `ntf_${uuid("a")}`;
+    await sql`
+      insert into public.notification_deliveries(
+        notification_id, device_id, deployment_id, thread_id, kind, expires_at, status,
+        lease_token, lease_expires_at, preview
+      ) values
+        (${ownerNotificationId}, ${ownerDeviceId}, ${deployment("5")}, 'thr_c', 'request-opened',
+         now() + interval '5 minutes', 'pending', null, null, '{"secret":"owner"}'::jsonb),
+        (${memberNotificationId}, ${formerMemberDeviceId}, ${deployment("5")}, 'thr_a', 'request-opened',
+         now() + interval '5 minutes', 'pending', ${"l".repeat(43)}, now() + interval '1 minute',
+         '{"secret":"member"}'::jsonb)
+    `.execute(database);
 
     await migrateControlPlaneToLatest(database);
+
+    const deliveries = await sql<{
+      readonly notificationId: string;
+      readonly status: string;
+      readonly preview: unknown;
+      readonly leaseToken: string | null;
+      readonly leaseExpiresAt: Date | null;
+      readonly providerOutcome: string | null;
+      readonly completedAt: Date | null;
+    }>`
+      select notification_id, status, preview, lease_token, lease_expires_at,
+        provider_outcome, completed_at
+      from public.notification_deliveries
+      order by notification_id
+    `.execute(database);
+    expect(deliveries.rows).toEqual([
+      {
+        completedAt: expect.any(Date),
+        leaseExpiresAt: null,
+        leaseToken: null,
+        notificationId: memberNotificationId,
+        preview: null,
+        providerOutcome: "not-deployment-owner",
+        status: "dropped",
+      },
+      {
+        completedAt: null,
+        leaseExpiresAt: null,
+        leaseToken: null,
+        notificationId: ownerNotificationId,
+        preview: { secret: "owner" },
+        providerOutcome: null,
+        status: "pending",
+      },
+    ]);
 
     const kept = async () =>
       (

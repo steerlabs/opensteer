@@ -12,6 +12,20 @@ export const oneOpensteerPerAccountMigrationName = "0047_one_opensteer_per_accou
 export const dropDeploymentDirectoryMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
     await sql`
+      update public.notification_deliveries delivery
+        set status = 'dropped',
+          preview = null,
+          completed_at = now(),
+          lease_token = null,
+          lease_expires_at = null,
+          provider_outcome = 'not-deployment-owner'
+        from public.notification_devices device, public.deployments deployment
+        where delivery.status = 'pending'
+          and device.id = delivery.device_id
+          and deployment.id = delivery.deployment_id
+          and device.account_id <> deployment.owner_account_id
+    `.execute(database);
+    await sql`
       drop table if exists public.deployment_directory_visibility, public.deployment_directory_entries
     `.execute(database);
   },

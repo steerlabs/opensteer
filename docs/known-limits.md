@@ -53,9 +53,9 @@
   the Home; a Home-side revocation that cannot reach the phone takes effect once the phone
   reconnects or local standing expires. Explicit device removal, sign-out, or profile erasure on
   the phone ends local standing immediately.
-- **Backups and the old VM.** "Last backup" is what the Cloud Computer reported. A replaced VM is
-  deleted once the account issued the owner a sign-in to the new one, not once a session there is
-  proved.
+- **Backups and the old VM.** "Last backup" is the newest completed deployment backup recorded by
+  the Account. A replaced VM stays powered off until the replacement completes restoring the
+  deployment backup and passes discovery, then the old VM is deleted.
 - **The Linux Home verifier does not prove** public certificates, real IPv6, a pristine
   Ubuntu install, or a VM reboot during boot or restore. It proves AMD64 only when run on an
   AMD64 server in local mode.

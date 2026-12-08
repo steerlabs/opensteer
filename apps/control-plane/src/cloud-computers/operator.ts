@@ -13,7 +13,7 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
 
   list | show <id>
   suspend <id> <reason> | unsuspend <id> | delete <id>
-  reissue-bootstrap <id> [restore-backup.json] | replace <computer-id> <snapshot-id>
+  reissue-bootstrap <id> | replace <computer-id>
   egress-list | egress-add <url> <username> <password-file> [public-ip]
   egress-address <id> <public-ip|clear> | egress-remove <id>
   egress-rotate <id> <username> <password-file> | egress-assign <computer-id>
@@ -28,10 +28,8 @@ Input files (keep mode 0600, delete temp files afterwards):
   egress password-file: plain password text (trailing whitespace trimmed); url is https://host:port
   backup-add JSON (region optional): {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region":"us-east-1"}
   backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}
-  restore-backup JSON:  {"targetId":"<uuid>","password":"<new-restic-password>"}
 
-For replace, list snapshot IDs on the source VM with sudo opensteer-home snapshots.
-The Account does not list a Home's backup repository.`;
+replace restores the newest completed Deployment backup onto a fresh VM while keeping the Deployment and its backups intact.`;
 
 export async function runCloudComputerOperator(
   store: CloudComputerStore,
@@ -116,15 +114,9 @@ export async function runCloudComputerOperator(
       );
     else if (action === "unsuspend" && args.length === 0)
       result = await store.mutate(id, "operator-unsuspend");
-    else if (action === "replace" && args.length === 1)
-      result = await store.mutate(id, "replace", undefined, args[0]);
-    else if (action === "reissue-bootstrap" && args.length <= 1)
-      result = await store.mutate(
-        id,
-        "reissue",
-        undefined,
-        args[0] ? readFileSync(args[0], "utf8") : undefined,
-      );
+    else if (action === "replace" && args.length === 0) result = await store.mutate(id, "replace");
+    else if (action === "reissue-bootstrap" && args.length === 0)
+      result = await store.mutate(id, "reissue");
     else throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
   }
   return result;

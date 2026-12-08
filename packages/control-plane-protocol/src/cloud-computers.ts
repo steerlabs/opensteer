@@ -393,14 +393,6 @@ export const CloudComputerPoolNetworkResponseSchema = z.strictObject({
 export const cloudComputerPoolNetworkPath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/pool-network`;
 
-export const CloudComputerBackupReportSchema = z.strictObject({
-  completedAt: z.iso.datetime(),
-  snapshotId: CloudComputerSnapshotSchema,
-});
-export type CloudComputerBackupReport = z.infer<typeof CloudComputerBackupReportSchema>;
-export const cloudComputerBackupReportPath = (id: CloudComputerId) =>
-  `/v1/cloud-computers/${id}/backup`;
-
 export const CloudComputerBootRequestSchema = z.strictObject({
   hostname: CloudComputerHostnameSchema,
   bootstrapToken: CloudComputerBootstrapTokenSchema,

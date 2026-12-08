@@ -87,6 +87,8 @@ export interface TransferCloudComputers {
   placement(
     tx: Tx,
     computerId: string,
+    deploymentId: DeploymentId,
+    claimantHash: string | null,
   ): Promise<{ readonly canonicalOrigin: string; readonly oidcClientId: string } | undefined>;
   /**
    * The Cloud Computer the Deployment ran on, if any, is let go, and the adopting computer (when
@@ -97,6 +99,7 @@ export interface TransferCloudComputers {
     deployment: {
       readonly id: DeploymentId;
       readonly onto: string | null;
+      readonly claimantHash: string | null;
       readonly fingerprint: string;
       readonly now: Date;
     },
@@ -438,11 +441,13 @@ export class DeploymentTransferService {
         open?.target === null || open === undefined
           ? null
           : TransferTargetSchema.parse(open.target);
+      const targetedHere =
+        open?.kind === "restore" ||
+        (target?.kind === "cloud-computer" && target.computerId === computerId);
+      if (!open || open.state !== "ready" || !targetedHere) return undefined;
       if (
-        !open ||
-        open.state !== "ready" ||
-        target?.kind !== "cloud-computer" ||
-        target.computerId !== computerId
+        open.kind === "restore" &&
+        !(await deploymentTakeover(tx, deploymentId, this.#now()))?.allowed
       )
         return undefined;
       const transfer = await lockTransfer(tx, open.id, deploymentId);
@@ -576,7 +581,12 @@ export class DeploymentTransferService {
       const epoch = transfer.fromEpoch + 1;
       const onCloudComputer = transfer.claimerKind === "cloud-computer";
       const placement = onCloudComputer
-        ? await this.#requireCloudComputers().placement(tx, transfer.claimerComputerId!)
+        ? await this.#requireCloudComputers().placement(
+            tx,
+            transfer.claimerComputerId!,
+            deploymentId,
+            transfer.claimantHash,
+          )
         : undefined;
       if (onCloudComputer && !placement)
         throw refusal(
@@ -668,6 +678,7 @@ export class DeploymentTransferService {
         await this.#cloudComputers?.flip(tx, {
           id: deploymentId,
           onto: onCloudComputer ? transfer.claimerComputerId! : null,
+          claimantHash: onCloudComputer ? transfer.claimantHash : null,
           fingerprint,
           now,
         })

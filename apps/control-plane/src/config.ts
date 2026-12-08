@@ -427,6 +427,11 @@ export function loadControlPlaneConfig(
   }
   const hostedApps = hostedAppsConfig(parsed, cloudComputers);
   const deploymentBackups = deploymentBackupConfig(parsed);
+  if (cloudComputers && !deploymentBackups) {
+    throw new Error(
+      "Cloud Computers need deployment backups: set OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY (or _LOCAL_KEY) and OPENSTEER_DEPLOYMENT_BACKUP_S3_*",
+    );
+  }
   const legacyConnectDomains = legacyManagedConnectDomainsConfig(
     parsed.OPENSTEER_CONNECT_LEGACY_DOMAINS,
     parsed.OPENSTEER_CONNECT_DOMAIN,
