@@ -15,12 +15,12 @@ import {
 /**
  * The oldest Stable release the hosted services still serve. Everything a
  * release at or after it reads or sends must keep working, because one Account
- * answers every installed app. Raise it only past releases older than the
- * serving window; the check refuses anything sooner.
+ * answers every installed app. Moving it cuts off everyone on an older
+ * release, so it may only name a release published a full serving window ago.
  */
 export const servedSince = "0.1.808";
-/** The first release with a wire record. Earlier ones were cut off before records existed. */
-const recordsBegin = "0.1.808";
+/** Where serving began: the first release with a wire record. Nothing older can be compared. */
+const firstServed = "0.1.808";
 const servingWindowDays = 30;
 
 const lockPath = "packages/control-plane-protocol/wire.lock.json";
@@ -130,44 +130,47 @@ const version = (text: string): Version => {
 const order = (left: Version, right: Version) =>
   left.map((part, index) => part - right[index]!).find((part) => part !== 0) ?? 0;
 
-export interface StableRelease {
-  readonly tag: string;
-  readonly version: string;
-  /** When it was published, in seconds since the epoch. */
-  readonly at: number;
+const tagged = (tag: string) => version(tag.slice("desktop-v".length));
+
+/** The Stable tags still served, oldest first. */
+export function servedReleases(tags: readonly string[], since: string = servedSince): string[] {
+  return tags
+    .filter((tag) => stableTag.test(tag) && order(tagged(tag), version(since)) >= 0)
+    .sort((left, right) => order(tagged(left), tagged(right)));
 }
 
 /**
- * The releases still served, oldest first, or why `since` cannot stand. The
- * window is measured from the newest Stable, not from today: what a change may
- * break moves only when a release ships, never because time passed.
+ * Why `since` cannot stand, if it cannot. People on an older release need the
+ * whole window to move to this one, so it must have been out that long. The
+ * date is when the release was published, which is later than its commit when
+ * an older build is promoted. Time passing only ever allows more, so a commit
+ * that passed keeps passing.
  */
-export function servedReleases(
-  releases: readonly StableRelease[],
-  since: string = servedSince,
-): { served: StableRelease[]; refusals: string[] } {
-  const sorted = [...releases].sort((left, right) =>
-    order(version(left.version), version(right.version)),
-  );
-  const newest = sorted.at(-1);
-  if (!newest)
-    return { served: [], refusals: ["No Stable desktop-v* tag is here. Fetch tags first."] };
-  const floor = version(since);
-  const refusals = sorted
-    .filter(
-      (release) =>
-        order(version(release.version), version(recordsBegin)) >= 0 &&
-        order(version(release.version), floor) < 0 &&
-        newest.at - release.at < servingWindowDays * 86_400,
-    )
-    .map((release) => {
-      const days = Math.floor((newest.at - release.at) / 86_400);
-      return `servedSince ${since} cuts off ${release.tag}, published ${days} days before ${newest.tag}. A release is served for ${servingWindowDays} days; people on it would be locked out.`;
-    });
-  return {
-    served: sorted.filter((release) => order(version(release.version), floor) >= 0),
-    refusals,
-  };
+export function cutOffRefusals(input: {
+  readonly since: string;
+  readonly tags: readonly string[];
+  /** When a tag's release was published, in milliseconds since the epoch. */
+  readonly published: (tag: string) => number;
+  readonly now: number;
+}): string[] {
+  const tag = `desktop-v${input.since}`;
+  if (!input.tags.includes(tag))
+    return [
+      `servedSince ${input.since} is not a Stable release: no ${tag} tag is here. Fetch tags if it exists.`,
+    ];
+  if (input.since === firstServed) return [];
+  let published: number;
+  try {
+    published = input.published(tag);
+  } catch (error) {
+    return [`Cannot tell when ${tag} was published: ${(error as Error).message}`];
+  }
+  const days = Math.floor((input.now - published) / 86_400_000);
+  return days >= servingWindowDays
+    ? []
+    : [
+        `servedSince ${input.since} cuts off every older release, but ${tag} was published ${days} days ago. People get ${servingWindowDays} days to update before the release they are on stops being served.`,
+      ];
 }
 
 /** What must be put right in this commit, and what it would break for a served release. */
@@ -177,32 +180,33 @@ function check(root: string): { repairs: string[]; breaks: string[] } {
   const read = (file: string) =>
     JSON.parse(readFileSync(path.join(root, file), "utf8")) as AccountWire;
   const current = accountWire();
-  const releases = git("tag", "--list", "desktop-v*")
-    .split("\n")
-    .flatMap((tag): StableRelease[] => {
-      const match = stableTag.exec(tag);
-      return match
-        ? [
-            {
-              tag,
-              version: match.slice(1).join("."),
-              at: Number(git("log", "-1", "--format=%ct", `refs/tags/${tag}`)),
-            },
-          ]
-        : [];
-    });
-  const { served, refusals } = servedReleases(releases);
+  const tags = git("tag", "--list", "desktop-v*").split("\n");
+  const served = servedReleases(tags);
   const repairs = [
     // The next Stable tag carries the lock as its record, so it has to be true of every commit.
     ...(same(read(lockPath), current)
       ? []
       : [`${lockPath} does not match the schemas. Run: pnpm wire:lock`]),
-    ...refusals,
+    ...cutOffRefusals({
+      since: servedSince,
+      tags,
+      // A tag points at the commit that was built; only GitHub knows when it was published.
+      published: (tag) => {
+        const answer = execFileSync("gh", ["release", "view", tag, "--json", "publishedAt"], {
+          cwd: root,
+          encoding: "utf8",
+          stdio: "pipe",
+          timeout: 20_000,
+        });
+        return Date.parse((JSON.parse(answer) as { publishedAt: string }).publishedAt);
+      },
+      now: Date.now(),
+    }),
     ...Object.keys(shruggedOff)
-      .filter((tag) => !served.some((release) => release.tag === tag))
+      .filter((tag) => !served.includes(tag))
       .map((tag) => `${tag} is no longer served. Remove its entry from shruggedOff.`),
   ];
-  const breaks = served.flatMap(({ tag }) => {
+  const breaks = served.flatMap((tag) => {
     // A tag carries its own record once the lock existed when it was cut.
     let record: AccountWire;
     try {

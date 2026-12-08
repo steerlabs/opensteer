@@ -103,6 +103,8 @@ jobs:
       - shell: bash
         env:
           CI_EVENT: ${{ github.event_name }}
+          # scripts/account-wire.ts asks when a Stable release was published; its tag cannot say.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           node .github/scripts/ci-lint.mjs 2>&1 | tee "$RUNNER_TEMP/evidence/lint.log"

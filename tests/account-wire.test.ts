@@ -1,54 +1,57 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   accountWire,
   accountWireBreaks,
+  cutOffRefusals,
   readers,
   servedReleases,
-  type StableRelease,
 } from "../scripts/account-wire.js";
 
-const day = 86_400;
-const release = (version: string, at: number): StableRelease => ({
-  tag: `desktop-v${version}`,
-  version,
-  at: at * day,
-});
+const day = 86_400_000;
+const tags = ["desktop-v0.1.900", "desktop-v0.1.685", "desktop-v0.1.808", "v0.1.950-insider"];
 
 describe("the releases the Account still serves", () => {
-  const releases = [release("0.1.808", 0), release("0.1.850", 12), release("0.1.900", 45)];
-
-  it("serves every Stable from servedSince on, in release order", () => {
-    const { served, refusals } = servedReleases(
-      [releases[2]!, releases[0]!, releases[1]!],
-      "0.1.850",
-    );
-    expect(served.map(({ tag }) => tag)).toEqual(["desktop-v0.1.850", "desktop-v0.1.900"]);
-    expect(refusals).toEqual([]);
+  it("serves every Stable from servedSince on, oldest first", () => {
+    expect(servedReleases(tags, "0.1.808")).toEqual(["desktop-v0.1.808", "desktop-v0.1.900"]);
   });
 
-  it("refuses to cut off a release still inside its window", () => {
-    const { refusals } = servedReleases(releases.slice(0, 2), "0.1.850");
-    expect(refusals).toEqual([
-      "servedSince 0.1.850 cuts off desktop-v0.1.808, published 12 days before desktop-v0.1.850. A release is served for 30 days; people on it would be locked out.",
+  const refusals = (since: string, publishedDaysAgo: number) =>
+    cutOffRefusals({
+      since,
+      tags,
+      published: () => 100 * day,
+      now: (100 + publishedDaysAgo) * day,
+    });
+
+  it("lets servedSince move to a release that has been out for the whole window", () => {
+    expect(refusals("0.1.900", 30)).toEqual([]);
+  });
+
+  it("refuses to cut older releases off before people had the window to update", () => {
+    expect(refusals("0.1.900", 29)).toEqual([
+      "servedSince 0.1.900 cuts off every older release, but desktop-v0.1.900 was published 29 days ago. People get 30 days to update before the release they are on stops being served.",
     ]);
   });
 
-  it("measures the window from the newest Stable, so it moves only when one ships", () => {
-    // 0.1.850 is 33 days older than 0.1.900: it may go. Nothing here reads a clock.
-    expect(servedReleases(releases, "0.1.900").refusals).toEqual([]);
-    expect(servedReleases([...releases, release("0.1.910", 46)], "0.1.910").refusals).toHaveLength(
-      1,
-    );
+  it("starts from the first recorded release without asking when it was published", () => {
+    const published = vi.fn(() => 0);
+    expect(cutOffRefusals({ since: "0.1.808", tags, published, now: 0 })).toEqual([]);
+    expect(published).not.toHaveBeenCalled();
   });
 
-  it("ignores releases cut off before wire records existed", () => {
-    expect(servedReleases([release("0.1.685", 0), release("0.1.808", 19)]).refusals).toEqual([]);
+  it("refuses a servedSince that names no Stable release", () => {
+    expect(refusals("0.1.950", 400)).toEqual([
+      "servedSince 0.1.950 is not a Stable release: no desktop-v0.1.950 tag is here. Fetch tags if it exists.",
+    ]);
   });
 
-  it("says when no Stable tag is present rather than passing", () => {
-    expect(servedReleases([]).refusals).toEqual([
-      "No Stable desktop-v* tag is here. Fetch tags first.",
+  it("refuses rather than guesses when the published date cannot be read", () => {
+    const published = () => {
+      throw new Error("gh: not signed in");
+    };
+    expect(cutOffRefusals({ since: "0.1.900", tags, published, now: 0 })).toEqual([
+      "Cannot tell when desktop-v0.1.900 was published: gh: not signed in",
     ]);
   });
 });
@@ -116,6 +119,33 @@ describe("what a served release cannot live with", () => {
         wire({ SendThingRequestSchema: z.strictObject({ kind: z.enum(["a"]), who: z.string() }) }),
       ),
     ).toEqual(["SendThingRequestSchema/properties/who was added as required"]);
+  });
+
+  it("checks every branch of a union, even ones no literal tells apart", () => {
+    const begin = z.strictObject({ operation: z.enum(["begin", "resume"]), revision: z.number() });
+    const finish = z.strictObject({ operation: z.enum(["finish", "abandon"]) });
+    const before = wire({
+      SendThingRequestSchema: z.discriminatedUnion("operation", [begin, finish]),
+    });
+    expect(accountWireBreaks(before, before)).toEqual([]);
+    expect(
+      accountWireBreaks(
+        before,
+        wire({
+          SendThingRequestSchema: z.discriminatedUnion("operation", [
+            begin,
+            finish.extend({ token: z.string() }),
+          ]),
+        }),
+      ),
+    ).toEqual(["SendThingRequestSchema/oneOf[object]/properties/token was added as required"]);
+    // Order is not part of the wire.
+    expect(
+      accountWireBreaks(
+        before,
+        wire({ SendThingRequestSchema: z.discriminatedUnion("operation", [finish, begin]) }),
+      ),
+    ).toEqual([]);
   });
 
   it("refuses removing a schema a served release uses", () => {
