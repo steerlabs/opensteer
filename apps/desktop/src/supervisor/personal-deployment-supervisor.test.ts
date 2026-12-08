@@ -2995,8 +2995,8 @@ describe("this Mac's own Opensteer moving", () => {
       await mkdir(path.join(directory, "tmp"), { recursive: true, mode: 0o700 });
       const adoptedKey = "z".repeat(43);
       const runProcess = fixture.processes.run.bind(fixture.processes);
-      fixture.processes.run = async (spec, options) => {
-        const result = await runProcess(spec, options);
+      fixture.processes.run = async (spec) => {
+        const result = await runProcess(spec);
         const keyFlag = spec.arguments.indexOf("--credential-key-out");
         if (keyFlag !== -1) {
           await writeFile(spec.arguments[keyFlag + 1]!, `${adoptedKey}\n`, { mode: 0o600 });
