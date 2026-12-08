@@ -874,16 +874,27 @@ export class DesktopBrowserPresentationManager {
         current() && !outstanding && !!presentation.owner.autofill?.shown,
         contents.isFocused(),
       );
-      if (autofill.forward)
-        this.#emit(presentation.owner, { type: "key", key: forwardedKey(input) });
+      const isAppShortcut = input.type === "keyDown" && desktopBrowserAppShortcut(input);
+      const tabCommand = isAppShortcut ? workspaceTabCommand(input) : null;
+      if (autofill.forward) {
+        const autofillOnly =
+          autofill.prevent ||
+          !isAppShortcut ||
+          tabCommand !== null ||
+          desktopQuitShortcut(input, process.platform);
+        this.#emit(presentation.owner, {
+          type: "key",
+          key: forwardedKey(input),
+          ...(autofillOnly ? { autofillOnly: true } : {}),
+        });
+      }
       if (autofill.prevent) {
         event.preventDefault();
         return;
       }
-      if (input.type !== "keyDown" || !desktopBrowserAppShortcut(input)) return;
+      if (!isAppShortcut) return;
       event.preventDefault();
       if (outstanding || !current()) return;
-      const tabCommand = workspaceTabCommand(input);
       if (desktopQuitShortcut(input, process.platform)) this.#quit();
       else if (tabCommand) {
         if (!presentation.owner.contents.isDestroyed())

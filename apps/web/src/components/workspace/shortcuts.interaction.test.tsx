@@ -268,7 +268,7 @@ it("copies the exact live page link once and leaves selected text and non-HTTP p
   const surface = client.browserViewerSurface(viewer.sessionId, page.key)!;
   const url = "https://example.test/a/document?view=full#heading";
   const read = vi.spyOn(client, "browserViewerSurface").mockReturnValue({ ...surface, url });
-  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   await forwarded("C", { shift: true });
   expect(writeText).toHaveBeenCalledExactlyOnceWith(url);
   expect(element(".toast__message").textContent).toBe("Link copied");
@@ -279,11 +279,25 @@ it("copies the exact live page link once and leaves selected text and non-HTTP p
   selection.removeAllRanges();
   selection.addRange(range);
   expect(selection.isCollapsed).toBe(false);
-  // Local DOM ⌘⇧C respects selected text; a forwarded chord from a native page ignores stale DOM selection.
+  // When the workspace holds focus, selected text blocks both the DOM listener and the menu chord.
+  hasFocus.mockReturnValue(true);
   expect((await press("C", { shiftKey: true })).defaultPrevented).toBe(false);
+  await forwarded("C", { shift: true });
   expect(writeText).toHaveBeenCalledTimes(1);
+  // When a native page holds focus, a stale workspace selection does not block Copy Link.
+  hasFocus.mockReturnValue(false);
   await forwarded("C", { shift: true });
   expect(writeText).toHaveBeenCalledTimes(2);
+  // Autofill key observations never trigger workspace shortcuts before the menu decides.
+  await act(async () => {
+    for (const listener of keyListeners)
+      listener({
+        type: "key",
+        autofillOnly: true,
+        key: { key: "s", code: "KeyS", alt: false, ctrl: false, meta: true, shift: false },
+      });
+  });
+  expect(document.querySelector(".sidebar--collapsed")).toBeNull();
   selection.removeAllRanges();
   read.mockReturnValue({ ...surface, url: "about:blank" });
   expect((await press("C", { shiftKey: true })).defaultPrevented).toBe(false);

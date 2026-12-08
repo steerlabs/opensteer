@@ -307,7 +307,7 @@ export function useWorkspaceShortcuts({
       }
     };
 
-    const run = (key: ShortcutKey, target: EventTarget | null, forwarded = false): boolean => {
+    const run = (key: ShortcutKey, target: EventTarget | null): boolean => {
       const action = workspaceActionForKey(key, desktop);
       if (!action) return false;
       const { nav, onShowShortcuts, pathname, selection, sidebar } = state.current;
@@ -325,7 +325,10 @@ export function useWorkspaceShortcuts({
           sidebar.toggle();
           break;
         case "copy-link": {
-          if (selection.kind !== "place" || (!forwarded && hasSelectedText())) return false;
+          // Only respect workspace DOM selection when the workspace document actually holds focus;
+          // a stale selection there must not block copying a focused native page's URL.
+          if (selection.kind !== "place" || (document.hasFocus() && hasSelectedText()))
+            return false;
           const tabId = destinationPlaceKey(selection.destination);
           if (hostClient.getSnapshot().tabs.get(tabId)?.kind !== "page") return false;
           const viewer = hostClient.tabViewer(tabId);
@@ -368,7 +371,8 @@ export function useWorkspaceShortcuts({
     const bridge = desktop ? desktopBridge() : null;
     const nativeCommands = bridge?.onPersonalTabCommand?.(execute);
     const nativeKeys = bridge?.browserPresentation?.onEvent((event) => {
-      if (event.type === "key") run(forwardedShortcutKey(event.key), document.activeElement, true);
+      if (event.type === "key" && !event.autofillOnly)
+        run(forwardedShortcutKey(event.key), document.activeElement);
     });
     const handle = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;

@@ -103,7 +103,7 @@ export function useBrowserCommandKeys(options: BrowserCommandKeys): void {
       }
     };
     const unsubscribe = bridge?.onEvent((event) => {
-      if (event.type !== "key" || !current.current.visible) return;
+      if (event.type !== "key" || event.autofillOnly || !current.current.visible) return;
       const key = event.key;
       const shortcut = forwardedShortcutKey(key);
       if (!isBrowserPageKey(shortcut)) return;

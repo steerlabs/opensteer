@@ -1748,7 +1748,11 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     revision: DesktopBrowserPresentationRevisionSchema,
     type: z.literal("fullscreen"),
   }),
-  z.strictObject({ key: DesktopForwardedKeySchema, type: z.literal("key") }),
+  z.strictObject({
+    autofillOnly: z.boolean().optional(),
+    key: DesktopForwardedKeySchema,
+    type: z.literal("key"),
+  }),
   z.strictObject({ focused: z.boolean(), type: z.literal("window-focus") }),
   /** The page's profile gained, lost or changed an extension: read `extensions` again. */
   z.strictObject({
