@@ -438,10 +438,7 @@ export async function adoptDeployment(
     for (const root of archiveTreeRoots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);
-      verifiedTrees.set(
-        root,
-        await verifyTargetTree(target, manifest.archiveId, placed, staging),
-      );
+      verifiedTrees.set(root, await verifyTargetTree(target, manifest.archiveId, placed, staging));
     }
     const keyAlreadyPlaced = await verifyTargetKey(keyPath, placed, keyFileDigest(credentialKey));
     await restoreDatabase({
@@ -458,7 +455,9 @@ export async function adoptDeployment(
       await syncDirectory(target);
     }
     if (!keyAlreadyPlaced) {
-      await recordPlaced(work, [{ kind: "key", file: keyPath, sha256: keyFileDigest(credentialKey) }]);
+      await recordPlaced(work, [
+        { kind: "key", file: keyPath, sha256: keyFileDigest(credentialKey) },
+      ]);
       try {
         await writeCredentialKey(keyPath, credentialKey);
       } catch (error) {
@@ -654,10 +653,7 @@ async function createDirectoryNoReplace(destination: string): Promise<void> {
 }
 
 /** Removes only private staging directories and scratch files inside `work`. */
-async function clearPrivateStaging(
-  work: string,
-  treeStaging: readonly string[],
-): Promise<void> {
+async function clearPrivateStaging(work: string, treeStaging: readonly string[]): Promise<void> {
   for (const staging of treeStaging) {
     await rm(staging, { recursive: true, force: true });
   }
@@ -786,7 +782,11 @@ async function placeTree(
   verified: VerifiedTree,
 ): Promise<void> {
   const dirsToCreate: string[] = [];
-  const filesToPlace: { readonly relPath: string; readonly source: string; readonly destination: string }[] = [];
+  const filesToPlace: {
+    readonly relPath: string;
+    readonly source: string;
+    readonly destination: string;
+  }[] = [];
   const filesAlreadyPresent: string[] = [];
   const journalEntries: PlacedEntry[] = [];
 

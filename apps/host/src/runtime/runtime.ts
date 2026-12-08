@@ -901,10 +901,7 @@ export async function createHostRuntime(
       store: connectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
-      refreshKey: refreshSuccessorKey(
-        credentialKey,
-        await deploymentTokenDerivationSalt(database),
-      ),
+      refreshKey: refreshSuccessorKey(credentialKey, await deploymentTokenDerivationSalt(database)),
       predecessorVerificationKeys: verificationKeySet(
         await deploymentPredecessorVerificationKeys(database),
       ).map(verificationPublicKey),

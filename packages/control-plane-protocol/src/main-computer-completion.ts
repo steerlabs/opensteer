@@ -181,7 +181,10 @@ export const cloudComputerTransferStatusPath = (computerId: string) =>
 export const CloudComputerTransferStatusRequestSchema = z.strictObject({
   transferId: TransferIdSchema,
   /** base64url SHA-256 of the completion token this computer adopted with, when known. */
-  completionTokenSha256: z.string().regex(/^[A-Za-z0-9_-]{43}$/u).optional(),
+  completionTokenSha256: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/u)
+    .optional(),
 });
 export type CloudComputerTransferStatusRequest = z.infer<
   typeof CloudComputerTransferStatusRequestSchema

@@ -977,9 +977,9 @@ it(
       expect((await stat(targetAgentHome)).mode & 0o777).toBe(0o555);
       expect((await stat(join(targetAgentHome, "readonly"))).mode & 0o777).toBe(0o555);
       expect((await stat(join(targetAgentHome, "readonly", "nested"))).mode & 0o777).toBe(0o555);
-      expect((await stat(join(targetAgentHome, "readonly", "nested", "deep.txt"))).mode & 0o777).toBe(
-        0o444,
-      );
+      expect(
+        (await stat(join(targetAgentHome, "readonly", "nested", "deep.txt"))).mode & 0o777,
+      ).toBe(0o444);
 
       for (const dir of restoreWritable) await chmod(dir, 0o700).catch(() => undefined);
       await destination.close();

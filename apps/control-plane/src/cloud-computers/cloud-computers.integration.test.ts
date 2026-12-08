@@ -6316,10 +6316,18 @@ integration("Cloud Computer Account service", () => {
         .select(["id", "hostname"])
         .where("accountId", "=", account.id)
         .executeTakeFirstOrThrow();
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: cloudComputerLeasePath,
+            headers: leaseHeaders(),
+            payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+          })
+        ).statusCode,
+      ).toBe(200);
       const beforeBoot = (await getDesired(bought.id, "google"))!;
-      const bootResponse = await boot(beforeBoot);
-      expect(bootResponse.statusCode, bootResponse.body).toBe(200);
-      const booted = CloudComputerBootResponseSchema.parse(bootResponse.json());
+      const booted = await bootable(beforeBoot);
       const oidcAuth = `Basic ${Buffer.from(
         `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
       ).toString("base64")}`;
@@ -6421,12 +6429,9 @@ integration("Cloud Computer Account service", () => {
 
       // Claim expires, a Mac replaces the claim and completes the Restore.
       now = new Date(now.getTime() + 31 * 60_000);
-      const macClaimResp = await requestAs(
-        account,
-        "POST",
-        accountTransferClaimPath(transferId),
-        { claimantKey: randomBytes(32).toString("base64url") },
-      );
+      const macClaimResp = await requestAs(account, "POST", accountTransferClaimPath(transferId), {
+        claimantKey: randomBytes(32).toString("base64url"),
+      });
       expect(macClaimResp.statusCode).toBe(200);
       const macClaim = macClaimResp.json() as Parameters<typeof completionRequest>[0];
 
@@ -6443,7 +6448,7 @@ integration("Cloud Computer Account service", () => {
       const completeResp = await http({
         method: "POST",
         url: hostTransferCompletePath(transferId),
-        payload: completionRequest(macClaim, winningMac),
+        payload: completionRequest(macClaim, winningMac, { issuedAt: now }),
       });
       expect(completeResp.statusCode).toBe(200);
 

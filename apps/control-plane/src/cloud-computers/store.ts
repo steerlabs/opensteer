@@ -2249,7 +2249,11 @@ export class CloudComputerStore {
     id: CloudComputerId,
     row: Computer | undefined,
     authorization: string | undefined,
-  ): { readonly accountId: ControlPlaneAccountId; readonly claimantKey: string; readonly row: Computer } {
+  ): {
+    readonly accountId: ControlPlaneAccountId;
+    readonly claimantKey: string;
+    readonly row: Computer;
+  } {
     const basic = /^Basic ([A-Za-z0-9+/]{1,256}={0,2})$/iu.exec(authorization ?? "");
     const [clientId, clientSecret, extra] = basic
       ? Buffer.from(basic[1]!, "base64").toString("utf8").split(":")
@@ -2385,12 +2389,13 @@ export class CloudComputerStore {
         return { recorded: true as const };
       }
       if (verified.row.deploymentId !== null) {
-        throw new ControlPlaneError(
-          "conflict",
-          "This Cloud Computer already holds Opensteer",
-        );
+        throw new ControlPlaneError("conflict", "This Cloud Computer already holds Opensteer");
       }
-      if (!verified.row.adoptDeploymentId || !transfer || transfer.deploymentId !== verified.row.adoptDeploymentId) {
+      if (
+        !verified.row.adoptDeploymentId ||
+        !transfer ||
+        transfer.deploymentId !== verified.row.adoptDeploymentId
+      ) {
         throw new ControlPlaneError("not_found", "Transfer not found");
       }
       const expectedClaimantHash = createHash("sha256")
@@ -2400,10 +2405,7 @@ export class CloudComputerStore {
         transfer.claimerKind === "cloud-computer" &&
         transfer.claimerComputerId === id &&
         transfer.claimantHash !== null &&
-        equalSecretDigests(
-          digestSecret(transfer.claimantHash),
-          digestSecret(expectedClaimantHash),
-        );
+        equalSecretDigests(digestSecret(transfer.claimantHash), digestSecret(expectedClaimantHash));
       const confirmed =
         (input.reason === "cancelled" && transfer.state === "cancelled") ||
         (input.reason === "completed-elsewhere" &&

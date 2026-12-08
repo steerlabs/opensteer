@@ -414,7 +414,8 @@ integration("moving an Opensteer to another computer", () => {
     await expect(
       transfers.claimForMac(owner, transferId, { claimantKey: key, deviceId: "another-mac" }),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-target-unavailable" });
-    // Claiming again replaces the token; the first stops working.
+    // Claiming again replaces the token; the first stops working (and with a valid proof returns
+    // an authenticated refusal rather than an unauthenticated 404).
     const second = await transfers.claimForMac(owner, transferId, {
       claimantKey: key,
       deviceId: device.deviceId,
@@ -423,6 +424,12 @@ integration("moving an Opensteer to another computer", () => {
     const target = testHost(host.deploymentId);
     await expect(
       transfers.complete(transferId, completionRequest(first, target)),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-not-ready" });
+    await expect(
+      transfers.complete(
+        transferId,
+        completionRequest({ ...first, completionToken: `otc_${"Z".repeat(43)}` }, target),
+      ),
     ).rejects.toMatchObject({ code: "not_found" });
     await expect(
       transfers.complete(
@@ -638,10 +645,13 @@ integration("moving an Opensteer to another computer", () => {
     // refusal rather than an unauthenticated 404.
     const losingHost = testHost(host.deploymentId);
     await expect(
-      transfers.complete(transferId, completionRequest(firstClaim!, losingHost)),
+      transfers.complete(
+        transferId,
+        completionRequest(firstClaim!, losingHost, { issuedAt: clock }),
+      ),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-not-ready" });
     // A bad proof with the replaced token is still rejected before revealing transfer state.
-    const badProof = completionRequest(firstClaim!, losingHost);
+    const badProof = completionRequest(firstClaim!, losingHost, { issuedAt: clock });
     await expect(
       transfers.complete(transferId, {
         ...badProof,
@@ -662,9 +672,15 @@ integration("moving an Opensteer to another computer", () => {
     // The Mac completes the Restore; the losing target now gets authenticated epoch-moved and
     // completed-elsewhere.
     const winningMac = testHost(host.deploymentId);
-    await transfers.complete(transferId, completionRequest(macClaim, winningMac));
+    await transfers.complete(
+      transferId,
+      completionRequest(macClaim, winningMac, { issuedAt: clock }),
+    );
     await expect(
-      transfers.complete(transferId, completionRequest(firstClaim!, losingHost)),
+      transfers.complete(
+        transferId,
+        completionRequest(firstClaim!, losingHost, { issuedAt: clock }),
+      ),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-epoch-moved" });
     await expect(
       transfers.cloudComputerTransferStatus({

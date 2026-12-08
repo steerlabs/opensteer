@@ -905,6 +905,31 @@ integration("external MCP OAuth over HTTP", () => {
       expect(next.refresh_token).not.toBe(retried.refresh_token);
       expect(revoked).toEqual([]);
 
+      // The loopback client cannot reach its address any more. Its tokens presented at the stable
+      // address get the ordinary refusal that has an agent sign in again, never a revocation.
+      for (const refreshToken of [loopback.refreshToken, loopbackRotated.refresh_token])
+        await expect(
+          refreshAt(adopted, stable, "remote", { clientId: loopback.clientId, refreshToken }),
+        ).rejects.toMatchObject({ error: "invalid_grant" });
+      expect(revoked).toEqual([]);
+      expect(
+        await f.database
+          .selectFrom("agentConnections")
+          .select("revokedAt")
+          .where("revokedAt", "is not", null)
+          .execute(),
+      ).toEqual([]);
+
+      // A copy is still caught: the token whose successor the agent has since used, presented
+      // again, ends the connection as the person's Disconnect does.
+      await expect(
+        refreshAt(adopted, stable, "remote", {
+          clientId: remote.clientId,
+          refreshToken: rotated.refresh_token,
+        }),
+      ).rejects.toMatchObject({ error: "invalid_grant" });
+      expect(revoked).toHaveLength(1);
+
       // Restore rotates deploymentTokenDerivationSalt so replaying a post-backup createToken
       // command cannot mint the same bearer again.
       const postBackupCommand = {
@@ -992,31 +1017,6 @@ integration("external MCP OAuth over HTTP", () => {
       } finally {
         restoredOAuth.close();
       }
-
-      // The loopback client cannot reach its address any more. Its tokens presented at the stable
-      // address get the ordinary refusal that has an agent sign in again, never a revocation.
-      for (const refreshToken of [loopback.refreshToken, loopbackRotated.refresh_token])
-        await expect(
-          refreshAt(adopted, stable, "remote", { clientId: loopback.clientId, refreshToken }),
-        ).rejects.toMatchObject({ error: "invalid_grant" });
-      expect(revoked).toEqual([]);
-      expect(
-        await f.database
-          .selectFrom("agentConnections")
-          .select("revokedAt")
-          .where("revokedAt", "is not", null)
-          .execute(),
-      ).toEqual([]);
-
-      // A copy is still caught: the token whose successor the agent has since used, presented
-      // again, ends the connection as the person's Disconnect does.
-      await expect(
-        refreshAt(adopted, stable, "remote", {
-          clientId: remote.clientId,
-          refreshToken: rotated.refresh_token,
-        }),
-      ).rejects.toMatchObject({ error: "invalid_grant" });
-      expect(revoked).toHaveLength(1);
     } finally {
       adopted.close();
     }
