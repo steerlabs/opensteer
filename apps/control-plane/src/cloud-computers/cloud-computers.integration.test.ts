@@ -5093,7 +5093,8 @@ integration("Cloud Computer Account service", () => {
       await pass();
       expect(await cloud.show(bought.id, account.id)).toMatchObject({
         status: "ready",
-        address: `https://${bought.hostname}`,
+        // The Opensteer's one address, the same before and after the move.
+        address: `https://connect-${macHost.deploymentId.slice("dep_".length)}.connect.test.invalid`,
         deploymentId: macHost.deploymentId,
       });
 
