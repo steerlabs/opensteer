@@ -3,9 +3,9 @@
  * and an HTTP one (start), each with a read, a write whose answer can be lost, and a question.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { integrationBundleEntry } from "@opensteer/shared/test-support/integrationRunnerBuild";
@@ -239,14 +239,23 @@ export async function startRunner(
   });
   const fixtureHome = join(work, "home");
   const fixtureTemp = join(work, "temp");
+  const fixtureBin = join(work, "bin");
   await Promise.all(
-    [fixtureHome, fixtureTemp].map((directory) => mkdir(directory, { recursive: true })),
+    [fixtureHome, fixtureTemp, fixtureBin].map((directory) =>
+      mkdir(directory, { recursive: true }),
+    ),
   );
+  await symlink(process.execPath, join(fixtureBin, "node")).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  });
   // The Runner as the integration launcher built it: transpiling its source at each start cost
   // several CPU-seconds, which starved the files running beside this one.
   const runner = spawn(process.execPath, [await integrationBundleEntry(repository, "runner")], {
     env: {
-      PATH: process.env.PATH,
+      // Node and the system's own programs, as a Linux Home's Runner has: the developer's PATH
+      // (and Node's own directory, where npm installs CLIs) had it probe every agent engine
+      // installed there and ask npm about each over the network.
+      PATH: [fixtureBin, "/usr/bin", "/bin"].join(delimiter),
       HOME: fixtureHome,
       TMPDIR: fixtureTemp,
       OPENSTEER_DEPLOYMENT_KIND: "personal",
