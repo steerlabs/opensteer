@@ -1172,6 +1172,24 @@ export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): b
 }
 
 /**
+ * What one approval on a device (a Mac app, a phone screen) lets a grant of it do now, as the
+ * admission of an app or a screen reads it: nothing while the approval is not in force (paused,
+ * blocked, no level) or the device's switch does not admit apps ("Let agents use" off, or Screen &
+ * apps not on its Allowed list); otherwise the approval's own level.
+ */
+export function deviceApprovalStanding(
+  approval: {
+    readonly status: string;
+    readonly computerBlockedAt: Date | null;
+    readonly computerAccess: ResourceAccessLevel | null;
+  },
+  accessPolicy: unknown,
+): ResourceAccessLevel | null {
+  if (approval.status !== "connected" || approval.computerBlockedAt !== null) return null;
+  return deviceSwitchAdmits(accessPolicy, "apps") ? approval.computerAccess : null;
+}
+
+/**
  * The device term of what a device lends an agent that is not a task place (a Chrome sign-in
  * connected on it), as SQL over a device id: the device is still a device of this Opensteer,
  * and it is the main computer or its "Let agents use this device" switch is on

@@ -1,6 +1,7 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   createId,
+  deviceApprovalWidened,
   DeviceIdSchema,
   OpensteerError,
   type AgentGrant,
@@ -23,6 +24,7 @@ import { requestSettlementActor } from "./request-settlement.js";
 import { cancelPending } from "./request-cancellation.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
+import { deviceApprovalStanding } from "./resource-access.js";
 import {
   clearRemovedDeviceStopsInTransaction,
   revokeDeviceBrowserSourcesInTransaction,
@@ -214,6 +216,15 @@ async function foldScreenPhoneInTransaction(
   input: { readonly from: DeviceId; readonly into: DeviceId; readonly ownerId: UserId },
 ) {
   const now = new Date();
+  const policies = new Map(
+    (
+      await transaction
+        .selectFrom("devices")
+        .select(["id", "accessPolicy"])
+        .where("id", "in", [input.from, input.into])
+        .execute()
+    ).map((row) => [row.id, row.accessPolicy as unknown]),
+  );
   const slots = await transaction
     .selectFrom("deviceDrivers")
     .select(["role", "runnerId", "generation", "detachedAt"])
@@ -255,16 +266,21 @@ async function foldScreenPhoneInTransaction(
       .where("id", "=", moved.id)
       .execute();
   // A connected agent's grant of that screen follows it, as the screen it named, nothing more. A
-  // `computer-app` grant carries no level of its own: the approval it names is its ceiling. So it
-  // moves onto the phone's own approval only when that gives no more than the folded one gave
-  // (a blocked or paused approval gave nothing); otherwise it is dropped and the agent asks again.
-  if (moved)
+  // `computer-app` grant carries no level of its own: what it reaches is the approval it names,
+  // within its device's switch and Allowed list (`deviceApprovalStanding`). So it moves onto the
+  // phone's row only when that lets it do no more than it could on the folded row (a blocked or
+  // paused approval, or a switch turned off, gave nothing); otherwise it is dropped and the agent
+  // asks again. Both rows are locked by the caller; their policies were read before the fold.
+  if (moved) {
+    const before = deviceApprovalStanding(moved, policies.get(input.from));
+    const after = deviceApprovalStanding(kept ?? moved, policies.get(input.into));
     await moveScreenGrantsInTransaction(
       transaction,
       input,
       moved.id,
-      !kept || screenCeilingRank(kept) <= screenCeilingRank(moved) ? (kept?.id ?? moved.id) : null,
+      after !== null && deviceApprovalWidened(before, after) ? null : (kept?.id ?? moved.id),
     );
+  }
   const revoked = await revokeComputerConnectionsInTransaction(transaction, {
     deviceId: input.from,
   });
@@ -283,16 +299,6 @@ async function foldScreenPhoneInTransaction(
     resolvedAt: now,
   });
   return revoked;
-}
-
-/** What a screen approval lets a grant of it do now: nothing (blocked, paused), read, or input. */
-function screenCeilingRank(approval: {
-  readonly status: string;
-  readonly computerBlockedAt: Date | null;
-  readonly computerAccess: "read" | "read-write" | null;
-}): number {
-  if (approval.status !== "connected" || approval.computerBlockedAt !== null) return 0;
-  return approval.computerAccess === "read-write" ? 2 : approval.computerAccess === "read" ? 1 : 0;
 }
 
 /**
@@ -599,17 +605,21 @@ export async function attachIphoneScreen(
             );
           if (screenSlots.length === 0 || !expectedMatchesVisible) throw conflict();
         }
-        // The row the screen binds to must be this same iPhone.
+        // The row the screen binds to must be this same iPhone. A row that knows its iPhone keeps
+        // it: "Set up again" with another iPhone plugged in is refused, whether or not any row
+        // folds and whether or not a driver is attached, so the row's approval and the agents'
+        // grants of it never come to name another phone's screen. A row with no identity yet
+        // takes the first one.
         const bound = phone ?? setUpAgainDevice;
         if (bound) {
           const otherAttached = screenSlotsOf(bound.id).some(
             (slot) => slot.runnerId !== input.driverRunnerId && slot.detachedAt === null,
           );
-          if (phone && phone.screenIdentityHash !== null && input.identityHash !== undefined) {
-            if (phone.screenIdentityHash !== input.identityHash)
+          if (bound.screenIdentityHash !== null && input.identityHash !== undefined) {
+            if (bound.screenIdentityHash !== input.identityHash)
               throw new OpensteerError({
                 code: "conflict",
-                message: `A different iPhone is connected. Plug in ${phone.name} to set up its screen.`,
+                message: `A different iPhone is connected. Plug in ${bound.name} to set up its screen.`,
               });
           } else if (otherAttached) {
             if (input.identityHash === undefined)
