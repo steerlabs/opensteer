@@ -6,10 +6,14 @@ request on [steerlabs/opensteer](https://github.com/steerlabs/opensteer) with th
 problem, resulting behavior and validation. Reproduce bugs before changing code.
 The required `Check` must pass; pull requests are squash-merged.
 
-Run checks covering your change.
-GUI journeys run in the supported macOS test environment. Keep documentation near
-its owner and report checks you could not run. Coding agents should follow
-[AGENTS.md](AGENTS.md).
+`pnpm check:changed` runs the checks your diff affects and `pnpm check` runs them
+all; each script in `scripts/` explains itself with `--help`. Database-backed
+suites start through `pnpm test:integration`, which provides their databases.
+GUI journeys run in the supported macOS test environment. Say which checks you
+could not run.
+
+Documentation here describes the product and how to operate it. A rule for code
+lives in a test, a lint or a comment beside the code it governs.
 
 For a local macOS app without signing credentials, see the
 [Desktop contributor package](apps/desktop/README.md).
