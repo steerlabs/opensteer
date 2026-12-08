@@ -104,7 +104,9 @@ export function AddPersonalScreen(): ReactNode {
           issue.code === "rejected"
             ? presentClientIssue({ ...issue, action: "connect this phone", done: "connected" })
                 .title
-            : "Couldn't reach that computer. Check the address and try again.",
+            : issue.code === "update-app"
+              ? "That computer runs a newer Opensteer. Update Opensteer to connect this phone."
+              : "Couldn't reach that computer. Check the address and try again.",
         );
       })
       .finally(() => {

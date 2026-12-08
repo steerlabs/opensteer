@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ClientOperationError } from "@opensteer/client/connections";
 import { AddPersonalScreen } from "./add-personal.js";
 import { addressWords } from "../ui/address-words.js";
 
@@ -179,6 +180,33 @@ describe("pairing a computer from its code", () => {
         expect.objectContaining({ pairingCode: code, verified }),
       );
       expect(state.reset).toHaveBeenCalledWith(deploymentId);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+  it("asks for an app update when the computer runs a newer Opensteer", async () => {
+    state.verify.mockResolvedValue({
+      discovery: { canonicalOrigin: origin, deploymentId },
+      endpoint: { origin },
+    });
+    state.add.mockRejectedValue(
+      new ClientOperationError("Update Opensteer to connect to this Host.", "blocked", {
+        code: "bad_request",
+        reason: "unsupported-version",
+      }),
+    );
+    state.params = { code, origin };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<AddPersonalScreen />));
+      await act(async () => connectButton(container).click());
+
+      expect(container.textContent).toContain(
+        "That computer runs a newer Opensteer. Update Opensteer to connect this phone.",
+      );
+      expect(container.textContent).not.toContain("Couldn't reach that computer");
+      expect(state.reset).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
     }

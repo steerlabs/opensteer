@@ -8,6 +8,7 @@ import {
   type AttachmentConnection,
   type VerifiedHostEndpoint,
 } from "./deployment-catalog.js";
+import { clientIssueFromFailure } from "../feedback/client-issue.js";
 import { classifyClientFailure, ClientOperationError } from "./operation-error.js";
 
 /**
@@ -95,8 +96,11 @@ function deploymentAddressRefusal(reason: keyof typeof addressRefusals): ClientO
 }
 
 export function deploymentAddressFailure(error: unknown): string {
-  const reason = classifyClientFailure(error).reason;
-  return Object.hasOwn(addressRefusals, reason)
-    ? addressRefusals[reason as keyof typeof addressRefusals]
+  const failure = classifyClientFailure(error);
+  if (Object.hasOwn(addressRefusals, failure.reason))
+    return addressRefusals[failure.reason as keyof typeof addressRefusals];
+  return clientIssueFromFailure(failure, { operation: "action", label: "add" })?.code ===
+    "update-app"
+    ? "That Opensteer is newer than this app. Update Opensteer to add it."
     : "Opensteer isn’t answering at that address.";
 }
