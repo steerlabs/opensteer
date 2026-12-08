@@ -11,6 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { request, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
@@ -114,6 +115,35 @@ async function openScreen(host: PersonalRuntime, buildId: string, path = "/threa
     cookie: String(response.headers["set-cookie"] ?? "").split(";", 1)[0]!,
     token: /const rpcToken="([^"]*)"/u.exec(response.body)?.[1] ?? "",
   };
+}
+
+/**
+ * An opened screen's event stream of `pluginId`'s data notices, at the Home's real address (an
+ * injected request can't hold a stream open), and its chunks as they come.
+ */
+async function screenEvents(
+  host: PersonalRuntime,
+  opened: Awaited<ReturnType<typeof openScreen>>,
+  pluginId: string,
+) {
+  const origin = new URL(host.hostOrigin);
+  const stream = await new Promise<IncomingMessage>((resolve, reject) =>
+    request(
+      {
+        host: origin.hostname,
+        port: origin.port,
+        path: `/__opensteer/api/events?kinds=plugin:${pluginId}&token=${encodeURIComponent(opened.token)}`,
+        headers: { host: opened.host, cookie: opened.cookie },
+      },
+      resolve,
+    )
+      .on("error", reject)
+      .end(),
+  );
+  expect(stream.statusCode).toBe(200);
+  const chunks = stream[Symbol.asyncIterator]();
+  expect(String((await chunks.next()).value)).toContain(": connected");
+  return chunks;
 }
 
 /** A request of an opened screen: its page again, or its bridge. */
@@ -327,9 +357,12 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
     expect((await state()).platforms.web.active).toEqual(a);
     expect(await readdir(buildsDirectory)).toContain(digest(firstIndex));
     expect(await readdir(buildsDirectory)).not.toContain(digest("body 0"));
+    // What an earlier release kept there for the phone goes with the next collection.
+    await writeFile(join(buildsDirectory, "phone-runtime-versions.json"), "{}");
     await activate(host, null);
     expect((await state()).platforms.web.builds).toHaveLength(10);
     expect(await readdir(buildsDirectory)).not.toContain(digest(firstIndex));
+    expect(await readdir(buildsDirectory)).not.toContain("phone-runtime-versions.json");
   });
 });
 
@@ -385,7 +418,7 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
     expect(first).toMatchObject({
       platform: "mobile",
       compatible: true,
-      fileCount: 0,
+      fileCount: 1,
       author: { kind: "person" },
     });
     expect(first).not.toHaveProperty("behind");
@@ -534,9 +567,22 @@ it("serves the active interface's screens at their own origin, and ends them wit
     await activate(host, null, "mobile");
     expect((await screen(host, next)).statusCode).toBe(403);
     expect(await state()).not.toHaveProperty("screens");
-    // Rolling back serves that build's screens again, under its own id.
+    // Rolling back serves that build's screens again, under its own id, to sessions opened now:
+    // those of the time it was active before stay ended.
     await activate(host, first.buildId, "mobile");
-    expect((await openScreen(host, first.buildId)).response.statusCode).toBe(200);
+    const reopened = await openScreen(host, first.buildId);
+    expect(reopened.response.statusCode).toBe(200);
+    expect(reopened.host).toBe(opened.host);
+    expect((await screen(host, reopened)).statusCode).toBe(200);
+    expect((await screen(host, opened)).statusCode).toBe(403);
+    expect(
+      (
+        await screen(host, opened, {
+          method: "plugins.call",
+          params: { pluginId: plugin, tool: "x", input: {} },
+        })
+      ).statusCode,
+    ).toBe(403);
   });
 });
 
@@ -750,9 +796,11 @@ it("puts the stock interface back on web and the phone when the connection behin
     expect(theirs).toMatchObject({ author: { kind: "connection" } });
     expect(await (await page(host)).text()).toContain("Theirs");
     expect(published.mobile.layout).toEqual(screenLayout(plugin));
-    // The person has its screen open when the connection behind it is disconnected.
+    // The person has its screen open, listening for its plugin's data, when the connection
+    // behind it is disconnected.
     const opened = await openScreen(host, published.mobile.active!.buildId);
     expect((await screen(host, opened)).statusCode).toBe(200);
+    const events = await screenEvents(host, opened, plugin);
 
     const before = await settingsRevision();
     await disconnect(agent.id);
@@ -763,7 +811,12 @@ it("puts the stock interface back on web and the phone when the connection behin
     expect(reverted.mobile.active).toBeNull();
     expect(reverted.mobile.layout).toBeUndefined();
     expect(await (await page(host)).text()).toContain("Standard Opensteer");
-    // A reverted interface's screens call nothing any more.
+    // A reverted interface's screens hear and call nothing any more.
+    // Whatever it was sent last, the stream ends.
+    const ended = async () => {
+      for (;;) if ((await events.next()).done) return true;
+    };
+    await expect(ended()).resolves.toBe(true);
     expect((await screen(host, opened)).statusCode).toBe(403);
     expect(
       (

@@ -49,7 +49,7 @@ export const UiBuildSchema = z.object({
    * `ui.update` rebuilds it. A layout depends on no revision and leaves it out.
    */
   behind: z.boolean().optional(),
-  /** A layout has none: it is stored as data. */
+  /** A layout's are its layout.json and its screens' files. */
   fileCount: z.number().int().min(0).max(uiBuildMaximumFiles),
   sizeBytes: z.number().int().nonnegative().max(uiBuildMaximumBytes),
   author: z.object({

@@ -9,6 +9,8 @@ export const phoneLayoutsMigrationName = "0161_phone_layouts_contract";
  * collection. A layout depends on no source revision or app binary, so the phone's update
  * causes and phone runtime versions go too: only web builds have updates. A layout may bring the
  * interface's own web screens: static files stored as a plugin page's are, named on the row.
+ * Each build counts the times it was made active: its screens' sessions hold one activation, so
+ * a build made active again ends the sessions of the time before.
  */
 export async function applyPhoneLayouts(database: Kysely<unknown>): Promise<void> {
   await sql.raw(statements).execute(database);
@@ -21,6 +23,7 @@ alter table ui_builds
   drop column runtime_versions,
   add column layout jsonb,
   add column screens jsonb,
+  add column activations integer not null default 0,
   add constraint ui_builds_layout_platform check ((platform = 'mobile') = (layout is not null)),
   add constraint ui_builds_screens_platform check (screens is null or platform = 'mobile');
 alter table ui_updates

@@ -28,6 +28,7 @@ import { PluginHomeTools, type PluginHomeToolService } from "./plugin-home-tools
 import type { PluginOwnerApi } from "./plugin-owner-api.js";
 import { callOwnPluginTool } from "./plugin-own-tools.js";
 import { tabReadAuthority } from "../tabs/tab-authority.js";
+import { AppEventStreams, type AppEventStream } from "./app-event-streams.js";
 
 /** `plugin`: the page's own plugin said its data changed (`ctx.opensteer.changed()`). */
 export type AppBridgeEventKind =
@@ -58,10 +59,6 @@ export interface AppBridgeServiceOptions {
   readonly pluginData?: { observe(pluginId: string, listener: () => void): () => void };
   readonly now?: () => number;
 }
-
-const maxConcurrentStreamsPerApp = 16;
-const sseCoalesceMs = 100;
-const sseHeartbeatMs = 25_000;
 
 const rpcEnvelopeSchema = z.strictObject({
   method: z.string().min(1).max(64),
@@ -126,26 +123,27 @@ export function parseOrBadRequest<T extends z.ZodType>(schema: T, value: unknown
 
 export class AppBridgeService {
   readonly #kv: AppBridgeServiceOptions["kv"];
-  readonly #onRevoked: AppBridgeServiceOptions["onRevoked"];
   readonly #store: AppBridgeServiceOptions["store"];
   readonly #homeTools: PluginHomeTools;
   readonly #ownerTools: AppBridgeServiceOptions["ownerTools"];
   readonly #realtime: AppBridgeServiceOptions["realtime"];
   readonly #pluginData: AppBridgeServiceOptions["pluginData"];
-  readonly #now: () => number;
 
-  readonly #streams = new Map<string, Set<AbortController>>();
+  readonly #streams: AppEventStreams;
   readonly #kvListeners = new Map<string, Set<() => void>>();
 
   constructor(options: AppBridgeServiceOptions) {
     this.#kv = options.kv;
-    this.#onRevoked = options.onRevoked;
     this.#store = options.store;
     this.#homeTools = new PluginHomeTools(options.store.database, options.agentTools);
     this.#ownerTools = options.ownerTools;
     this.#realtime = options.realtime;
     this.#pluginData = options.pluginData;
-    this.#now = options.now ?? (() => Date.now());
+    this.#streams = new AppEventStreams({
+      onRevoked: options.onRevoked,
+      realtime: options.realtime,
+      ...(options.now ? { now: options.now } : {}),
+    });
   }
 
   async info(
@@ -333,19 +331,6 @@ export class AppBridgeService {
     const subscribed = (kind: AppBridgeEventKind) =>
       requestedKinds.has("*") || requestedKinds.has(kind);
     const all = caller?.grant.scope === "everything";
-    const streams = this.#streams.get(input.appId) ?? new Set<AbortController>();
-    if (streams.size >= maxConcurrentStreamsPerApp) {
-      throw new OpensteerError({
-        code: "resource_exhausted",
-        reason: "app-stream-limit",
-        message: "Too many open event streams for this app.",
-        retryable: true,
-      });
-    }
-    const streamController = new AbortController();
-    streams.add(streamController);
-    this.#streams.set(input.appId, streams);
-
     const pending = new Set<AppBridgeEventKind>();
     const scoped = {
       tasks: new Set<string>(),
@@ -353,26 +338,10 @@ export class AppBridgeService {
       tabs: new Set<string>(),
       automations: new Set<string>(),
     };
-    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
-    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-    const unsubs: (() => void)[] = [];
     let connectionChanged = false;
-    let closed = false;
-
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      if (coalesceTimer) clearTimeout(coalesceTimer);
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
-      for (const unsub of unsubs) unsub();
-      unsubs.length = 0;
-      streams.delete(streamController);
-      if (streams.size === 0 && this.#streams.get(input.appId) === streams) {
-        this.#streams.delete(input.appId);
-      }
-      if (!streamController.signal.aborted) streamController.abort();
-      input.end();
-    };
+    // Opened below with this flush, which runs only once it is open.
+    let stream: AppEventStream;
+    const close = () => stream.close();
 
     const currentCaller = async () => {
       const current = await this.#homeTools.caller(binding);
@@ -385,9 +354,7 @@ export class AppBridgeService {
       return undefined;
     };
 
-    const flush = async () => {
-      coalesceTimer = null;
-      if (closed) return;
+    const flush = async (): Promise<Iterable<string>> => {
       const kinds = new Set(pending);
       pending.clear();
       const checkConnection = connectionChanged;
@@ -399,7 +366,7 @@ export class AppBridgeService {
         automations: [...scoped.automations],
       };
       for (const ids of Object.values(scoped)) ids.clear();
-      try {
+      {
         if (
           caller &&
           (checkConnection ||
@@ -407,7 +374,7 @@ export class AppBridgeService {
             Object.values(changes).some((ids) => ids.length))
         ) {
           const active = await currentCaller();
-          if (!active) return;
+          if (!active) return [];
           if (checkConnection && subscribed("connections")) {
             const holder = await agentCommandScope(this.#store.database)(active);
             if (holder !== "gone" && connectionDirectoryScope(holder.execution) === "all")
@@ -470,52 +437,26 @@ export class AppBridgeService {
             if (automation) kinds.add("automations");
           }
         }
-        if (closed || kinds.size === 0) return;
-        input.write(
-          `event: changed\ndata: ${JSON.stringify({ kinds: [...kinds], at: new Date(this.#now()).toISOString() })}\n\n`,
-        );
-      } catch {
-        close();
+        return kinds;
       }
     };
 
-    const schedule = () => {
-      if (closed || coalesceTimer) return;
-      coalesceTimer = setTimeout(() => void flush(), sseCoalesceMs);
-      coalesceTimer.unref();
-    };
+    // Ends at once when this app's grant or version is revoked or the owner's session logs out.
+    stream = this.#streams.open(input, flush, "app");
+    if (stream.closed) return;
+    const schedule = () => stream.schedule();
     const emit = (kind: AppBridgeEventKind) => {
       if (!subscribed(kind)) return;
       pending.add(kind);
       schedule();
     };
 
-    if (input.signal.aborted) {
-      close();
-      return;
-    }
-    const onAbort = () => close();
-    input.signal.addEventListener("abort", onAbort, { once: true });
-    unsubs.push(() => input.signal.removeEventListener("abort", onAbort));
-
-    // Abort immediately when this app's grant/version is revoked or the owner's session logs out.
-    unsubs.push(
-      this.#onRevoked((revokedAppId) => {
-        if (revokedAppId === input.appId) close();
-      }),
-    );
-    unsubs.push(
-      this.#realtime.onSessionClosed((closedSessionId) => {
-        if (closedSessionId === input.sessionId) close();
-      }),
-    );
-
     // Per-app KV updates are always allowed on isolated owner origins.
     const kvListeners = this.#kvListeners.get(input.appId) ?? new Set<() => void>();
     const onKv = () => emit("kv");
     kvListeners.add(onKv);
     this.#kvListeners.set(input.appId, kvListeners);
-    unsubs.push(() => {
+    stream.add(() => {
       kvListeners.delete(onKv);
       if (kvListeners.size === 0 && this.#kvListeners.get(input.appId) === kvListeners) {
         this.#kvListeners.delete(input.appId);
@@ -524,12 +465,12 @@ export class AppBridgeService {
 
     // The page's own plugin's data, like its KV, needs no connection.
     const unobserveData = this.#pluginData?.observe(input.appId, () => emit("plugin"));
-    if (unobserveData) unsubs.push(unobserveData);
+    if (unobserveData) stream.add(unobserveData);
 
     if (caller) {
       const tasks = agentGrantAllowsTasks(caller.grant);
       const tabs = grantOffersTool(caller.grant, "tab_list", caller.accessMode);
-      unsubs.push(
+      for (const cleanup of [
         this.#realtime.observeScopes(
           ["shell", "requests", "thread:*", "tab:*", "automation:*"],
           (scopes) => {
@@ -578,25 +519,11 @@ export class AppBridgeService {
           }
           if (notice.type === "host.triggers-changed" && all) emit("automations");
         }, input.userId),
-      );
+      ])
+        stream.add(cleanup);
     }
 
-    try {
-      input.write(": connected\n\n");
-    } catch {
-      close();
-      return;
-    }
-
-    heartbeatTimer = setInterval(() => {
-      if (closed) return;
-      try {
-        input.write(": heartbeat\n\n");
-      } catch {
-        close();
-      }
-    }, sseHeartbeatMs);
-    heartbeatTimer.unref();
+    stream.connected();
   }
 
   #notifyKv(appId: AppId): void {

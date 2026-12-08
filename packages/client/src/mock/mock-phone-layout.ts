@@ -139,7 +139,8 @@ export class MockPhoneInterface {
       createdAt,
       hostApiVersion: 1,
       compatible: true,
-      fileCount: 0,
+      // layout.json, and the one page the mock draws for every screen.
+      fileCount: screens ? 2 : 1,
       sizeBytes: JSON.stringify(layout).length,
       author: { kind: "run", label: "Phone interface" },
     };

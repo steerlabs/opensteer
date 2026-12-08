@@ -15,7 +15,8 @@ import { PhoneScreensBridge } from "./phone-screens-bridge.js";
  * wrong:
  * - a screen reaches more than plugin calls as the person: storage, connections, Home tools;
  * - a call is not the person's own `plugins.call`, or its key is shared with another build's;
- * - a build's ticket, cookie, bridge token or event stream outlives its activation;
+ * - a build's ticket, cookie, bridge token or event stream outlives its activation, even when the
+ *   same build is made active again;
  * - one Home's ticket or cookie opens another Home's screens;
  * - a plugin's data notice never reaches a screen that subscribed to it.
  */
@@ -30,12 +31,20 @@ afterEach(() => vi.useRealTimers());
 async function home(signingKey = Buffer.alloc(32, 9)) {
   /** The page id of the screens the Home serves now; null on the standard interface. */
   let active: string | null = screensId;
+  /** How many times each build was made active: the generation its sessions hold. */
+  const activations = new Map<string, number>([[screensId, 1]]);
   const revoked = new Set<(appId: AppId) => void>();
   const data = new Map<string, Set<() => void>>();
   const calls: unknown[] = [];
   const screens = {
     screens: async (appId: string) =>
-      appId === active ? { sizeBytes: 1, bundle: { files: {} } as never } : null,
+      appId === active
+        ? {
+            appId,
+            stored: { sizeBytes: 1, bundle: { files: {} } } as never,
+            activation: activations.get(appId)!,
+          }
+        : null,
   };
   const bridge = new PhoneScreensBridge({
     screens,
@@ -62,16 +71,18 @@ async function home(signingKey = Buffer.alloc(32, 9)) {
   });
   // The pages the gateway serves: the active screens, drawn with the token the gateway signed.
   const pages: Pick<PluginPages, "page" | "respond" | "connect"> = {
-    page: async (_user, id) =>
-      (await screens.screens(id))
+    page: async (_user, id) => {
+      const served = await screens.screens(id);
+      return served
         ? {
             name: "Phone interface",
             version: 1,
-            generation: 1,
+            generation: served.activation,
             source: "screens",
             state: "running",
           }
-        : null,
+        : null;
+    },
     connect: async () => {
       throw new Error("Screens have no server");
     },
@@ -133,6 +144,8 @@ async function home(signingKey = Buffer.alloc(32, 9)) {
     port,
     rpc,
     gateway,
+    /** The plugins whose data notices some stream listens for. */
+    observed: () => [...data].filter(([, listeners]) => listeners.size).map(([plugin]) => plugin),
     notify: (plugin: string) => {
       for (const listener of data.get(plugin) ?? []) listener();
     },
@@ -140,6 +153,7 @@ async function home(signingKey = Buffer.alloc(32, 9)) {
     activate: (id: string | null) => {
       const before = active;
       active = id;
+      if (id !== null && id !== before) activations.set(id, (activations.get(id) ?? 0) + 1);
       if (before && before !== id) {
         for (const listener of revoked) listener(before as AppId);
         gateway.revoke(before);
@@ -249,6 +263,73 @@ it("ends a build's ticket, cookie, bridge token and streams once another build o
     expect(h.gateway.entryUrl(nextId, session, "dark", { host: "127.0.0.1:1234" })).toBeDefined();
     const refused = await h.enter(nextId);
     expect(refused.response.statusCode).toBe(403);
+  } finally {
+    await h.close();
+  }
+});
+
+it("keeps an earlier activation's cookie and bridge token dead when the same build is active again", async () => {
+  const h = await home();
+  try {
+    const first = await h.enter();
+    expect(first.response.statusCode).toBe(200);
+    const page = (opened: { host: string; cookie: string }) =>
+      h.app
+        .inject({ url: "/", headers: { host: opened.host, cookie: opened.cookie } })
+        .then((response) => response.statusCode);
+    const call = (opened: { host: string; cookie: string; token: string }) =>
+      h.rpc(opened, "plugins.call", { pluginId, tool: "t", input: {} }).then((r) => r.statusCode);
+    // A → B → A, and Standard → A: each time A is active again its earlier sessions stay ended.
+    h.activate(nextId);
+    h.activate(screensId);
+    expect(await page(first)).toBe(403);
+    expect(await call(first)).toBe(403);
+    const second = await h.enter();
+    expect(await page(second)).toBe(200);
+    expect(await call(second)).toBe(200);
+    h.activate(null);
+    h.activate(screensId);
+    for (const earlier of [first, second]) {
+      expect(await page(earlier)).toBe(403);
+      expect(await call(earlier)).toBe(403);
+    }
+    expect(await page(await h.enter())).toBe(200);
+  } finally {
+    await h.close();
+  }
+});
+
+it("listens only for the plugins a stream's kinds name with a plugin id", async () => {
+  const h = await home();
+  try {
+    const opened = await h.enter();
+    const kinds = [
+      `plugin:${pluginId}`,
+      `plugin:${pluginId}`,
+      "plugin:",
+      `plugin:${"x".repeat(201)}`,
+      "kv",
+      "tasks",
+      pluginId,
+    ].join(",");
+    const stream = await new Promise<IncomingMessage>((resolve, reject) =>
+      request(
+        {
+          host: "127.0.0.1",
+          port: h.port,
+          path: `/__opensteer/api/events?kinds=${encodeURIComponent(kinds)}&token=${encodeURIComponent(opened.token)}`,
+          headers: { host: opened.host, cookie: opened.cookie },
+        },
+        resolve,
+      )
+        .on("error", reject)
+        .end(),
+    );
+    expect(stream.statusCode).toBe(200);
+    const chunks = stream[Symbol.asyncIterator]();
+    expect(String((await chunks.next()).value)).toContain(": connected");
+    expect(h.observed()).toEqual([pluginId]);
+    stream.destroy();
   } finally {
     await h.close();
   }

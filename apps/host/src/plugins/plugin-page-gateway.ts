@@ -1168,11 +1168,15 @@ export interface PluginPagesOptions {
   readonly screens?: Pick<UiBuildService, "screens">;
 }
 
-/** Each build's screens are another page id, so one activation of them is the only one. */
-const screensPage = (name: string): PluginPage => ({
+/**
+ * Each build's screens are a page id of their own, and each time the build is made active is a
+ * generation: a session opened under an earlier activation ends, even when the build is active
+ * again.
+ */
+const screensPage = (name: string, activation: number): PluginPage => ({
   name,
   version: 1,
-  generation: 1,
+  generation: activation,
   source: "screens",
   state: "running",
 });
@@ -1201,9 +1205,10 @@ export class PluginPages {
   }
 
   async page(user: UserId, plugin: string): Promise<PluginPage | null> {
-    if (this.#options.screens && (await this.#options.screens.screens(plugin))) {
+    const screens = await this.#options.screens?.screens(plugin);
+    if (screens) {
       await this.#options.assertOwner(user);
-      return screensPage("Phone interface");
+      return screensPage("Phone interface", screens.activation);
     }
     return this.#options.catalogue.page(user, plugin);
   }
@@ -1238,9 +1243,9 @@ export class PluginPages {
   async respond(user: UserId, page: PluginPage, input: PluginPageRequest) {
     if (page.source === "server") return this.#serverPage(user, page, input);
     if (page.source === "screens") {
-      const stored = await this.#options.screens?.screens(input.pluginId);
-      if (!stored) throw unavailable();
-      return this.#options.pages.response(input, stored, input.bridgeToken);
+      const screens = await this.#options.screens?.screens(input.pluginId);
+      if (!screens || screens.activation !== page.generation) throw unavailable();
+      return this.#options.pages.response(input, screens.stored, input.bridgeToken);
     }
     const version = await this.#version(user, input.pluginId, page);
     if (page.source === "pages") {

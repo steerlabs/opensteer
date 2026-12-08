@@ -571,6 +571,10 @@ export async function publishEndedConnections(
     .forNoKeyUpdate()
     .execute();
   if (interfaces.length) {
+    // The Home reads which interface (and which phone screens) to serve again only on the
+    // settings notice this mutation publishes: a revert outside one would leave them served.
+    const mutation = activePersonalMutation(database);
+    if (!mutation) throw new Error("An interface is put back only inside a personal mutation");
     await database
       .updateTable("uiBuilds")
       .set({ active: false, activatorConnectionId: null })
@@ -581,7 +585,7 @@ export async function publishEndedConnections(
       )
       .execute();
     // Open clients and the phone reread the Home's settings, as after any activation.
-    activePersonalMutation(database)?.bumpResource("settings");
+    mutation.bumpResource("settings");
   }
 }
 

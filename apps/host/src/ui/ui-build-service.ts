@@ -76,12 +76,19 @@ import {
   type UiUpdateRow,
 } from "./ui-updates.js";
 
+/** The active phone interface's screens: their page id, stored files, and activation count. */
+export interface ActiveScreens {
+  readonly appId: string;
+  readonly stored: PluginStaticPages;
+  readonly activation: number;
+}
+
 export type UiCommand = Command<"ui.publish" | "ui.activate" | "ui.update">;
 type BuildRow = Selectable<DatabaseSchema["uiBuilds"]>;
 /** A build as staged, before the transaction that records it knows the connections behind it. */
 type StagedBuild = Omit<
   BuildRow,
-  "publisherConnectionId" | "activatorConnectionId" | "carriedConnectionIds"
+  "publisherConnectionId" | "activatorConnectionId" | "carriedConnectionIds" | "activations"
 >;
 type WebBuild = { readonly files: ReadonlyMap<string, UiBuildFile> };
 type StoredManifest = { manifest: UiBuildManifest; byPath: ReadonlyMap<string, UiBuildFile> };
@@ -94,6 +101,8 @@ type BuildConnections = (
 ) => Promise<{ own: string | null; carried: string[] | null }>;
 
 const retainedBuilds = 10;
+/** Files an earlier release kept beside the blobs, which nothing reads now: the phone's runtimes. */
+const retiredFiles = new Set(["phone-runtime-versions.json"]);
 /** As for an app bundle: a minute to list the files, and a minute per app bundle's worth of bytes. */
 const stagingStepMs = 60_000;
 const stagingTimeoutMs = (sizeBytes: number) =>
@@ -123,9 +132,11 @@ export class UiBuildService {
   #manifests = new Map<string, StoredManifest>();
   #web: Promise<{ active: WebBuild | null; kept: WebBuild[] }> | undefined;
   /** The active phone interface's screens, while it has any: what its page origin serves. */
-  #screens:
-    Promise<{ readonly appId: string; readonly stored: PluginStaticPages } | null> | undefined;
-  /** The screens' page id last served, so it is revoked the moment another build is active. */
+  #screens: Promise<ActiveScreens | null> | undefined;
+  /** Reads of the active screens started, and the newest whose answer is in `#served`. */
+  #screensReads = 0;
+  #screensSettled = 0;
+  /** The screens' page id last served, so it is revoked the moment it is no longer the answer. */
   #served: string | null = null;
   readonly #revocations = new Set<(appId: string) => void>();
   readonly #pages: Pick<PagesPart, "prepare">;
@@ -705,7 +716,8 @@ export class UiBuildService {
       hostApiVersion: row.hostApiVersion,
       compatible: served(row, this.#release),
       ...(row.platform === "web" ? { behind: behind(row, this.#release) } : {}),
-      fileCount: row.files.length,
+      // A layout is its layout.json and its screens' files.
+      fileCount: row.platform === "mobile" ? 1 + screenFiles(row.screens) : row.files.length,
       sizeBytes: row.sizeBytes,
       author: row.author,
     };
@@ -736,56 +748,86 @@ export class UiBuildService {
 
   /**
    * The active phone interface's screens, when `appId` is theirs: what the plugin page gateway
-   * serves at that origin. Any other build's, including one active before, is no page at all.
+   * serves at that origin, and the activation they belong to. Any other build's, including one
+   * active before, is no page at all. An answer read while the interface changed is read again.
    */
-  async screens(appId: string): Promise<PluginStaticPages | null> {
-    const screens = await this.#activeScreens();
-    return screens?.appId === appId ? screens.stored : null;
+  async screens(appId: string): Promise<ActiveScreens | null> {
+    for (;;) {
+      const read = this.#activeScreens();
+      const screens = await read;
+      if (this.#screens !== read) continue;
+      return screens?.appId === appId ? screens : null;
+    }
   }
 
   /**
    * Calls `listener` with the screens' page id when they stop being served: another build is
-   * active, the standard interface is, or a Disconnect put the one before back.
+   * active, the standard interface is, a Disconnect put the one before back, or the Home could
+   * not read which is active.
    */
   onScreensRevoked(listener: (appId: string) => void): () => void {
     this.#revocations.add(listener);
     return () => this.#revocations.delete(listener);
   }
 
-  #activeScreens() {
-    this.#screens ??= this.#database
+  #activeScreens(): Promise<ActiveScreens | null> {
+    if (this.#screens) return this.#screens;
+    const order = ++this.#screensReads;
+    const read = this.#database
       .selectFrom("uiBuilds")
-      .select(["buildId", "layout", "screens", "platform", "epoch", "hostApiVersion"])
+      .select([
+        "buildId",
+        "layout",
+        "screens",
+        "activations",
+        "platform",
+        "epoch",
+        "hostApiVersion",
+      ])
       .where("platform", "=", "mobile")
       .where("active", "=", true)
       .executeTakeFirst()
-      .then((row) => {
-        const screens =
-          row?.screens && served(row, this.#release)
-            ? { appId: phoneScreensAppId(row.buildId), stored: row.screens }
-            : null;
-        this.#served = screens?.appId ?? null;
-        return screens;
-      });
-    const claimed = this.#screens;
-    return claimed.catch((error: unknown) => {
-      if (this.#screens === claimed) this.#screens = undefined;
-      throw error;
-    });
+      .then(
+        (row) => {
+          const screens =
+            row?.screens && served(row, this.#release)
+              ? {
+                  appId: phoneScreensAppId(row.buildId),
+                  stored: row.screens,
+                  activation: row.activations,
+                }
+              : null;
+          this.#settleScreens(order, screens?.appId ?? null);
+          return screens;
+        },
+        (error: unknown) => {
+          // Unread, nothing is served: whatever was is revoked, and the next request reads again.
+          this.#settleScreens(order, null);
+          if (this.#screens === read) this.#screens = undefined;
+          throw error;
+        },
+      );
+    this.#screens = read;
+    return read;
+  }
+
+  /**
+   * The newest answer of which screens are served; an older read finishing later changes nothing.
+   * Screens that were served and are not the answer are revoked at once.
+   */
+  #settleScreens(order: number, appId: string | null) {
+    if (order < this.#screensSettled) return;
+    this.#screensSettled = order;
+    const before = this.#served;
+    this.#served = appId;
+    if (before !== null && before !== appId)
+      for (const listener of this.#revocations) listener(before);
   }
 
   #invalidate() {
     this.#screens = undefined;
-    const before = this.#served;
-    if (before)
-      void this.#activeScreens().then(
-        (now) => {
-          if (now?.appId === before) return;
-          for (const listener of this.#revocations) listener(before);
-        },
-        // Unread, nothing is served: every request reads again and is refused if it is not current.
-        () => undefined,
-      );
+    // Read at once, so screens no longer active are revoked now, not at their next request.
+    void this.#activeScreens().catch(() => undefined);
     this.#web = undefined;
     this.#manifests = new Map();
   }
@@ -974,8 +1016,15 @@ export class UiBuildService {
       throw invalid(
         `This Home has no separate address for pages, so a phone interface here can't have screens. Publish ${phoneLayoutFile} alone in its folder: its sections still show, and a row opens a task or a link.`,
       );
+    // As for an app bundle: a minute to list the files and one for its most bytes.
+    const screensWithin = stagingStepMs + stagingTimeoutMs(appBundleMaxBytes);
     const screens = others
-      ? await this.#pages.prepare({ path: folder, static: true }, caller)
+      ? await this.#pages.prepare(
+          { path: folder, static: true },
+          caller
+            ? AbortSignal.any([caller, AbortSignal.timeout(screensWithin)])
+            : AbortSignal.timeout(screensWithin),
+        )
       : null;
     const release = this.#release;
     return {
@@ -1063,16 +1112,23 @@ export class UiBuildService {
     buildId: string | null,
     activator: string | null,
   ) {
-    await tx
+    const before = await tx
       .updateTable("uiBuilds")
       .set({ active: false, activatorConnectionId: null })
       .where("platform", "=", platform)
       .where("active", "=", true)
+      .returning("buildId")
       .execute();
     if (buildId !== null) {
+      // Each time a build becomes active is a new activation; one that stays active keeps its own.
+      const again = before.some((row) => row.buildId === buildId);
       await tx
         .updateTable("uiBuilds")
-        .set({ active: true, activatorConnectionId: activator })
+        .set({
+          active: true,
+          activatorConnectionId: activator,
+          activations: again ? sql<number>`activations` : sql<number>`activations + 1`,
+        })
         .where("platform", "=", platform)
         .where("buildId", "=", buildId)
         .execute();
@@ -1104,9 +1160,10 @@ export class UiBuildService {
       const referenced = new Set(rows.map(({ sha256 }) => sha256));
       for (const name of names) {
         if (
-          !referenced.has(name) &&
-          !this.#staging.has(join(this.#directory, name)) &&
-          /^(?:[a-f0-9]{64}|\.partial-[a-f0-9-]{36})$/u.test(name)
+          retiredFiles.has(name) ||
+          (!referenced.has(name) &&
+            !this.#staging.has(join(this.#directory, name)) &&
+            /^(?:[a-f0-9]{64}|\.partial-[a-f0-9-]{36})$/u.test(name))
         )
           await rm(join(this.#directory, name), { force: true });
       }
@@ -1115,6 +1172,12 @@ export class UiBuildService {
         console.warn("Could not clean up unused interface assets", error);
     }
   }
+}
+
+/** How many files a phone interface's screens are: none without any, one for a single page. */
+function screenFiles(screens: PluginStaticPages | null): number {
+  if (screens === null) return 0;
+  return screens.bundle ? Object.keys(screens.bundle).length : 1;
 }
 
 /** A staged JSON file, or undefined when it is not JSON; the export check says what is wrong. */

@@ -78,6 +78,8 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  *    ui.update are gone, plugins.call takes readOnly and plugins.page.view a path.
  */
 export const hostApiVersion = 78;
+// Moves with hostApiVersion: the realtime client.attach frame names exactly this Home's version
+// (personal-sync.ts), so a build of 77 could not attach to a Home of 78.
 export const minimumHostApiVersion = 78;
 /**
  * The interface epoch: each interface build records the one of the source it was made from, and

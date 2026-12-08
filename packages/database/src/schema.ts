@@ -2285,6 +2285,11 @@ export interface DatabaseSchema {
      * the build's own page origin. Null when the layout has none, and for web.
      */
     screens: JsonColumn<PluginStaticPages> | null;
+    /**
+     * How many times it was made active. Its screens' sessions hold the count they were opened
+     * under, so making it active again ends every earlier one.
+     */
+    activations: Generated<number>;
     /** The connection that published it; null for the person's own or a Run's of theirs. */
     publisherConnectionId: string | null;
     /** While active, the connection that made it active; null for the person or their Run. */
