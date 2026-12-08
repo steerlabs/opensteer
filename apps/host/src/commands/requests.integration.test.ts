@@ -502,7 +502,7 @@ describeStore("command Requests at the Home", (it) => {
     ).toEqual({
       status: "failed",
       code: "conflict",
-      message: "The Home refused it, so nothing changed.",
+      message: "Opensteer refused it, so nothing changed.",
     });
     // Each ran once; neither is run again by approving again.
     expect(ran).toHaveLength(2);
@@ -605,7 +605,7 @@ describeStore("command Requests at the Home", (it) => {
     expect(outcome).toEqual({
       status: "failed",
       code: "conflict",
-      message: "The Home refused it, so nothing changed.",
+      message: "Opensteer refused it, so nothing changed.",
     });
     expect(JSON.stringify(await store.requests.get(proposed.requestId as never))).not.toContain(
       "Dana",

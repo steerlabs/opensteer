@@ -343,7 +343,7 @@ export function desktopPreviewBridge(
               : status === "needs-sign-in"
                 ? {
                     code: "host-sign-in-required",
-                    detail: "Sign in to this server to continue.",
+                    detail: "Sign in to this Opensteer to continue.",
                     retryable: true,
                   }
                 : null,

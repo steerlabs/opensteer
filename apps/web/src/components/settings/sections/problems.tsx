@@ -53,7 +53,7 @@ export function reportWords(reporting: ProblemReporting): readonly string[] {
     ];
   if (reporting.destination === "own")
     return [
-      `Every 15 minutes, the address this Home’s operator set receives ${fullReport}. ${never}`,
+      `Every 15 minutes, the address the person who runs this Opensteer set receives ${fullReport}. ${never}`,
       "That address also sees the internet address the report comes from. What it keeps is up to whoever runs it.",
     ];
   return [nothingLeaves];
@@ -95,7 +95,7 @@ export function ProblemsGroup() {
   return (
     <SettingsGroup heading="Problems" headingId="settings-general-problems">
       {problems.length === 0 ? (
-        <SettingsRow detail="Opensteer has found nothing wrong on this Home." title="No problems" />
+        <SettingsRow detail="Opensteer has found nothing wrong." title="No problems" />
       ) : (
         problems.map((problem) => (
           <SettingsRow
@@ -122,7 +122,7 @@ export function ProblemsGroup() {
           title={
             reporting.destination === "operator"
               ? "What Opensteer can see about this computer"
-              : "Problem reports to this Home’s own address"
+              : "Problem reports to its own address"
           }
         />
       )}

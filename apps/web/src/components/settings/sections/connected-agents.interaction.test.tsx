@@ -681,7 +681,7 @@ describe("one connected agent", () => {
     const page = await mount(host, `${base}/${grok}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Grok”"));
     expect(page.textContent).toContain(
-      "Update Opensteer on your Home to choose what this agent can use.",
+      "Update Opensteer on your main computer to choose what this agent can use.",
     );
     expect(page.querySelector('[aria-labelledby="agent-grant-tasks"]')).toBeNull();
   });

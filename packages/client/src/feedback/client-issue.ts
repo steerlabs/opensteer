@@ -160,7 +160,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "computer-app-definition-changed":
     "The app or its available access changed. Review it and request access again.",
   "computer-app-installation-invalid":
-    "The Host couldn't read this app's installation. Check for an Opensteer update on the Host.",
+    "Opensteer couldn't read this app's installation. Update Opensteer on your main computer.",
   "resource-exhausted": "Too many messages waiting.",
   "plugin-key-invalid": "Check this key and its fields.",
   "plugin-consent-changed": "What this plugin asks for changed. Review it again.",
@@ -521,7 +521,7 @@ export function presentConnectionGate(
     return issue.reason === "account-required"
       ? {
           title: "Sign in to your Opensteer account",
-          detail: `Use the Account linked to ${name}.`,
+          detail: `Use the account ${name} belongs to.`,
           action: "sign-in",
         }
       : { title: `Sign in to ${name}`, detail: "You were signed out.", action: "sign-in" };

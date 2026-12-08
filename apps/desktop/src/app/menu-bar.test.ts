@@ -18,7 +18,7 @@ const status = (change: Partial<MenuBarStatus> = {}): MenuBarStatus => ({
   title: "Opensteer",
   homes: [],
   moreHomes: null,
-  noHome: "This Mac isn’t in an Opensteer yet.",
+  noHome: "This Mac isn’t added to Opensteer yet.",
   needsYou: null,
   rightNow: [],
   thisMac: null,

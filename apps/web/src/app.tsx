@@ -419,7 +419,7 @@ export function App({
   }
   if (snapshot.session === "authentication-required") {
     if (!snapshot.identityConfig) {
-      return <Splash detail="Unable to load this deployment’s sign-in configuration." />;
+      return <Splash detail="Opensteer couldn’t load its sign-in. Reload to try again." />;
     }
     // A setup code is still being exchanged, so hold the screen rather than
     // flashing a sign-in form that is about to become a claim form.
@@ -428,7 +428,7 @@ export function App({
       setupAdmission === "exchanging" &&
       snapshot.identityConfig.setupState === "required"
     ) {
-      return <Splash detail="Preparing this deployment…" quiet />;
+      return <Splash detail="Getting Opensteer ready…" quiet />;
     }
     if (
       setupToken &&

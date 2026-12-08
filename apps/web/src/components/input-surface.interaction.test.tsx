@@ -1208,7 +1208,7 @@ describe("a command an agent proposed", () => {
     approvalAnswers({
       status: "failed",
       code: "conflict",
-      message: "The Home refused it, so nothing changed.",
+      message: "Opensteer refused it, so nothing changed.",
     });
     let node = await mount(proposal());
     await arm();

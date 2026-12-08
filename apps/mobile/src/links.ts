@@ -63,7 +63,7 @@ export function resolveApplicationLink(
       : {
           kind: "unknown-deployment",
           detail:
-            "Those devices are on an Opensteer this phone isn’t signed in to. Sign in, then try again.",
+            "Those devices belong to an account this phone isn’t signed in to. Sign in with it, then try again.",
         };
   const needsYou = parseMobileNeedsYouDeepLink(url);
   if (needsYou)

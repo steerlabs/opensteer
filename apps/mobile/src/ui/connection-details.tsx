@@ -35,7 +35,7 @@ export const ConnectionDetails = memo(function ConnectionDetails(props: {
     readonly onPress: () => void;
     readonly busy?: boolean;
   } | null;
-  /** "Last connected 9:41 · via Connect"; null when nothing is known. */
+  /** "Last connected 9:41 · over the internet"; null when nothing is known. */
   readonly meta: string | null;
   readonly others: readonly ConnectionDetailsSession[];
 }): ReactNode {

@@ -136,10 +136,10 @@ export function accountSettingsModel(
         destructive: true,
         disabled: working,
         kind: "sign-out",
-        label: working ? "Signing out…" : "Sign out of Account",
+        label: working ? "Signing out…" : "Sign out",
       },
       detail:
-        "Account sign-out removes deployments listed by your Account from this phone. Deployments you added yourself stay signed in.",
+        "Signing out removes this phone from your Opensteer. Your tasks and files stay where Opensteer runs.",
       initial: accountInitial(identity.email ?? identity.subject),
       subtitle: identity.issuer,
       title: identity.email ?? identity.subject,
@@ -156,11 +156,10 @@ export function accountSettingsModel(
         working || authorizing
           ? "Signing in…"
           : account.status === "error"
-            ? "Try Account sign-in again"
-            : "Sign in with Opensteer",
+            ? "Sign in again"
+            : "Sign in",
     },
-    detail:
-      account.detail ?? "Sign in to sync the deployments your Account lists and get notifications.",
+    detail: account.detail ?? "Sign in to use Opensteer on this phone and get notifications.",
     initial: null,
     subtitle: null,
     title: authorizing ? "Finish signing in in your browser" : "No Opensteer account",

@@ -127,7 +127,7 @@ it("lets go of a take whose answer was lost, and retries a lost save as the same
   const { client, lost, messageId, mock, threadId } = await setup();
   lost.add("thread.input.lease.take");
   await expect(client.editWaitingMessage(threadId, messageId)).rejects.toThrow(
-    "could not be reached",
+    "couldn’t be reached",
   );
   // The Host took that lease; nothing may wait two minutes on an editor that never opened.
   expect(mock.getThreadTranscript(threadId)?.getSnapshot().inputQueue?.items[0]?.lease).toBeNull();
@@ -135,7 +135,7 @@ it("lets go of a take whose answer was lost, and retries a lost save as the same
   const editor = await client.editWaitingMessage(threadId, messageId);
   const words = [{ text: "Check the 9am ferry", type: "text" as const }];
   lost.add("thread.input.edit");
-  await expect(editor.save(words, 0)).rejects.toThrow("could not be reached");
+  await expect(editor.save(words, 0)).rejects.toThrow("couldn’t be reached");
   await expect(editor.save(words, 0)).resolves.toMatchObject({ revision: 1 });
   const history = await client.listMessageRevisions(threadId, messageId);
   expect(history.revisions.map(({ revision }) => revision)).toEqual([1, 0]);

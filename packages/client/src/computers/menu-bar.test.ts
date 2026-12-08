@@ -69,7 +69,7 @@ describe("menu bar header", () => {
     const status = menuBarStatus(base);
     expect(status.title).toBe("Opensteer");
     expect(status.homes).toEqual([]);
-    expect(status.noHome).toBe("This Mac isn’t in an Opensteer yet.");
+    expect(status.noHome).toBe("This Mac isn’t added to Opensteer yet.");
     expect(status.icon).toEqual({ attention: false, unreachable: false, stopped: false });
     expect(status.thisMacNote).toBeNull();
   });

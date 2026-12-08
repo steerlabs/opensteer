@@ -163,9 +163,9 @@ export const computerUseGrantOrder: readonly ComputerUseGrant[] = [
  * next step.
  */
 export const computerUseNoMac = {
-  action: "Go to Computers",
+  action: "Go to Devices",
   detail:
-    "Install and open the Opensteer desktop app on the Mac agents should use, then add that Mac to this deployment from Computers.",
+    "Install Opensteer on the Mac agents should use and sign in with the same account. Then choose Add this Mac there.",
   title: "No Mac is set up for computer use yet.",
 } as const;
 
@@ -716,7 +716,7 @@ export function addPhoneSteps(phone: string): string {
 
 /** No phone in this deployment can be used by agents yet. */
 export const phoneUseNoPhone = {
-  action: "Go to Computers",
+  action: "Go to Devices",
   detail: addPhoneSteps("a spare phone with Android 11 or later"),
   title: "No phone is set up yet.",
 } as const;

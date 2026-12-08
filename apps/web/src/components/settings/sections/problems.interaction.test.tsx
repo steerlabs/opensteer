@@ -128,7 +128,7 @@ describe("Settings → Problems", () => {
 
   it("on a self-hosted Home, names its operator's own address, never Opensteer (S4)", async () => {
     const { container } = await mount("own");
-    expect(text(container)).toContain("Problem reports to this Home’s own address");
+    expect(text(container)).toContain("Problem reports to its own address");
     expect(text(container)).not.toContain("Opensteer receives");
     await act(async () => button("See what is sent").click());
     expect(document.body.textContent).toContain(

@@ -1215,7 +1215,7 @@ function accessDeployment(
     status === "needs-sign-in"
       ? {
           code: "host-sign-in-required" as const,
-          detail: "Sign in to this server to continue.",
+          detail: "Sign in to this Opensteer to continue.",
           retryable: true,
         }
       : status === "offline"
@@ -1716,7 +1716,7 @@ describe("the main computer's entry screens", () => {
       expect(mac.bridge.personalDataReset.prepareErase).toHaveBeenCalledTimes(2),
     );
     expect(mac.text()).toContain("Erase ada@example.test’s Opensteer from this Mac?");
-    expect(mac.text()).toContain("there’s no backup to restore them from.");
+    expect(mac.text()).toContain("Only a backup in its own account can bring them back.");
     await act(async () => mac.button("Erase").click());
     expect(mac.bridge.personalDataReset.startFresh).toHaveBeenCalledTimes(1);
     await act(async () => mac.button("Cancel").click());
