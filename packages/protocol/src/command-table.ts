@@ -249,7 +249,9 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * `if-the-change-needs-it`: the handler decides, inside the transaction that makes the change,
    * against what is stored there, and calls the door's presence check only then: signing out a
    * session bound to a device other than the main computer (and not the device in your hand),
-   * or turning on something agents may use on a device. A change that only narrows never asks.
+   * turning on something agents may use on a device, approving an agent's sign-in, widening a
+   * connection, or approving an app or "Allow any app" on a device (what widens is defined once,
+   * in `agent-grants.ts` and `machineAccessWidens`). A change that only narrows never asks.
    * An agent's call is put to the person all the same, and approving it needs presence.
    */
   readonly presence?: true | "unless-own-device" | "unless-own-key" | "if-the-change-needs-it";
@@ -846,6 +848,8 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("device-setup", c.setupRequestId),
     secretFields: ["secrets"],
     answersAsk: { faces: [0], of: (c) => ({ kind: "device-setup", id: c.setupRequestId }) },
+    // Allowing a new or raised approval, "Allow any app" or a server asks; denying never.
+    presence: "if-the-change-needs-it",
   },
   "integration.computer.setup.set": {
     family: "device-apps",
@@ -854,6 +858,8 @@ export const commandTable: CommandTable = {
     faces: one("approve"),
     governsKinds: ["device-app"],
     governs: () => resource("device-app"),
+    // A new or raised approval asks, under its row lock; lowering access never.
+    presence: "if-the-change-needs-it",
   },
   "integration.computer.setup.cancel": {
     family: "device-apps",
@@ -1046,6 +1052,8 @@ export const commandTable: CommandTable = {
     answersAsk: { faces: [0], of: (c) => ({ kind: "consent", id: c.requestId }) },
     // The code shown where the sign-in started is the person's to type, never an agent's.
     secretFields: ["decision.confirmationCode"],
+    // Approving asks the person present (its handler, before the code is read); denying never.
+    presence: "if-the-change-needs-it",
   },
   "connection.intent.create": {
     family: "connections",
@@ -1076,6 +1084,8 @@ export const commandTable: CommandTable = {
     face: stored,
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
+    // Widening (`agentConnectionWidened`, under the row lock) asks; renaming and narrowing never.
+    presence: "if-the-change-needs-it",
   },
   "connection.revoke": {
     family: "connections",
@@ -1143,6 +1153,8 @@ export const commandTable: CommandTable = {
     face: (c) => (c.access === "off" ? 0 : undefined),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
+    // Raising it (`pluginAgentAccessWidened`, under the setting's row lock) asks; lowering never.
+    presence: "if-the-change-needs-it",
   },
   "plugins.account.create": {
     family: "plugins",
@@ -1358,6 +1370,8 @@ export const commandTable: CommandTable = {
     faces: one("widen-other"),
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
+    // A chat is a new connection with its own grant, made on its consent: it always asks.
+    presence: true,
   },
   "channel.me.link": {
     family: "chats",

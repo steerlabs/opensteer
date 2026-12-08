@@ -123,6 +123,17 @@ export function presenceReason(
     }
     case "connection.token.create":
       return "show an agent's access token";
+    case "connection.authorize":
+      return "connect an agent";
+    case "connection.update":
+      return "let an agent do more";
+    case "channel.chat.create":
+      return "start a chat others can write in";
+    case "integration.computer.setup.respond":
+    case "integration.computer.setup.set":
+      return "let agents use an app";
+    case "plugins.access.set":
+      return "let agents do more with a plugin";
     case archiveDownloadPresenceAction:
       return "download a copy of your Opensteer";
     case "runner.enrollment.createLocal":

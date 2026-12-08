@@ -4,7 +4,13 @@ import {
   legacySelfSessionReset,
 } from "./device-legacy-store.js";
 import { getSelfDeviceId, getDeviceSelfRunnerId } from "./device-inventory-store.js";
-import { isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
+import {
+  appApprovalModeWidened,
+  deviceApprovalWidened,
+  isPhoneDisplayDefinitionId,
+  type DeviceId,
+} from "@opensteer/core";
+import { computerAppIdentitiesEqual } from "@opensteer/integration-core";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -322,6 +328,11 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           readonly appApproval: "automatic";
           readonly setupRequestId: string;
           readonly definitionDigest: string;
+          /**
+           * Called under the computer's row lock when "Allow any app" was not already on
+           * (`appApprovalModeWidened`): the person's door asks them present there.
+           */
+          readonly widens?: () => Promise<void>;
         }
     ),
   ): Promise<{ readonly appApproval: "ask" | "automatic"; readonly revision: number }> {
@@ -360,6 +371,12 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
         input.deviceId,
         input.ownerUserId,
       );
+      if (
+        input.appApproval === "automatic" &&
+        input.widens &&
+        appApprovalModeWidened(previous.appApproval, input.appApproval)
+      )
+        await input.widens();
       const revision = previous.revision + 1;
       await transaction
         .insertInto("computerUsePolicies")
@@ -683,6 +700,16 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           message: "Allow phone access from any Opensteer app.",
         });
       const target = await computerConnectionTargetInTransaction(transaction, input);
+      // Decided against the approval row just locked: an edit racing this one cannot widen past it.
+      const held = target.current && !target.current.computerBlockedAt ? target.current : null;
+      if (
+        input.widens &&
+        (deviceApprovalWidened(held?.computerAccess ?? null, input.access) ||
+          (held !== null &&
+            input.app !== null &&
+            !computerAppIdentitiesEqual(held.computerApp, input.app)))
+      )
+        await input.widens();
       return input.setupRequestId
         ? consumeComputerAppApprovalInTransaction(transaction, {
             ...input,

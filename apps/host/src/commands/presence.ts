@@ -122,3 +122,25 @@ function sameKey(stored: string, offered: string): boolean {
     return false;
   }
 }
+
+/**
+ * The door's check for one command, as its handler calls it once the change needs it (a row
+ * that says `if-the-change-needs-it`), with the command's own input. Without a check to ask it
+ * refuses: a widening is never let through for want of one.
+ */
+export function presenceFor(
+  presence: PresenceCheck | undefined,
+  session: AuthenticatedSession,
+  command: { readonly type: string },
+  request: PresenceAction["request"],
+): () => Promise<void> {
+  return () =>
+    presence
+      ? presence.require({
+          session,
+          name: command.type,
+          input: command as unknown as Readonly<Record<string, unknown>>,
+          request,
+        })
+      : Promise.reject(presenceRequired());
+}
