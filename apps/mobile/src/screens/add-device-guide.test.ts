@@ -12,12 +12,23 @@ const { addDeviceGuideSections } = await import("./add-device-guide.js");
 function macRows(portalOrigin: string | null, publicOrigin: string | null = null) {
   const share = vi.fn();
   const sections = addDeviceGuideSections({
-    onConnectSomethingElse: () => undefined,
-    mac: { homeName: "Mac mini", portalOrigin, publicOrigin, onShareLink: share },
+    mac: { portalOrigin, publicOrigin, onShareLink: share },
   });
   const rows = sections.find((section) => section.key === "mac")!.rows;
   return { rows, share };
 }
+
+describe("Add a device on the phone", () => {
+  it("offers a Mac or a phone, as on the computer, with a phone's advanced kinds pointing at the Mac", () => {
+    const sections = addDeviceGuideSections({
+      mac: { portalOrigin: "https://opensteer.example", onShareLink: () => undefined },
+    });
+    expect(sections.map((section) => section.title)).toEqual(["Mac", "Phone", "Advanced"]);
+    expect(
+      sections.flatMap((section) => section.rows.map((row) => row.label)).join(" "),
+    ).not.toMatch(/Linux|Chrome|command|Something else/u);
+  });
+});
 
 describe("Add a device › A Mac on the phone", () => {
   it("sends the Mac app's link from the Opensteer account, then says what to do on the Mac", () => {
@@ -26,7 +37,7 @@ describe("Add a device › A Mac on the phone", () => {
       "1. Install Opensteer on the Mac.",
       "Send me the Mac download",
       "2. Sign in with the same Opensteer account.",
-      "3. Open Mac mini there and choose Connect. You choose what your agent can use on the Mac.",
+      "3. Choose Add this Mac there. You decide whether agents can use it.",
     ]);
     const send = rows.find((row) => row.kind === "button")!;
     if (send.kind !== "button") throw new Error("Expected the link's button");

@@ -29,7 +29,7 @@ export function finishSetupLine(cause: DeviceStatusCause): {
     case "bind":
       return { text: "This Mac couldn’t confirm your sign-in", action: "Try again" };
     case "failed":
-      return { text: "This Mac isn’t connected yet", action: "Connect" };
+      return { text: "This Mac isn’t added yet", action: "Add this Mac" };
     case "runner-offline":
       return { text: "This Mac’s background connection stopped", action: "Reconnect" };
   }

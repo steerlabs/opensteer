@@ -112,14 +112,14 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
               onClick={() => submit({ name: trimmed, access, notifications })}
               type="button"
             >
-              {working ? "Connecting…" : "Connect"}
+              {working ? "Adding…" : "Add this Mac"}
             </button>
           }
         />
       }
       progress={{ count: 2, index: 0 }}
       stepKey="device-choose"
-      title={`Connect this Mac to ${device.opensteerName}`}
+      title={`Add this Mac to ${device.opensteerName}`}
     >
       <label className="field" htmlFor={nameId}>
         <span className="field__label">Name</span>

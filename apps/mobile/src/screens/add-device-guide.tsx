@@ -1,4 +1,4 @@
-import { iphoneSetupNeeds, iphoneSetupOnMacSteps } from "@opensteer/client/integrations";
+import { deviceWords } from "@opensteer/client/computers";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
@@ -8,134 +8,55 @@ import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 /**
- * What Add a device says, by the thing being added. It is drawn inside the sheet's own scroll
- * view, as the sheet's other content is, so its first title sits under the sheet's header and
- * its last row scrolls into reach at every text size.
+ * What Add a device says on the phone: a Mac or a phone, as on the computer. A phone's two
+ * advanced kinds (an iPhone's screen, a phone only agents use) need a Mac, so they point there.
+ * It is drawn inside the sheet's own scroll view, as the sheet's other content is, so its first
+ * title sits under the sheet's header and its last row scrolls into reach at every text size.
  */
 export function addDeviceGuideSections(input: {
-  readonly onConnectSomethingElse: () => void;
   readonly mac: {
-    /** The name the Mac app lists this Home by, and asks to connect to. */
-    readonly homeName: string;
-    /** The Opensteer account's site, when this Home has one: it links to the Mac app. */
+    /** The Opensteer account's site, when this Opensteer has one: it links to the Mac app. */
     readonly portalOrigin: string | null;
-    /** The Home's own HTTPS address when it is a networked Home with no Account portal. */
+    /** Opensteer's own HTTPS address when it is reached there, with no account site. */
     readonly publicOrigin?: string | null;
     readonly onShareLink: (link: string) => void;
   };
 }): readonly NativeSettingsSection[] {
   return [
-    {
-      key: "mac",
-      title: "A Mac",
-      rows: macRows(input.mac),
-    },
+    { key: "mac", title: deviceWords("add.mac"), rows: macRows(input.mac) },
     {
       key: "add-phone",
-      title: "A phone",
+      title: deviceWords("add.phone"),
+      rows: [{ key: "instructions", kind: "text", label: deviceWords("add.phone.steps") }],
+    },
+    {
+      key: "phone-advanced",
+      title: "Advanced",
       rows: [
         {
-          key: "instructions",
+          key: "iphone-screen",
           kind: "text",
-          label: "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
-        },
-      ],
-    },
-    {
-      key: "chrome",
-      title: "Chrome",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "To use your Chrome sign-ins, connect Chrome in Opensteer on your Mac under Settings › Chrome.",
-        },
-      ],
-    },
-    {
-      key: "iphone-screen",
-      title: "iPhone screen control",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "Your agent sees and controls an iPhone’s screen through one of your Macs, plugged in or on the same Wi‑Fi. Setup happens in Opensteer on that Mac.",
-        },
-      ],
-    },
-    {
-      key: "iphone-screen-needs",
-      title: "You’ll need",
-      rows: iphoneSetupNeeds.map((need) => ({
-        key: need.id,
-        kind: "text" as const,
-        label: need.title,
-        detail: need.detail,
-      })),
-    },
-    {
-      key: "iphone-screen-steps",
-      title: "On your Mac",
-      rows: iphoneSetupOnMacSteps.map((step, index) => ({
-        key: `step-${index}`,
-        kind: "text" as const,
-        label: `${index + 1}. ${step}`,
-      })),
-    },
-    {
-      key: "agent-phone",
-      title: "A phone only agents use",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "Plug a spare Android phone into one of your Macs by USB. Open Devices there, choose Add device, then Add a phone only agents use.",
-        },
-      ],
-    },
-    {
-      key: "server",
-      title: "Linux computer",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label: "Create a command above, then run it on the Linux computer you want to add.",
-        },
-      ],
-    },
-    {
-      key: "other",
-      title: "Something else",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "A TV, speaker, light or anything else on your network. An agent sets it up in a new task.",
+          label: deviceWords("add.phone.iphoneScreen"),
+          detail: deviceWords("add.phone.iphoneScreenDetail"),
         },
         {
-          key: "connect",
-          kind: "button",
-          label: "Connect something else",
-          onPress: input.onConnectSomethingElse,
+          key: "agent-phone",
+          kind: "text",
+          label: deviceWords("add.phone.agentPhone"),
+          detail: deviceWords("add.phone.agentPhoneDetail"),
         },
+        { key: "on-mac", kind: "text", label: deviceWords("add.phone.onMac") },
       ],
     },
   ];
 }
 
 /**
- * Adding a Mac, in the order a person does it. With an Opensteer account behind this Home, the
- * app comes from the account's download page (`/mac`), sent to the Mac from here, and signing in
- * there opens this Home: choosing Connect makes the Mac one of the devices. Without an Account
- * portal, a networked Home is opened directly at its own address.
+ * Adding a Mac, in the order a person does it. With an Opensteer account, the app comes from the
+ * account's download page (`/mac`), sent to the Mac from here, and signing in there offers Add
+ * this Mac. Without an account site, Opensteer is opened directly at its own address.
  */
 function macRows(mac: {
-  readonly homeName: string;
   readonly portalOrigin: string | null;
   readonly publicOrigin?: string | null;
   readonly onShareLink: (link: string) => void;
@@ -167,7 +88,7 @@ function macRows(mac: {
   const install = {
     key: "install",
     kind: "text" as const,
-    label: "1. Install Opensteer on the Mac.",
+    label: `1. ${deviceWords("add.mac.install")}`,
   };
   const link = new URL("/mac", mac.portalOrigin).toString();
   return [
@@ -175,15 +96,11 @@ function macRows(mac: {
     {
       key: "link",
       kind: "button",
-      label: "Send me the Mac download",
+      label: deviceWords("add.mac.send"),
       onPress: () => mac.onShareLink(link),
     },
-    { key: "sign-in", kind: "text", label: "2. Sign in with the same Opensteer account." },
-    {
-      key: "connect",
-      kind: "text",
-      label: `3. Open ${mac.homeName} there and choose Connect. You choose what your agent can use on the Mac.`,
-    },
+    { key: "sign-in", kind: "text", label: `2. ${deviceWords("add.mac.signIn")}` },
+    { key: "add", kind: "text", label: `3. ${deviceWords("add.mac.add")}` },
   ];
 }
 

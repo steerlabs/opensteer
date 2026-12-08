@@ -1,4 +1,5 @@
 import { DeploymentIdSchema } from "@opensteer/core";
+import { deviceWords } from "@opensteer/client/computers";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import { useId, useState } from "react";
 import { usePersonalRemoteAccess } from "@opensteer/client/react";
@@ -27,21 +28,21 @@ const choices: readonly {
   {
     id: "mac",
     icon: "laptop",
-    title: "Mac",
-    detail: "Install Opensteer on it and sign in with the same account.",
+    title: deviceWords("add.mac"),
+    detail: deviceWords("add.mac.detail"),
   },
   {
     id: "phone",
     icon: "phone",
-    title: "Phone",
-    detail: "Install the Opensteer app and sign in with the same account.",
+    title: deviceWords("add.phone"),
+    detail: deviceWords("add.phone.detail"),
   },
 ];
 
 const choiceTitles: Readonly<Record<Choice, string>> = {
   mac: "Add a Mac",
   phone: "Add a phone",
-  "iphone-screen": "Let agents control an iPhone’s screen",
+  "iphone-screen": deviceWords("add.phone.iphoneScreen"),
   "agent-phone": "Add a phone only agents use",
 };
 
@@ -194,19 +195,17 @@ function AddMac({ homeName }: { readonly homeName: string }) {
   const { snapshot } = useShell();
   const portal = snapshot.identityConfig?.portalOrigin ?? null;
   const link = portal ? macDownloadUrl(portal) : null;
-  // The name the Mac app lists this Opensteer by, and asks to connect to.
-  const name = snapshot.identityConfig?.deployment.name ?? homeName;
   const [copied, setCopied] = useState(false);
   return (
     <div className="add-device__panel">
       <ol className="add-device__steps">
         <li>
-          Install Opensteer on the Mac.
+          {deviceWords("add.mac.install")}
           {link ? (
             <span className="add-device__get">
               <a className="btn btn--primary" href={link} rel="noopener noreferrer" target="_blank">
                 <Icon name="download" />
-                Get Opensteer for Mac
+                {deviceWords("add.mac.get")}
               </a>
               <button
                 className="btn btn--small"
@@ -224,8 +223,8 @@ function AddMac({ homeName }: { readonly homeName: string }) {
             </span>
           ) : null}
         </li>
-        <li>Sign in with the same Opensteer account.</li>
-        <li>{`Open ${name} there and choose Connect. You choose what your agent can use on the Mac.`}</li>
+        <li>{deviceWords("add.mac.signIn")}</li>
+        <li>{deviceWords("add.mac.add")}</li>
       </ol>
       <SignedOutNotice homeName={homeName} />
     </div>
@@ -252,7 +251,7 @@ function AddPhone({
   const [copied, setCopied] = useState(false);
   return (
     <div className="add-device__panel">
-      <p>Get the Opensteer app on the phone and sign in with the same Opensteer account.</p>
+      <p>{deviceWords("add.phone.steps")}</p>
       <SignedOutNotice homeName={homeName} />
       {link ? (
         <div className="add-device__qr">
@@ -283,7 +282,7 @@ function AddPhone({
         <div className="add-device__choices">
           <OptionRow
             as="button"
-            detail="An iPhone your agent controls through your Mac, plugged in or on the same Wi‑Fi."
+            detail={deviceWords("add.phone.iphoneScreenDetail")}
             framed
             leading={
               <span className="option-row__glyph option-row__glyph--outline">
@@ -291,12 +290,12 @@ function AddPhone({
               </span>
             }
             onClick={onIphoneScreen}
-            title="Let agents control an iPhone’s screen"
+            title={deviceWords("add.phone.iphoneScreen")}
             trailing={<Icon name="chevron-right" />}
           />
           <OptionRow
             as="button"
-            detail="A spare Android phone plugged into a Mac, set up over USB."
+            detail={deviceWords("add.phone.agentPhoneDetail")}
             framed
             leading={
               <span className="option-row__glyph option-row__glyph--outline">
@@ -304,7 +303,7 @@ function AddPhone({
               </span>
             }
             onClick={onAgentPhone}
-            title="A phone only agents use"
+            title={deviceWords("add.phone.agentPhone")}
             trailing={<Icon name="chevron-right" />}
           />
         </div>

@@ -109,14 +109,13 @@ it("gives the way to the Mac app from the Opensteer account, opening in a new ta
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const container = await openAddMac("https://opensteer.example");
   // What a person does, in order, in the words the Mac app shows: no Mac sets itself up.
-  const name = client!.getSnapshot().identityConfig!.deployment.name;
   const steps = [...container.querySelectorAll(".add-device__steps > li")].map((step) =>
     (step.firstChild?.textContent ?? "").trim(),
   );
   expect(steps).toEqual([
     "Install Opensteer on the Mac.",
     "Sign in with the same Opensteer account.",
-    `Open ${name} there and choose Connect. You choose what your agent can use on the Mac.`,
+    "Choose Add this Mac there. You decide whether agents can use it.",
   ]);
   expect(container.textContent).not.toContain("sets itself up");
   expect(container.textContent).not.toContain("Check Account settings");
@@ -146,7 +145,7 @@ it.each([
     expect(steps).toEqual([
       "Install Opensteer on the Mac.",
       "Sign in with the same Opensteer account.",
-      expect.stringContaining("choose Connect"),
+      expect.stringContaining("Add this Mac"),
     ]);
     expect(container.textContent).not.toContain("vm-7f3a");
     expect(container.textContent).not.toContain("one-time code");

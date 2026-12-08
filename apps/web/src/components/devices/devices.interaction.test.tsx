@@ -177,10 +177,10 @@ function button(name: string): HTMLButtonElement {
 it("sets up a new Mac with its switches, binds this session, then walks macOS and Ready", async () => {
   const setup = await attach({ remote: "connect", runnerId: null });
   await render(setup);
-  await waitForText("Connect this Mac to", "the setup step");
+  await waitForText("Add this Mac to", "the setup step");
   const switches = [...container().querySelectorAll<HTMLInputElement>('input[role="switch"]')];
   await act(async () => switches[1]!.click());
-  await act(async () => button("Connect").click());
+  await act(async () => button("Add this Mac").click());
   await waitForText("Let macOS allow it", "the macOS step");
 
   const joined = setup.host
@@ -200,8 +200,8 @@ it("opens the workspace with the fix when Home's Remote access is off, minting n
   const setup = await attach({ remote: "off", runnerId: null });
   const before = setup.host.getSnapshot().machines.length;
   await render(setup);
-  await waitForText("Connect this Mac to", "the setup step");
-  await act(async () => button("Connect").click());
+  await waitForText("Add this Mac to", "the setup step");
+  await act(async () => button("Add this Mac").click());
   await waitForText("use-from-anywhere", "the finish-setup cause");
   expect(setup.host.getSnapshot().machines).toHaveLength(before);
   // A reload keeps the workspace and its bar rather than asking again.
@@ -218,11 +218,11 @@ it("finishes a prepared attempt after renderer restart through enrollment instea
   });
   const before = setup.host.getSnapshot().machines.length;
   await render(setup);
-  await waitForText("This Mac isn’t connected yet", "the recovered setup bar");
+  await waitForText("This Mac isn’t added yet", "the recovered setup bar");
   expect(setup.host.getSnapshot().machines).toHaveLength(before);
-  await act(async () => button("Connect").click());
-  await waitForText("Connect this Mac to", "the setup form");
-  await act(async () => button("Connect").click());
+  await act(async () => button("Add this Mac").click());
+  await waitForText("Add this Mac to", "the setup form");
+  await act(async () => button("Add this Mac").click());
   await waitForText("Let macOS allow it", "real enrollment followed by macOS setup");
   expect(
     setup.host.getSnapshot().machines.find((machine) => machine.id === prepared.runnerId)?.status,
@@ -256,7 +256,7 @@ it("leaves through desktop main and shows the removed screen, which never signs 
   ).rejects.toThrow("removed");
   // Main must resume authorization before selection can open setup.
   await act(async () => button("Connect again").click());
-  await waitForText("Connect this Mac to", "setup after Connect again");
+  await waitForText("Add this Mac to", "setup after Connect again");
 });
 
 it.each(["Mac", "iPhone Screen card", "iPhone access chooser"] as const)(
@@ -519,13 +519,13 @@ it("sets up a new Mac over HttpHostClient even when the machine resource read is
     const access = await bridge.getDeploymentAccessSnapshot();
     const deployment = desktopSummaryFromAccess(access.deployments[0]!);
     await render({ access, bridge, deployment, host: host as unknown as MockHostClient });
-    await waitForText("Connect this Mac to", "the setup step");
+    await waitForText("Add this Mac to", "the setup step");
     const switches = [...container().querySelectorAll<HTMLInputElement>('input[role="switch"]')];
     await act(async () => switches[1]!.click());
     gateMachineReads = true;
-    await act(async () => button("Connect").click());
+    await act(async () => button("Add this Mac").click());
     await machineReadStarted.promise;
-    expect(container().textContent).not.toContain("This Mac isn’t connected yet");
+    expect(container().textContent).not.toContain("This Mac isn’t added yet");
     machineReadRelease.resolve();
     await waitForText("Let macOS allow it", "the macOS step without a false failure banner");
 
@@ -564,7 +564,7 @@ it("clears stale failed setup state on an already-enrolled Mac and binds its ses
   const deployment = desktopSummaryFromAccess(access.deployments[0]!);
   await render({ access, bridge, deployment, host });
   await waitForText("ready", "recovered ready membership");
-  expect(container().textContent).not.toContain("This Mac isn’t connected yet");
+  expect(container().textContent).not.toContain("This Mac isn’t added yet");
   expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
   await vi.waitFor(async () => {
     const sessions = await host.rpc["sessions.list"]({});

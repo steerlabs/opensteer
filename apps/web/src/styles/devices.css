@@ -426,20 +426,6 @@ a.devices-row:focus-visible {
   margin-top: var(--space-8);
 }
 
-.add-device__pairing {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-6);
-  padding-top: var(--space-12);
-  border-top: 1px solid var(--line);
-}
-
-.add-device__pairing p {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
 /* ---- One device ---- */
 
 .device-page__content {
