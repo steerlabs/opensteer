@@ -140,6 +140,7 @@ interface ActiveTurn {
   openReasoning: { readonly blockId: string; sourceMessageId: string | null; text: string } | null;
   pendingSteers: number;
   phase: "turn" | "background";
+  backgroundHoldsCompletion: boolean | null;
   promptSequence: number;
   promptWritten: boolean;
   replyEndedDuringSteer: boolean;
@@ -389,6 +390,7 @@ class AcpHarnessSession implements HarnessSession {
       openReasoning: null,
       pendingSteers: 0,
       phase: "turn",
+      backgroundHoldsCompletion: null,
       promptSequence: 0,
       promptWritten: false,
       replyEndedDuringSteer: false,
@@ -755,6 +757,7 @@ class AcpHarnessSession implements HarnessSession {
     };
     active.prompts.set(sequence, entry);
     active.livePrompts.add(sequence);
+    const startedInBackground = active.phase === "background";
     active.pendingSteers += 1;
     const promptPromise = this.#client.prompt(
       this.providerSessionReference,
@@ -888,7 +891,10 @@ class AcpHarnessSession implements HarnessSession {
     }
 
     // Accepted without refusal: flush pre-steer trace above `message.injected`
-    // and let this prompt own turn completion.
+    // and let this prompt own turn completion. If a fast steer reply already
+    // ended during the admission window, re-evaluate background entry once the
+    // steer is acknowledged.
+    const replyEnded = active.replyEndedDuringSteer;
     active.replyEndedDuringSteer = false;
     this.#setPhase(active, "turn");
     this.#flushAssistant(active);
@@ -897,6 +903,9 @@ class AcpHarnessSession implements HarnessSession {
     active.promptSequence = sequence;
     active.stderrStart = stderrStart;
     void this.#followPrompt(active, entry, promptPromise);
+    if (startedInBackground && replyEnded && active.pendingSteers === 0) {
+      this.#enterBackgroundIfIdle(active);
+    }
     return;
   }
 
@@ -1871,13 +1880,23 @@ class AcpHarnessSession implements HarnessSession {
   }
 
   #setPhase(active: ActiveTurn, phase: "turn" | "background", holdsCompletion?: boolean): void {
-    if (active.terminal || !active.started || active.phase === phase) return;
-    active.phase = phase;
+    if (active.terminal || !active.started) return;
+    if (phase === "turn") {
+      if (active.phase === "turn") return;
+      active.phase = "turn";
+      active.backgroundHoldsCompletion = null;
+      this.#publish({ data: { phase: "turn" }, type: "run.phase" });
+      return;
+    }
+    const nextHolds = holdsCompletion ?? active.backgroundHoldsCompletion ?? true;
+    if (active.phase === "background" && active.backgroundHoldsCompletion === nextHolds) return;
+    active.phase = "background";
+    active.backgroundHoldsCompletion = nextHolds;
     this.#publish({
       data:
-        phase === "background" && holdsCompletion !== undefined
-          ? { holdsCompletion, phase }
-          : { phase },
+        holdsCompletion !== undefined
+          ? { holdsCompletion, phase: "background" }
+          : { phase: "background" },
       type: "run.phase",
     });
   }

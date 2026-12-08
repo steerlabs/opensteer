@@ -5903,4 +5903,140 @@ describe("ACP reply-ended and background phase", () => {
       await f.adapter.close();
     }
   });
+
+  it("re-enters background when a fast admitted steer reply ends during the admission window", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Start background"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+      f.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "sleep 60",
+        toolCallId: "bg-fast-steer",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "Sleeping.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+      await vi.waitFor(() =>
+        expect(
+          observed.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+
+      // Start a steer, and have the agent answer + send usage_update inside the 50 ms window.
+      const steering = session.steer?.(f.steerInput("Quick check"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(2));
+      f.handlers.update("root-session", {
+        content: { text: "Still going.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_200,
+      });
+      await steering;
+
+      expect(
+        observed.events.filter((event) => event.type === "run.phase").map((e) => e.data.phase),
+      ).toEqual(["background", "turn", "background"]);
+
+      for (const prompt of f.activePrompts) prompt.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("republishes run.phase: background when holdsCompletion drops on a subsequent reply-ended", async () => {
+    const f = await openControlled({
+      toolHoldsCompletion: (call) =>
+        !(
+          call.kind === "execute" &&
+          typeof call.rawInput === "object" &&
+          call.rawInput !== null &&
+          (call.rawInput as { IsDaemon?: unknown }).IsDaemon === true
+        ),
+    });
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Start daemon and timer"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", {
+        kind: "execute",
+        rawInput: { CommandLine: "pnpm dev", IsDaemon: true },
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "pnpm dev",
+        toolCallId: "daemon-2",
+      });
+      f.handlers.update("root-session", {
+        kind: "other",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "Running schedule",
+        toolCallId: "sched-2",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "Watching timer and dev server.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 8_000,
+      });
+      await vi.waitFor(() =>
+        expect(observed.events.filter((event) => event.type === "run.phase")).toHaveLength(1),
+      );
+      expect(observed.events.find((event) => event.type === "run.phase")).toMatchObject({
+        data: { holdsCompletion: true, phase: "background" },
+      });
+
+      // Awaited schedule completes; completion alone must NOT drop holdsCompletion before wake.
+      f.handlers.update("root-session", {
+        sessionUpdate: "tool_call_update",
+        status: "completed",
+        toolCallId: "sched-2",
+      });
+      await flushMicrotasks();
+      expect(observed.events.filter((event) => event.type === "run.phase")).toHaveLength(1);
+
+      // Silent wake ends with usage_update while only the daemon remains -> republishes holdsCompletion: false.
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 8_100,
+      });
+      await vi.waitFor(() =>
+        expect(observed.events.filter((event) => event.type === "run.phase")).toHaveLength(2),
+      );
+      expect(observed.events.filter((event) => event.type === "run.phase").at(-1)).toMatchObject({
+        data: { holdsCompletion: false, phase: "background" },
+      });
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
 });
