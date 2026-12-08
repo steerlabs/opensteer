@@ -193,7 +193,9 @@
 - **Things outside Opensteer are not frozen by a move.** An outside service's event (a webhook)
   is answered 503 and is lost if that service does not deliver it again. An app's or plugin's
   page still loads during a move; anything else sent to it waits, but what its own code does
-  when a page loads is not held.
+  when a page loads is not held. What the Mac app and each computer report about themselves (how
+  the Mac is reached, an app update's progress, a computer's own state) still lands during a move
+  and may be missing on the other computer until that computer reports it again.
 - **Chats wait while Opensteer moves or is paused.** No reply leaves while Opensteer is moving or
   can't reach the account; it is sent when Opensteer continues, or by the new computer. A message
   sent to a chat during a move is left with the chat's provider, which hands it to the computer

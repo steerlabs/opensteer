@@ -153,52 +153,82 @@ export async function revokeDeviceSession(
   });
 }
 
+const leaveRefused = () =>
+  new OpensteerError({ code: "forbidden", message: "Device leave refused" });
+
+/**
+ * Checks a device's own sign-out (`POST /v1/runner/leave`) without changing anything: it is for
+ * this Home and signed with the key of the device it names, or of a device still being set up.
+ * Throws `forbidden` otherwise. `leaveDevice` checks it again where it writes; the route checks it
+ * first so that a request with no valid proof never stops a move (`SealedHome.beforeNarrowing`).
+ */
+export async function verifyDeviceLeave(
+  database: Kysely<DatabaseSchema>,
+  input: RunnerLeaveRequest,
+) {
+  const runnerId = RunnerIdSchema.parse(input.runnerId);
+  const deployment = await database
+    .selectFrom("deployments")
+    .select("id")
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirstOrThrow();
+  if (deployment.id !== input.deploymentId) throw leaveRefused();
+  const prepared = input.preparedIdentity;
+  if (
+    prepared &&
+    (prepared.runnerId !== runnerId || !verifyDeviceLeaveSignature(prepared.publicKeyPem, input))
+  )
+    throw leaveRefused();
+  const runner = await database
+    .selectFrom("runners")
+    .select(["publicKeyPem", "ownerUserId", "revokedAt"])
+    .where("id", "=", runnerId)
+    .executeTakeFirst();
+  if (runner) {
+    if (!verifyDeviceLeaveSignature(runner.publicKeyPem, input)) throw leaveRefused();
+    const owner = await machineOwnershipIn(database, runnerId);
+    const ownerId =
+      owner?.effectiveOwner ?? runner.ownerUserId ?? (await personalDeploymentOwner(database));
+    if (!ownerId) throw leaveRefused();
+    return { kind: "device", runnerId, ownerId, revokedAt: runner.revokedAt } as const;
+  }
+  const pending = await database
+    .selectFrom("runnerEnrollments")
+    .select(["id", "tokenHash", "preparedIdentity"])
+    .where(sql<boolean>`prepared_identity ->> 'runnerId' = ${input.runnerId}`)
+    .execute();
+  const own = pending.filter(
+    (row) =>
+      row.preparedIdentity && verifyDeviceLeaveSignature(row.preparedIdentity.publicKeyPem, input),
+  );
+  if (!own.length && (pending.length > 0 || !prepared)) throw leaveRefused();
+  return { kind: "setup", runnerId, enrollments: own } as const;
+}
+
 export async function leaveDevice(
   database: Kysely<DatabaseSchema>,
   links: ChannelLinks,
   input: RunnerLeaveRequest,
 ) {
-  const runnerId = RunnerIdSchema.parse(input.runnerId);
   return commitPersonalMutation(database, async (transaction) => {
-    const deployment = await transaction
-      .selectFrom("deployments")
-      .select("id")
-      .where("singletonKey", "=", "primary")
-      .executeTakeFirstOrThrow();
-    if (deployment.id !== input.deploymentId)
-      throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-    if (input.preparedIdentity) {
-      const prepared = input.preparedIdentity;
-      if (
-        prepared.runnerId !== runnerId ||
-        !verifyDeviceLeaveSignature(prepared.publicKeyPem, input)
-      )
-        throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
+    const leave = await verifyDeviceLeave(transaction, input);
+    const { runnerId } = leave;
+    if (input.preparedIdentity)
       await transaction
         .insertInto("deviceSetupRetirements")
-        .values({ runnerId, publicKeyPem: canonicalRunnerPublicKeyPem(prepared.publicKeyPem) })
+        .values({
+          runnerId,
+          publicKeyPem: canonicalRunnerPublicKeyPem(input.preparedIdentity.publicKeyPem),
+        })
         .onConflict((c) => c.columns(["runnerId", "publicKeyPem"]).doNothing())
         .execute();
-    }
-    const runner = await transaction
-      .selectFrom("runners")
-      .select(["publicKeyPem", "ownerUserId", "revokedAt"])
-      .where("id", "=", runnerId)
-      .executeTakeFirst();
-    if (runner) {
-      if (!verifyDeviceLeaveSignature(runner.publicKeyPem, input))
-        throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-      const owner = await machineOwnershipIn(transaction, runnerId);
-      const ownerId =
-        owner?.effectiveOwner ?? runner.ownerUserId ?? (await personalDeploymentOwner(transaction));
-      if (!ownerId)
-        throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-      const removed = await revokeRunner(transaction, links, runnerId, ownerId, {
+    if (leave.kind === "device") {
+      const removed = await revokeRunner(transaction, links, runnerId, leave.ownerId, {
         allowDeployment: true,
       });
       // The device's own sign-out (AD10): recorded as no person's act, so Activity can say the
       // device removed itself with its own key. The person removing a device is a door command.
-      if (runner.revokedAt === null)
+      if (leave.revokedAt === null)
         await transaction
           .insertInto("securityAudit")
           .values({
@@ -214,19 +244,7 @@ export async function leaveDevice(
           .execute();
       return { runnerId: runnerId, removed };
     }
-    const pending = await transaction
-      .selectFrom("runnerEnrollments")
-      .select(["id", "tokenHash", "preparedIdentity"])
-      .where(sql<boolean>`prepared_identity ->> 'runnerId' = ${input.runnerId}`)
-      .execute();
-    const own = pending.filter(
-      (row) =>
-        row.preparedIdentity &&
-        verifyDeviceLeaveSignature(row.preparedIdentity.publicKeyPem, input),
-    );
-    if (!own.length && (pending.length > 0 || !input.preparedIdentity))
-      throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-    for (const enrollment of own) {
+    for (const enrollment of leave.enrollments) {
       await sql`select pg_advisory_xact_lock(hashtextextended(${enrollment.tokenHash}, 0))`.execute(
         transaction,
       );

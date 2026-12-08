@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { hostApiWhileSealed } from "../server/host-api-registration.js";
 import { normalizeHostError } from "../server/http-errors.js";
 import type { SealedHome, WhileSealed } from "./sealed-home.js";
@@ -100,8 +100,6 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
   ),
   ["GET /v1/auth/oidc/callback", signingIn],
   ["GET /v1/auth/session", reads("reads the signed-in session")],
-  ["POST /v1/auth/account-adoption/proofs", signingIn],
-  ["POST /v1/auth/account-adoption/proofs/:proofId/consume", signingIn],
   ["GET /v1/browser-sessions/:sessionId/connect", viewerLane],
   ["GET /v1/browser/connect/:ticket", viewerLane],
   [
@@ -210,16 +208,124 @@ async function refuse(
 }
 
 /**
+ * One HTTP request's place in the seal's counter. It is counted from before it reads the seal
+ * until both its handler has settled and its response has ended (sent, failed, or the client
+ * gone). A client that disconnects while the handler is still awaiting does not release it: the
+ * change may still commit, so the drain waits for it. One abandoned before its handler started
+ * is released at once, and admitted again (or refused, if sealed by then) should Fastify still
+ * start its handler.
+ */
+class Counted {
+  #release: (() => void) | undefined;
+  #running = false;
+  #ended = false;
+
+  readonly #sealedHome: SealedHome;
+  readonly #narrows: boolean;
+
+  constructor(sealedHome: SealedHome, rule: WhileSealed | undefined) {
+    this.#sealedHome = sealedHome;
+    this.#narrows = rule?.kind === "narrows";
+    this.#release = sealedHome.enter();
+  }
+
+  /**
+   * The handler starts: counted again if its request was abandoned, unless sealed by now (false:
+   * it must not run).
+   */
+  start(): boolean {
+    this.#release ??= this.#narrows ? this.#sealedHome.enter() : this.#sealedHome.admit();
+    this.#running = this.#release !== undefined;
+    return this.#running;
+  }
+
+  /** The handler returned or threw. */
+  settled(): void {
+    this.#running = false;
+    if (this.#ended) this.release();
+  }
+
+  /** The response finished, failed, or its connection closed. */
+  ended(): void {
+    this.#ended = true;
+    if (!this.#running) this.release();
+  }
+
+  release(): void {
+    this.#release?.();
+    this.#release = undefined;
+  }
+}
+
+const wrapped = Symbol("sealed-home-counted");
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+/**
  * The one gate for every HTTP request while this Home is sealed for a move, before any route
  * runs (after the superseded gate). A request that can change what the other computer adopts is
- * counted from before it reads the seal until its response is sent, in the one counter the seal's
- * drain waits on; while sealed it is refused, retryably, unless its route says otherwise
- * (`whileSealed`). A WebSocket is never counted: an upgrade is admitted or refused here, and each
- * send on it asks `SealedHome.admit` itself.
+ * counted in the one counter the seal's drain waits on (`Counted`); while sealed it is refused,
+ * retryably, unless its route says otherwise (`whileSealed`). A route that `narrows` is counted
+ * and let through: its handler stops the move (`SealedHome.beforeNarrowing`) only once it knows
+ * the caller, so this gate never stops a move. A WebSocket is never counted: an upgrade is
+ * admitted or refused here, and each send on it asks `SealedHome.admit` itself.
+ *
+ * Fastify has no hook for "the handler settled": an async handler that resolves `undefined` after
+ * its client disconnected sends nothing, so no `onSend`, `onError` or `onResponse` follows it.
+ * So every route's handler is wrapped (`onRoute`, installed before any route is registered) and
+ * marks its own start and settling; `onResponse` (the response finished or failed) and the raw
+ * response's `close` (also fired when the client goes away) mark the end of the response.
  */
 export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHome | undefined) {
   if (!sealedHome) return;
-  const releases = new WeakMap<FastifyRequest, () => void>();
+  const counted = new WeakMap<FastifyRequest, Counted>();
+  app.addHook("onRoute", (route) => {
+    const handler = route.handler as RouteHandlerMethod & { [wrapped]?: true };
+    if (handler[wrapped]) return;
+    const counting = function (
+      this: FastifyInstance,
+      request: FastifyRequest,
+      reply: FastifyReply,
+    ) {
+      const count = counted.get(request);
+      if (!count) return handler.call(this, request, reply);
+      if (!count.start())
+        return sealedHome.refusal().then((error) => {
+          throw error;
+        });
+      // A synchronous handler stays synchronous: one that sends later from a callback must not
+      // be turned into a promise Fastify would answer with an empty body.
+      let result: unknown;
+      try {
+        result = handler.call(this, request, reply);
+      } catch (error) {
+        count.settled();
+        throw error;
+      }
+      if (!isThenable(result)) {
+        count.settled();
+        return result;
+      }
+      return result.then(
+        (value) => {
+          count.settled();
+          return value;
+        },
+        (error: unknown) => {
+          count.settled();
+          throw error;
+        },
+      );
+    } as RouteHandlerMethod & { [wrapped]?: true };
+    counting[wrapped] = true;
+    route.handler = counting;
+  });
   app.addHook("onRequest", async (request, reply) => {
     const url = request.routeOptions.url;
     // No route answers it: the not-found handler changes nothing.
@@ -230,25 +336,16 @@ export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHo
       if (!sealedHome.sealed()) return;
       return refuse(request, reply, rule, await sealedHome.refusal());
     }
-    const release = sealedHome.enter();
-    releases.set(request, release);
-    reply.raw.once("close", release);
-    if (!sealedHome.sealed()) return;
-    try {
-      if (rule?.kind === "own-rule") {
-        // Its handler decides, and counts what it lets through itself.
-        release();
-        return;
-      }
-      if (rule?.kind === "narrows") {
-        await sealedHome.stopMove();
-        return;
-      }
-      throw await sealedHome.refusal();
-    } catch (error) {
-      release();
-      return refuse(request, reply, rule, error);
+    const count = new Counted(sealedHome, rule);
+    if (!sealedHome.sealed() || rule?.kind === "narrows") {
+      counted.set(request, count);
+      reply.raw.once("close", () => count.ended());
+      return;
     }
+    count.release();
+    // Its handler decides, and counts what it lets through itself.
+    if (rule?.kind === "own-rule") return;
+    return refuse(request, reply, rule, await sealedHome.refusal());
   });
-  app.addHook("onResponse", async (request) => releases.get(request)?.());
+  app.addHook("onResponse", async (request) => counted.get(request)?.ended());
 }

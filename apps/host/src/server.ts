@@ -742,6 +742,8 @@ export async function createHostServer(
   installClientAddress(app);
   installSupersededGate(app, dependencies.superseded);
   installSealedHomeGate(app, dependencies.sealedHome);
+  /** A narrowing route's handler, once it knows the caller: see `SealedHome.beforeNarrowing`. */
+  const beforeNarrowing = async () => dependencies.sealedHome?.beforeNarrowing();
   recordHostRoutes(app);
   const noSendKeys: ReadonlyMap<string, string> = new Map();
   const readSendKeys =
@@ -1780,7 +1782,7 @@ export async function createHostServer(
         hostApi["agentPhone.target.get"].success.parse(await agentPhoneHostTarget(dependencies)),
       );
     },
-    ...createAppHandlers(dependencies.apps, appGateway),
+    ...createAppHandlers(dependencies.apps, appGateway, beforeNarrowing),
     "tabs.get": async (input, context) =>
       rpcSuccess(await dependencies.tabs.get(requireRpcSession(context).user.id, input.tabId)),
     "tabs.state": async (_input, context) =>
@@ -3277,8 +3279,11 @@ export async function createHostServer(
 
   const identityRpcHandlers = createIdentityRpcHandlers(
     dependencies.authenticator,
-    (session, sessionId, afterResponse) =>
-      signOutDeviceSession(dependencies, session, sessionId, afterResponse),
+    // Signing out the session that signed in (authenticated by its scope) only narrows.
+    async (session, sessionId, afterResponse) => {
+      await beforeNarrowing();
+      await signOutDeviceSession(dependencies, session, sessionId, afterResponse);
+    },
   );
 
   const hostApiHandlers: Parameters<typeof registerHostApi>[2] = {
@@ -3400,6 +3405,9 @@ export async function createHostServer(
           message: "Too many device leave requests",
         });
       const proof = RunnerLeaveRequestSchema.parse(request.body);
+      // Only a device that proved it is itself may stop a move to sign itself out.
+      await dependencies.store.verifyDeviceLeave(proof);
+      await beforeNarrowing();
       await removeSignedDevice(dependencies, proof);
       return reply
         .header("cache-control", "no-store")
