@@ -387,7 +387,9 @@ async function setUpParity() {
         starting.delete(threadId);
       }
     };
-    // Its browser, as the hot-path test runs one: tabs open for real.
+    // Its browser, as the hot-path test runs one: tabs open for real. It renews its stream as a
+    // Runner's does; unrenewed, the stream's two-minute lease ended before the last tab scenario
+    // whenever the file ran past it, and that page open timed out.
     const browserRuntime = await startBrowserRuntime(host.hostPort, "unused-existing-main", {
       primary: machine.primary,
       agentReady: true,
@@ -396,6 +398,7 @@ async function setUpParity() {
       surfaceState: true,
       uniqueTabs: true,
       tabCommands: true,
+      keepAlive: true,
     });
     close.unshift(() => browserRuntime.close());
     await until(
