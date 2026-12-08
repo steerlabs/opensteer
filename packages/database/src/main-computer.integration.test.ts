@@ -18,7 +18,13 @@ import {
   sealMainComputer,
   unsealMainComputer,
 } from "./main-computer-store.js";
-import { describeStore, testMessagingRunnerId } from "./store.integration.test-support.js";
+import {
+  describeStore,
+  pendingEvent,
+  testContinuationIdentity,
+  testMessagingRunnerId,
+  testModelSelection,
+} from "./store.integration.test-support.js";
 import { settleSealedHomeWork } from "./deployment-adoption.js";
 import {
   readHomeDatabaseBytes,
@@ -329,6 +335,78 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       .executeTakeFirstOrThrow();
     expect(settled.status).toBe("failed");
     expect(settled.failure).toMatchObject({ code: "execution_termination_unproven" });
+  });
+
+  it("never finishes a task's delegation as failed when the seal could not confirm its Run stopped", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("main-computer-delegation");
+    const worker = await store.delegateThread({
+      accessMode: f.thread.accessMode,
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: "main-computer-delegation",
+      modelSelection: testModelSelection,
+      origin: { kind: "run", parentRunId: f.run.id, parentThreadId: f.thread.id },
+      task: [{ type: "text", text: "Send the report" }],
+      title: "Send the report",
+    });
+    await store.claimCommand(worker.command.id, "main-computer-delegation-dispatcher");
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: f.harnessInstance.id,
+      leaseTokenHash: "main-computer-delegation-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId: worker.run.id,
+      threadId: worker.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      event: pendingEvent({
+        environmentId: f.environmentId,
+        bindingGeneration: binding.bindingGeneration,
+        runId: worker.run.id,
+        threadId: worker.thread.id,
+        ordinal: 0,
+        type: "run.started",
+        data: { status: "running" },
+      }),
+    });
+    await ensureMainComputerRow(database);
+    await sealMainComputer(database, { transferId: "transfer-delegation", at: new Date() });
+    await settleSealedHomeWork(database, {
+      links: { threadUrl: (threadId) => `http://localhost/tasks/${threadId}` },
+      liveOperationIds: new Set(),
+    });
+    // The worker's Run ends as an unproven stop, holding its task, as a Runner lost mid-action.
+    const run = await database
+      .selectFrom("runs")
+      .select(["status", "failure"])
+      .where("id", "=", worker.run.id)
+      .executeTakeFirstOrThrow();
+    expect(run).toMatchObject({
+      status: "failed",
+      failure: { code: "execution_termination_unproven" },
+    });
+    const thread = await database
+      .selectFrom("threads")
+      .select("unconfirmedStopRunId")
+      .where("id", "=", worker.thread.id)
+      .executeTakeFirstOrThrow();
+    expect(thread.unconfirmedStopRunId).toBe(worker.run.id);
+    // Whoever reads the delegation never reads a definite failure: it may have finished.
+    const delegation = await database
+      .selectFrom("delegations")
+      .select(["status", "resultText", "finishedAt"])
+      .where("id", "=", worker.assignment.id)
+      .executeTakeFirstOrThrow();
+    expect(delegation).toEqual({ status: "open", resultText: null, finishedAt: null });
   });
 
   it("sends no chat reply and keeps no chat message once sealed, and settles a send it cannot confirm as unknown", async ({

@@ -144,7 +144,8 @@
   command a Runner was sent, an automation firing, a chat message whose sending had started and an
   agent's direct effect all settle as unknown and never run again. A Run's unknown end is an
   unconfirmed stop: its task stays held until its computer proves the stop, even when someone had
-  stopped it before the move.
+  stopped it before the move. A delegated task whose Run ends this way stays open to whoever
+  delegated it, never failed: it may have finished.
 - **While Opensteer is moving, it changes only to take authority away.** Every other change (a
   message, a rename, an approval, an agent's command) is refused with "Opensteer is moving to
   {name}. Try again in a moment." Signing a device out, removing it, revoking an agent or turning

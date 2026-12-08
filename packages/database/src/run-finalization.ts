@@ -813,7 +813,8 @@ async function finalizeRunOutcome(
     .where("id", "=", run.id)
     .executeTakeFirstOrThrow();
   if (!run.maintenance) mutation?.ownWorkChanged(run.threadId);
-  if (input.status === "failed" && input.failure?.code === runTerminationUnprovenCode) {
+  const unproven = input.status === "failed" && input.failure?.code === runTerminationUnprovenCode;
+  if (unproven) {
     await transaction
       .updateTable("threads")
       .set({ unconfirmedStopRunId: run.id })
@@ -831,7 +832,7 @@ async function finalizeRunOutcome(
         id: run.id,
         threadId: run.threadId,
       },
-      status: input.status,
+      status: unproven ? "unknown" : input.status,
     });
   }
   if (run.doneWhenFinished) {
