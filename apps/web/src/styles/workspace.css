@@ -204,6 +204,8 @@
   --tab-radius: var(--radius-sm);
   --tab-width: 240px;
   --tab-close-size: 18px;
+  --tab-mark-size: 20px;
+  --control-height-sm: var(--tab-mark-size);
   position: relative;
   z-index: 1;
   display: flex;
@@ -285,12 +287,13 @@
    is, so what it holds cannot size it: it asks for its full width itself. */
 .tab-strip__tab {
   --ring-bg: var(--ground);
+  --tab-marks-width: 0px;
   position: relative;
   display: flex;
   flex: 1 1 0;
   align-items: center;
   justify-content: center;
-  min-width: 56px;
+  min-width: max(56px, calc(40px + var(--tab-marks-width)));
   max-width: var(--tab-width);
   height: var(--tab-height);
   padding: 0 var(--space-8);
@@ -305,6 +308,24 @@
     background-color var(--duration-fast) var(--ease-out);
 }
 
+/* Tabs with agents reserve room for their marks so the buttons never spill
+   across neighboring tabs as the strip crowds. */
+.tab-strip__tab:has(> .tab-strip__marks) {
+  --tab-marks-width: var(--tab-mark-size);
+}
+
+.tab-strip__tab:has(> .tab-strip__marks > :nth-child(2)) {
+  --tab-marks-width: calc(2 * var(--tab-mark-size) + 1px);
+}
+
+.tab-strip__tab:has(> .tab-strip__marks > :nth-child(3)) {
+  --tab-marks-width: calc(3 * var(--tab-mark-size) + 2px);
+}
+
+.tab-strip__tab:has(> .tab-strip__marks > :nth-child(4)) {
+  --tab-marks-width: calc(4 * var(--tab-mark-size) + 9px);
+}
+
 .tab-strip__tab:hover:not(.is-active) {
   --ring-bg: var(--cutout-quiet);
   color: var(--text);
@@ -317,7 +338,7 @@
 .tab-strip__tab.is-active {
   --ring-bg: var(--fill-sheet);
   z-index: 1;
-  min-width: 116px;
+  min-width: max(116px, calc(84px + var(--tab-close-size) + var(--tab-marks-width)));
   border-color: var(--rim-sheet);
   color: var(--text);
   background: var(--fill-sheet);
@@ -540,9 +561,57 @@
    (the wheel button and its menu still close it), then its name. Its site and
    the agents in it stay. The tab in front never narrows this far. The widths
    are of what a tab holds, inside its padding. */
+@container tab (width < 162px) {
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(4)) .tab-strip__close {
+    display: none;
+  }
+}
+
+@container tab (width < 136px) {
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(3)) .tab-strip__close {
+    display: none;
+  }
+}
+
+@container tab (width < 126px) {
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(4)) .tab-strip__title {
+    display: none;
+  }
+
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(4)) .tab-strip__main {
+    flex: none;
+  }
+}
+
+@container tab (width < 114px) {
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(2)) .tab-strip__close {
+    display: none;
+  }
+}
+
+@container tab (width < 100px) {
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(3)) .tab-strip__title {
+    display: none;
+  }
+
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(3)) .tab-strip__main {
+    flex: none;
+  }
+}
+
 @container tab (width < 94px) {
   .tab-strip__close {
     display: none;
+  }
+}
+
+@container tab (width < 78px) {
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(2)) .tab-strip__title {
+    display: none;
+  }
+
+  .tab-strip__tab:has(> .tab-strip__marks > :nth-child(2)) .tab-strip__main {
+    flex: none;
   }
 }
 
@@ -605,7 +674,8 @@
   height: 12px;
 }
 
-/* A finger's targets keep a finger's size. */
+/* A finger's targets keep a finger's size. Only the active tab shows its
+   close under touch, so tapping a quiet tab switches to it instead of closing it. */
 @media (any-pointer: coarse) {
   .workspace {
     --tab-height: var(--touch-target);
@@ -613,7 +683,12 @@
 
   .tab-strip {
     --control-height: var(--touch-target);
+    --tab-mark-size: var(--touch-target);
     --tab-close-size: calc(var(--tab-height) - var(--space-6));
+  }
+
+  .tab-strip__tab:not(.is-active) .tab-strip__close {
+    display: none;
   }
 }
 
@@ -3728,6 +3803,8 @@ button.start-apps__row--away:focus-visible {
 
   .workspace--phone-stage .workspace__middle {
     flex: 1 1 auto;
+    /* A phone's place fills the screen edge to edge, over voice.css's reserve. */
+    padding: 0;
   }
 
   .workspace--phone-stage .place {
