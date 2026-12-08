@@ -4,7 +4,8 @@ import { outcomeWords, runAction } from "../use-action.js";
 
 /**
  * Why this Mac is not a finished device yet, with the one move that fixes it.
- * `remote` is Home's Remote access, which admitting a new device needs.
+ * `use-from-anywhere`: the Opensteer it joins isn't reachable from elsewhere yet, which only
+ * signing in on its main computer changes.
  */
 export type FinishSetupCause =
   | { readonly kind: "use-from-anywhere"; readonly homeName: string }
@@ -22,8 +23,8 @@ export function finishSetupLine(cause: DeviceStatusCause): {
   switch (cause.kind) {
     case "use-from-anywhere":
       return {
-        text: `Use ${cause.homeName} from anywhere to finish`,
-        action: "Turn on",
+        text: `Sign in on ${cause.homeName} to finish`,
+        action: "Try again",
       };
     case "bind":
       return { text: "This Mac couldn’t confirm your sign-in", action: "Try again" };
@@ -35,7 +36,7 @@ export function finishSetupLine(cause: DeviceStatusCause): {
 }
 
 export interface DeviceSetupPorts {
-  /** Home's Remote access, or null when it can't be read from here. */
+  /** Whether the Opensteer it joins is reachable from elsewhere, or null when it can't be read. */
   readonly remoteAccessMode: () => Promise<"off" | "connect" | "private" | null>;
   readonly prepare: (name: string) => Promise<DevicePreparedIdentity>;
   readonly mint: (input: {
