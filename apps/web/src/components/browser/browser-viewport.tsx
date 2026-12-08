@@ -656,7 +656,7 @@ export function BrowserViewport({
         sameWheelDirection(queued.command.deltaY, deltaY)
       ) {
         queued.command = {
-          ...command,
+          ...queued.command,
           deltaX: queued.command.deltaX + deltaX,
           deltaY: queued.command.deltaY + deltaY,
         };

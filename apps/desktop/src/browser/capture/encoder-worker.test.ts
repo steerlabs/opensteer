@@ -824,7 +824,7 @@ describe("StreamEncoderWorker", () => {
     });
   });
 
-  it("defers live configure() while frames are queued and matches metadata by timestamp when hardware drops a frame", async () => {
+  it("matches metadata by timestamp when hardware drops a frame and prunes stale entries cleanly", async () => {
     vi.useFakeTimers();
     const env = setupEnvironment();
     const worker = new StreamEncoderWorker({
@@ -845,15 +845,20 @@ describe("StreamEncoderWorker", () => {
       uplinkPort: env.uplinkPort as unknown as MessagePort,
     });
     try {
-      // Frame 1 submitted and still queued inside VideoEncoder (encodeQueueSize = 1).
+      // Frames 1 and 2 are both queued inside VideoEncoder (encodeQueueSize = 2).
       env.enqueueFrame(1280, 800, 10_000);
       await vi.advanceTimersByTimeAsync(0);
       const encoder = env.encoders[0]!;
       expect(encoder.configurations).toHaveLength(1);
       expect(encoder.encodeQueueSize).toBe(1);
 
-      // Rate changes while queue is non-empty -> configure() MUST be deferred on frame 2.
       await vi.advanceTimersByTimeAsync(50);
+      env.enqueueFrame(1280, 800, 60_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.encoded).toHaveLength(2);
+      expect(encoder.encodeQueueSize).toBe(2);
+
+      // Rate changes while queue is non-empty -> configure() waits for queue drain without interrupting queued encodes.
       env.uplinkPort.onmessage?.({
         data: encodeRateRecord({
           stream: 11,
@@ -862,9 +867,6 @@ describe("StreamEncoderWorker", () => {
           maxFps: 60,
         }),
       });
-      env.enqueueFrame(1280, 800, 60_000);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(encoder.encoded).toHaveLength(2);
       expect(encoder.configurations).toHaveLength(1);
 
       // Hardware silently drops frame 1 (ts=10_000) and outputs frame 2 (ts=60_000).
@@ -1262,6 +1264,159 @@ describe("StreamEncoderWorker", () => {
       expect(env.posted.filter((r) => r.type === MediaRecordType.CONFIG)).toEqual([]);
     } finally {
       await worker.stop();
+    }
+  });
+
+  it("pauses new submissions until in-flight encodes drain so bitrate cuts never starve under continuous capture", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 207,
+      stream: 17,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      // Submit two back-to-back frames so 2 encodes are in flight simultaneously.
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(20);
+      env.enqueueFrame(1280, 800, 21_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder = env.encoders[0]!;
+      expect(encoder.encoded).toHaveLength(2);
+      expect(encoder.encodeQueueSize).toBe(2);
+      const initialBitrate = encoder.configurations[0]!.bitrate!;
+
+      // Severe bitrate cut (4 Mbps -> 1.8 Mbps) arrives while 2 frames are still queued in the encoder.
+      env.uplinkPort.onmessage?.({
+        data: encodeRateRecord({
+          stream: 17,
+          maxBitrateBps: 1_800_000,
+          maxFps: 60,
+          maxLongSide: 0,
+        }),
+      });
+
+      // Continuous capture delivers frame 3: worker must hold it until frames 1 & 2 drain.
+      await vi.advanceTimersByTimeAsync(20);
+      env.enqueueFrame(1280, 800, 41_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.encoded).toHaveLength(2);
+      expect(encoder.configurations).toHaveLength(1);
+
+      // Frame 1 finishes: 1 frame still in flight, so frame 3 still waits.
+      encoder.emitChunk({
+        type: "key",
+        timestamp: 1_000,
+        byteLength: 2_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65]);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.encoded).toHaveLength(2);
+      expect(encoder.configurations).toHaveLength(1);
+
+      // Frame 2 finishes: queue is now empty -> live configure() fires cleanly with the cut bitrate, then frame 3 encodes!
+      encoder.emitChunk({
+        type: "delta",
+        timestamp: 21_000,
+        byteLength: 1_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41]);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(encoder.configurations).toHaveLength(2);
+      expect(encoder.configurations[1]!.bitrate).toBeLessThan(initialBitrate * 0.75);
+      expect(encoder.encoded).toHaveLength(3);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("resumes deferred refinement instead of expiring all attempts when credit holds the final frame past 1.2s", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 208,
+      stream: 18,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      // Frame 1 emits a large unacked chunk that fills the 1 MiB credit budget.
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder = env.encoders[0]!;
+      encoder.emitChunk({
+        type: "key",
+        timestamp: 1_000,
+        byteLength: 1_100_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65]);
+        },
+      });
+
+      // Final source frame arrives while credit is exhausted and stays blocked for 2 full seconds (> 1.2s refine window).
+      await vi.advanceTimersByTimeAsync(20);
+      env.enqueueFrame(1280, 800, 21_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(encoder.encoded).toHaveLength(1);
+
+      // ACK restores credit -> final source frame encodes, then deferred refinement resumes and emits a REFINE delta!
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(18, 0x1_0001, 1) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.encoded).toHaveLength(2);
+      encoder.emitChunk({
+        type: "delta",
+        timestamp: 21_000,
+        byteLength: 4_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41]);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(30);
+      expect(encoder.encoded).toHaveLength(3);
+      encoder.emitChunk({
+        type: "delta",
+        timestamp: encoder.encoded[2]!.timestamp,
+        byteLength: 3_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41]);
+        },
+      });
+      const refined = env.posted.filter(
+        (r) => r.type === MediaRecordType.FRAME && (r.header.flags & MediaFrameFlags.REFINE) !== 0,
+      );
+      expect(refined).toHaveLength(1);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
     }
   });
 });

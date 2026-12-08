@@ -65,7 +65,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
       "Replies over internal Electron IPC to the desktop main process for preload RPC calls, never drawn on screen.",
   },
   "apps/desktop/src/browser/capture/encoder-page.ts": {
-    count: 4,
+    count: 2,
     reason:
       "Sends internal media encoder renderer diagnostic reasons over Electron IPC to the desktop main process, never drawn on screen.",
   },

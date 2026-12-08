@@ -84,9 +84,13 @@ function clampLongSide(value: number | undefined): number {
   return Math.max(256, Math.min(3_840, Math.round(value)));
 }
 
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function isSourceUnavailableError(error: unknown): boolean {
   const name = error instanceof Error ? error.name : "";
-  const message = error instanceof Error ? error.message : String(error);
+  const message = reasonOf(error);
   return (
     name === "NotReadableError" ||
     /could not start video source/i.test(message) ||
@@ -270,7 +274,7 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
         }
         if (isSourceUnavailableError(error)) {
           sourceMode = "still";
-          fallbackReason = error instanceof Error ? error.message : String(error);
+          fallbackReason = reasonOf(error);
         } else {
           throw error;
         }
@@ -357,7 +361,7 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
               kind: "constraints-failed",
               captureId,
               stream,
-              reason: error instanceof Error ? error.message : String(error),
+              reason: reasonOf(error),
             });
           });
       } else if (msg.type === "diagnostic" && typeof msg.kind === "string") {
@@ -384,7 +388,7 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
       : [uplinkPort];
     worker.postMessage(workerStartMessage, transferables);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = reasonOf(error);
     pendingStarts.delete(captureId);
     uplinkPort.close();
     if (sessions.has(captureId)) {
@@ -452,7 +456,7 @@ async function handleSwapSource(payload: SwapSourcePayload): Promise<void> {
       type: "source-swap-failed",
       captureId,
       stream: session.stream,
-      reason: error instanceof Error ? error.message : String(error),
+      reason: reasonOf(error),
     });
   } finally {
     session.swapping = false;
@@ -483,7 +487,7 @@ window.addEventListener("message", (event) => {
     try {
       session.worker.postMessage(message);
     } catch (error) {
-      stopSession(captureId, error instanceof Error ? error.message : String(error));
+      stopSession(captureId, reasonOf(error));
     }
   }
 });

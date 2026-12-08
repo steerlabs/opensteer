@@ -1071,19 +1071,20 @@ describe("browser viewport finger input", () => {
 
   it("coalesces same-direction desktop wheel events per animation frame and flushes on reversal or press", async () => {
     const { viewport, inputs, present } = await ready();
-    // 4 trackpad wheel ticks in the same animation frame -> coalesced into ONE summed input.wheel!
+    // 4 trackpad wheel ticks in the same animation frame -> coalesced into ONE summed input.wheel
+    // anchored at the FIRST event's pointer position so moving across a nested scroller never retargets!
     void act(() => {
       viewport.dispatchEvent(wheelEvent(200, 150, 12));
-      viewport.dispatchEvent(wheelEvent(200, 150, 18));
-      viewport.dispatchEvent(wheelEvent(200, 150, 10));
-      viewport.dispatchEvent(wheelEvent(200, 150, 20));
+      viewport.dispatchEvent(wheelEvent(260, 210, 18));
+      viewport.dispatchEvent(wheelEvent(300, 240, 10));
+      viewport.dispatchEvent(wheelEvent(320, 260, 20));
     });
     expect(inputs()).toHaveLength(0);
     act(() => {
       vi.advanceTimersByTime(16);
     });
     await present();
-    expect(inputs()).toMatchObject([{ type: "input.wheel", deltaY: 60 }]);
+    expect(inputs()).toMatchObject([{ type: "input.wheel", deltaY: 60, x: 0.5, y: 0.5 }]);
 
     // Reversing direction flushes the first accumulated batch immediately before queueing the reversal!
     void act(() => {

@@ -173,6 +173,7 @@ export class StreamEncoderWorker {
   #refineTimer: ReturnType<typeof setTimeout> | null = null;
   #refineStep = 0;
   #refineConverged = false;
+  #refineDeferred = false;
   #refineGeneration = 0;
   #posterEmittedForEpoch = 0;
   #posterInFlight = false;
@@ -421,6 +422,14 @@ export class StreamEncoderWorker {
     }
     this.#clearCadenceTimer();
     const queueSize = this.#encoder?.encodeQueueSize ?? 0;
+    if (
+      (queueSize > 0 || this.#pendingEncodeMeta.size > 0) &&
+      this.#shouldDrainForLiveConfigure(now)
+    ) {
+      // Pause new submissions long enough for in-flight frames to drain so a waiting
+      // bitrate/fps reconfigure applies cleanly instead of starving during continuous capture.
+      return;
+    }
     if (!this.#credit.canEncode(now, queueSize)) return;
 
     const frame = this.#pending.take();
@@ -432,8 +441,11 @@ export class StreamEncoderWorker {
     this.#encoding = true;
     void this.#encodeFrame(frame, refineGeneration).finally(() => {
       this.#encoding = false;
-      if (!this.#closed && this.#pending.hasPending) {
+      if (this.#closed) return;
+      if (this.#pending.hasPending) {
         this.#tryEncodeNext();
+      } else {
+        this.#resumeDeferredRefine();
       }
     });
   }
@@ -613,6 +625,55 @@ export class StreamEncoderWorker {
     this.#notify({ type: "capture-rate", maxFps: nextFps });
   }
 
+  #shouldDrainForLiveConfigure(now: number): boolean {
+    if (this.#encoderWidth <= 0 || this.#encoderHeight <= 0) return false;
+    const retained = this.#retainedFrame;
+    if (retained) {
+      const rawW = retained.displayWidth || retained.codedWidth;
+      const rawH = retained.displayHeight || retained.codedHeight;
+      if (rawW >= 2 && rawH >= 2) {
+        const longSide = Math.max(rawW, rawH);
+        const effectiveMaxLongSide = this.#effectiveMaxLongSide(rawW, rawH);
+        const scale = longSide > effectiveMaxLongSide ? effectiveMaxLongSide / longSide : 1;
+        const nextW = evenDimension(rawW * scale);
+        const nextH = evenDimension(rawH * scale);
+        // Resolution changes recreate the VideoEncoder instead of calling live configure().
+        if (nextW !== this.#encoderWidth || nextH !== this.#encoderHeight) return false;
+      }
+    }
+    return this.#liveConfigureDue(this.#encoderWidth, this.#encoderHeight, now) !== null;
+  }
+
+  #liveConfigureDue(
+    width: number,
+    height: number,
+    now: number,
+  ): { readonly bitrateBps: number; readonly fps: number } | null {
+    if (
+      this.#needsEncoderReset ||
+      !this.#encoder ||
+      this.#encoder.state !== "configured" ||
+      this.#encoderWidth !== width ||
+      this.#encoderHeight !== height
+    ) {
+      return null;
+    }
+    const rawPlan = this.#ratePlan.plan(width, height);
+    const fps = this.#softwarePinned ? Math.min(rawPlan.fps, SOFTWARE_MAX_FPS) : rawPlan.fps;
+    const bitrateBps = rawPlan.bitrateBps;
+    const bitrateCut = bitrateBps <= this.#encoderBitrate * 0.95;
+    const severeCut = bitrateBps <= this.#encoderBitrate * 0.75;
+    const bitrateRaise =
+      (bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15;
+    const fpsChanged = fps !== this.#encoderFps;
+    if (!bitrateCut && !bitrateRaise && !fpsChanged) return null;
+    const intervalOk =
+      this.#lastLiveConfigureMs === -Infinity ||
+      now - this.#lastLiveConfigureMs >= ENCODER_LIVE_CONFIGURE_INTERVAL_MS;
+    if (!severeCut && !intervalOk) return null;
+    return { bitrateBps, fps };
+  }
+
   async #ensureEncoder(width: number, height: number): Promise<boolean> {
     const rawPlan = this.#ratePlan.plan(width, height);
     const fps = this.#softwarePinned ? Math.min(rawPlan.fps, SOFTWARE_MAX_FPS) : rawPlan.fps;
@@ -626,34 +687,23 @@ export class StreamEncoderWorker {
       this.#encoderWidth === width &&
       this.#encoderHeight === height
     ) {
-      // Coalesce small bitrate changes and never reconfigure while frames are queued in the encoder.
-      const bitrateCut = plan.bitrateBps <= this.#encoderBitrate * 0.95;
-      const severeCut = plan.bitrateBps <= this.#encoderBitrate * 0.75;
-      const bitrateRaise =
-        (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15;
-      const fpsChanged = plan.fps !== this.#encoderFps;
-      if (bitrateCut || bitrateRaise || fpsChanged) {
-        const queueEmpty =
-          this.#encoder.encodeQueueSize === 0 && this.#pendingEncodeMeta.size === 0;
-        const now = performance.now();
-        const intervalOk =
-          this.#lastLiveConfigureMs === -Infinity ||
-          now - this.#lastLiveConfigureMs >= ENCODER_LIVE_CONFIGURE_INTERVAL_MS;
-        if (queueEmpty && (severeCut || intervalOk)) {
-          this.#encoderBitrate = plan.bitrateBps;
-          this.#encoderFps = plan.fps;
-          this.#lastLiveConfigureMs = now;
-          this.#encoder.configure({
-            codec: this.#codecString!,
-            width,
-            height,
-            bitrate: plan.bitrateBps,
-            framerate: plan.fps,
-            avc: { format: "annexb" },
-            hardwareAcceleration: this.#hardwareAcceleration,
-            latencyMode: "realtime",
-          });
-        }
+      const now = performance.now();
+      const due = this.#liveConfigureDue(width, height, now);
+      const queueEmpty = this.#encoder.encodeQueueSize === 0 && this.#pendingEncodeMeta.size === 0;
+      if (due && queueEmpty) {
+        this.#encoderBitrate = due.bitrateBps;
+        this.#encoderFps = due.fps;
+        this.#lastLiveConfigureMs = now;
+        this.#encoder.configure({
+          codec: this.#codecString!,
+          width,
+          height,
+          bitrate: due.bitrateBps,
+          framerate: due.fps,
+          avc: { format: "annexb" },
+          hardwareAcceleration: this.#hardwareAcceleration,
+          latencyMode: "realtime",
+        });
       }
       return true;
     }
@@ -768,6 +818,8 @@ export class StreamEncoderWorker {
       if (!meta) this.#needsKey = true;
       if (this.#pending.hasPending) {
         this.#tryEncodeNext();
+      } else {
+        this.#resumeDeferredRefine();
       }
       return;
     }
@@ -778,6 +830,8 @@ export class StreamEncoderWorker {
       this.#needsKey = true;
       if (this.#pending.hasPending) {
         this.#tryEncodeNext();
+      } else {
+        this.#resumeDeferredRefine();
       }
       return;
     }
@@ -825,9 +879,11 @@ export class StreamEncoderWorker {
       this.#notify({ type: "picture", owed: false });
     }
 
-    // Drain any withheld newest raw frame immediately if credit allows.
+    // Drain any withheld newest raw frame immediately if credit allows, or resume deferred refinement.
     if (this.#pending.hasPending) {
       this.#tryEncodeNext();
+    } else {
+      this.#resumeDeferredRefine();
     }
   }
 
@@ -852,6 +908,7 @@ export class StreamEncoderWorker {
           this.#ratePlan.acknowledged(acked.delayMs, now, this.#encoderWidth, this.#encoderHeight);
         }
         this.#tryEncodeNext();
+        this.#resumeDeferredRefine();
       } else if (rec.type === MediaRecordType.KEYREQ) {
         this.#needsKey = true;
         // On uplink connect/reconnect (epoch=0), reset producer credit so frames dropped
@@ -944,6 +1001,7 @@ export class StreamEncoderWorker {
     this.#cadenceTimer = setTimeout(() => {
       this.#cadenceTimer = null;
       this.#tryEncodeNext();
+      this.#resumeDeferredRefine();
     }, delayMs);
   }
 
@@ -958,6 +1016,7 @@ export class StreamEncoderWorker {
     this.#clearRefineTimer();
     this.#refineStep = 0;
     this.#refineConverged = false;
+    this.#refineDeferred = false;
     this.#refineGeneration += 1;
     this.#scheduleRefine();
   }
@@ -968,29 +1027,59 @@ export class StreamEncoderWorker {
       REFINE_DELAYS_MS[this.#refineStep]! - (REFINE_DELAYS_MS[this.#refineStep - 1] ?? 0);
     this.#refineTimer = setTimeout(() => {
       this.#refineTimer = null;
-      if (this.#closed || this.#stale || !this.#retainedFrame) return;
+      this.#attemptRefineStep();
+    }, delay);
+  }
+
+  #attemptRefineStep(): void {
+    if (this.#closed || this.#stale || !this.#retainedFrame) return;
+    if (this.#refineStep >= REFINE_DELAYS_MS.length) return;
+    if (this.#refineConverged) {
+      // Already crisp: keep stepping through the remaining quiescence delays before emitting a poster.
+      this.#refineDeferred = false;
       this.#refineStep += 1;
-      const now = performance.now();
-      if (
-        !this.#refineConverged &&
-        !this.#pending.hasPending &&
-        !this.#encoding &&
-        this.#pendingEncodeMeta.size === 0 &&
-        now - this.#lastSubmittedMs >= this.#minFrameIntervalMs * 0.85 &&
-        this.#credit.canEncode(now, this.#encoder?.encodeQueueSize ?? 0)
-      ) {
-        try {
-          this.#startEncode(this.#retainedFrame.clone(), this.#refineGeneration);
-        } catch {
-          // Ignore clone errors.
-        }
-      }
       if (this.#refineStep >= REFINE_DELAYS_MS.length) {
         void this.#emitPosterIfNeeded(false);
       } else {
         this.#scheduleRefine();
       }
-    }, delay);
+      return;
+    }
+    const now = performance.now();
+    if (
+      this.#pending.hasPending ||
+      this.#encoding ||
+      this.#pendingEncodeMeta.size > 0 ||
+      !this.#credit.canEncode(now, this.#encoder?.encodeQueueSize ?? 0)
+    ) {
+      // Blocked by pending source frames, in-flight encodes, or credit: hold this step
+      // instead of expiring all attempts while congested, and resume when credit/queue clears.
+      this.#refineDeferred = true;
+      return;
+    }
+    const elapsed = now - this.#lastSubmittedMs;
+    if (Number.isFinite(this.#lastSubmittedMs) && elapsed < this.#minFrameIntervalMs * 0.85) {
+      this.#refineDeferred = true;
+      this.#armCadenceTimer(Math.max(1, Math.ceil(this.#minFrameIntervalMs - elapsed)));
+      return;
+    }
+    this.#refineDeferred = false;
+    this.#refineStep += 1;
+    try {
+      this.#startEncode(this.#retainedFrame.clone(), this.#refineGeneration);
+    } catch {
+      // Ignore clone errors.
+    }
+    if (this.#refineStep >= REFINE_DELAYS_MS.length) {
+      void this.#emitPosterIfNeeded(false);
+    } else {
+      this.#scheduleRefine();
+    }
+  }
+
+  #resumeDeferredRefine(): void {
+    if (!this.#refineDeferred || this.#refineTimer !== null) return;
+    this.#attemptRefineStep();
   }
 
   async #emitPosterIfNeeded(force: boolean): Promise<void> {
@@ -1124,6 +1213,7 @@ export class StreamEncoderWorker {
   }
 
   #clearRefineTimer(): void {
+    this.#refineDeferred = false;
     if (this.#refineTimer !== null) {
       clearTimeout(this.#refineTimer);
       this.#refineTimer = null;
