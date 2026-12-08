@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import type { AgentGrant } from "@opensteer/core";
@@ -90,6 +91,79 @@ it("reconciles launch, attach and start after a real Runner reconnects", async (
     },
     { timeout: 30_000, interval: 500 },
   );
+}, 120_000);
+
+it("moves a start server to a free port when another socket holds its own, on Start and on publish", async (test) => {
+  const { host, device, db } = await runnerHome(test);
+  const foreign: Server[] = [];
+  test.onTestFinished(async () => {
+    await Promise.all(foreign.map((held) => new Promise((resolve) => held.close(resolve))));
+  });
+  const dispatch = async (command: Parameters<(typeof host.api)["commands.dispatch"]>[0]) => {
+    const result = await host.api["commands.dispatch"](command);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    return result.ok ? result.data : undefined;
+  };
+  const port = async () =>
+    (
+      await db
+        .selectFrom("pluginServers")
+        .select("port")
+        .where("pluginId", "=", pluginId)
+        .executeTakeFirstOrThrow()
+    ).port!;
+  /** Another program takes the port the stopped server last had. */
+  const hold = async () => {
+    const held = await port();
+    const listener = createServer((_request, response) => response.end("foreign"));
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(held, "127.0.0.1", resolve);
+    });
+    foreign.push(listener);
+    return held;
+  };
+  /** The server answers on its placement's port (its `localUrl`) and the held ports stay theirs. */
+  const serves = async (held: readonly number[]) => {
+    const current = await port();
+    expect(held).not.toContain(current);
+    expect(await (await fetch(`http://127.0.0.1:${current}/`)).text()).toContain(
+      "From the Runner page",
+    );
+    for (const taken of held)
+      expect(await (await fetch(`http://127.0.0.1:${taken}/`)).text()).toBe("foreign");
+    expect(
+      await host.api["plugins.call"]({
+        pluginId,
+        tool: "ping",
+        input: {},
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ ok: true });
+  };
+  const server = {
+    kind: "start" as const,
+    source: "source",
+    start: "node plugin.cjs",
+    page: true,
+    mcpPath: "/mcp",
+    targetDeviceId: device.id,
+  };
+  const publish = { type: "plugins.publish" as const, name: "Held port", parts: { server } };
+  const { pluginId } = z
+    .object({ pluginId: z.string() })
+    .parse(await dispatch({ ...publish, idempotencyKey: "held-port-publish" }));
+
+  await dispatch({ type: "plugins.server.stop", pluginId, idempotencyKey: "held-port-stop" });
+  const first = await hold();
+  await dispatch({ type: "plugins.server.start", pluginId, idempotencyKey: "held-port-start" });
+  await serves([first]);
+
+  // A new version stages on the same computer's port, which another program now holds too.
+  await dispatch({ type: "plugins.server.stop", pluginId, idempotencyKey: "held-port-restop" });
+  const second = await hold();
+  await dispatch({ ...publish, pluginId, idempotencyKey: "held-port-republish" });
+  await serves([first, second]);
 }, 120_000);
 
 async function publishLaunchAs(

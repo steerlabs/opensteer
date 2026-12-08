@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   OpensteerError,
   ThreadAccessModeSchema,
@@ -187,10 +187,14 @@ function sameTransport(attempt: PluginServerAttempt, handoff: PluginServerHandof
   );
 }
 
+const portCount = 16_384;
+
+/** The first port from `start` that no plugin server on the computer holds or has staged. */
 async function allocatePort(
   tx: Transaction<DatabaseSchema>,
   pluginId: string,
   computerId: RunnerId,
+  start = createHash("md5").update(pluginId).digest().readUInt32BE(0) % portCount,
 ) {
   const reservations = await tx
     .selectFrom("pluginServers")
@@ -207,10 +211,8 @@ async function allocatePort(
     if (active === computerId && port !== null) used.add(port);
     if (staged?.computerId === computerId && staged.port !== null) used.add(staged.port);
   }
-  const count = 16_384;
-  const start = createHash("md5").update(pluginId).digest().readUInt32BE(0) % count;
-  for (let offset = 0; offset < count; offset++) {
-    const port = 49_152 + ((start + offset) % count);
+  for (let offset = 0; offset < portCount; offset++) {
+    const port = 49_152 + ((start + offset) % portCount);
     if (!used.has(port)) return port;
   }
   throw new OpensteerError({
@@ -409,6 +411,36 @@ export class PluginServerStore {
       const result = pluginPlacement({ ...placement, ...next });
       if (desiredState === "running") await input.handoff?.(tx, result);
       return result;
+    });
+  }
+
+  /**
+   * Moves a start generation, staged or active, to another free port after its computer refused
+   * the one it had as in use. That refusal precedes any launch, so the generation and its open
+   * attempt stay. Null once the placement no longer holds the generation.
+   */
+  async movePort(pluginId: string, generation: number): Promise<number | null> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const row = await lockedPlacement(tx, pluginId);
+      const staged = row?.staged;
+      if (staged?.generation === generation && !staged.fenced && staged.port !== null) {
+        const port = await allocatePort(tx, pluginId, staged.computerId, randomInt(portCount));
+        await tx
+          .updateTable("pluginServers")
+          .set({ staged: jsonValue({ ...staged, port }) })
+          .where("pluginId", "=", pluginId)
+          .execute();
+        return port;
+      }
+      if (!row || Number(row.generation) !== generation || row.retired || row.port === null)
+        return null;
+      const port = await allocatePort(tx, pluginId, row.computerId, randomInt(portCount));
+      await tx
+        .updateTable("pluginServers")
+        .set({ port, updatedAt: new Date() })
+        .where("pluginId", "=", pluginId)
+        .execute();
+      return port;
     });
   }
 

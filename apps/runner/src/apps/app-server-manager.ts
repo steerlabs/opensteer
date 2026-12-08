@@ -315,10 +315,11 @@ export class AppServerManager {
       if (previous) await this.#stop(previous);
       if (this.#slots.size >= 32) throw new Error("This Runner already has 32 app servers");
       this.#slots.add(spec.appId);
-      // Never treat a foreign listener as this app, and never kill it.
+      // Never treat a foreign socket as this app, and never kill it. Nothing of this start has
+      // run yet, so the Host may move the server to another port.
       if (await portInUse(spec.port, signal))
         throw new AppServerError(
-          `Port ${spec.port} is in use by another program on this computer. Stop that program, then start the app again.`,
+          `Port ${spec.port} is in use on this computer.`,
           "",
           "port_in_use",
         );

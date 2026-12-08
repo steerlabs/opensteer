@@ -125,6 +125,8 @@ export interface ServerPartOptions {
 type ServerCleanup = "prepared" | "data";
 
 const stoppedMessage = "The computer did not confirm the plugin server stopped.";
+/** Ports one start tries before the computer's last refusal of a port in use stands. */
+const startPorts = 4;
 const notFound = () => refused("not_found", commandNotFoundMessage);
 const offline = () =>
   refused(
@@ -788,8 +790,8 @@ export class ServerPart {
         return { ...stopped, desiredState: "running" };
       }
       opening = true;
-      const tools = await this.#launch(server, attempt, input.signal);
-      return { ...server, computerId: runnerId, tools };
+      const launched = await this.#launch(server, attempt, input.signal);
+      return { ...launched.server, computerId: runnerId, tools: launched.tools };
     } catch (error) {
       try {
         if (opening || !attempt) await this.#haltStaged(server, restore);
@@ -967,7 +969,7 @@ export class ServerPart {
         await this.#haltGeneration(before);
       await this.secrets.values(server);
       submitted = true;
-      const tools = await this.#launch(server, attempt, input?.signal);
+      const { tools } = await this.#launch(server, attempt, input?.signal);
       if (
         !(await store.finishStart(server.pluginId, server.generation, {
           tools,
@@ -1127,30 +1129,9 @@ export class ServerPart {
   }
 
   async #launch(server: ServerGeneration, attempt: ServerAttempt, signal?: AbortSignal) {
-    const { descriptor } = server;
     await this.#validateHandoff(attempt);
     this.#mark(server, attempt, "starting");
-    if (descriptor.kind === "start") {
-      const wire = await this.#spec(server);
-      const conn = this.#options.tunnels.connection(server.runnerId);
-      if (!conn || conn.connectionId !== attempt.runnerConnectionId)
-        throw unknown("The computer did not confirm the plugin server started.");
-      await this.#options.tunnels
-        .start(
-          conn,
-          wire,
-          AbortSignal.any([
-            AbortSignal.timeout(
-              descriptor.spec.prepare ? appServerPreparedStartTimeoutMs + 5_000 : 30_000,
-            ),
-            ...(signal ? [signal] : []),
-          ]),
-        )
-        .catch((error: unknown) => {
-          if (error instanceof PluginTunnelError) throw error;
-          throw unknown("The computer did not confirm the plugin server started.");
-        });
-    }
+    if (server.descriptor.kind === "start") server = await this.#startHttp(server, attempt, signal);
     const { tools } = await this.mcp.catalogue(server, attempt, signal).catch((error: unknown) => {
       if (error instanceof ComputerMcpSessionError && error.code === "outcome-unknown")
         throw unknown("The computer did not confirm the plugin server started.");
@@ -1158,7 +1139,40 @@ export class ServerPart {
     });
     await this.#validateHandoff(attempt);
     this.#mark(server, attempt, "running");
-    return tools;
+    return { server, tools };
+  }
+
+  /**
+   * Starts the HTTP server on its placement's port. The computer refuses a port another socket
+   * holds before it launches anything, so the generation moves to another port and starts again
+   * under the same attempt, up to `startPorts` ports.
+   */
+  async #startHttp(server: ServerGeneration, attempt: ServerAttempt, signal?: AbortSignal) {
+    const { tunnels, store } = this.#options;
+    const prepared = server.descriptor.kind === "start" && server.descriptor.spec.prepare;
+    const started = AbortSignal.any([
+      AbortSignal.timeout(prepared ? appServerPreparedStartTimeoutMs + 5_000 : 30_000),
+      ...(signal ? [signal] : []),
+    ]);
+    let wire = await this.#spec(server);
+    const conn = tunnels.connection(server.runnerId);
+    if (!conn || conn.connectionId !== attempt.runnerConnectionId)
+      throw unknown("The computer did not confirm the plugin server started.");
+    for (let tried = 1; ; tried++) {
+      try {
+        await tunnels.start(conn, wire, started);
+        return server;
+      } catch (error) {
+        if (!(error instanceof PluginTunnelError))
+          throw unknown("The computer did not confirm the plugin server started.");
+        if (!error.portInUse || tried === startPorts) throw error;
+        const port = await store.movePort(server.pluginId, server.generation);
+        if (port === null) throw error;
+        server = { ...server, port };
+      }
+      await this.#validateHandoff(attempt);
+      wire = await this.#spec(server);
+    }
   }
 
   async #sync(runnerId: RunnerId, connection: PluginRunnerConnection): Promise<boolean> {
