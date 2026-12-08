@@ -465,7 +465,9 @@ button.running-now__open:hover .agent-step__l2 {
   flex-direction: column;
   width: clamp(360px, 38%, 460px);
   min-height: 0;
-  padding-left: var(--sheet-gutter);
+  /* On the ground beside the sheet, whose gutter stands between them: it keeps
+     a gutter from the window's edges and stands level with the sheet. */
+  padding: var(--sheet-gutter) var(--sheet-gutter) var(--sheet-gutter) 0;
 }
 
 .workspace__beside > .subagent-pane {

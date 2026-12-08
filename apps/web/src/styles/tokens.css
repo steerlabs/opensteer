@@ -176,8 +176,10 @@
   --cutout-quiet: color-mix(in srgb, var(--bg), rgb(var(--light)) 5%);
   --cutout-match: color-mix(in srgb, var(--bg), rgb(var(--light)) 2.6%);
   --cutout-selected: color-mix(in srgb, var(--bg), rgb(var(--light)) 9%);
-  /* The gap between the sidebar's ground and a sheet beside it. */
+  /* The gutter a sheet keeps on every side: every gap between surfaces. */
   --sheet-gutter: var(--space-6);
+  /* A pane on the ground has no rim: what it holds keeps this far inside it. */
+  --pane-inset: var(--space-6);
 
   /* ---- Controls ----
      30px under a mouse or trackpad; 44px wherever a finger can reach the

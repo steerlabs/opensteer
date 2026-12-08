@@ -217,4 +217,10 @@ describe("Grok tool identity", () => {
       namespace: "opensteer",
     });
   });
+
+  it("does not map context usage_update to reply-ended for Grok", () => {
+    expect(
+      normalizeGrokUpdate({ sessionUpdate: "usage_update", used: 9_000, size: 1_048_576 }),
+    ).toBeUndefined();
+  });
 });
