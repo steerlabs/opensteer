@@ -260,7 +260,7 @@ export type PluginSignInEnd =
 export function pluginSignInFailure(failureCode: string | null): string {
   switch (failureCode) {
     case "account-link-mismatch":
-      return "Your Opensteer account link changed during sign-in. Sign in again.";
+      return "Your Opensteer account changed during sign-in. Sign in again.";
     case "plugin-declaration-changed":
       return "The plugin changed what it asks for during sign-in. Review it and sign in again.";
     case "scope-escalation":

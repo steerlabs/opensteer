@@ -1003,7 +1003,7 @@ async function upsertGrantInTransaction(
   signedInAt: Date | null,
 ): Promise<BrowserSiteGrantRecord> {
   if (!(await personalDeploymentUsable(transaction, input.ownerId, input.deploymentId))) {
-    throw new OpensteerError({ code: "forbidden", message: "Personal deployment is unavailable" });
+    throw new OpensteerError({ code: "forbidden", message: "Opensteer is unavailable right now" });
   }
   const existing = await transaction
     .updateTable("browserSiteGrants")

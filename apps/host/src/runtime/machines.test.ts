@@ -185,7 +185,7 @@ describe("Machines projection", () => {
     });
 
     expect(machines[0]).toMatchObject({
-      detail: "Runs this deployment.",
+      detail: "Your main computer.",
       revocable: false,
     });
   });

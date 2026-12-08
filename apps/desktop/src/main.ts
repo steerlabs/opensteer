@@ -2491,7 +2491,7 @@ async function runDesktop(
           deploymentId,
           name:
             snapshot.deployments.find((deployment) => deployment.id === deploymentId)?.name ??
-            "your Home",
+            "your Opensteer",
           runner: status.runner.state,
           signedOut: status.membership?.sessionState === "sign-in-again",
           runnerId: status.runner.runnerId,

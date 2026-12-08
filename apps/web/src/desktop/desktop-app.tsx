@@ -461,7 +461,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     }
     requestedNotificationSelection.current = deploymentId;
     void bridge.select({ deploymentId }).catch(() => {
-      setFormError("That place couldn’t be opened.");
+      setFormError("Opensteer on that computer couldn’t be opened.");
     });
   }, [bridge, notificationTarget, snapshot]);
 
@@ -469,7 +469,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     return (
       <StartupFailure
         bare
-        detail="Opensteer couldn’t open its list of places."
+        detail="Opensteer couldn’t read which computers it can open."
         onRetry={() => setLoadAttempt((n) => n + 1)}
       />
     );
@@ -906,5 +906,5 @@ export function blockedConnectionRecovery(
 ): { readonly action: "cancel" | "retry"; readonly label: string } {
   return deployment.availableActions.includes("retry")
     ? { action: "retry", label: "Try again" }
-    : { action: "cancel", label: "Choose another place" };
+    : { action: "cancel", label: "Choose another computer" };
 }

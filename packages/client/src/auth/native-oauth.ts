@@ -81,12 +81,11 @@ const accountUnreachableDetail =
   "Your Opensteer account couldn’t be reached. Check your connection and try again.";
 const accountRenewalFailedDetail =
   "Your Opensteer account couldn’t renew your sign-in. Try again in a moment.";
-const hostUnreachableDetail =
-  "This server couldn’t be reached. Check your connection and try again.";
-const hostRenewalFailedDetail = "This server couldn’t renew your sign-in. Try again in a moment.";
+const hostUnreachableDetail = "Opensteer couldn’t be reached. Check your connection and try again.";
+const hostRenewalFailedDetail = "Opensteer couldn’t renew your sign-in. Try again in a moment.";
 export const differentHomeDetail = "This address now answers as a different Opensteer.";
 const revocationUnconfirmedDetail =
-  "Signed out locally; server-side revocation could not be confirmed.";
+  "Signed out on this device. Opensteer couldn’t confirm the sign-in ended there too.";
 const hostAuthorizationTimedOutDetail = "Authorization timed out. Sign in again.";
 
 type NativeOAuthFlow =
@@ -1167,7 +1166,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     } catch (error) {
       detail ??= publicError(
         error,
-        "Signed out locally; connected deployments could not be released.",
+        "Signed out on this device. Some computers couldn’t confirm it yet.",
       );
     }
     if (credential) {

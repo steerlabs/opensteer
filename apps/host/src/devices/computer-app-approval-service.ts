@@ -457,7 +457,7 @@ export class ComputerAppApprovalService {
       if (!definition)
         throw new OpensteerError({
           code: "not_found",
-          message: "Computer use is unavailable on this Deployment.",
+          message: "Computer use isn’t available in this Opensteer.",
         });
       const { request } = await this.#store.requestDeviceComputerAppSetup({
         ...input,
@@ -902,7 +902,7 @@ export class ComputerAppApprovalService {
     if (!computerUse)
       throw new OpensteerError({
         code: "conflict",
-        message: "Computer use is unavailable on this Deployment.",
+        message: "Computer use isn’t available in this Opensteer.",
       });
     try {
       // The Runner named the target (`#target` resolved it to `deviceId`); it is not a
@@ -1019,7 +1019,7 @@ export class ComputerAppApprovalService {
     if (!computerUse) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Computer use is unavailable on this Deployment.",
+        message: "Computer use isn’t available in this Opensteer.",
       });
     }
     return input.app === null
@@ -1040,7 +1040,7 @@ export class ComputerAppApprovalService {
     if (!definition || !isComputerAppDefinition(definition)) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Computer use is unavailable on this Deployment.",
+        message: "Computer use isn’t available in this Opensteer.",
       });
     }
     const machine = (
@@ -1136,7 +1136,7 @@ export class ComputerAppApprovalService {
     if (phone && (!definition || !isComputerAppDefinition(definition)))
       throw new OpensteerError({
         code: "conflict",
-        message: "Phone displays are unavailable on this Deployment.",
+        message: "Phone screens aren’t available in this Opensteer.",
       });
     if (!phone) {
       const mac = (

@@ -105,7 +105,7 @@ export function useLocalServerSections(input: {
                 onPress: () =>
                   Alert.alert(
                     `Remove ${name}?`,
-                    "Agents can no longer use it. What it saved on its computer, such as a pairing, is deleted.",
+                    "Agents can no longer use it. What it saved on its computer, such as a sign-in, is deleted.",
                     [
                       { text: "Cancel", style: "cancel" },
                       {

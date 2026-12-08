@@ -3134,7 +3134,7 @@ export class CloudComputerStore {
       } else if (action === "reissue" && row.generationReady) {
         throw new ControlPlaneError(
           "conflict",
-          "A working Home can only be replaced from its backup",
+          "A Cloud Computer that is still working can only be replaced from its backup",
         );
       } else if (
         action === "reissue" &&

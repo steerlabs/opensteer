@@ -52,7 +52,7 @@ export const connectedAgentsCopy = {
   "agents.connect.copyPrompt": "Copy prompt",
   "agents.connect.address": "Address",
   "agents.connect.command": "Command",
-  "agents.connect.installLink": "Install link",
+  "agents.connect.installLink": "Add to {product}",
   "agents.connect.installHint":
     "Paste it into your browser’s address bar, then let it open {product}.",
   "agents.connect.waiting": "Waiting for {product}…",
@@ -248,7 +248,7 @@ export const connectedAgentsCopy = {
   "agent.status.paused": "Paused",
   "agent.status.unknown": "Not known to this app",
   "agent.status.unknownDetail":
-    "Your Home says something this version of Opensteer doesn’t know. Update Opensteer to see whether it can still act.",
+    "Opensteer reports something this app doesn’t know yet. Update this app to see whether it can still act.",
   "chat.paused.you": "You paused its messaging account.",
   "chat.paused.unknown": "This chat is paused.",
   "chat.paused.attention": "Paused because {account} needs attention.",
@@ -266,10 +266,10 @@ export const connectedAgentsCopy = {
   "chat.speakers.title": "Who can give it work",
   "chat.speakers.me": "You, as {identity}",
   "chat.speakers.meDetail":
-    "Only messages you send as {identity} give this agent work. To use another account, link it on Messaging: the new one replaces this one.",
-  "chat.speakers.meNone": "You, once you link your account",
+    "Only messages you send as {identity} give this agent work. To use another account, add it on Messaging: the new one replaces this one.",
+  "chat.speakers.meNone": "You, once you add your account",
   "chat.speakers.meNoneDetail":
-    "No {provider} account is linked as you yet. Link yours on Messaging; until then, nothing sent here gives this agent work.",
+    "Opensteer doesn’t know which {provider} account is yours yet. Add yours on Messaging; until then, nothing sent here gives this agent work.",
   "chat.speakers.anyone": "Anyone who can write in {conversation}",
   "chat.speakers.anyoneDetail":
     "Anyone who can write there can give this agent work. Their tasks run without your personal context, in a folder of their own instead of your Agent home. That folder is not a wall: a task can still reach other files on that computer, as far as its safety mode allows.",
@@ -320,17 +320,18 @@ export const connectedAgentsCopy = {
   "messaging.pausedNote": "Paused: its chats hold their replies until you resume it. {sent}",
   "messaging.me.title": "You on {provider}",
   "messaging.me.linked": "{identity} is you. Messages from it count as you in your chats.",
-  "messaging.me.none": "No {provider} account is linked as you yet.",
-  "messaging.me.link": "Link my account",
-  "messaging.me.relink": "Link another account",
+  "messaging.me.none": "Opensteer doesn’t know which {provider} account is yours yet.",
+  "messaging.me.link": "Add my account",
+  "messaging.me.relink": "Use another account",
   "messaging.me.code":
-    "Send {code} to {account} in a direct message from your own {provider} account. It works once, until {time}. Nothing is said in the chat; this page shows your account once it’s linked.",
-  "messaging.me.replaces": "Linking another account replaces {identity} as you.",
+    "Send {code} to {account} in a direct message from your own {provider} account. It works once, until {time}. Nothing is said in the chat; this page shows your account once it’s confirmed.",
+  "messaging.me.replaces": "Using another account replaces {identity} as you.",
   "messaging.computer.none":
     "No online Mac of yours has Messages turned on yet. Turn it on from that Mac’s Devices page first.",
   "messaging.me.whenFixed":
-    "Until this account is fixed, the code can’t link your account: fix its setup first, then send it.",
-  "messaging.me.whenResumed": "Once this account is resumed, sending the code links your account.",
+    "Until this account is fixed, the code can’t confirm your account: fix its setup first, then send it.",
+  "messaging.me.whenResumed":
+    "Once this account is resumed, sending the code confirms your account.",
   "messaging.chats.title": "Chats",
   "messaging.chats.empty": "No chat on this account yet.",
   "messaging.chats.add": "Add a chat",
@@ -342,7 +343,7 @@ export const connectedAgentsCopy = {
   "messaging.chat.channelName": "Channel name",
   "messaging.chat.speakers": "Who can give it work",
   "messaging.chat.me": "Only me",
-  "messaging.chat.meDetail": "Messages you send from your linked account.",
+  "messaging.chat.meDetail": "Messages you send from your own account.",
   "messaging.chat.anyone": "Anyone in the channel",
   "messaging.chat.anyoneDetail":
     "Anyone who can write there can give this agent work. Their tasks run without your personal context, in a folder of their own instead of your Agent home. That folder is not a wall: a task can still reach other files on that computer, as far as its safety mode allows.",

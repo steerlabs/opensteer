@@ -26,7 +26,7 @@ export class DesktopWebLinks {
     if (this.#recent.has(raw)) return true;
     if (this.#pending.length >= 20) {
       this.#notice(
-        "Opensteer is holding 20 web links. Additional links were not opened; please open them again after Personal is ready.",
+        "Opensteer is holding 20 web links. Additional links were not opened; open them again once Opensteer is ready.",
       );
       return true;
     }

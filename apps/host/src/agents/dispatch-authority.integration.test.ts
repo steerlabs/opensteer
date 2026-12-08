@@ -1708,7 +1708,7 @@ describeStore("a connected agent's authority at the send", (it) => {
     expect(sent).toEqual([]);
     expect(failure).toMatchObject({
       disposition: "failed",
-      message: "Its message came from an account that is no longer linked as you.",
+      message: "Its message came from an account that no longer counts as you.",
     });
     await store.failCommand(queued.command.id, (failure as Error).message);
     expect(

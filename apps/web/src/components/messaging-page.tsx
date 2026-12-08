@@ -1018,7 +1018,9 @@ function ProviderPicker({
           </div>
         ))}
         {dashboard && dashboard.providers.length === 0 ? (
-          <div className="card__empty">No messaging providers are available on this Home yet.</div>
+          <div className="card__empty">
+            No messaging services are available in this Opensteer yet.
+          </div>
         ) : null}
       </div>
     </section>
@@ -1162,9 +1164,9 @@ function ConnectionSuccess({
       <div className="card">
         <div className="card__row">
           <div className="card__row-body">
-            <span className="card__row-title">Next, link your own account</span>
+            <span className="card__row-title">Next, add your own account</span>
             <span className="card__row-detail">
-              Link my account shows a code to send from your own {providerLabel} account, so
+              Add my account shows a code to send from your own {providerLabel} account, so
               Opensteer knows which messages are yours.
             </span>
           </div>

@@ -308,7 +308,7 @@ integration("the task path's refusals on a real Home", () => {
       refused(
         409,
         "conflict",
-        "Connect an updated Runner before changing this conversation's AI engine",
+        "Update Opensteer on that computer before changing this conversation’s AI engine",
       ),
     );
   });

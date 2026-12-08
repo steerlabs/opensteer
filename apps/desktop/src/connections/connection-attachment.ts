@@ -217,7 +217,10 @@ export class ConnectionAttachment {
         const classified = classifyClientFailure(error);
         const failure: DeploymentAccessFailure = {
           code: failureCode(classified.reason),
-          detail: presentActionFailure(error, "This deployment is temporarily unavailable."),
+          detail: presentActionFailure(
+            error,
+            "This Opensteer is unavailable for the moment. Try again shortly.",
+          ),
           retryable: classified.classification === "transient",
         };
         this.#attachment = { failure, status: "offline" };

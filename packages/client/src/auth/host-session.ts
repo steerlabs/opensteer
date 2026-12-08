@@ -457,11 +457,7 @@ export class HostSession implements HostSessionRecovery {
         const probe = await this.#exchange.probe(resolved);
         if (probe === "authenticated") return observation(resolved, "ready");
         if (probe === "blocked") {
-          return observation(
-            resolved,
-            "blocked",
-            "This deployment no longer admits this connection.",
-          );
+          return observation(resolved, "blocked", "This Opensteer no longer lets this device in.");
         }
         if (!this.#exchange.supports(resolved)) {
           return observation(
@@ -494,7 +490,7 @@ export class HostSession implements HostSessionRecovery {
       if (this.#abandonEpoch(resolved.deploymentId) !== epoch) {
         throw new HostSessionError(
           "unavailable",
-          "This deployment's sign-in was stopped before it opened.",
+          "Signing in to this Opensteer was stopped before it opened.",
         );
       }
       try {
@@ -562,7 +558,10 @@ export class HostSession implements HostSessionRecovery {
     }
     throw new HostSessionError(
       "unavailable",
-      presentActionFailure(error, "This deployment is temporarily unavailable."),
+      presentActionFailure(
+        error,
+        "This Opensteer is unavailable for the moment. Try again shortly.",
+      ),
       { cause: error },
     );
   }
@@ -664,7 +663,10 @@ function observationFromRecovery(
         : "Sign in to your Opensteer account again to reconnect.",
     );
   }
-  throw new HostSessionError("unavailable", "This deployment is temporarily unavailable.");
+  throw new HostSessionError(
+    "unavailable",
+    "This Opensteer is unavailable for the moment. Try again shortly.",
+  );
 }
 
 function supportsHostNativeSignIn(bootstrapMethods: readonly HostBootstrapMethod[]): boolean {

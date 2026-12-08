@@ -493,7 +493,7 @@ function SetupSteps({
           <div className="connect-steps__stack">
             <CopyBlock
               className="connect-copy"
-              label={agentWords("agents.connect.installLink")}
+              label={agentWords("agents.connect.installLink", { product: agent.name })}
               onCopy={expect}
               value={action.value}
             />

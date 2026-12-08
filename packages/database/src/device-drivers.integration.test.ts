@@ -660,7 +660,7 @@ it("refuses adding a second Mac to a legacy Device with NULL identity hash until
       idempotencyKey: randomUUID(),
       target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 1 },
     }),
-  ).rejects.toMatchObject({ code: "conflict", message: /already-paired Mac/i });
+  ).rejects.toMatchObject({ code: "conflict", message: /Mac this iPhone already works with/i });
 
   // Wrong runner or stale generation cannot backfill the hash.
   expect(
@@ -780,7 +780,7 @@ it("refuses adding a second Mac to a legacy Device with NULL identity hash until
       idempotencyKey: randomUUID(),
       target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 5 },
     }),
-  ).rejects.toMatchObject({ code: "conflict", message: /already-paired Mac/i });
+  ).rejects.toMatchObject({ code: "conflict", message: /Mac this iPhone already works with/i });
 });
 
 async function iphoneApp(name = "iPhone") {

@@ -417,7 +417,7 @@ export class AdministrationService {
           if (!environments.some(({ id }) => id === selection.environmentId)) {
             throw new OpensteerError({
               code: "not_found",
-              message: "The selected place to run this work no longer exists",
+              message: "The computer chosen for this work no longer exists",
             });
           }
         }

@@ -186,7 +186,7 @@ it("offers no address or pairing door while an account can be signed in to", asy
   await mount();
   expect(
     [...document.querySelectorAll<HTMLButtonElement>("button")].some(
-      (button) => button.textContent === "Add a computer or server",
+      (button) => button.textContent === "Add a computer",
     ),
   ).toBe(false);
 });
@@ -194,7 +194,7 @@ it("offers no address or pairing door while an account can be signed in to", asy
 it("adding a computer closes the chooser before opening the add screen, in a build without an account", async () => {
   const fixture = await mount({}, false, { noAccount: true });
   const add = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-    (button) => button.textContent === "Add a computer or server",
+    (button) => button.textContent === "Add a computer",
   );
   expect(add).toBeDefined();
   await act(async () => add!.click());

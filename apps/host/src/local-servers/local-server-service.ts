@@ -684,13 +684,13 @@ export class LocalServerService {
       throw new OpensteerError({
         code: "bad_request",
         message:
-          "This plugin runs its servers on a computer. Choose the computer that runs them: this Deployment has no Main computer.",
+          "This plugin runs its servers on a computer. Choose the computer that runs them: this Opensteer has no main computer.",
       });
     }
     if ((await this.#store.localMcp.computerName(chosen)) === null) {
       throw new OpensteerError({
         code: "not_found",
-        message: "That computer is not part of this Deployment.",
+        message: "That computer isn’t one of this Opensteer’s devices.",
       });
     }
     await this.#store.requireSelfDeviceId(chosen);

@@ -249,7 +249,7 @@ export function AppsPage() {
         >
           <p className="browser-dialog__message">
             {appIsServer(dialogApp) ? "Its server stops and its tab closes." : "Its tab closes."}{" "}
-            {dialogApp.hosted ? "Its cloud deployment and share links are also removed. " : ""}
+            {dialogApp.hosted ? "Its cloud copy and share links are also removed. " : ""}
             Its folder and data stay on its computer.
           </p>
         </Dialog>

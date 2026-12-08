@@ -127,7 +127,7 @@ it("keeps a reloaded native authorization on consent even with an existing web s
     }).toString(),
   };
   Object.defineProperty(window.history, "state", { value: state });
-  expect(renderApp(client)).toContain("Connect Opensteer");
+  expect(renderApp(client)).toContain("Sign in to Opensteer");
 });
 
 describe("App automatic OIDC sign-in", () => {

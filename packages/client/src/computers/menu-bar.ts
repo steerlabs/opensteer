@@ -281,7 +281,7 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
       confirmed:
         input.stop.phase === "stopped" && input.thisMac?.machine?.agentsStoppedSince
           ? menuBarWords("menubar.stopped.confirmed", {
-              home: homeNames(input).get(input.thisMac.deploymentId) ?? "Your Home",
+              home: homeNames(input).get(input.thisMac.deploymentId) ?? "Your Opensteer",
             })
           : null,
       ...(input.stop.phase === "stopped" &&
@@ -360,7 +360,7 @@ export function menuBarNeedsYou(input: MenuBarInput): MenuBarStatus["needsYou"] 
     };
   if (!unread) return null;
   return {
-    line: menuBarWords("menubar.needsYouUnread", { home: homes.get(unread) ?? "your Home" }),
+    line: menuBarWords("menubar.needsYouUnread", { home: homes.get(unread) ?? "your Opensteer" }),
     deploymentId: unread,
     partial: true,
   };

@@ -912,7 +912,7 @@ function runnerController() {
     deploymentId,
     platform: "macos" as const,
     runner: {
-      detail: "This Mac is not in this Deployment.",
+      detail: "This Mac isn’t one of this Opensteer’s devices.",
       enrolled: false,
       environmentId: null,
       runnerId: null,
