@@ -229,6 +229,8 @@ integration("main computer wire agreement: real Host client against real Account
     provider.calls.length = 0;
     kickBackupSweep.mockClear();
     afterFlip.mockClear();
+    // Other files share this database and leave Cloud Computers behind; clear what points at them.
+    await database.deleteFrom("browserPoolSlots").execute();
     await database.deleteFrom("cloudComputerBackupTargets").execute();
     await database.deleteFrom("cloudComputers").execute();
     await resetDatabase(database);
