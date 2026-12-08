@@ -121,7 +121,11 @@ import { AdministrationService } from "../administration/administration-service.
 import { AdministrationToolHandlers } from "../mcp/handlers/administration.js";
 import { HarnessCatalogReconciliationOwner } from "../agents/harness-catalogs.js";
 import { ThreadService } from "../threads/thread-service.js";
-import { ConnectionOAuth, connectionCommandEffects } from "../mcp/connections/index.js";
+import {
+  ConnectionOAuth,
+  connectionCommandEffects,
+  refreshSuccessorKey,
+} from "../mcp/connections/index.js";
 import { AgentDirectoryCache } from "../mcp/connections/agent-directory.js";
 import { AgentConnectionStore, recoverAssignmentResultWaits } from "@opensteer/database";
 import { createHmac, randomUUID } from "node:crypto";
@@ -880,6 +884,10 @@ export async function createHostRuntime(
       () => pluginsChanged(),
     );
     pluginChangeNotices = notices;
+    const credentialKey = await loadOrCreateCredentialKey({
+      dataDirectory,
+      ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
+    });
     const connectionStore = new AgentConnectionStore(database);
     const directory = agentDirectoryFor(
       config.personalAccountIssuer ?? config.managedHome?.accountOrigin,
@@ -890,6 +898,7 @@ export async function createHostRuntime(
       store: connectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      refreshKey: refreshSuccessorKey(credentialKey),
       predecessorVerificationKeys: verificationKeySet(
         await deploymentPredecessorVerificationKeys(database),
       ).map(verificationPublicKey),
@@ -1817,10 +1826,6 @@ export async function createHostRuntime(
       stoppedByPerson: (threadId) => store.latestRunStoppedByPerson(threadId),
     });
     disconnectBrowserSources = () => browserSources.disconnectRouteAdmittedSources();
-    const credentialKey = await loadOrCreateCredentialKey({
-      dataDirectory,
-      ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
-    });
     // Kept in memory only for this runtime's in-process archive exports, then zeroed on close.
     exportCredentialKey = Buffer.from(credentialKey);
     const readExportCredentialKey = () => {

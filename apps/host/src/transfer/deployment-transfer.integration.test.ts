@@ -705,7 +705,8 @@ it(
       const agentHome = destination.config.personal!.agentHome;
       const theirs = join(agentHome, "notes.txt");
       const memory = join(agentHome, "MEMORY.md");
-      const ownFile = /Opensteer didn't put .+ there\. Move it to another folder, then try again\./u;
+      const ownFile =
+        /Opensteer didn't put .+ there\. Move it to another folder, then try again\./u;
 
       // The person saves a file while the archive downloads: nothing is placed beside it, and the
       // adoption (which would also have failed after placing) stops naming it.

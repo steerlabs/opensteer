@@ -186,6 +186,7 @@ describe("stateless MCP registration", () => {
       store,
       signingKey: pair.privateKey,
       verificationKey: pair.publicKey,
+      refreshKey: Buffer.alloc(32),
     });
   }
   const challenge = createHash("sha256").update("x".repeat(64)).digest("base64url");

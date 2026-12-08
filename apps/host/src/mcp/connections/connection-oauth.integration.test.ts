@@ -11,17 +11,25 @@ import {
   type AgentDirectoryDocument,
 } from "@opensteer/control-plane-protocol";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { AgentConnectionStore } from "@opensteer/database";
+import {
+  AgentConnectionStore,
+  completeDeploymentAdoption,
+  deploymentPredecessorPublicOrigins,
+  deploymentPredecessorVerificationKeys,
+} from "@opensteer/database";
+import { createDatabase } from "@opensteer/database/connection";
+import { verificationKeySet, verificationPublicKey } from "@opensteer/deployment-archive";
 import {
   createStoreFixture,
   seedPersonalOwnerResources,
 } from "@opensteer/database/test-support/store";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { sql } from "kysely";
 import { join } from "node:path";
 import { ownTestDatabaseProducer } from "@opensteer/database/test-support/database";
 import { IdentityService } from "@opensteer/identity";
-import { rpcSuccess, type HostApiHandlers } from "@opensteer/protocol";
+import { rpcSuccess, type AgentConnectionRoute, type HostApiHandlers } from "@opensteer/protocol";
 import Fastify from "fastify";
 import {
   createHash,
@@ -36,6 +44,7 @@ import { registerHostApi } from "../../server/host-api-registration.js";
 import { injectRpcRequest } from "../../server/test-host-api-request.js";
 import {
   ConnectionOAuth,
+  refreshSuccessorKey,
   mcpBrowserCookie,
   mcpSecureBrowserCookie,
   mcpIssuerPath,
@@ -112,6 +121,8 @@ async function fixture(
   });
   const authenticator = new HostAuthenticator({ identity, publicUrl: new URL(origin) });
   const keys = generateKeyPairSync("ed25519");
+  /** The Opensteer's own refresh secret, which moves with it (from its credential key). */
+  const refreshKey = refreshSuccessorKey(randomBytes(32));
   const connections = new AgentConnectionStore(database, () => new Date(now));
   /** What the runtime does after the Home revokes a connection itself, as after a Disconnect. */
   const revocations: { userId: string; connectionId: string; cleaned: Promise<void> }[] = [];
@@ -122,6 +133,7 @@ async function fixture(
       store: connections,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      refreshKey,
       ...(options.predecessorVerificationKeys
         ? { predecessorVerificationKeys: options.predecessorVerificationKeys }
         : {}),
@@ -419,6 +431,8 @@ async function fixture(
   }
   return {
     deploymentId: deployment.id,
+    keys,
+    refreshKey,
     ...fixture,
     database,
     app,
@@ -708,6 +722,7 @@ integration("external MCP OAuth over HTTP", () => {
         store: f.connections,
         signingKey: key,
         verificationKey: previous.publicKey,
+        refreshKey: f.refreshKey,
       }).register({ client_name: "Earlier agent", redirect_uris: [redirectUri] }).client_id;
     const clientId = registeredBefore(previous.privateKey);
     const token = await f.exchange(await f.authorize("approval-required", { clientId }));
@@ -719,6 +734,192 @@ integration("external MCP OAuth over HTTP", () => {
     const { authorization } = await f.request({ clientId: stranger });
     expect(authorization.statusCode).toBe(400);
     expect(authorization.json()).toEqual({ error: "invalid_client" });
+  });
+
+  it("keeps an agent signed in across Change main computer, a refresh whose answer was lost included", async () => {
+    const f = await fixture();
+    // Every main computer answers at the Opensteer's one stable address, which follows it.
+    const stable = `https://connect-${f.deploymentId}.opensteer.test`;
+    const address = "203.0.113.7";
+    /** A sign-in finished by calling the OAuth server directly, at `at` over `route`. */
+    async function signIn(oauth: ConnectionOAuth, at: string, route: AgentConnectionRoute) {
+      const clientId = oauth.register({
+        client_name: "Moving agent",
+        redirect_uris: [redirectUri],
+      }).client_id;
+      const started = await oauth.authorize(
+        at,
+        {
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: "code",
+          code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+          code_challenge_method: "S256",
+          resource: at + mcpResourcePath,
+        },
+        address,
+        route,
+      );
+      const requestId = new URL(started.location, at).searchParams.get("request")!;
+      const waiting = await oauth.status(requestId, at, started.browser, false, address);
+      if (waiting.status !== "waiting") throw new Error(waiting.status);
+      await oauth.decide(
+        {
+          type: "connection.authorize",
+          requestId,
+          idempotencyKey: `consent-${route}`,
+          decision: {
+            kind: "approve",
+            label: "Moving agent",
+            accessMode: "approval-required",
+            confirmationCode: waiting.code,
+          },
+        },
+        f.owner.user.id,
+        f.owner.id,
+      );
+      const code = new URL(oauth.complete(requestId, at, started.browser)).searchParams.get(
+        "code",
+      )!;
+      const tokens = await oauth.exchange(
+        at,
+        {
+          grant_type: "authorization_code",
+          code,
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+        },
+        route,
+      );
+      return { clientId, refreshToken: tokens.refresh_token };
+    }
+    const refreshAt = (
+      oauth: ConnectionOAuth,
+      at: string,
+      route: AgentConnectionRoute,
+      grant: { clientId: string; refreshToken: string },
+    ) =>
+      oauth.exchange(
+        at,
+        {
+          grant_type: "refresh_token",
+          refresh_token: grant.refreshToken,
+          client_id: grant.clientId,
+        },
+        route,
+      );
+
+    const remote = await signIn(f.oauth, stable, "remote");
+    const rotated = await refreshAt(f.oauth, stable, "remote", remote);
+    // The next refresh commits on the computer Opensteer is leaving, and its answer is lost.
+    const lost = await refreshAt(f.oauth, stable, "remote", {
+      clientId: remote.clientId,
+      refreshToken: rotated.refresh_token,
+    });
+    // A client that signed in at a Mac's own loopback address, which cannot follow a Change.
+    const loopback = await signIn(f.oauth, origin, "local");
+    const loopbackRotated = await refreshAt(f.oauth, origin, "local", loopback);
+
+    // Change main computer: the database moves (with the credential key the refresh secret comes
+    // from); the new computer's Host has a signing key of its own and answers at another origin.
+    await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
+      f.database,
+    );
+    await sql`insert into deployment_adoption_in_progress (archive_id) values (${`arc_${randomUUID()}`})`.execute(
+      f.database,
+    );
+    const deployment = await f.database
+      .selectFrom("deployments")
+      .selectAll()
+      .executeTakeFirstOrThrow();
+    const adopting = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+    try {
+      await completeDeploymentAdoption(adopting, {
+        deploymentId: deployment.id,
+        archiveCreatedAt: new Date(),
+        kind: "change",
+        source: {
+          hostInstanceId: deployment.activeHostInstanceId,
+          epoch: deployment.epoch,
+          verificationKeys: [
+            {
+              algorithm: "Ed25519",
+              spki: f.keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+            },
+          ],
+        },
+        target: {
+          hostInstanceId: createId("hostInstance"),
+          canonicalOrigin: "http://target.example.invalid:4310",
+          deploymentShape: { kind: "personal" },
+          environmentId: createId("environment"),
+        },
+        links: { threadUrl: (threadId) => `/tasks/${threadId}` },
+      });
+    } finally {
+      await adopting.destroy();
+    }
+    const adoptedKeys = generateKeyPairSync("ed25519");
+    const revoked: string[] = [];
+    const adopted = new ConnectionOAuth({
+      deploymentId: f.deploymentId,
+      store: f.connections,
+      signingKey: adoptedKeys.privateKey,
+      verificationKey: adoptedKeys.publicKey,
+      refreshKey: f.refreshKey,
+      predecessorVerificationKeys: verificationKeySet(
+        await deploymentPredecessorVerificationKeys(f.database),
+      ).map(verificationPublicKey),
+      formerOrigins: [
+        "http://target.example.invalid:4310",
+        ...(await deploymentPredecessorPublicOrigins(f.database)),
+      ],
+      now: () => f.now(),
+      onRevoked: (_userId, connectionId) => revoked.push(connectionId),
+    });
+    try {
+      // The retry of the lost refresh gets the very pair it would have got before the move.
+      f.setNow(f.now() + 10_000);
+      const retried = await refreshAt(adopted, stable, "remote", {
+        clientId: remote.clientId,
+        refreshToken: rotated.refresh_token,
+      });
+      expect(retried).toEqual(lost);
+      const next = await refreshAt(adopted, stable, "remote", {
+        clientId: remote.clientId,
+        refreshToken: retried.refresh_token,
+      });
+      expect(next.refresh_token).not.toBe(retried.refresh_token);
+      expect(revoked).toEqual([]);
+
+      // The loopback client cannot reach its address any more. Its tokens presented at the stable
+      // address get the ordinary refusal that has an agent sign in again, never a revocation.
+      for (const refreshToken of [loopback.refreshToken, loopbackRotated.refresh_token])
+        await expect(
+          refreshAt(adopted, stable, "remote", { clientId: loopback.clientId, refreshToken }),
+        ).rejects.toMatchObject({ error: "invalid_grant" });
+      expect(revoked).toEqual([]);
+      expect(
+        await f.database
+          .selectFrom("agentConnections")
+          .select("revokedAt")
+          .where("revokedAt", "is not", null)
+          .execute(),
+      ).toEqual([]);
+
+      // A copy is still caught: the token whose successor the agent has since used, presented
+      // again, ends the connection as the person's Disconnect does.
+      await expect(
+        refreshAt(adopted, stable, "remote", {
+          clientId: remote.clientId,
+          refreshToken: rotated.refresh_token,
+        }),
+      ).rejects.toMatchObject({ error: "invalid_grant" });
+      expect(revoked).toHaveLength(1);
+    } finally {
+      adopted.close();
+    }
   });
 
   it("grants a refreshable connection for no scope, opensteer or offline_access", async () => {

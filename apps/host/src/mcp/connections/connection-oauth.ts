@@ -29,6 +29,7 @@ import {
 } from "@opensteer/protocol";
 import {
   createHash,
+  createHmac,
   randomBytes,
   randomInt,
   sign,
@@ -222,6 +223,12 @@ interface ConnectionOAuthOptions {
   readonly signingKey: KeyObject;
   readonly verificationKey: KeyObject;
   /**
+   * The secret a refresh's successor is derived from. It is the Opensteer's own, not this Host's
+   * (`refreshSuccessorKey`), so it moves with the Opensteer: a refresh retried on the computer
+   * Opensteer moved to, after its answer was lost on the one it left, gets the very same pair.
+   */
+  readonly refreshKey: Buffer;
+  /**
    * The public keys of the Host instances that ran this Deployment before it moved to this
    * computer: a client they registered keeps working, so its agent need not connect again.
    */
@@ -256,6 +263,14 @@ interface ConnectionOAuthOptions {
     get(): Promise<AgentDirectoryDocument | null>;
     current(): AgentDirectoryDocument | null;
   };
+}
+
+/**
+ * The refresh-successor secret, from the credential key: the Opensteer's key that travels in its
+ * sealed archive whenever it moves, never a Host's own signing key, which stays on its computer.
+ */
+export function refreshSuccessorKey(credentialKey: Buffer): Buffer {
+  return createHmac("sha256", credentialKey).update("opensteer/mcp-refresh-successor/v1").digest();
 }
 
 export class ConnectionOAuthRedirectError extends ConnectionOAuthError {
@@ -920,7 +935,8 @@ export class ConnectionOAuth {
   }
   /**
    * A refresh token for a new pair. The pair is derived from the token presented, so a retry of
-   * the same refresh, inside its short window, is given the very same pair again.
+   * the same refresh, inside its short window, is given the very same pair again, on whichever
+   * computer Opensteer is on by then.
    */
   async #refresh(origin: string, input: unknown, route?: AgentConnectionRoute) {
     const parsed = RefreshSchema.safeParse(input);
@@ -946,12 +962,10 @@ export class ConnectionOAuth {
     return tokenResponse(successor);
   }
   #successor(refreshToken: string) {
-    // Ed25519 signatures are deterministic: a keyed function of the token, known only here.
-    const seed = sign(
-      null,
-      Buffer.from(`opensteer-mcp-refresh-successor-v1.${refreshToken}`),
-      this.#options.signingKey,
-    );
+    // A keyed function of the token, known only to this Opensteer wherever it runs.
+    const seed = createHmac("sha256", this.#options.refreshKey)
+      .update(`opensteer-mcp-refresh-successor-v2.${refreshToken}`)
+      .digest();
     const part = (label: string) =>
       createHash("sha256").update(label).update(seed).digest("base64url");
     return issuedTokens(
