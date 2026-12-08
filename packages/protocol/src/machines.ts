@@ -193,6 +193,11 @@ export const MachineSummarySchema = z.object({
    * Runner has been gone past a grace. Absent on every other device.
    */
   lifecycle: z.literal("temporary").optional(),
+  /**
+   * Opensteer was restored from a backup, and this device is refused until its owner signs in on
+   * it again. Absent otherwise, and while it is connected.
+   */
+  signInRequired: z.literal(true).optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummarySchema>;
 

@@ -28,6 +28,7 @@ export const devicesCopy = {
   "devices.status.offline": "Offline · seen {time}",
   "devices.status.offlineNow": "Offline",
   "devices.status.needsUpdate": "Update Opensteer on {device}",
+  "devices.status.signInAgain": "Needs to sign in again",
   "devices.status.screenThrough": "iPhone Screen · through {device}",
   "devices.asleep.explain": "Its tabs and apps wait until it wakes. Agents can’t use it meanwhile.",
   "devices.temporary.badge": "Temporary",

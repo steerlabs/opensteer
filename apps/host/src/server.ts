@@ -1440,6 +1440,7 @@ export async function createHostServer(
         const live = dependencies.runners.identityForRunner(runner.id);
         return {
           updateRequired: runner.updateRequired,
+          signInRequired: runner.signInRequiredAt !== null,
           phoneUpdate: phoneUpdates.projection(runner.id, runner.connectionGeneration, !!live),
           allowedModules: runner.allowedModules,
           asleepSince: runner.revokedAt

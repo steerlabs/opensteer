@@ -131,6 +131,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     case .needsUpdate: "needs-update"
     case .profileMismatch: "profile-mismatch"
     case .protocolError: "protocol-error"
+    case .signInRequired: "sign-in-required"
     case .failed: "failed"
     }
   }

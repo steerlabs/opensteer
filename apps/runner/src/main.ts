@@ -150,6 +150,8 @@ export async function runRunnerDaemon(
      * than reconnecting, so a supervisor hears this once and forgets the slot.
      */
     readonly onRevoked?: () => void;
+    /** Opensteer was restored from a backup and waits for this computer's owner to sign in on it. */
+    readonly onSignInRequired?: () => void;
     /** Pushed by the Home when a task needs an action physically on this device. */
     readonly onDeviceAsk?: (
       ask: Extract<import("@opensteer/protocol").HostToRunnerMessage, { type: "host.device.ask" }>,
@@ -323,6 +325,7 @@ export async function runRunnerDaemon(
         options.onDisconnected?.();
       },
       ...(options.onRevoked ? { onRevoked: options.onRevoked } : {}),
+      ...(options.onSignInRequired ? { onSignInRequired: options.onSignInRequired } : {}),
       ...(options.onDeviceAsk ? { onDeviceAsk: options.onDeviceAsk } : {}),
       ...(options.onDeviceAskClear ? { onDeviceAskClear: options.onDeviceAskClear } : {}),
       pluginSync,

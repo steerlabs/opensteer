@@ -97,6 +97,7 @@ export class IphoneAppsController {
   readonly #bound = new Map<string, string>();
   #binding: string | null = null;
   #bindingAttempts = 0;
+  #signInRequired = false;
   #bindingRetry: ReturnType<typeof setTimeout> | null = null;
   #recheckedAt = "";
   #retargetChecked = -1;
@@ -1357,6 +1358,14 @@ export class IphoneAppsController {
     const online = snapshot.connection === "online";
     if (online && !this.#online) this.#connection += 1;
     this.#online = online;
+    // After a restore the Home waits for this phone to bind a session again: try afresh.
+    const signInRequired = snapshot.issue === "sign-in-required";
+    if (signInRequired && !this.#signInRequired && snapshot.enrollment !== null) {
+      this.#bound.delete(snapshot.enrollment.deploymentId);
+      this.#binding = null;
+      this.#bindingAttempts = 0;
+    }
+    this.#signInRequired = signInRequired;
     const durableRemoval = snapshot.removedFrom;
     if (durableRemoval && this.#removedFrom?.deploymentId !== durableRemoval.deploymentId) {
       this.#removedFrom = durableRemoval;
@@ -1728,6 +1737,7 @@ function issueFailure(issue: IphoneAppsIssue): IphoneAddFailure {
     case "enrollment-refused":
     case "protocol-error":
     case "removed":
+    case "sign-in-required":
       return { kind: "failed" };
   }
 }

@@ -54,6 +54,8 @@ export function entryGate(snapshot: DeploymentAccessSnapshot): EntryGate | null 
     if (main.here === "unlinked" && (main.elsewhere || main.restore))
       return { kind: "add-this-mac", replacing: true };
     if (snapshot.selectedDeploymentId !== null) return null;
+    // Already one of its devices (its main computer until Opensteer moved away): never asked again.
+    if (main.here === "none" && main.joined === true && !main.restore) return null;
     if (main.here === "none" && (main.elsewhere || main.restore))
       return { kind: "add-this-mac", replacing: false };
     if (

@@ -1795,6 +1795,18 @@ describe("which entry screen stands in front", () => {
     ).toBeNull();
   });
 
+  it("never asks a Mac that was the main computer until Opensteer moved away to be added again", () => {
+    const elsewhere = { deploymentId: createId("deployment"), name: "Office Mac" };
+    const moved = { elsewhere, here: "none", hereName: null };
+    expect(entryGate(snapshot({ account: signedIn, mainComputer: main(moved) }))).toEqual({
+      kind: "add-this-mac",
+      replacing: false,
+    });
+    expect(
+      entryGate(snapshot({ account: signedIn, mainComputer: main({ ...moved, joined: true }) })),
+    ).toBeNull();
+  });
+
   it("waits for the account's list before offering anything to a signed-in Mac with nothing on it", () => {
     expect(
       entryGate(

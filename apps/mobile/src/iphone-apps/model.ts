@@ -267,6 +267,8 @@ export function iphoneStatusLine(
         text: `This ${noun} couldn't be added. Remove it from Devices on another device, then add it again.`,
         tone: "amber",
       };
+    case "sign-in-required":
+      return { text: `Sign in again to keep using this ${noun} with Opensteer.`, tone: "amber" };
     case "enrollment-expired":
     case "enrollment-refused":
     case "failed":

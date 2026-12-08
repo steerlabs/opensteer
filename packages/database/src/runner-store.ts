@@ -102,6 +102,8 @@ export interface RunnerConnectionRecord extends RunnerAuthenticationRecord {
 export interface RunnerInventoryRecord {
   readonly deviceProfile: RunnerDeviceProfile | null;
   readonly updateRequired: "agent-phone-outdated" | "runner-outdated" | null;
+  /** Set by a restore: refused until its owner signs in on it again (`bindDeviceSession`). */
+  readonly signInRequiredAt: Date | null;
   readonly accessPolicy: MachineAccessPolicy;
   readonly accessPolicyRevision: number;
   readonly facts?: DeviceFacts;
@@ -845,6 +847,7 @@ export async function listRunners(
       "ownerUserId",
       "publicKeyFingerprint",
       "revokedAt",
+      "signInRequiredAt",
     ])
     .where((expression) =>
       expression.or([

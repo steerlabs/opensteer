@@ -718,8 +718,10 @@ async function signInAgainAfterRestore(
       await transaction
         .updateTable("runners")
         .set({
-          // What a connection was handed under the old generation is stale.
-          connectionGeneration: sql`connection_generation + 1`,
+          // What a connection was handed under the old generation is stale. A device may have
+          // connected many times since the backup and keeps the last generation it saw, which it
+          // refuses to go back from: the restore jumps past any it could have seen, to the time.
+          connectionGeneration: sql`greatest(connection_generation + 1, ${now.getTime()}::bigint)`,
           signInRequiredAt: now,
           updatedAt: now,
         })

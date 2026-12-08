@@ -1,5 +1,11 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { createId, runTerminationUnprovenCode, type AuthSessionId } from "@opensteer/core";
+import {
+  createId,
+  runTerminationUnprovenCode,
+  type AuthSessionId,
+  type EnvironmentId,
+  type RunnerId,
+} from "@opensteer/core";
 import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
@@ -8,7 +14,7 @@ import { createDatabase } from "./connection.js";
 import { completeDeploymentAdoption } from "./deployment-adoption.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
-import { threadPathLinks } from "./store-primitives.js";
+import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import {
   describeStore,
   testMessagingRunnerId,
@@ -22,7 +28,12 @@ import {
 async function adopt(
   f: StoreFixture,
   kind: "change" | "restore",
-  options: { readonly archiveCreatedAt?: Date; readonly now?: Date } = {},
+  options: {
+    readonly archiveCreatedAt?: Date;
+    readonly now?: Date;
+    /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
+    readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
+  } = {},
 ) {
   await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
     f.database,
@@ -52,8 +63,9 @@ async function adopt(
           hostInstanceId: createId("hostInstance"),
           canonicalOrigin: "http://target.example.invalid:4310",
           deploymentShape: { kind: "personal" },
-          environmentId: createId("environment"),
+          environmentId: options.promote?.environmentId ?? createId("environment"),
         },
+        ...(options.promote ? { promoteRunnerId: options.promote.runnerId } : {}),
         links: threadPathLinks,
       },
       options.now ?? new Date(),
@@ -101,6 +113,7 @@ async function session(f: StoreFixture, userId: string) {
 async function ownersDevice(f: StoreFixture, userId: string) {
   const keys = generateKeyPairSync("ed25519");
   const runnerId = createId("runner");
+  const environmentId = createId("environment");
   const publicKeyPem = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
   const id = `ren_${randomUUID()}`;
   await f.store.createRunnerEnrollment({
@@ -116,8 +129,7 @@ async function ownersDevice(f: StoreFixture, userId: string) {
     preparedIdentity: { runnerId, publicKeyPem },
   });
   const descriptor = testRunnerDescriptor({
-    environmentId: createId("environment"),
-    modules: { integrations: { platform: "darwin" } },
+    environmentId,
     name: "Laptop",
     runnerId,
     runnerKind: "local",
@@ -133,8 +145,10 @@ async function ownersDevice(f: StoreFixture, userId: string) {
   ).id;
   return {
     runnerId,
+    environmentId,
     descriptor,
-    bind: (sessionId: AuthSessionId) => {
+    /** Signed with the device's own key, or with `key` when it no longer has that one. */
+    bind: (sessionId: AuthSessionId, key = keys.privateKey) => {
       const issuedAt = new Date().toISOString();
       return f.store.bindDeviceSession({
         machineId: runnerId,
@@ -142,7 +156,7 @@ async function ownersDevice(f: StoreFixture, userId: string) {
         userId: userId as never,
         proof: {
           issuedAt,
-          signature: createDeviceSessionBindingSignature(keys.privateKey, {
+          signature: createDeviceSessionBindingSignature(key, {
             deploymentId,
             runnerId,
             sessionId,
@@ -152,6 +166,51 @@ async function ownersDevice(f: StoreFixture, userId: string) {
       });
     },
   };
+}
+
+/**
+ * The fixture's main computer, holding the grant and a key the way a Mac's Home enrolls its own
+ * Runner (the fixture seeds it with the agents module and a placeholder key).
+ */
+async function mainComputer(f: StoreFixture) {
+  const runner = await f.database
+    .selectFrom("runners")
+    .select("id")
+    .where("kind", "=", "main")
+    .where("ownerKind", "=", "deployment")
+    .executeTakeFirstOrThrow();
+  const publicKeyPem = generateKeyPairSync("ed25519")
+    .publicKey.export({ format: "pem", type: "spki" })
+    .toString();
+  await f.database
+    .updateTable("runners")
+    .set({ allowedModules: jsonValue(personalComputerGrant), publicKeyPem })
+    .where("id", "=", runner.id)
+    .execute();
+  const environment = await f.database
+    .selectFrom("executionEnvironments")
+    .select("id")
+    .where("runnerId", "=", runner.id)
+    .executeTakeFirstOrThrow();
+  return { runnerId: runner.id, environmentId: environment.id, publicKeyPem };
+}
+
+/** The Runner's own device row: its id, owner, switches and allowed list. */
+function selfDevice(f: StoreFixture, runnerId: RunnerId) {
+  return f.database
+    .selectFrom("devices")
+    .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+    .select([
+      "devices.id",
+      "devices.kind",
+      "devices.ownerKind",
+      "devices.ownerUserId",
+      "devices.accessPolicy",
+      "devices.removedAt",
+    ])
+    .where("deviceDrivers.runnerId", "=", runnerId)
+    .where("deviceDrivers.role", "=", "self")
+    .executeTakeFirstOrThrow();
 }
 
 describeStore("adopting a Deployment", (test) => {
@@ -521,6 +580,151 @@ describeStore("adopting a Deployment", (test) => {
       await device.bind(await session(f, task.userId));
       await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
     });
+
+  test("after a change, the old main computer connects as the same device, with its own key, switches and allowed list", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-former-main");
+    const main = await mainComputer(f);
+    const before = await selfDevice(f, main.runnerId);
+
+    const report = await adopt(f, "change");
+
+    expect(report.formerMainRunnerIds).toEqual([main.runnerId]);
+    // The Mac app connects it as a device of this Opensteer with the identity it already has.
+    await expect(
+      f.store.authenticateRunnerConnection(
+        testRunnerDescriptor({
+          environmentId: main.environmentId,
+          name: "Hosting computer",
+          runnerId: main.runnerId,
+          runnerKind: "local",
+        }),
+      ),
+    ).resolves.toMatchObject({ runnerId: main.runnerId, publicKeyPem: main.publicKeyPem });
+    expect(
+      await f.database
+        .selectFrom("runners")
+        .select(["kind", "ownerKind", "ownerUserId", "revokedAt", "allowedModules"])
+        .where("id", "=", main.runnerId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      kind: "local",
+      ownerKind: "user",
+      ownerUserId: task.userId,
+      revokedAt: null,
+      allowedModules: personalComputerGrant,
+    });
+    expect(await selfDevice(f, main.runnerId)).toEqual({
+      ...before,
+      ownerKind: "user",
+      ownerUserId: task.userId,
+      kind: expect.any(String),
+    });
+  });
+
+  test("a change onto a device leaves that Mac once, as the main computer", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-promote");
+    await f.enablePersonalRemoteAccess();
+    const device = await ownersDevice(f, task.userId);
+    const deviceRow = await selfDevice(f, device.runnerId);
+
+    const report = await adopt(f, "change", {
+      promote: { runnerId: device.runnerId, environmentId: device.environmentId },
+    });
+
+    expect(report.promotedRunnerId).toBe(device.runnerId);
+    await expect(
+      f.store.authenticateRunnerConnection({ ...device.descriptor, runnerKind: "main" }),
+    ).resolves.toMatchObject({ runnerId: device.runnerId, runnerKind: "main" });
+    // One Runner and one device for that Mac, with the same device id, and no second
+    // main computer waiting to enroll.
+    expect(
+      await f.database
+        .selectFrom("runners")
+        .select("id")
+        .where("kind", "=", "main")
+        .where("revokedAt", "is", null)
+        .execute(),
+    ).toEqual([{ id: device.runnerId }]);
+    expect(await selfDevice(f, device.runnerId)).toMatchObject({
+      id: deviceRow.id,
+      ownerKind: "deployment",
+      removedAt: null,
+    });
+    expect(
+      await f.database
+        .selectFrom("runnerEnrollments")
+        .select("id")
+        .where("runnerKind", "=", "main")
+        .where("consumedAt", "is", null)
+        .where("expiresAt", ">", new Date())
+        .execute(),
+    ).toEqual([]);
+  });
+
+  test("after a restore, a device removed after the backup cannot come back by itself", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-removed-device");
+    await f.enablePersonalRemoteAccess();
+    // Removed before the backup: the backup knows, and nothing brings it back.
+    const removedBefore = await ownersDevice(f, task.userId);
+    await f.store.revokeRunner(removedBefore.runnerId, task.userId as never);
+    // Removed after the backup: the backup does not know, but removing it erased its key on
+    // that Mac, so all it has is a new one.
+    const removedAfter = await ownersDevice(f, task.userId);
+
+    await adopt(f, "restore");
+
+    const signedIn = await session(f, task.userId);
+    await expect(removedBefore.bind(signedIn)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      f.store.authenticateRunnerConnection(removedBefore.descriptor),
+    ).rejects.toMatchObject({ reason: "runner-identity-revoked" });
+    await expect(
+      removedAfter.bind(signedIn, generateKeyPairSync("ed25519").privateKey),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      f.store.authenticateRunnerConnection(removedAfter.descriptor),
+    ).rejects.toMatchObject({ reason: "runner-sign-in-required" });
+    // What its owner's Devices list reads: it needs to sign in again.
+    expect(
+      await f.store.listRunners({
+        ownerId: task.userId as never,
+        ids: [removedAfter.runnerId],
+        includeDeployment: false,
+        limit: 1,
+      }),
+    ).toMatchObject({ runners: [{ signInRequiredAt: expect.any(Date) }] });
+  });
+
+  test("after a restore, a device's saved connection generation is never ahead of the Home's", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-restore-generation");
+    await f.enablePersonalRemoteAccess();
+    const device = await ownersDevice(f, task.userId);
+    const backedUp = await f.store.authenticateRunnerConnection(device.descriptor);
+    // After the backup, the device connected many more times and keeps the last generation.
+    let seen = backedUp.connectionGeneration;
+    for (let attempt = 0; attempt < 3; attempt += 1)
+      seen = (await f.store.authenticateRunnerConnection(device.descriptor)).connectionGeneration;
+    await f.database
+      .updateTable("runners")
+      .set({ connectionGeneration: backedUp.connectionGeneration })
+      .where("id", "=", device.runnerId)
+      .execute();
+
+    await adopt(f, "restore");
+    await device.bind(await session(f, task.userId));
+
+    expect(
+      (await f.store.authenticateRunnerConnection(device.descriptor)).connectionGeneration,
+    ).toBeGreaterThan(seen);
+  });
 
   test("the new computer issues its own messaging service: the old one and its enrollment retire", async ({
     storeFixture: f,

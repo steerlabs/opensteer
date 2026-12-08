@@ -108,7 +108,7 @@ export function DeviceSignInScreen({
       description={
         confirming
           ? `Waiting for ${name} to confirm this Mac is still a device.`
-          : `This Mac is still one of your devices in ${name}.`
+          : "Sign in again to keep using this Mac with Opensteer."
       }
       titleId="device-sign-in-title"
     >
@@ -171,7 +171,7 @@ export function DeviceSignInScreen({
               .finally(() => setPending(false));
           }}
         >
-          {pending ? "Signing in…" : "Sign in again"}
+          {pending ? "Signing in…" : "Sign in"}
         </button>
       ) : null}
       <button className="btn btn--ghost" type="button" onClick={onChoose}>

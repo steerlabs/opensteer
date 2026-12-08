@@ -1198,6 +1198,11 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
   elsewhere: z
     .strictObject({ deploymentId: DeploymentIdSchema.nullable(), name: z.string().min(1).max(200) })
     .nullable(),
+  /**
+   * This Mac is already a device of the account's Opensteer `elsewhere` (it was its main computer
+   * until Opensteer moved away, or it was added before), so it is never asked to be added again.
+   */
+  joined: z.boolean().optional(),
   /** Whether the account's list was read for the account signed in now. */
   accountKnown: z.boolean(),
   /** Whether this Mac has a network. */

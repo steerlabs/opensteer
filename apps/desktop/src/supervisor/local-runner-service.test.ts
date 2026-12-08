@@ -54,6 +54,7 @@ import {
   type DesktopLocalRunnerTargetAuthority,
 } from "./local-runner-authority.js";
 import {
+  hostFollows,
   LocalRunnerService,
   type LocalRunnerServiceDependencies,
   type UtilityProcessLike,
@@ -1121,6 +1122,232 @@ describe("LocalRunnerService", () => {
       await running.service.shutdown();
       running.service.dispose();
     }
+  });
+
+  it("after a restore, binds a new session with its own key by itself while the account is signed in here", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://restored.opensteer.test");
+    const cleared: string[] = [];
+    const fresh = (): FakeSession => ({
+      id: createId("authSession"),
+      deviceId: null,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    let session = fresh();
+    const running = fixture(config, targets, undefined, undefined, {
+      // A session cleared here is a new one the next time: the account signs this Mac in again.
+      clearDeploymentSession: async (id) => {
+        cleared.push(id);
+        session = fresh();
+      },
+      currentSession: async () => session,
+    });
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    const runnerId = readTestIdentity(child.dataDirectory)!.runnerId;
+    await running.service.bindDeviceSession(target.deploymentId);
+    try {
+      // The Mac's old session ended with the restore: the confirmation it starts is answered by
+      // the Host keeping this device but wanting a new sign-in.
+      const ending = running.service.sessionLost(target.deploymentId);
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+      await ending;
+      await eventually(() => running.children.length === 2);
+      const confirming = childAt(running.children, 1);
+      confirming.emit("message", { type: "runner.worker.sign-in-required" });
+      confirming.emit("message", { type: "runner.worker.sign-in-required" });
+      await eventually(() => running.host.binds.length === 2);
+      expect(running.host.binds[1]).toMatchObject({ machineId: runnerId });
+      expect(cleared).toContain(target.deploymentId);
+      await eventually(
+        async () =>
+          (await running.service.status(target.deploymentId)).membership?.sessionState === "ready",
+      );
+      await expect(
+        running.service.assertSessionAllowed(target.deploymentId),
+      ).resolves.toBeUndefined();
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("after a restore, asks to sign in again when nothing is signed in here, and never for a removed Mac", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://restored-signed-out.opensteer.test");
+    const removed = targets.add("https://restored-removed.opensteer.test");
+    const running = fixture(config, targets, undefined, undefined, {
+      currentSession: async () => null,
+    });
+    try {
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      child.emit("message", { type: "runner.worker.sign-in-required" });
+      await eventually(
+        async () =>
+          (await running.service.status(target.deploymentId)).membership?.sessionState ===
+          "sign-in-again",
+      );
+      expect(running.host.binds).toEqual([]);
+
+      // Removal reached this Mac: it erased its key and left, so nothing signs it in again.
+      const removing = running.service.start(startInput(removed.deploymentId));
+      await eventually(() => running.children.length === 2);
+      const gone = childAt(running.children, 1);
+      connect(gone);
+      await removing;
+      gone.emit("message", { type: "runner.worker.revoked" });
+      await eventually(
+        async () =>
+          (await running.service.status(removed.deploymentId)).membership?.state === "removed",
+      );
+      gone.emit("message", { type: "runner.worker.sign-in-required" });
+      await eventually(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return (await running.service.status(removed.deploymentId)).membership?.state === "removed";
+      });
+      expect(running.host.binds).toEqual([]);
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("carries on as the same device of an Opensteer that moved away from this Mac", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://moved.opensteer.test");
+    // The old Home's own Runner, in the copy set aside when Opensteer moved.
+    const movedRunner = path.join(directory, "moved", "runner");
+    await mkdir(movedRunner, { recursive: true });
+    writeTestIdentity(movedRunner, true);
+    const former = readTestIdentity(movedRunner)!;
+    const running = fixture(config, targets);
+    try {
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: movedRunner,
+        runnerName: "Studio Mac",
+      });
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      // Its own identity, enrolled already: no enrollment and no new key.
+      expect(readTestIdentity(child.dataDirectory)).toEqual(former);
+      expect(child.environment).not.toHaveProperty("OPENSTEER_ENROLLMENT_TOKEN");
+      connect(child);
+      expect([...(await running.service.joinedDeploymentIds())]).toEqual([target.deploymentId]);
+      await eventually(
+        async () => (await running.service.status(target.deploymentId)).runner.state === "running",
+      );
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
+        state: "active",
+        runnerId: former.runnerId,
+        sessionState: "ready",
+      });
+      // Copied, never moved: the copy set aside keeps it too. Asking again changes nothing.
+      expect(readTestIdentity(movedRunner)).toEqual(former);
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: movedRunner,
+        runnerName: "Studio Mac",
+      });
+      expect(running.children).toHaveLength(1);
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("ends a device membership without erasing anything once a Change makes this Mac the main computer", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://promoted.opensteer.test");
+    const running = fixture(config, targets);
+    try {
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      const runnerId = readTestIdentity(child.dataDirectory)!.runnerId;
+      await running.service.becameMain(target.deploymentId, createId("runner"));
+      expect([...(await running.service.joinedDeploymentIds())]).toEqual([target.deploymentId]);
+
+      const ending = running.service.becameMain(target.deploymentId, runnerId);
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+      await ending;
+      expect([...(await running.service.joinedDeploymentIds())]).toEqual([]);
+      expect(readTestIdentity(`${child.dataDirectory}.main-${runnerId}`)?.runnerId).toBe(runnerId);
+      // Nothing finds that identity again and calls this Mac a device of its own Opensteer.
+      await running.service.accountSignOutPreview();
+      expect(
+        (await readMemberships(path.join(directory, "runner", "desktop-runner.json"))).runners,
+      ).toEqual({});
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("follows the account's Opensteer to its new Host, and keeps one added by address pinned", async () => {
+    const pinned = mutableTargetAuthority();
+    const before = pinned.add("https://old.opensteer.test");
+    const moved = mutableTargetAuthority().add("https://new.opensteer.test");
+    const account = {
+      kind: "account",
+      issuer: "https://accounts.opensteer.test",
+      subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+    } as const satisfies DeploymentConnectionSource;
+    const after = {
+      ...moved,
+      deploymentId: before.deploymentId,
+      authority: signTestDiscoveryEnvelope(
+        { ...moved.authority.document, deploymentId: before.deploymentId },
+        testHostAuthorityKeys(),
+      ),
+    };
+    const membership = { hostAuthority: before.authority, provenance: account };
+    expect(hostFollows(membership, { ...before, source: account })).toBe(true);
+    expect(hostFollows(membership, { ...after, source: account })).toBe(true);
+    expect(
+      hostFollows(membership, {
+        ...after,
+        source: {
+          ...account,
+          subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      hostFollows(
+        { hostAuthority: before.authority, provenance: { kind: "manual" } },
+        { ...after, source: { kind: "manual" } },
+      ),
+    ).toBe(false);
+    expect(hostFollows(membership, { ...moved, source: account })).toBe(false);
   });
 
   it("records at startup a session the Host already bound, without a window and without binding again", async () => {

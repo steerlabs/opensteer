@@ -170,11 +170,16 @@ class RunnerIdentityRevokedError extends Error {
 
 /** The Host said no while connecting. Whether that is final is in the close. */
 class HostRefusedError extends Error {
-  constructor(message: string) {
+  readonly reason: string | undefined;
+  constructor(message: string, reason: string | undefined) {
     super(message);
     this.name = "HostRefusedError";
+    this.reason = reason;
   }
 }
+
+/** Opensteer was restored from a backup: its owner signs in on this computer again first. */
+const signInRequiredReason = "runner-sign-in-required";
 
 interface InboundFrame {
   readonly buffer: Buffer;
@@ -331,6 +336,11 @@ export interface ReconnectingHostConnectionOptions {
   readonly onDisconnected?: () => Promise<void> | void;
   /** Called once, instead of reconnecting, when the Host revokes this identity. */
   readonly onRevoked?: () => Promise<void> | void;
+  /**
+   * Called on each refusal that waits for this computer's owner to sign in on it again (after a
+   * restore). The Runner keeps trying; it is let in once a session is bound with its key.
+   */
+  readonly onSignInRequired?: () => Promise<void> | void;
   /** Called when the Home pushes an active device-bound ask to this computer. */
   readonly onDeviceAsk?: (ask: HostDeviceAsk) => void;
   /** Called when a previously pushed device-bound ask settles or is cancelled. */
@@ -380,6 +390,7 @@ export class ReconnectingHostConnection {
   readonly #onConnected: ReconnectingHostConnectionOptions["onConnected"];
   readonly #onDisconnected: ReconnectingHostConnectionOptions["onDisconnected"];
   readonly #onRevoked: ReconnectingHostConnectionOptions["onRevoked"];
+  readonly #onSignInRequired: ReconnectingHostConnectionOptions["onSignInRequired"];
   readonly #onDeviceAsk: ReconnectingHostConnectionOptions["onDeviceAsk"];
   readonly #onDeviceAskClear: ReconnectingHostConnectionOptions["onDeviceAskClear"];
   #lastReportedDeviceFacts: DeviceFacts | undefined;
@@ -504,6 +515,7 @@ export class ReconnectingHostConnection {
     this.#onConnected = options.onConnected;
     this.#onDisconnected = options.onDisconnected;
     this.#onRevoked = options.onRevoked;
+    this.#onSignInRequired = options.onSignInRequired;
     this.#onDeviceAsk = options.onDeviceAsk;
     this.#onDeviceAskClear = options.onDeviceAskClear;
     this.#runtimeVersion = options.runtimeVersion;
@@ -569,6 +581,12 @@ export class ReconnectingHostConnection {
           await this.#onRevoked?.();
           return;
         }
+        if (error instanceof HostRefusedError && error.reason === signInRequiredReason)
+          await Promise.resolve(this.#onSignInRequired?.()).catch((cause: unknown) =>
+            this.#logger.error("Asking for this computer's sign-in failed", {
+              error: safeErrorMessage(cause),
+            }),
+          );
         if (!this.#reconnectForEngines && !this.#wakeReconnect) {
           failures += 1;
           // Without a credential no amount of retrying can succeed, so say once
@@ -933,7 +951,10 @@ export class ReconnectingHostConnection {
           runnerId: this.#identity.runnerId,
         });
       }
-      throw new HostRefusedError(`Host rejected Runner authentication: ${response.error.message}`);
+      throw new HostRefusedError(
+        `Host rejected Runner authentication: ${response.error.message}`,
+        response.error.reason,
+      );
     }
     if (response.type !== "host.welcome") {
       throw new Error("Host sent an invalid Runner authentication response");
