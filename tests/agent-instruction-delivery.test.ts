@@ -38,7 +38,8 @@ describe("agent instruction delivery", () => {
   it.each(["claude", "codex", "cursor", "opencode", "pi"])(
     "%s consumes the Run platform guide",
     (engine) => {
-      expect(source(`packages/harness-${engine}/src/${engine}-driver.ts`)).toContain(
+      const module = engine === "opencode" ? "configuration" : `${engine}-driver`;
+      expect(source(`packages/harness-${engine}/src/${module}.ts`)).toContain(
         "context.platformGuide",
       );
     },

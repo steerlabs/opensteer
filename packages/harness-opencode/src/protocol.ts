@@ -1,253 +1,282 @@
-import { OpensteerError } from "@opensteer/core";
 import { z } from "zod";
+import { OpencodeProtocolError } from "./failures.js";
 
-/**
- * The few OpenCode v1 shapes this driver consumes, written out rather than
- * imported from `@opencode-ai/sdk`: the SDK ships one generated union per API
- * surface and the driver reads a dozen fields of it, so a hand-written schema
- * is both smaller and the place a wire change is caught. Every object is loose,
- * because a provider adding a field is not this driver's failure.
- *
- * All of it was read off the running 1.18.31 server — its own OpenAPI document
- * at `GET /doc` plus live traffic — not from documentation.
- */
+export const dictionary = z.record(z.string(), z.unknown());
+const id = z.string().min(1);
+const session = z.looseObject({ sessionID: id });
+const message = session.extend({ assistantMessageID: id });
+const block = message.extend({ ordinal: z.number().int().nonnegative() });
+const call = message.extend({ id });
+const outcome = z.enum(["succeeded", "failed", "interrupted"]);
 
-export function opencodeProtocolError(
-  message: string,
-  options: { readonly cause?: unknown; readonly details?: Readonly<Record<string, unknown>> } = {},
-): OpensteerError {
-  return new OpensteerError({
-    ...(options.cause === undefined ? {} : { cause: options.cause }),
-    code: "harness_error",
-    ...(options.details === undefined ? {} : { details: options.details }),
-    message,
-  });
-}
-
-export function parseOpencode<T>(schema: z.ZodType<T>, value: unknown, label: string): T {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    throw opencodeProtocolError(`OpenCode ${label} did not match the expected shape`, {
-      details: { issues: parsed.error.issues.slice(0, 8) },
-    });
-  }
-  return parsed.data;
-}
-
-export const OpencodeHealthSchema = z.looseObject({
-  healthy: z.boolean().optional(),
-  version: z.string().min(1).max(255),
+export const structuredError = z.looseObject({
+  type: z.string(),
+  message: z.string(),
+  status: z.number().optional(),
+  retryAfterMs: z.number().optional(),
 });
+export type StructuredError = z.infer<typeof structuredError>;
 
-/**
- * `variants` is the reasoning-effort knob, keyed by effort name
- * (opencode-facts §5). `capabilities.input.image` is what OpenCode itself
- * decides image support by: `GET /provider` serves its own model shape, built
- * from the models.dev row's `modalities.input`, not the row itself (1.18.31
- * `provider/provider.ts` `fromModelsDevModel`). A model that arrives without
- * it has declared nothing.
- */
-export const OpencodeModelSchema = z.looseObject({
-  capabilities: z
-    .looseObject({
-      input: z.looseObject({ image: z.boolean().optional() }).optional(),
-    })
-    .optional(),
-  id: z.string().min(1).max(255),
-  limit: z
-    .looseObject({
-      context: z.number().int().positive().optional(),
-      output: z.number().int().positive().optional(),
-    })
-    .optional(),
-  name: z.string().max(255).optional(),
-  variants: z.record(z.string(), z.unknown()).optional(),
-});
-
-export const OpencodeProviderSchema = z.looseObject({
-  id: z.string().min(1).max(255),
-  models: z.record(z.string(), OpencodeModelSchema),
-  name: z.string().max(255).optional(),
-});
-
-export const OpencodeProvidersSchema = z.looseObject({
-  all: z.array(OpencodeProviderSchema).max(4_096),
-  connected: z.array(z.string()).max(4_096).default([]),
-  default: z.record(z.string(), z.string()).default({}),
-});
-
-export const OpencodeSessionSchema = z.looseObject({
-  permission: z
-    .array(
-      z.object({
-        permission: z.string(),
-        pattern: z.string(),
-        action: z.enum(["allow", "ask", "deny"]),
-      }),
-    )
-    .optional(),
-  directory: z.string().optional(),
-  id: z.string().min(1).max(255),
-  /** Set on a subagent's child session: the session whose `task` call started it. */
-  parentID: z.string().min(1).max(255).optional(),
-  title: z.string().max(2_000).optional(),
-});
-
-/** `session.created` and `session.updated`. */
-export const OpencodeSessionEventSchema = z.looseObject({
-  info: OpencodeSessionSchema,
-});
-
-/** `permission.replied`, `question.replied` and `question.rejected`: an ask was settled. */
-export const OpencodeAskSettledSchema = z.looseObject({
-  requestID: z.string().min(1).max(255),
-  sessionID: z.string().min(1).max(255),
-});
-
-/**
- * One pending permission ask. `patterns` is the concrete resource (the exact
- * bash command, the file path); `metadata` carries `{command}` for bash and
- * `{filepath, diff}` for an edit or write; `always` is the glob an "always"
- * answer would save, which this driver never sends.
- */
-export const OpencodePermissionRequestSchema = z.looseObject({
-  always: z.array(z.string()).max(256).default([]),
-  id: z.string().min(1).max(255),
-  metadata: z.record(z.string(), z.unknown()).default({}),
-  patterns: z.array(z.string()).max(256).default([]),
-  permission: z.string().min(1).max(255),
-  sessionID: z.string().min(1).max(255),
-  tool: z.looseObject({ callID: z.string().max(255), messageID: z.string().max(255) }).optional(),
-});
-
-export const OpencodeQuestionOptionSchema = z.looseObject({
-  description: z.string().max(2_000).optional(),
-  label: z.string().min(1).max(500),
-});
-
-export const OpencodeQuestionInfoSchema = z.looseObject({
-  /** Whether the person may type their own answer; OpenCode's default is yes. */
-  custom: z.boolean().optional(),
-  header: z.string().max(255).optional(),
-  multiple: z.boolean().optional(),
-  options: z.array(OpencodeQuestionOptionSchema).max(32).default([]),
-  question: z.string().min(1).max(20_000),
-});
-
-export const OpencodeQuestionRequestSchema = z.looseObject({
-  id: z.string().min(1).max(255),
-  questions: z.array(OpencodeQuestionInfoSchema).min(1).max(8),
-  sessionID: z.string().min(1).max(255),
-  tool: z.looseObject({ callID: z.string().max(255), messageID: z.string().max(255) }).optional(),
-});
-
-const OpencodeTokensSchema = z.looseObject({
-  cache: z.looseObject({ read: z.number(), write: z.number() }).optional(),
+export const tokens = z.looseObject({
   input: z.number(),
   output: z.number(),
-  reasoning: z.number().optional(),
+  reasoning: z.number(),
+  cache: z.looseObject({ read: z.number(), write: z.number() }),
+});
+export type Tokens = z.infer<typeof tokens>;
+
+export const modelRef = z.looseObject({ providerID: id, id, variant: z.string().optional() });
+export type ModelRef = z.infer<typeof modelRef>;
+
+export const modelInfo = modelRef.extend({
+  name: z.string().optional(),
+  family: z.string().optional(),
+  enabled: z.boolean().optional(),
+  status: z.string().optional(),
+  time: z.looseObject({ released: z.number().optional() }).optional(),
+  variants: z.array(z.looseObject({ id })).optional(),
+  capabilities: z.looseObject({ input: z.array(z.string()).optional() }).optional(),
+  limit: z
+    .looseObject({ context: z.number().optional(), output: z.number().optional() })
+    .optional(),
+});
+export type ModelInfo = z.infer<typeof modelInfo>;
+
+export const credential = z.looseObject({
+  id,
+  integrationID: id,
+  active: z.boolean(),
+  value: z.looseObject({ type: z.string(), key: z.string().optional() }),
 });
 
-/**
- * Every error OpenCode puts on an assistant message or on `session.error`.
- * `APIError.data.statusCode` is the only marker an exhausted plan has: verified
- * live against a provider endpoint answering 429, which OpenCode retried five
- * times and then reported as `{name:"APIError", data:{statusCode:429,
- * isRetryable:true, responseHeaders, responseBody}}`.
- */
-export const OpencodeErrorSchema = z.looseObject({
-  data: z
-    .looseObject({
-      isRetryable: z.boolean().optional(),
-      message: z.string().max(20_000).optional(),
-      statusCode: z.number().optional(),
-    })
-    .default({}),
-  name: z.string().max(255),
+export const permissionRule = z.looseObject({
+  action: z.string(),
+  resource: z.string(),
+  effect: z.enum(["allow", "deny", "ask"]),
 });
 
-export const OpencodeMessageInfoSchema = z.looseObject({
-  cost: z.number().optional(),
-  error: OpencodeErrorSchema.nullish(),
-  finish: z.string().max(255).optional(),
-  id: z.string().min(1).max(255),
-  modelID: z.string().max(255).optional(),
-  providerID: z.string().max(255).optional(),
-  role: z.string().max(64),
-  sessionID: z.string().min(1).max(255),
-  tokens: OpencodeTokensSchema.optional(),
+export const sessionInfo = z.looseObject({
+  id,
+  parentID: id.optional(),
+  model: modelRef.optional(),
+  permissions: z.array(permissionRule).optional(),
+  outcome: outcome.optional(),
 });
 
-const OpencodeToolStateSchema = z.looseObject({
-  error: z.string().optional(),
-  input: z.unknown().optional(),
-  /**
-   * Each tool's own shape, read only where a field is known: a `task` call's
-   * running state names its child session, `{sessionId, model}`.
-   */
-  metadata: z.unknown().optional(),
-  output: z.string().optional(),
-  status: z.string().max(64),
-  title: z.unknown().optional(),
+export const permissionRequest = session.extend({
+  id,
+  action: id,
+  resources: z.array(z.string()),
+  metadata: dictionary.optional(),
+  source: z
+    .looseObject({ type: z.string(), messageID: id.optional(), id: id.optional() })
+    .optional(),
 });
+export type PermissionRequest = z.infer<typeof permissionRequest>;
 
-/**
- * A part snapshot. The stream sends an empty snapshot first, then
- * `message.part.delta` events keyed by `partID`, then the finished snapshot
- * carrying `time.end` — so the part's type is known before its first delta.
- */
-export const OpencodePartSchema = z.looseObject({
-  callID: z.string().max(255).optional(),
-  cost: z.number().optional(),
-  id: z.string().min(1).max(255),
-  messageID: z.string().min(1).max(255),
-  reason: z.string().max(255).optional(),
-  sessionID: z.string().min(1).max(255),
-  state: OpencodeToolStateSchema.optional(),
+const formField = z.looseObject({
+  key: id,
+  title: z.string().optional(),
+  description: z.string().optional(),
+  type: z.string(),
+  options: z
+    .array(
+      z.looseObject({ value: z.string(), label: z.string(), description: z.string().optional() }),
+    )
+    .optional(),
+  custom: z.boolean().optional(),
+});
+export const form = session.extend({
+  id,
+  title: z.string(),
+  fields: z.array(formField),
+  metadata: dictionary.optional(),
+});
+export type OpencodeForm = z.infer<typeof form>;
+
+export const job = session.extend({
+  id,
+  kind: id,
+  status: id,
+  title: z.string().optional(),
+  time: z.looseObject({ started: z.number(), completed: z.number().optional() }),
+  childSessionID: id.optional(),
+  path: z.string().optional(),
+  description: z.string().optional(),
+});
+export type OpencodeJob = z.infer<typeof job>;
+
+const retry = z.looseObject({ attempt: z.number().int(), at: z.number(), error: structuredError });
+const usage = { tokens: tokens.optional(), cost: z.number().optional() };
+export const toolContent = z.looseObject({
+  type: id,
   text: z.string().optional(),
-  time: z.looseObject({ end: z.number().optional(), start: z.number().optional() }).optional(),
-  tokens: OpencodeTokensSchema.optional(),
-  tool: z.string().max(255).optional(),
-  type: z.string().max(64),
+  uri: z.string().optional(),
+  mime: z.string().optional(),
+  name: z.string().nullish(),
+});
+export type ToolContent = z.infer<typeof toolContent>;
+const inboxPayload = z.looseObject({
+  metadata: dictionary.optional(),
+  text: z.string().optional(),
+});
+export const inbox = z.looseObject({ id, type: id, payload: inboxPayload.optional() });
+
+const envelope = z.looseObject({
+  id: id.optional(),
+  created: z.number().optional(),
+  durable: z.looseObject({ aggregateID: id, seq: z.number().int() }).optional(),
+});
+function event<T extends string, S extends z.ZodType>(type: T, data: S) {
+  return envelope.extend({ type: z.literal(type), data });
+}
+
+const known = z.discriminatedUnion("type", [
+  event("server.connected", z.looseObject({ stream: id })),
+  event("session.created", session.extend({ parentID: id.optional() })),
+  event("session.execution.started", session),
+  event("session.execution.succeeded", session),
+  event("session.execution.failed", session.extend({ error: structuredError })),
+  event("session.execution.interrupted", session.extend({ reason: z.string() })),
+  event("session.inbox.enqueued", session.extend({ inboxID: id, item: inbox.omit({ id: true }) })),
+  event("session.inbox.delivered", session.extend({ inboxID: id })),
+  event("session.inbox.cancelled", session.extend({ inboxID: id })),
+  event("session.step.started", message.extend({ model: modelRef })),
+  event("session.step.ended", message.extend(usage)),
+  event("session.step.failed", message.extend({ ...usage, error: structuredError })),
+  event("session.text.started", block),
+  event("session.reasoning.started", block),
+  event("session.text.delta", block.extend({ delta: z.string() })),
+  event("session.reasoning.delta", block.extend({ delta: z.string() })),
+  event("session.text.ended", block.extend({ text: z.string() })),
+  event("session.reasoning.ended", block.extend({ text: z.string() })),
+  event("session.tool.input.started", call.extend({ name: id })),
+  event("session.tool.called", call.extend({ input: dictionary })),
+  event(
+    "session.tool.success",
+    call.extend({ content: z.array(toolContent), metadata: dictionary.optional() }),
+  ),
+  event(
+    "session.tool.failed",
+    call.extend({ error: structuredError, metadata: dictionary.optional() }),
+  ),
+  event("session.retry.scheduled", message.extend(retry.shape)),
+  event("permission.asked", permissionRequest),
+  event("permission.replied", session.extend({ requestID: id })),
+  event("form.created", z.looseObject({ form })),
+  event("form.replied", z.looseObject({ id })),
+  event("form.cancelled", z.looseObject({ id })),
+  event("experimental.job.updated", z.looseObject({ info: job })),
+]);
+export type OpencodeEvent = z.infer<typeof known>;
+
+export const opencodeEventTypes = known.options
+  .map((option) => option.shape.type.value)
+  .filter((type) => type !== "server.connected");
+const terminalTypes = new Set([
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+]);
+const minimalEvent = z.looseObject({ type: id, data: session.optional() });
+
+export function decodeEvent(
+  raw: string,
+):
+  | { kind: "event"; event: OpencodeEvent }
+  | { kind: "unreadable-terminal" | "unreadable-started"; sessionID: string; type: string }
+  | { kind: "skip"; type?: string; issue: string } {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { kind: "skip", issue: "Invalid JSON" };
+  }
+  const parsed = known.safeParse(value);
+  if (parsed.success) return { kind: "event", event: parsed.data };
+  const basic = minimalEvent.safeParse(value);
+  if (basic.success && basic.data.data) {
+    const { type, data } = basic.data;
+    if (type === "session.execution.started")
+      return { kind: "unreadable-started", sessionID: data.sessionID, type };
+    if (terminalTypes.has(type))
+      return { kind: "unreadable-terminal", sessionID: data.sessionID, type };
+  }
+  const type = z.looseObject({ type: id }).safeParse(value);
+  return {
+    kind: "skip",
+    ...(type.success ? { type: type.data.type } : {}),
+    issue: "Unknown event or invalid event shape",
+  };
+}
+
+const historyContent = z.looseObject({
+  type: id,
+  id: id.optional(),
+  name: id.optional(),
+  text: z.string().optional(),
+  time: z.looseObject({ completed: z.number().optional() }).optional(),
+  state: z
+    .looseObject({
+      status: id,
+      input: dictionary.optional(),
+      content: z.array(toolContent).optional(),
+      metadata: dictionary.optional(),
+      error: structuredError.optional(),
+    })
+    .optional(),
 });
 
-/** The v1 `GET /event` envelope. v2's durable `{id,type,data}` form is not used. */
-export const OpencodeEventSchema = z.looseObject({
-  properties: z.unknown().optional(),
-  type: z.string().min(1).max(255),
+const historyMessage = z
+  .looseObject({
+    id,
+    type: z.enum([
+      "assistant",
+      "user",
+      "idle",
+      "synthetic",
+      "compaction",
+      "shell",
+      "skill",
+      "system",
+      "location-switched",
+      "model-switched",
+      "agent-switched",
+    ]),
+    time: z.looseObject({ created: z.number(), completed: z.number().optional() }),
+    metadata: dictionary.optional(),
+    text: z.string().optional(),
+    content: z.array(historyContent).optional(),
+    outcome: outcome.optional(),
+    reason: z.string().optional(),
+    error: structuredError.optional(),
+    retry: retry.optional(),
+    ...usage,
+  })
+  .superRefine((value, ctx) => {
+    if (
+      (value.type === "idle" && !value.outcome) ||
+      (value.type === "assistant" && !value.content)
+    ) {
+      ctx.addIssue({ code: "custom", message: "Incomplete execution history" });
+    }
+  });
+export type HistoryMessage = z.infer<typeof historyMessage>;
+export const historyClockSkewGraceMs = 5_000;
+
+export const historyPage = z.looseObject({
+  data: z.array(z.unknown()).transform((items) =>
+    items.flatMap((item) => {
+      const parsed = historyMessage.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  ),
+  cursor: z.looseObject({ next: z.string().nullish() }),
 });
 
-export const OpencodeMessageUpdatedSchema = z.looseObject({
-  info: OpencodeMessageInfoSchema,
-});
-
-export const OpencodePartUpdatedSchema = z.looseObject({
-  part: OpencodePartSchema,
-  sessionID: z.string().min(1).max(255),
-});
-
-export const OpencodePartDeltaSchema = z.looseObject({
-  delta: z.string(),
-  field: z.string().max(64),
-  messageID: z.string().min(1).max(255),
-  partID: z.string().min(1).max(255),
-  sessionID: z.string().min(1).max(255),
-});
-
-export const OpencodeSessionIdleSchema = z.looseObject({
-  sessionID: z.string().min(1).max(255),
-});
-
-export const OpencodeSessionErrorSchema = z.looseObject({
-  error: OpencodeErrorSchema.nullish(),
-  sessionID: z.string().min(1).max(255).optional(),
-});
-
-/** `GET /api/permission/saved` — the one store an "always" answer can persist into. */
-export const OpencodeSavedPermissionsSchema = z.looseObject({
-  data: z.array(z.looseObject({ id: z.string().min(1).max(255) })).max(4_096),
-});
-
-export type OpencodePart = z.infer<typeof OpencodePartSchema>;
-export type OpencodeMessageInfo = z.infer<typeof OpencodeMessageInfoSchema>;
-export type OpencodeErrorPayload = z.infer<typeof OpencodeErrorSchema>;
+export function parseOpencode<T>(schema: z.ZodType<T>, value: unknown, label: string): T {
+  const result = schema.safeParse(value);
+  if (!result.success)
+    throw new OpencodeProtocolError(`OpenCode returned an invalid ${label} response`);
+  return result.data;
+}

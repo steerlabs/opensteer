@@ -17,6 +17,7 @@ Declarations: [harness-catalog.ts](../packages/core/src/harness-catalog.ts). Con
   - Keyed turn values (`additional-context.ts`) silently truncate at 1,000 tokens, are never retracted by omission (must emit empty strings for retired keys), and are dropped on compaction (reinject after turn completes, never mid-turn).
 - **Cursor:** CLI MCP config has no per-server tool timeout; print mode reports no compaction so guidance rides every turn.
 - **OpenCode & Pi:** no per-command sandbox (modes only govern approval prompts). OpenCode child-session permission rules hold only while project-level OpenCode config stays disabled.
+  OpenCode 2.4.5 accepts native steering, including images, at execution step boundaries. Its subagents run in the background. Opensteer holds the Run open for their results and interrupts child sessions and background jobs when the Run stops.
 - **Qualification:** `longRequestHold` requires both an explicit MCP timeout above the Host hold limit and a real-account test (`pnpm test:engines`) proving a call survives the old deadline (source inspection alone does not qualify it); only `pnpm test:engines` proves Claude Workflow processes stay inside Run containment.
 
 ## Engine releases and new models

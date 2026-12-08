@@ -54,6 +54,18 @@
 - **A task does not move between computers.** Its environment is fixed when it is created. A task
   whose computer was removed cannot run again: the removal fails its Runs, and the predicate
   refuses a revoked Runner.
+- **An OpenCode child can start a shell before its session environment is applied.** Opensteer
+  sets the Run's browser endpoint, workspace, browser harness and machine-access environment on
+  the root session and existing children before prompting. A new child can run before its
+  environment arrives. Its shell then inherits the server's base environment, including the
+  process containment marker, OpenCode's loopback password and private XDG paths. The password
+  allows access to the server's credential API. OpenCode has no per-command sandbox.
+- **OpenCode's SQLite credential rows are cleaned up on the next credential sync.** Logout
+  removes the key from Opensteer's credential file and removes any legacy `auth.json` copy.
+  The next Opensteer-managed OpenCode startup deletes stale SQLite credential rows. SQLite
+  deletion does not guarantee erasure of old database or journal bytes.
+- **Packaged OpenCode on x64 requires AVX2.** Opensteer ships the standard x64 build. Older CPUs
+  that lack AVX2 may require OpenCode's separate baseline build.
 - **Engine sign-ins are per computer.** Engine accounts belong to an environment, so an engine
   signed in on the Home's own computer is not signed in on another one.
 - **An away Run's files are on its computer.** What it writes stays in that computer's
