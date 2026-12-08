@@ -235,8 +235,8 @@ through that same owner path without a connection. That is how a custom UI shows
 on the Mac reading T3's local API, a Grok plugin, and so on).
 
 A plugin page reads connections through `window.opensteer.connections.list()` and pages through
-their operations with `connections.activity(id, { before })`. These are recorded Home tool reads
-through the plugin's connection. A whole-Home grant reads the directory and admits the page's
+their operations with `connections.activity(id, { before })`. These are Home tool reads (`opensteer_state`,
+area `connections`) through the plugin's connection, admitted like every other Home state read. A whole-Home grant reads the directory and admits the page's
 `connections` subscription in every mode. Selected connections read their own record and
 activity. The person's own Runs and automation programs read the directory in every mode. The
 custom Opensteer UI uses the owner session for these reads.

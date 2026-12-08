@@ -13,7 +13,6 @@ import {
   beginAgentSession,
   chatWaitingError,
   readConnectionRowStanding,
-  commandCallerHolder,
   commandHolds,
   commandNotFoundMessage,
   commandRule,
@@ -25,7 +24,6 @@ import {
   stillReaches,
   storedProposal,
   withDatabaseTransaction,
-  type AuthoritySubject,
   type CommandRequestOrigin,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -45,7 +43,6 @@ import {
 import { commandTitles } from "@opensteer/protocol/command-words";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
-import type { AgentSessionService } from "../../agent-sessions/agent-session-service.js";
 import { agentCommandDoor } from "../../commands/agent-door.js";
 import {
   agentCommandScope,
@@ -81,7 +78,6 @@ export class CommandTools {
   readonly #requests: () => CommandRequestService | undefined;
   readonly #administration: AdministrationToolHandlers;
   readonly #reads: () => Readonly<Record<string, unknown>> | undefined;
-  readonly #sessions: Pick<AgentSessionService, "run"> | undefined;
   readonly #secretDigestKey: Buffer;
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
@@ -89,7 +85,7 @@ export class CommandTools {
     readonly database: Kysely<DatabaseSchema>;
     readonly registry: CommandRegistry;
     readonly requests: () => CommandRequestService | undefined;
-    readonly sessions?: Pick<AgentSessionService, "run">;
+    readonly sessions?: unknown;
     readonly administration: AdministrationToolHandlers;
     readonly secretDigestKey: Buffer;
   }) {
@@ -98,7 +94,6 @@ export class CommandTools {
     this.#requests = options.requests;
     this.#administration = options.administration;
     this.#reads = options.reads ?? (() => undefined);
-    this.#sessions = options.sessions;
     this.#secretDigestKey = options.secretDigestKey;
   }
 
@@ -352,43 +347,15 @@ export class CommandTools {
     });
   }
 
-  async #readConnections({ caller, input, operationKey }: ToolCall<"opensteer_state">) {
-    const read = async (subject: AuthoritySubject) => {
-      const holder = await commandCallerHolder(this.#database, caller.userId, subject);
-      if (holder === "gone") throw notFound();
-      const execution = holder.execution;
-      const connectionId = execution?.agentConnection?.agentConnectionId;
-      const visible =
-        connectionDirectoryScope(execution) === "all" ? "all" : connectionId ? [connectionId] : [];
-      return readConnectionDirectory(this.#database, caller.userId, visible, input);
-    };
-    if (caller.kind !== "connection") return read(commandSubject(caller.key));
-    if (!this.#sessions) throw notFound();
-    const outcome = await this.#sessions.run({
-      ownerUserId: caller.userId,
-      agentConnectionId: caller.connectionId,
-      operationKey,
-      tool: "opensteer_state",
-      input,
-      target: null,
-      targetName: "Agents directory",
-      effect: "read",
-      calls: JSON.stringify(input),
-      execute: async ({ bindingId, recheck }) => {
-        const view = await read({ kind: "binding", bindingId });
-        await recheck();
-        return view;
-      },
-      replay: (_, execution) => read(execution.subject),
-    });
-    if (outcome.status === "completed" && outcome.result) return outcome.result;
-    throw new OpensteerError({
-      code: "conflict",
-      message:
-        outcome.status === "completed"
-          ? "Read the directory again with a new operation key."
-          : outcome.next,
-    });
+  /** The Agents directory, admitted like every other area and cut by who reads it (X13). */
+  async #readConnections({ caller, input }: ToolCall<"opensteer_state">) {
+    const holder = await agentCommandScope(this.#database)(caller);
+    if (holder === "gone") throw notFound();
+    const execution = holder.execution;
+    const connectionId = execution?.agentConnection?.agentConnectionId;
+    const visible =
+      connectionDirectoryScope(execution) === "all" ? "all" : connectionId ? [connectionId] : [];
+    return readConnectionDirectory(this.#database, caller.userId, visible, input);
   }
 
   async opensteer_state(call: ToolCall<"opensteer_state">) {
