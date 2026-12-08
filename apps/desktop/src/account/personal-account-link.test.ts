@@ -33,7 +33,10 @@ import {
   type PersonalHostRuntimeRecord,
 } from "../supervisor/personal-host-runtime.js";
 import type { DesktopSecretCryptography } from "../secrets/protected-json-file.js";
-import { PersonalHostAccountLinkCompletionGrantRejectedError } from "../supervisor/personal-host-control.js";
+import {
+  PersonalAccountLinkReservationLostError,
+  PersonalHostAccountLinkCompletionGrantRejectedError,
+} from "../supervisor/personal-host-control.js";
 import { AccountRequestError } from "@opensteer/client/connections";
 
 const unlinkPrefix = [
@@ -555,7 +558,266 @@ describe("DesktopPersonalAccountLinkCoordinator", () => {
     expect(account.issueCalls).toEqual([]);
     expect(account.completeCalls).toEqual([]);
   });
+
+  describe("when the Account's reservation behind an activating link is gone", () => {
+    it.each([
+      "personal-account-link-cancelled",
+      "personal-account-link-reservation-expired",
+    ] as const)(
+      "removes the half-made link and adds this Mac afresh within one call (%s)",
+      async (reason) => {
+        const fixture = lostReservationFixture([reason, "activated"]);
+
+        await expect(fixture.coordinator.ensureLinked()).resolves.toMatchObject({
+          operation: null,
+          unlinkOperation: null,
+        });
+        expect(fixture.host.link).toMatchObject({ ...fixture.challenge.account, state: "active" });
+        expect(fixture.host.removeCalls).toBe(1);
+        expect(fixture.account.issueCalls).toHaveLength(1);
+        expect(fixture.host.consumeCalls).toBe(1);
+        await expect(
+          fixture.store.load(fixture.runtime.discovery.deploymentId),
+        ).resolves.toBeNull();
+      },
+    );
+
+    it("stops with the error when the fresh start is lost too, and starts afresh on the next call", async () => {
+      const fixture = lostReservationFixture([
+        "personal-account-link-cancelled",
+        "personal-account-link-reservation-expired",
+        "activated",
+      ]);
+
+      await expect(fixture.coordinator.ensureLinked()).rejects.toMatchObject({
+        code: "personal-account-link-reservation-expired",
+        name: "PersonalAccountLinkReservationLostError",
+      });
+      expect(fixture.host.removeCalls).toBe(1);
+      expect(fixture.account.issueCalls).toHaveLength(1);
+      expect(fixture.host.link?.state).toBe("activating");
+
+      // Try again: the reservation the fresh start made is gone as well, so this call gets its
+      // own one fresh start.
+      fixture.host.outcomes.unshift("personal-account-link-cancelled");
+      await expect(fixture.coordinator.ensureLinked()).resolves.toMatchObject({ operation: null });
+      expect(fixture.host.removeCalls).toBe(2);
+      expect(fixture.account.issueCalls).toHaveLength(2);
+      expect(fixture.host.link?.state).toBe("active");
+    });
+
+    it("leaves a link alone once it reads active", async () => {
+      const fixture = lostReservationFixture(["personal-account-link-cancelled"]);
+      // The refusal raced an activation the Host now reports.
+      fixture.host.activeAfterRefusal = true;
+
+      await expect(fixture.coordinator.ensureLinked()).rejects.toBeInstanceOf(
+        PersonalAccountLinkReservationLostError,
+      );
+      expect(fixture.host.removeCalls).toBe(0);
+      expect(fixture.account.issueCalls).toHaveLength(0);
+      expect(fixture.host.link?.state).toBe("active");
+    });
+
+    it.each(["another account", "signed out"] as const)(
+      "leaves a link made for the original account alone while %s",
+      async (identity) => {
+        const fixture = lostReservationFixture(["personal-account-link-cancelled", "activated"]);
+        // The journal carries a completion for the account that started the link, so the
+        // Host is asked to activate it whoever is signed in now.
+        await fixture.store.save(fixture.runtime.discovery.deploymentId, {
+          ...emptyJournal(fixture.runtime),
+          operation: {
+            challenge: fixture.challenge,
+            completion: fixture.completion,
+            operationId: PersonalHostAccountLinkOperationIdSchema.parse(
+              `plo_${crypto.randomUUID()}`,
+            ),
+            proof: fixture.proof,
+          },
+        });
+        fixture.account.identity =
+          identity === "signed out"
+            ? null
+            : {
+                ...fixture.challenge.account,
+                subject: accountLinkChallenge(fixture.runtime).account.subject,
+              };
+
+        await expect(fixture.coordinator.ensureLinked()).rejects.toMatchObject({
+          code: "personal-account-link-cancelled",
+        });
+        expect(fixture.host.removeCalls).toBe(0);
+        expect(fixture.account.issueCalls).toHaveLength(0);
+        expect(fixture.host.link).toMatchObject({
+          ...fixture.challenge.account,
+          state: "activating",
+        });
+        await expect(
+          fixture.store.load(fixture.runtime.discovery.deploymentId),
+        ).resolves.toMatchObject({ operation: { completion: fixture.completion } });
+      },
+    );
+
+    it.each(["before the Host removed its row", "after the Host removed its row"] as const)(
+      "finishes a fresh start interrupted %s on the next call",
+      async (moment) => {
+        const dataDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-link-store-"));
+        try {
+          const store = new DesktopPersonalAccountLinkStore({
+            cryptography: testCryptography(),
+            dataDirectory,
+          });
+          const fixture = lostReservationFixture(["personal-account-link-cancelled", "activated"], {
+            store,
+          });
+          fixture.host.interruptRemoval =
+            moment === "before the Host removed its row" ? "before" : "after";
+
+          await expect(fixture.coordinator.ensureLinked()).rejects.toThrow("Host stopped");
+          await expect(store.load(fixture.runtime.discovery.deploymentId)).resolves.toMatchObject({
+            operation: null,
+            unlinkOperation: { completedSteps: unlinkPrefix },
+          });
+          expect(fixture.account.issueCalls).toHaveLength(0);
+
+          // The app starts again: the same coordinator state is rebuilt from the journal.
+          await expect(fixture.coordinator.ensureLinked()).resolves.toMatchObject({
+            operation: null,
+            unlinkOperation: null,
+          });
+          expect(fixture.host.link).toMatchObject({
+            ...fixture.challenge.account,
+            state: "active",
+          });
+          expect(fixture.account.issueCalls).toHaveLength(1);
+          await expect(store.load(fixture.runtime.discovery.deploymentId)).resolves.toBeNull();
+        } finally {
+          await rm(dataDirectory, { force: true, recursive: true });
+        }
+      },
+    );
+  });
 });
+
+type ActivationOutcome =
+  "activated" | "personal-account-link-cancelled" | "personal-account-link-reservation-expired";
+
+function lostReservationFixture(
+  outcomes: ActivationOutcome[],
+  options: { readonly store?: DesktopPersonalAccountLinkStore } = {},
+) {
+  const runtime = personalRuntime();
+  const challenge = accountLinkChallenge(runtime);
+  const proof = accountLinkProof(challenge);
+  const completion = accountLinkCompletion();
+  const store = options.store ?? new DurableMemoryLinkStore();
+  const account = new LostResponseAccount(challenge, completion);
+  const host = new LostReservationHost(challenge.account, completion, proof, outcomes);
+  // The link the earlier attempt left: activating, its reservation already gone.
+  host.link = { ...challenge.account, generation: completion.linkGeneration, state: "activating" };
+  const coordinator = new DesktopPersonalAccountLinkCoordinator({
+    account,
+    host,
+    manifest: {
+      load: async () =>
+        ({ deploymentId: runtime.discovery.deploymentId, name: "This computer" }) as never,
+      save: async (_previous, next) => next,
+    },
+    now: () => new Date("2026-08-12T12:00:00.000Z"),
+    runtime: { current: async () => runtime },
+    store,
+  });
+  return { account, challenge, completion, coordinator, host, proof, runtime, store };
+}
+
+function emptyJournal(runtime: PersonalHostRuntimeRecord): DesktopPersonalAccountLinkState {
+  return {
+    authority: runtime,
+    issueOperationId: null,
+    operation: null,
+    schemaVersion: 4,
+    unlinkOperation: null,
+  };
+}
+
+/**
+ * The Host's side of a link whose central reservation may be gone: every
+ * activation answers the next outcome, a refused one leaves the row
+ * `activating`, and removal can be interrupted on either side of the delete.
+ */
+class LostReservationHost {
+  link: NonNullable<PersonalRemoteAccessStatus["accountLink"]> | null = null;
+  activeAfterRefusal = false;
+  consumeCalls = 0;
+  interruptRemoval: "after" | "before" | null = null;
+  removeCalls = 0;
+  readonly outcomes: ActivationOutcome[];
+  readonly #account: IssuePersonalHostAccountLinkChallengeResponse["account"];
+  readonly #completion: CompletePersonalHostAccountLinkResponse;
+  readonly #proof: PersonalHostAccountLinkProofEnvelope;
+
+  constructor(
+    account: IssuePersonalHostAccountLinkChallengeResponse["account"],
+    completion: CompletePersonalHostAccountLinkResponse,
+    proof: PersonalHostAccountLinkProofEnvelope,
+    outcomes: ActivationOutcome[],
+  ) {
+    this.#account = account;
+    this.#completion = completion;
+    this.#proof = proof;
+    this.outcomes = outcomes;
+  }
+
+  async status(): Promise<PersonalRemoteAccessStatus> {
+    return {
+      accountLink: this.link ? structuredClone(this.link) : null,
+      generation: 0,
+      mode: "off",
+      route: null,
+      schemaVersion: 2,
+    };
+  }
+
+  async approveAccountLink(): Promise<PersonalHostAccountLinkProofEnvelope> {
+    return structuredClone(this.#proof);
+  }
+
+  async consumeAccountLink(
+    _runtime: PersonalHostRuntimeRecord,
+    input: CompletePersonalHostAccountLinkResponse,
+  ): Promise<PersonalRemoteAccessStatus> {
+    this.consumeCalls += 1;
+    this.link ??= { ...this.#account, generation: input.linkGeneration, state: "activating" };
+    return this.#activate();
+  }
+
+  async resumeAccountLink(): Promise<PersonalRemoteAccessStatus> {
+    if (!this.link) throw new Error("Opensteer isn’t in an Opensteer account.");
+    return this.#activate();
+  }
+
+  async removeAccountLinkForUnlink(): Promise<void> {
+    this.removeCalls += 1;
+    const interrupt = this.interruptRemoval;
+    this.interruptRemoval = null;
+    if (interrupt === "before") throw new Error("Host stopped");
+    if (this.link?.state === "active") throw new Error("An active link must not be removed here.");
+    this.link = null;
+    if (interrupt === "after") throw new Error("Host stopped");
+  }
+
+  async #activate(): Promise<PersonalRemoteAccessStatus> {
+    if (this.link?.state === "active") return this.status();
+    const outcome = this.outcomes.shift() ?? "activated";
+    if (outcome !== "activated") {
+      if (this.activeAfterRefusal) this.link = { ...this.link!, state: "active" };
+      throw new PersonalAccountLinkReservationLostError(outcome);
+    }
+    this.link = { ...this.link!, generation: this.#completion.linkGeneration, state: "active" };
+    return this.status();
+  }
+}
 
 async function recoveryFixture(
   identityKind: "different-account" | "original-account" | "signed-out",
@@ -669,8 +931,10 @@ class LostResponseAccount implements PersonalAccountLinkControlPlane {
     this.#completion = completion;
   }
 
+  identity: IssuePersonalHostAccountLinkChallengeResponse["account"] | null | undefined;
+
   async accountIdentity() {
-    return this.#challenge.account;
+    return this.identity === undefined ? this.#challenge.account : this.identity;
   }
 
   async issuePersonalHostAccountLinkChallenge(
@@ -773,6 +1037,10 @@ class RecoveryHost {
     throw new Error("A persisted proof must not be approved again.");
   }
 
+  async removeAccountLinkForUnlink(): Promise<never> {
+    throw new Error("A link that can still activate must not be removed.");
+  }
+
   async resumeAccountLink(): Promise<PersonalRemoteAccessStatus> {
     this.resumeCalls += 1;
     this.linkState = "active";
@@ -841,6 +1109,10 @@ class IdempotentLostResponseHost {
 
   async resumeAccountLink(): Promise<PersonalRemoteAccessStatus> {
     return this.status();
+  }
+
+  async removeAccountLinkForUnlink(): Promise<never> {
+    throw new Error("A link that can still activate must not be removed.");
   }
 
   async consumeAccountLink(
