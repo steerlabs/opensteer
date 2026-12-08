@@ -774,34 +774,34 @@ export async function delegatingConnectionStanding(
 }
 
 /**
- * Holds the rows of the connections an interface build is recorded for, and returns those that
- * have ended (not live or waiting). A Disconnect ends a connection under its row and reverts the
- * builds it holds in the same transaction, so a build recorded for an ended one would outlive it:
- * the caller records none, or leaves the ended ones out. Held in the lock order (non-plugin rows,
- * then plugin rows, each by ID), before any Run or build row.
+ * Holds the rows of the connections an interface build is recorded for, and says whether every
+ * one still stands (live or waiting). A Disconnect ends a connection under its row and reverts
+ * the builds it holds in the same transaction, so a build recorded for an ended one would outlive
+ * it: the caller records none. Held in the lock order (non-plugin rows, then plugin rows, each by
+ * ID), before any Run or build row.
  */
-export async function holdConnections(
+export async function holdStandingConnections(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   agentConnectionIds: readonly string[],
-): Promise<ReadonlySet<string>> {
+): Promise<boolean> {
   const ids = [...new Set(agentConnectionIds)];
-  if (!ids.length) return new Set();
+  if (!ids.length) return true;
   const rows = await database
     .selectFrom("agentConnections")
     .select(["id", "pluginId"])
     .where("id", "in", ids)
     .where("userId", "=", ownerUserId)
     .execute();
-  const ended = new Set(ids.filter((id) => !rows.some((row) => row.id === id)));
+  if (rows.length !== ids.length) return false;
   const ordered = rows.toSorted(
     (a, b) => Number(a.pluginId !== null) - Number(b.pluginId !== null) || (a.id < b.id ? -1 : 1),
   );
   for (const { id } of ordered) {
     const read = await readConnectionStanding(database, ownerUserId, id, true);
-    if (!read || read.state === "ended") ended.add(id);
+    if (!read || read.state === "ended") return false;
   }
-  return ended;
+  return true;
 }
 
 /**

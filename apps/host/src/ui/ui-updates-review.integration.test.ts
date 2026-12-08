@@ -171,7 +171,7 @@ it("keeps the replaced build's connection when a task the update task delegated 
         async () =>
           (await database()
             .selectFrom("uiBuilds")
-            .select(["buildId", "publisherConnectionId", "activatorConnectionId"])
+            .select(["buildId", "carriedConnectionIds"])
             .where("platform", "=", "web")
             .where("active", "=", true)
             .where("buildId", "!=", theirs.buildId)
@@ -180,10 +180,7 @@ it("keeps the replaced build's connection when a task the update task delegated 
         "The delegated task published nothing",
       );
       // It is still that agent's interface: its Disconnect must still revert it.
-      expect(updated).toMatchObject({
-        publisherConnectionId: agent.id,
-        activatorConnectionId: agent.id,
-      });
+      expect(updated.carriedConnectionIds).toEqual([agent.id]);
     },
     { uiRelease: release, engineArguments: engine },
   );

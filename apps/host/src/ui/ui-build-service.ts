@@ -10,7 +10,7 @@ import {
 } from "@opensteer/core";
 import {
   administrationCommand,
-  holdConnections,
+  holdStandingConnections,
   personalDeploymentOwner,
   replayAdministrationCommand,
   requirePersonalOwner,
@@ -80,20 +80,12 @@ type StagedBuild = Omit<
 type WebBuild = { readonly files: ReadonlyMap<string, UiBuildFile> };
 type StoredManifest = { manifest: UiBuildManifest; byPath: ReadonlyMap<string, UiBuildFile> };
 /**
- * The connections a build an update publishes keeps: those behind the build it replaces, and the
- * agents that asked for the update and are still connected.
+ * The connection behind a command (null: the person's own), and, for an update, every connection
+ * behind the build it replaces, which the build it publishes or activates keeps.
  */
-type Carried = Pick<
-  UiUpdateRow,
-  | "publisherConnectionId"
-  | "activatorConnectionId"
-  | "carriedConnectionIds"
-  | "requesterConnectionIds"
->;
-/** The connection behind a command (null: the person's own), and those an update carries. */
 type BuildConnections = (
   tx: Kysely<DatabaseSchema>,
-) => Promise<{ own: string | null; carried: Carried | null }>;
+) => Promise<{ own: string | null; carried: string[] | null }>;
 
 const retainedBuilds = 10;
 /** As for an app bundle: a minute to list the files, and a minute per app bundle's worth of bytes. */
@@ -309,7 +301,7 @@ export class UiBuildService {
     // agent whose ask the person approved. Read after admission, in the same transaction.
     const subject =
       authority?.subject ?? (actor.kind === "person" ? actor.proposal?.subject : undefined);
-    if (command.type === "ui.update") return this.#requestUpdate(actor, command, identity, subject);
+    if (command.type === "ui.update") return this.#requestUpdate(actor, command, identity);
     const { held, admit } = this.#carry(actor.userId, subject, command.platform, identity);
     const connection: BuildConnections = async (tx) => ({
       own: subject ? await subjectAgentConnectionId(tx, subject) : null,
@@ -322,11 +314,11 @@ export class UiBuildService {
 
   /**
    * A build a Run in an update's task, or in a task it descends from, publishes or activates keeps
-   * every connection behind the build it replaces and of the agents that asked for the update: an
-   * update never makes an agent's interface the person's, and each of those Disconnects still
-   * reverts it. Their rows are held as the command is admitted, before the Run's own. An ended one
-   * behind the replaced build refuses: its Disconnect already put the stock interface back. An
-   * ended one that only asked is left out: the update is the Home's work, and still publishes.
+   * every connection behind the build it replaces: the one the update is for, and the one active
+   * now (which the update may have published already). An update never makes an agent's interface
+   * the person's, and each of those Disconnects still reverts it. Their rows are held as the
+   * command is admitted, before the Run's own. With the standard interface back, or one of them
+   * ended, it refuses: the person or a Disconnect already put the stock interface back.
    */
   #carry(
     owner: Actor["userId"],
@@ -334,7 +326,7 @@ export class UiBuildService {
     platform: UiPlatform,
     identity: CommandIdentity,
   ) {
-    let carried: Carried | null = null;
+    let carried: string[] | null = null;
     // Only a Run can work on an update: anyone else's command is admitted as it was.
     if (subject?.kind !== "binding" || !subject.bindingId.startsWith("run:"))
       return { held: () => null, admit: identity };
@@ -344,33 +336,42 @@ export class UiBuildService {
         carried = null;
         const update = await lineageUpdate(tx, subject, platform);
         if (update) {
-          const replaced = unique([
-            update.publisherConnectionId,
-            update.activatorConnectionId,
-            ...update.carriedConnectionIds,
-          ]);
-          const ended = await holdConnections(tx, owner, [
-            ...replaced,
-            ...update.requesterConnectionIds,
-          ]);
-          if (replaced.some((id) => ended.has(id)))
+          const replaced = await tx
+            .selectFrom("uiBuilds")
+            .select([
+              "active",
+              "publisherConnectionId",
+              "activatorConnectionId",
+              "carriedConnectionIds",
+            ])
+            .where("platform", "=", platform)
+            .where((eb) => eb.or([eb("buildId", "=", update.buildId), eb("active", "=", true)]))
+            .execute();
+          const ids = unique(
+            replaced.flatMap((row) => [
+              row.publisherConnectionId,
+              row.activatorConnectionId,
+              ...row.carriedConnectionIds,
+            ]),
+          );
+          if (
+            !replaced.some((row) => row.active) ||
+            !(await holdStandingConnections(tx, owner, ids))
+          )
             throw raisedBeforeEffect(
               new OpensteerError({
                 code: "conflict",
                 reason: "interface-connection-ended",
                 message:
-                  "An agent behind the interface this task updates was disconnected, so the interface is not updated.",
+                  "The interface this task updates is no longer in use, or an agent behind it was disconnected, so it is not updated.",
               }),
             );
-          carried = {
-            ...update,
-            requesterConnectionIds: update.requesterConnectionIds.filter((id) => !ended.has(id)),
-          };
+          carried = ids;
         }
         await identity.admit?.(tx);
       },
     };
-    return { held: () => carried as Carried | null, admit };
+    return { held: () => carried as string[] | null, admit };
   }
 
   async #activate(
@@ -382,7 +383,6 @@ export class UiBuildService {
     const result = await this.#commit(identity, async (tx) => {
       await requirePersonalOwner(tx, actor.userId);
       const { own, carried } = await connection(tx);
-      const activator = carried ? carried.activatorConnectionId : own;
       const { platform, buildId } = command;
       await this.#lockPlatform(tx, platform);
       const row =
@@ -399,19 +399,12 @@ export class UiBuildService {
         throw invalid(
           "That build was made for an interface epoch or Opensteer API this Home does not serve. Rebuild it with the repository's own build and publish it again.",
         );
-      await this.#setActive(tx, platform, buildId, activator);
+      await this.#setActive(tx, platform, buildId, own);
       // An update that makes a kept build active keeps every connection behind the one it replaces.
       if (row && carried)
         await tx
           .updateTable("uiBuilds")
-          .set({
-            carriedConnectionIds: unique([
-              ...row.carriedConnectionIds,
-              carried.publisherConnectionId,
-              ...carried.carriedConnectionIds,
-              ...carried.requesterConnectionIds,
-            ]),
-          })
+          .set({ carriedConnectionIds: unique([...row.carriedConnectionIds, ...carried]) })
           .where("buildId", "=", row.buildId)
           .execute();
       await this.#prune(tx, platform);
@@ -470,19 +463,12 @@ export class UiBuildService {
               .values({
                 ...row,
                 files: sql<UiBuildFile[]>`${JSON.stringify(row.files)}::jsonb`,
-                publisherConnectionId: carried ? carried.publisherConnectionId : own,
-                carriedConnectionIds: carried
-                  ? unique([...carried.carriedConnectionIds, ...carried.requesterConnectionIds])
-                  : [],
+                publisherConnectionId: own,
+                carriedConnectionIds: carried ?? [],
               })
               .execute();
             if (command.activate !== false)
-              await this.#setActive(
-                tx,
-                row.platform,
-                row.buildId,
-                carried ? carried.activatorConnectionId : own,
-              );
+              await this.#setActive(tx, row.platform, row.buildId, own);
             await this.#prune(tx, row.platform);
             return { type: command.type, build: this.#view(row) };
           });
@@ -502,20 +488,13 @@ export class UiBuildService {
   /**
    * `ui.update`: an update of the platform's active build, started now. While an update of that
    * build is still at work (its task running or asking, or waiting to start), that task is the
-   * answer. A connection that asks is recorded on the update: the build it publishes keeps that
-   * connection, whose Disconnect reverts it. Disconnected before then, it is dropped from the
-   * update, which still publishes.
+   * answer. Whoever asks, the update is the Home's work: the build it publishes keeps only the
+   * connections behind the one it replaces.
    */
-  async #requestUpdate(
-    actor: Actor,
-    command: Command<"ui.update">,
-    identity: CommandIdentity,
-    subject: AuthoritySubject | undefined,
-  ) {
+  async #requestUpdate(actor: Actor, command: Command<"ui.update">, identity: CommandIdentity) {
     const { platform } = command;
     const { updateId } = await this.#commit(identity, async (tx) => {
       await requirePersonalOwner(tx, actor.userId);
-      const requester = subject ? await subjectAgentConnectionId(tx, subject) : null;
       await this.#lockPlatform(tx, platform);
       const active = await this.#activeRow(tx, platform);
       if (!active)
@@ -523,7 +502,7 @@ export class UiBuildService {
       const working = await tx
         .selectFrom("uiUpdates")
         .leftJoin("threads", "threads.id", "uiUpdates.threadId")
-        .select(["uiUpdates.id", "uiUpdates.requesterConnectionIds"])
+        .select("uiUpdates.id")
         .where("uiUpdates.platform", "=", platform)
         .where("uiUpdates.buildId", "=", active.buildId)
         .where((eb) =>
@@ -538,14 +517,7 @@ export class UiBuildService {
         )
         .orderBy("uiUpdates.createdAt", "desc")
         .executeTakeFirst();
-      if (!working) return { updateId: (await this.#recordUpdate(tx, active, null, requester))! };
-      if (requester && !working.requesterConnectionIds.includes(requester))
-        await tx
-          .updateTable("uiUpdates")
-          .set({ requesterConnectionIds: unique([...working.requesterConnectionIds, requester]) })
-          .where("id", "=", working.id)
-          .execute();
-      return { updateId: working.id };
+      return { updateId: working?.id ?? (await this.#recordUpdate(tx, active, null))! };
     });
     const update = await this.#database
       .selectFrom("uiUpdates")
@@ -614,7 +586,7 @@ export class UiBuildService {
           await this.#lockPlatform(tx, platform);
           const active = await this.#activeRow(tx, platform);
           const cause = active ? updateCause(active, this.#release, phones) : null;
-          if (active && cause) await this.#recordUpdate(tx, active, cause, null);
+          if (active && cause) await this.#recordUpdate(tx, active, cause);
         }),
       );
     const pending = await this.#database
@@ -642,15 +614,11 @@ export class UiBuildService {
     return retry;
   }
 
-  /**
-   * The update of `active` for `cause` (null: asked for), as a new row, with every connection
-   * behind that build and the agent that asked; null when the cause already has one.
-   */
+  /** The update of `active` for `cause` (null: asked for), as a new row; null when the cause has one. */
   async #recordUpdate(
     tx: Kysely<DatabaseSchema>,
     active: BuildRow,
     cause: UiUpdateCause | null,
-    requester: string | null,
   ): Promise<string | null> {
     const id = `uiu_${randomUUID()}`;
     const inserted = await tx
@@ -660,10 +628,6 @@ export class UiBuildService {
         platform: active.platform,
         cause: cause && sql<UiUpdateCause>`${JSON.stringify(cause)}::jsonb`,
         buildId: active.buildId,
-        publisherConnectionId: active.publisherConnectionId,
-        activatorConnectionId: active.activatorConnectionId,
-        carriedConnectionIds: active.carriedConnectionIds,
-        requesterConnectionIds: unique([requester]),
         threadId: null,
         refusal: null,
         createdAt: new Date(),

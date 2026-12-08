@@ -145,16 +145,15 @@ refusal that will not clear (any other) is recorded on the update with its messa
 and is not tried again.
 
 The update keeps the replaced build's connections: a build published or activated by a Run whose
-task is the update task or descends from it (a task it delegated to) records the connections that
-published and activated the build it replaces, and those it carried, never the person, so that
-agent's Disconnect still reverts it. A connection that asks for the update (`ui.update`) is
-recorded on it too, and the build it publishes carries that connection: its Disconnect reverts the
-build as well. Disconnected before the update publishes, it is dropped from the update, which still
-publishes: an update is the Home's work, and a connection only asked for it. When a connection
-behind the replaced build has ended, the update publishes nothing (`interface-connection-ended`):
-nothing of that connection's lands after its Disconnect. The person can stop that task and start
-another. An ended
-connection's build was already replaced by the stock one, which starts no update.
+task is the update task or descends from it (a task it delegated to) carries every connection
+behind the build it replaces (the one the update is for, and the one active as it publishes),
+read then: those that published and activated it, and those it carried. So each of those agents'
+Disconnect still reverts it. Whoever asked for the update (`ui.update`), the person or an agent,
+is not recorded: an update is the Home's work. When the standard interface is back, or a
+connection behind the replaced build has ended, the update publishes nothing
+(`interface-connection-ended`): nothing of that connection's lands after its Disconnect. The
+person can stop that task and start another. An ended connection's build was already replaced by
+the stock one, which starts no update.
 
 ### Web
 

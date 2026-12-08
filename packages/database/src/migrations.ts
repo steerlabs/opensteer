@@ -1448,6 +1448,9 @@ export function migrationProvider(options?: {
               [uiBuildConnectionsMigrationName]: { up: applyUiBuildConnections },
               [pluginServerAdmissionMigrationName]: { up: applyPluginServerAdmission },
               [defaultPluginsMigrationName]: { up: applyDefaultPlugins },
+              // Until the first release a migration may still change in place, as 0160 has; from
+              // the first release on they are expand-only: a released one never changes, and a
+              // new one adds tables and columns without altering or dropping any.
               [uiUpdatesMigrationName]: { up: applyUiUpdates },
             }
           : {}),

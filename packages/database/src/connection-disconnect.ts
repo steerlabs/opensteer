@@ -505,9 +505,8 @@ export async function markPluginChildrenRevoked<
 
 /**
  * What ended connections take with them before their asks close, in lock order: their tasks are
- * published again, and an interface they published or made active, or that an update they asked
- * for published, goes back to the stock one. An update they only asked for that has not published
- * yet drops them and still publishes: it is the Home's work, so its build does not keep them.
+ * published again, and an interface they published or made active, or that an update carried
+ * them to, goes back to the stock one.
  * An interface runs with the person's session, so it does not outlive the connection behind it.
  * The builds stay listed, for the person to choose again. It only narrows: no door is needed.
  *
@@ -530,23 +529,14 @@ export async function publishEndedConnections(
     .execute();
   for (const thread of threads) await publishThreadSummary(database, thread.id);
   // An interface stands behind each connection that published or activated it, and each one an
-  // update carried over to it; so does an update of one, until it publishes.
+  // update carried over to it.
   const behind = sql<boolean>`(publisher_connection_id in (${sql.join(ids)})
     or activator_connection_id in (${sql.join(ids)})
     or carried_connection_ids && ${sql.val(ids)}::text[])`;
-  const requested = sql<boolean>`requester_connection_ids && ${sql.val(ids)}::text[]`;
   if (successor !== undefined) {
     const moved = (column: "publisher_connection_id" | "activator_connection_id") =>
       sql<string | null>`case when ${sql.ref(column)} in (${sql.join(ids)}) then ${successor}
         else ${sql.ref(column)} end`;
-    const movedAll = (column: "carried_connection_ids" | "requester_connection_ids") =>
-      sql<string[]>`array(select distinct case when id in (${sql.join(ids)}) then ${successor}
-        else id end from unnest(${sql.ref(column)}) as id order by 1)`;
-    const handedOver = {
-      publisherConnectionId: moved("publisher_connection_id"),
-      activatorConnectionId: moved("activator_connection_id"),
-      carriedConnectionIds: movedAll("carried_connection_ids"),
-    };
     const builds = await database
       .selectFrom("uiBuilds")
       .select("buildId")
@@ -557,18 +547,19 @@ export async function publishEndedConnections(
     if (builds.length)
       await database
         .updateTable("uiBuilds")
-        .set(handedOver)
+        .set({
+          publisherConnectionId: moved("publisher_connection_id"),
+          activatorConnectionId: moved("activator_connection_id"),
+          carriedConnectionIds: sql<string[]>`array(select distinct case when id in
+            (${sql.join(ids)}) then ${successor} else id end from unnest(carried_connection_ids)
+            as id order by 1)`,
+        })
         .where(
           "buildId",
           "in",
           builds.map(({ buildId }) => buildId),
         )
         .execute();
-    await database
-      .updateTable("uiUpdates")
-      .set({ ...handedOver, requesterConnectionIds: movedAll("requester_connection_ids") })
-      .where((eb) => eb.or([behind, requested]))
-      .execute();
     return;
   }
   const interfaces = await database
@@ -592,15 +583,6 @@ export async function publishEndedConnections(
     // Open clients and the phone reread the Home's settings, as after any activation.
     activePersonalMutation(database)?.bumpResource("settings");
   }
-  // An update they only asked for drops them.
-  await database
-    .updateTable("uiUpdates")
-    .set({
-      requesterConnectionIds: sql<string[]>`array(select id from unnest(requester_connection_ids)
-        as id where id not in (${sql.join(ids)}) order by 1)`,
-    })
-    .where(requested)
-    .execute();
 }
 
 /** Every proposal an ended connection made closes with it (D5). */

@@ -2295,7 +2295,7 @@ export interface DatabaseSchema {
     sourceRevision: string | null;
     /**
      * The other connections whose Disconnect reverts it: those behind the build an update
-     * replaced, and the agents that asked for that update.
+     * replaced.
      */
     carriedConnectionIds: Generated<string[]>;
   };
@@ -2305,18 +2305,10 @@ export interface DatabaseSchema {
     /** Why the Home started it, once per platform and cause; null when someone asked for it. */
     cause: JsonColumn<UiUpdateCause> | null;
     /**
-     * The build it replaces and every connection behind that build: the build the update
-     * publishes keeps them all.
+     * The build it replaces: the build the update publishes keeps every connection behind it,
+     * read as it publishes.
      */
     buildId: string;
-    publisherConnectionId: string | null;
-    activatorConnectionId: string | null;
-    carriedConnectionIds: Generated<string[]>;
-    /**
-     * The agents that asked for it, which the build it publishes keeps too. An update is the
-     * Home's work: Disconnect drops a connection from here, and the update still publishes.
-     */
-    requesterConnectionIds: Generated<string[]>;
     /** Its task, once started; the Home starts the update while this and `refusal` are null. */
     threadId: ThreadId | null;
     /** Why its task could not start, when that will not clear by itself: it is not tried again. */
