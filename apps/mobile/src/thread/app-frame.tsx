@@ -48,6 +48,8 @@ export interface AppTabFrame {
  */
 export function AppFrame(props: {
   readonly pluginId: string;
+  /** Where in the page it opens; its root otherwise. */
+  readonly path?: string;
   readonly client: HostClient | null;
   readonly nonIsolatedFallback?: ReactNode;
   readonly onTitle?: (title: string) => void;
@@ -57,7 +59,14 @@ export function AppFrame(props: {
   readonly uiActionsEnabled?: boolean;
 }): ReactNode {
   const { nonIsolatedFallback, onTitle, onUiAction, tab, uiActionsEnabled = true } = props;
-  const { view, failed, retry } = useAppView(props.client, props.pluginId, "dark");
+  const { view, failed, reason, retry } = useAppView(
+    props.client,
+    props.pluginId,
+    "dark",
+    true,
+    props.path,
+  );
+  const failure = reason === appAddressUnavailable ? noAppAddress : null;
   useEffect(() => {
     if (view) onTitle?.(view.title);
   }, [view, onTitle]);
@@ -73,6 +82,7 @@ export function AppFrame(props: {
     return (
       <TabFrame
         failed={failed}
+        failure={failure}
         onUiAction={onUiAction}
         retry={retry}
         tab={tab}
@@ -80,7 +90,7 @@ export function AppFrame(props: {
         url={view?.url ?? null}
       />
     );
-  if (failed) return <AppFailure retry={retry} />;
+  if (failed) return <AppFailure message={failure} retry={retry} />;
   if (!view) return <ActivityIndicator accessibilityLabel="Loading app" style={styles.notice} />;
   return (
     <CardDocument
@@ -93,10 +103,22 @@ export function AppFrame(props: {
   );
 }
 
+/** What the Home answers for a page on a Home with no separate address for pages. */
+const appAddressUnavailable = "app-address-unavailable";
+const noAppAddress = "Pages can’t open on this Home: it has no separate address for them.";
+
 function AppFailure(props: {
+  /** Why it can't load, when retrying won't change it. */
+  readonly message?: string | null;
   readonly retry: () => void;
   readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
+  if (props.message)
+    return (
+      <View style={props.style ?? styles.notice}>
+        <AppText tone="muted">{props.message}</AppText>
+      </View>
+    );
   return (
     <Pressable
       accessibilityRole="button"
@@ -316,6 +338,7 @@ const waitShown = 400;
  */
 function TabFrame(props: {
   readonly failed: boolean;
+  readonly failure: string | null;
   readonly onUiAction?: ((action: AppUiAction) => void) | undefined;
   readonly retry: () => void;
   readonly tab: AppTabFrame;
@@ -353,7 +376,7 @@ function TabFrame(props: {
       ]}
     >
       {props.failed ? (
-        <AppFailure retry={props.retry} style={statusStyle} />
+        <AppFailure message={props.failure} retry={props.retry} style={statusStyle} />
       ) : (
         <>
           {slow && !ready ? (

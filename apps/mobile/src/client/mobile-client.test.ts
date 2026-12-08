@@ -52,7 +52,6 @@ import { createSecureRecordStore } from "../platform/secure-record-store.js";
 import { createDeploymentCredentials } from "./deployment-credentials.js";
 import type { HostEpochAgreement, MobileHostPort, MobileHostPortFactory } from "./host-port.js";
 import { MobileClient, type MobileClientOptions } from "./mobile-client.js";
-import { createHomeUiUpdates, type ExpoUpdatesPort } from "../platform/home-ui-updates.js";
 import { movePhoneHere } from "../phone-setup/move-phone-here.js";
 import { IphoneAppsController, type IphoneAppsOwner } from "../iphone-apps/controller.js";
 import { createFakeIphoneApps } from "../iphone-apps/fake-bridge.js";
@@ -354,53 +353,6 @@ function blockedSignedOutWrites(privateFiles: MemoryPrivateFilesystem) {
   };
 }
 
-/**
- * The phone's own updater for its mobile UI, real, over a stand-in expo-updates: a launch that
- * runs the stock interface, or the build of `owner`'s Home, with `owner`'s override set.
- */
-function homeUiOf(
-  owner: string | null,
-  options: { readonly running?: "stock" | "build"; readonly reload?: "fails" | "never" } = {},
-) {
-  const calls: string[] = [];
-  let override: unknown =
-    owner === null ? null : { updateUrl: "https://a.example/v1/ui/mobile/expo" };
-  let recorded = owner;
-  const build = options.running === "build";
-  const updates: ExpoUpdatesPort = {
-    isEnabled: true,
-    isEmbeddedLaunch: !build,
-    isEmergencyLaunch: false,
-    updateId: build ? "5B0D8A46-2F1E-4C3A-9D7B-0E6F4A2C1B39" : null,
-    runtimeVersion: "runtime",
-    setUpdateURLAndRequestHeadersOverride: (next) => {
-      override = next;
-      calls.push(next === null ? "override:none" : "override:set");
-    },
-    checkForUpdateAsync: async () => ({ isAvailable: false, isRollBackToEmbedded: false }),
-    fetchUpdateAsync: async () => undefined,
-    reloadAsync: () => {
-      calls.push("reload");
-      if (options.reload === "never") return new Promise(() => undefined);
-      return options.reload === "fails"
-        ? Promise.reject(new Error("No update to reload into."))
-        : Promise.resolve();
-    },
-  };
-  const homeUi = createHomeUiUpdates({
-    updates,
-    platform: "ios",
-    owner: {
-      read: async () => recorded,
-      write: async (next) => {
-        recorded = next;
-      },
-    },
-    report: () => undefined,
-  });
-  return { homeUi, calls, override: () => override, owner: () => recorded };
-}
-
 type SignalledDispatch = (
   command: HostApiCommandInput,
   call?: RpcCallOptions,
@@ -418,7 +370,6 @@ function open(
     readonly openIntegrationAuthorization?: MobileClientOptions["openIntegrationAuthorization"];
     readonly records?: MobileClientOptions["records"];
     readonly savedViewStore?: MobileClientOptions["savedViewStore"];
-    readonly homeUi?: MobileClientOptions["homeUi"];
     /** A different Opensteer now answers at a saved Home's address. */
     readonly replacedHome?: () => boolean;
   } = {},
@@ -427,7 +378,6 @@ function open(
   const client = new MobileClient({
     ...(options.notificationPreviews ? { notificationPreviews: options.notificationPreviews } : {}),
     ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
-    ...(options.homeUi ? { homeUi: options.homeUi } : {}),
     accountOrigin: options.accountOrigin ?? null,
     catalogFilePath: "/private/deployments.json",
     quietSeenFilePath: "/private/quiet-seen.json",
@@ -1958,146 +1908,6 @@ describe("MobileClient attachment reconciliation", () => {
     });
     expect(files.text("/private/selection.json")).not.toContain(otherId);
     client.dispose();
-  });
-
-  it("follows the mobile UI of each Home it attaches, and forgets one signed out of or removed", async () => {
-    const port = testPort({ held: true });
-    const homeUi = {
-      follow: vi.fn(),
-      forget: vi.fn(),
-      useStandard: vi.fn(async () => undefined),
-      select: vi.fn(async () => undefined),
-      admit: vi.fn(async () => true),
-      idle: async () => undefined,
-    };
-    const { client } = open(port.factory, undefined, { homeUi });
-    await client.catalog.upsert(
-      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-    );
-    await client.catalog.upsert(
-      asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId, name: "other" })),
-    );
-    await client.initialize();
-    await client.select(serverId);
-    await client.select(otherId);
-    await settle();
-    expect(homeUi.follow.mock.calls.map(([deploymentId]) => deploymentId)).toEqual([
-      serverId,
-      otherId,
-    ]);
-    // What it follows is the client the phone is attached to, never a side client.
-    expect(homeUi.follow.mock.calls[1]?.[1]).toBe(client.getSnapshot().selection.hostClient);
-    expect(homeUi.forget).not.toHaveBeenCalled();
-
-    await client.signOut(otherId);
-    expect(homeUi.forget.mock.calls).toEqual([[otherId]]);
-    await client.catalog.remove(serverId);
-    await settle();
-    expect(homeUi.forget.mock.calls).toEqual([[otherId], [serverId]]);
-    client.dispose();
-  });
-
-  it("forgets the mobile UI of the Home the phone went back to the list from", async () => {
-    const port = testPort({ held: true });
-    const homeUi = {
-      follow: vi.fn(),
-      forget: vi.fn(),
-      useStandard: vi.fn(async () => undefined),
-      select: vi.fn(async () => undefined),
-      admit: vi.fn(async () => true),
-      idle: async () => undefined,
-    };
-    const { client } = open(port.factory, undefined, { homeUi });
-    await client.catalog.upsert(
-      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-    );
-    await client.initialize();
-    await client.select(serverId);
-    await settle();
-    await client.deselect();
-    expect(homeUi.forget.mock.calls).toEqual([[serverId]]);
-    client.dispose();
-  });
-
-  describe("a Home's mobile UI stays with that Home", () => {
-    // Home A (`otherId`) set the override; the person now opens Home B (`serverId`).
-    it("clears Home A's override when the phone switches to Home B while B is offline", async () => {
-      const port = testPort({ held: true, verification: "unreachable" });
-      const ui = homeUiOf(otherId);
-      const { client } = open(port.factory, undefined, { homeUi: ui.homeUi });
-      await client.catalog.upsert(
-        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-      );
-      await client.initialize();
-      await client.select(serverId);
-      await settle();
-      expect(client.getSnapshot().selection.row?.status).toBe("offline");
-      expect(ui.override()).toBeNull();
-      expect(ui.owner()).toBeNull();
-      client.dispose();
-    });
-
-    it("clears Home A's override when the phone switches to Home B while signed out of B", async () => {
-      const port = testPort({ held: false });
-      const ui = homeUiOf(otherId);
-      const { client } = open(port.factory, undefined, { homeUi: ui.homeUi });
-      await client.catalog.upsert(
-        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-      );
-      await client.initialize();
-      await client.select(serverId);
-      await settle();
-      expect(port.attached).toEqual([]);
-      expect(ui.override()).toBeNull();
-      expect(ui.owner()).toBeNull();
-      client.dispose();
-    });
-
-    it("restores Home B at a cold start without Home A's build, and never hands that build B's client", async () => {
-      const files = new MemoryPrivateFilesystem();
-      const port = testPort({ held: true });
-      // The launch runs Home A's build, and the reload into the standard interface never comes.
-      const ui = homeUiOf(otherId, { running: "build", reload: "never" });
-      const { client } = open(port.factory, files, { homeUi: ui.homeUi });
-      await client.catalog.upsert(
-        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-      );
-      await client.initialize();
-      await settle();
-      expect(client.getSnapshot().selection.deploymentId).toBe(serverId);
-      expect(ui.calls).toContain("reload");
-      expect(ui.override()).toBeNull();
-      expect(ui.owner()).toBeNull();
-      // Home B's client was never made, so Home A's build never saw it.
-      expect(port.attached).toEqual([]);
-      expect(client.getSnapshot().selection.hostClient).toBeNull();
-      client.dispose();
-    });
-
-    it("attaches nothing when the reload fails, and the reopened standard interface attaches B", async () => {
-      const files = new MemoryPrivateFilesystem();
-      const port = testPort({ held: true });
-      const ui = homeUiOf(otherId, { running: "build", reload: "fails" });
-      const first = open(port.factory, files, { homeUi: ui.homeUi }).client;
-      await first.catalog.upsert(
-        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
-      );
-      await first.initialize();
-      await settle();
-      expect(ui.calls).toContain("reload");
-      expect(port.attached).toEqual([]);
-      expect(first.getSnapshot().selection.hostClient).toBeNull();
-      first.dispose();
-
-      // Reopened: the standard interface, with nothing left of Home A.
-      const reopened = homeUiOf(ui.owner());
-      const { client } = open(port.factory, files, { homeUi: reopened.homeUi });
-      await client.initialize();
-      await settle();
-      expect(port.attached.map(({ deploymentId }) => deploymentId)).toEqual([serverId]);
-      expect(reopened.calls).not.toContain("reload");
-      client.dispose();
-    });
   });
 
   it("clears the selection when the attached Deployment leaves the list", async () => {

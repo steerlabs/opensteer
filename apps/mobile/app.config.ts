@@ -106,34 +106,6 @@ const config: ExpoConfig = {
   // React Native 0.86 dropped the legacy renderer, so the flag was removed from
   // the config type along with it.
   assetBundlePatterns: ["**/*"],
-  // The attached Home is this app's update server for its own mobile UI (the Expo Updates
-  // protocol at `/v1/ui/mobile/expo`). The embedded bundle is the stock UI, and there is no Expo
-  // server: `src/platform/home-ui-updates.ts` points expo-updates at the Home with
-  // `setUpdateURLAndRequestHeadersOverride`, which needs `disableAntiBrickingMeasures`. The URL
-  // below is only the build-time value that override replaces, and what a phone with no custom
-  // interface asks at each launch. Loopback port 1 is refused at once on every network: nothing on
-  // a phone listens there (an app cannot bind below 1024), and no request leaves the phone. A
-  // name, even `.invalid`, would be looked up, and a captive portal that answers every lookup
-  // could hold the check for expo-updates' whole timeout (60 s on iOS, 10 s + 10 s on Android).
-  // The launch itself never waits for it (the embedded update is launchable), but the
-  // `checkForUpdateAsync` that follows a Home queues behind it.
-  //
-  // expo-updates asks the Home itself at every launch (`ON_LOAD`) and launches what it already
-  // holds without waiting (`fallbackToCacheTimeout: 0`). That native check is how a phone hears
-  // the Home went back to the standard interface, or no longer knows it, whatever the running
-  // build's JavaScript does; it applies from the next launch.
-  //
-  // The runtime version is the fingerprint of everything native, so a build can only run on
-  // the binary it was built for. `apps/runner/agent-skills/skills/tasks/references/customize-mobile.md`
-  // gives the command an agent runs to compute the same value from its checkout;
-  // `fingerprint.config.cjs` keeps that value the same with or without a native build.
-  runtimeVersion: { policy: "fingerprint" },
-  updates: {
-    url: "https://127.0.0.1:1/v1/ui/mobile/expo",
-    checkAutomatically: "ON_LOAD",
-    fallbackToCacheTimeout: 0,
-    disableAntiBrickingMeasures: true,
-  },
   ios: {
     bundleIdentifier: iosBundleIdentifier,
     ...(iosBuildNumber === undefined ? {} : { buildNumber: iosBuildNumber }),

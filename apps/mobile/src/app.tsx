@@ -30,6 +30,7 @@ import {
   opensteerMobileHostOAuthCallback,
   opensteerMobileOAuthClientId,
 } from "@opensteer/core";
+import Constants from "expo-constants";
 import { getRandomValues } from "expo-crypto";
 import { Directory, File, FileMode, Paths } from "expo-file-system";
 import * as Linking from "expo-linking";
@@ -93,9 +94,6 @@ import {
 } from "./platform/authorization-browser.js";
 import { createMobileLifecycle } from "./platform/lifecycle.js";
 import { mobileHostFetch } from "./platform/expo-host-fetch.js";
-import { binaryAppConfig } from "./platform/binary-app-config.js";
-import { createHomeUiUpdates, homeUiOverrideOwnerFile } from "./platform/home-ui-updates.js";
-import * as Updates from "expo-updates";
 import { createDocumentPrivateFilesystem } from "./platform/private-filesystem.js";
 import { openReactNativeSocket } from "./platform/react-native-socket.js";
 import { createSecureRecordStore } from "./platform/secure-record-store.js";
@@ -153,6 +151,7 @@ const configuration = readMobileConfiguration(
     EXPO_PUBLIC_OPENSTEER_MOCK_AGENTS: process.env.EXPO_PUBLIC_OPENSTEER_MOCK_AGENTS,
     EXPO_PUBLIC_OPENSTEER_MOCK_CLOUD: process.env.EXPO_PUBLIC_OPENSTEER_MOCK_CLOUD,
     EXPO_PUBLIC_OPENSTEER_MOCK_PHONE: process.env.EXPO_PUBLIC_OPENSTEER_MOCK_PHONE,
+    EXPO_PUBLIC_OPENSTEER_MOCK_PHONE_LAYOUT: process.env.EXPO_PUBLIC_OPENSTEER_MOCK_PHONE_LAYOUT,
   },
   { development: __DEV__ },
 );
@@ -276,11 +275,10 @@ function mobileClient(): MobileRoot {
     : createExpoNotificationPort({
         application: Application,
         // Stated by `app.config.ts` from the build's
-        // `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE`, and read from the binary's own config: a
-        // mobile UI build the Home serves cannot know how this binary was built. A config
-        // without the fact is a build made before it existed, and an Android token it cannot
+        // `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE`; a manifest without the fact
+        // is a build made before it existed, and an Android token it cannot
         // mint is the honest reading.
-        androidPushConfigured: binaryAppConfig()?.extra?.["androidPushConfigured"] === true,
+        androidPushConfigured: Constants.expoConfig?.extra?.["androidPushConfigured"] === true,
         brandColor: color.ember,
         channelName: "Opensteer",
         notifications: Notifications,
@@ -355,17 +353,6 @@ function mobileClient(): MobileRoot {
       void notifications.registration.sync();
     },
     notificationPreviews: previews,
-    // The attached Home's mobile UI, from the next launch on. A mock Home has none.
-    homeUi: configuration.mock
-      ? null
-      : createHomeUiUpdates({
-          updates: Updates,
-          platform,
-          owner: homeUiOverrideOwnerFile({
-            filePath: `${root}${storeName}/home-ui-override.json`,
-            privateFiles,
-          }),
-        }),
     lifecycle,
     ...(!configuration.mock ? { savedViewStore: createExpoSavedViews(storeName) } : {}),
     portalOrigin: configuration.portalOrigin,
@@ -386,6 +373,7 @@ function mobileClient(): MobileRoot {
           subagents: configuration.mockSubagents,
           plugins: configuration.mockPlugins,
           agents: configuration.mockAgents,
+          phoneLayout: configuration.mockPhoneLayout,
         })
       : createNetworkHostPort({
           browserPreferencesStorage: createBrowsingChoiceStorage(

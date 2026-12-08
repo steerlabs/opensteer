@@ -36,6 +36,7 @@ const MobileEnvironmentSchema = z.object({
   EXPO_PUBLIC_OPENSTEER_MOCK_PLUGINS: z.enum(mockPluginScenarios).optional(),
   EXPO_PUBLIC_OPENSTEER_MOCK_AGENTS: z.enum(mockConnectedAgentScenes).optional(),
   EXPO_PUBLIC_OPENSTEER_MOCK_CLOUD: z.enum(mockCloudComputerScenes).optional(),
+  EXPO_PUBLIC_OPENSTEER_MOCK_PHONE_LAYOUT: z.enum(["elsewhere"]).optional(),
 });
 
 export interface MobileConfiguration {
@@ -59,6 +60,11 @@ export interface MobileConfiguration {
   readonly mockAgents: MockConnectedAgentScene | null;
   /** The mock Account's Cloud Computer, as the web's `?mock-cloud=`; none by default. */
   readonly mockCloud: MockCloudComputerScene | null;
+  /**
+   * The Homes' phone interface: `elsewhere` is the sample one, a "Threads from elsewhere"
+   * section opening its own thread screen; null for the standard interface.
+   */
+  readonly mockPhoneLayout: "elsewhere" | null;
   /**
    * Why this build must not start, or null. It is a state rather than a throw
    * because the answer belongs on screen in a sentence: a build that was asked
@@ -123,6 +129,7 @@ export function readMobileConfiguration(
     mockPlugins: mockEnabled ? (parsed.EXPO_PUBLIC_OPENSTEER_MOCK_PLUGINS ?? null) : null,
     mockAgents: mockEnabled ? (parsed.EXPO_PUBLIC_OPENSTEER_MOCK_AGENTS ?? null) : null,
     mockCloud: mockEnabled ? (parsed.EXPO_PUBLIC_OPENSTEER_MOCK_CLOUD ?? null) : null,
+    mockPhoneLayout: mockEnabled ? (parsed.EXPO_PUBLIC_OPENSTEER_MOCK_PHONE_LAYOUT ?? null) : null,
     refusal:
       mockRequested && !mockAllowed
         ? "This build was made with Opensteer's mock mode turned on, which only development and preview builds may run. Install a build made without it."
