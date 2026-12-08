@@ -133,6 +133,13 @@ describe("browserMediaPicture", () => {
         surfaceId,
       )?.header.capture,
     ).toEqual({ width: 640, height: 480, revision: 4 });
+    expect(browserMediaPicture({ ...live, captureRevision: 4 }, surfaceId)?.header.capture).toEqual(
+      {
+        width: 800,
+        height: 600,
+        revision: 4,
+      },
+    );
   });
 
   it("gives nothing to aim at before a frame, or without its geometry revision", () => {

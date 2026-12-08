@@ -28,9 +28,9 @@ const expectedRows = () =>
       : [entry.group.groupId, ...(entry.group.collapsed ? [] : entry.tabIds)],
   );
 const drawnRows = () =>
-  [...document.querySelectorAll<HTMLElement>(".side-section--tabs .side-tab")]
-    .filter((row) => !row.classList.contains("side-tab--start"))
-    .map((row) => row.dataset.tabGroupId ?? row.dataset.placeKey);
+  [...document.querySelectorAll<HTMLElement>(".side-section--tabs .side-tab")].map(
+    (row) => row.dataset.tabGroupId ?? row.dataset.placeKey,
+  );
 const row = (key: string) => element<HTMLElement>(`.side-tab[data-place-key="${key}"]`);
 const main = (key: string) => element<HTMLButtonElement>(".side-tab__main", row(key));
 const shown = () => document.querySelector<HTMLElement>(".place:not([hidden])")?.dataset.placeKey;
@@ -50,7 +50,7 @@ async function key(init: KeyboardEventInit, done: () => void) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("one tab list", () => {
-  it("draws every kind of tab in the Host's one order, a group's members under it, New tab last", async () => {
+  it("draws every kind of tab in the Host's one order, a group's members under it, New tab first", async () => {
     await mount("/");
     expect(drawnRows()).toEqual(expectedRows());
     const members = strip().entries.find((entry) => entry.kind === "group")!;
@@ -58,9 +58,12 @@ describe("one tab list", () => {
     expect(new Set(members.tabIds.map((id) => row(id).dataset.kind))).toEqual(
       new Set(["page", "window", "phone", "app"]),
     );
-    // New tab follows the list, outside it: it never scrolls away with the rows.
-    expect(element(".side-section--tabs .side-list").nextElementSibling?.className).toContain(
+    // New tab heads the list, outside it, under Tabs' heading: it never scrolls away with the rows.
+    expect(element(".side-section--tabs .side-head").nextElementSibling?.className).toContain(
       "side-new",
+    );
+    expect(element(".side-section--tabs .side-new").nextElementSibling?.className).toContain(
+      "side-list",
     );
     // A tab the Host cannot show says why, in its row.
     const closed = placeList(client.getSnapshot()).find(
@@ -68,6 +71,27 @@ describe("one tab list", () => {
     )!;
     expect(row(closed.key).classList.contains("is-unavailable")).toBe(true);
     expect(main(closed.key).title).toContain(closed.unavailableReason!);
+  });
+
+  it("New tab, opened, lights its own row at Tabs' head instead of adding a second New tab", async () => {
+    await mount("/");
+    const before = drawnRows();
+    await click(element(".side-section--tabs .side-new__main"));
+    await until("New tab never lit", () =>
+      expect(element(".side-section--tabs .side-new").classList.contains("is-active")).toBe(true),
+    );
+    // One New tab in Tabs, the start page's: the list keeps exactly the tabs it had.
+    const newTabs = [...document.querySelectorAll(".side-section--tabs button")].filter((button) =>
+      button.textContent?.trim().startsWith("New tab"),
+    );
+    expect(newTabs).toHaveLength(1);
+    expect(newTabs[0]!.getAttribute("aria-current")).toBe("true");
+    expect(drawnRows()).toEqual(before);
+    await click(element('.side-section--tabs [aria-label="Close New tab"]'));
+    await until("New tab never went out", () =>
+      expect(element(".side-section--tabs .side-new").classList.contains("is-active")).toBe(false),
+    );
+    expect(document.querySelector('[aria-label="Close New tab"]')).toBeNull();
   });
 
   it("walks that same order with ⌃Tab and ⌘1–9, passing over a collapsed group", async () => {

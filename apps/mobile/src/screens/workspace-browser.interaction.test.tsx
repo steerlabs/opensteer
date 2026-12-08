@@ -577,6 +577,7 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
     active,
     onTap,
     tabId,
+    zoomScale,
   }: {
     onPresentedGeometry?: (revision: number | null) => void;
     onPointerDown?: () => void;
@@ -584,11 +585,16 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
     active: boolean;
     onTap?: () => void;
     tabId: string;
+    zoomScale?: number;
   }) => {
     useEffect(() => onPresentedGeometry?.(7), [onPresentedGeometry]);
     return (
       <PageProbe>
-        <div data-active={active} data-expected-surface={tabId ?? "current"}>
+        <div
+          data-active={active}
+          data-expected-surface={tabId ?? "current"}
+          data-zoom-scale={zoomScale}
+        >
           Viewing {session.id}
           {/* Stands in for a tap the page took. */}
           <button
@@ -775,6 +781,7 @@ interface Page {
   readonly url: string;
   readonly occupants?: readonly Occupant[];
   readonly sizedByAgent?: boolean;
+  readonly sizeOwner?: BrowserViewerSurface["sizeOwner"];
 }
 /** A browser session and the pages it holds, which become the Host's page tabs. */
 type FixtureSession = BrowserSessionSummary & { readonly pages: readonly Page[] };
@@ -940,6 +947,7 @@ function viewerSurface(sessionId: string, tabId: string): BrowserViewerSurface |
     loading: false,
     navigationFailed: false,
     sizedByAgent: page.sizedByAgent ?? false,
+    sizeOwner: page.sizeOwner,
     ...((page as { reopenedAt?: number }).reopenedAt
       ? { reopenedAt: (page as { reopenedAt?: number }).reopenedAt }
       : {}),
@@ -3232,18 +3240,64 @@ describe("native page layout and controls", () => {
   it("takes Fit away while a pinched page may reach into the room it stands in", async () => {
     state.layout = { width: 400, height: 800 };
     const { container } = await open();
+    const zoomScale = () =>
+      container.querySelector("[data-zoom-scale]")?.getAttribute("data-zoom-scale");
     expect(element(container, "Fit to screen")).not.toBeNull();
+    expect(zoomScale()).toBe("1");
     const at = { focalX: 100, focalY: 100 };
     act(() => state.pinch!.onActivate(at));
     expect(element(container, "Fit to screen")).toBeNull();
-    act(() => state.pinch!.onUpdate({ ...at, scale: 2 }));
+    act(() => state.pinch!.onUpdate({ ...at, scale: 2.4 }));
+    expect(zoomScale()).toBe("1");
     act(() => state.pinch!.onDeactivate());
+    expect(zoomScale()).toBe("3");
     expect(element(container, "Fit to screen")).toBeNull();
     // Pinched back to its own size, the room is free again.
     act(() => state.pinch!.onActivate(at));
-    act(() => state.pinch!.onUpdate({ ...at, scale: 0.5 }));
+    act(() => state.pinch!.onUpdate({ ...at, scale: 1 / 2.4 }));
     act(() => state.pinch!.onDeactivate());
+    expect(zoomScale()).toBe("1");
     expect(element(container, "Fit to screen")).not.toBeNull();
+  });
+
+  it("follows the settled iPad stage when it owns the size and lets Fit claim another viewer's size", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      state.layout = { width: 599, height: 900 };
+      const { chosen, render, send } = await open();
+      const surfaceId = chosen.pages[0]!.id;
+      act(() => void vi.advanceTimersByTime(150));
+      expect(send).not.toHaveBeenCalled();
+
+      state.layout = { width: 600, height: 900 };
+      const setOwner = async (sizeOwner: BrowserViewerSurface["sizeOwner"]) => {
+        state.snapshot = snapshot([
+          session(chosen.id, "ready", [{ ...chosen.pages[0]!, sizeOwner }]),
+        ]);
+        await render();
+      };
+      await setOwner("other");
+      act(() => void vi.advanceTimersByTime(150));
+      expect(send).not.toHaveBeenCalled();
+      press(menu(), "Fit to screen");
+      expect(send).toHaveBeenCalledExactlyOnceWith(chosen.id, {
+        type: "viewport.set",
+        surfaceId,
+        width: 600,
+        height: 900,
+      });
+
+      await setOwner("self");
+      act(() => void vi.advanceTimersByTime(150));
+      expect(send).toHaveBeenLastCalledWith(chosen.id, {
+        type: "viewport.follow",
+        surfaceId,
+        width: 600,
+        height: 900,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("asks before fitting an agent-sized page, cancels without sending, and applies on Fit", async () => {
@@ -3295,7 +3349,14 @@ describe("native page layout and controls", () => {
     expect(item("Forward")).toBeUndefined();
     press(container, "Previous page");
     press(container, "Next page");
-    expect(send).toHaveBeenCalledTimes(4);
+    expect(send.mock.calls.filter(([, command]) => command.type.startsWith("navigation."))).toEqual(
+      [
+        [chosen.id, { type: "navigation.back", surfaceId: chosen.pages[0]!.id }],
+        [chosen.id, { type: "navigation.forward", surfaceId: chosen.pages[0]!.id }],
+        [chosen.id, { type: "navigation.back", surfaceId: chosen.pages[0]!.id }],
+        [chosen.id, { type: "navigation.forward", surfaceId: chosen.pages[0]!.id }],
+      ],
+    );
   });
 
   it("keeps page hardware focus without a field and hands focus to app controls", async () => {

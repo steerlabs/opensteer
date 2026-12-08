@@ -527,7 +527,56 @@ describe("MacWindowVideoRelay on the media uplink", () => {
     });
     await vi.waitFor(() =>
       expect(stopped(fixture.events)).toEqual([
-        { type: "runner.integrations.media.stopped", streamId },
+        { type: "runner.integrations.media.stopped", streamId, reason: "encoder-failed" },
+      ]),
+    );
+  });
+
+  it("uses the published protected epoch when the attachment closes before its first frame", async () => {
+    const fixture = setup();
+    const attachment = await started(fixture);
+    fixture.state({ state: "protected", reason: "minimized", generation: 7, width: 0, height: 0 });
+    expect(fixture.sent.at(-1)).toEqual({
+      type: MediaRecordType.STATE,
+      stream: handle,
+      body: { state: "protected", epoch: 7, reason: "minimized" },
+    });
+    expect(frames(fixture.sent)).toEqual([]);
+    attachment.emit("close");
+
+    await vi.waitFor(() =>
+      expect(stopped(fixture.events)).toEqual([
+        { type: "runner.integrations.media.stopped", streamId, reason: "capture-failed" },
+      ]),
+    );
+    expect(fixture.sent.at(-1)).toEqual({
+      type: MediaRecordType.STATE,
+      stream: handle,
+      body: { state: "failed", epoch: 7, reason: "capture-failed" },
+    });
+  });
+
+  it("retains the failure reason when a later stop confirms the capture settled", async () => {
+    const fixture = setup();
+    await started(fixture);
+    fixture.answers.set("display.stop", [
+      async () => {
+        throw new ComputerUseBridgeError("failed", "stop failed");
+      },
+    ]);
+    fixture.state({
+      state: "failed",
+      reason: "encoder-failed",
+      generation: 1,
+      width: 0,
+      height: 0,
+    });
+    await vi.waitFor(() => expect(fixture.method("display.stop")).toHaveLength(1));
+    expect(stopped(fixture.events)).toEqual([]);
+    stop(fixture.relay);
+    await vi.waitFor(() =>
+      expect(stopped(fixture.events)).toEqual([
+        { type: "runner.integrations.media.stopped", streamId, reason: "encoder-failed" },
       ]),
     );
   });

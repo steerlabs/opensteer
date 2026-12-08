@@ -10,6 +10,7 @@ import {
   type BrowserFrameView,
 } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
+import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import { BrowserCursorStore } from "@opensteer/client/host";
 import { BrowserViewport } from "./browser-viewport.js";
 import { scriptedPictures } from "./picture-source.test-support.js";
@@ -38,6 +39,7 @@ afterEach(() => {
   root = null;
   paints.length = 0;
   document.body.replaceChildren();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -69,6 +71,8 @@ type ViewOptions = {
   visible: boolean;
   live: boolean;
   inputEpoch: string;
+  phoneLayout: boolean;
+  sizeOwner?: BrowserViewerSurface["sizeOwner"];
 };
 async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore) {
   const pictures = scriptedPictures();
@@ -80,6 +84,7 @@ async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore)
     visible: true,
     live: true,
     inputEpoch: "document-a",
+    phoneLayout: true,
   };
   const frames: BrowserFrameStore = {
     ...(editing ? { editing } : {}),
@@ -87,6 +92,7 @@ async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore)
     subscribe: () => () => undefined,
   };
   const commands: BrowserCommand[] = [];
+  const onFitAvailable = vi.fn();
   let reject = false;
   const send = (command: BrowserCommand) => {
     commands.push(command);
@@ -103,9 +109,9 @@ async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore)
           {...options}
           documentId="doc"
           frames={frames}
-          phoneLayout
           pictureSource={pictures.source}
           onCommand={send}
+          onFitAvailable={onFitAvailable}
           onOpenLink={() => undefined}
         />,
       );
@@ -124,6 +130,7 @@ async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore)
   return {
     commands,
     container,
+    onFitAvailable,
     present,
     receive,
     render,
@@ -132,6 +139,50 @@ async function setup(editing?: BrowserEditingStore, cursor?: BrowserCursorStore)
     },
   };
 }
+
+it("offers Fit immediately and resumes following the same size once the other holder leaves", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const { commands, container, onFitAvailable, render } = await setup();
+  const viewport = container.querySelector<HTMLElement>(".browser-canvas")!;
+  vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+  const follows = () => commands.filter((command) => command.type === "viewport.follow");
+  const sameSize = { surfaceId: firstSurface, type: "viewport.follow", width: 800, height: 600 };
+
+  render({ phoneLayout: false, sizeOwner: "self" });
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(follows()).toEqual([sameSize]);
+  vi.mocked(viewport.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 900, 600));
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  render({ sizeOwner: "other" });
+  expect(onFitAvailable).toHaveBeenLastCalledWith(true);
+  act(() => {
+    vi.advanceTimersByTime(500);
+  });
+  expect(follows()).toEqual([sameSize]);
+
+  vi.mocked(viewport.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 800, 600));
+  render({ sizeOwner: "none" });
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(follows()).toEqual([sameSize, sameSize]);
+  expect(onFitAvailable).toHaveBeenLastCalledWith(false);
+
+  render({ sizeOwner: "self" });
+  render({ sizeOwner: "none" });
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(follows()).toEqual([sameSize, sameSize, sameSize]);
+});
+
 function keyboard(container: HTMLElement): HTMLTextAreaElement {
   const input = container.querySelector<HTMLTextAreaElement>(
     'textarea[aria-label="Browser keyboard input"]',
@@ -950,7 +1001,7 @@ describe("browser viewport finger input", () => {
     expect(inputs()).toHaveLength(2);
   });
   it("zooms and pans locally with two fingers, maps the next tap through that transform, and never resizes the page", async () => {
-    const { viewport, finger, inputs, commands } = await ready();
+    const { viewport, finger, inputs, commands, receive, present } = await ready();
     finger("pointerdown", 100);
     finger("pointerdown", 200, 2);
     finger("pointermove", 50);
@@ -959,6 +1010,10 @@ describe("browser viewport finger input", () => {
     expect(inputs()).toEqual([]);
     finger("pointerup", 50);
     finger("pointerup", 250, 2);
+    // The sharper response to the new display size keeps the pinch transform.
+    receive({ header: { ...frame().header, rasterWidth: 1600, rasterHeight: 1200 } });
+    await present();
+    expect(viewport.style.getPropertyValue("--browser-touch-scale")).toBe("2");
     commands.length = 0;
     finger("pointerdown", 100);
     finger("pointerup", 100);

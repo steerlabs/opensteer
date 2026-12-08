@@ -30,6 +30,7 @@ import {
   validClaims,
   withoutTitleSamples,
 } from "../test-support/fakes.js";
+import { BrowserPaintTimeoutError, BrowserPlacementRetryError } from "./backend.js";
 import { BrowserController } from "./controller.js";
 import { HostSignIns } from "./host-sign-ins.js";
 import { SessionFiles } from "./session-files.js";
@@ -3636,70 +3637,145 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
-  it.each(["selection", "cancel"] as const)(
-    "drops a canceled viewport hint without queuing press cleanup (%s)",
-    async (departure) => {
+  it.each(["viewport.follow", "viewport.set"] as const)(
+    "takes %s during a blocked input and after canceling the same generation",
+    async (type) => {
       const controller = createController();
-      await controller.start();
-      const agentSurface = activeSurfaceId();
-      const personSurface = await ledger.openSurface();
-      const attached = await cdpRouter.send(validClaims().sessionId, {
-        method: "Target.attachToTarget",
-        parameters: { targetId: await page.targetId(), flatten: true },
-      });
-      const sessionId = (attached as { sessionId: string }).sessionId;
-      const held = gate({ label: "dialog-held agent metrics", deadlineMs: 2_000 });
-      page.cdpSession.responses.set("Emulation.setDeviceMetricsOverride", () => held.enter());
-      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
-      const writing = controller.handle({
-        type: "cdp.command",
-        requestId: globalThis.crypto.randomUUID(),
-        command: {
-          method: "Emulation.setDeviceMetricsOverride",
-          parameters: { width: 500, height: 400, deviceScaleFactor: 1, mobile: false },
-          sessionId,
-        },
-      });
-      const pending: Promise<void>[] = [writing];
+      const held = gate({ label: "held pointer move", deadlineMs: 2_000 });
+      let moving: Promise<void> | undefined;
       try {
+        await controller.start();
+        const surfaceId = activeSurfaceId();
+        const producerId = randomUUID();
+        page.cdpSession.responses.set("Input.dispatchMouseEvent", () => held.enter());
+        moving = controller.handle({
+          type: "input.pointer",
+          action: "move",
+          button: "none",
+          surfaceId,
+          x: 0.3,
+          y: 0.4,
+          viewportWidth: 1280,
+          viewportHeight: 720,
+          producerId,
+          inputGeneration: 1,
+        });
         await held.entered;
-        pending.push(
+        const cancel = controller.handle({ type: "input.cancel", producerId, inputGeneration: 1 });
+        await withTimeout(
           controller.handle({
-            type: "viewport.follow",
-            surfaceId: agentSurface,
-            width: 800,
-            height: 600,
-          }),
-        );
-        pending.push(
-          controller.handle(
-            departure === "selection"
-              ? { type: "surface.activate", surfaceId: personSurface.id }
-              : { type: "input.cancel" },
-          ),
-        );
-        if (departure === "selection") await pending.at(-1);
-        else await flushMicrotasks();
-        clock.mockReturnValue(300);
-        pending.push(
-          controller.handle({
-            type: "viewport.follow",
-            surfaceId: agentSurface,
+            type,
+            surfaceId,
             width: 900,
             height: 700,
+            producerId,
+            inputGeneration: 1,
           }),
+          500,
+          { timeoutError: () => new Error("Viewport waited for its input lane") },
         );
-        await flushMicrotasks();
+        expect(ledger.viewportOf(surfaceId)).toEqual({ width: 900, height: 700 });
+        expect(ledger.binding(surfaceId)?.surface.sizeHolder).toBe(producerId);
+        held.release();
+        await cancel;
         expect(sink.messages.filter((message) => message.type === "browser.error")).toEqual([]);
       } finally {
-        clock.mockRestore();
         held.release();
-        await Promise.all(pending);
+        await moving;
         await controller.close();
         await ledger.close();
       }
     },
   );
+
+  it("silently accepts transient viewport placement failures and releases a departed holder", async () => {
+    const controller = createController();
+    try {
+      await controller.start();
+      const surfaceId = activeSurfaceId();
+      const producerId = randomUUID();
+      for (const [type, error] of [
+        ["viewport.follow", new BrowserPaintTimeoutError()],
+        ["viewport.set", new BrowserPlacementRetryError("Frame changed.")],
+      ] as const) {
+        page.cdpSession.responses.set("Emulation.setDeviceMetricsOverride", () => {
+          throw error;
+        });
+        await controller.handle({ type, surfaceId, producerId, width: 980, height: 720 });
+      }
+      await controller.handle({
+        type: "viewport.set",
+        surfaceId: BrowserSurfaceIdSchema.parse("missing"),
+        producerId,
+        width: 980,
+        height: 720,
+      });
+      expect(sink.messages.filter((message) => message.type === "browser.error")).toEqual([]);
+      expect(ledger.binding(surfaceId)?.surface.sizeHolder).toBe(producerId);
+
+      await controller.handle({ type: "input.cancel", producerId });
+      expect(ledger.binding(surfaceId)?.surface.sizeHolder).toBe(producerId);
+      await controller.handle({ type: "input.cancel", producerId, ended: true });
+      expect(ledger.binding(surfaceId)?.surface.sizeHolder).toBeNull();
+
+      page.cdpSession.responses.delete("Emulation.setDeviceMetricsOverride");
+      const nextViewer = randomUUID();
+      await controller.handle({
+        type: "viewport.follow",
+        surfaceId,
+        producerId: nextViewer,
+        width: 950,
+        height: 700,
+      });
+      expect(ledger.binding(surfaceId)?.surface.sizeHolder).toBe(nextViewer);
+      expect(ledger.viewportOf(surfaceId)).toEqual({ width: 950, height: 700 });
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
+  });
+
+  it("releases only the departing surface's hold and releases all remaining holds on disconnect", async () => {
+    const controller = createController();
+    try {
+      await controller.start();
+      const surfaceId = activeSurfaceId();
+      await controller.handle({ type: "surface.open", url: "https://example.test/second" });
+      const other = ledger.snapshot().find(({ id }) => id !== surfaceId)?.id;
+      if (!other) throw new Error("Missing second browser surface");
+      const producerId = randomUUID();
+      const hold = (id: typeof surfaceId) =>
+        controller.handle({
+          type: "viewport.set",
+          surfaceId: id,
+          width: 950,
+          height: 650,
+          producerId,
+        });
+      const holder = (id: typeof surfaceId) => ledger.binding(id)?.surface.sizeHolder;
+      await hold(surfaceId);
+      await hold(other);
+
+      await controller.handle({ type: "input.cancel", surfaceId, producerId });
+      expect(holder(surfaceId)).toBe(producerId);
+      await controller.handle({
+        type: "input.cancel",
+        surfaceId,
+        producerId,
+        releaseViewport: true,
+      });
+      expect(holder(surfaceId)).toBeNull();
+      expect(holder(other)).toBe(producerId);
+
+      await hold(surfaceId);
+      await controller.handle({ type: "input.cancel", surfaceId, producerId, ended: true });
+      expect(holder(surfaceId)).toBeNull();
+      expect(holder(other)).toBeNull();
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
+  });
 
   it("keeps agent target creation and activation independent from the viewed surface", async () => {
     const controller = createController();
@@ -4452,7 +4528,7 @@ describe("BrowserController", () => {
     },
   );
 
-  it("ends a held pointer gesture before another viewer resizes", async () => {
+  it("releases held pointer buttons and keys before another viewer resizes", async () => {
     const controller = createController();
     await controller.start();
     const surfaceId = activeSurfaceId();
@@ -4467,7 +4543,36 @@ describe("BrowserController", () => {
       y: 0.25,
     });
 
-    await controller.handle({ height: 600, surfaceId, type: "viewport.set", width: 900 });
+    await controller.handle({
+      action: "down",
+      code: "KeyA",
+      key: "a",
+      modifiers: [],
+      surfaceId,
+      type: "input.key",
+    });
+    const before = page.cdpSession.sent.length;
+    await controller.handle({
+      height: 600,
+      surfaceId,
+      type: "viewport.set",
+      width: 900,
+      producerId: randomUUID(),
+    });
+    expect(
+      page.cdpSession.sent
+        .slice(before)
+        .filter(
+          ({ method }) =>
+            method === "Input.dispatchKeyEvent" ||
+            method === "Input.dispatchMouseEvent" ||
+            method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toMatchObject([
+      { method: "Input.dispatchMouseEvent", parameters: { type: "mouseReleased" } },
+      { method: "Input.dispatchKeyEvent", parameters: { type: "keyUp", code: "KeyA" } },
+      { method: "Emulation.setDeviceMetricsOverride", parameters: { width: 900, height: 600 } },
+    ]);
     const pointerEvents = commandsNamed("Input.dispatchMouseEvent", page).map(
       (entry) => entry.parameters,
     );

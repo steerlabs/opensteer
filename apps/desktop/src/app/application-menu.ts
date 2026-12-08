@@ -228,6 +228,7 @@ export function createDesktopApplicationMenu(options: {
           {
             label: "Browser",
             submenu: [
+              browser("Open Location", "CommandOrControl+L", "l", "KeyL"),
               browser("Reload", "CommandOrControl+R", "r", "KeyR"),
               {
                 ...browser("Reload Without Cache", "CommandOrControl+Shift+R", "R", "KeyR", true),
@@ -241,6 +242,8 @@ export function createDesktopApplicationMenu(options: {
               browser("Find Previous", "CommandOrControl+Shift+G", "G", "KeyG", true),
               browser("Search", "CommandOrControl+K", "k", "KeyK"),
               browser("Toggle Sidebar", "CommandOrControl+\\", "\\", "Backslash"),
+              browser("Toggle Sidebar", "CommandOrControl+S", "s", "KeyS"),
+              browser("Copy Link", "CommandOrControl+Shift+C", "C", "KeyC", true),
               browser("Stop", "Escape", "Escape", "Escape"),
             ],
           },

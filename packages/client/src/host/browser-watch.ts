@@ -47,6 +47,7 @@ export function browserCommandNeedsNoView(command: BrowserCommand): boolean {
     command.type === "input.cancel" ||
     command.type === "stream.unsubscribe" ||
     command.type === "viewport.follow" ||
+    command.type === "viewport.set" ||
     command.type.startsWith("cursor.")
   );
 }
@@ -78,6 +79,7 @@ interface Watch {
   socketlessHolds: number;
   selectedHolds: number;
   synchronized: boolean;
+  pendingViewport: Extract<BrowserCommand, { type: "viewport.set" }> | null;
   socket: WebSocketClient | null;
   connection: ControlConnection | null;
   state: BrowserWatchState;
@@ -108,6 +110,7 @@ export class BrowserWatchStore {
   readonly invalidationKey = (sessionId: string, surfaceId: string): string =>
     `${this.#clearVersion}:${this.#revoked.get(this.#key(sessionId, surfaceId)) ?? 0}`;
   #revoke(target: Watch): void {
+    target.pendingViewport = null;
     const key = this.#key(target.sessionId, target.surfaceId);
     this.#revoked.set(key, (this.#revoked.get(key) ?? 0) + 1);
   }
@@ -189,15 +192,35 @@ export class BrowserWatchStore {
         (target.connection.confirmedSurfaceId !== target.surfaceId ||
           target.connection.confirmedRevision !== target.connection.subscriptionRevision))
     ) {
+      if (
+        command.type === "viewport.set" &&
+        this.mode === "control" &&
+        target &&
+        !target.terminal &&
+        !this.#suspended &&
+        this.#needsSocket(target) &&
+        (!this.#keeping || target.socket !== null) &&
+        this.#isAllowed(target) &&
+        this.#authorized(sessionId, surfaceId) &&
+        command.surfaceId === target.surfaceId
+      ) {
+        TargetedBrowserClientMessageSchema.parse(command);
+        target.pendingViewport = command;
+        return;
+      }
       // A connecting or re-targeting socket has admitted no input; a departed socket's
       // Host producer cleanup releases its held state.
       if (browserCommandNeedsNoView(command)) return;
       throw new Error("The targeted browser control is not synchronized.");
     }
-    if (target.state.input === "basic" && !browserBasicInputAllows(command)) return;
+    if (target.state.input === "basic" && !browserBasicInputAllows(command)) {
+      target.pendingViewport = null;
+      return;
+    }
     // Every key, click and text goes, in order: the page's lane delays rather than drops them.
     // The Host stamps each with its sequence and generation; this viewer says neither.
     target.socket.send(JSON.stringify(TargetedBrowserClientMessageSchema.parse(command)));
+    if (command.type === "viewport.set") target.pendingViewport = null;
   }
   #endRefusalLater(target: Watch): void {
     if (target.refusalTimer) clearTimeout(target.refusalTimer);
@@ -255,6 +278,7 @@ export class BrowserWatchStore {
         socketlessHolds: 0,
         selectedHolds: 0,
         synchronized: false,
+        pendingViewport: null,
         socket: null,
         connection: null,
         state: empty,
@@ -289,6 +313,7 @@ export class BrowserWatchStore {
       if (--current.holds > 0) {
         // Only socketless holds are left: the socket goes, the target stays.
         if (!this.#needsSocket(current)) {
+          current.pendingViewport = null;
           if (current.socket || current.timer) {
             this.#close(current);
             this.#set(current, this.#kept(current));
@@ -370,6 +395,7 @@ export class BrowserWatchStore {
         this.#close(target);
         this.#set(target, this.#kept(target));
       } else if (this.#suspended || !this.#needsSocket(target)) {
+        target.pendingViewport = null;
         if (!target.socket && !target.timer) continue;
         this.#close(target);
         this.#set(target, this.#kept(target));
@@ -382,7 +408,12 @@ export class BrowserWatchStore {
     this.#closeHandoffs();
     for (const target of this.#targets.values()) {
       if (target.terminal) continue;
-      this.#close(target);
+      this.#close(
+        target,
+        this.#mayOpen(target) &&
+          this.#isAllowed(target) &&
+          this.#authorized(target.sessionId, target.surfaceId),
+      );
       this.#set(target, this.#kept(target));
     }
     this.reconcile(this.#allowed, this.#authorized);
@@ -431,6 +462,7 @@ export class BrowserWatchStore {
   #parkHandoff(target: Watch): void {
     const connection = target.connection;
     if (!connection) return;
+    target.pendingViewport = null;
     this.#disconnect(target);
     if (target.timer) clearTimeout(target.timer);
     target.timer = null;
@@ -664,6 +696,7 @@ export class BrowserWatchStore {
                 input,
                 status: "live",
               });
+              this.#flushViewport(target);
             }
           } else if (!synchronized) throw new Error("Browser event arrived before its snapshot.");
           else if (message.type === "browser.tab.icon") {
@@ -710,8 +743,10 @@ export class BrowserWatchStore {
                     status: "live",
                   });
                 }
+                this.#flushViewport(target);
               } else {
                 connection.confirmedSurfaceId = null;
+                target.pendingViewport = null;
                 if (target.state.admitted) {
                   this.#set(target, {
                     ...this.#kept(target),
@@ -829,7 +864,10 @@ export class BrowserWatchStore {
     });
   }
   #retry(target: Watch): void {
-    if (!this.#mayOpen(target) || !target.holds) return;
+    if (!this.#mayOpen(target)) {
+      target.pendingViewport = null;
+      return;
+    }
     const delay = this.retryDelay(target.attempt++, target.unreadableFrames);
     if (target.unreadableFrames > 0) target.unreadableRetryAt = Date.now() + delay;
     target.timer = setTimeout(() => {
@@ -864,7 +902,12 @@ export class BrowserWatchStore {
       ),
     );
   }
-  #close(target: Watch): void {
+  #flushViewport(target: Watch): void {
+    if (target.pendingViewport)
+      this.send(target.sessionId, target.surfaceId, target.pendingViewport);
+  }
+  #close(target: Watch, reconnecting = false): void {
+    if (!reconnecting) target.pendingViewport = null;
     this.#disconnect(target);
     if (target.timer) clearTimeout(target.timer);
     target.timer = null;

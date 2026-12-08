@@ -17,7 +17,7 @@
     "@opensteer/harness": "workspace:*",
     "@opensteer/protocol": "workspace:*",
     "@opensteer/shared": "workspace:*",
-    "opencode-ai": "catalog:",
+    "@opencode/cli": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

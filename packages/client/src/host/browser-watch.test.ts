@@ -75,6 +75,118 @@ it("keeps basic input refusals local to input, preserving the viewer", () => {
   }
 });
 
+it.each(["automatic", "explicit"])(
+  "flushes only the latest Fit after an %s control reconnect",
+  async (reconnect) => {
+    vi.useFakeTimers();
+    const sockets = [new TargetSocket(), new TargetSocket()];
+    let next = 0;
+    const store = new BrowserWatchStore(
+      () => sockets[next++]!,
+      "control",
+      undefined,
+      () => 0,
+    );
+    const release = store.retain(sessionId, surfaceId);
+    try {
+      sockets[0]!.open();
+      sockets[0]!.admit();
+      sockets[0]!.drop(1006);
+      const fit = {
+        type: "viewport.set" as const,
+        surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+        width: 1000,
+        height: 650,
+      };
+      store.send(sessionId, surfaceId, fit);
+      store.send(sessionId, surfaceId, { ...fit, width: 1020 });
+      if (reconnect === "explicit") store.reconnect();
+      else await vi.advanceTimersByTimeAsync(0);
+      sockets[1]!.open();
+      expect(sockets[1]!.sent).toHaveLength(0);
+      sockets[1]!.admit();
+      expect(sockets[1]!.sent.map((data) => JSON.parse(data))).toEqual([
+        { type: "stream.subscribe", surfaceId },
+        { ...fit, width: 1020 },
+      ]);
+    } finally {
+      release();
+      store.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["clear", "socketless", "reconcile", "basic input"])(
+  "discards an unsent Fit across %s",
+  (reason) => {
+    const sockets = [new TargetSocket(), new TargetSocket()];
+    let next = 0;
+    const store = new BrowserWatchStore(
+      () => sockets[next++]!,
+      "control",
+      undefined,
+      () => 0,
+    );
+    const keep = store.retain(sessionId, surfaceId, { connect: false });
+    let release = store.retain(sessionId, surfaceId);
+    const fit = {
+      type: "viewport.set" as const,
+      surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+      width: 1000,
+      height: 650,
+    };
+    try {
+      store.send(sessionId, surfaceId, fit);
+      if (reason === "clear") {
+        store.clear();
+        store.reconcile();
+      } else if (reason === "socketless") {
+        release();
+        expect(sockets[0]!.readyState).toBe(3);
+        release = store.retain(sessionId, surfaceId);
+      } else if (reason === "reconcile") {
+        store.reconcile(() => false);
+        store.reconcile(() => true);
+      } else {
+        const unsubscribe = store.subscribeStatus(sessionId, surfaceId, () => {
+          const state = store.status(sessionId, surfaceId);
+          if (state.admitted && state.input === "basic")
+            store.send(sessionId, surfaceId, {
+              type: "input.pointer",
+              surfaceId: fit.surfaceId,
+              action: "down",
+              button: "right",
+              x: 0.5,
+              y: 0.5,
+              modifiers: [],
+              viewportWidth: 800,
+              viewportHeight: 600,
+            });
+        });
+        sockets[0]!.open();
+        sockets[0]!.admit(1);
+        unsubscribe();
+        expect(store.status(sessionId, surfaceId).input).toBe("basic");
+        expect(sockets[0]!.sent.map((frame) => JSON.parse(frame))).toEqual([
+          { type: "stream.subscribe", surfaceId },
+        ]);
+        store.reconnect();
+      }
+      sockets[1]!.open();
+      sockets[1]!.admit();
+      expect(store.status(sessionId, surfaceId).admitted).toBe(true);
+      expect(sockets[1]!.sent.map((frame) => JSON.parse(frame))).toEqual([
+        { type: "stream.subscribe", surfaceId },
+      ]);
+    } finally {
+      release();
+      keep();
+      store.dispose();
+    }
+  },
+);
+
 it("keeps the page's refusal of the person's input readable through their next keys, then ends it", () => {
   vi.useFakeTimers();
   const socket = new TargetSocket();
@@ -178,13 +290,14 @@ class TargetSocket implements WebSocketClient {
     this.close(code);
   }
 
-  admit() {
+  admit(basicInput?: 1) {
     this.receive({
       type: "browser.snapshot",
       sessionId,
       state: "ready",
       access: "read-write",
       targetedStreamingVersion: 1,
+      basicInput,
       dialog: null,
       surfaces: [{ id: surfaceId, active: true, title: "Page", url: "about:blank" }],
     });
@@ -646,6 +759,23 @@ describe("BrowserWatchStore", () => {
       releaseRejected();
       const releaseB = store.retain(sessionId, secondSurfaceId);
       expect(store.status(sessionId, secondSurfaceId)).toMatchObject({ status: "connecting" });
+      const fit = {
+        type: "viewport.set" as const,
+        surfaceId: BrowserSurfaceIdSchema.parse(secondSurfaceId),
+        width: 900,
+        height: 600,
+      };
+      const sent = socket.sent.length;
+      store.send(sessionId, secondSurfaceId, fit);
+      store.send(sessionId, secondSurfaceId, { ...fit, width: 910 });
+      expect(socket.sent).toHaveLength(sent);
+      socket.receive({
+        type: "browser.surface",
+        surfaceId,
+        subscriptionRevision: 1,
+        surface: makeSurface(surfaceId, "A"),
+      });
+      expect(socket.sent).toHaveLength(sent);
       socket.receive({
         type: "browser.surface",
         surfaceId: secondSurfaceId,
@@ -656,6 +786,10 @@ describe("BrowserWatchStore", () => {
         admitted: true,
         status: "live",
       });
+
+      expect(socket.sent.slice(sent).map((data) => JSON.parse(data))).toEqual([
+        { ...fit, width: 910 },
+      ]);
 
       // Same-tab resubscription (upgrading to selected) bumps revision to 4:
       // unversioned browser.surface does NOT confirm, and send() is blocked until rev 4 arrives.

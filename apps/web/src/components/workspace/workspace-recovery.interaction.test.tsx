@@ -313,12 +313,17 @@ describe("the review's findings", () => {
     // The docked head holds no controls of its own; the computer's bar puts the
     // conversation away and brings it back from the same spot.
     expect(document.querySelector(".conv-header__actions")).toBeNull();
-    await click(element(".place .chat-toggle"));
+    const toggle = element<HTMLButtonElement>(".place .chat-toggle__main");
+    await click(toggle);
     await leaseBecomes(() => viewfinderKey, 0);
-    expect(document.querySelector(".place .chat-toggle")).toBeNull();
-    await click(element(".place .chat-btn"));
+    // Put away, the same neutral button brings it back, with the task switcher beside it.
+    expect(element(".place .chat-toggle__main")).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(element(".place .chat-toggle__switch")).toBeTruthy();
+    await click(toggle);
     await leaseBecomes(() => viewfinderKey, 1);
-    expect(element(".place .chat-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".place .chat-toggle__switch")).toBeNull();
   });
 
   it("7 · the phone browser's menu offers Fit when the page is another size", async () => {

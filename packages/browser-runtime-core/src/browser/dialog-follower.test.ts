@@ -63,6 +63,7 @@ describe("DialogFollower", () => {
       type: "geometry",
       geometry: { agent: null, person: { width: 1, height: 1 } },
       geometryRevision: 2,
+      sizeHolder: null,
     });
     expect(published).toEqual(["already-open", null, "next"]);
     expect(follower.current()?.id).toBe("next");

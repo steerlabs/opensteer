@@ -672,13 +672,15 @@ describe("real Chromium pages follow the person's view", () => {
     });
     expect(session.errors()).toEqual([]);
 
-    // A click between two sizes lands at the size before it, then the
-    // later sizes apply; none moves across it.
+    // A click after a coalesced size burst lands at that size, then a
+    // subsequent burst applies cleanly without waiting behind unrelated input.
     await session.read(root, "window.pointerLog = []");
     const between = { width: 820, height: 610 };
-    const ordered = [
+    await Promise.all([
       session.follow(root, { width: 800, height: 600 }),
       session.follow(root, between),
+    ]);
+    await Promise.all([
       session.controller.handle({
         action: "down",
         button: "left",
@@ -701,10 +703,11 @@ describe("real Chromium pages follow the person's view", () => {
         x: 0.5,
         y: 0.5,
       }),
+    ]);
+    await Promise.all([
       session.follow(root, { width: 840, height: 620 }),
       session.follow(root, { width: 860, height: 630 }),
-    ];
-    await Promise.all(ordered);
+    ]);
     const clicks = ((await session.read(root, "window.pointerLog")) as PointerEntry[]).filter(
       (entry) => entry.type === "mousedown",
     );

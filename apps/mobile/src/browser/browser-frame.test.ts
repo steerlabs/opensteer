@@ -1,7 +1,12 @@
 import type { BrowserFrameView } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
-import { browserPictureFence, mobileBrowserPoint } from "./browser-frame.js";
+import {
+  browserPictureFence,
+  framePlacement,
+  isBrowserPictureCropped,
+  mobileBrowserPoint,
+} from "./browser-frame.js";
 
 function frame(overrides: Partial<BrowserFrameView["header"]> = {}): BrowserFrameView {
   return {
@@ -59,6 +64,66 @@ describe("mobileBrowserPoint", () => {
     expect(
       mobileBrowserPoint({ frame: picture, width: 400, height: 600, x: 200, y: 10 }),
     ).toBeNull();
+  });
+});
+
+describe("mobile browser frame placement", () => {
+  const stage = { width: 800, height: 600 };
+
+  it("upscales an uncropped Electron frame by its viewport and keeps its input revision", () => {
+    const picture = frame({
+      rasterWidth: 159,
+      rasterHeight: 120,
+      viewportWidth: 320,
+      viewportHeight: 240,
+      capture: { width: 320, height: 240, revision: 9 },
+    });
+    expect(isBrowserPictureCropped(picture.header)).toBe(false);
+    expect(framePlacement(stage, picture.header)).toMatchObject({ ...stage, left: 0, top: 0 });
+    expect(mobileBrowserPoint({ frame: picture, ...stage, x: 100, y: 150 })).toMatchObject({
+      x: 0.125,
+      y: 0.25,
+      captureRevision: 9,
+    });
+  });
+
+  it("keeps a real crop at native size and rejects touches in the surrounding inset", () => {
+    const picture = frame({
+      rasterWidth: 159,
+      rasterHeight: 120,
+      viewportWidth: 640,
+      viewportHeight: 480,
+      capture: { width: 320, height: 240, revision: 9 },
+    });
+    expect(isBrowserPictureCropped(picture.header)).toBe(true);
+    expect(framePlacement(stage, picture.header)).toMatchObject({
+      width: 320,
+      height: 240,
+      left: 240,
+      top: 180,
+    });
+    expect(mobileBrowserPoint({ frame: picture, ...stage, x: 100, y: 150 })).toBeNull();
+    expect(mobileBrowserPoint({ frame: picture, ...stage, x: 320, y: 240 })).toMatchObject({
+      x: 0.25,
+      y: 0.25,
+      captureRevision: 9,
+    });
+  });
+
+  it("fits unfenced pages by their viewport and stills by their raster", () => {
+    expect(
+      framePlacement(stage, frame({ rasterWidth: 320, rasterHeight: 160 }).header),
+    ).toMatchObject({
+      ...stage,
+      left: 0,
+      top: 0,
+    });
+    expect(framePlacement(stage, { rasterWidth: 320, rasterHeight: 160 })).toMatchObject({
+      width: 800,
+      height: 400,
+      left: 0,
+      top: 100,
+    });
   });
 });
 

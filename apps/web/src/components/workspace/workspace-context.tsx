@@ -31,6 +31,7 @@ export interface WorkspaceState {
   /** ≤ 700px: one surface at a time; the conversation is a sheet under a place. */
   readonly phone: boolean;
   readonly openDrawer: () => void;
+  readonly sidebar: SidebarHandle;
   /** The conversation beside the place, or put away. */
   readonly dock: DockState;
   readonly highlight: HighlightStore;
@@ -44,6 +45,22 @@ export interface WorkspaceState {
   readonly localMachine: LocalMachine | null;
   /** The open start page's own leave and focus, for its row in the sidebar and for ⌘T. */
   readonly startPage: StartPageHandle;
+}
+
+export class SidebarHandle {
+  #search: (() => void) | null = null;
+  readonly toggle: () => void;
+  constructor(toggle = () => {}) {
+    this.toggle = toggle;
+  }
+
+  readonly registerSearch = (openSearch: () => void): (() => void) => {
+    this.#search = openSearch;
+    return () => {
+      if (this.#search === openSearch) this.#search = null;
+    };
+  };
+  readonly openSearch = (): void => this.#search?.();
 }
 
 /** What the open start page answers to from outside it; nothing while none is open. */
@@ -154,6 +171,7 @@ export function WorkspaceProvider({
   nav,
   openDrawer,
   openWebLink: suppliedOpenWebLink,
+  toggleSidebar,
 }: {
   readonly attention: number;
   readonly children: ReactNode;
@@ -161,6 +179,7 @@ export function WorkspaceProvider({
   readonly nav: WorkspaceNavigation;
   readonly openWebLink?: (address: string) => void;
   readonly openDrawer: () => void;
+  readonly toggleSidebar?: () => void;
 }) {
   const { pathname, search } = useLocation();
   const selection = useMemo(() => placeSelection(new URLSearchParams(search)), [search]);
@@ -184,6 +203,7 @@ export function WorkspaceProvider({
   const highlight = useMemo(() => new HighlightStore(), []);
   const layout = useMemo(() => new LayoutPhaseStore(), []);
   const startPage = useMemo(() => new StartPageHandle(), []);
+  const sidebar = useMemo(() => new SidebarHandle(toggleSidebar), [toggleSidebar]);
   const openWebLink = useCallback(
     (address: string) => {
       if (suppliedOpenWebLink) suppliedOpenWebLink(address);
@@ -203,6 +223,7 @@ export function WorkspaceProvider({
       openWebLink,
       phone,
       selection: stableSelection,
+      sidebar,
       startPage,
       work: stableSelection.kind !== "talk",
     }),
@@ -217,6 +238,7 @@ export function WorkspaceProvider({
       openWebLink,
       phone,
       stableSelection,
+      sidebar,
       startPage,
     ],
   );

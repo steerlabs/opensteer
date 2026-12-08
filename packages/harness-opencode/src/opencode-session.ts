@@ -1,0 +1,1426 @@
+import {
+  createId,
+  OpensteerError,
+  RequestFormAnswersSchema,
+  type ExecutionNodeId,
+  type PendingRequest,
+  type RequestId,
+  type RequestResponse,
+} from "@opensteer/core";
+import {
+  boundedDenialNote,
+  formatRetryBudgetMessage,
+  HarnessSteerDeliveryUnknownError,
+  initialContinuationContextPrompt,
+  runEndedEvent,
+  runFailedEvent,
+  runStartedEvent,
+  TurnPublisher,
+  type HarnessEvent,
+  type HarnessLog,
+  type HarnessModelDescriptor,
+  type HarnessRunInput,
+  type HarnessSession,
+  type HarnessSessionContext,
+  type HarnessSteerInput,
+} from "@opensteer/harness";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import { isRecord } from "@opensteer/shared/isRecord";
+import { rm } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { debuglog, isDeepStrictEqual } from "node:util";
+import type { OpencodeApi, OpencodeFormAnswer, Prompt } from "./api.js";
+import type { OpencodeHarnessConfig } from "./config.js";
+import {
+  materializeOpencodeSkills,
+  opencodeAccessModeConfiguration,
+  opencodeAgentToolsServer,
+  opencodeChildPermissionRules,
+  opencodeInstructionsFile,
+  opencodeIsolatedProfileDetail,
+  opencodeModel,
+  opencodeOpensteerToolIds,
+  opencodeRunInstructionKey,
+  opencodeRunSystemPrompt,
+  opencodeSessionConfigHome,
+  opencodeSessionConfiguration,
+  writeOpencodeConfigurationFile,
+  writeOpencodeInstructionsFile,
+  type OpencodePermissionRule,
+} from "./configuration.js";
+import {
+  opencodeCacheHome,
+  opencodeDataHome,
+  opencodeStateHome,
+  migrateOpencodeAuthFile,
+  readOpencodeAuthKey,
+  syncCredentials,
+  waitForCatalog,
+} from "./credentials.js";
+import { OpencodeEventFollower } from "./event-follower.js";
+import {
+  harnessFailure,
+  OpencodeHttpError,
+  OpencodeProtocolError,
+  providerFailure,
+  redactOpencode,
+} from "./failures.js";
+import { opencodePromptInput } from "./input.js";
+import type { OpencodeHarnessDependencies } from "./opencode-driver.js";
+import {
+  historyClockSkewGraceMs,
+  type OpencodeEvent,
+  type OpencodeForm,
+  type OpencodeJob,
+  type PermissionRequest,
+} from "./protocol.js";
+import { reconcileTurn } from "./reconcile.js";
+import { OpencodeServer, opencodeShellEnvironment, type RunningOpencodeServer } from "./server.js";
+import { opencodeCompatibleProviderId, opencodeCompatibleSourceId } from "./sources.js";
+import { opencodeApprovalDescriptor } from "./tools.js";
+import { OpencodeTurn, type TurnOutcome } from "./turn.js";
+
+interface SessionDependencies extends OpencodeHarnessDependencies {
+  readonly compatibleModels: (
+    config: OpencodeHarnessConfig,
+    key: string | undefined,
+    signal: AbortSignal,
+    modelId: string,
+  ) => Promise<readonly HarnessModelDescriptor[]>;
+}
+
+export type OpencodeSessionMode = { type: "start" } | { type: "resume"; reference: string };
+
+type Pending = {
+  providerId: string;
+  sessionId: string;
+} & ({ type: "approval" } | { type: "form"; fields: OpencodeForm["fields"] });
+
+const debug = debuglog("opensteer:opencode");
+const unavailable = "OpenCode session is closed";
+const denialMessage = "The user declined this tool call. Continue without running it.";
+const interruptTimeoutMs = 10_000;
+const promptAbsenceIntervalMs = 1_000;
+
+export class OpencodeHarnessSession implements HarnessSession {
+  readonly #publisher = new TurnPublisher();
+  readonly events = this.#publisher.events;
+  readonly #life = new AbortController();
+  readonly #requests = new Map<RequestId, Pending>();
+  readonly #answering = new Set<string>();
+  readonly #settledRequests = new Set<string>();
+  readonly #stopForAbort = () => {
+    void this.stop().catch(() => undefined);
+  };
+  #server: RunningOpencodeServer | undefined;
+  #connection: AbortController | undefined;
+  #follower: OpencodeEventFollower | undefined;
+  #reference = "";
+  #turn: OpencodeTurn | undefined;
+  #stopPromise: Promise<void> | undefined;
+  #writtenConfiguration: Record<string, unknown> | undefined;
+
+  private readonly config: OpencodeHarnessConfig;
+  private readonly sourceId: string;
+  private readonly dependencies: SessionDependencies;
+  private context: HarnessSessionContext;
+  private readonly onClose: (session: OpencodeHarnessSession) => void;
+  private readonly log: HarnessLog | undefined;
+
+  private constructor(
+    config: OpencodeHarnessConfig,
+    sourceId: string,
+    dependencies: SessionDependencies,
+    context: HarnessSessionContext,
+    onClose: (session: OpencodeHarnessSession) => void,
+    log?: HarnessLog,
+  ) {
+    this.config = config;
+    this.sourceId = sourceId;
+    this.dependencies = dependencies;
+    this.context = context;
+    this.onClose = onClose;
+    this.log = log;
+
+    context.signal.addEventListener("abort", this.#stopForAbort, { once: true });
+  }
+
+  static async open(
+    config: OpencodeHarnessConfig,
+    sourceId: string,
+    dependencies: SessionDependencies,
+    context: HarnessSessionContext,
+    mode: OpencodeSessionMode,
+    onClose: (session: OpencodeHarnessSession) => void,
+    log?: HarnessLog,
+  ): Promise<OpencodeHarnessSession> {
+    context.signal.throwIfAborted();
+    if (context.providerState.kind !== "isolated") {
+      throw new OpensteerError({ code: "forbidden", message: opencodeIsolatedProfileDetail });
+    }
+    const session = new OpencodeHarnessSession(
+      config,
+      sourceId,
+      dependencies,
+      context,
+      onClose,
+      log,
+    );
+    try {
+      await session.#writeConfiguration();
+      await session.#openServer(mode);
+      return session;
+    } catch (error) {
+      const failure = session.#failure(error, "OpenCode session could not open");
+      await session.#stop(false).catch(() => undefined);
+      throw failure;
+    }
+  }
+
+  get providerSessionReference(): string {
+    return this.#reference;
+  }
+  get usable(): boolean {
+    return (
+      !this.#life.signal.aborted && !this.#publisher.unusable && !this.#server?.exitSignal.aborted
+    );
+  }
+
+  async #writeConfiguration(): Promise<boolean> {
+    const context = this.context;
+    const selected = opencodeModel(this.sourceId, context.modelSelection);
+    const compatible =
+      this.sourceId === opencodeCompatibleSourceId
+        ? await this.dependencies
+            .compatibleModels(
+              this.config,
+              await readOpencodeAuthKey(context.providerState, opencodeCompatibleProviderId),
+              this.#life.signal,
+              selected.id,
+            )
+            .then((models) => models.find((item) => item.nativeModelId === selected.id))
+        : undefined;
+    if (
+      this.sourceId === opencodeCompatibleSourceId &&
+      (!compatible?.contextWindow || compatible.unavailableReason)
+    ) {
+      throw new OpensteerError({
+        code: "harness_error",
+        message:
+          compatible?.unavailableReason ??
+          (compatible
+            ? `Set the context window for ${selected.id}`
+            : `The endpoint no longer lists ${selected.id}`),
+      });
+    }
+    const toolIds = opencodeOpensteerToolIds(context.agentTools.tools);
+    const directory = await materializeOpencodeSkills(context);
+    const instructions = opencodeInstructionsFile(context);
+    await writeOpencodeInstructionsFile(instructions, context, toolIds);
+    const configuration = opencodeSessionConfiguration({
+      accessMode: context.accessMode,
+      agentTools: context.agentTools,
+      baseUrl: this.config.baseUrl,
+      modelId: selected.id,
+      instructionsFile: instructions,
+      providerId: selected.providerID,
+      skillsDirectory: directory,
+      openSteerToolIds: toolIds,
+      sourceId: this.sourceId,
+      ...(compatible
+        ? {
+            modelContextWindow: compatible.contextWindow,
+            modelMaxOutputTokens: compatible.maxOutputTokens,
+            modelAcceptsImages: compatible.acceptsImages,
+          }
+        : {}),
+    });
+    if (isDeepStrictEqual(configuration, this.#writtenConfiguration)) return false;
+    await writeOpencodeConfigurationFile(opencodeSessionConfigHome(context), configuration);
+    this.#writtenConfiguration = configuration;
+    return true;
+  }
+
+  async #openServer(mode: OpencodeSessionMode): Promise<void> {
+    const context = this.context;
+    const controller = new AbortController();
+    this.#connection = controller;
+    const signal = AbortSignal.any([this.#life.signal, controller.signal]);
+    await migrateOpencodeAuthFile(context.providerState);
+    const server = await OpencodeServer.start({
+      ...(this.dependencies.arguments ? { args: this.dependencies.arguments } : {}),
+      cacheHome: opencodeCacheHome(context.providerState),
+      configHome: opencodeSessionConfigHome(context),
+      dataHome: opencodeDataHome(context.providerState),
+      disableModelsFetch: this.sourceId === opencodeCompatibleSourceId,
+      environment: Object.fromEntries(
+        Object.entries(context.environment)
+          .filter(([name]) => !Object.hasOwn(context.commandEnvironment, name) || name === "PATH")
+          .map(([name, value]) => [
+            name,
+            name === "PATH" ? (context.sharedEngine?.environment.PATH ?? value) : value,
+          ]),
+      ),
+      diagnosticSecrets: [context.agentTools.token],
+      executable: this.dependencies.executable,
+      signal,
+      stateHome: opencodeStateHome(context.providerState),
+      transport: this.dependencies.transport,
+      workingDirectory: context.workspacePath,
+      wrapProcessLaunch: context.wrapProcessLaunch,
+    });
+    this.#server = server;
+    this.#addSecret(context.agentTools.token);
+    const api = server.api(context.workspacePath).withSignal(signal);
+    await syncCredentials(api, context.providerState, (secret) => this.#addSecret(secret));
+    const model = opencodeModel(this.sourceId, context.modelSelection);
+    await waitForCatalog(api, model, signal);
+    for (const saved of await api.savedPermissions()) await api.deleteSavedPermission(saved.id);
+    const session =
+      mode.type === "resume"
+        ? await api.session(mode.reference)
+        : await api.createSession(model, this.#rules());
+    if (mode.type === "resume" && session.id !== mode.reference) {
+      throw new OpencodeProtocolError(
+        "OpenCode returned a different session while resuming the conversation",
+      );
+    }
+    if (mode.type === "resume") {
+      // A stopped process can leave a durable inbox item from its last Run.
+      const inbox = await api.inbox(session.id);
+      for (const item of inbox) {
+        if (item.type === "user" && item.id.startsWith("msg_os_")) {
+          await api.cancelInbox(session.id, item.id).catch(ignoreSettledError);
+        }
+      }
+    }
+    this.#reference = session.id;
+    await api.environment(session.id, this.#shellEnvironment());
+    this.#follower = new OpencodeEventFollower({
+      server,
+      signal,
+      handle: (event) => this.#event(event),
+      isRelevant: (id) => this.#owns(id),
+      reconcile: (recovery) => this.#reconcile(recovery),
+      afterFlush: () => this.#maybeFinish(),
+      onSkip: (type, issue) =>
+        debug("Skipped an OpenCode event %o", {
+          type: redactOpencode(type, server.secrets),
+          issue,
+        }),
+      onFatal: (error) => this.#fatal(error, "OpenCode event stream failed"),
+    });
+    await this.#follower.ready();
+  }
+
+  // oxlint-disable-next-line typescript/no-misused-promises -- The Runner awaits rebinding, including drivers that return void.
+  async rebind(context: HarnessSessionContext): Promise<void> {
+    this.#assertUsable();
+    if (this.#turn)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "OpenCode already has an active turn",
+      });
+    context.signal.throwIfAborted();
+    const previous = this.context;
+    previous.signal.removeEventListener("abort", this.#stopForAbort);
+    this.context = context;
+    context.signal.addEventListener("abort", this.#stopForAbort, { once: true });
+    this.#addSecret(context.agentTools.token);
+    const toolsChanged =
+      previous.agentTools.url !== context.agentTools.url ||
+      previous.agentTools.token !== context.agentTools.token;
+    const previousConfig = this.#writtenConfiguration;
+    try {
+      if (toolsChanged) {
+        // The connected status carries no URL or credential identity. End the old
+        // connection before writing its replacement, then resume the same session.
+        await this.#closeServer();
+        await this.#writeConfiguration();
+        await this.#openServer({ type: "resume", reference: this.#reference });
+        const deadline = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+        const api = this.#api().withSignal(deadline);
+        while (
+          !(await api.mcp()).some(
+            (entry) =>
+              entry.name === opencodeAgentToolsServer && entry.status.status === "connected",
+          )
+        ) {
+          await delay(250, undefined, { signal: deadline });
+        }
+      } else if (await this.#writeConfiguration()) {
+        try {
+          const config = this.#writtenConfiguration!;
+          const deadline = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+          const api = this.#api().withSignal(deadline);
+          const expected = opencodeReloadableConfiguration(config);
+          while (
+            !(await api.config()).some(
+              ({ info }) =>
+                info && isDeepStrictEqual(opencodeReloadableConfiguration(info), expected),
+            )
+          ) {
+            await delay(250, undefined, { signal: deadline });
+          }
+          if (
+            !isDeepStrictEqual(previousConfig?.model, config.model) ||
+            !isDeepStrictEqual(previousConfig?.providers, config.providers)
+          ) {
+            await waitForCatalog(
+              api,
+              opencodeModel(this.sourceId, context.modelSelection),
+              deadline,
+            );
+          }
+        } catch {
+          await this.#closeServer();
+          this.#life.signal.throwIfAborted();
+          await this.#openServer({ type: "resume", reference: this.#reference });
+        }
+      }
+      const api = this.#api();
+      const current = await api.session(this.#reference);
+      await this.#setRunContext(api, this.#reference);
+      await this.#prepareChildren(api, this.#reference, this.#rules(), current.permissions ?? []);
+    } catch (error) {
+      const failure = this.#failure(error, "OpenCode could not rebind the session");
+      this.#publisher.latchUnusable(failure);
+      await this.stop().catch(() => undefined);
+      throw failure;
+    }
+  }
+
+  async #closeServer(): Promise<void> {
+    this.#connection?.abort();
+    await this.#follower?.done;
+    await this.#server?.stop();
+  }
+
+  async releaseForReuse(): Promise<boolean> {
+    if (!this.usable || this.#turn || this.#requests.size) return false;
+    try {
+      const api = this.#api();
+      if (!(await this.#rootIsIdle(api))) return false;
+      await api
+        .deleteInstructions(this.#reference, opencodeRunInstructionKey)
+        .catch(ignoreSettledError);
+      return this.usable && (await this.#rootIsIdle(api));
+    } catch (error) {
+      this.#fatal(error, "OpenCode could not release the session");
+      return false;
+    }
+  }
+
+  async #rootIsIdle(api: OpencodeApi): Promise<boolean> {
+    const [active, jobs] = await Promise.all([
+      api.activeSessions(),
+      api.jobs(this.#reference, undefined, true),
+    ]);
+    return !active[this.#reference] && !jobs.some((job) => job.status === "running");
+  }
+
+  async #interruptStrayExecution(api: OpencodeApi, root: string, signal: AbortSignal) {
+    const deadline = AbortSignal.any([
+      this.#life.signal,
+      signal,
+      AbortSignal.timeout(this.dependencies.interruptTimeoutMs ?? interruptTimeoutMs),
+    ]);
+    const bounded = api.withSignal(deadline);
+    const [before, jobs] = await Promise.all([
+      bounded.activeSessions(),
+      bounded.jobs(root, undefined, true),
+    ]);
+    const running = jobs.filter((job) => job.status === "running");
+    if (!before[root] && !running.length) return;
+    if (before[root]) await bounded.interrupt(root);
+    const children = new Set(running.flatMap((job) => job.childSessionID ?? []));
+    await Promise.all([
+      ...[...children].map((child) => bounded.interrupt(child).catch(ignoreSettledError)),
+      ...running.map((job) => bounded.cancelJob(job.id).catch(ignoreSettledError)),
+    ]);
+    while (true) {
+      const active = await bounded.activeSessions();
+      if (!active[root] && ![...children].some((child) => active[child])) return;
+      if (active[root]) await bounded.interrupt(root);
+      await delay(100, undefined, { signal: deadline });
+    }
+  }
+
+  async execute(run: HarnessRunInput): Promise<void> {
+    this.#assertUsable();
+    if (this.#turn)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "OpenCode already has an active turn",
+      });
+    const turn = new OpencodeTurn(
+      this.#reference,
+      run,
+      Date.now(),
+      this.context.imageStore,
+      (event) => this.#publish(event),
+      {
+        ...(this.log ? { log: this.log } : {}),
+        logContext: { harness: "opencode", runId: run.runId },
+        ...(this.#server ? { secrets: this.#server.secrets } : {}),
+        onBudgetExceeded: (record) => {
+          this.#fatal(
+            new OpensteerError({
+              code: "harness_error",
+              message: formatRetryBudgetMessage(record, turn.retry.budgetMs),
+              retryable: true,
+            }),
+            "OpenCode provider retry budget exhausted",
+          );
+        },
+      },
+    );
+    this.#settledRequests.clear();
+    this.#turn = turn;
+    const interrupt = () => {
+      void this.interrupt().catch(() => undefined);
+    };
+    run.signal.addEventListener("abort", interrupt, { once: true });
+    try {
+      if (run.signal.aborted) {
+        this.#finish(turn, { status: "interrupted" });
+        return;
+      }
+      const api = this.#api();
+      await this.#interruptStrayExecution(api, turn.root, run.signal);
+      const input = await opencodePromptInput(run.inputs, run, run.attachments);
+      const initial = initialContinuationContextPrompt(this.context);
+      const rules = this.#rules();
+      const current = await api.session(turn.root);
+      await api.updateSession(turn.root, { permissions: rules });
+      await this.#prepareChildren(api, turn.root, rules, current.permissions ?? []);
+      const model = opencodeModel(this.sourceId, this.context.modelSelection);
+      if (
+        current.model?.id !== model.id ||
+        current.model.providerID !== model.providerID ||
+        (current.model.variant ?? "default") !== (model.variant ?? "default")
+      ) {
+        await api.selectModel(turn.root, model);
+      }
+      await api.setInstructions(
+        turn.root,
+        opencodeRunInstructionKey,
+        opencodeRunSystemPrompt(this.context),
+      );
+      await this.#interruptStrayExecution(api, turn.root, run.signal);
+      if (turn.terminal || turn.interruptRequested) return;
+      turn.sending = true;
+      const sentAt = Date.now();
+      try {
+        await api.prompt(turn.root, {
+          ...input,
+          id: turn.promptId,
+          text: initial ? `${initial}\n\n${input.text}` : input.text,
+        });
+        turn.admitted = true;
+        this.#started(turn);
+      } catch (error) {
+        if (definiteRefusal(error)) throw error;
+        if (!turn.admitted) {
+          const found = await this.#findPrompt(api, turn.promptId, sentAt);
+          if (found === "found") {
+            turn.admitted = true;
+            this.#started(turn);
+          } else if (found === "absent") throw error;
+          else {
+            this.#fatal(error, "OpenCode could not confirm prompt delivery");
+            return;
+          }
+        }
+      } finally {
+        turn.sending = false;
+      }
+      if (turn.interruptRequested) await this.#interrupt(turn);
+      this.#maybeFinish();
+      await turn.completion.promise;
+    } catch (error) {
+      if (turn.interruptWork) await turn.interruptWork;
+      if (!turn.terminal)
+        this.#finish(
+          turn,
+          turn.interruptRequested && !turn.admitted
+            ? { status: "interrupted" }
+            : { status: "failed", error: this.#failure(error, "OpenCode turn failed") },
+        );
+    } finally {
+      turn.retry.dispose();
+      clearTimeout(turn.settleTimer);
+      run.signal.removeEventListener("abort", interrupt);
+      if (this.#turn === turn) this.#turn = undefined;
+    }
+  }
+
+  async steer(input: HarnessSteerInput): Promise<void> {
+    this.#assertUsable();
+    const turn = this.#turn;
+    if (!turn?.admitted || turn.terminal || turn.interruptRequested) throw noTurn();
+    const prompt = await opencodePromptInput([input.input], undefined, input.attachments);
+    input.signal?.throwIfAborted();
+    if (this.#turn !== turn || turn.terminal || turn.interruptRequested) throw noTurn();
+    const id = `${turn.promptId}_${++turn.steerSequence}`;
+    const entry: typeof turn.steers extends Map<string, infer T> ? T : never = {
+      delivery: "sending",
+    };
+    turn.steers.set(id, entry);
+    const api = this.#api();
+    entry.task = this.#sendSteer(api, turn, { ...prompt, id, delivery: "steer" }, entry);
+    await entry.task;
+  }
+
+  async #sendSteer(
+    api: OpencodeApi,
+    turn: OpencodeTurn,
+    prompt: Prompt,
+    entry: { delivery: "sending" | "accepted" | "unknown" },
+  ): Promise<void> {
+    const sentAt = Date.now();
+    try {
+      await api.prompt(turn.root, prompt);
+      entry.delivery = "accepted";
+    } catch (error) {
+      const found = definiteRefusal(error)
+        ? "absent"
+        : await this.#findPrompt(api, prompt.id, sentAt);
+      if (found === "found") {
+        entry.delivery = "accepted";
+        return;
+      }
+      if (found === "absent") {
+        turn.steers.delete(prompt.id);
+        throw this.#failure(error, "OpenCode rejected steering");
+      }
+      entry.delivery = "unknown";
+      this.#follower?.reconcile();
+      throw new HarnessSteerDeliveryUnknownError(
+        "OpenCode could not confirm delivery of the steering input",
+        {
+          cause: this.#failure(error, "OpenCode steering request failed"),
+        },
+      );
+    } finally {
+      this.#maybeFinish();
+    }
+  }
+
+  async #findPrompt(
+    api: OpencodeApi,
+    id: string,
+    sentAt: number,
+  ): Promise<"found" | "absent" | "unknown"> {
+    const deadline = AbortSignal.any([
+      this.#life.signal,
+      AbortSignal.timeout(this.dependencies.interruptTimeoutMs ?? 10_000),
+    ]);
+    const bounded = api.withSignal(deadline);
+    let firstAbsentAt: number | undefined;
+    try {
+      do {
+        try {
+          const inbox = await bounded.inbox(this.#reference);
+          if (inbox.some((item) => item.id === id)) return "found";
+          for await (const item of bounded.paginateMessages(this.#reference)) {
+            if (item.id === id) return "found";
+            if (item.time.created < sentAt - historyClockSkewGraceMs) break;
+          }
+          const active = await bounded.activeSessions();
+          if (active[this.#reference]) firstAbsentAt = undefined;
+          else {
+            const now = performance.now();
+            firstAbsentAt ??= now;
+            if (now - firstAbsentAt >= promptAbsenceIntervalMs) return "absent";
+          }
+        } catch (error) {
+          if (error instanceof OpencodeProtocolError) return "unknown";
+          firstAbsentAt = undefined;
+        }
+        await delay(firstAbsentAt === undefined ? 250 : promptAbsenceIntervalMs, undefined, {
+          signal: deadline,
+        });
+      } while (!deadline.aborted);
+    } catch {
+      // An unknown write is never repeated.
+    }
+    return "unknown";
+  }
+
+  async interrupt(): Promise<void> {
+    const turn = this.#turn;
+    if (!turn || turn.terminal) return;
+    turn.interruptRequested = true;
+    turn.retry.dispose();
+    if (!turn.admitted && !turn.sending) {
+      this.#finish(turn, { status: "interrupted" });
+      return;
+    }
+    if (!turn.sending) await this.#interrupt(turn);
+  }
+
+  #interrupt(turn: OpencodeTurn): Promise<void> {
+    turn.interruptWork ??= this.#cancelExecution(turn).catch((error: unknown) => {
+      this.#fatal(error, "OpenCode could not confirm interruption");
+    });
+    return turn.interruptWork;
+  }
+
+  async #cancelExecution(turn: OpencodeTurn): Promise<void> {
+    const api = this.#api();
+    await this.#cancelSteers(turn);
+    if (!turn.delivered) await api.cancelInbox(turn.root, turn.promptId).catch(ignoreSettledError);
+    await api.interrupt(turn.root);
+    const running = (await api.jobs(turn.root, undefined, true)).filter(
+      (job) => job.status === "running",
+    );
+    const children = new Set([
+      ...turn.children.keys(),
+      ...running.flatMap((job) => (job.childSessionID ? [job.childSessionID] : [])),
+    ]);
+    await Promise.all([
+      ...[...children].map((child) => api.interrupt(child).catch(ignoreSettledError)),
+      ...running.map((job) => api.cancelJob(job.id).catch(ignoreSettledError)),
+    ]);
+    const deadline = AbortSignal.any([
+      this.#life.signal,
+      AbortSignal.timeout(this.dependencies.interruptTimeoutMs ?? interruptTimeoutMs),
+    ]);
+    const bounded = api.withSignal(deadline);
+    while (!turn.terminal) {
+      const active = await bounded.activeSessions();
+      if (![turn.root, ...children].some((id) => active[id])) {
+        await this.#reconcile(deadline);
+        const reconciled = await bounded.activeSessions();
+        if (![turn.root, ...children].some((id) => reconciled[id])) {
+          turn.closeOpenBlocks();
+          this.#finish(
+            turn,
+            turn.outcome?.status === "failed" ? turn.outcome : { status: "interrupted" },
+          );
+          return;
+        }
+      }
+      await delay(100, undefined, { signal: deadline });
+    }
+  }
+
+  #cancelSteers(turn: OpencodeTurn): Promise<void> {
+    turn.steerCleanup ??= this.#removeSteers(turn);
+    return turn.steerCleanup;
+  }
+
+  async #removeSteers(turn: OpencodeTurn): Promise<void> {
+    await Promise.allSettled([...turn.steers.values()].map((entry) => entry.task));
+    const api = this.#api();
+    await Promise.all(
+      [...turn.steers.keys()].map(async (id) => {
+        await api.cancelInbox(turn.root, id).catch(ignoreSettledError);
+        turn.steers.delete(id);
+      }),
+    );
+  }
+
+  async stopNode(nodeId: ExecutionNodeId): Promise<void> {
+    const turn = this.#turn;
+    const child = turn?.nodes.keyForNode(nodeId);
+    if (!turn || !child)
+      throw new OpensteerError({ code: "not_found", message: "OpenCode subagent not found" });
+    const api = this.#api();
+    await api.interrupt(child);
+    const jobs = await api.jobs(child, undefined, true);
+    const ownJob = [...turn.jobs.values()].find(({ info }) => info.childSessionID === child)?.info;
+    await Promise.all([
+      ...(ownJob?.status === "running" ? [api.cancelJob(ownJob.id).catch(ignoreSettledError)] : []),
+      ...jobs
+        .filter((job) => job.status === "running")
+        .map((job) => api.cancelJob(job.id).catch(ignoreSettledError)),
+    ]);
+  }
+
+  async #prepareChildren(
+    api: OpencodeApi,
+    parent: string,
+    rules: readonly OpencodePermissionRule[],
+    previousRules: readonly OpencodePermissionRule[],
+  ): Promise<void> {
+    const children = await api.children(parent);
+    await Promise.all(
+      children
+        .filter((child) => child.parentID === parent)
+        .map(async (child) => {
+          const next = opencodeChildPermissionRules(rules, child.permissions ?? [], previousRules);
+          await api.updateSession(child.id, { permissions: next });
+          await this.#setRunContext(api, child.id);
+          await this.#prepareChildren(api, child.id, next, child.permissions ?? []);
+        }),
+    );
+  }
+
+  #setRunContext(api: OpencodeApi, id: string): Promise<unknown> {
+    return Promise.all([
+      api.environment(id, this.#shellEnvironment()),
+      api.setInstructions(id, opencodeRunInstructionKey, opencodeRunSystemPrompt(this.context)),
+    ]);
+  }
+
+  #shellEnvironment(): Record<string, string> {
+    return opencodeShellEnvironment({
+      ...this.context.environment,
+      ...this.context.commandEnvironment,
+    });
+  }
+
+  #event(event: OpencodeEvent): void {
+    const turn = this.#turn;
+    if (!turn || turn.terminal) return;
+    if (event.type === "experimental.job.updated") {
+      if (turn.delivered) this.#job(turn, event.data.info);
+      return;
+    }
+    if (event.type === "form.created") {
+      if (turn.delivered) this.#openForm(event.data.form);
+      return;
+    }
+    if (event.type === "form.replied" || event.type === "form.cancelled") {
+      this.#closeRequest(event.data.id);
+      return;
+    }
+    const { data } = event;
+    if (
+      !("sessionID" in data) ||
+      typeof data.sessionID !== "string" ||
+      !this.#owns(data.sessionID)
+    ) {
+      if (
+        event.type === "session.created" &&
+        event.data.parentID &&
+        this.#owns(event.data.parentID)
+      ) {
+        this.#addChild(turn, event.data.sessionID, event.data.parentID);
+      }
+      return;
+    }
+    const root = data.sessionID === turn.root;
+    if (!turn.delivered) {
+      if (
+        root &&
+        event.type === "session.inbox.delivered" &&
+        event.data.inboxID === turn.promptId &&
+        (turn.sending || turn.admitted)
+      ) {
+        turn.executionOpen = true;
+        this.#promptDelivered(turn, event.created);
+      }
+      return;
+    }
+    if (root && event.created !== undefined && event.created < (turn.deliveredAt ?? -Infinity))
+      return;
+    switch (event.type) {
+      case "session.created":
+        return;
+      case "session.inbox.enqueued": {
+        const inbox = event.data;
+        if (inbox.item.type === "synthetic") {
+          turn.noteSynthetic(
+            data.sessionID,
+            inbox.inboxID,
+            inbox.item.payload?.metadata,
+            inbox.item.payload?.text,
+            true,
+          );
+        }
+        return;
+      }
+      case "session.inbox.cancelled":
+      case "session.inbox.delivered":
+        turn.settleInbox(event.data.inboxID);
+        return;
+      case "session.execution.started":
+        if (root && !olderThanIdle(turn, event)) {
+          turn.executionOpen = true;
+        } else if (!root) {
+          const parentKey = turn.children.get(data.sessionID);
+          turn.nodes.ensure(data.sessionID, {
+            ...(parentKey ? { parentKey } : {}),
+            sessionRef: data.sessionID,
+            stopSupported: true,
+          });
+        }
+        return;
+      case "session.execution.succeeded":
+      case "session.execution.failed":
+      case "session.execution.interrupted": {
+        const outcome =
+          event.type === "session.execution.succeeded"
+            ? { status: "completed" as const }
+            : event.type === "session.execution.failed"
+              ? {
+                  status: "failed" as const,
+                  error: providerFailure(event.data.error, this.#secrets()),
+                }
+              : event.data.reason === "user"
+                ? { status: "interrupted" as const }
+                : event.data.reason === "superseded"
+                  ? undefined
+                  : {
+                      status: "failed" as const,
+                      error: providerFailure(
+                        {
+                          type: event.data.reason,
+                          message: `OpenCode interrupted the execution (${event.data.reason})`,
+                        },
+                        this.#secrets(),
+                      ),
+                    };
+        if (!outcome) return;
+        if (root) {
+          if (olderThanIdle(turn, event)) return;
+          turn.executionOpen = false;
+          if (outcome.status !== "interrupted" || turn.outcome?.status !== "failed")
+            turn.outcome = outcome;
+        } else turn.finishChild(data.sessionID, outcome.status);
+        return;
+      }
+      case "session.step.started":
+        if (!root)
+          turn.nodes.update(data.sessionID, {
+            model: `${event.data.model.providerID}/${event.data.model.id}`,
+            effort: event.data.model.variant ?? null,
+          });
+        return;
+      case "session.step.ended":
+      case "session.step.failed":
+        turn.noteUsage(
+          data.sessionID,
+          event.data.assistantMessageID,
+          event.data.tokens,
+          event.data.cost,
+        );
+        return;
+      case "session.retry.scheduled":
+        turn.noteRetry(data.sessionID, event.data.assistantMessageID, event.data);
+        return;
+      case "session.text.delta":
+        turn.textDelta("text", event.data, event.data.delta);
+        return;
+      case "session.reasoning.delta":
+        turn.textDelta("reasoning", event.data, event.data.delta);
+        return;
+      case "session.text.ended":
+        turn.textSnapshot("text", event.data, event.data.text, true);
+        return;
+      case "session.reasoning.ended":
+        turn.textSnapshot("reasoning", event.data, event.data.text, true);
+        return;
+      case "session.tool.input.started":
+        turn.nameTool(data.sessionID, event.data.id, event.data.name);
+        return;
+      case "session.tool.called":
+        turn.startTool(event.data.id, event.data.input);
+        return;
+      case "session.tool.success":
+        turn.finishTool(event.data.id, event.data.content, event.data.metadata);
+        return;
+      case "session.tool.failed":
+        turn.finishTool(event.data.id, [], event.data.metadata, event.data.error);
+        return;
+      case "permission.asked":
+        this.#openPermission(event.data);
+        return;
+      case "permission.replied":
+        this.#closeRequest(event.data.requestID);
+        return;
+    }
+  }
+
+  #addChild(turn: OpencodeTurn, child: string, parent: string): void {
+    if (!turn.addChild(child, parent)) return;
+    void this.#setRunContext(this.#api(), child).catch((error: unknown) => {
+      if (this.#turn === turn && !turn.terminal && !settledError(error)) {
+        this.#fatal(error, "OpenCode could not configure the child session");
+      }
+    });
+  }
+
+  #job(turn: OpencodeTurn, job: OpencodeJob, completeChild = true): void {
+    if (!this.#owns(job.sessionID) || (job.kind !== "subagent" && job.kind !== "image")) return;
+    if (job.childSessionID) this.#addChild(turn, job.childSessionID, job.sessionID);
+    turn.noteJob(job);
+    if (completeChild && job.childSessionID && job.status !== "running") {
+      turn.finishChild(
+        job.childSessionID,
+        job.status === "completed"
+          ? "completed"
+          : job.status === "cancelled"
+            ? "interrupted"
+            : "failed",
+      );
+    }
+  }
+
+  #owns(id: string): boolean {
+    return id === this.#reference || this.#turn?.children.has(id) === true;
+  }
+
+  #promptDelivered(turn: OpencodeTurn, at: number | undefined): void {
+    turn.admitted = true;
+    turn.delivered = true;
+    turn.deliveredAt ??= at;
+    this.#started(turn);
+  }
+
+  async #reconcile(signal: AbortSignal): Promise<void> {
+    const turn = this.#turn;
+    if (!turn || turn.terminal || (!turn.sending && !turn.admitted)) {
+      await this.#api().withSignal(signal).activeSessions();
+      return;
+    }
+    await reconcileTurn({
+      api: this.#api(),
+      turn,
+      signal,
+      secrets: this.#secrets(),
+      settleMs: this.dependencies.transport?.settleMs ?? 5_000,
+      promptDelivered: (at) => this.#promptDelivered(turn, at),
+      registerJob: (job) => this.#job(turn, job, false),
+      permission: (request) => this.#openPermission(request),
+      form: (form) => this.#openForm(form),
+      closeMissingRequests: (open, sessions) => {
+        for (const pending of this.#requests.values()) {
+          if (sessions.has(pending.sessionId) && !open.has(pending.providerId))
+            this.#closeRequest(pending.providerId);
+        }
+      },
+    });
+  }
+
+  #maybeFinish(): void {
+    const turn = this.#turn;
+    if (!turn || turn.terminal || turn.interruptRequested) return;
+    if (
+      turn.outcome?.status === "failed" &&
+      !turn.executionOpen &&
+      turn.steers.size &&
+      !turn.sending
+    ) {
+      void this.#cancelSteers(turn).then(
+        () => this.#maybeFinish(),
+        (error: unknown) => this.#fatal(error, "OpenCode could not cancel queued steering"),
+      );
+      return;
+    }
+    const settleMs = this.dependencies.transport?.settleMs ?? 5_000;
+    const waiting =
+      turn.waitingForReports || (turn.outcome && !turn.executionOpen && turn.steers.size);
+    const firstEnd = turn.firstUnreportedJobEnd;
+    const settleAt = waiting
+      ? firstEnd === undefined
+        ? (turn.settleAt ?? Date.now() + settleMs)
+        : firstEnd + settleMs
+      : undefined;
+    if (turn.settleAt !== settleAt) {
+      clearTimeout(turn.settleTimer);
+      turn.settleTimer = undefined;
+      turn.settleAt = settleAt;
+    }
+    if (settleAt !== undefined && !turn.settleTimer) {
+      const remaining = settleAt - Date.now();
+      turn.settleTimer = setTimeout(
+        () => {
+          turn.settleTimer = undefined;
+          this.#follower?.reconcile();
+        },
+        remaining > 0 ? remaining : 1_000,
+      );
+    }
+    if (!turn.canSettle || !turn.outcome) return;
+    if (turn.outcome.status === "interrupted" && turn.hasOpenBlocks) {
+      turn.interruptBackfill ??= this.#backfillInterrupted(turn);
+      return;
+    }
+    this.#finish(turn, turn.outcome);
+  }
+
+  async #backfillInterrupted(turn: OpencodeTurn): Promise<void> {
+    try {
+      await this.#reconcile(
+        AbortSignal.any([
+          this.#life.signal,
+          AbortSignal.timeout(this.dependencies.interruptTimeoutMs ?? interruptTimeoutMs),
+        ]),
+      );
+    } catch {
+      // Publish the text already received even if the final read is unavailable.
+    } finally {
+      turn.interruptBackfill = undefined;
+    }
+    if (turn.terminal || turn.executionOpen) return;
+    turn.closeOpenBlocks();
+    if (!turn.interruptRequested) this.#maybeFinish();
+  }
+
+  #openPermission(request: PermissionRequest): void {
+    if (!this.#owns(request.sessionID)) return;
+    const turn = this.#turn;
+    if (!turn || turn.terminal) return;
+    const callId = request.source?.id ?? request.id;
+    this.#openRequest(
+      { type: "approval", providerId: request.id, sessionId: request.sessionID },
+      callId,
+      {
+        ...opencodeApprovalDescriptor(request, turn.calls.get(callId)?.input),
+        kind: "choice",
+        options: [
+          { hint: "allow-once", id: "allow-once", label: "Allow once" },
+          { hint: "reject-once", id: "reject", label: "Reject" },
+        ],
+      },
+    );
+  }
+
+  #openForm(form: OpencodeForm): void {
+    if (!this.#owns(form.sessionID)) return;
+    const tool = form.metadata?.tool;
+    this.#openRequest(
+      { type: "form", providerId: form.id, sessionId: form.sessionID, fields: form.fields },
+      isRecord(tool) && typeof tool.id === "string" ? tool.id : form.id,
+      {
+        kind: "form",
+        title: form.title || "More information needed",
+        fields: form.fields.map((field, index) => ({
+          id: `question-${index}`,
+          prompt: field.description || field.title || field.key,
+          custom: field.custom !== false,
+          multiSelect: field.type === "multiselect",
+          secret: false,
+          ...(field.options?.length
+            ? {
+                choices: field.options.map((option) => ({
+                  label: option.label,
+                  value: option.value,
+                  ...(option.description ? { description: option.description } : {}),
+                })),
+              }
+            : {}),
+        })),
+      },
+    );
+  }
+
+  #openRequest(
+    pending: Pending,
+    callId: string,
+    presentation: PendingRequest["presentation"],
+  ): void {
+    const turn = this.#turn;
+    if (
+      this.#settledRequests.has(pending.providerId) ||
+      !turn ||
+      turn.terminal ||
+      [...this.#requests.values()].some((request) => request.providerId === pending.providerId)
+    )
+      return;
+    const id = createId("request");
+    this.#requests.set(id, pending);
+    const kind = pending.type === "approval" ? "harness.approval" : "harness.input";
+    const nodeId = turn.nodes.nodeId(pending.sessionId);
+    this.#publish({
+      type: "request.opened",
+      data: {
+        request: {
+          callId,
+          cancellationReason: null,
+          createdAt: new Date().toISOString(),
+          id,
+          kind,
+          mode: "live",
+          ...(nodeId ? { originatingNodeId: nodeId } : {}),
+          originatingOccurrenceId: null,
+          originatingRunId: turn.run.runId,
+          originatingThreadId: this.context.threadId,
+          payload: { kind },
+          presentation,
+          requestedBy: turn.run.requestedBy,
+          requiredActor: "requester",
+          resolvedAt: null,
+          resolvedBy: null,
+          response: null,
+          status: "pending",
+        },
+      },
+    });
+  }
+
+  #closeRequest(providerId: string): void {
+    this.#settledRequests.add(providerId);
+    for (const [requestId, request] of this.#requests) {
+      if (request.providerId !== providerId) continue;
+      this.#requests.delete(requestId);
+      if (!this.#answering.has(providerId)) {
+        this.#publish({ type: "request.cancelled", data: { requestId, reason: "source-closed" } });
+      }
+    }
+  }
+
+  async resolveRequest(requestId: RequestId, response: RequestResponse): Promise<void> {
+    this.#assertUsable();
+    const pending = this.#requests.get(requestId);
+    if (!pending || this.#answering.has(pending.providerId)) {
+      throw new OpensteerError({ code: "not_found", message: "OpenCode Request not found" });
+    }
+    const api = this.#api();
+    this.#answering.add(pending.providerId);
+    try {
+      if (pending.type === "approval") {
+        if (response.kind !== "choice" || !["allow-once", "reject"].includes(response.optionId))
+          throw invalidResponse();
+        await api.replyPermission(
+          pending.sessionId,
+          pending.providerId,
+          response.optionId === "allow-once"
+            ? { decision: "once" }
+            : {
+                decision: "reject",
+                message:
+                  boundedDenialNote(response.text, {
+                    maximumBytes: 20_000,
+                    tooLong: invalidResponse,
+                  }) ?? denialMessage,
+              },
+        );
+      } else {
+        if (response.kind !== "form") throw invalidResponse();
+        const parsed = RequestFormAnswersSchema.safeParse(response.answers);
+        if (!parsed.success) throw invalidResponse();
+        const answers = parsed.data;
+        const answer: Record<string, OpencodeFormAnswer> = {};
+        if (Object.keys(answers).length !== pending.fields.length) throw invalidResponse();
+        pending.fields.forEach((field, index) => {
+          const values = answers[`question-${index}`];
+          if (!values || (field.type !== "multiselect" && values.length !== 1))
+            throw invalidResponse();
+          answer[field.key] = formAnswer(field.type, values);
+        });
+        await api.replyForm(pending.sessionId, pending.providerId, answer);
+      }
+      this.#requests.delete(requestId);
+      this.#settledRequests.add(pending.providerId);
+    } catch (error) {
+      if (!settledError(error) && !this.#settledRequests.has(pending.providerId)) {
+        if (
+          definiteRefusal(error) ||
+          (error instanceof OpensteerError && error.code === "bad_request")
+        )
+          throw this.#failure(error, "OpenCode request reply failed");
+        if (!(await this.#confirmReply(api, pending))) {
+          const failure = this.#failure(error, "OpenCode could not confirm the request reply");
+          this.#requests.delete(requestId);
+          this.#fatal(failure, failure.message);
+          throw failure;
+        }
+      }
+      this.#requests.delete(requestId);
+      this.#settledRequests.add(pending.providerId);
+      this.#follower?.reconcile();
+    } finally {
+      this.#answering.delete(pending.providerId);
+    }
+  }
+
+  async #confirmReply(api: OpencodeApi, pending: Pending): Promise<boolean> {
+    const signal = AbortSignal.any([
+      this.#life.signal,
+      AbortSignal.timeout(this.dependencies.interruptTimeoutMs ?? interruptTimeoutMs),
+    ]);
+    const bounded = api.withSignal(signal);
+    try {
+      while (!this.#settledRequests.has(pending.providerId)) {
+        const requests = await (pending.type === "approval"
+          ? bounded.permissions(pending.sessionId)
+          : bounded.forms(pending.sessionId));
+        if (!requests.some((request) => request.id === pending.providerId)) return true;
+        await delay(250, undefined, { signal });
+      }
+      return true;
+    } catch {
+      return this.#settledRequests.has(pending.providerId);
+    }
+  }
+
+  #started(turn: OpencodeTurn): void {
+    if (turn.started) return;
+    turn.started = true;
+    turn.run.onWorking?.();
+    this.#publish(runStartedEvent());
+  }
+
+  #finish(turn: OpencodeTurn, outcome: TurnOutcome): void {
+    if (!this.#publisher.claimTerminal(turn)) return;
+    try {
+      clearTimeout(turn.settleTimer);
+      turn.retry.dispose();
+      turn.cancelImages();
+      const api = this.#server?.api(this.context.workspacePath);
+      for (const [requestId, pending] of this.#requests) {
+        this.#publish({ type: "request.cancelled", data: { requestId, reason: "run-ended" } });
+        if (api && !this.#life.signal.aborted) {
+          const dismiss =
+            pending.type === "approval"
+              ? api.replyPermission(pending.sessionId, pending.providerId, {
+                  decision: "reject",
+                  message: denialMessage,
+                })
+              : api.dismissForm(pending.sessionId, pending.providerId, denialMessage);
+          void dismiss.catch(() => undefined);
+        }
+      }
+      this.#requests.clear();
+      turn.nodes.endAll(outcome.status === "failed" ? "failed" : "interrupted");
+      if (outcome.status === "completed") this.#started(turn);
+      const usage = turn.usage();
+      if (usage) this.#publish({ type: "run.usage", data: usage });
+      if (outcome.status === "failed")
+        this.#publish(
+          runFailedEvent({
+            code:
+              typeof outcome.error.details?.failureCode === "string"
+                ? outcome.error.details.failureCode
+                : outcome.error.code,
+            message: outcome.error.message,
+            retryable: outcome.error.retryable,
+          }),
+        );
+      else this.#publish(runEndedEvent(outcome.status));
+    } finally {
+      turn.completion.resolve();
+    }
+  }
+
+  #publish(event: HarnessEvent): void {
+    this.#publisher.publish(event);
+  }
+
+  #fatal(error: unknown, message: string): void {
+    if (this.#life.signal.aborted || this.#publisher.unusable) return;
+    const failure = this.#failure(error, message);
+    this.#publisher.latchUnusable(failure);
+    const turn = this.#turn;
+    const removeQueued =
+      turn?.steers.size && !this.#server?.exitSignal.aborted
+        ? this.#cancelSteers(turn).catch(() => undefined)
+        : Promise.resolve();
+    if (turn) this.#finish(turn, { status: "failed", error: failure });
+    void removeQueued.then(() => this.stop()).catch(() => undefined);
+  }
+
+  stop(): Promise<void> {
+    this.#stopPromise ??= this.#stop(true);
+    return this.#stopPromise;
+  }
+
+  async #stop(notify: boolean): Promise<void> {
+    this.#life.abort();
+    this.context.signal.removeEventListener("abort", this.#stopForAbort);
+    if (this.#turn) this.#finish(this.#turn, { status: "interrupted" });
+    try {
+      await this.#server?.stop();
+      await this.#follower?.done;
+    } finally {
+      this.#publisher.closeStream(this.#publisher.unusable);
+      await rm(opencodeInstructionsFile(this.context), { force: true }).catch(() => undefined);
+      if (notify) this.onClose(this);
+    }
+  }
+
+  #rules(): OpencodePermissionRule[] {
+    return opencodeAccessModeConfiguration(
+      this.context.accessMode,
+      opencodeOpensteerToolIds(this.context.agentTools.tools),
+    );
+  }
+
+  #api(): OpencodeApi {
+    if (!this.#server) throw new OpensteerError({ code: "harness_error", message: unavailable });
+    return this.#server.api(this.context.workspacePath).withSignal(this.#life.signal);
+  }
+
+  #secrets(): readonly string[] {
+    return this.#server?.secrets ?? [this.context.agentTools.token];
+  }
+  #addSecret(secret: string): void {
+    if (secret && this.#server && !this.#server.secrets.includes(secret))
+      this.#server.secrets.push(secret);
+  }
+  #failure(error: unknown, operation: string): OpensteerError {
+    return harnessFailure(error, operation, this.#secrets());
+  }
+  #assertUsable(): void {
+    if (this.#publisher.unusable) throw this.#publisher.unusable;
+    if (!this.usable) throw new OpensteerError({ code: "harness_error", message: unavailable });
+  }
+}
+
+function opencodeReloadableConfiguration(config: Record<string, unknown>) {
+  const { instructions, skills, model, providers, permissions, mcp } = config;
+  return {
+    instructions,
+    skills,
+    model,
+    providers,
+    permissions,
+    opensteer:
+      isRecord(mcp) && isRecord(mcp.servers) ? mcp.servers[opencodeAgentToolsServer] : undefined,
+  };
+}
+
+function formAnswer(type: string, values: readonly string[]): OpencodeFormAnswer {
+  if (type === "multiselect") return [...values];
+  const value = values[0]!;
+  if (type === "boolean") {
+    if (value !== "true" && value !== "false") throw invalidResponse();
+    return value === "true";
+  }
+  if (type === "number" || type === "integer") {
+    const number = Number(value);
+    if (
+      !value.trim() ||
+      !Number.isFinite(number) ||
+      (type === "integer" && !Number.isInteger(number))
+    )
+      throw invalidResponse();
+    return number;
+  }
+  return value;
+}
+
+function olderThanIdle(turn: OpencodeTurn, event: OpencodeEvent): boolean {
+  return event.created !== undefined && event.created <= turn.lastIdleAt;
+}
+
+function settledError(error: unknown): boolean {
+  return error instanceof OpencodeHttpError && [404, 409].includes(error.status);
+}
+
+function ignoreSettledError(error: unknown): void {
+  if (!settledError(error)) throw error;
+}
+
+function definiteRefusal(error: unknown): boolean {
+  return (
+    (error instanceof OpencodeHttpError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408) ||
+    (error instanceof Error && nodeErrorCode(error.cause) === "ECONNREFUSED")
+  );
+}
+
+function invalidResponse(): OpensteerError {
+  return new OpensteerError({ code: "bad_request", message: "Invalid OpenCode Request response" });
+}
+
+function noTurn(): OpensteerError {
+  return new OpensteerError({ code: "conflict", message: "OpenCode has no active turn to steer" });
+}

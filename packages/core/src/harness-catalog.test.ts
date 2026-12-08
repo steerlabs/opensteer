@@ -44,7 +44,7 @@ describe("harness catalog", () => {
   it("names the runtime shape each engine arrives in", () => {
     expect(harnessCatalogEntry("opencode")?.runtime).toEqual({
       expectedVersion: harnessRuntimeExpectedVersion("opencode"),
-      npmPackage: "opencode-ai",
+      npmPackage: "@opencode/cli",
       path: "bin/opencode",
       shape: "file",
     });

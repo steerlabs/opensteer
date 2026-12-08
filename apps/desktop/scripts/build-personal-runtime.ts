@@ -914,7 +914,7 @@ const opencodePlatforms = {
 } as const satisfies Record<TargetOperatingSystem, string>;
 
 /**
- * OpenCode is one self-contained Bun executable. `opencode-ai` itself only
+ * OpenCode is one self-contained Bun executable. `@opencode/cli` itself only
  * carries a stub that its postinstall script hardlinks the platform package
  * over — and that script shells out to `npm install` when it cannot resolve
  * one, so it is never run here. The platform package is an optional
@@ -926,8 +926,8 @@ function bundledOpencodeExecutable(
   targetArch: TargetArchitecture,
 ): string {
   const architecture = targetArch === "amd64" ? "x64" : "arm64";
-  const opencodeRequire = createRequire(runnerRequire.resolve("opencode-ai/package.json"));
-  const packageName = `opencode-${opencodePlatforms[targetOs]}-${architecture}`;
+  const opencodeRequire = createRequire(runnerRequire.resolve("@opencode/cli/package.json"));
+  const packageName = `@opencode/cli-${opencodePlatforms[targetOs]}-${architecture}`;
   return opencodeRequire.resolve(
     `${packageName}/bin/${targetOs === "win32" ? "opencode.exe" : "opencode"}`,
   );

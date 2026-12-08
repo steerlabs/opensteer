@@ -59,6 +59,7 @@ class PhoneMediaSurfaceView(
   private var active: Boolean = false
   private var preserve: Boolean = false
   private var upscale: Boolean = true
+  private var zoomScale: Double = 1.0
   private var cornerRadiusDp: Double = 0.0
 
   private data class SubscriptionKey(
@@ -139,14 +140,19 @@ class PhoneMediaSurfaceView(
   fun setActive(value: Boolean) { active = value; syncSubscription() }
   fun setPreserve(value: Boolean) { preserve = value }
   fun setUpscale(value: Boolean) { upscale = value; placeLayers() }
+  fun setZoomScale(value: Double) {
+    if (zoomScale == value) return
+    zoomScale = value
+    token?.setViewLongSide(viewLongSide())
+  }
   fun setCornerRadius(value: Double) { cornerRadiusDp = value; placeLayers() }
 
-  /** The long side, in pixels, of the picture this view shows; before its first layout, the screen's. */
+  /** The magnified long side in pixels; before the first layout, use the screen's long side. */
   private fun viewLongSide(): Int {
-    val side = max(width, height)
-    if (side > 0) return side
+    val viewSide = max(width, height)
     val screen = resources.displayMetrics
-    return max(screen.widthPixels, screen.heightPixels)
+    val side = if (viewSide > 0) viewSide else max(screen.widthPixels, screen.heightPixels)
+    return zoomedViewLongSide(side, zoomScale)
   }
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -556,15 +562,24 @@ class PhoneMediaSurfaceView(
     }
     val activeConfig = displayedConfig ?: config
     val bmp = stillBitmap?.takeIf { !it.isRecycled }
-    val density = resources.displayMetrics.density.toDouble().coerceAtLeast(1.0)
+    val density = resources.displayMetrics.density.toDouble()
     val crop = activeConfig?.crop
     val regionPxW: Double
     val regionPxH: Double
     val allowUpscale: Boolean
-    if (crop != null) {
+    if (crop != null &&
+      (crop.width != activeConfig.viewportWidth || crop.height != activeConfig.viewportHeight)
+    ) {
       regionPxW = crop.width * density
       regionPxH = crop.height * density
       allowUpscale = false
+    } else if (activeConfig != null && activeConfig.displayWindow != true &&
+      activeConfig.viewportWidth.isFinite() && activeConfig.viewportWidth > 0 &&
+      activeConfig.viewportHeight.isFinite() && activeConfig.viewportHeight > 0
+    ) {
+      regionPxW = activeConfig.viewportWidth * density
+      regionPxH = activeConfig.viewportHeight * density
+      allowUpscale = upscale
     } else {
       regionPxW = activeConfig?.captureWidth?.toDouble() ?: bmp?.width?.toDouble() ?: viewW
       regionPxH = activeConfig?.captureHeight?.toDouble() ?: bmp?.height?.toDouble() ?: viewH
@@ -576,7 +591,7 @@ class PhoneMediaSurfaceView(
     val left = ((viewW - fittedW) / 2.0).toFloat()
     val top = ((viewH - fittedH) / 2.0).toFloat()
     stillRect.set(left, top, left + fittedW, top + fittedH)
-    stillRadiusPx = if (left >= 1f && top >= 1f) (cornerRadiusDp * density).toFloat() else 0f
+    stillRadiusPx = if (left >= density && top >= density) (cornerRadiusDp * density).toFloat() else 0f
 
     // Always keep TextureView VISIBLE and laid out with non-zero bounds so Android creates
     // its SurfaceTexture before the first H.264 keyframe arrives.
@@ -710,4 +725,9 @@ class PhoneMediaSurfaceView(
     const val MAX_QUEUED_FRAME_META = 128
     val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
   }
+}
+
+internal fun zoomedViewLongSide(pixels: Int, zoomScale: Double): Int {
+  val zoom = if (zoomScale.isFinite()) max(1.0, zoomScale) else 1.0
+  return ceil(min(4096.0, pixels * zoom)).toInt()
 }

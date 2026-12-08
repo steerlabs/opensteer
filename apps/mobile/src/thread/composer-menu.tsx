@@ -1,4 +1,4 @@
-import { MenuView, type MenuAction, type MenuComponentRef } from "@expo/ui/community/menu";
+import type { MenuComponentRef } from "@expo/ui/community/menu";
 import { useRef, type ReactNode, type Ref } from "react";
 import {
   Alert,
@@ -10,18 +10,17 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { MenuView } from "./menu-view.js";
 
 /**
  * A short list of choices, drawn by the operating system, hung off a control
  * this app drew.
  *
- * `MenuView` is the one menu API that takes a React Native view as its trigger:
- * on iOS it presents a SwiftUI `Menu` and on Android a Compose `DropdownMenu`,
- * so both platforms get the system's own menu while the pill under it stays a
- * single React Native component. The alternative — a SwiftUI `Host` holding the
- * control as well as the menu — cannot hold React Native children, so it would
- * mean drawing the composer's pills twice, and hanging a hosting controller
- * inside the glass bar that grows and shrinks beneath it.
+ * `MenuView` takes a React Native view as its trigger: on iOS it presents a
+ * SwiftUI `Menu` and on Android a Compose `DropdownMenu`, so both platforms get
+ * the system's own menu while the trigger stays a single React Native
+ * component. On iOS the trigger is hosted inside SwiftUI and does not flex: it
+ * hugs its content unless it is told to `fill` (`menu-view.ios.tsx`).
  *
  * A disabled menu is not a dead control. The reason it cannot be used is worth
  * more at the moment of the tap than as a sentence living permanently under the
@@ -40,6 +39,7 @@ export type NativeMenuIcon =
   | "chevron.forward"
   | "clock"
   | "desktopcomputer"
+  | "doc.on.doc"
   | "exclamationmark.bubble"
   | "gearshape"
   | "laptopcomputer"
@@ -87,6 +87,13 @@ export function NativeMenu(props: {
   readonly children: ReactNode;
   /** Stated when the control is tapped while it cannot be used. */
   readonly disabledReason?: string | null;
+  /**
+   * The trigger takes the width its place in the layout gives it (a row's
+   * remaining width, a column's full width) rather than its content's, so its
+   * words shorten inside it. Without it the trigger is exactly as wide as what
+   * it holds, and no style can squeeze it.
+   */
+  readonly fill?: boolean;
   /** The menu is about to take over: hold the row this trigger stands in. */
   readonly onPresent?: () => void;
   /** The menu is gone, by a choice or by a dismissal. */
@@ -119,19 +126,16 @@ export function NativeMenu(props: {
 
   return (
     <MenuView
-      actions={menuActions(props.options)}
-      colorScheme="dark"
-      {...(props.onSettle === undefined ? {} : { onCloseMenu: props.onSettle })}
-      onPressAction={({ nativeEvent }) => {
-        props.onSettle?.();
-        props.options
-          .flat()
-          .find((option) => option.id === nativeEvent.event)
-          ?.onPress();
-      }}
+      fill={props.fill === true}
       // Android's menu is a controlled Compose dropdown, and this is the only
       // handle that opens it without a touch.
-      ref={menu}
+      menuRef={menu}
+      {...(props.onSettle === undefined ? {} : { onClose: props.onSettle })}
+      onSelect={(option) => {
+        props.onSettle?.();
+        option.onPress();
+      }}
+      options={props.options}
       style={props.style}
       {...(props.title === undefined ? {} : { title: props.title })}
     >
@@ -174,36 +178,4 @@ export function NativeMenu(props: {
       </View>
     </MenuView>
   );
-}
-
-function menuActions(
-  options: readonly NativeMenuOption[] | readonly NativeMenuSection[],
-): MenuAction[] {
-  if (!options.some(isSection)) return (options as readonly NativeMenuOption[]).map(menuAction);
-  return (options as readonly NativeMenuSection[])
-    .filter((section) => section.length > 0)
-    .map((section, index) => ({
-      displayInline: true,
-      id: `section-${index}`,
-      subactions: section.map(menuAction),
-      title: "",
-    }));
-}
-
-function isSection(entry: NativeMenuOption | NativeMenuSection): entry is NativeMenuSection {
-  return Array.isArray(entry);
-}
-
-function menuAction(option: NativeMenuOption): MenuAction {
-  const attributes = {
-    ...(option.destructive === true ? { destructive: true } : {}),
-    ...(option.disabled === true ? { disabled: true } : {}),
-  };
-  return {
-    id: option.id,
-    title: option.label,
-    ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
-    ...(option.icon === undefined ? {} : { image: option.icon }),
-    ...(option.selected === undefined ? {} : { state: option.selected ? "on" : "off" }),
-  };
 }

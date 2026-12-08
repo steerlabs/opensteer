@@ -94,8 +94,11 @@ const maxQueuedMs = 250;
 /** JPEG keyframes become tab stills at most this often. */
 const stillIntervalMs = 1_000;
 const defaultRoundTripPingMs = 2_000;
-const defaultDrivingWindowMs = 10_000;
 const defaultProfileHysteresisMs = 400;
+const resolutionDownscaleMs = 3_000;
+const minProfileStep = 160;
+const browserResolutionFloorRaiseBps = 1_150_000;
+const browserResolutionFloorLowerBps = 850_000;
 const defaultMaxLongSide = 2560;
 const defaultMinLongSide = 256;
 const defaultHardMaxLongSide = 3840;
@@ -132,6 +135,7 @@ export type MediaViewerAuthorization =
       readonly documentId?: string | null;
       readonly reason?: string;
       readonly warmPolicy?: "provider";
+      readonly firstPictureTimeoutMs?: number;
       readonly onAttached?: (attachment: MediaSubscriptionAttachment) => void;
       readonly canWake?: () => boolean;
       /** Optional hold disposer (e.g. pooled browser viewing hold) invoked when the subscription detaches. */
@@ -206,7 +210,11 @@ export interface MediaHubOptions {
   readonly isUplinkCurrent?: (claims: MediaUplinkTicketClaims) => boolean;
   readonly onPoster?: (input: MediaStreamPoster) => void;
   readonly onProducerState?: (stream: MediaStreamIdentity, state: MediaStateBody) => void;
-  readonly onProducerFailure?: (stream: MediaStreamIdentity, reason: string) => void;
+  readonly onProducerFailure?: (
+    stream: MediaStreamIdentity,
+    reason: string,
+    terminalState?: true,
+  ) => void;
   readonly onLog?: (event: string, fields?: Readonly<Record<string, unknown>>) => void;
   readonly now?: () => number;
   readonly warmLingerMs?: number;
@@ -250,9 +258,15 @@ interface ViewerSubscription {
   maxLongSide: number;
   /** The long side this viewer shows now. */
   viewLongSide: number;
-  lastInputAtMs: number;
   /** A frame reached this viewer, so a poster would replace a better picture. */
   delivered: boolean;
+}
+
+function hasControlAlias(sub: ViewerSubscription): boolean {
+  for (const { request } of sub.aliases) {
+    if (request.mode === "control") return true;
+  }
+  return false;
 }
 
 interface MediaStreamEntry {
@@ -267,10 +281,14 @@ interface MediaStreamEntry {
   codec: MediaCodecValue | undefined;
   state: MediaStreamLifecycleState;
   epoch: number;
+  /** Highest epoch broadcast in any STATE record, including before the first frame/config. */
+  publishedEpoch: number;
   minGeneration: number;
   lastSequence: number;
   /** Since when a keyframe is owed to the stream's viewers (start, join, skip, KEYREQ, new epoch). */
   pictureOwedSinceMs: number | null;
+  /** Provider-supplied deadline for initial startup before falling back to Hub picture timers. */
+  firstPictureDeadlineMs: number | null;
   keyRequestedAtMs: number;
   keyRequestDueAtMs: number | null;
   producerGraceUntilMs: number | null;
@@ -281,6 +299,10 @@ interface MediaStreamEntry {
   maxLongSide: number;
   bitrateAtMs: number;
   profileAtMs: number | null;
+  rateDownscale: { readonly sinceMs: number; longSide: number } | null;
+  lastDriverUserId: UserId | null;
+  highResolutionFloor: boolean;
+  viewportLongSide: number;
   config: Uint8Array | null;
   configEpoch: number;
   poster: Uint8Array | null;
@@ -584,15 +606,15 @@ export class MediaHub {
     socket.once("error", cleanup);
   }
 
-  /** Marks that `userId` sent interactive input on `(sessionId, surfaceId)` so their link drives rate. */
+  /** Marks that `userId` sent input, so their active subscriptions drive the rate. */
   markViewerInput(userId: UserId, sessionId: string, surfaceId: string): void {
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
-    if (!stream) return;
-    const now = this.#now();
+    if (!stream || stream.lastDriverUserId === userId) return;
     for (const sub of stream.subscribers) {
-      if (sub.viewer.identity.userId === userId) {
-        sub.lastInputAtMs = now;
-      }
+      if (sub.viewer.identity.userId !== userId) continue;
+      stream.lastDriverUserId = userId;
+      this.#reconcileRate(stream, this.#now());
+      return;
     }
   }
 
@@ -614,6 +636,7 @@ export class MediaHub {
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
     if (!stream || stream.state === "asleep") return;
     stream.state = "asleep";
+    stream.rateDownscale = null;
     stream.warmExpiresAtMs = null;
     stream.pictureOwedSinceMs = null;
     stream.keyRequestDueAtMs = null;
@@ -766,10 +789,15 @@ export class MediaHub {
     }
   }
 
-  /** Retires a provider-managed warm capture. */
-  retireStream(handle: number, reason: string): void {
+  /** Removes a provider-managed capture, publishing its failure if the uplink hasn't. */
+  retireStream(handle: number, reason: string, { failed = false } = {}): void {
     const stream = this.#streamsByHandle.get(handle);
-    if (stream) this.#teardownStream(stream, reason, true);
+    if (!stream) return;
+    if (failed && (stream.state !== "failed" || stream.reason !== reason)) {
+      stream.reason = reason;
+      this.#publishState(stream, "failed");
+    }
+    this.#teardownStream(stream, reason, true);
   }
 
   async #reauthorize(alias: ViewerAlias): Promise<void> {
@@ -838,15 +866,28 @@ export class MediaHub {
         stream.pictureOwedSinceMs !== null &&
         !this.#dialogOpen(stream)
       ) {
-        const owedMs = now - stream.pictureOwedSinceMs;
-        if (owedMs >= pictureRestartMs) {
-          if (stream.target.kind === "display")
-            this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
-          this.#teardownStream(stream, "no-picture", true);
-          continue;
-        }
-        if (owedMs >= pictureDeadlineMs && stream.state !== "failed") {
-          this.#publishState(stream, "failed");
+        if (stream.firstPictureDeadlineMs !== null) {
+          if (now >= stream.firstPictureDeadlineMs) {
+            if (stream.target.kind === "display")
+              this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
+            this.#teardownStream(
+              stream,
+              stream.target.kind === "display" ? "capture-timeout" : "no-picture",
+              true,
+            );
+            continue;
+          }
+        } else {
+          const owedMs = now - stream.pictureOwedSinceMs;
+          if (owedMs >= pictureRestartMs) {
+            if (stream.target.kind === "display")
+              this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
+            this.#teardownStream(stream, "no-picture", true);
+            continue;
+          }
+          if (owedMs >= pictureDeadlineMs && stream.state !== "failed") {
+            this.#publishState(stream, "failed");
+          }
         }
       }
       let wantsKeyframe = false;
@@ -910,7 +951,11 @@ export class MediaHub {
         header.epoch !== stream.configEpoch ||
         (stream.state !== "live" && !isKeyFrame(header)));
     const staleGeneration = stream.minGeneration > 0 && header.epoch >>> 16 < stream.minGeneration;
-    if (nativeStale || staleGeneration || header.epoch < stream.epoch) {
+    if (
+      nativeStale ||
+      staleGeneration ||
+      header.epoch < Math.max(stream.epoch, stream.publishedEpoch)
+    ) {
       // Silently drop and ACK in-flight frames from a prior epoch/generation (e.g.
       // during a sleep->wake or Personal Desktop stream restart) so they cannot tear
       // down the restarted stream or pay a picture the restarted producer owes.
@@ -930,6 +975,7 @@ export class MediaHub {
 
     if (key) {
       stream.pictureOwedSinceMs = null;
+      stream.firstPictureDeadlineMs = null;
       stream.keyRequestDueAtMs = null;
       if (stream.state !== "live") {
         stream.reason = undefined;
@@ -987,7 +1033,10 @@ export class MediaHub {
     const rec = decodeMediaRecord(raw);
     if (rec.type !== MediaRecordType.CONFIG) return;
     const epoch = rec.body.epoch;
-    if (epoch < stream.epoch || (stream.minGeneration > 0 && epoch >>> 16 < stream.minGeneration)) {
+    if (
+      epoch < Math.max(stream.epoch, stream.publishedEpoch) ||
+      (stream.minGeneration > 0 && epoch >>> 16 < stream.minGeneration)
+    ) {
       return;
     }
     if (stream.target.kind === "display") {
@@ -999,14 +1048,18 @@ export class MediaHub {
         return;
       if (epoch > stream.epoch) {
         stream.poster = null;
+        const hadReason = stream.reason !== undefined;
         stream.reason = undefined;
-        this.#publishState(stream, "starting", epoch);
+        if (stream.state !== "starting" || stream.publishedEpoch < epoch || hadReason) {
+          this.#publishState(stream, "starting", epoch);
+        }
       }
     }
     if (epoch > stream.epoch) this.#advanceEpoch(stream, epoch, now);
     stream.codec = rec.body.codec;
     stream.config = raw;
     stream.configEpoch = epoch;
+    stream.viewportLongSide = Math.max(rec.body.viewportWidth, rec.body.viewportHeight);
     for (const sub of stream.subscribers) {
       sub.pacer.markConfigSent(epoch);
       this.#sendBinary(sub.viewer.socket, raw);
@@ -1027,15 +1080,18 @@ export class MediaHub {
   #handleProducerState(stream: MediaStreamEntry, raw: Uint8Array, now: number): void {
     const record = decodeMediaRecord(raw);
     if (record.type !== MediaRecordType.STATE || !stream.producerStarted) return;
-    const { state, epoch, reason } = record.body;
-    if (epoch < stream.epoch || state === "live") return;
+    const { state, epoch } = record.body;
+    const reason = record.body.reason ?? (state === "failed" ? "capture-failed" : undefined);
+    if (epoch < Math.max(stream.epoch, stream.publishedEpoch) || state === "live") return;
     if (state === "protected" || state === "failed" || state === "asleep") {
       stream.withheldThrough = Math.max(stream.withheldThrough, epoch);
       stream.epoch = epoch;
       stream.config = null;
+      stream.viewportLongSide = 0;
       stream.poster = null;
       stream.still = null;
       stream.pictureOwedSinceMs = null;
+      stream.firstPictureDeadlineMs = null;
       stream.keyRequestDueAtMs = null;
       for (const sub of stream.subscribers) {
         sub.delivered = false;
@@ -1050,7 +1106,11 @@ export class MediaHub {
     stream.reason = reason;
     this.#publishState(stream, state, epoch);
     if (state === "failed")
-      this.#options.onProducerFailure?.(this.#streamIdentity(stream), reason ?? "capture-failed");
+      this.#options.onProducerFailure?.(
+        this.#streamIdentity(stream),
+        reason ?? "capture-failed",
+        true,
+      );
   }
 
   #streamIdentity(stream: MediaStreamEntry): MediaStreamIdentity {
@@ -1268,9 +1328,11 @@ export class MediaHub {
         codec: undefined,
         state: auth.state === "asleep" ? "asleep" : "starting",
         epoch: 0,
+        publishedEpoch: 0,
         minGeneration: 0,
         lastSequence: 0,
         pictureOwedSinceMs: null,
+        firstPictureDeadlineMs: null,
         keyRequestedAtMs: -Infinity,
         keyRequestDueAtMs: null,
         producerGraceUntilMs: null,
@@ -1281,6 +1343,10 @@ export class MediaHub {
         maxLongSide: defaultMaxLongSide,
         bitrateAtMs: -Infinity,
         profileAtMs: null,
+        rateDownscale: null,
+        lastDriverUserId: null,
+        highResolutionFloor: true,
+        viewportLongSide: 0,
         config: null,
         configEpoch: 0,
         poster: null,
@@ -1306,7 +1372,6 @@ export class MediaHub {
       pacer: new ViewerStreamPacer(stream.handle, viewer.link),
       maxLongSide: clampLongSide(body.maxLongSide),
       viewLongSide: clampLongSide(body.viewLongSide),
-      lastInputAtMs: -Infinity,
       delivered: false,
     };
     const alias: ViewerAlias = {
@@ -1380,6 +1445,9 @@ export class MediaHub {
     }
     stream.producerStarted = true;
     stream.pictureOwedSinceMs = now;
+    stream.firstPictureDeadlineMs =
+      auth.firstPictureTimeoutMs !== undefined ? now + auth.firstPictureTimeoutMs : null;
+    stream.maxBitrateBps = this.#targetBitrate(stream);
     stream.maxLongSide = this.#targetLongSide(stream);
     this.#startProducer(stream);
   }
@@ -1451,6 +1519,7 @@ export class MediaHub {
 
     stream.pictureOwedSinceMs = null;
     stream.keyRequestDueAtMs = null;
+    stream.rateDownscale = null;
     // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
     // deadline, and never told `failed` for the one before.
     if (stream.target.kind === "browser" && stream.state === "failed") stream.state = "starting";
@@ -1490,6 +1559,7 @@ export class MediaHub {
     }
     stream.minGeneration = nextGen;
     stream.state = "starting";
+    stream.rateDownscale = null;
     stream.lastSequence = 0;
     stream.warmExpiresAtMs = null;
     stream.producerGraceUntilMs = null;
@@ -1552,8 +1622,10 @@ export class MediaHub {
           error: error instanceof Error ? error.message : String(error),
         });
         const reason =
-          error instanceof Error && error.message === "capacity"
-            ? "capacity"
+          error instanceof Error &&
+          (error.message === "capacity" ||
+            (targetStream.target.kind === "display" && error.message === "capture-timeout"))
+            ? error.message
             : "producer-start-failed";
         this.#teardownStream(targetStream, reason, targetStream.target.kind === "display");
       });
@@ -1650,9 +1722,11 @@ export class MediaHub {
   #publishState(
     stream: MediaStreamEntry,
     state: MediaStreamLifecycleState,
-    epoch = stream.epoch,
+    epoch = Math.max(stream.epoch, stream.publishedEpoch),
   ): void {
     stream.state = state;
+    if (state !== "live") stream.rateDownscale = null;
+    stream.publishedEpoch = Math.max(stream.publishedEpoch, epoch);
     this.#options.onProducerState?.(this.#streamIdentity(stream), {
       state,
       epoch,
@@ -1661,7 +1735,10 @@ export class MediaHub {
     this.#broadcast(stream, this.#stateRecord(stream, epoch));
   }
 
-  #stateRecord(stream: MediaStreamEntry, epoch = stream.epoch): Uint8Array {
+  #stateRecord(
+    stream: MediaStreamEntry,
+    epoch = Math.max(stream.epoch, stream.publishedEpoch),
+  ): Uint8Array {
     return encodeControlRecord({
       type: MediaRecordType.STATE,
       stream: stream.handle,
@@ -1688,25 +1765,17 @@ export class MediaHub {
 
   /**
    * Never above the smallest picture any viewer decodes; within that, as large as the
-   * largest view among those driving (control viewers when present) and legible at the
-   * current bitrate.
+   * largest view among those driving (control viewers when present).
    */
   #targetLongSide(stream: MediaStreamEntry): number {
     const subs = [...stream.subscribers];
     if (subs.length === 0) return stream.maxLongSide;
-    const controlSubs = subs.filter((s) =>
-      [...s.aliases].some(({ request }) => request.mode === "control"),
-    );
+    const controlSubs = subs.filter(hasControlAlias);
     const drivers = controlSubs.length > 0 ? controlSubs : subs;
-    const view = Math.max(...drivers.map((s) => s.viewLongSide));
-    const legible = legibleLongSide(
-      stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps,
-      16,
-      10,
-      640,
-      view,
+    const side = Math.min(
+      this.#decodableLongSide(stream),
+      Math.max(...drivers.map((s) => s.viewLongSide)),
     );
-    const side = Math.min(this.#decodableLongSide(stream), view, legible);
     return stream.target.kind === "display"
       ? Math.max(displayMinMaxLongSide, Math.min(displayMaxMaxLongSide, side))
       : side;
@@ -1718,20 +1787,56 @@ export class MediaHub {
     return smallest;
   }
 
+  #targetBitrate(stream: MediaStreamEntry): number {
+    let cap = MEDIA_MAX_BITRATE_BPS;
+    let driverCap: number | null = null;
+    let controlCap: number | null = null;
+    for (const sub of stream.subscribers) {
+      const subCap = sub.viewer.link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+      cap = Math.min(cap, subCap);
+      if (sub.viewer.identity.userId !== stream.lastDriverUserId) continue;
+      driverCap = Math.min(driverCap ?? subCap, subCap);
+      if (hasControlAlias(sub)) controlCap = Math.min(controlCap ?? subCap, subCap);
+    }
+    return controlCap ?? driverCap ?? cap;
+  }
+
+  #rateLongSide(stream: MediaStreamEntry, view: number, now: number): number {
+    if (stream.maxBitrateBps >= browserResolutionFloorRaiseBps) stream.highResolutionFloor = true;
+    else if (stream.maxBitrateBps <= browserResolutionFloorLowerBps)
+      stream.highResolutionFloor = false;
+    const floor =
+      stream.target.kind === "display"
+        ? 640
+        : stream.highResolutionFloor
+          ? Math.max(1280, stream.viewportLongSide)
+          : 960;
+    const legible = legibleLongSide(
+      stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps,
+      16,
+      10,
+      Math.min(floor, view),
+      view,
+    );
+    const current = Math.min(stream.maxLongSide, view);
+    if (stream.state !== "live" || current - legible < minProfileStep) {
+      stream.rateDownscale = null;
+      return Math.max(current, legible);
+    }
+
+    const pending = (stream.rateDownscale ??= { sinceMs: now, longSide: legible });
+    // An even lower cap starts a separate step after this one. A partial recovery can
+    // already justify a smaller step over the same interval.
+    pending.longSide = Math.max(pending.longSide, legible);
+    if (now - pending.sinceMs < resolutionDownscaleMs) return current;
+    stream.rateDownscale = null;
+    return Math.min(current, pending.longSide);
+  }
+
   #reconcileRate(stream: MediaStreamEntry, now: number): void {
     if (!stream.producerStarted || stream.subscribers.size === 0) return;
 
-    // Active driver (recent input) sets bitrate so slow spectators skip cleanly instead of dragging driver down.
-    const subs = [...stream.subscribers];
-    const drivers = subs.filter((s) => now - s.lastInputAtMs < defaultDrivingWindowMs);
-    const active = drivers.length > 0 ? drivers : subs;
-
-    const caps: number[] = [];
-    for (const sub of active) {
-      const cap = sub.viewer.link.capBps;
-      if (cap !== null) caps.push(cap);
-    }
-    const nextCap = caps.length > 0 ? Math.min(...caps) : MEDIA_MAX_BITRATE_BPS;
+    const nextCap = this.#targetBitrate(stream);
 
     let changed = false;
     const decreasing = nextCap < stream.maxBitrateBps;
@@ -1743,20 +1848,22 @@ export class MediaHub {
     ) {
       stream.maxBitrateBps = nextCap;
       stream.bitrateAtMs = now;
-      stream.profileAtMs =
-        stream.profileAtMs === null
-          ? now + defaultProfileHysteresisMs
-          : Math.min(stream.profileAtMs, now + defaultProfileHysteresisMs);
       changed = true;
     }
 
+    const view = this.#targetLongSide(stream);
+    const next = this.#rateLongSide(stream, view, now);
+    if (next < Math.min(view, stream.maxLongSide)) stream.profileAtMs = now;
+    else if (next !== stream.maxLongSide) stream.profileAtMs ??= now + defaultProfileHysteresisMs;
     if (stream.profileAtMs !== null && now >= stream.profileAtMs) {
       stream.profileAtMs = null;
-      const next = this.#targetLongSide(stream);
       // Hysteresis spares small jitter, never a picture a viewer cannot decode.
+      const decodable = this.#decodableLongSide(stream);
       if (
-        stream.maxLongSide > this.#decodableLongSide(stream) ||
-        Math.abs(next - stream.maxLongSide) >= 160
+        stream.maxLongSide > decodable ||
+        (next > stream.maxLongSide &&
+          (next - stream.maxLongSide >= minProfileStep || next >= Math.min(view, decodable))) ||
+        stream.maxLongSide - next >= minProfileStep
       ) {
         stream.maxLongSide = next;
         changed = true;

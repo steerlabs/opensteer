@@ -258,7 +258,7 @@ The images also contain their Debian and Node.js base layers, which keep their o
 The Runner distributions ship these engines unmodified, each under its publisher's terms:
 
 - [Codex CLI](https://github.com/openai/codex) (`@openai/codex`), Apache License 2.0.
-- [OpenCode](https://www.npmjs.com/package/opencode-ai) (`opencode-ai`), MIT License, Copyright (c) 2025 opencode.
+- [OpenCode](https://www.npmjs.com/package/@opencode/cli) (`@opencode/cli`), MIT License, Copyright (c) 2025 opencode.
 - [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent`), MIT License.
 
 Opensteer also ships the Claude Agent SDK JavaScript (`@anthropic-ai/claude-agent-sdk`),
@@ -534,9 +534,9 @@ SOFTWARE.
 
 ## OpenCode
 
-Opensteer distributes the OpenCode CLI from `opencode-ai` and its matching
-`opencode-<platform>-<architecture>` binary package (currently 1.18.32).
-The `opencode-ai` package declares MIT and includes the following license.
+Opensteer distributes the OpenCode CLI from `@opencode/cli` and its matching
+`@opencode/cli-<platform>-<architecture>` binary package (currently 2.4.5).
+The `@opencode/cli` package declares MIT and includes the following license.
 Its platform packages supply the native executable selected by the parent
 package; they do not include a separate license file.
 

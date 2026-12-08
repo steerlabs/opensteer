@@ -65,6 +65,7 @@ export type NativeMediaSurfaceView = ComponentType<
     readonly active: boolean;
     readonly preserve?: boolean;
     readonly upscale: boolean;
+    readonly zoomScale?: number;
     readonly cornerRadius: number;
     readonly onMediaState?: (event: { nativeEvent: NativeMediaStatePayload }) => void;
   }

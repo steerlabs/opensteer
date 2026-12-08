@@ -1840,6 +1840,8 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     glass: z.boolean(),
     /** The ledger's geometry revision the page is laid out at; agent pointers name the one they were measured in. */
     geometryRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    /** The page is rendering in its resting window instead of the app window. */
+    parked: z.boolean().optional(),
     presentationId: DesktopBrowserPresentationIdSchema,
     revision: DesktopBrowserPresentationRevisionSchema,
     /** The stage the page was placed in; bounds differ from it only for a page of another size. */
@@ -1869,7 +1871,11 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     revision: DesktopBrowserPresentationRevisionSchema,
     type: z.literal("fullscreen"),
   }),
-  z.strictObject({ key: DesktopForwardedKeySchema, type: z.literal("key") }),
+  z.strictObject({
+    autofillOnly: z.boolean().optional(),
+    key: DesktopForwardedKeySchema,
+    type: z.literal("key"),
+  }),
   z.strictObject({ focused: z.boolean(), type: z.literal("window-focus") }),
   /** The page's profile gained, lost or changed an extension: read `extensions` again. */
   z.strictObject({
@@ -2189,6 +2195,7 @@ export const DesktopDeviceAskDismissInputSchema = z.strictObject({
 export type DesktopDeviceAskDismissInput = z.infer<typeof DesktopDeviceAskDismissInputSchema>;
 
 export interface OpensteerDesktopBridge {
+  readonly clipboard?: { writeText(text: string): Promise<void> };
   readonly passkeys?: {
     available(): Promise<boolean>;
     present(input: { readonly requestId: string }): Promise<void>;

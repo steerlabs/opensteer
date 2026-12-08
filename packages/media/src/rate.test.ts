@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  MEDIA_MIN_BITRATE_BPS,
+  MEDIA_INITIAL_BITRATE_BPS,
+  MEDIA_MAX_BITRATE_BPS,
   MediaLinkEstimator,
   MediaRatePlan,
   legibleLongSide,
@@ -19,15 +20,24 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(low.bitrateBps).toBe(1_500_000);
     expect(low.fps).toBe(10);
 
-    // Uplink queueing cuts by 25%, then recovers after 8s healthy
+    // A single uplink spike leaves the rate alone, then a standing queue cuts by 25%.
     plan.setLimits(60, null);
-    expect(plan.acknowledged(20, 1000, 1920, 1080)).toBe(false);
-    expect(plan.acknowledged(300, 2000, 1920, 1080)).toBe(true);
-    const cut = plan.uplink.estimate!;
-    expect(cut).toBeLessThan(plan.ceilingBps(1920, 1080));
-    expect(plan.acknowledged(25, 3000, 1920, 1080)).toBe(false);
-    expect(plan.acknowledged(25, 11_000, 1920, 1080)).toBe(true);
-    expect(plan.uplink.estimate!).toBeGreaterThan(cut);
+    const ack = (delayMs: number, nowMs: number) => plan.acknowledged(delayMs, nowMs, 1920, 1080);
+    expect(ack(20, 1_000)).toBe(false);
+    expect(ack(300, 2_000)).toBe(false);
+    expect(ack(500, 2_100)).toBe(false);
+    expect(ack(25, 2_200)).toBe(false);
+    expect(ack(300, 2_600)).toBe(false);
+    expect(ack(300, 2_950)).toBe(true);
+    const ceiling = plan.ceilingBps(1920, 1080);
+    expect(plan.uplink.estimate).toBe(Math.floor(ceiling * 0.75));
+    expect(ack(25, 3_000)).toBe(false);
+    expect(ack(90, 4_999)).toBe(false);
+    expect(ack(25, 5_000)).toBe(false);
+    expect(ack(25, 7_000)).toBe(true);
+    expect(plan.uplink.estimate).toBe(Math.floor(Math.floor(ceiling * 0.75) * 1.25));
+    expect(ack(25, 9_000)).toBe(true);
+    expect(plan.uplink.estimate).toBeNull();
   });
 
   it("computes quantized legible long side for constrained bitrates", () => {
@@ -36,32 +46,182 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(legibleLongSide(100_000, 1920, 1080)).toBe(640);
   });
 
-  it("probes upward on fast clear links and cuts under persistent queueing", () => {
-    const link = new MediaLinkEstimator({
-      maximumBitrateBps: 20_000_000,
-      initialBitrateBps: 2_500_000,
+  it("starts at the default WAN rate and promotes only a default, uncut LAN link", () => {
+    const link = new MediaLinkEstimator();
+    expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
+    link.roundTrip(20, 0);
+    expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
+    link.roundTrip(19, 10);
+    expect(link.capBps).toBe(6_000_000);
+
+    const limited = new MediaLinkEstimator({
+      maximumBitrateBps: 4_000_000,
+      initialBitrateBps: MEDIA_INITIAL_BITRATE_BPS,
     });
+    limited.roundTrip(5, 0);
+    expect(limited.capBps).toBe(4_000_000);
+  });
+
+  it("samples sparse frames from their send time and keeps a higher saturated peak through idle", () => {
+    const link = new MediaLinkEstimator();
     link.roundTrip(5, 0);
+    link.sent(1, 1, 1_500, 10);
+    link.ack(1, 1, 15);
+    expect(link.bandwidthBytesPerMs()).toBe(300);
 
-    // Drive sustained fast busy traffic (~3 Mbps) at 5ms RTT -> cap should double quickly
-    let now = 10;
-    for (let seq = 1; seq <= 25; seq += 1) {
-      link.sent(1, seq, 10_000, now);
-      link.ack(1, seq, now + 5);
-      now += 20;
+    for (let sequence = 2; sequence <= 8; sequence += 1) {
+      const now = sequence * 26;
+      link.sent(1, sequence, 30_000, now);
+      link.ack(1, sequence, now + 5);
     }
-    expect(link.capBps === null || link.capBps > 2_500_000).toBe(true);
+    expect(link.bandwidthBytesPerMs()).toBe(6_000);
+    for (let sequence = 9; sequence <= 22; sequence += 1) {
+      const now = sequence * 3_000;
+      link.sent(1, sequence, 1_500, now);
+      link.ack(1, sequence, now + 5);
+    }
+    expect(link.bandwidthBytesPerMs()).toBe(6_000);
+    expect(link.creditBytes(100_000, 1_048_576)).toBe(66_000);
+    expect(link.capBps).toBeNull();
+  });
 
-    // Now simulate persistent queueing on a slow handover
-    const capBefore = link.capBps ?? 20_000_000;
-    let t = now + 50;
-    for (let seq = 26; seq <= 40; seq += 1) {
-      link.sent(1, seq, 50_000, t);
-      link.ack(1, seq, t + 650);
-      t += 120;
+  it("uses the longer send interval when ACKs bunch together", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(5, 0);
+    link.sent(1, 1, 100, 80);
+    link.sent(2, 1, 100, 90);
+    link.ack(1, 1, 110);
+    link.sent(2, 2, 119_900, 200);
+    link.ack(2, 2, 201);
+    expect(link.bandwidthBytesPerMs()).toBe(1_000);
+  });
+
+  it("leaves the cap alone through a late ACK burst and cuts a confirmed standing queue", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(5, 0);
+    link.sent(1, 1, 1_000, 10);
+    link.sent(1, 2, 1_000, 20);
+    link.ack(1, 1, 510);
+    expect(link.capBps).toBe(6_000_000);
+    link.ack(1, 2, 511);
+    expect(link.capBps).toBe(6_000_000);
+
+    link.sent(1, 3, 150_000, 520);
+    link.sent(1, 4, 1_000, 521);
+    link.ack(1, 4, 1_221);
+    expect(link.capBps).toBe(Math.floor((151_000 / 701) * 8_000 * 0.85));
+  });
+
+  it("cuts on the oldest overdue frame, rate-limits repeated stalls and recovers on sparse ACKs", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(5, 0);
+    link.sent(1, 1, 1_000, 10);
+    link.stalled(414, 10);
+    expect(link.capBps).toBe(6_000_000);
+    link.stalled(415, 10);
+    expect(link.capBps).toBe(4_200_000);
+    link.stalled(914, 10);
+    expect(link.capBps).toBe(4_200_000);
+    link.stalled(915, 10);
+    expect(link.capBps).toBe(2_940_000);
+    link.forgetStream(1);
+
+    for (let now = 2_000; now <= 30_000; now += 500) {
+      link.sent(1, now, 100, now);
+      link.ack(1, now, now + 5);
     }
-    expect(link.capBps).not.toBeNull();
-    expect(link.capBps!).toBeLessThan(capBefore);
-    expect(link.capBps!).toBeGreaterThanOrEqual(MEDIA_MIN_BITRATE_BPS);
+    expect(link.capBps).toBe(5_880_000);
+    for (let now = 30_500; now <= 90_000; now += 500) {
+      link.sent(1, now, 100, now);
+      link.ack(1, now, now + 5);
+    }
+    expect(link.capBps).toBeNull();
+  });
+
+  it("retains a 3 Mbps link's ceiling between scrolls during nine seconds of cursor blinks", () => {
+    const link = new MediaLinkEstimator({
+      initialBitrateBps: 6_000_000,
+      maximumBitrateBps: MEDIA_MAX_BITRATE_BPS,
+    });
+    const rttMs = 50;
+    const bottleneckBps = 3_000_000;
+    link.roundTrip(rttMs, 0);
+    const inFlight: Array<{ sequence: number; ackAt: number }> = [];
+    let sequence = 0;
+    let deliveredAt = 0;
+    const cap = () => link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+    const advance = (now: number) => {
+      while (inFlight[0] && inFlight[0].ackAt <= now) {
+        const ack = inFlight.shift()!;
+        link.ack(1, ack.sequence, ack.ackAt);
+      }
+    };
+    const send = (now: number, bytes: number) => {
+      deliveredAt = Math.max(now, deliveredAt) + (bytes * 8_000) / bottleneckBps;
+      link.sent(1, ++sequence, bytes, now);
+      inFlight.push({ sequence, ackAt: deliveredAt + rttMs });
+    };
+    const scroll = (start: number) => {
+      for (let now = start; now < start + 3_000; now += 20) {
+        advance(now);
+        send(now, Math.round(cap() / 400));
+      }
+    };
+
+    scroll(0);
+    for (let now = 3_000; now < 12_000; now += 500) {
+      advance(now);
+      send(now, 1_000);
+      expect(cap()).toBeLessThanOrEqual(1.5 * bottleneckBps);
+    }
+    advance(12_000);
+    expect(cap()).toBeGreaterThan(2_000_000);
+    expect(cap()).toBeLessThanOrEqual(1.5 * bottleneckBps);
+    scroll(12_000);
+    advance(15_000);
+    expect(cap()).toBeLessThanOrEqual(1.25 * bottleneckBps);
+  });
+
+  it("does not climb above an unproven starting rate on idle ACKs", () => {
+    const link = new MediaLinkEstimator();
+    const rttMs = 80;
+    link.roundTrip(rttMs, 0);
+    for (let now = 500; now <= 15_000; now += 500) {
+      link.sent(1, now / 500, 1_000, now);
+      link.ack(1, now / 500, now + rttMs);
+    }
+    expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
+  });
+
+  it("does not undershoot with blind stall cuts on pre-cut backlog after a measured cut", () => {
+    const link = new MediaLinkEstimator({
+      initialBitrateBps: MEDIA_MAX_BITRATE_BPS,
+      maximumBitrateBps: MEDIA_MAX_BITRATE_BPS,
+    });
+    const rttMs = 80;
+    link.roundTrip(rttMs, 0);
+    // Queue frames before the link drops from 20 Mbps to 1.5 Mbps.
+    for (let seq = 1; seq <= 10; seq += 1) {
+      link.sent(1, seq, 30_000, seq * 20);
+    }
+    // Blind stall cut at 500 ms before the first slow ACK arrives.
+    link.stalled(500, 20);
+    expect(link.capBps).toBe(14_000_000);
+    // Measured cut at 1000 ms (~1.5 Mbps delivery -> ~1.275 Mbps).
+    link.ack(1, 5, 1_000);
+    const measuredCap = link.capBps!;
+    expect(measuredCap).toBeLessThan(2_000_000);
+    expect(measuredCap).toBeGreaterThan(800_000);
+    // Draining pre-cut backlog while ACKs continue at ~1.5 Mbps must not trigger extra blind stall cuts.
+    link.sent(1, 11, 30_000, 1_100);
+    link.ack(1, 6, 1_160);
+    link.stalled(1_500, 140);
+    expect(link.capBps).toBe(measuredCap);
+    link.ack(1, 8, 1_520);
+    link.stalled(2_000, 180);
+    expect(link.capBps).toBe(measuredCap);
+    // A frame sent AFTER the measured cut stalling still cuts cleanly.
+    link.stalled(2_200, 1_100);
+    expect(link.capBps).toBeLessThan(measuredCap);
   });
 });

@@ -230,6 +230,7 @@ async function run(): Promise<void> {
   // Mount directly inside the main 1400x900 BaseWindow (single-window split pane).
   const parentWindow = new BaseWindow({ x: 100, y: 100, width: 1400, height: 900, show: false });
   parentWindow.showInactive();
+  const holder = "native:stealth-smoke";
   let placed = false;
   presentation.mount(
     parentWindow,
@@ -237,7 +238,7 @@ async function run(): Promise<void> {
     () => {
       placed = true;
     },
-    false,
+    { focused: parentWindow.isFocused(), holdsSize: (sizeHolder) => sizeHolder === holder },
   );
 
   try {
@@ -460,7 +461,10 @@ async function run(): Promise<void> {
     );
 
     // Programmatic pane resize updates the view and page inner dimensions without attaching CDP.
-    presentation.setStage({ x: 260, y: 60, width: 720, height: 650 }, true);
+    const paneSize = { width: 720, height: 650 };
+    const resizing = ledger.followViewport(surface.id, holder, paneSize);
+    presentation.setStage({ x: 260, y: 60, ...paneSize }, { focused: true });
+    await resizing;
     await waitFor(
       () => presentation.view.getBounds().width === 720,
       "single-window programmatic pane resize",

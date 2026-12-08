@@ -855,6 +855,7 @@ export class BrowserRuntime implements NativePresentationSource {
   presentSurface(
     sessionId: BrowserSessionId,
     surfaceId: BrowserSurfaceId,
+    nativeHolder?: string,
   ): PresentedSurface | null {
     if (this.pool) return null;
     const session = this.sessions.get(sessionId);
@@ -862,12 +863,13 @@ export class BrowserRuntime implements NativePresentationSource {
     const binding = session?.ledger.binding(surfaceId);
     if (this.shuttingDown || !session || !binding || binding.page.isClosed()) return null;
     const listeners = new Set<(event: PresentedSurfaceEvent) => void>();
+    const sizeHolders = new Set(nativeHolder ? [nativeHolder] : []);
     let released = false;
     const native = { sessionId, surfaceId, consumerToken: null as string | null };
     this.nativePresentations.add(native);
     session.controller.setNativePresented(surfaceId, true);
     session.ledger.touch(surfaceId, true);
-    const release = () => {
+    const release = (localHolders: Iterable<string> = []) => {
       if (released) return;
       released = true;
       this.nativePresentations.delete(native);
@@ -877,6 +879,8 @@ export class BrowserRuntime implements NativePresentationSource {
       if (!stillPresented) session.controller.setNativePresented(surfaceId, false);
       this.sleeper.poke();
       unsubscribe();
+      for (const holder of localHolders) sizeHolders.add(holder);
+      for (const holder of sizeHolders) session.ledger.releaseViewportHolder(holder, surfaceId);
       session.presentations.delete(closed);
       binding.page.offClose(closed);
       listeners.clear();
@@ -898,6 +902,7 @@ export class BrowserRuntime implements NativePresentationSource {
           listener({
             geometry: event.geometry,
             geometryRevision: event.geometryRevision,
+            sizeHolder: event.sizeHolder,
             type: "geometry",
           });
         }
@@ -922,14 +927,22 @@ export class BrowserRuntime implements NativePresentationSource {
       page: binding.page,
       sessionId,
       surfaceId,
-      follow: (size) => {
+      follow: (size, holder = nativeHolder) => {
         if (released)
           return Promise.reject(
             new BrowserRuntimeError("not_found", "The presentation is released."),
           );
-        return session.controller.followPresentedSurface(surfaceId, () =>
-          released ? null : typeof size === "function" ? size() : size,
+        if (holder) sizeHolders.add(holder);
+        return session.controller.followPresentedSurface(
+          surfaceId,
+          () => (released ? null : typeof size === "function" ? size() : size),
+          holder,
         );
+      },
+      adoptViewportHolder: (holder) => {
+        if (released || !nativeHolder) return;
+        sizeHolders.add(holder);
+        session.ledger.transferViewportHolder(surfaceId, nativeHolder, holder);
       },
       geometry: () => (released ? null : session.ledger.appliedGeometry(surfaceId)),
       onEvent: (listener) => {

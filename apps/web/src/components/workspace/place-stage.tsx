@@ -5,7 +5,6 @@ import {
   tabAskStep,
   tabAsleepAfterAnswer,
   tabViewerStands,
-  threadMark,
   type TabAsk,
 } from "@opensteer/client/host";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -28,8 +27,8 @@ import {
 } from "../browser/browser-view.js";
 import { Icon } from "../icon.js";
 import { useToastToolbar } from "../toast.js";
-import { SidebarRestoreButton } from "../sidebar-chrome.js";
-import { TaskMark, TaskBadge } from "./task-mark.js";
+import { SidebarRestoreButton, useSidebarPutAway } from "../sidebar-chrome.js";
+import { ChatToggle } from "./chat-toggle.js";
 import { AppTab } from "./app-tab.js";
 import { useListedBrowserPresentations } from "./identity.js";
 import { OwnerView } from "./owner-view.js";
@@ -44,6 +43,7 @@ import {
   type StartPageLink,
 } from "./navigation.js";
 import { OccupantMarks } from "./occupant-marks.js";
+import { TabStrip } from "./tab-strip.js";
 import { conversationAt, useTaskDirectory, type TaskDirectory } from "./task-directory.js";
 import { useWorkspace, useWorkspaceAttention } from "./workspace-context.js";
 
@@ -64,12 +64,19 @@ export const PlaceStage = memo(function PlaceStage({
   readonly hostConnected: boolean;
   readonly onReportError: (error: unknown) => void;
 }) {
-  const { drawer, phone } = useWorkspace();
+  const { drawer, phone, work } = useWorkspace();
   const directory = useTaskDirectory(hostClient);
-  const leading = drawer ? <DrawerButton /> : <SidebarRestoreButton />;
-  const trailing = phone ? null : <ChatToggle directory={directory} />;
+  // The sidebar put away on a wide window: the tabs stand across the top, and the way back to the
+  // sidebar and the conversation's toggle stand at the strip's two ends instead of the place's bar.
+  const tabStrip = useSidebarPutAway() && work && !phone;
+  const toggle = phone ? null : <ChatToggle hostClient={hostClient} />;
+  const leading = drawer ? <DrawerButton /> : tabStrip ? null : <SidebarRestoreButton />;
+  const trailing = tabStrip ? null : toggle;
   return (
     <>
+      {tabStrip ? (
+        <TabStrip directory={directory} hostClient={hostClient} trailing={toggle} />
+      ) : null}
       <SelectedPlace
         chromeSignIn={chromeSignIn}
         directory={directory}
@@ -144,7 +151,7 @@ function SelectedPlace({
   readonly onReportError: (error: unknown) => void;
   readonly trailing: ReactNode;
 }) {
-  const { nav, phone, selection } = useWorkspace();
+  const { drawer, nav, phone, selection } = useWorkspace();
   const toolbarRef = useToastToolbar();
   const presentations = useListedBrowserPresentations(hostClient);
   const pageVisible = usePageVisible();
@@ -317,9 +324,10 @@ function SelectedPlace({
     () => document.querySelector<HTMLElement>(".place .browser-address__input, .place button"),
     [],
   );
-  // Who is there now: an ended place has nobody in it.
+  // Who is there now: an ended place has nobody in it. Beside the sidebar or under the tab strip
+  // the tab itself wears the marks, so the bar repeats them only where no tab shows (a drawer).
   const marks =
-    live && liveOccupants ? (
+    drawer && live && liveOccupants ? (
       <OccupantMarks
         className="place__marks"
         directory={directory}
@@ -584,62 +592,6 @@ export function DrawerButton({ countYield }: { readonly countYield?: number } = 
           {count}
         </span>
       ) : null}
-    </button>
-  );
-}
-
-/**
- * The conversation beside the computer is put away and brought back from one
- * spot at the end of the computer's bar: a quiet panel button while it is
- * open, and its mark and name, a press from coming back, while it is away.
- */
-function ChatToggle({ directory }: { readonly directory: TaskDirectory }) {
-  const { dock } = useWorkspace();
-  const { pathname } = useLocation();
-  if (dock.open)
-    return (
-      <button
-        aria-controls="workspace-conversation"
-        aria-expanded
-        aria-label="Hide the conversation"
-        className="icon-btn chat-toggle"
-        onClick={() => {
-          dock.close();
-          requestAnimationFrame(() => document.querySelector<HTMLElement>(".chat-btn")?.focus());
-        }}
-        title="Hide the conversation"
-        type="button"
-      >
-        <Icon name="panel" />
-      </button>
-    );
-  const threadId = conversationAt(pathname);
-  const row = threadId ? directory.rows.get(threadId) : undefined;
-  const title = row?.title ?? (pathname === "/" ? "New task" : "Conversation");
-  return (
-    <button
-      aria-controls="workspace-conversation"
-      aria-expanded={false}
-      aria-label={`Show the conversation: ${title}`}
-      className="chat-btn"
-      onClick={() => {
-        dock.show();
-        requestAnimationFrame(() =>
-          document.querySelector<HTMLElement>("[data-composer-input]")?.focus(),
-        );
-      }}
-      title="Show the conversation"
-      type="button"
-    >
-      {threadId ? (
-        <span className="task-request-mark">
-          <TaskMark size={16} mark={threadMark(threadId, directory.snapshot)} />
-          <TaskBadge state={row?.tone ?? "working"} />
-        </span>
-      ) : (
-        <Icon name="message" />
-      )}
-      <span>{title}</span>
     </button>
   );
 }

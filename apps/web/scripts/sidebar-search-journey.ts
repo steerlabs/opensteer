@@ -625,7 +625,7 @@ try {
   });
 
   await check(
-    "Tabs runs to New tab on the footer's line at every height; Tasks scrolls freely",
+    "Tabs runs from New tab to the footer's line at every height; Tasks scrolls freely",
     async () => {
       const observed: Record<string, unknown> = {};
       for (const height of [1000, 800, 640]) {
@@ -639,15 +639,15 @@ try {
           const box = list.getBoundingClientRect();
           return {
             overflows: list.scrollHeight > list.clientHeight + 0.5,
-            // The list runs to New tab, and New tab stands on the footer's line.
-            band: newTab.getBoundingClientRect().top - box.bottom,
-            foot: footer.getBoundingClientRect().top - newTab.getBoundingClientRect().bottom,
+            // New tab heads the list, and the list runs to the footer's line.
+            band: box.top - newTab.getBoundingClientRect().bottom,
+            foot: footer.getBoundingClientRect().top - box.bottom,
             listLine: getComputedStyle(list).borderBottomWidth,
             footerLine: getComputedStyle(footer).borderTopWidth,
             tasksSnap: getComputedStyle(tasks).scrollSnapType,
           };
         });
-        // Scrolled to its end, its last row stands whole on the list's foot, over New tab.
+        // Scrolled to its end, its last row stands whole on the list's foot.
         await page.evaluate(() => {
           const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
           list.scrollTop = list.scrollHeight;
@@ -668,7 +668,7 @@ try {
         expectThat(
           { height, end },
           Math.abs(end.lastFoot - end.listFoot) < 1,
-          `at ${height}px Tabs' end does not stand its last row whole over New tab`,
+          `at ${height}px Tabs' end does not stand its last row whole on the footer's line`,
         );
         expectThat(
           { height, edge },
@@ -677,7 +677,7 @@ try {
             Math.abs(edge.foot) < 0.5 &&
             edge.listLine === "1px" &&
             edge.footerLine === "1px",
-          `at ${height}px Tabs stops short of New tab, or New tab of the footer's line`,
+          `at ${height}px Tabs stops short of the footer's line, or leaves a band under New tab`,
         );
         // Tasks' rows differ in height, so no snap could land on them without moving the list
         // after the person lets go: Tasks scrolls freely, a row may show in part at its edges,

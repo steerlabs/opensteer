@@ -42,7 +42,7 @@ catalog:
   better-call: 1.4.5
   jose: 6.2.8
   nanostores: 1.4.2
-  opencode-ai: 1.18.32
+  "@opencode/cli": 2.4.5
 
 patchedDependencies:
   "effect@4.1.4": patches/plugin-engine-effect@4.1.4.patch

@@ -179,6 +179,7 @@ export function PlaceBrowserView({
   const [keyboardOffered, setKeyboardOffered] = useState(false);
   const [fitAvailable, setFitAvailable] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
   const keyboardRef = useRef<BrowserKeyboardHandle | null>(null);
   // The catalog row as the page chrome reads it: the viewer's surface adds what the page shows now.
@@ -205,8 +206,6 @@ export function PlaceBrowserView({
   const sessionReady = !dormant && session?.state === "ready";
   const mode = useBrowserPresentationMode(hostClient, sessionId, sessionReady);
   const native = mode.mode === "native";
-  // The page shown natively on this computer is not streamed at all.
-  const pictureSource = useMediaPictureSource(hostClient, !native);
   const [mediaState, setMediaState] = useState<ViewerSurfaceSnapshot | null>(null);
   // Retry subscribes to the picture again.
   const [pictureKey, setPictureKey] = useState(0);
@@ -364,12 +363,27 @@ export function PlaceBrowserView({
   useEffect(() => {
     if (
       nativePresentation.placement?.sessionId === sessionId &&
-      nativePresentation.placement.surfaceId === tabId
+      nativePresentation.placement.surfaceId === tabId &&
+      !nativePresentation.placement.parked
     )
       presentationPresented();
   }, [nativePresentation.placement, presentationPresented, sessionId, tabId]);
   const nativeTarget = nativePresentation.target;
-  const nativePlacement = nativePresentation.placement;
+  const placement = nativePresentation.placement;
+  const geometry = nativeBrowserGeometry(placement);
+  const parked = native && placement?.parked === true;
+  const showNative = native && !parked;
+  const streamed = mode.mode === "streamed" || parked;
+  const pictureSource = useMediaPictureSource(hostClient, streamed);
+  const fullscreen = showNative && nativePresentation.fullscreen;
+  const nativePlacement = showNative ? placement : null;
+  useLayoutEffect(() => {
+    if (streamed) return;
+    setMediaState(null);
+    setPaintedTab(null);
+    setPicture(null);
+    setFitAvailable(false);
+  }, [streamed]);
   const nativeExtensionsTarget = useMemo<DesktopBrowserPresentationTarget | null>(
     () =>
       nativePlacement
@@ -396,7 +410,8 @@ export function PlaceBrowserView({
     () => hostClient.browserFrames.editing?.target(sessionId, tabId) ?? null,
     [hostClient, sessionId, tabId],
   );
-  const focusPage = () => (native ? nativePresentation.focusPage() : keyboardRef.current?.focus());
+  const focusPage = () =>
+    showNative ? nativePresentation.focusPage() : keyboardRef.current?.focus();
   const live = sessionReady && tabListed && viewer.status === "live";
   const closeFind = () => {
     setFinding(false);
@@ -409,7 +424,7 @@ export function PlaceBrowserView({
   };
   const find = (query: string, forward: boolean, findNext: boolean) => {
     const target = nativeTarget.current;
-    if (!target || !nativePresentation.bridge) return;
+    if (!showNative || !target || !nativePresentation.bridge) return;
     if (!query) {
       void nativePresentation.bridge.stopFind(target).catch(onReportError);
       return;
@@ -418,6 +433,13 @@ export function PlaceBrowserView({
       .find({ ...target, query, forward, findNext })
       .catch(onReportError);
   };
+  useEffect(() => {
+    if (!parked || !finding) return;
+    setFinding(false);
+    setFindQuery("");
+    if (nativePresentation.bridge && nativeTarget.current)
+      void nativePresentation.bridge.stopFind(nativeTarget.current).catch(onReportError);
+  }, [finding, nativePresentation.bridge, nativeTarget, onReportError, parked]);
   useEffect(() => {
     setFinding(false);
     setFindQuery("");
@@ -444,22 +466,22 @@ export function PlaceBrowserView({
       document.activeElement === null || document.activeElement === document.body;
   }, [sessionId, tabId]);
   useEffect(() => {
-    if (!native || !nativePresentation.placement || !takeKeyboard.current) return;
+    if (!nativePlacement || !takeKeyboard.current) return;
     takeKeyboard.current = false;
     const active = document.activeElement;
     if (active === null || active === document.body) nativePresentation.focusPage();
-  }, [native, nativePresentation.placement, nativePresentation.focusPage]);
+  }, [nativePlacement, nativePresentation.focusPage]);
   useEffect(() => {
     if (!pageReady) return;
     const handleKey = (event: KeyboardEvent) => {
       if (event.key !== "F6" || !event.shiftKey || event.defaultPrevented) return;
       event.preventDefault();
-      if (native) nativePresentation.focusPage();
+      if (showNative) nativePresentation.focusPage();
       else keyboardRef.current?.focus();
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [pageReady, native, nativePresentation.focusPage]);
+  }, [pageReady, showNative, nativePresentation.focusPage]);
   useEffect(() => {
     if (!keyboardOffered) return;
     const timer = window.setTimeout(() => setKeyboardOffered(false), 8_000);
@@ -538,13 +560,13 @@ export function PlaceBrowserView({
   const signIn = chromeSignIn && signInOpen && site !== null && live ? chromeSignIn : null;
   const blocked = signIn !== null;
   const pageReachable = live && !dialog;
-  const pageFollowsView = tab?.sizedByAgent !== undefined;
+  const pageFollowsView = !parked && tab?.sizedByAgent !== undefined;
   const loading = viewed?.loading === true;
   useBrowserCommandKeys({
     autofillShown,
     visible,
     live: live && !dialog,
-    native,
+    native: showNative,
     loading,
     hardReload: session?.navigationVersion === 1,
     canGoBack: catalogTab?.canGoBack,
@@ -560,7 +582,7 @@ export function PlaceBrowserView({
       if (nativePresentation.bridge && nativeTarget.current)
         void nativePresentation.bridge.stopFind(nativeTarget.current).catch(onReportError);
     },
-    fullscreen: nativePresentation.fullscreen,
+    fullscreen,
     exitFullscreen: () => {
       if (nativeTarget.current)
         void nativePresentation.bridge?.exitFullscreen(nativeTarget.current).catch(onReportError);
@@ -629,7 +651,7 @@ export function PlaceBrowserView({
                   },
               // A phone never resizes the page by itself, so a page an agent
               // sized wider than the screen is fitted from here.
-              ...(fitAvailable
+              ...(!parked && fitAvailable
                 ? [
                     {
                       disabled: !live,
@@ -694,12 +716,12 @@ export function PlaceBrowserView({
   const notReady = browserNotReady(sleep.browser);
   // A Home that speaks another media wire is told to update; Retry would not help.
   const mediaUpdateRequiredError =
-    mediaState?.phase === "failed" && mediaState.reason === "update-required"
+    streamed && mediaState?.phase === "failed" && mediaState.reason === "update-required"
       ? "Update Opensteer to view this browser tab."
       : null;
   // Pictures come only from the media viewer: a browser without one cannot show a streamed tab.
   const pictureUnavailable =
-    mode.mode === "streamed" && pictureSource === null
+    streamed && pictureSource === null
       ? "This browser can’t draw pages from your computer. Update it, or use the Opensteer app."
       : null;
   const ended = lastingReason
@@ -726,11 +748,8 @@ export function PlaceBrowserView({
                     mode.error ??
                     nativePresentation.error,
                 );
-  const placement = nativePresentation.placement;
-  const geometry = nativeBrowserGeometry(placement);
   const prePaint =
-    !ended &&
-    (dormant || !(mode.mode !== "streamed" ? placement : paintedTab === `${sessionId}:${tabId}`));
+    !ended && (dormant || (streamed ? paintedTab !== `${sessionId}:${tabId}` : !placement));
   const [waitingTab, setWaitingTab] = useState<string | null>(null);
   useEffect(() => {
     setWaitingTab(null);
@@ -749,15 +768,15 @@ export function PlaceBrowserView({
     else if (!prePaint) setWokenTab(null);
   }, [asleepHere, prePaint, tabId]);
   // The Home says the tab sleeps: selecting it wakes it, so the picture waits for that, never Retry.
-  const pictureAsleep = !native && view.waking;
+  const pictureAsleep = streamed && view.waking;
   const waking = prePaint && (asleepHere || wokenTab === tabId || pictureAsleep);
   // Until a frame of the current subscription is decoded the picture is the page as it last was:
   // it stays, dimmed under its own chip, and takes no pointer. Keys still go to the page.
-  const stale = view.stale && !native && !prePaint;
+  const stale = streamed && view.stale && !prePaint;
   // A picture that failed says why. Retry subscribes again and is offered only where that can
   // help: a browser that cannot play the picture says so, with the reason, and offers nothing.
   const pictureFailure =
-    native || dormant
+    !streamed || dormant
       ? null
       : view.unplayable !== null
         ? { ...browserPictureUnplayable(view.unplayable), retry: false }
@@ -802,7 +821,7 @@ export function PlaceBrowserView({
   return (
     <>
       <div
-        className={`browser-view${native ? " browser-view--native" : ""}`}
+        className={`browser-view${showNative ? " browser-view--native" : ""}`}
         data-browser-session={sessionId}
         data-browser-tab={tabId}
         ref={viewRef}
@@ -830,7 +849,7 @@ export function PlaceBrowserView({
           disabled={!pageReachable}
           focusAddress={live && blankPage}
           find={
-            finding && native
+            finding && showNative
               ? {
                   query: findQuery,
                   activeMatch: nativePresentation.findResult?.activeMatch ?? 0,
@@ -881,18 +900,14 @@ export function PlaceBrowserView({
           trailing={
             <>
               {marks}
-              {(compact && !nativePresentation.fullscreen) ||
-              !(native
-                ? nativeFitAvailable || nativePresentation.fullscreen
-                : fitAvailable) ? null : (
+              {(compact && !fullscreen && !parked) ||
+              !(native ? nativeFitAvailable || fullscreen : fitAvailable) ? null : (
                 <button
-                  aria-label={
-                    nativePresentation.fullscreen ? "Exit full screen" : "Fit page to view"
-                  }
+                  aria-label={fullscreen ? "Exit full screen" : "Fit page to view"}
                   className="icon-btn browser-fit"
                   disabled={!live}
                   onClick={() => {
-                    if (nativePresentation.fullscreen && nativeTarget.current)
+                    if (fullscreen && nativeTarget.current)
                       void nativePresentation.bridge
                         ?.exitFullscreen(nativeTarget.current)
                         .catch(onReportError);
@@ -902,19 +917,13 @@ export function PlaceBrowserView({
                   onMouseLeave={() => setFitPreview(false)}
                   onFocus={() => setFitPreview(true)}
                   onBlur={() => setFitPreview(false)}
-                  title={
-                    nativePresentation.fullscreen
-                      ? "Exit full screen"
-                      : native
-                        ? fitLabel
-                        : "Fit page to view"
-                  }
+                  title={fullscreen ? "Exit full screen" : native ? fitLabel : "Fit page to view"}
                   type="button"
                 >
-                  <Icon name={nativePresentation.fullscreen ? "compact" : "fit"} />
+                  <Icon name={fullscreen ? "compact" : "fit"} />
                 </button>
               )}
-              {native && nativePresentation.bridge?.extensions ? (
+              {showNative && nativePresentation.bridge?.extensions ? (
                 <BrowserExtensions
                   appZoomFactor={placement?.appZoomFactor ?? 1}
                   bridge={nativePresentation.bridge}
@@ -960,14 +969,14 @@ export function PlaceBrowserView({
         />
         <div
           className="browser-stage"
-          data-native={native || undefined}
-          data-connection={native ? undefined : view.connection}
+          data-native={showNative || undefined}
+          data-connection={showNative ? undefined : view.connection}
           onKeyDownCapture={pooled && stale && !view.keyboard ? refuse : undefined}
           onPointerDownCapture={sleep.note ? sleep.seen : undefined}
           ref={stageRef}
         >
           {live ? <PasswordSaveBubble target={savingTarget} /> : null}
-          {!native && viewer.inputError ? (
+          {streamed && viewer.inputError ? (
             <div className="browser-action-error" role="status">
               {presentClientIssue(viewer.inputError).title}
             </div>
@@ -1005,7 +1014,7 @@ export function PlaceBrowserView({
                 </button>
               ) : null}
             </div>
-          ) : dormant ? null : mode.mode !== "streamed" ? (
+          ) : dormant ? null : !streamed ? (
             <>
               <NativeBrowserViewport
                 bounds={placement?.bounds ?? null}
@@ -1080,6 +1089,8 @@ export function PlaceBrowserView({
                 pageFollowsView={pageFollowsView}
                 phoneLayout={compact}
                 sessionId={sessionId}
+                sizeOwner={parked ? "other" : viewed?.sizeOwner}
+                viewportRef={viewportRef}
                 visible={visible}
               />
               <AgentCursors
@@ -1089,6 +1100,7 @@ export function PlaceBrowserView({
                 sessionId={sessionId}
                 tabId={tabId}
                 variant="middle"
+                viewportRef={viewportRef}
               />
             </>
           )}
@@ -1128,7 +1140,7 @@ export function PlaceBrowserView({
                 : `Waiting for ${place?.device?.name ?? "computer"}…`}
             </div>
           ) : null}
-          {!native && compact && keyboardOffered && pageReachable && !blocked ? (
+          {streamed && compact && keyboardOffered && pageReachable && !blocked ? (
             <button
               className="browser-keyboard-offer"
               onClick={() => {

@@ -59,7 +59,7 @@ describe("engines script", () => {
       codexRelease,
       {
         kind: "opencode",
-        npmPackage: "opencode-ai",
+        npmPackage: "@opencode/cli",
         pinned: "0.3.280",
         latest: "0.3.279",
       },
@@ -76,15 +76,15 @@ describe("engines script", () => {
   });
 
   it("moves exactly one pin, quoted or not", () => {
-    const workspace = 'catalog:\n  "@openai/codex": 0.156.0\n  opencode-ai: 1.18.32\n';
+    const workspace = 'catalog:\n  "@openai/codex": 0.156.0\n  "@opencode/cli": 2.4.5\n';
     expect(withCatalogPin(workspace, "@openai/codex", "0.156.0", "0.157.0")).toBe(
-      'catalog:\n  "@openai/codex": 0.157.0\n  opencode-ai: 1.18.32\n',
+      'catalog:\n  "@openai/codex": 0.157.0\n  "@opencode/cli": 2.4.5\n',
     );
-    expect(withCatalogPin(workspace, "opencode-ai", "1.18.32", "1.19.0")).toBe(
-      'catalog:\n  "@openai/codex": 0.156.0\n  opencode-ai: 1.19.0\n',
+    expect(withCatalogPin(workspace, "@opencode/cli", "2.4.5", "2.5.0")).toBe(
+      'catalog:\n  "@openai/codex": 0.156.0\n  "@opencode/cli": 2.5.0\n',
     );
-    expect(() => withCatalogPin(workspace, "opencode-ai", "1.18.31", "1.19.0")).toThrow(
-      "does not pin opencode-ai at 1.18.31 exactly once",
+    expect(() => withCatalogPin(workspace, "@opencode/cli", "2.4.4", "2.5.0")).toThrow(
+      "does not pin @opencode/cli at 2.4.4 exactly once",
     );
   });
 

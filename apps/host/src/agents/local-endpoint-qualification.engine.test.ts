@@ -96,6 +96,7 @@ interface WireFixture {
   readonly baseUrl: string;
   readonly completionModels: string[];
   readonly holdingRequest: Promise<void>;
+  readonly mcpResults: unknown[];
   readonly requests: WireRequest[];
   readonly close: () => Promise<void>;
 }
@@ -109,6 +110,7 @@ interface WireFixture {
 async function startWireFixture(requiredKey?: string): Promise<WireFixture> {
   const requests: WireRequest[] = [];
   const completionModels: string[] = [];
+  const mcpResults: unknown[] = [];
   let holdingRequestStarted!: () => void;
   const holdingRequest = new Promise<void>((resolve) => {
     holdingRequestStarted = resolve;
@@ -200,6 +202,7 @@ async function startWireFixture(requiredKey?: string): Promise<WireFixture> {
               content: z.unknown(),
             }),
           ),
+          tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional(),
         })
         .parse(body);
       requests.push({
@@ -227,6 +230,36 @@ async function startWireFixture(requiredKey?: string): Promise<WireFixture> {
           ],
         })}\n\n`;
       const latestUserMessage = input.messages.findLast((message) => message.role === "user");
+      if (JSON.stringify(latestUserMessage?.content).includes("CALL_NATIVE_MCP")) {
+        const lastUserIndex = input.messages.lastIndexOf(latestUserMessage!);
+        const reply = input.messages
+          .slice(lastUserIndex + 1)
+          .find((message) => message.role === "tool");
+        if (reply) mcpResults.push(reply.content);
+        else {
+          const name = "opensteer_opensteer_task_list";
+          expect(input.tools?.map((tool) => tool.function.name)).toContain(name);
+          response.write(
+            row(
+              {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_native_mcp",
+                    type: "function",
+                    function: { name, arguments: "{}" },
+                  },
+                ],
+              },
+              null,
+            ),
+          );
+          response.write(row({}, "tool_calls"));
+          response.end("data: [DONE]\n\n");
+          return;
+        }
+      }
       if (JSON.stringify(latestUserMessage?.content).includes("WAIT_FOR_INTERRUPT")) {
         response.write(
           row(
@@ -262,6 +295,7 @@ async function startWireFixture(requiredKey?: string): Promise<WireFixture> {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     completionModels,
     holdingRequest,
+    mcpResults,
     requests,
     close: async () => {
       server.closeAllConnections();
@@ -691,6 +725,57 @@ const wireEngines = [
 /** Pi's `models.json` placeholder; a keyless server ignores it and a stored key replaces it. */
 const piKeylessBearer = "Bearer opensteer-keyless-endpoint";
 qualification("local endpoint qualification", () => {
+  it("wire-only opencode: invokes a native MCP tool through the real Host", async () => {
+    const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
+    if (!databaseUrl) throw new Error("Run through pnpm test:engines");
+    const fixture = await startWireFixture();
+    let stack: VerticalStack | undefined;
+    try {
+      stack = await startVerticalStack({
+        databaseUrl,
+        catalogTimeoutMs: 60_000,
+        runTimeoutMs: 60_000,
+        harnessInstance: {
+          config: {
+            baseUrl: fixture.baseUrl,
+            runtime: "generic",
+            models: { "local-chat:1": { contextWindow: 16_384 } },
+          },
+          driverKind: "opencode",
+          sourceId: "openai-compatible",
+          stateKind: "isolated",
+        },
+        harnesses: createHarnessRegistry(
+          parseAgentExecutionConfig(process.env).harnessExecutables,
+          {
+            nodeExecutable: process.execPath,
+            runtimeCacheDirectory: join(tmpdir(), "opensteer-test-runtime-cache"),
+          },
+        ),
+      });
+      const model = stack.catalog.models[0]!;
+      const title = `Native OpenCode MCP fixture ${randomUUID()}`;
+      const threadId = await stack.createThread({
+        title,
+        modelSelection: ModelSelectionSchema.parse({
+          modelId: model.modelId,
+          providerId: model.providerId,
+          options: {},
+        }),
+      });
+      const turn = await stack.sendMessage({ text: "CALL_NATIVE_MCP", threadId });
+      expect(turn.status).toBe("completed");
+      expect(fixture.mcpResults).toHaveLength(1);
+      expect(JSON.stringify(fixture.mcpResults)).toContain(title);
+    } finally {
+      try {
+        await stack?.close();
+      } finally {
+        await fixture.close();
+      }
+    }
+  }, 180_000);
+
   for (const engine of wireEngines) {
     it(`wire-only ${engine.driverKind}: keyless discovery, embedding exclusion, explicit limits and reset`, async () => {
       const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;

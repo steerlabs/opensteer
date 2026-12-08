@@ -172,45 +172,315 @@
   margin-left: var(--space-2);
 }
 
-/* The conversation, put away: its mark and name. */
-.chat-btn {
+/* ---- The tab strip: the tabs across the top while the sidebar is put away ---- */
+
+/* The strip stands in the titlebar's height above the place, so the place's
+   rim meets the conversation's head on one line across the split. The active
+   tab is cut from the place's own sheet: it overlaps the place's top rim by
+   its last pixel and the two read as one piece. */
+.workspace__middle:has(> .tab-strip) {
+  flex-direction: column;
+}
+
+.tab-strip {
+  --tab-strip-height: calc(50px - var(--sheet-gutter));
+  --tab-height: calc(var(--tab-strip-height) - var(--space-6));
+  --tab-control-drop: calc((var(--tab-height) - var(--control-height)) / 2);
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: var(--space-4);
+  min-width: 0;
+  height: var(--tab-strip-height);
+  margin-bottom: -1px;
+}
+
+/* Controls stand centred on the tabs beside them. */
+.tab-strip > :is(.drawer-btn, .icon-btn, .tab-strip__all, .chat-toggle) {
+  margin-bottom: var(--tab-control-drop);
+}
+
+/* The tabs, one box that holds still while they scroll inside it. An end
+   with tabs past it fades. */
+.tab-strip__tabs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-end;
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  list-style: none;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.tab-strip__tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-strip__tabs[data-fade-start] {
+  mask-image: linear-gradient(to right, transparent, #000 24px);
+}
+
+.tab-strip__tabs[data-fade-end] {
+  mask-image: linear-gradient(to left, transparent, #000 24px);
+}
+
+.tab-strip__tabs[data-fade-start][data-fade-end] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent
+  );
+}
+
+/* A group's chip leads its tabs, which stand in the strip as any tab does. */
+.tab-strip__group,
+.tab-strip__members {
+  display: contents;
+}
+
+.tab-strip__chip {
+  flex: none;
+  max-width: 120px;
+  margin: 0 var(--space-2) calc((var(--tab-height) - 20px) / 2) var(--space-4);
+  height: 20px;
+  overflow: hidden;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  background: var(--tab-group-color);
+  color: var(--ink-on-tab-group);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tabs share the width, each no wider than a name needs and never narrower
+   than one still reads; past that the strip scrolls. */
+.tab-strip__tab {
+  --ring-bg: var(--ground);
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 116px;
+  max-width: 220px;
+  height: var(--tab-height);
+  padding: 0 var(--space-4) 0 var(--space-10);
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  color: var(--muted);
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.tab-strip__tab:hover:not(.is-active) {
+  --ring-bg: var(--cutout-quiet);
+  color: var(--text-soft);
+  background-color: var(--fill-quiet);
+}
+
+.tab-strip__tab.is-active {
+  --ring-bg: var(--fill-sheet);
+  z-index: 1;
+  border-color: var(--rim-sheet);
+  color: var(--text);
+  background: var(--fill-sheet);
+}
+
+/* A hairline between two quiet tabs. */
+.tab-strip__tab:not(.is-active, :hover) + .tab-strip__tab:not(.is-active, :hover)::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: -1px;
+  width: 1px;
+  background-color: var(--line);
+}
+
+/* A grouped tab wears its group's colour along its foot, or its top when it
+   is the one cut into the sheet. */
+.tab-strip__tab--grouped:not(.is-active)::after {
+  content: "";
+  position: absolute;
+  right: var(--space-8);
+  bottom: 1px;
+  left: var(--space-8);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--tab-group-color);
+}
+
+.tab-strip__tab--grouped.is-active {
+  border-top-color: var(--tab-group-color);
+}
+
+.tab-strip__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  height: 100%;
+  color: inherit;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  text-align: left;
+}
+
+.tab-strip__main:focus-visible {
+  outline-offset: -2px;
+}
+
+.tab-strip__main > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.tab-strip__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-strip__tab.is-unavailable .tab-strip__main {
+  opacity: 0.48;
+}
+
+.tab-strip__marks {
+  flex: none;
+}
+
+/* The close shows on the tab in front, and on a tab pointed at. */
+.tab-strip__close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.tab-strip__tab:is(:hover, :focus-within, .is-active) .tab-strip__close {
+  opacity: 1;
+}
+
+.tab-strip__close:hover {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+
+.tab-strip__close svg {
+  width: 12px;
+  height: 12px;
+}
+
+.tab-strip__new.icon-btn {
+  flex: none;
+}
+
+.tab-strip__new.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Always some titlebar left to move the window by. */
+.tab-strip__drag {
+  flex: 1 0 36px;
+  align-self: stretch;
+  min-width: 36px;
+}
+
+.tab-strip__all {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--space-8);
-  max-width: 200px;
+  gap: var(--space-4);
   height: var(--control-height);
-  margin-left: var(--space-4);
-  padding: 0 var(--space-12) 0 var(--space-8);
-  border: 1px solid var(--rim-plate);
+  padding: 0 var(--space-8);
   border-radius: var(--radius-sm);
-  color: var(--text-soft);
-  font-size: var(--text-md);
+  color: var(--muted);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   white-space: nowrap;
-  --ring-bg: var(--surface);
-  background: var(--sheen) var(--fill-plate);
-  box-shadow: var(--edge-plate);
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
 }
 
-.chat-btn > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chat-btn:hover {
-  border-color: var(--line-hover);
+.tab-strip__all:hover,
+.tab-strip__all[aria-expanded="true"] {
   color: var(--text);
-  background-color: var(--fill-plate-hover);
+  background-color: var(--fill-quiet);
 }
 
-.chat-btn > svg {
-  width: 15px;
-  height: 15px;
+.tab-strip__all svg {
+  width: 12px;
+  height: 12px;
 }
 
-/* The sidebar's way in — the drawer below 1200px, or back from being put away —
-   with the count of tasks that need you. */
+.all-tabs__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.all-tabs__row .picker__row[aria-current="true"] {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+
+.all-tabs__close.icon-btn {
+  flex: none;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+
+.all-tabs__close.icon-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+@media (any-pointer: coarse) {
+  .tab-strip__close {
+    width: var(--control-height);
+    height: var(--control-height);
+    opacity: 1;
+  }
+}
+
+/* One quiet dot: another task needs the person. Never a count. */
+.attention-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 2px var(--ground);
+  pointer-events: none;
+}
+
+/* The sidebar's way in: the drawer below 1200px, with the count of tasks that
+   need you, or back from being put away, a quiet icon alone. */
 .drawer-btn {
   display: inline-flex;
   flex: none;
@@ -456,8 +726,7 @@
   place-items: center;
 }
 
-.place .occupant-mark,
-.chat-btn .chat-orb {
+.place .occupant-mark {
   --ring-bg: var(--surface);
 }
 
@@ -571,13 +840,14 @@
 }
 
 /* Tabs rises from the footer's line with a sheet's rim, rounded and lit
-   along its top and open at its foot. It has no fill of its own. Its list
-   fits its rows and New tab follows the last one; once the rows outrun Tabs'
-   height the list scrolls and New tab stays at Tabs' foot. New tab's row
-   comes on top of the rows Tabs shows by default and keeps at its floor. */
+   along its top and open at its foot. It has no fill of its own. New tab
+   stands under its heading, above the list; the list fits its rows, and once
+   they outrun Tabs' height it scrolls under New tab, which stays put. New
+   tab's row comes on top of the rows Tabs shows by default and keeps at its
+   floor. */
 .side-section--tabs {
   flex: 0 1 var(--side-tabs-height, calc(var(--side-head) + 7 * var(--side-pitch)));
-  grid-template-rows: auto minmax(0, max-content) auto;
+  grid-template-rows: auto auto minmax(0, max-content);
   align-content: start;
   min-height: calc(var(--side-head) + (var(--side-floor-rows) + 1) * var(--side-pitch) + 1px);
   max-height: var(--side-tabs-height, max-content);
@@ -915,8 +1185,8 @@
 
 /* Tasks scrolls freely: its rows differ in height (an ask line, a day), so no
    snap could land on them without moving the list after the person lets go.
-   Tabs' list snaps its rows to its top; a row in part over New tab, and the
-   hairline between them, say there is more. */
+   Tabs' list snaps its rows to its top; a row cut off at Tabs' foot, and the
+   hairline under New tab once rows have scrolled under it, say there is more. */
 .side-section--tabs .side-list {
   scroll-snap-type: y mandatory;
 }
@@ -1488,11 +1758,11 @@
   opacity: 0.48;
 }
 
-/* New tab, at the foot of Tabs' list: a row like a tab's, quieter. It stands
-   on the sidebar's own ground, so rows passing under it as the list glides
-   never show through, and keeps the list's scrollbar gutter, so it is exactly
-   as wide as the rows over it on every platform. Its shortcut shows while it
-   is pointed at. */
+/* New tab, at the head of Tabs' list: a row like a tab's, quieter. It stands
+   on the sidebar's own ground, above the list, so rows scrolling or arriving
+   under it never show through, and keeps the list's scrollbar gutter, so it
+   is exactly as wide as the rows under it on every platform. Its shortcut
+   shows while it is pointed at. */
 .side-new {
   z-index: 1;
   overflow: hidden;
@@ -1533,6 +1803,28 @@
 }
 
 .side-new__main:is(:hover, :focus-visible) .side-new__keys {
+  opacity: 1;
+}
+
+/* While the start page is open, New tab is its tab: lit like the active tab,
+   still on the sidebar's ground, with its close shown as a tab's is. */
+.side-new.is-active {
+  --ring-bg: var(--cutout-selected);
+  border-color: var(--rim-selected);
+  background:
+    var(--sheen), linear-gradient(var(--fill-plate-hover), var(--fill-plate-hover)), var(--ground);
+  box-shadow: var(--edge-plate);
+}
+
+.side-new.is-active .side-new__main,
+.side-new.is-active .side-new__main:hover {
+  color: var(--text);
+  background-color: transparent;
+}
+
+.side-new:is(:hover, :focus-within) .side-row-action {
+  width: var(--row-action-size);
+  margin-right: var(--space-4);
   opacity: 1;
 }
 
@@ -2418,6 +2710,48 @@
 /* Its groups part with a rule between them, never above the first. */
 .conversation-menu > * + * {
   border-top: 1px solid var(--line);
+}
+
+/* The person's tasks to switch between, first under a conversation's name. */
+.task-switcher {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-6);
+}
+
+.task-switcher__list {
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+}
+
+.task-switcher__list:empty {
+  display: none;
+}
+
+.task-switcher__section + .task-switcher__section {
+  margin-top: var(--space-4);
+}
+
+.task-switcher__row[aria-current="true"] {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+
+.task-switcher__mark {
+  --ring-bg: var(--fill-glass);
+  position: relative;
+  display: inline-grid;
+  flex: none;
+}
+
+.task-switcher__new .kbd {
+  margin-left: auto;
+}
+
+.conv-header__menu .attention-dot {
+  margin-left: var(--space-2);
 }
 
 .conversation-menu__actions {
@@ -3614,13 +3948,6 @@ html[data-tab-sorting] * {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-6);
-}
-
-/* ---- Tabs: the start page's row ---- */
-
-.side-tab--start .place-mark--glyph svg {
-  width: 14px;
-  height: 14px;
 }
 
 /* A focused row's whole destination, beside the list, as its pointer's tooltip says it. */

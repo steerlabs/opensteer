@@ -495,6 +495,11 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ipcRenderer.on(desktopBridgeChannels.appLink, receive);
     return () => ipcRenderer.removeListener(desktopBridgeChannels.appLink, receive);
   },
+  clipboard: Object.freeze({
+    writeText: async (text: string) => {
+      await invoke(desktopBridgeChannels.clipboardWriteText, z.string().parse(text));
+    },
+  }),
   passkeys: Object.freeze({
     available: async () => z.boolean().parse(await invoke(desktopBridgeChannels.passkeyAvailable)),
     present: async (input: { readonly requestId: string }) => {
