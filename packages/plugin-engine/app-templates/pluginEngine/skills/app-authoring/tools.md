@@ -35,7 +35,9 @@ export default defineApp(
   repeats them): `home.tools.list()` and
   `home.tools.call(name, input, { idempotencyKey? })` call the Home as the
   plugin's own connection; `tools.call(name, input)` runs this app's own tool
-  under the current caller; `changed()` tells the app's open pages its data
+  under the current caller and answers `{ status, value }` (a
+  `reason` instead when `status` is `refused`, `failed`, `unknown` or
+  `pending`); `changed()` tells the app's open pages its data
   changed (coalesced). Failures throw `OpensteerCallFailed` with a `code`;
   `outcome_unknown` means the call may have taken effect, so it is never
   retried for you. A call that needs the person's answer returns `pending`
