@@ -987,14 +987,15 @@ export async function homeWorkHeldAtClaim(transaction: Kysely<DatabaseSchema>): 
 }
 
 /**
- * A message from a chat is refused before it is kept while this Home is sealed for a move or has
- * moved: the provider, never told it arrived, gives it to the computer Opensteer runs on next.
- * One kept while only the lease is out waits here, unclaimed, as other held work does. The row is
- * held shared so a seal waits for the message being kept.
+ * A change that does not come through the Host's HTTP edge (a message from a chat, a Runner
+ * redeeming its enrollment over its own connection, an agent's call minting a session or an
+ * operation) is refused before it is kept while this Home is sealed for a move or has moved:
+ * the other computer adopts the snapshot, which would not have it. The row is held shared, in the
+ * transaction that writes, so a seal waits for the change being kept and every change after it
+ * sees the seal. One kept while only the lease is out is fine: the data here is still the only
+ * copy (a message waits unclaimed, as other held work does).
  */
-export async function assertHomeTakesInMessages(
-  transaction: Kysely<DatabaseSchema>,
-): Promise<void> {
+export async function assertHomeTakesChanges(transaction: Kysely<DatabaseSchema>): Promise<void> {
   const row = await transaction
     .selectFrom("mainComputer")
     .select(["sealedAt", "supersededEpoch"])

@@ -153,6 +153,7 @@ import {
 } from "@opensteer/core";
 import {
   BrowserPoolAdmissionClosed,
+  homeWaitingReason,
   OpensteerStore,
   withDatabaseOperationSignal,
   withoutDatabaseOperationSignal,
@@ -468,6 +469,25 @@ function browserActionFailure(reason: BrowserActionErrorCode, message: string): 
  * CDP, and state export and import in particular — is identity material or
  * control only the Host itself issues, so it is never relayed from a consumer.
  */
+/** What a viewer sends on its own (a size, a release, a hint): no act of the person's. */
+const viewerUpkeep: ReadonlySet<BrowserClientMessage["type"]> = new Set([
+  "input.cancel",
+  "viewport.follow",
+  "viewport.set",
+  "cursor.reset",
+  "surface.activate",
+]);
+
+/** A viewer's act refused while this Home is sealed for a move. */
+function viewerHeldWhileMoving(): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    reason: homeWaitingReason,
+    message: "Opensteer is moving to another computer. Try again in a moment.",
+    retryable: true,
+  });
+}
+
 const consumerMessageTypes: ReadonlySet<BrowserClientMessage["type"]> = new Set([
   "autofill.fill",
   "passwordSave.answer",
@@ -975,6 +995,11 @@ export interface TabPlaceHooks {
 }
 
 interface BrowserServiceOptions {
+  /**
+   * A viewer's input leaving the Home: counted until it is handed to the browser, or refused
+   * (undefined) while this Home is sealed for a move (`SealedHome.admit`).
+   */
+  readonly admitViewerSend?: () => (() => void) | undefined;
   readonly requireAgentAccess?: (runnerId: RunnerId) => Promise<void>;
   /** Whether agents may see this computer's tabs, online or not; refuses like `requireAgentAccess`. */
   readonly requireAgentVisibility?: (runnerId: RunnerId) => Promise<void>;
@@ -1124,6 +1149,7 @@ export class BrowserService {
   readonly #readWindowStill: BrowserServiceOptions["readWindowStill"];
   /** Every picture of this service's tabs reaches viewers through this hub (`/v1/media`). */
   readonly #media: MediaHub | undefined;
+  readonly #admitViewerSend: BrowserServiceOptions["admitViewerSend"];
 
   get media(): MediaHub {
     if (!this.#media) throw new Error("Browser service has no Home media hub.");
@@ -1348,6 +1374,7 @@ export class BrowserService {
 
   constructor(options: BrowserServiceOptions) {
     this.#media = options.media;
+    this.#admitViewerSend = options.admitViewerSend;
     this.#tabStills = options.tabStills ?? new TabStills();
     this.#readWindowStill = options.readWindowStill;
     this.#pools = new Map(options.pools ?? []);
@@ -2126,6 +2153,7 @@ export class BrowserService {
         onViewerInput: (userId, surfaceId) => {
           this.#media?.markViewerInput(userId, sessionId, surfaceId);
         },
+        ...(this.#admitViewerSend ? { admitViewerSend: this.#admitViewerSend } : {}),
         onTabDialog: (surfaceId, open) =>
           this.#media?.notifyTargetDialog(sessionId, surfaceId, open),
         onTabsChanged: (structural) => {
@@ -10036,6 +10064,7 @@ export class BrowserService {
             onViewerInput: (userId, surfaceId) => {
               this.#media?.markViewerInput(userId, sessionId, surfaceId);
             },
+            ...(this.#admitViewerSend ? { admitViewerSend: this.#admitViewerSend } : {}),
             onTabDialog: (surfaceId, open) =>
               this.#media?.notifyTargetDialog(sessionId, surfaceId, open),
             ...(this.#workspaceTabs
@@ -11413,6 +11442,8 @@ interface HostedBrowserBrokerOptions {
     state?: "live" | "asleep" | "removed",
   ) => void;
   readonly onViewerInput?: (userId: UserId, surfaceId: string) => void;
+  /** `BrowserServiceOptions.admitViewerSend`. */
+  readonly admitViewerSend?: () => (() => void) | undefined;
   /** A JavaScript dialog opened or closed on a tab, for whoever owes its picture. */
   readonly onTabDialog?: (surfaceId: string, open: boolean) => void;
   readonly onActivity: (activity: BrowserRuntimeActivity) => void;
@@ -11609,6 +11640,7 @@ export class HostedBrowserBroker {
   readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
   readonly #onTabDialog: HostedBrowserBrokerOptions["onTabDialog"];
   readonly #onViewerInput: HostedBrowserBrokerOptions["onViewerInput"];
+  readonly #admitViewerSend: HostedBrowserBrokerOptions["admitViewerSend"];
   #pageNoticeTimer: NodeJS.Timeout | null = null;
   readonly #cdpListeners = new Set<
     (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void
@@ -11766,6 +11798,7 @@ export class HostedBrowserBroker {
     this.#onTabDocument = options.onTabDocument;
     this.#onTabDialog = options.onTabDialog;
     this.#onViewerInput = options.onViewerInput;
+    this.#admitViewerSend = options.admitViewerSend;
     this.cdpBoundary = options.cdpBoundary;
     this.agentActions = options.agentActions;
     this.basicInput = options.basicInput;
@@ -14125,6 +14158,13 @@ export class HostedBrowserBroker {
         this.#onViewerInput?.(outlet.userId, addressedSurface);
       }
     }
+    // While this Home is sealed for a move nothing the person does here leaves it: the other
+    // computer takes over from the snapshot. Upkeep the viewer sends on its own is no act and
+    // passes. A send admitted before the seal is counted until it is handed to the browser.
+    const upkeep = viewerUpkeep.has(message.type);
+    const release = upkeep ? undefined : this.#admitViewerSend?.();
+    if (!upkeep && this.#admitViewerSend && !release)
+      return this.#refuseViewer(outlet, message, viewerHeldWhileMoving());
     // The Host is the one source of a viewer's identity, sequence and generation: a viewer says
     // none of them, and anything it says is replaced. Its generation advances on its cancel and
     // on each re-target, here and nowhere else.
@@ -14180,16 +14220,23 @@ export class HostedBrowserBroker {
       undefined,
       () => {
         submitted = true;
+        release?.();
       },
       undefined,
       () => !outlet.closed,
       undefined,
       outlet.commands,
-    ).catch((error: unknown) => {
-      if (navigationId) this.#historyNavigations.delete(navigationId);
-      // Written and then lost: it may have reached the page (rule 4).
-      return this.#refuseViewer(outlet, outgoing, submitted ? browserViewerInputUnknown() : error);
-    });
+    )
+      .catch((error: unknown) => {
+        if (navigationId) this.#historyNavigations.delete(navigationId);
+        // Written and then lost: it may have reached the page (rule 4).
+        return this.#refuseViewer(
+          outlet,
+          outgoing,
+          submitted ? browserViewerInputUnknown() : error,
+        );
+      })
+      .finally(() => release?.());
   }
 
   /**
@@ -14202,14 +14249,7 @@ export class HostedBrowserBroker {
     error: unknown,
   ): Promise<void> {
     // Upkeep the viewer sends on its own (a size, a release, a hint) is no act of the person's.
-    if (
-      message.type === "input.cancel" ||
-      message.type === "viewport.follow" ||
-      message.type === "viewport.set" ||
-      message.type === "cursor.reset" ||
-      message.type === "surface.activate"
-    )
-      return Promise.resolve();
+    if (viewerUpkeep.has(message.type)) return Promise.resolve();
     const failure =
       error instanceof OpensteerError
         ? error

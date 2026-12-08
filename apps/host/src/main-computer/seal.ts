@@ -5,8 +5,13 @@ import type { MainComputerState } from "./main-computer-state.js";
 export interface MainComputerSealPorts {
   readonly state: Pick<MainComputerState, "seal" | "unseal">;
   readonly inFlight: () => Promise<HomeWorkInFlight>;
-  /** The person's commands that passed the sealed-Home rule and have not finished. */
+  /** Changes admitted before the seal that have not finished (`SealedHome.running`). */
   readonly commandsRunning?: () => number;
+  /**
+   * Told right after the seal mark commits (true) and after it is lifted (false), so every way in
+   * that asks `SealedHome` sees the seal before the drain counts what got in before it.
+   */
+  readonly fence?: (sealed: boolean) => void;
   /** Stops one Run the way the person's Stop of a task's current run does. */
   readonly stopRun: (
     run: HomeWorkInFlight["runs"][number],
@@ -69,6 +74,7 @@ export class MainComputerSeal {
   async seal(transferId: string, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     await this.#ports.state.seal({ transferId, at: new Date(this.#now()) });
+    this.#ports.fence?.(true);
     await this.#ports.stopWork?.();
     if (!(await this.#settledWithin(this.#ports.graceMs ?? 30_000, signal))) {
       signal?.throwIfAborted();
@@ -92,7 +98,10 @@ export class MainComputerSeal {
 
   /** Only the mark: whatever the seal settled stays settled. */
   async unseal(transferId: string): Promise<void> {
-    if (await this.#ports.state.unseal(transferId)) this.#ports.wakeWork();
+    if (await this.#ports.state.unseal(transferId)) {
+      this.#ports.fence?.(false);
+      this.#ports.wakeWork();
+    }
   }
 
   async #settledWithin(ms: number, signal?: AbortSignal): Promise<boolean> {

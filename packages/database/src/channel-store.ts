@@ -52,7 +52,7 @@ import {
 import type {} from "./run-grants.js";
 import {
   assertHomeMayStartWork,
-  assertHomeTakesInMessages,
+  assertHomeTakesChanges,
   homeWorkHeldAtClaim,
 } from "./resource-access.js";
 
@@ -711,7 +711,7 @@ export class ChannelStore {
     return commitPersonalMutation(this.#database, async (transaction, mutation) => {
       // Sealed for a move, or moved: refused before it is kept, so the provider, never told it
       // arrived, gives it to the computer Opensteer runs on next. Held shared so a seal waits.
-      await assertHomeTakesInMessages(transaction);
+      await assertHomeTakesChanges(transaction);
       const account = await transaction
         .selectFrom("channelAccounts")
         .innerJoin(

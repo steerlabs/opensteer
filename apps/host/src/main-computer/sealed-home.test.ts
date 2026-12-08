@@ -3,7 +3,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { describe, expect, it } from "vitest";
 import { MemoryMainComputerState } from "./main-computer.test-support.js";
 import { MainComputerSeal } from "./seal.js";
-import { SealedHomeCommands } from "./sealed-commands.js";
+import { SealedHome } from "./sealed-home.js";
 
 const command = (input: Record<string, unknown>) =>
   ({ idempotencyKey: "key_1", ...input }) as unknown as HostApiCommand;
@@ -12,7 +12,15 @@ const revoke = command({ type: "connection.revoke", connectionId: "con_1" });
 const removeDevice = command({ type: "machine.revoke", machineId: "dev_1" });
 const stopMove = command({ type: "mainComputer.change.cancel" });
 
-async function harness(sealed: boolean) {
+const nothingInFlight = {
+  runs: [],
+  runningOccurrences: 0,
+  dispatchedCommands: 0,
+  openOperations: 0,
+  activeDeliveries: 0,
+};
+
+async function harness(sealed: boolean, stop: () => Promise<void> = async () => {}) {
   const state = new MemoryMainComputerState();
   await state.ensure();
   state.row!.leaseUntil = new Date(Date.now() + 3_600_000);
@@ -24,12 +32,14 @@ async function harness(sealed: boolean) {
     });
   }
   const steps: string[] = [];
-  const rule = new SealedHomeCommands({
+  const rule = new SealedHome({
     read: () => state.read(),
     stopMove: async () => {
       steps.push("stop-move");
+      await stop();
     },
   });
+  await rule.load();
   const run = (value: HostApiCommand) =>
     rule.run(value, async () => {
       steps.push(`apply:${value.type}`);
@@ -38,7 +48,7 @@ async function harness(sealed: boolean) {
   return { state, steps, rule, run };
 }
 
-describe("SealedHomeCommands", () => {
+describe("SealedHome", () => {
   it("refuses a change while sealed, before it runs, with the one retryable moving answer", async () => {
     const { steps, run } = await harness(true);
     await expect(run(rename)).rejects.toMatchObject({
@@ -62,6 +72,14 @@ describe("SealedHomeCommands", () => {
     ]);
   });
 
+  it("never applies a narrowing the move could not be stopped for", async () => {
+    const { steps, run } = await harness(true, async () => {
+      throw new Error("Couldn't reach Opensteer to stop the move. Try again in a moment.");
+    });
+    await expect(run(revoke)).rejects.toThrow("Couldn't reach Opensteer");
+    expect(steps).toEqual(["stop-move"]);
+  });
+
   it("lets the move's own commands and any change on an unsealed Home through untouched", async () => {
     const sealed = await harness(true);
     await expect(sealed.run(stopMove)).resolves.toBe("mainComputer.change.cancel");
@@ -72,7 +90,7 @@ describe("SealedHomeCommands", () => {
     expect(open.steps).toEqual(["apply:thread.rename", "apply:connection.revoke"]);
   });
 
-  it("counts an agent's command from before its admission until it finishes, refused or not", async () => {
+  it("counts a change from before its admission until it finishes, refused or not", async () => {
     const { rule } = await harness(false);
     let during = -1;
     await expect(
@@ -88,12 +106,44 @@ describe("SealedHomeCommands", () => {
       }),
     ).rejects.toThrow("refused at the door");
     expect(rule.running()).toBe(0);
+    const release = rule.enter();
+    release();
+    release();
+    expect(rule.running()).toBe(0);
+  });
+
+  it("refuses a lane's send from the moment the seal mark commits until it is lifted", async () => {
+    const { state, rule } = await harness(false);
+    const seal = new MainComputerSeal({
+      state,
+      inFlight: async () => nothingInFlight,
+      commandsRunning: () => rule.running(),
+      fence: (sealed) => rule.fence(sealed),
+      stopRun: async () => {},
+      settle: async () => {},
+      wakeWork: () => {},
+      pollMs: 1,
+      sleep: () => new Promise((resolve) => setImmediate(resolve)),
+    });
+    const before = rule.admit();
+    expect(before).toBeTypeOf("function");
+    before!();
+    await seal.seal("trf_1");
+    expect(rule.sealed()).toBe(true);
+    expect(rule.admit()).toBeUndefined();
+    await seal.unseal("trf_1");
+    expect(rule.admit()).toBeTypeOf("function");
+    // A Home that restarted sealed is sealed from its first request.
+    await state.seal({ transferId: "trf_2", at: new Date() });
+    const restarted = new SealedHome({ read: () => state.read(), stopMove: async () => {} });
+    await restarted.load();
+    expect(restarted.admit()).toBeUndefined();
   });
 
   it("holds the seal's drain until a change that passed the rule before the seal finishes", async () => {
     const state = new MemoryMainComputerState();
     await state.ensure();
-    const rule = new SealedHomeCommands({ read: () => state.read(), stopMove: async () => {} });
+    const rule = new SealedHome({ read: () => state.read(), stopMove: async () => {} });
     let finish!: () => void;
     let entered!: () => void;
     const inside = new Promise<void>((resolve) => (entered = resolve));
@@ -114,15 +164,10 @@ describe("SealedHomeCommands", () => {
       inFlight: async () => {
         polls += 1;
         if (polls === 2) finish();
-        return {
-          runs: [],
-          runningOccurrences: 0,
-          dispatchedCommands: 0,
-          openOperations: 0,
-          activeDeliveries: 0,
-        };
+        return nothingInFlight;
       },
       commandsRunning: () => rule.running(),
+      fence: (sealed) => rule.fence(sealed),
       stopRun: async () => {},
       settle: async () => {},
       wakeWork: () => {},
