@@ -204,6 +204,10 @@ export const RunnerCapabilitySchema = z.enum([
   "thread-folders-v1",
   // Syncs pinned plugin packages off the Run path via `host.plugins.sync` / `runner.plugins.sync-request`.
   "plugin-sync-v1",
+  // Kept for 0.1.808: runs the plugin servers this tree places, which a 0.1.808 Runner's strict
+  // frames refuse (`host.app.start` naming `targetRunnerId`, `snapshotDigest`, `packageSource` or
+  // `prepare`, and `host.integrations.mcp.open` naming a plugin ID).
+  "plugin-servers-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 

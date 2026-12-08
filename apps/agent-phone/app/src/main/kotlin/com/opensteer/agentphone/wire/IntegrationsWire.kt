@@ -289,9 +289,10 @@ object IntegrationsWire {
         "type" to jsonOf("runner.integrations.result"),
     )
 
-    fun mcpUnapproved(fence: AuxiliaryFence, sessionId: String): JsonObject = jsonObject(
+    /** Kept for 0.1.808: `confirmed` goes only to a Home whose challenge advertised it. */
+    fun mcpUnapproved(fence: AuxiliaryFence, sessionId: String, confirmed: Boolean = true): JsonObject = jsonObject(
         *fence.fields(),
-        "confirmed" to jsonOf(true),
+        *(if (confirmed) arrayOf("confirmed" to jsonOf(true)) else emptyArray()),
         "error" to jsonObject(
             "code" to jsonOf("unapproved"),
             "message" to jsonOf("An Android phone runs no MCP servers."),

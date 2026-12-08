@@ -1,7 +1,16 @@
 package com.opensteer.agentphone.wire
 
-/** The Host's challenge on a primary connection. */
-data class RunnerChallenge(val challengeId: String, val expiresAt: String, val hostSessionId: String, val nonce: String)
+/**
+ * The Host's challenge on a primary connection. Kept for 0.1.808: `mcpClosedConfirmed` is false
+ * from a 0.1.808 Home, whose strict schema refuses `confirmed` on an MCP session's close.
+ */
+data class RunnerChallenge(
+    val challengeId: String,
+    val expiresAt: String,
+    val hostSessionId: String,
+    val nonce: String,
+    val mcpClosedConfirmed: Boolean = false,
+)
 
 /** The Host's challenge on a freshly opened module stream. */
 data class AuxiliaryChallenge(

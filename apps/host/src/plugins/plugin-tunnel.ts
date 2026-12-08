@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWebSocketStream, type WebSocket } from "ws";
-import { appServerPreparedStartTimeoutMs } from "@opensteer/protocol";
+import { appServerPreparedStartTimeoutMs, pluginServersUpdateReason } from "@opensteer/protocol";
 import type {
   AppRuntimeSpec,
   HostAppRequest,
@@ -46,6 +46,12 @@ export interface PluginRunnerConnection {
   readonly bootId?: string;
   /** Aborts when this connection ends. */
   readonly signal: AbortSignal;
+  /**
+   * Kept for 0.1.808: present on a Runner that does not advertise `plugin-servers-v1`. It is sent
+   * no plugin server's start and no cleanup on a stop, which its strict frames refuse by ending
+   * its connection.
+   */
+  readonly withoutPluginServers?: true;
 }
 
 /**
@@ -96,6 +102,8 @@ export class PluginTunnel {
     spec: AppRuntimeSpec,
     signal: AbortSignal,
   ): Promise<number> {
+    // Kept for 0.1.808.
+    if (connection.withoutPluginServers) throw new PluginTunnelError(pluginServersUpdateReason);
     const result = check(
       await this.#runners.requestApp(
         spec.targetRunnerId ?? spec.folder.computerId,
@@ -115,6 +123,9 @@ export class PluginTunnel {
     generation: number,
     cleanup?: { readonly removePrepared?: true; readonly removeData?: true },
   ): Promise<void> {
+    // Kept for 0.1.808: such a Runner is told only to stop. It prepared nothing, since it was
+    // never sent a start; data it kept stays until it updates, as `pluginDataRemoval` does.
+    const released = connection.withoutPluginServers;
     check(
       await this.#runners.requestApp(
         computerId,
@@ -124,11 +135,17 @@ export class PluginTunnel {
           requestId: randomUUID(),
           appId,
           generation,
-          ...cleanup,
+          ...(released ? {} : cleanup),
         },
         AbortSignal.any([AbortSignal.timeout(30_000), connection.signal]),
       ),
     );
+    if (released && cleanup?.removeData)
+      throw new PluginTunnelError(
+        "Update this computer to remove this plugin's data.",
+        "",
+        "data_removal_failed",
+      );
   }
 
   async sync(
@@ -142,11 +159,15 @@ export class PluginTunnel {
       {
         type: "host.apps.sync",
         requestId: randomUUID(),
-        apps: apps.map((app) =>
-          app.desiredState === "running"
-            ? { ...app, spec: this.#withPackageSource(app.spec) }
-            : app,
-        ),
+        // Kept for 0.1.808: no spec such a Runner could refuse. An empty list stops what it runs,
+        // as this tree's list of stopped servers does; it is never sent a start to run instead.
+        apps: connection.withoutPluginServers
+          ? []
+          : apps.map((app) =>
+              app.desiredState === "running"
+                ? { ...app, spec: this.#withPackageSource(app.spec) }
+                : app,
+            ),
       },
       AbortSignal.any([
         AbortSignal.timeout(
@@ -192,6 +213,8 @@ export class PluginTunnel {
     const connection = this.#runners.appConnection(computerId);
     if (!connection || (expectedConnection && connection.connectionId !== expectedConnection))
       throw new PluginTunnelError("The app's computer is not connected");
+    // Kept for 0.1.808: its strict frames refuse this tree's spec, and it was sent no start.
+    if (connection.withoutPluginServers) throw new PluginTunnelError(pluginServersUpdateReason);
     this.#counts.set(spec.appId, count + 1);
     const release = () => {
       const n = this.#counts.get(spec.appId) ?? 1;

@@ -9,6 +9,8 @@ import {
 } from "@opensteer/protocol";
 import {
   agentSessionGuardsCapability,
+  pluginServersCapability,
+  pluginServersUpdateReason,
   type DisplayProducerSource,
   type MacWindowTarget,
   type DisplayStreamReason,
@@ -33,7 +35,10 @@ import {
   type LocalMcpLaunch,
 } from "@opensteer/integration-core/local-mcp";
 import { type ComputerAppIdentity } from "@opensteer/integration-core/computer-app";
-import { type IntegrationServerId } from "@opensteer/integration-core/ids";
+import {
+  IntegrationServerIdSchema,
+  type IntegrationServerId,
+} from "@opensteer/integration-core/ids";
 import { type IntegrationToolEffect } from "@opensteer/integration-core/effect";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import type { RunnerAuxiliaryStream, RunnerStreamLossReason } from "@opensteer/orchestration";
@@ -1883,6 +1888,14 @@ export class ComputerAppHub {
       entry.stream.identity.modules.integrations,
     );
     if (incompatibility) throw new ComputerMcpSessionError("failed", incompatibility);
+    // Kept for 0.1.808: a 0.1.808 Runner reads only an integration server's ID here, and ends its
+    // connection on a plugin's. A phone answers any ID itself: it runs no MCP server.
+    if (
+      !IntegrationServerIdSchema.safeParse(input.serverId).success &&
+      entry.stream.identity.modules.integrations?.platform !== "android" &&
+      !entry.stream.identity.capabilities.includes(pluginServersCapability)
+    )
+      throw new ComputerMcpSessionError("failed", pluginServersUpdateReason);
     if (input.signal.aborted) throw abandonedMcpSession();
     if (input.beforeHandoff) {
       await input.beforeHandoff();
@@ -2073,11 +2086,15 @@ export class ComputerAppHub {
       if (!session.opening) session.onmessage(message.message);
       return;
     }
-    if (!message.confirmed) {
+    // Kept for 0.1.808: a 0.1.808 Runner or Agent Phone sends no `confirmed`, read as unconfirmed.
+    if (message.confirmed !== true) {
       session.exitUnconfirmed = true;
       const error = new ComputerMcpSessionError(
         "outcome-unknown",
-        "The computer did not confirm the MCP session ended.",
+        // Kept for 0.1.808: its close says why, though not whether a program it started ended.
+        message.confirmed === undefined && message.error
+          ? message.error.message
+          : "The computer did not confirm the MCP session ended.",
       );
       session.closing ??= Promise.withResolvers<void>();
       void session.closing.promise.catch(() => undefined);

@@ -8,7 +8,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { createId, type EnvironmentId } from "@opensteer/core";
+import { createId, type EnvironmentId, type RunnerCapability } from "@opensteer/core";
 import type { ComputerAppSetupSummary } from "@opensteer/integration-core/computer-app-setup";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { MessagingModule } from "@opensteer/messaging-module";
@@ -21,6 +21,7 @@ import {
   RunnerAuxiliaryWelcomeSchema,
   RunnerBootIdSchema,
   RunnerDescriptorSchema,
+  pluginServersCapability,
   runnerIntegrationsProtocolVersion,
   type RunnerAuxiliaryModule,
   type RunnerMessagingModule,
@@ -70,6 +71,8 @@ export async function connectComputerAppMachine(
     readonly messaging?: RunnerMessagingModule;
     readonly integrations?: RunnerIntegrationsModule;
     readonly statusIntervalMs?: number;
+    /** What its Runner advertises: by default, what a Runner of this tree does for plugin servers. */
+    readonly capabilities?: readonly RunnerCapability[];
   } = {},
 ) {
   const providers = Array.isArray(provider) ? provider : [provider];
@@ -80,7 +83,7 @@ export async function connectComputerAppMachine(
     : undefined;
   const descriptor = RunnerDescriptorSchema.parse({
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-    capabilities: [],
+    capabilities: options.capabilities ?? [pluginServersCapability],
     ...(options.device ? { device: options.device } : {}),
     modules: {
       ...(options.personalMain
@@ -312,6 +315,7 @@ export async function attachIntegrations(
     providers,
     statusIntervalMs,
   });
+  handler.hostReadsMcpConfirmed(primary.mcpClosedConfirmed === true);
   handler.attach({
     browserAttachPublicKeys: undefined,
     fence,

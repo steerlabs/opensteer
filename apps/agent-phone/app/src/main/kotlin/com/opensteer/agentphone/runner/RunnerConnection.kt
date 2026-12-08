@@ -162,6 +162,9 @@ class RunnerConnection(
     /** Whether the Host welcomed this attempt, after which the phone counts as enrolled. */
     private var welcomed = false
 
+    /** Kept for 0.1.808: what the current connection's challenge said of `confirmed`. */
+    private var mcpClosedConfirmed = false
+
     /** The identity and target the policy's history is about; another starts it over. */
     private var policyFor: Any? = null
 
@@ -383,7 +386,7 @@ class RunnerConnection(
 
                     override fun send(frame: JsonObject): Boolean =
                         !streamLease.expired(elapsed()) && stream.send(frame)
-                }, loginText = streamWelcome.loginText, hostClock = hostClock)
+                }, loginText = streamWelcome.loginText, hostClock = hostClock, mcpClosedConfirmed = mcpClosedConfirmed)
                 owner.linkChanged(identity.target, ConnectionState.ONLINE, null)
                 owner.settled()
                 return serve(welcomed, welcome.heartbeatIntervalMs, stream, streamLease, streamWelcome.heartbeatIntervalMs)
@@ -419,6 +422,7 @@ class RunnerConnection(
             is HostMessage.Error -> throw Ended(refusal(primary, first))
             else -> throw Ended(AttemptEnd.Violation("The Host did not start the Runner handshake."))
         }
+        mcpClosedConfirmed = challenge.mcpClosedConfirmed
         // No local check of the challenge's expiry: the Host judges it by its
         // own clock, and this phone's may be off.
         val descriptor = RunnerDescriptor(bootId, deviceName?.invoke() ?: identity.runnerName, identity.runnerId, runtimeVersion, loginText = true, editing = true, displayCut = true, sharedInput = true, phoneOwnerControl = true, displayProfile = true)

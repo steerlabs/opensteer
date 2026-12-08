@@ -269,6 +269,8 @@ export async function waitForValue<Value>(
 }
 export interface PrimaryConnection {
   readonly bootId: RunnerBootId;
+  /** What the Host's challenge advertised: a module handler sends `confirmed` only then. */
+  readonly mcpClosedConfirmed?: boolean;
   readonly fence: RunnerConnectionFence;
   readonly privateKey: KeyObject;
   readonly socket: WebSocket;
@@ -336,6 +338,7 @@ export async function connectPrimary(
     activeRunIds: [],
     bootId: descriptor.bootId,
     fence: primaryFence(welcome),
+    mcpClosedConfirmed: challenge.mcpClosedConfirmed === true,
     privateKey: pair.privateKey,
     socket,
   };

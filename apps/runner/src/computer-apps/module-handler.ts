@@ -195,6 +195,8 @@ export class ComputerAppModuleHandler {
   #videoSettled: Promise<void> = Promise.resolve();
   readonly #mediaUplink: IntegrationsMediaUplink | undefined;
   readonly #localMcp: LocalMcpServers | undefined;
+  /** Kept for 0.1.808: whether this connection's Home reads `confirmed` on an MCP session's close. */
+  #hostReadsMcpConfirmed = false;
   readonly #logger: RunnerLogger;
   readonly #providers: readonly ComputerAppProvider[];
   readonly #providersByDefinitionId: ReadonlyMap<string, ComputerAppProvider>;
@@ -1394,6 +1396,14 @@ export class ComputerAppModuleHandler {
     });
   }
 
+  /**
+   * Kept for 0.1.808: set from each connection's challenge, before its module stream opens. A
+   * 0.1.808 Home's strict schema refuses `confirmed` and closes the integrations stream on it.
+   */
+  hostReadsMcpConfirmed(reads: boolean): void {
+    this.#hostReadsMcpConfirmed = reads;
+  }
+
   async #send(stream: RunnerModuleStream, event: OutboundEvent): Promise<void> {
     if (this.#stream !== stream) return;
     const message = IntegrationsModuleEventSchema.parse({
@@ -1401,6 +1411,12 @@ export class ComputerAppModuleHandler {
       module: "integrations",
       ...event,
     });
+    // Kept for 0.1.808: a 0.1.808 Home reads the close without `confirmed`.
+    if (message.type === "runner.integrations.mcp.closed" && !this.#hostReadsMcpConfirmed) {
+      const { confirmed: _confirmed, ...released } = message;
+      await stream.send(JSON.stringify(released), false);
+      return;
+    }
     await stream.send(JSON.stringify(message), false);
   }
 

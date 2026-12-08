@@ -1344,6 +1344,14 @@ export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
 export const threadFoldersCapability = "thread-folders-v1" as const;
 /** A Runner that can warm its plugin cache outside of a Run. */
 export const pluginSyncCapability = "plugin-sync-v1" as const;
+/**
+ * Kept for 0.1.808: a Runner that runs the plugin servers this tree places. The Home sends a
+ * plugin server's start, or opens an MCP server by its plugin ID, only on a Runner that advertises
+ * it, and refuses to place or start one anywhere else with `pluginServersUpdateReason`: a 0.1.808
+ * Runner's strict frames refuse both, and a frame it cannot parse ends its connection.
+ */
+export const pluginServersCapability = "plugin-servers-v1" as const;
+export const pluginServersUpdateReason = "Update this computer to run plugin servers.";
 
 export const runExecuteRequiredCapabilities = [
   "execution-plane-v2",
@@ -1928,6 +1936,11 @@ export const RunnerChallengeSchema = z.object({
   runEventsVersion: z.number().int().positive().optional(),
   /** Advertised by Hosts whose strict catalog schema accepts `usage.windows[].providerIds`. */
   usageWindowProviderIds: z.literal(true).optional(),
+  /**
+   * Kept for 0.1.808: advertised by Hosts that read `confirmed` on `runner.integrations.mcp.closed`.
+   * A Runner sends `confirmed` only to one of them; a 0.1.808 Home's strict schema refuses it.
+   */
+  mcpClosedConfirmed: z.literal(true).optional(),
   type: z.literal("host.challenge"),
 });
 export type RunnerChallenge = z.infer<typeof RunnerChallengeSchema>;

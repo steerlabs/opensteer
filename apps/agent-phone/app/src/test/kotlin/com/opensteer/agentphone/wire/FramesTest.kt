@@ -66,9 +66,26 @@ class FramesTest {
         // sends every Runner, a phone included: `runEventsVersion` since #676 and
         // `usageWindowProviderIds` since #727, both in Stable 0.1.808. A phone reads neither, and
         // `end()` refuses a field it did not read, so the handshake fails before the proof.
-        val issued = """{"challengeId":"rch_11111111-1111-4111-8111-111111111111","expiresAt":"2026-10-11T12:00:15.000Z","hostSessionId":"${"A".repeat(32)}","nonce":"${"B".repeat(43)}","type":"host.challenge","runEventsVersion":2,"proofFormatVersion":2,"usageWindowProviderIds":true}"""
+        val issued = """{"challengeId":"rch_11111111-1111-4111-8111-111111111111","expiresAt":"2026-10-11T12:00:15.000Z","hostSessionId":"${"A".repeat(32)}","nonce":"${"B".repeat(43)}","type":"host.challenge","runEventsVersion":2,"proofFormatVersion":2,"usageWindowProviderIds":true,"mcpClosedConfirmed":true}"""
         val challenge = RunnerWire.decodeHostMessage(issued) as HostMessage.Challenge
         assertEquals("rch_11111111-1111-4111-8111-111111111111", challenge.challenge.challengeId)
+    }
+
+    @Test
+    fun sendsConfirmedOnlyToAHomeThatAdvertisesIt() {
+        // Kept for 0.1.808: a 0.1.808 Home's strict schema refuses `confirmed` on the close.
+        val base = """{"challengeId":"rch_11111111-1111-4111-8111-111111111111","expiresAt":"2026-10-11T12:00:15.000Z","hostSessionId":"${"A".repeat(32)}","nonce":"${"B".repeat(43)}","proofFormatVersion":2,"type":"host.challenge"}"""
+        val released = RunnerWire.decodeHostMessage(base) as HostMessage.Challenge
+        val current = RunnerWire.decodeHostMessage(base.dropLast(1) + ",\"mcpClosedConfirmed\":true}") as HostMessage.Challenge
+        assertEquals(false, released.challenge.mcpClosedConfirmed)
+        assertEquals(true, current.challenge.mcpClosedConfirmed)
+        val fence = AuxiliaryFence(
+            RunnerFence("rbt_22222222-2222-4222-8222-222222222222", 7, "rcn_99999999-9999-4999-8999-999999999999", "rls_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "rnr_33333333-3333-4333-8333-333333333333"),
+            "rax_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        )
+        val sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        assertEquals(false, IntegrationsWire.mcpUnapproved(fence, sessionId, confirmed = false).fields.containsKey("confirmed"))
+        assertEquals(true, IntegrationsWire.mcpUnapproved(fence, sessionId, confirmed = true).fields.containsKey("confirmed"))
     }
 
     @Test

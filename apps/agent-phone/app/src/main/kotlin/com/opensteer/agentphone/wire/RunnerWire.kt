@@ -83,6 +83,7 @@ object RunnerWire {
                         expiresAt = fields.isoTime("expiresAt"),
                         hostSessionId = fields.string("hostSessionId", pattern = Ids.nonce),
                         nonce = fields.string("nonce", pattern = Ids.nonce),
+                        mcpClosedConfirmed = fields.optionalBool("mcpClosedConfirmed") == true,
                     ),
                 )
             }

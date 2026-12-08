@@ -26,6 +26,7 @@ import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
   hostPluginsSyncMaxVersionsPerChunk,
+  pluginServersCapability,
   pluginSyncCapability,
   type HostPluginsSync,
   attemptStopStateCapability,
@@ -1977,15 +1978,24 @@ export class RunnerRegistry {
    * The request is fenced to the folder's connected computer and app version;
    * the answer must echo that fence.
    */
-  appConnection(
-    computerId: RunnerId,
-  ): { connectionId: RunnerConnectionId; bootId: string; signal: AbortSignal } | undefined {
+  appConnection(computerId: RunnerId):
+    | {
+        connectionId: RunnerConnectionId;
+        bootId: string;
+        signal: AbortSignal;
+        withoutPluginServers?: true;
+      }
+    | undefined {
     const connection = this.#byRunner.get(computerId);
     return connection
       ? {
           connectionId: connection.identity.connectionId,
           bootId: connection.identity.bootId,
           signal: connection.disconnected.controller.signal,
+          // Kept for 0.1.808: a Runner that cannot read the plugin servers this tree places.
+          ...(connection.identity.capabilities.includes(pluginServersCapability)
+            ? {}
+            : { withoutPluginServers: true as const }),
         }
       : undefined;
   }

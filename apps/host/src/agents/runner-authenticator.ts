@@ -411,6 +411,8 @@ export class RunnerAuthenticator {
       runEventsVersion,
       proofFormatVersion: runnerProofFormatVersion,
       usageWindowProviderIds: true,
+      // Kept for 0.1.808: tells a Runner of this tree it may send `confirmed`.
+      mcpClosedConfirmed: true,
     });
   }
 

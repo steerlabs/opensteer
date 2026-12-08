@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IntegrationServerIdSchema } from "@opensteer/integration-core";
 import { AppRuntimeSpecSchema } from "./apps.js";
-import {
-  HostIntegrationsMcpOpenSchema,
-  IntegrationsModuleEventSchema,
-  RunnerIntegrationsMcpClosedSchema,
-} from "./computer-apps.js";
+import { HostIntegrationsMcpOpenSchema, IntegrationsModuleEventSchema } from "./computer-apps.js";
 
 /**
  * Runners are not held to the Host API window: a Runner dials `/internal/v1/runners`, which the
@@ -38,44 +34,26 @@ describe("a 0.1.808 Runner and Agent Phone with a Home of this tree", () => {
     expect(IntegrationsModuleEventSchema.safeParse(released).error?.issues ?? []).toEqual([]);
   });
 
-  it("sends an MCP session's close in a shape a 0.1.808 Home reads", () => {
-    // The reverse: a second Mac or Agent Phone on Beta attached to a Home still on Stable.
-    // 0.1.808's `RunnerIntegrationsMcpClosedSchema` is this strict object without `confirmed`
-    // (`git show desktop-v0.1.808:packages/protocol/src/computer-apps.ts`), and its Home closes the
-    // integrations stream on a frame it cannot parse, as this tree's does.
-    const releasedHomeReads = RunnerIntegrationsMcpClosedSchema.omit({ confirmed: true });
-    const sentByThisTree = RunnerIntegrationsMcpClosedSchema.parse({
-      bootId: "rbt_22222222-2222-4222-8222-222222222222",
-      connectionGeneration: 7,
-      connectionId: "rcn_99999999-9999-4999-8999-999999999999",
-      connectionLeaseId: "rls_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      runnerId: "rnr_33333333-3333-4333-8333-333333333333",
-      auxiliaryStreamId: "rax_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-      module: "integrations",
-      confirmed: true,
-      error: { code: "unapproved", message: "An Android phone runs no MCP servers." },
-      sessionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-      type: "runner.integrations.mcp.closed",
-    });
-    expect(releasedHomeReads.safeParse(sentByThisTree).error?.issues ?? []).toEqual([]);
-  });
+  // The reverse, a Runner or Agent Phone of this tree with a 0.1.808 Home, is held by what they
+  // send: `confirmed` only to a Home whose challenge advertises `mcpClosedConfirmed`
+  // (`apps/runner/src/computer-apps/module-handler.test.ts`, the phone's `FramesTest`).
 
-  it("opens an MCP server on a 0.1.808 Runner only with an ID that Runner reads", () => {
+  // What follows a 0.1.808 Runner refuses, and so is sent only to a Runner that advertises
+  // `plugin-servers-v1` (`apps/host/src/computer-apps/computer-app-hub.test.ts`,
+  // `apps/host/src/plugins/plugin-tunnel-released-runner.test.ts`, and the placement in
+  // `apps/host/src/plugins/plugin-server-released-runner.integration.test.ts`).
+  it("refuses an MCP server opened by a plugin's ID on a 0.1.808 Runner", () => {
     // 0.1.808's `HostIntegrationsMcpOpenSchema.serverId` is `IntegrationServerIdSchema` alone
-    // (`git show desktop-v0.1.808:packages/protocol/src/computer-apps.ts`). This tree's Home sends
-    // `attempt.transportResourceId ?? server.pluginId` (`apps/host/src/plugins/parts/server-mcp.ts`),
-    // so a stdio or attach server published on this tree, which has no legacy transport ID, is
-    // opened with its plugin ID, an `app_` ID.
+    // (`git show desktop-v0.1.808:packages/protocol/src/computer-apps.ts`). This tree's Home opens a
+    // server it placed, which has no integration server ID, by its plugin ID.
     const pluginId = "app_0b1c2d3e-4f50-4617-8899-aabbccddeeff";
     expect(HostIntegrationsMcpOpenSchema.shape.serverId.safeParse(pluginId).success).toBe(true);
-    expect(IntegrationServerIdSchema.safeParse(pluginId).success).toBe(true);
+    expect(IntegrationServerIdSchema.safeParse(pluginId).success).toBe(false);
   });
 
-  it("starts a plugin server on a 0.1.808 Runner only with a spec that Runner reads", () => {
+  it("refuses a plugin server's spec on a 0.1.808 Runner", () => {
     // 0.1.808's `AppRuntimeSpecSchema` is this strict object without the four fields this tree
-    // added (`git show desktop-v0.1.808:packages/protocol/src/apps.ts`). This tree's Home sends
-    // `targetRunnerId` and `snapshotDigest` for a server placed on a computer other than Agent
-    // home's (`apps/host/src/plugins/parts/server-part.ts` `#spec`), gated by no Runner capability.
+    // added (`git show desktop-v0.1.808:packages/protocol/src/apps.ts`).
     const released = AppRuntimeSpecSchema.omit({
       targetRunnerId: true,
       snapshotDigest: true,
@@ -86,7 +64,6 @@ describe("a 0.1.808 Runner and Agent Phone with a Home of this tree", () => {
       computerId: "rnr_11111111-1111-4111-8111-111111111111",
       path: "/Users/person/Opensteer",
     };
-    const secondMac = "rnr_22222222-2222-4222-8222-222222222222";
     const spec = AppRuntimeSpecSchema.parse({
       appId: "app_0b1c2d3e-4f50-4617-8899-aabbccddeeff",
       version: 1,
@@ -95,9 +72,9 @@ describe("a 0.1.808 Runner and Agent Phone with a Home of this tree", () => {
       folder: { ...agentHome, path: "/Users/person/Opensteer/plugins/notes" },
       command: "node server.js",
       agentHome,
-      targetRunnerId: secondMac,
+      targetRunnerId: "rnr_22222222-2222-4222-8222-222222222222",
       snapshotDigest: "a".repeat(64),
     });
-    expect(released.safeParse(spec).error?.issues ?? []).toEqual([]);
+    expect(released.safeParse(spec).success).toBe(false);
   });
 });

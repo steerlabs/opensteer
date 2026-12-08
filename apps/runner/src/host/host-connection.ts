@@ -27,6 +27,7 @@ import {
   agentHomeFilesCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
+  pluginServersCapability,
   pluginSyncCapability,
   runFileTransferProofPayload,
   runnerDeviceFactsCapability,
@@ -202,6 +203,8 @@ type PostAuthenticationHostMessage = Exclude<
 interface RunnerModuleHandler {
   readonly maxPayloadBytes: number;
   busy?(): boolean;
+  /** Kept for 0.1.808: what this connection's Home advertised in its challenge. */
+  hostChallenge?(challenge: { readonly mcpClosedConfirmed: boolean }): void;
   attach(stream: RunnerModuleStream): Promise<void> | void;
   detach(): Promise<void> | void;
   handleFrame(frame: Buffer, isBinary: boolean): Promise<void>;
@@ -251,6 +254,7 @@ function computerAppModuleHandler(
     attach: (stream) => handler.attach(stream),
     detach: () => handler.detach(),
     handleFrame: (frame, isBinary) => handler.handleFrame(frame, isBinary),
+    hostChallenge: ({ mcpClosedConfirmed }) => handler.hostReadsMcpConfirmed(mcpClosedConfirmed),
     maxPayloadBytes: handler.maxPayloadBytes,
     busy: () => handler.busy,
   };
@@ -820,11 +824,8 @@ export class ReconnectingHostConnection {
     try {
       await waitForOpen(socket, signal);
       const iterator = inbox[Symbol.asyncIterator]();
-      const { supportsUsageWindowProviderIds, welcome } = await this.#authenticate(
-        socket,
-        iterator,
-        signal,
-      );
+      const { mcpClosedConfirmed, supportsUsageWindowProviderIds, welcome } =
+        await this.#authenticate(socket, iterator, signal);
       this.#authenticatedSocket = socket;
       authenticatedAt = performance.now();
       sink = new CausallyOrderedRunnerSink(
@@ -840,6 +841,8 @@ export class ReconnectingHostConnection {
       const integrationsHandler = this.#integrationsHandler;
       const messagingHandler = this.#messagingHandler;
       const shellHandler = this.#shellModuleHandler();
+      // Kept for 0.1.808: before any module stream of this connection opens.
+      integrationsHandler?.hostChallenge?.({ mcpClosedConfirmed });
       const handlers = [
         ...(browserHandler ? [{ handler: browserHandler, module: "browser" as const }] : []),
         ...(integrationsHandler
@@ -921,6 +924,7 @@ export class ReconnectingHostConnection {
     iterator: AsyncIterator<InboundFrame>,
     signal: AbortSignal,
   ): Promise<{
+    readonly mcpClosedConfirmed: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
@@ -1015,7 +1019,11 @@ export class ReconnectingHostConnection {
         type: "runner.modules.report",
       });
     }
-    return { supportsUsageWindowProviderIds, welcome: response };
+    return {
+      mcpClosedConfirmed: first.mcpClosedConfirmed === true,
+      supportsUsageWindowProviderIds,
+      welcome: response,
+    };
   }
 
   /** Exactly the modules this process runs, and nothing it merely could run. */
@@ -3425,6 +3433,7 @@ export function runnerCapabilities(
     "filesystem",
     "model-server-discovery-v1",
     pluginSyncCapability,
+    pluginServersCapability,
     "native-session-continuation-v1",
     "requester-time-zone-v1",
     "message-origin-v1",

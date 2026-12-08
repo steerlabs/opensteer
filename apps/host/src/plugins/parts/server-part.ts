@@ -42,6 +42,7 @@ import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
 import {
   appServerPreparedStartTimeoutMs,
+  pluginServersUpdateReason,
   type AppRuntimeSpec,
   type PluginCommand,
   type RunnerAppState,
@@ -702,6 +703,7 @@ export class ServerPart {
     let placement: PluginPlacement;
     const backend = descriptor.kind === "start" ? "http" : "mcp";
     try {
+      this.#refuseWithoutPluginServers(runnerId, descriptor);
       const fence = running
         ? await this.#fence(runnerId, descriptor.kind, input.signal)
         : undefined;
@@ -848,6 +850,13 @@ export class ServerPart {
     const { store } = this.#options;
     const before = currentGeneration(row);
     if (!before) throw raisedBeforeEffect(notFound());
+    // A restart of its own (no command) reaches the computer's guard instead, which records why.
+    if (input)
+      try {
+        this.#refuseWithoutPluginServers(before.runnerId, before.descriptor);
+      } catch (error) {
+        throw raisedBeforeEffect(asFailure(error));
+      }
     const connected =
       before.descriptor.kind === "start"
         ? this.#computers.has(before.runnerId)
@@ -1367,6 +1376,17 @@ export class ServerPart {
       ...(spec.snapshotDigest ? { snapshotDigest: spec.snapshotDigest } : {}),
       ...(spec.prepare && spec.snapshotDigest ? { prepare: spec.prepare } : {}),
     };
+  }
+
+  /**
+   * Kept for 0.1.808: a server this tree made runs only on a Runner that reads its frames. A server
+   * migrated from a 0.1.808 local server keeps its integration server ID, which a 0.1.808 Runner
+   * opens as it always did. An offline computer is left to the fence, which says so.
+   */
+  #refuseWithoutPluginServers(runnerId: RunnerId, descriptor: ServerDescriptor): void {
+    if (descriptor.kind !== "start" && descriptor.transportId) return;
+    if (this.#options.tunnels.connection(runnerId)?.withoutPluginServers)
+      throw refused("conflict", pluginServersUpdateReason);
   }
 
   async #fence(

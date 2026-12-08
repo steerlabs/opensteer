@@ -1,11 +1,13 @@
 import { createId, type RunnerId } from "@opensteer/core";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
-import { createIntegrationId } from "@opensteer/integration-core";
+import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core";
 import {
   agentSessionGuardsCapability,
   DisplayStreamIdSchema,
   macOwnerViewVersion,
   mintComputerUseSessionId,
+  pluginServersCapability,
+  pluginServersUpdateReason,
   runnerIntegrationsProtocolVersion,
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
@@ -257,6 +259,83 @@ describe("ComputerAppHub", () => {
       }
     },
   );
+
+  describe("a 0.1.808 Runner (kept for 0.1.808)", () => {
+    const released = (capabilities: readonly string[]) => {
+      const base = integrationsStream({ runnerId });
+      return {
+        ...base,
+        identity: {
+          ...base.identity,
+          capabilities,
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+    };
+    const pluginId = "app_0b1c2d3e-4f50-4617-8899-aabbccddeeff";
+    const open = (serverId: string) =>
+      hub.openMcpSession({
+        launch: { type: "streamable-http", url: "http://127.0.0.1:9000/mcp", headers: {} },
+        runnerId,
+        serverId: serverId as IntegrationServerId,
+        onclose: () => undefined,
+        onmessage: () => undefined,
+        secrets: {},
+        signal: new AbortController().signal,
+      });
+
+    it("opens no MCP server by a plugin's ID on it, and says to update it", async () => {
+      const peer = controlPeer();
+      hub.attach(peer, released(releasedRunnerCapabilities));
+      // 0.1.808's `HostIntegrationsMcpOpenSchema.serverId` is an integration server's ID alone,
+      // and a frame it cannot parse ends its connection.
+      await expect(open(pluginId)).rejects.toMatchObject({
+        code: "failed",
+        message: pluginServersUpdateReason,
+      });
+      expect(peer.sent).toEqual([]);
+      // A server migrated from 0.1.808 keeps its integration server ID, which it still opens.
+      void open(createIntegrationId("server")).catch(() => undefined);
+      expect(peer.sent.map(({ type }) => type)).toEqual(["host.integrations.mcp.open"]);
+    });
+
+    it("opens a plugin's server by its ID on a Runner of this tree", () => {
+      const peer = controlPeer();
+      hub.attach(peer, released([...releasedRunnerCapabilities, pluginServersCapability]));
+      void open(pluginId).catch(() => undefined);
+      expect(peer.sent.map(({ type }) => type)).toEqual(["host.integrations.mcp.open"]);
+    });
+
+    it("reads its close without `confirmed` as unconfirmed, with the reason it gave", async () => {
+      const peer = controlPeer();
+      const stream = released(releasedRunnerCapabilities);
+      hub.attach(peer, stream);
+      const serverId = createIntegrationId("server");
+      const opening = open(serverId);
+      const request = peer.sent.find(({ type }) => type === "host.integrations.mcp.open")!;
+      if (request.type !== "host.integrations.mcp.open") throw new Error("Missing MCP open frame");
+      // Verbatim what 0.1.808's `module-handler.ts` `#refuseMcp` sends.
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.mcp.closed",
+        sessionId: request.sessionId,
+        error: { code: "failed", message: "The selected computer does not offer an MCP executor." },
+      });
+      await expect(opening).rejects.toMatchObject({
+        code: "outcome-unknown",
+        message: "The selected computer does not offer an MCP executor.",
+      });
+      await expect(hub.stopMcpServer(runnerId, serverId)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+    });
+  });
 
   function invokeInput(overrides: Partial<ComputerAppInvokeInput> = {}): ComputerAppInvokeInput {
     return {
