@@ -57,6 +57,7 @@ import {
   type ManagedBrowserPoolRegistrationRequest,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
+import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
 import { BrowserPoolStore } from "./pool-store.js";
 import {
   egressEndpointInvalidReason,
@@ -2341,7 +2342,7 @@ export class CloudComputerStore {
     id: CloudComputerId,
     authorization: string | undefined,
     input: CloudComputerTransferNotHoldingRequest,
-  ): Promise<{ readonly recorded: true }> {
+  ): Promise<{ readonly recorded: true; readonly waiting?: true }> {
     const candidate = await this.#db
       .selectFrom("cloudComputers")
       .select(["adoptDeploymentId", "deploymentId"])
@@ -2420,6 +2421,25 @@ export class CloudComputerStore {
           "This Cloud Computer's transfer state does not match the reported reason",
         );
       }
+      // A late report for a transfer another has replaced (the source cancelled it and began a new
+      // one for this computer, or a restore it could adopt is open): this computer still waits.
+      const open = await tx
+        .selectFrom("deploymentTransfers")
+        .select(["kind", "target"])
+        .where("deploymentId", "=", verified.row.adoptDeploymentId as never)
+        .where("id", "!=", transfer.id)
+        .where("state", "in", ["preparing", "ready"])
+        .execute();
+      if (
+        open.some((other) => {
+          if (other.kind === "restore") return true;
+          const target = TransferTargetSchema.safeParse(other.target);
+          return (
+            target.success && target.data.kind === "cloud-computer" && target.data.computerId === id
+          );
+        })
+      )
+        return { recorded: true as const, waiting: true as const };
       const now = this.#now();
       await tx
         .updateTable("cloudComputers")

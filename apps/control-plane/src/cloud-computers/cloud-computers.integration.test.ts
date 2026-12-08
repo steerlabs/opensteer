@@ -48,6 +48,7 @@ import {
   hostLeasePath,
   hostTransferArchivePath,
   hostTransferCompletePath,
+  hostTransferPath,
   hostTransfersPath,
   PersonalHostAccountAuthoritySchema,
   PersonalHostAccountLinkOperationIdSchema,
@@ -4712,6 +4713,83 @@ integration("Cloud Computer Account service", () => {
       const afterCancel = await renew();
       expect(afterCancel.transfer).toMatchObject({ transferId, state: "cancelled" });
       expect(afterCancel.waitingCloudComputer).toBeUndefined();
+    });
+
+    it("keeps a Cloud Computer waiting when a cancelled move's late not-holding report arrives after a newer move to it began", async () => {
+      const account = await createAccount();
+      const { host: macHost, credential: macCredential } = await insertMacDeployment(
+        database,
+        account.id,
+      );
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      const booted = await bootable((await getDesired(bought.id))!);
+      const oidcAuth = `Basic ${Buffer.from(
+        `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
+      ).toString("base64")}`;
+      const begin = async () => {
+        const begun = await http({
+          method: "POST",
+          url: hostTransfersPath,
+          headers: { authorization: bearer(macCredential) },
+          payload: {
+            deploymentId: macHost.deploymentId,
+            hostInstanceId: macHost.hostInstanceId,
+            epoch: 1,
+            target: { kind: "cloud-computer", computerId: bought.id },
+          },
+        });
+        expect(begun.statusCode).toBe(200);
+        return (begun.json() as { transferId: string }).transferId;
+      };
+      const cancel = async (transferId: string) =>
+        expect(
+          (
+            await http({
+              method: "DELETE",
+              url: hostTransferPath(transferId),
+              headers: { authorization: bearer(macCredential) },
+            })
+          ).statusCode,
+        ).toBe(200);
+      const notHolding = (transferId: string) =>
+        http({
+          method: "POST",
+          url: cloudComputerTransferNotHoldingPath(bought.id),
+          headers: { authorization: oidcAuth },
+          payload: { transferId, reason: "cancelled" },
+        });
+
+      // The person took authority away: the source cancelled A and began B for the same computer.
+      const first = await begin();
+      await cancel(first);
+      const second = await begin();
+      const late = await notHolding(first);
+      expect(late.statusCode).toBe(200);
+      expect(late.json()).toEqual({ recorded: true, waiting: true });
+      expect(
+        await database
+          .selectFrom("cloudComputers")
+          .select(["adoptDeploymentId", "claimError"])
+          .where("id", "=", bought.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ adoptDeploymentId: macHost.deploymentId, claimError: null });
+      expect((await cloud.show(bought.id, account.id)).adoptsDeploymentId).toBe(
+        macHost.deploymentId,
+      );
+
+      // Once no newer move is open, a report of the last one ends the wait as before.
+      await cancel(second);
+      const final = await notHolding(second);
+      expect(final.statusCode).toBe(200);
+      expect(final.json()).toEqual({ recorded: true });
+      expect((await cloud.show(bought.id, account.id)).adoptsDeploymentId).toBeUndefined();
     });
 
     it("cancels an open move when Stripe suspends the target Cloud Computer and refuses completion onto a suspended or stale-generation VM", async () => {

@@ -241,6 +241,11 @@
   like any credential it does not know. A Host never stops for good on a refused credential (that
   can also be a race with its own first registration), so it keeps asking and starts nothing; the
   Mac app learns of the removal from the account's own listing.
+- **A move to a bought Cloud Computer restarted because access was taken away mid-move can still
+  stop.** The Cloud Computer keeps waiting when the move that replaced the cancelled one has
+  begun. If it reports the cancelled move before the main computer begins the new one (the main
+  computer could not reach the account right after cancelling), it stops waiting and says the move
+  was cancelled: delete it, or contact support.
 - **A paid Cloud Computer waiting for an Opensteer its owner abandoned is rebuilt as a new
   Opensteer.** If that rebuild fails after the old Opensteer is gone, the computer keeps waiting
   until an operator reissues it.
