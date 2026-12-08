@@ -22,6 +22,7 @@ import { upsertSelfDeviceInTransaction, getSelfDeviceId } from "./device-invento
 import { isDeepStrictEqual } from "node:util";
 import { canonicalRunnerPublicKeyPem } from "@opensteer/runner-auth";
 import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
+import { assertHomeTakesChanges } from "./resource-access.js";
 
 import { lockBrowserProfile } from "./browser-profile-storage-store.js";
 import {
@@ -2099,6 +2100,9 @@ export async function enrollRunnerConnection(
   },
 ): Promise<RunnerConnectionRecord> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
+    // The identity it redeems is portable: none is handed out while sealed for a move, and the
+    // Runner dials again (it reaches the computer Opensteer moved to, or this one unsealed).
+    await assertHomeTakesChanges(transaction);
     await sql`select pg_advisory_xact_lock(hashtextextended(${input.enrollmentTokenHash}, 0))`.execute(
       transaction,
       databaseOperationOptions(),

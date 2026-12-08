@@ -1,5 +1,10 @@
 import type { TransferTarget, TransferView } from "@opensteer/control-plane-protocol/main-computer";
-import { OpensteerError, type DeploymentId, type HostInstanceId } from "@opensteer/core";
+import {
+  OpensteerError,
+  opensteerMovedReason,
+  type DeploymentId,
+  type HostInstanceId,
+} from "@opensteer/core";
 import {
   mainComputerStanding,
   mainComputerStatus,
@@ -83,6 +88,26 @@ const progressEveryMs = 1_000;
 
 function refused(message: string, retryable = false): OpensteerError {
   return new OpensteerError({ code: "conflict", message, retryable });
+}
+
+/** The answer a moved Host gives every request: the app finds Opensteer where it is now. */
+function movedAway(): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    reason: opensteerMovedReason,
+    message: "Opensteer moved to another computer.",
+    retryable: false,
+  });
+}
+
+/** The Account did not confirm the move ended: the change waiting on it is not made. */
+function couldNotStopTheMove(cause?: unknown): OpensteerError {
+  return new OpensteerError({
+    code: "timeout",
+    message: "Couldn't reach Opensteer to stop the move. Try again in a moment.",
+    retryable: true,
+    ...(cause === undefined ? {} : { cause }),
+  });
 }
 
 /**
@@ -223,23 +248,54 @@ export class MainComputerChange {
 
   /**
    * The person took authority away while this Home is sealed, so the snapshot no longer matches
-   * it: the move ends as a cancel does. An automatic move to a Cloud Computer starts again from a
-   * new snapshot once unsealed; any other move is the person's to start again.
+   * it: the move ends as a cancel does, and this resolves only once the Account confirmed it ended
+   * and this Home unsealed. Then the change may apply here, and the snapshot the other computer
+   * adopts can never undo it. If the move already completed, this Home is no longer the main
+   * computer: the change is refused as a moved Host refuses everything, so it is made again where
+   * Opensteer is now. If the Account cannot say, the change is refused retryably; the move stays
+   * cancelling, and the driver keeps asking. An automatic move to a Cloud Computer starts again
+   * from a new snapshot once unsealed; any other move is the person's to start again.
    */
   async stopForNarrowing(): Promise<void> {
-    await this.#exclusive(async () => {
-      const change = await this.#read();
-      if (!change || change.step === "cancelling") return;
-      if (!change.automatic && change.target.kind === "cloud-computer")
-        await this.#ports.state.recordDeclinedCloudComputer(change.target.computerId);
-      await this.#ports.state.writeChange({
-        ...change,
+    const change = await this.#exclusive(async () => {
+      const current = await this.#read();
+      if (!current || current.step === "cancelling") return current;
+      if (!current.automatic && current.target.kind === "cloud-computer")
+        await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
+      const cancelling: StoredChange = {
+        ...current,
         step: "cancelling",
-        ...(change.automatic ? { again: true as const } : {}),
-      });
+        ...(current.automatic ? { again: true as const } : {}),
+      };
+      await this.#ports.state.writeChange({ ...cancelling });
       this.#ports.onChanged?.();
       this.#interrupt();
+      return cancelling;
     });
+    let failure: unknown;
+    if (change) {
+      try {
+        await this.#cancelAtAccount(change);
+      } catch (error) {
+        failure = error;
+        // A refused cancel renewed the lease; its answer (superseded, or the transfer ended) is
+        // recorded once the `onTransfer` it queued has run.
+        await this.#serial;
+        const current = await this.#read();
+        if (current?.ended) await this.#cancelAtAccount(current).catch(() => undefined);
+      }
+    }
+    if (await this.#moved()) throw movedAway();
+    // Still sealed for the move it asked to stop: the Account did not confirm it ended. (A new
+    // move sealed since then waits for the change that is about to apply: it is counted.)
+    const row = await this.#ports.state.read();
+    if (row?.sealedAt && (!change || row.sealedTransferId === change.transferId))
+      throw couldNotStopTheMove(failure);
+  }
+
+  async #moved(): Promise<boolean> {
+    const row = await this.#ports.state.read();
+    return row !== undefined && mainComputerStanding(row, new Date(this.#now())) === "moved";
   }
 
   /**

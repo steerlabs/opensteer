@@ -42,7 +42,12 @@ afterEach(() => {
 });
 
 /** One broker on a runtime socket whose writes the test sees and can hold. */
-async function harness(options: { readonly generation?: () => Promise<number | null> } = {}) {
+async function harness(
+  options: {
+    readonly generation?: () => Promise<number | null>;
+    readonly admitViewerSend?: () => (() => void) | undefined;
+  } = {},
+) {
   const socket = new EventEmitter();
   const written: Record<string, unknown>[] = [];
   let hold: ((message: Record<string, unknown>) => boolean) | null = null;
@@ -74,6 +79,7 @@ async function harness(options: { readonly generation?: () => Promise<number | n
     onTabsChanged: () => undefined,
     onRecordsChanged: () => undefined,
     onPageChanged: () => undefined,
+    ...(options.admitViewerSend ? { admitViewerSend: options.admitViewerSend } : {}),
   } as unknown as ConstructorParameters<typeof HostedBrowserBroker>[0]);
   const emit = (message: unknown) =>
     socket.emit("message", Buffer.from(JSON.stringify(message)), false);
@@ -182,6 +188,39 @@ const move = (surfaceId: string, x: number) => ({
 });
 
 describe("a viewer's input at the Host", () => {
+  it("sends nothing the person does while this Home is sealed for a move, and counts what went before", async () => {
+    let sealed = false;
+    let running = 0;
+    let peak = 0;
+    const browser = await harness({
+      admitViewerSend: () => {
+        if (sealed) return undefined;
+        running += 1;
+        peak = Math.max(peak, running);
+        return () => {
+          running -= 1;
+        };
+      },
+    });
+    const viewer = await browser.attach();
+    // Admitted before the seal: counted until it is handed to the browser's socket.
+    await viewer.handle(key(browser.surfaceId, "down"));
+    expect(peak).toBe(1);
+    expect(running).toBe(0);
+    sealed = true;
+    await viewer.handle(key(browser.surfaceId, "up"));
+    await viewer.handle(move(browser.surfaceId, 0.5));
+    expect(browser.written.filter((message) => message.type === "input.key")).toHaveLength(1);
+    expect(browser.written.some((message) => message.type === "input.pointer")).toBe(false);
+    expect(viewer.peer.errors()).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ reason: "home-waiting", retryable: true }),
+      }),
+    );
+    expect(viewer.peer.closed).toBeNull();
+    expect(peak).toBe(1);
+  });
+
   it("fences the tab from its subscribe and commits, never a database read per message", async () => {
     let generation: number | null = 4;
     const browser = await harness({ generation: async () => generation });

@@ -235,6 +235,12 @@ export interface DisplayStreamHubOptions {
   ) => void;
   readonly log?: (event: string, details: Readonly<Record<string, unknown>>) => void;
   readonly now?: () => number;
+  /**
+   * A viewer's input or power leaving the Home: counted until it is handed to the computer, or
+   * refused (undefined) while this Home is sealed for a move (`SealedHome.admit`). Releasing
+   * what is already held is never refused.
+   */
+  readonly admitInput?: () => (() => void) | undefined;
 }
 
 /** One projection per authenticated phone/display; authorities spend decoder credit independently. */
@@ -1136,11 +1142,14 @@ export class DisplayStreamHub {
     if (message.type === "display.power") {
       if (!viewer.phoneOwnerControl || message.sequence <= viewer.inputSequence) return;
       viewer.inputSequence = message.sequence;
+      const release = this.#options.admitInput ? this.#options.admitInput() : () => undefined;
       if (
         stream.target ||
+        !release ||
         !this.#powerAvailable(stream, viewer) ||
         stream.pendingPower.size >= 128
       ) {
+        release?.();
         this.#json(viewer.socket, {
           type: "display.power.result",
           sequence: message.sequence,
@@ -1152,14 +1161,18 @@ export class DisplayStreamHub {
       if (message.action === "lock") this.#resetInput(stream);
       const sequence = stream.inputSequence++;
       stream.pendingPower.set(sequence, { viewer, sequence: message.sequence });
-      this.#send(stream, {
-        ...stream.fence,
-        type: "host.integrations.display.power",
-        streamId: stream.streamId,
-        source: viewer.source,
-        sequence,
-        action: message.action,
-      });
+      this.#send(
+        stream,
+        {
+          ...stream.fence,
+          type: "host.integrations.display.power",
+          streamId: stream.streamId,
+          source: viewer.source,
+          sequence,
+          action: message.action,
+        },
+        release,
+      );
       return;
     }
     if (message.type === "display.input-reset") {
@@ -1188,8 +1201,11 @@ export class DisplayStreamHub {
         : Math.floor(inputDeadline - performance.now() - macOwnerInputViewerReplyMs);
     const expired = timeoutMs !== undefined && timeoutMs <= 0;
     const releaseOnly = message.events.length > 0 && message.events.every(releasesHeldInput);
+    const release =
+      releaseOnly || !this.#options.admitInput ? () => undefined : this.#options.admitInput();
     let reason =
       stream.inputClosed ||
+      !release ||
       !this.#inputAvailable(stream, viewer) ||
       stream.state.state !== "live" ||
       expired
@@ -1223,6 +1239,7 @@ export class DisplayStreamHub {
       reason = "unavailable";
     }
     if (reason) {
+      release?.();
       viewer.inputCounters.refusals[reason] = (viewer.inputCounters.refusals[reason] ?? 0) + 1;
       this.#json(viewer.socket, {
         type: "display.input.result",
@@ -1251,34 +1268,45 @@ export class DisplayStreamHub {
     stream.holder = stream.held.size ? viewer : null;
     stream.holderSequence = sequence;
     if (stream.target) {
-      if (!capture || viewer.source.kind !== "owner-view") return;
+      if (!capture || viewer.source.kind !== "owner-view") {
+        release?.();
+        return;
+      }
       stream.inputStreamId = capture.streamId;
-      this.#send(stream, {
-        ...stream.fence,
-        type: "host.integrations.mac-owner.input",
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        streamId: capture.streamId,
-        source: viewer.source,
-        geometry: message.geometry,
-        sequence,
-        events: message.events,
-      });
+      this.#send(
+        stream,
+        {
+          ...stream.fence,
+          type: "host.integrations.mac-owner.input",
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          streamId: capture.streamId,
+          source: viewer.source,
+          geometry: message.geometry,
+          sequence,
+          events: message.events,
+        },
+        release,
+      );
     } else {
       if (viewer.source.kind === "task-session")
         this.#options.computerUse.noteOwnerActivity(viewer.source.sessionId);
-      this.#send(stream, {
-        ...stream.fence,
-        type: "host.integrations.display.input",
-        ...(stream.phoneOwnerControl === 1
-          ? { source: viewer.source }
-          : viewer.source.kind === "task-session"
-            ? { sessionId: viewer.source.sessionId }
-            : {}),
-        streamId: stream.streamId,
-        geometry: message.geometry,
-        sequence,
-        events: message.events,
-      });
+      this.#send(
+        stream,
+        {
+          ...stream.fence,
+          type: "host.integrations.display.input",
+          ...(stream.phoneOwnerControl === 1
+            ? { source: viewer.source }
+            : viewer.source.kind === "task-session"
+              ? { sessionId: viewer.source.sessionId }
+              : {}),
+          streamId: stream.streamId,
+          geometry: message.geometry,
+          sequence,
+          events: message.events,
+        },
+        release,
+      );
     }
   }
 
@@ -1669,9 +1697,11 @@ export class DisplayStreamHub {
       sameDisplayRoute(live.route, stream.route)
     );
   }
-  #send(stream: Lane, message: HostIntegrationsOperation): void {
+  /** `handedOff` runs once the computer took it or it could not be sent. */
+  #send(stream: Lane, message: HostIntegrationsOperation, handedOff?: () => void): void {
     void this.#options.computerApps
       .sendDisplay(stream.fence, { ...message, ...routeTarget(stream.route) })
+      .finally(() => handedOff?.())
       .then((sent) => {
         if (!sent)
           this.#end(stream, displayViewerCloseCodes.tryAgain, "Display command could not be sent");

@@ -47,6 +47,7 @@ import {
 } from "./request-persistence.js";
 import { readRequestSettlementProvenance, requestSettlementActor } from "./request-settlement.js";
 import {
+  assertHomeTakesChanges,
   assertRequestOriginMayContinue,
   lineageEndedMessage,
   readLiveAgentConnectionRow,
@@ -274,6 +275,8 @@ async function beginInTransaction(
   tx: Tx,
   input: BeginAgentSessionInput,
 ): Promise<{ session: AgentSessionRow; created: boolean } | { notice: true }> {
+  // A session and its task are portable: none is minted, nor continued, while sealed for a move.
+  await assertHomeTakesChanges(tx);
   await requirePersonalOwner(tx, input.userId);
   const connection = await lockLiveConnection(
     tx,
@@ -708,6 +711,8 @@ export async function admitAgentOperation(
   input: AdmitOperationInput,
 ): Promise<{ readonly operation: AgentOperationRow; readonly replay: boolean }> {
   return commitPersonalMutation(database, async (tx) => {
+    // An operation is portable, a read's included: none is recorded while sealed for a move.
+    await assertHomeTakesChanges(tx);
     const connection = await lockLiveConnection(
       tx,
       input.userId,

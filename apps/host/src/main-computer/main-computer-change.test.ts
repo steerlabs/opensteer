@@ -197,6 +197,77 @@ describe("MainComputerChange", () => {
     expect(chosen.renewals()).toBe(0);
   });
 
+  it("answers a narrowing only once the Account confirmed the move ended", async () => {
+    const { change, state, account } = await harness();
+    await change.start(mac);
+    await change.idle();
+    const cancelled = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const cancel = account.cancelTransfer.bind(account);
+    account.cancelTransfer = async (transferId) => {
+      reached.resolve();
+      await cancelled.promise;
+      await cancel(transferId);
+    };
+    let answered = false;
+    const stopping = change.stopForNarrowing().then(() => {
+      answered = true;
+    });
+    await withTimeout(reached.promise, 5_000, {
+      timeoutError: () => new Error("the cancel never reached the Account"),
+    });
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    // Recorded as stopping, but the Account has not said so: the change waiting on it waits.
+    expect(answered).toBe(false);
+    expect(state.row!.sealedTransferId).toBe("trf_1");
+    cancelled.resolve();
+    await stopping;
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
+
+  it("refuses a narrowing as a moved Host does when the move already completed", async () => {
+    const { change, state, account, ports } = await harness();
+    // The other computer completed first: the Account refuses the cancel, and the lease it asks
+    // then says this Host was superseded.
+    const completed = new MainComputerChange({
+      ...ports,
+      renewLease: async () => {
+        await state.recordSuperseded({ epoch: 2, at: new Date() });
+      },
+    });
+    await completed.start(mac);
+    await completed.idle();
+    account.cancelTransfer = async () => {
+      throw new AccountRequestError({ request: "Transfer cancel returned HTTP 409", status: 409 });
+    };
+    await expect(completed.stopForNarrowing()).rejects.toMatchObject({
+      code: "conflict",
+      reason: "opensteer-moved",
+      retryable: false,
+    });
+    void change;
+  });
+
+  it("refuses a narrowing retryably, never answering it, while the Account cannot be reached", async () => {
+    const { change, state, account } = await harness();
+    await change.start(mac);
+    await change.idle();
+    account.reachable = false;
+    await expect(change.stopForNarrowing()).rejects.toMatchObject({
+      retryable: true,
+      message: "Couldn't reach Opensteer to stop the move. Try again in a moment.",
+    });
+    expect(state.row!.sealedTransferId).toBe("trf_1");
+    expect(state.row!.change).toMatchObject({ step: "cancelling" });
+    // The move stays stopping; the next narrowing is answered once the Account is back.
+    account.reachable = true;
+    await change.stopForNarrowing();
+    expect(state.row!.sealedTransferId).toBeNull();
+    change.close();
+  });
+
   it("stays sealed while the Account cannot be reached, and unseals once the cancel lands", async () => {
     const { change, state, account, ports } = await harness();
     let sleeps = 0;

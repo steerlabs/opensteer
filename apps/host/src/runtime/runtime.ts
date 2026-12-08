@@ -305,7 +305,7 @@ import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
 import { MainComputerSeal } from "../main-computer/seal.js";
-import { SealedHomeCommands } from "../main-computer/sealed-commands.js";
+import { SealedHome } from "../main-computer/sealed-home.js";
 import {
   BackupScheduler,
   legacyPendingBackupFileName,
@@ -486,6 +486,8 @@ export interface PersonalHostRuntime {
   readonly pluginRequests: PluginExecutions;
   readonly pluginTools: PluginToolHandlers;
   readonly app: FastifyInstance;
+  /** The one rule for changes while this Home is sealed for a move. */
+  readonly sealedHome: SealedHome;
   readonly browser: BrowserService;
   readonly computerApps: ComputerAppHub;
   readonly computerUse: ComputerUseService;
@@ -1614,7 +1616,17 @@ export async function createHostRuntime(
       },
       onLog: (event, fields) => app.log.info(fields ?? {}, event),
     });
+    // Changes while sealed for a move: refused, or ending the move when they only take authority
+    // away. The seal waits for the ones already admitted, an agent's and a viewer's included.
+    const sealedHome = new SealedHome({
+      read: () => readMainComputer(database),
+      stopMove: async () => {
+        await mainComputerChange?.stopForNarrowing();
+      },
+    });
+    await sealedHome.load();
     const browser = new BrowserService({
+      admitViewerSend: () => sealedHome.admit(),
       requireAgentAccess: async (runnerId) =>
         requireRunnerDeviceAccess(
           database,
@@ -2734,6 +2746,7 @@ export async function createHostRuntime(
       computerApps,
       computerUse,
       computerViews,
+      admitInput: () => sealedHome.admit(),
     });
     // The browser and messaging computers a Deployment supervises are
     // enrolled the same way any other machine is; the operator
@@ -4221,6 +4234,7 @@ export async function createHostRuntime(
       changed: pluginsChanged,
     });
     pluginOAuth = new PluginOAuthService({
+      admit: () => sealedHome.admit(),
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
@@ -4283,14 +4297,6 @@ export async function createHostRuntime(
     });
     agentSessionsLate = agentSessions;
     onSessionRequestClosed = (requestId) => agentSessions.requestClosed(requestId);
-    // The person's changes while sealed for a move: refused, or ending the move when they only
-    // take authority away. The seal waits for the ones already running, an agent's included.
-    const sealedHome = new SealedHomeCommands({
-      read: () => readMainComputer(database),
-      stopMove: async () => {
-        await mainComputerChange?.stopForNarrowing();
-      },
-    });
     const countedForSeal = <T>(apply: () => Promise<T>): Promise<T> => sealedHome.count(apply);
     const triggerTools = new TriggerToolHandlers(triggers, store, {
       requests: () => commandRequestsForTools,
@@ -4855,6 +4861,7 @@ export async function createHostRuntime(
       state: mainComputerState,
       inFlight: () => readHomeWorkInFlight(database),
       commandsRunning: () => sealedHome.running(),
+      fence: (sealed) => sealedHome.fence(sealed),
       stopWork: async () => {
         await watchService?.deploymentChanged().catch((error: unknown) => {
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");
@@ -5131,6 +5138,7 @@ export async function createHostRuntime(
       displayStreams,
       mediaHub,
       app,
+      sealedHome,
       tabs: requiredService(tabs, "Tabs"),
       browser,
       notifications: notificationDispatcher,

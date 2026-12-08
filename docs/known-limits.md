@@ -163,12 +163,25 @@
   stopped it before the move. A delegated task whose Run ends this way stays open to whoever
   delegated it, never failed: it may have finished.
 - **While Opensteer is moving, it changes only to take authority away.** Every other change (a
-  message, a rename, an approval, an agent's command) is refused with "Opensteer is moving to
-  {name}. Try again in a moment." Signing a device out, removing it, revoking an agent or turning
-  a switch off is applied and stops the move, which starts again from a new backup by itself when
-  it was the automatic move to a bought Cloud Computer, and otherwise waits for the person to start
-  it again. One made after the other computer already began adopting the backup reaches only the
-  old computer: do it again on the new one.
+  message, a rename, an approval, an upload, an agent's call, a viewer's click or key, a connected
+  agent's token refresh) is refused with "Opensteer is moving to {name}. Try again in a moment."
+  (an OAuth client is told `temporarily_unavailable`). Signing a device out, removing it, revoking
+  an agent or turning a switch off first stops the move, and is answered only once the account
+  confirms it stopped; it starts again from a new backup by itself when it was the automatic move
+  to a bought Cloud Computer, and otherwise waits for the person to start it again. If the other
+  computer already finished, the change is refused as from a computer Opensteer moved away from,
+  and the app makes it again where Opensteer is now. If the account can't be reached, the change
+  is refused with "Couldn't reach Opensteer to stop the move. Try again in a moment." and the move
+  keeps stopping. A restart between recording the stop and making the change can stop the move
+  without making it; that change was never answered.
+- **Agents read nothing while Opensteer is moving.** Each agent call, a read's included, records
+  a task and an operation the other computer would not have, so every call waits for the move to
+  finish or stop. Signing in during a move makes a session the other computer does not have: it
+  asks to sign in again.
+- **Things outside Opensteer are not frozen by a move.** An outside service's event (a webhook)
+  is answered 503 and is lost if that service does not deliver it again. An app's or plugin's
+  page still loads during a move; anything else sent to it waits, but what its own code does
+  when a page loads is not held.
 - **Chats wait while Opensteer moves or is paused.** No reply leaves while Opensteer is moving or
   can't reach the account; it is sent when Opensteer continues, or by the new computer. A message
   sent to a chat during a move is left with the chat's provider, which hands it to the computer

@@ -66,6 +66,11 @@ export function registerStandardCdpRoute(
   app: FastifyInstance,
   browser: StandardCdpBrowser,
   liveWork?: StandardCdpLiveWork,
+  /**
+   * A command leaving the Home for the browser: counted until the browser took it, or refused
+   * (undefined) while this Home is sealed for a move (`SealedHome.admit`).
+   */
+  admitSend?: () => (() => void) | undefined,
 ): void {
   const upgrades = new WeakMap<object, { upgrade: StandardCdpUpgrade; transferred?: () => void }>();
   const liveByBinding = new Map<string, number>();
@@ -131,7 +136,7 @@ export function registerStandardCdpRoute(
         if (remaining) liveByBinding.set(binding, remaining);
         else liveByBinding.delete(binding);
       });
-      relayStandardCdp(socket, claims, browser, pool, liveWork);
+      relayStandardCdp(socket, claims, browser, pool, liveWork, admitSend);
     },
   );
 }
@@ -142,6 +147,7 @@ function relayStandardCdp(
   browser: StandardCdpBrowser,
   pool?: StandardCdpPoolReservation,
   liveWork?: StandardCdpLiveWork,
+  admitSend?: () => (() => void) | undefined,
 ): void {
   const stopping = new AbortController();
   // The agent's work while the browser holds this attachment: counted once the browser admits
@@ -406,12 +412,15 @@ function relayStandardCdp(
         // The method list itself is the runtime router's, whose standard client also admits the
         // whole-context branch; a connection's page auto-attach is limited here as well, so a
         // runtime of any version receives it limited.
+        const release = admitSend ? admitSend() : () => undefined;
         const refusal =
+          (release ? undefined : movingRefusal) ??
           cdpCommandRefusal(request.method, request.params, connectionWork) ??
           (connectionWork && nestsAutoAttach(request.method, request.params)
             ? connectionNestedAutoAttachRefusal
             : undefined);
         if (refusal) {
+          release?.();
           await send(
             Buffer.from(
               JSON.stringify({
@@ -427,7 +436,12 @@ function relayStandardCdp(
           }
           return;
         }
-        await confirm(attached.reauthorize);
+        try {
+          await confirm(attached.reauthorize);
+        } catch (error) {
+          release?.();
+          throw error;
+        }
         // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
         if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
         const sent =
@@ -443,11 +457,18 @@ function relayStandardCdp(
                 "utf8",
               )
             : frame;
-        if (!stopping.signal.aborted) await attached.send(sent);
+        try {
+          if (!stopping.signal.aborted) await attached.send(sent);
+        } finally {
+          release?.();
+        }
       })
       .catch((error: unknown) => endForAuthority(error, "Browser authority or runtime ended"));
   });
 }
+
+/** While this Home is sealed for a move nothing an agent does here reaches the browser. */
+const movingRefusal = "Opensteer is moving to another computer. Try again in a moment.";
 
 function closeStandardSocket(socket: WebSocket, code: number, reason: string): void {
   if (socket.readyState === WebSocket.OPEN) socket.close(code, reason);

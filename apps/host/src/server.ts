@@ -2,6 +2,7 @@ import { commandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
 import { registerStandardCdpRoute } from "./browser/standard-cdp-route.js";
+import { installSealedHomeGate } from "./main-computer/sealed-edge.js";
 import { standardCdpConnectPrefix } from "./browser/standard-cdp-tickets.js";
 import { standardCdpMessageMaxBytes } from "@opensteer/protocol/standard-cdp";
 import { registerPluginWebhookRoutes } from "./plugins/plugin-webhook-routes.js";
@@ -419,8 +420,8 @@ export interface HostServerDependencies {
    */
   /** Writes this Opensteer's plain archive, live (`exportDeployment`), for the owner's download. */
   readonly exportArchive?: (output: import("node:stream").Writable) => Promise<unknown>;
-  /** The one rule for the person's changes while this Home is sealed for a move. */
-  readonly sealedHome?: import("./main-computer/sealed-commands.js").SealedHomeCommands;
+  /** The one rule for changes while this Home is sealed for a move (`sealed-edge.ts`). */
+  readonly sealedHome?: import("./main-computer/sealed-home.js").SealedHome;
   readonly mainComputer?: {
     readonly backupNow: () => Promise<void>;
     readonly startChange: (
@@ -704,6 +705,7 @@ export async function createHostServer(
   installTrustedProxy(app, dependencies.trustedProxy ?? "loopback-cloudflared");
   installClientAddress(app);
   installSupersededGate(app, dependencies.superseded);
+  installSealedHomeGate(app, dependencies.sealedHome);
   recordHostRoutes(app);
   const noSendKeys: ReadonlyMap<string, string> = new Map();
   const readSendKeys =
@@ -916,6 +918,7 @@ export async function createHostServer(
             agentOperations.connectionOpened?.(bindingId, browser),
         }
       : undefined,
+    dependencies.sealedHome ? () => dependencies.sealedHome!.admit() : undefined,
   );
   registerAgentToolRoute(app, {
     callers: dependencies.agentTools.options.callers,
