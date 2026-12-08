@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   OpensteerError,
   runTerminationUnprovenCode,
@@ -198,10 +199,10 @@ export interface DeploymentAdoptionInput {
     readonly completionToken: string;
     /**
      * The epoch the Account moves this Opensteer from, as the claim said: the adopted Home takes
-     * the next one. A restore may adopt a backup older than the current epoch, so this is never
-     * read from the archive. Absent, the archive's own epoch (a change always moves from it).
+     * the next one. Required for every Account-backed adoption so a restore from an older backup
+     * never derives the wrong epoch from the archive.
      */
-    readonly fromEpoch?: number;
+    readonly fromEpoch: number;
   };
   readonly links: ChannelLinks;
 }
@@ -260,7 +261,7 @@ export async function completeDeploymentAdoption(
       );
       const deployment = await adoptedDeployment(transaction, input);
       const computers = await rebindMainComputer(transaction, input, now);
-      const epoch = (input.completion?.fromEpoch ?? deployment.epoch) + 1;
+      const epoch = (input.completion ? input.completion.fromEpoch : deployment.epoch) + 1;
       await transaction
         .updateTable("deployments")
         .set({
@@ -269,6 +270,11 @@ export async function completeDeploymentAdoption(
           deploymentShape: jsonValue(input.target.deploymentShape),
           epoch,
           lifecycle: "active",
+          // Restore rotates the derivation salt so replaying a post-backup token-create command
+          // cannot mint the same bearer again; Change preserves it so retries after a move match.
+          ...(input.kind === "restore"
+            ? { tokenDerivationSalt: randomBytes(32).toString("base64url") }
+            : {}),
           updatedAt: now,
         })
         .where("id", "=", deployment.id)
@@ -368,7 +374,15 @@ async function adoptedDeployment(
       code: "conflict",
       message: "The restored database does not match the archive's manifest",
     });
-  if (input.completion?.fromEpoch !== undefined && input.completion.fromEpoch < deployment.epoch)
+  if (
+    input.completion &&
+    (!Number.isSafeInteger(input.completion.fromEpoch) || input.completion.fromEpoch < 1)
+  )
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "An Account-backed adoption requires a valid fromEpoch",
+    });
+  if (input.completion && input.completion.fromEpoch < deployment.epoch)
     throw new OpensteerError({
       code: "conflict",
       message: "The archive is from a later epoch than the transfer it is adopted for",
@@ -747,18 +761,18 @@ async function signInAgainAfterRestore(
         .execute();
   });
   await step(async (transaction) => {
+    // Delete every unconsumed browser pairing by state (never by expiry timestamp), so correcting
+    // a fast target clock after Restore can never revive an unused pairing code.
     const pairings = await transaction
       .selectFrom("browserSourcePairings")
       .select("codeHash")
       .where("consumedAt", "is", null)
-      .where("expiresAt", ">", now)
       .orderBy("codeHash")
-      .forNoKeyUpdate()
+      .forUpdate()
       .execute();
     if (pairings.length > 0)
       await transaction
-        .updateTable("browserSourcePairings")
-        .set({ expiresAt: now })
+        .deleteFrom("browserSourcePairings")
         .where(
           "codeHash",
           "in",
@@ -914,34 +928,43 @@ async function rebindMainComputer(
     .executeTakeFirst();
   // The new main computer enrolls as an initial one, and the Host here enrolls its own services
   // under their configured keys: none of the old computer's Deployment-authored enrollments,
-  // spent or not, may answer for them. From a backup, no enrollment issued before it is redeemed.
-  const enrollments = await transaction
+  // spent or not, may answer for them. Unconsumed enrollments (all of them on Restore; deployment-
+  // authored ones on Change) are deleted by state so a clock correction can never revive them.
+  const unconsumedEnrollments = await transaction
     .selectFrom("runnerEnrollments")
     .select("id")
-    .where((eb) =>
-      input.kind === "restore"
-        ? eb.or([eb("createdBy", "is", null), eb("consumedAt", "is", null)])
-        : eb("createdBy", "is", null),
-    )
+    .where("consumedAt", "is", null)
+    .$if(input.kind !== "restore", (query) => query.where("createdBy", "is", null))
     .orderBy("id")
-    .forNoKeyUpdate()
+    .forUpdate()
     .execute();
-  if (enrollments.length > 0)
+  if (unconsumedEnrollments.length > 0)
     await transaction
-      .updateTable("runnerEnrollments")
-      .set((eb) => ({
-        idempotencyKey: eb
-          .case()
-          .when("createdBy", "is", null)
-          .then(sql<string>`idempotency_key || ${`:before-epoch-${input.source.epoch + 1}`}`)
-          .else(eb.ref("idempotencyKey"))
-          .end(),
-        expiresAt: sql<Date>`least(expires_at, ${now})`,
-      }))
+      .deleteFrom("runnerEnrollments")
       .where(
         "id",
         "in",
-        enrollments.map(({ id }) => id),
+        unconsumedEnrollments.map(({ id }) => id),
+      )
+      .execute();
+  const deploymentEnrollments = await transaction
+    .selectFrom("runnerEnrollments")
+    .select("id")
+    .where("createdBy", "is", null)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (deploymentEnrollments.length > 0)
+    await transaction
+      .updateTable("runnerEnrollments")
+      .set({
+        idempotencyKey: sql<string>`idempotency_key || ${`:before-epoch-${input.source.epoch + 1}`}`,
+        expiresAt: sql<Date>`least(expires_at, ${now})`,
+      })
+      .where(
+        "id",
+        "in",
+        deploymentEnrollments.map(({ id }) => id),
       )
       .execute();
 
@@ -1095,4 +1118,16 @@ export async function deploymentPredecessorVerificationKeys(
     .orderBy("epoch")
     .execute();
   return rows.flatMap((row) => row.verificationKeys);
+}
+
+/** Per-restore salt mixed into deterministic MCP token derivation; null until first Restore. */
+export async function deploymentTokenDerivationSalt(
+  database: Kysely<DatabaseSchema>,
+): Promise<string | null> {
+  const row = await database
+    .selectFrom("deployments")
+    .select("tokenDerivationSalt")
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirst();
+  return row?.tokenDerivationSalt ?? null;
 }

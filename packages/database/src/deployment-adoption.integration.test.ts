@@ -10,8 +10,12 @@ import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
+import { BrowserSourceStore } from "./browser-source-store.js";
 import { createDatabase } from "./connection.js";
-import { completeDeploymentAdoption } from "./deployment-adoption.js";
+import {
+  completeDeploymentAdoption,
+  deploymentTokenDerivationSalt,
+} from "./deployment-adoption.js";
 import {
   ensureMainComputerRow,
   recordBackupCompleted,
@@ -38,7 +42,7 @@ async function adopt(
     readonly now?: Date;
     /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
     readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
-    readonly completion?: { readonly fromEpoch?: number };
+    readonly completion?: { readonly fromEpoch: number };
   } = {},
 ) {
   await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
@@ -373,7 +377,7 @@ describeStore("adopting a Deployment", (test) => {
     // The source's own daily backup, and the move's, were in flight when the archive was made.
     await writePendingBackup(f.database, "scheduled", { archiveId: "arc_source_daily" });
     await writePendingBackup(f.database, "transfer:trf_1", { archiveId: "arc_source_move" });
-    await adopt(f, "change", { completion: {} });
+    await adopt(f, "change", { completion: { fromEpoch: 1 } });
     const row = await f.database
       .selectFrom("mainComputer")
       .select(["pendingBackups", "lastBackupAt"])
@@ -836,5 +840,120 @@ describeStore("adopting a Deployment", (test) => {
         .where("revokedAt", "is", null)
         .execute(),
     ).toEqual([{ id: fresh }]);
+  });
+
+  test("correcting a fast clock after Restore cannot revive unused browser pairings or runner enrollments", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-fast-clock-codes");
+    await f.enablePersonalRemoteAccess();
+    const browserSources = new BrowserSourceStore(f.database);
+    const realNow = Date.now();
+    // Two browser pairings and two runner enrollments: one set expiring in 30 minutes (BEFORE a
+    // +2h fast clock) and one set expiring in 4 hours (AFTER a +2h fast clock). Both are still in
+    // the future once the clock is corrected back to realNow.
+    const pairingBeforeFastClock = `sha256:pair-before-${randomUUID()}`;
+    const pairingAfterFastClock = `sha256:pair-after-${randomUUID()}`;
+    await browserSources.createPairing({
+      codeHash: pairingBeforeFastClock,
+      ownerId: task.userId,
+      expiresAt: new Date(realNow + 30 * 60_000),
+      canonicalOrigin: "http://target.example.invalid:4310",
+      caller: { sessionId: null, onThisMac: true },
+      remoteOrigin: null,
+      remoteGeneration: null,
+    });
+    await browserSources.createPairing({
+      codeHash: pairingAfterFastClock,
+      ownerId: task.userId,
+      expiresAt: new Date(realNow + 4 * 60 * 60_000),
+      canonicalOrigin: "http://target.example.invalid:4310",
+      caller: { sessionId: null, onThisMac: true },
+      remoteOrigin: null,
+      remoteGeneration: null,
+    });
+
+    const enrollBeforeFastClock = `sha256:enroll-before-${randomUUID()}`;
+    const enrollAfterFastClock = `sha256:enroll-after-${randomUUID()}`;
+    await f.store.createRunnerEnrollment({
+      allowedModules: personalComputerGrant,
+      createdBy: task.userId,
+      expiresAt: new Date(realNow + 30 * 60_000),
+      id: `ren_${randomUUID()}`,
+      idempotencyKey: `before-${randomUUID()}`,
+      name: "Laptop before",
+      requestFingerprint: `sha256:req-before-${randomUUID()}`,
+      runnerKind: "local",
+      tokenHash: enrollBeforeFastClock,
+    });
+    await f.store.createRunnerEnrollment({
+      allowedModules: personalComputerGrant,
+      createdBy: task.userId,
+      expiresAt: new Date(realNow + 4 * 60 * 60_000),
+      id: `ren_${randomUUID()}`,
+      idempotencyKey: `after-${randomUUID()}`,
+      name: "Laptop after",
+      requestFingerprint: `sha256:req-after-${randomUUID()}`,
+      runnerKind: "local",
+      tokenHash: enrollAfterFastClock,
+    });
+
+    // Restore runs with a clock two hours ahead of real time.
+    await adopt(f, "restore", { now: new Date(realNow + 2 * 60 * 60_000) });
+
+    // Once the clock is corrected back to real time (new Date()), NONE of the outstanding codes
+    // can be redeemed because Restore invalidated them by state (deleted), not by timestamp.
+    for (const codeHash of [pairingBeforeFastClock, pairingAfterFastClock]) {
+      await expect(
+        browserSources.consumePairing({
+          codeHash,
+          tokenHash: `sha256:tok-${randomUUID()}`,
+          name: "Chrome",
+          origin: "http://target.example.invalid:4310",
+          routeGeneration: null,
+          replaces: null,
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    }
+    for (const tokenHash of [enrollBeforeFastClock, enrollAfterFastClock]) {
+      const runnerId = createId("runner");
+      await expect(
+        f.store.enrollRunnerConnection({
+          descriptor: testRunnerDescriptor({
+            environmentId: createId("environment"),
+            name: "Revived laptop",
+            runnerId,
+            runnerKind: "local",
+          }),
+          enrollmentTokenHash: tokenHash,
+          publicKeyFingerprint: `sha256:key-${runnerId}`,
+          publicKeyPem: `-----BEGIN PUBLIC KEY-----\n${runnerId}\n-----END PUBLIC KEY-----\n`,
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    }
+  });
+
+  test("Restore rotates tokenDerivationSalt while Change carries it unchanged", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("adopt-token-salt");
+    expect(await deploymentTokenDerivationSalt(f.database)).toBeNull();
+
+    await adopt(f, "change");
+    expect(await deploymentTokenDerivationSalt(f.database)).toBeNull();
+
+    await adopt(f, "restore");
+    const firstRestoreSalt = await deploymentTokenDerivationSalt(f.database);
+    expect(firstRestoreSalt).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+
+    // A Change after Restore preserves the Restore's salt so retries across a move still match.
+    await adopt(f, "change");
+    expect(await deploymentTokenDerivationSalt(f.database)).toBe(firstRestoreSalt);
+
+    // A second Restore rotates to a fresh salt.
+    await adopt(f, "restore");
+    const secondRestoreSalt = await deploymentTokenDerivationSalt(f.database);
+    expect(secondRestoreSalt).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(secondRestoreSalt).not.toBe(firstRestoreSalt);
   });
 });

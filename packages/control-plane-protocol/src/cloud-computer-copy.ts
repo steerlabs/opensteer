@@ -53,6 +53,10 @@ export const cloudComputerCopy = {
   "cloud.setup.timeout": "Your Cloud Computer took too long to set up. Contact support.",
   "cloud.setup.opensteerElsewhere":
     "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
+  "cloud.setup.opensteerOnAnotherComputer":
+    "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Delete this Cloud Computer, or contact support.",
+  "cloud.setup.opensteerCancelled":
+    "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
   "cloud.ready.title": "Cloud Computer is ready",
   "cloud.ready.open": "Open it",
   "cloud.ready.start": "Start",
@@ -234,10 +238,22 @@ export function cloudComputerReasonSentence(
 export const cloudComputerOpensteerStaysError =
   "The account's Opensteer keeps no lease and cannot move onto this Cloud Computer.";
 
+/** Recorded when another computer took over or replaced this Cloud Computer's pending adoption. */
+export const cloudComputerAdoptionReplacedError =
+  "Another computer took over Opensteer before this Cloud Computer finished setting up.";
+
+/** Recorded when moving Opensteer to this Cloud Computer was cancelled before setup finished. */
+export const cloudComputerAdoptionCancelledError =
+  "Moving Opensteer to this Cloud Computer was cancelled before setup finished.";
+
 export function cloudComputerSetupIssue(details: string | null): string {
   switch (details) {
     case cloudComputerOpensteerStaysError:
       return cloudWords("cloud.setup.opensteerElsewhere");
+    case cloudComputerAdoptionReplacedError:
+      return cloudWords("cloud.setup.opensteerOnAnotherComputer");
+    case cloudComputerAdoptionCancelledError:
+      return cloudWords("cloud.setup.opensteerCancelled");
     case "The Cloud Computer reported a different Home identity for this generation.":
       return cloudWords("cloud.setup.notVerified");
     case "The Cloud Computer DNS operation failed.":

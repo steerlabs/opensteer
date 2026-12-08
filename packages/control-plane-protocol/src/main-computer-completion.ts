@@ -177,6 +177,68 @@ export type CloudComputerTransferClaimResponse = z.infer<
 >;
 
 /**
+ * An adopted Cloud Computer whose local Host is still waiting reconciles the transfer with the
+ * Account here (HTTP Basic with its OIDC client credentials). Only an explicit terminal answer
+ * (`claim-replaced`, `completed-elsewhere`, `cancelled`) justifies wiping its attempt volumes.
+ */
+export const cloudComputerTransferStatusPath = (computerId: string) =>
+  `/v1/cloud-computers/${encodeURIComponent(computerId)}/transfer/status`;
+export const CloudComputerTransferStatusRequestSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  /** base64url SHA-256 of the completion token this computer adopted with, when known. */
+  completionTokenSha256: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/u)
+    .optional(),
+});
+export type CloudComputerTransferStatusRequest = z.infer<
+  typeof CloudComputerTransferStatusRequestSchema
+>;
+export const CloudComputerTransferStatusSchema = z.enum([
+  "active",
+  "completed-here",
+  "claim-replaced",
+  "completed-elsewhere",
+  "cancelled",
+]);
+export type CloudComputerTransferStatus = z.infer<typeof CloudComputerTransferStatusSchema>;
+export const CloudComputerTransferStatusResponseSchema = z.strictObject({
+  status: CloudComputerTransferStatusSchema,
+});
+export type CloudComputerTransferStatusResponse = z.infer<
+  typeof CloudComputerTransferStatusResponseSchema
+>;
+
+/**
+ * Reported by an adopting Cloud Computer after the Account explicitly answered that its claim was
+ * replaced, another computer completed the move, or the move was cancelled, and it has cleared its
+ * local volumes. Marks the Cloud Computer as needing attention because it does not hold Opensteer.
+ */
+export const cloudComputerTransferNotHoldingPath = (computerId: string) =>
+  `/v1/cloud-computers/${encodeURIComponent(computerId)}/transfer/not-holding`;
+export const CloudComputerTransferNotHoldingReasonSchema = z.enum([
+  "claim-replaced",
+  "completed-elsewhere",
+  "cancelled",
+]);
+export type CloudComputerTransferNotHoldingReason = z.infer<
+  typeof CloudComputerTransferNotHoldingReasonSchema
+>;
+export const CloudComputerTransferNotHoldingRequestSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  reason: CloudComputerTransferNotHoldingReasonSchema,
+});
+export type CloudComputerTransferNotHoldingRequest = z.infer<
+  typeof CloudComputerTransferNotHoldingRequestSchema
+>;
+export const CloudComputerTransferNotHoldingResponseSchema = z.strictObject({
+  recorded: z.literal(true),
+});
+export type CloudComputerTransferNotHoldingResponse = z.infer<
+  typeof CloudComputerTransferNotHoldingResponseSchema
+>;
+
+/**
  * Completion, by the adopted Host on the target, before it has any credential: it proves the new
  * Host key with a signed discovery document (as when a personal Host is first linked) and a
  * signature over this document, made with the same key.

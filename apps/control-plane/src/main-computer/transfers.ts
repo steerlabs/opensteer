@@ -15,12 +15,16 @@ import {
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
   AccountTransferClaimRequestSchema,
+  CloudComputerTransferStatusRequestSchema,
+  CloudComputerTransferStatusResponseSchema,
   HostTransferCompleteRequestSchema,
   HostTransferCompleteResponseSchema,
   TransferClaimSchema,
   mainComputerTransferProofSigningBytes,
   type AccountDeploymentRestoreResponse,
   type AccountTransferClaimRequest,
+  type CloudComputerTransferStatusRequest,
+  type CloudComputerTransferStatusResponse,
   type HostTransferCompleteRequest,
   type HostTransferCompleteResponse,
   type TransferClaim,
@@ -133,6 +137,7 @@ interface TransferRow {
   readonly claimerComputerId: string | null;
   readonly claimExpiresAt: Date | null;
   readonly completionTokenHash: string | null;
+  readonly replacedCompletionTokenHashes: readonly string[];
   readonly completedHostInstanceId: string | null;
   readonly sealedResult: string | null;
   readonly createdAt: Date;
@@ -152,6 +157,7 @@ const transferColumns = [
   "claimerComputerId",
   "claimExpiresAt",
   "completionTokenHash",
+  "replacedCompletionTokenHashes",
   "completedHostInstanceId",
   "sealedResult",
   "createdAt",
@@ -461,6 +467,76 @@ export class DeploymentTransferService {
   }
 
   /**
+   * Reconciles a transfer for an adopted Cloud Computer whose local Host is still waiting.
+   * Returns an explicit status only for a transfer belonging to this account's Deployment; a
+   * missing transfer throws `not_found`, which never authorizes wiping local volumes.
+   */
+  async cloudComputerTransferStatus(input: {
+    readonly computerId: string;
+    readonly accountId: ControlPlaneAccountId;
+    readonly deploymentId: DeploymentId;
+    readonly claimantKey: string;
+    readonly request: CloudComputerTransferStatusRequest;
+  }): Promise<CloudComputerTransferStatusResponse> {
+    const parsed = CloudComputerTransferStatusRequestSchema.parse(input.request);
+    return this.#database.transaction().execute(async (tx) => {
+      const owned = await tx
+        .selectFrom("deployments")
+        .select("id")
+        .where("id", "=", input.deploymentId)
+        .where("ownerAccountId", "=", input.accountId)
+        .executeTakeFirst();
+      if (!owned) throw transferNotFound();
+      const transfer = await tx
+        .selectFrom("deploymentTransfers")
+        .select(transferColumns)
+        .where("id", "=", parsed.transferId)
+        .where("deploymentId", "=", input.deploymentId)
+        .executeTakeFirst();
+      if (!transfer) throw transferNotFound();
+      const claimantHash = sha256Base64Url(`cloud-computer\0${input.claimantKey}`);
+      const holdsCurrentClaim =
+        transfer.claimerKind === "cloud-computer" &&
+        transfer.claimerComputerId === input.computerId &&
+        transfer.claimantHash !== null &&
+        sameHash(transfer.claimantHash, claimantHash);
+      const tokenMatchesCurrent =
+        parsed.completionTokenSha256 !== undefined &&
+        transfer.completionTokenHash !== null &&
+        sameHash(transfer.completionTokenHash, parsed.completionTokenSha256);
+      const tokenWasReplaced =
+        parsed.completionTokenSha256 !== undefined &&
+        transfer.replacedCompletionTokenHashes.some((hash) =>
+          sameHash(hash, parsed.completionTokenSha256!),
+        );
+      if (transfer.state === "completed") {
+        return CloudComputerTransferStatusResponseSchema.parse({
+          status: holdsCurrentClaim ? "completed-here" : "completed-elsewhere",
+        });
+      }
+      if (transfer.state === "cancelled") {
+        return CloudComputerTransferStatusResponseSchema.parse({ status: "cancelled" });
+      }
+      if (transfer.state === "ready") {
+        if (
+          holdsCurrentClaim &&
+          (parsed.completionTokenSha256 === undefined || tokenMatchesCurrent)
+        ) {
+          return CloudComputerTransferStatusResponseSchema.parse({ status: "active" });
+        }
+        if (
+          !holdsCurrentClaim ||
+          tokenWasReplaced ||
+          (parsed.completionTokenSha256 !== undefined && !tokenMatchesCurrent)
+        ) {
+          return CloudComputerTransferStatusResponseSchema.parse({ status: "claim-replaced" });
+        }
+      }
+      return CloudComputerTransferStatusResponseSchema.parse({ status: "active" });
+    });
+  }
+
+  /**
    * The adopted Host on the target completes the claimed transfer: the Account flips the epoch to
    * it, records the former instance, rotates the credential and hands the new one over. No lease
    * comes with it: the Host takes its lease by renewing, like any main computer. The pinned Host
@@ -534,14 +610,28 @@ export class DeploymentTransferService {
         .forNoKeyUpdate()
         .executeTakeFirst();
       const transfer = await lockTransfer(tx, transferId, deploymentId);
-      if (!transfer.completionTokenHash || !sameHash(transfer.completionTokenHash, tokenHash))
-        throw transferNotFound();
+      const isCurrentToken =
+        transfer.completionTokenHash !== null && sameHash(transfer.completionTokenHash, tokenHash);
+      const isReplacedToken =
+        !isCurrentToken &&
+        transfer.replacedCompletionTokenHashes.some((hash) => sameHash(hash, tokenHash));
+      if (!isCurrentToken && !isReplacedToken) throw transferNotFound();
       // Every answer from here on, a refusal included, is to a Host that proved its key.
       const now = this.#now();
       verifyProof(request, authority, transfer, tokenHash, envelope, now);
       if (authority.deploymentId !== deploymentId)
         throw new ControlPlaneError("bad_request", "The Host is for another Opensteer");
       const fingerprint = hostKeyFingerprint(envelope.publicKey.spki);
+      if (isReplacedToken) {
+        if (transfer.state === "completed")
+          throw refusal("This move was completed by another Host", "main-computer-epoch-moved");
+        if (transfer.state === "cancelled")
+          throw refusal("This move was cancelled", "main-computer-transfer-not-ready");
+        throw refusal(
+          "Another computer holds the claim on this move",
+          "main-computer-transfer-not-ready",
+        );
+      }
 
       if (transfer.state === "completed") {
         // Only the Host the Account still pins, by instance and key, recovers its credential, and
@@ -758,6 +848,15 @@ export class DeploymentTransferService {
       );
     const completionToken = `otc_${randomBytes(32).toString("base64url")}`;
     const claimExpiresAt = new Date(now.getTime() + transferClaimMilliseconds);
+    const replacedCompletionTokenHashes =
+      transfer.completionTokenHash !== null
+        ? [
+            ...transfer.replacedCompletionTokenHashes.filter(
+              (hash) => hash !== transfer.completionTokenHash,
+            ),
+            transfer.completionTokenHash,
+          ]
+        : transfer.replacedCompletionTokenHashes;
     await tx
       .updateTable("deploymentTransfers")
       .set({
@@ -766,6 +865,7 @@ export class DeploymentTransferService {
         claimerComputerId: claimer.kind === "cloud-computer" ? claimer.computerId : null,
         claimExpiresAt,
         completionTokenHash: sha256Base64Url(completionToken),
+        replacedCompletionTokenHashes: [...replacedCompletionTokenHashes],
       })
       .where("id", "=", transfer.id)
       .execute();

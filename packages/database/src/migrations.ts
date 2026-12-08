@@ -117,6 +117,11 @@ import {
   mainComputerPendingBackupsMigrationName,
 } from "./main-computer-pending-backups-migration.js";
 export { mainComputerPendingBackupsMigrationName } from "./main-computer-pending-backups-migration.js";
+import {
+  applyDeploymentTokenDerivationSalt,
+  deploymentTokenDerivationSaltMigrationName,
+} from "./deployment-token-derivation-salt-migration.js";
+export { deploymentTokenDerivationSaltMigrationName } from "./deployment-token-derivation-salt-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1460,6 +1465,9 @@ export function migrationProvider(options?: {
               [predecessorPublicOriginMigrationName]: { up: applyPredecessorPublicOrigin },
               [mainComputerLeaseFenceMigrationName]: { up: applyMainComputerLeaseFence },
               [mainComputerPendingBackupsMigrationName]: { up: applyMainComputerPendingBackups },
+              [deploymentTokenDerivationSaltMigrationName]: {
+                up: applyDeploymentTokenDerivationSalt,
+              },
             }
           : {}),
       };

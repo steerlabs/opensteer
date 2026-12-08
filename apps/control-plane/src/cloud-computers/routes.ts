@@ -47,6 +47,10 @@ import {
   CloudComputerReportResponseSchema,
   CloudComputerReportSchema,
   CloudComputerTransferClaimResponseSchema,
+  CloudComputerTransferNotHoldingRequestSchema,
+  CloudComputerTransferNotHoldingResponseSchema,
+  CloudComputerTransferStatusRequestSchema,
+  CloudComputerTransferStatusResponseSchema,
   cloudComputerStripeWebhookPath,
   cloudComputersDesiredPath,
   CloudComputerViewSchema,
@@ -302,6 +306,60 @@ export function registerCloudComputerRoutes(
     );
     return CloudComputerTransferClaimResponseSchema.parse({ claim });
   });
+
+  // An adopted Cloud Computer still waiting on its local Host reconciles the transfer state here.
+  const transferStatusLimit = new BootRateLimit();
+  app.post(`${provisionerPath}/transfer/status`, { bodyLimit: 1024 }, async (request, reply) => {
+    privateResponse(reply);
+    const { id } = params.parse(request.params);
+    if (!transferStatusLimit.allow(id, request.ip))
+      return reply
+        .code(429)
+        .header("retry-after", "60")
+        .send({
+          error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
+        });
+    const home = await store.transferStatusHome(id, request.headers.authorization);
+    if (!home.deploymentId) throw new ControlPlaneError("not_found", "Transfer not found");
+    if (!options.transfers)
+      throw new ControlPlaneError(
+        "unavailable",
+        "Moving Opensteer is not available on this Account",
+      );
+    const body = CloudComputerTransferStatusRequestSchema.parse(request.body);
+    return CloudComputerTransferStatusResponseSchema.parse(
+      await options.transfers.cloudComputerTransferStatus({
+        computerId: id,
+        accountId: home.accountId,
+        deploymentId: home.deploymentId,
+        claimantKey: home.claimantKey,
+        request: body,
+      }),
+    );
+  });
+
+  // After an explicit terminal transfer status and local cleanup, the Cloud Computer reports that
+  // it stopped waiting and is not holding Opensteer so the person sees an actionable status.
+  const transferNotHoldingLimit = new BootRateLimit();
+  app.post(
+    `${provisionerPath}/transfer/not-holding`,
+    { bodyLimit: 1024 },
+    async (request, reply) => {
+      privateResponse(reply);
+      const { id } = params.parse(request.params);
+      if (!transferNotHoldingLimit.allow(id, request.ip))
+        return reply
+          .code(429)
+          .header("retry-after", "60")
+          .send({
+            error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
+          });
+      const body = CloudComputerTransferNotHoldingRequestSchema.parse(request.body);
+      return CloudComputerTransferNotHoldingResponseSchema.parse(
+        await store.recordAdoptionNotHolding(id, request.headers.authorization, body),
+      );
+    },
+  );
 
   // A Cloud Computer's health report, with the credentials of its backup report: the latest one
   // is kept, and a problem that needs someone is logged for the operator's digest.

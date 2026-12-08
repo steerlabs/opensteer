@@ -330,6 +330,7 @@ export interface DeploymentTransferTable {
   claimerComputerId: string | null;
   claimExpiresAt: NullableTimestamp;
   completionTokenHash: string | null;
+  replacedCompletionTokenHashes: Generated<readonly string[]>;
   completedHostInstanceId: string | null;
   sealedResult: string | null;
   createdAt: ColumnType<Date, Date | string, Date | string>;

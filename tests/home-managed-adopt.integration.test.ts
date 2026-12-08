@@ -286,7 +286,7 @@ it("adopts a real sealed deployment archive end to end through managed-adopt.py 
 set -euo pipefail
 case "$1" in
   adopt)
-    archive=$2 data_key=$3 token=$4 transfer_id=$5 kind=$6
+    archive=$2 data_key=$3 token=$4 transfer_id=$5 kind=$6 from_epoch=$7
     OPENSTEER_AUTH_SECRET="identity-secret-that-is-at-least-thirty-two-bytes" \\
     OPENSTEER_DEPLOYMENT_KIND="personal" \\
     OPENSTEER_BIND_ADDRESS="127.0.0.1" \\
@@ -304,6 +304,7 @@ case "$1" in
       --kind "$kind" \\
       --transfer-id "$transfer_id" \\
       --completion-token-file "$token" \\
+      --from-epoch "$from_epoch" \\
       < "$archive"
     ;;
   start) exit 0 ;;
@@ -378,4 +379,235 @@ esac
   for (const removed of ["completion.token", "data.key", "archive.sealed", "claim.json"]) {
     expect(existsSync(join(homeDir, "boot/adopt", removed)), removed).toBe(false);
   }
+}, 240_000);
+
+it("forwards claim.fromEpoch on a Cloud Restore from a backup one epoch behind the claim", async () => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-vm-restore-epoch-")));
+  scratchDirs.push(scratch);
+
+  const bin = await postgresTools(scratch);
+  const fixture = await createStoreFixture();
+  const run = await fixture.startRunFixture("restore");
+  const source = await computer("source-restore", fixture.databaseUrl, bin);
+
+  await mkdir(source.config.dataDirectory, { recursive: true });
+  await writeFile(
+    join(source.config.dataDirectory, "host-instance.json"),
+    `${JSON.stringify({ hostInstanceId: run.hostInstanceId, schemaVersion: 1 })}\n`,
+    { mode: 0o600 },
+  );
+  await ensureArchivedHostTrees(source.config.dataDirectory);
+  await mkdir(source.config.personal!.agentHome, { recursive: true });
+  await writeFile(join(source.config.personal!.agentHome, "MEMORY.md"), "backup-epoch-4\n", {
+    mode: 0o640,
+  });
+  const credentialKey = await loadOrCreateCredentialKey({
+    dataDirectory: source.config.dataDirectory,
+  });
+  await new CredentialService({ key: credentialKey, store: fixture.store }).initialize();
+  await loadOrCreateHostKeys({ dataDirectory: source.config.dataDirectory });
+  // Simulate a backup taken at epoch 4 while the Account is now restoring from epoch 5.
+  await fixture.database
+    .updateTable("deployments")
+    .set({ epoch: 4 })
+    .where("singletonKey", "=", "primary")
+    .execute();
+
+  const dataKey = randomBytes(32);
+  const archiveId = `arc_${randomUUID()}`;
+  const sealedPath = join(scratch, "backup-epoch-4.sealed");
+  const seal = sealArchive(dataKey, { archiveId, deploymentId: run.deploymentId });
+  const sink = createWriteStream(sealedPath, { flags: "wx", mode: 0o600 });
+  const [exported] = await Promise.all([
+    exportDeployment(source.config, seal, {
+      quiesced: false,
+      archiveId,
+      agentHome: source.config.personal!.agentHome,
+    }),
+    pipeline(seal, sink),
+  ]);
+  expect(exported.manifest.source.epoch).toBe(4);
+  const sealedBytes = await readFile(sealedPath);
+
+  const targetDb = await emptyDatabase();
+  const target = await computer("target-restore", targetDb.url, bin);
+
+  const cert = join(scratch, "cert.pem");
+  const key = join(scratch, "key.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1",
+    ],
+    { stdio: "ignore" },
+  );
+
+  const computerId = "cc_9f04810f-1a2b-48d6-8e66-9698269adee3";
+  const oidcClientId = "occ_9f04810f-1a2b-48d6-8e66-9698269adee3";
+  const oidcClientSecret = `ocs_${"R".repeat(43)}`;
+  const completionToken = `otc_${"R".repeat(43)}`;
+  let claim!: TransferClaim;
+
+  const server = https.createServer(
+    { cert: readFileSync(cert), key: readFileSync(key) },
+    (req, res) => {
+      const url = new URL(req.url ?? "/", "https://localhost");
+      req.resume();
+      req.on("end", () => {
+        if (
+          req.method === "POST" &&
+          url.pathname === `/v1/cloud-computers/${computerId}/transfer/claim`
+        ) {
+          const body = { claim };
+          CloudComputerTransferClaimResponseSchema.parse(body);
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(body));
+          return;
+        }
+        if (req.method === "GET" && url.pathname === "/archives/restore") {
+          res.writeHead(200, {
+            "content-type": "application/octet-stream",
+            "content-length": String(sealedBytes.byteLength),
+          });
+          res.end(sealedBytes);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    },
+  );
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  activeServers.push(server);
+  const port = (server.address() as { port: number }).port;
+  const origin = `https://127.0.0.1:${port}`;
+
+  claim = {
+    transferId: "dtr_cloud_restore_epoch",
+    deploymentId: run.deploymentId,
+    kind: "restore",
+    fromEpoch: 5,
+    archive: {
+      backupId: "bkp_epoch_4",
+      sizeBytes: sealedBytes.byteLength,
+      manifest: {
+        archiveId: exported.manifest.archiveId,
+        createdAt: exported.manifest.createdAt,
+        quiesced: exported.manifest.quiesced,
+        sourceEpoch: 4,
+        hostVersion: exported.manifest.source.hostVersion,
+        postgresMajor: exported.manifest.database.postgresMajor,
+        latestMigration: exported.manifest.database.latestMigration,
+      },
+      dataKey: dataKey.toString("base64"),
+      url: `${origin}/archives/restore`,
+      urlExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    },
+    completionToken,
+    claimExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+  };
+
+  const opsCmd = join(scratch, "restore-adopt-ops.sh");
+  await writeFile(
+    opsCmd,
+    `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  adopt)
+    archive=$2 data_key=$3 token=$4 transfer_id=$5 kind=$6 from_epoch=$7
+    OPENSTEER_AUTH_SECRET="identity-secret-that-is-at-least-thirty-two-bytes" \\
+    OPENSTEER_DEPLOYMENT_KIND="personal" \\
+    OPENSTEER_BIND_ADDRESS="127.0.0.1" \\
+    OPENSTEER_PORT="4310" \\
+    OPENSTEER_CANONICAL_ORIGIN="http://127.0.0.1:4310" \\
+    OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN="${"a".repeat(32)}" \\
+    OPENSTEER_HOST_DATA_DIR="${target.config.dataDirectory}" \\
+    OPENSTEER_DATABASE_URL="${targetDb.url}" \\
+    OPENSTEER_POSTGRES_BIN_DIR="${bin}" \\
+    OPENSTEER_AGENT_HOME="${target.config.personal!.agentHome}" \\
+    OPENSTEER_HOSTING_ENVIRONMENT_ID="${target.config.personal!.environmentId}" \\
+    "${process.execPath}" "${transferCli}" adopt \\
+      --input - \\
+      --data-key-file "$data_key" \\
+      --kind "$kind" \\
+      --transfer-id "$transfer_id" \\
+      --completion-token-file "$token" \\
+      --from-epoch "$from_epoch" \\
+      < "$archive"
+    ;;
+  start) exit 0 ;;
+  host-status) echo ok ;;
+  reset-attempt) exit 0 ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+
+  const homeDir = join(scratch, "vm-home");
+  await mkdir(join(homeDir, "secrets"), { recursive: true, mode: 0o700 });
+  const secretFile = join(homeDir, "secrets", "oidc_client_secret");
+  await writeFile(secretFile, `${oidcClientSecret}\n`, { mode: 0o600 });
+
+  const runResult = await new Promise<{ code: number | null; stderr: string }>((resolveRun) => {
+    const child = spawn(
+      "python3",
+      [
+        "-I",
+        adoptScript,
+        "--home-dir",
+        homeDir,
+        "--account-origin",
+        origin,
+        "--cloud-computer-id",
+        computerId,
+        "--oidc-client-id",
+        oidcClientId,
+        "--oidc-client-secret-file",
+        secretFile,
+        "--adopts-deployment-id",
+        run.deploymentId,
+        "--ops-cmd",
+        opsCmd,
+        "--poll-interval-seconds",
+        "0.05",
+        "--poll-jitter-seconds",
+        "0.02",
+        "--host-poll-interval-seconds",
+        "0.05",
+      ],
+      {
+        env: { ...process.env, CURL_CA_BUNDLE: cert },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (d: Buffer) => {
+      stderr += d.toString("utf8");
+    });
+    child.on("close", (code) => resolveRun({ code, stderr }));
+  });
+
+  expect(runResult.code, runResult.stderr).toBe(0);
+  // Adopted Home takes claim.fromEpoch + 1 = 6, not backup epoch + 1 = 5, so its proof matches.
+  const adoptedDeployment = await targetDb.database
+    .selectFrom("deployments")
+    .select("epoch")
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirstOrThrow();
+  expect(adoptedDeployment.epoch).toBe(6);
 }, 240_000);
