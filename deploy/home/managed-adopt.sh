@@ -16,16 +16,18 @@ shift || true
 
 case "$action" in
   adopt)
-    [[ $# == 5 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID KIND"
+    [[ $# == 6 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID KIND FROM_EPOCH"
     archive_path=$1
     data_key_file=$2
     token_file=$3
     transfer_id=$4
     kind=$5
+    from_epoch=$6
     [[ -f $archive_path && ! -L $archive_path ]] || fail "Missing archive file."
     [[ -f $data_key_file && ! -L $data_key_file ]] || fail "Missing data key file."
     [[ -f $token_file && ! -L $token_file ]] || fail "Missing completion token file."
     [[ $kind == change || $kind == restore ]] || fail "Invalid adoption kind."
+    [[ $from_epoch =~ ^[1-9][0-9]{0,8}$ ]] || fail "Invalid from-epoch."
 
     # Copies of the two secrets owned by uid 10001 (the Host container user), mode 0600, so the
     # tool can read them without loosening the root-owned originals. They live in one fixed
@@ -53,6 +55,7 @@ case "$action" in
         --kind "$kind" \
         --transfer-id "$transfer_id" \
         --completion-token-file /run/adopt/completion.token \
+        --from-epoch "$from_epoch" \
       < "$archive_path" || status=$?
     exit "$status"
     ;;

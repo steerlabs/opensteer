@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { adoptFailureExitCode, writeFileWhole } from "./deployment-transfer-main.js";
+import {
+  adoptFailureExitCode,
+  deploymentTransferMain,
+  writeFileWhole,
+} from "./deployment-transfer-main.js";
 import { DeploymentArchiveNeedsUpdateError } from "./deployment-transfer.js";
 
 let directory: string;
@@ -51,4 +55,44 @@ it("tells an archive that didn't authenticate apart from one that needs an updat
   expect(adoptFailureExitCode(new ArchiveFormatError("not an archive"))).toBe(4);
   expect(adoptFailureExitCode(new DeploymentArchiveNeedsUpdateError("newer"))).toBe(3);
   expect(adoptFailureExitCode(new Error("disk"))).toBeNull();
+});
+
+it("requires --from-epoch whenever a transfer completion token is provided", async () => {
+  const tokenFile = join(directory, "completion.token");
+  await writeFile(tokenFile, "otc_test\n", { mode: 0o600 });
+  const env: NodeJS.ProcessEnv = {
+    OPENSTEER_AUTH_SECRET: "identity-secret-that-is-at-least-thirty-two-bytes",
+    OPENSTEER_DEPLOYMENT_KIND: "personal",
+    OPENSTEER_BIND_ADDRESS: "127.0.0.1",
+    OPENSTEER_PORT: "4310",
+    OPENSTEER_CANONICAL_ORIGIN: "http://127.0.0.1:4310",
+    OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "a".repeat(32),
+    OPENSTEER_HOST_DATA_DIR: join(directory, "data"),
+    OPENSTEER_DATABASE_URL: "postgres://localhost:5432/unused",
+    OPENSTEER_POSTGRES_BIN_DIR: directory,
+    OPENSTEER_AGENT_HOME: join(directory, "agent-home"),
+  };
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  try {
+    expect(
+      await deploymentTransferMain(
+        [
+          "adopt",
+          "--input",
+          join(directory, "missing.osarchive"),
+          "--unauthenticated-plain-archive",
+          "--kind",
+          "restore",
+          "--transfer-id",
+          "dtr_1",
+          "--completion-token-file",
+          tokenFile,
+        ],
+        env,
+      ),
+    ).toBe(2);
+  } finally {
+    process.stderr.write = originalWrite;
+  }
 });

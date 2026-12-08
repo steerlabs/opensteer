@@ -1335,6 +1335,8 @@ it(
             "trf_source",
             "--completion-token-file",
             looseTokenFile,
+            "--from-epoch",
+            "1",
           ],
           env,
         ),
@@ -1360,6 +1362,8 @@ it(
             "trf_source",
             "--completion-token-file",
             privateTokenFile,
+            "--from-epoch",
+            "1",
           ],
           env,
         );

@@ -198,10 +198,10 @@ export interface DeploymentAdoptionInput {
     readonly completionToken: string;
     /**
      * The epoch the Account moves this Opensteer from, as the claim said: the adopted Home takes
-     * the next one. A restore may adopt a backup older than the current epoch, so this is never
-     * read from the archive. Absent, the archive's own epoch (a change always moves from it).
+     * the next one. Required for every Account-backed adoption so a restore from an older backup
+     * never derives the wrong epoch from the archive.
      */
-    readonly fromEpoch?: number;
+    readonly fromEpoch: number;
   };
   readonly links: ChannelLinks;
 }
@@ -260,7 +260,7 @@ export async function completeDeploymentAdoption(
       );
       const deployment = await adoptedDeployment(transaction, input);
       const computers = await rebindMainComputer(transaction, input, now);
-      const epoch = (input.completion?.fromEpoch ?? deployment.epoch) + 1;
+      const epoch = (input.completion ? input.completion.fromEpoch : deployment.epoch) + 1;
       await transaction
         .updateTable("deployments")
         .set({
@@ -366,7 +366,15 @@ async function adoptedDeployment(
       code: "conflict",
       message: "The restored database does not match the archive's manifest",
     });
-  if (input.completion?.fromEpoch !== undefined && input.completion.fromEpoch < deployment.epoch)
+  if (
+    input.completion &&
+    (!Number.isSafeInteger(input.completion.fromEpoch) || input.completion.fromEpoch < 1)
+  )
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "An Account-backed adoption requires a valid fromEpoch",
+    });
+  if (input.completion && input.completion.fromEpoch < deployment.epoch)
     throw new OpensteerError({
       code: "conflict",
       message: "The archive is from a later epoch than the transfer it is adopted for",

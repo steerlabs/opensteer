@@ -673,6 +673,7 @@ class AdoptionController:
                 str(self.token_path),
                 str(claim["transferId"]),
                 str(claim["kind"]),
+                str(claim["fromEpoch"]),
             )
         finally:
             self._clear_run_copies()

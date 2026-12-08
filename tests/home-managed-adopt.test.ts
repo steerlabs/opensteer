@@ -389,7 +389,9 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
     });
 
     const opsLog = readFileSync(ops.logPath, "utf8");
-    expect(opsLog).toContain(`adopt ${join(adoptDir, "archive.sealed")} `);
+    expect(opsLog).toContain(
+      `adopt ${join(adoptDir, "archive.sealed")} ${join(adoptDir, "data.key")} ${join(adoptDir, "completion.token")} ${claim.transferId} ${claim.kind} ${claim.fromEpoch}`,
+    );
     expect(opsLog).toContain("start");
     expect(opsLog).not.toContain("reset-attempt");
   });
@@ -827,6 +829,7 @@ export -f env install`;
         join(adoptDir, "completion.token"),
         "dtr_1",
         "change",
+        "5",
       ],
       { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
     );
@@ -834,6 +837,7 @@ export -f env install`;
     const said = readFileSync(calls, "utf8");
     const runLine = said.split("\n").find((line) => line.includes(" run "))!;
     expect(runLine).not.toContain("--network");
+    expect(runLine).toContain("--from-epoch 5");
     // The no-network layer is the last file, so no other layer gives the Host a network back.
     const files = [...runLine.matchAll(/ -f (\S+)/gu)].map((match) => match[1]);
     expect(files.at(-1)).toBe(join(deployHome, "compose.adopt.yaml"));

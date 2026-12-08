@@ -21,7 +21,7 @@ const usage = `Usage, with the Host's own configuration in the environment:
       (--data-key-file <file> | --unauthenticated-plain-archive)
       [--promote-runner <runnerId>] [--agent-home <dir>] [--credential-key-out <file>]
       [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
-       [--from-epoch <n>]]
+       --from-epoch <n>]
 
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders. It takes a sealed archive and the file holding its
@@ -185,7 +185,12 @@ export async function deploymentTransferMain(
     return 2;
   }
   const fromEpoch = values["from-epoch"];
-  if (fromEpoch !== undefined && (!hasTransferId || !/^[1-9][0-9]{0,8}$/u.test(fromEpoch.trim()))) {
+  if (hasTransferId) {
+    if (fromEpoch === undefined || !/^[1-9][0-9]{0,8}$/u.test(fromEpoch.trim())) {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+  } else if (fromEpoch !== undefined) {
     process.stderr.write(`${usage}\n`);
     return 2;
   }
@@ -195,7 +200,7 @@ export async function deploymentTransferMain(
         completionToken: hasTokenFile
           ? await readCompletionTokenFile(values["completion-token-file"]!)
           : values["completion-token"]!.trim(),
-        ...(fromEpoch !== undefined ? { fromEpoch: Number(fromEpoch.trim()) } : {}),
+        fromEpoch: Number(fromEpoch!.trim()),
       }
     : undefined;
   if (completion && (!completion.transferId || !completion.completionToken)) {
