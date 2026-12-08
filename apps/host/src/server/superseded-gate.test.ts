@@ -1,4 +1,5 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { connect, type AddressInfo } from "node:net";
 import { createId, opensteerMovedReason } from "@opensteer/core";
 import { agentConnectionMcpPath, sessionExchangePath } from "@opensteer/protocol";
 import { afterEach, expect, it } from "vitest";
@@ -66,4 +67,46 @@ it("a Host Opensteer moved away from refuses everything but saying so, in one pl
     headers: { connection: "upgrade", upgrade: "websocket", "sec-websocket-version": "13" },
   });
   expect(runner.statusCode).toBe(409);
+});
+
+it("a Host Opensteer moved away from refuses every WebSocket upgrade, also those beside Fastify", async () => {
+  let superseded = false;
+  const discovery = signHostDiscovery(generateKeyPairSync("ed25519"), {
+    canonicalOrigin: "http://opensteer.example",
+    deploymentId: createId("deployment"),
+    hostInstanceId: createId("hostInstance"),
+    hostKey: { algorithm: "Ed25519" },
+    deploymentShape: { kind: "personal" },
+  });
+  const app = await createHostServer(
+    hostServerTestDependencies({ discovery, superseded: () => superseded }),
+  );
+  closers.push(() => app.close());
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const { port } = app.server.address() as AddressInfo;
+  const upgrade = (path: string) =>
+    new Promise<string>((resolve, reject) => {
+      const socket = connect(port, "127.0.0.1", () =>
+        socket.write(
+          `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+            `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\n\r\n`,
+        ),
+      );
+      let answer = "";
+      socket.on("data", (chunk) => {
+        answer += chunk.toString();
+        if (answer.includes("\r\n\r\n")) {
+          socket.destroy();
+          resolve(answer.split("\r\n", 1)[0]!);
+        }
+      });
+      socket.on("error", reject);
+      socket.on("close", () => resolve(answer.split("\r\n", 1)[0] ?? ""));
+    });
+
+  // The media viewer answers its own upgrade on the Node server: before the move, its own refusal.
+  expect(await upgrade("/v1/media")).not.toContain("409");
+  superseded = true;
+  for (const path of ["/v1/media", "/v1/realtime", hostInternalRoutePaths.mediaUplink])
+    expect(await upgrade(path), path).toBe("HTTP/1.1 409 Conflict");
 });

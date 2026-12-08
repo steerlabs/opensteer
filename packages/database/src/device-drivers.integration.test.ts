@@ -1307,3 +1307,144 @@ it("asks the person present for a new or raised screen approval, never for a low
       .execute(),
   ).toEqual([{ computerAccess: "read" }]);
 });
+
+async function screenAgent(resources: readonly unknown[]) {
+  const connectionId = `con_${randomUUID()}`;
+  await db
+    .insertInto("agentConnections")
+    .values({
+      accessMode: "approval-required",
+      clientFingerprint: null,
+      clientName: "screen-agent",
+      consentVersion: 2,
+      createdAt: new Date(),
+      credential: "oauth",
+      expiresAt: new Date(Date.now() + 86_400_000),
+      grant: jsonValue({ scope: "selected", resources }) as never,
+      id: connectionId,
+      label: "Screen agent",
+      lastUsedAt: null,
+      resource: "https://example.test/mcp",
+      revokedAt: null,
+      connectedAt: new Date(),
+      userId: fixture.userId,
+    })
+    .execute();
+  const read = () =>
+    db
+      .selectFrom("agentConnections")
+      .select(["grant", "grantRevision"])
+      .where("id", "=", connectionId)
+      .executeTakeFirstOrThrow();
+  return read;
+}
+const phoneScreenGrant = (
+  approvalId: string,
+  deviceId: ReturnType<typeof DeviceIdSchema.parse>,
+) => ({
+  kind: "computer-app" as const,
+  approvalId,
+  deviceId,
+  app: { kind: "phone-screen" as const, definitionId: "iphone-screen" as never },
+});
+
+it("refuses to fold a screen-only row set up again while another iPhone is plugged in", async () => {
+  const driver = await mac();
+  // Screen-only row A, of the iPhone whose identity is 1, approved and granted to an agent.
+  const a = await screenAttach(driver, { kind: "new", name: "Phone A screen" }, udidHash(1));
+  const approvalA = await approveScreen(a.deviceId);
+  const grantOfA = phoneScreenGrant(approvalA, a.deviceId);
+  const readGrant = await screenAgent([grantOfA]);
+  // The iPhone app B, whose screen (identity 2) is set up on its own row.
+  const b = await iphoneApp("Phone B");
+  await screenAttach(driver, { kind: "phone", deviceId: b }, udidHash(2));
+  // "Set up again" on A with B plugged in: B is chosen by identity, but A is not B.
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: driver.runnerId,
+      driverConnectionGeneration: driver.generation,
+      negotiatedScreenDrivers: 1,
+      idempotencyKey: randomUUID(),
+      identityHash: udidHash(2),
+      target: { kind: "existing", deviceId: a.deviceId, expectedGeneration: a.generation },
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  // Both phones, A's approval and the agent's grant of it stay as they were.
+  expect((await store.getDevice(a.deviceId))?.removedAt).toBeNull();
+  expect((await store.getDevice(b))?.removedAt).toBeNull();
+  expect(
+    await db
+      .selectFrom("integrationConnections")
+      .select(["deviceId", "status"])
+      .where("id", "=", approvalA)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ deviceId: a.deviceId, status: "connected" });
+  expect(await readGrant()).toEqual({
+    grant: { scope: "selected", resources: [grantOfA] },
+    grantRevision: 1,
+  });
+});
+
+it("a fold never lets a grant reach more of the iPhone's screen than the folded approval gave", async () => {
+  const driver = await mac();
+  const fold = async (
+    n: number,
+    from: { access: "read" | "read-write"; blocked?: boolean },
+    into: "read" | "read-write",
+  ) => {
+    // The iPhone's own row with a screen set up by an older Mac app (no identity) and approved.
+    const phone = await iphoneApp(`Phone ${n}`);
+    await screenAttach(driver, { kind: "phone", deviceId: phone });
+    const intoApproval = await approveScreen(phone);
+    await db
+      .updateTable("integrationConnections")
+      .set({ computerAccess: into })
+      .where("id", "=", intoApproval)
+      .execute();
+    // The same screen set up as its own row, approved there.
+    const screenOnly = await screenAttach(
+      driver,
+      { kind: "new", name: `Screen ${n}` },
+      udidHash(n),
+    );
+    const fromApproval = await approveScreen(screenOnly.deviceId);
+    await db
+      .updateTable("integrationConnections")
+      .set({
+        computerAccess: from.access,
+        ...(from.blocked ? { computerBlockedAt: new Date(), status: "paused" as const } : {}),
+      })
+      .where("id", "=", fromApproval)
+      .execute();
+    const readGrant = await screenAgent([phoneScreenGrant(fromApproval, screenOnly.deviceId)]);
+    expect(await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(n))).toEqual({
+      deviceId: phone,
+      generation: 2,
+      mergedDeviceIds: [screenOnly.deviceId],
+    });
+    return { readGrant, phone, intoApproval };
+  };
+  // Seeing only, onto a phone approval that allows input: the agent asks again.
+  const widened = await fold(3, { access: "read" }, "read-write");
+  expect(await widened.readGrant()).toEqual({
+    grant: { scope: "selected", resources: [] },
+    grantRevision: 2,
+  });
+  // A blocked approval gave nothing; it never becomes a usable one.
+  const blocked = await fold(4, { access: "read-write", blocked: true }, "read");
+  expect(await blocked.readGrant()).toEqual({
+    grant: { scope: "selected", resources: [] },
+    grantRevision: 2,
+  });
+  // Input onto seeing only narrows: the grant follows the screen.
+  const narrowed = await fold(5, { access: "read-write" }, "read");
+  expect(await narrowed.readGrant()).toEqual({
+    grant: {
+      scope: "selected",
+      resources: [phoneScreenGrant(narrowed.intoApproval, narrowed.phone)],
+    },
+    grantRevision: 2,
+  });
+});

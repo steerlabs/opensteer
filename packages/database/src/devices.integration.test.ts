@@ -12,7 +12,7 @@ import {
   createDeviceSessionBindingSignature,
 } from "@opensteer/runner-auth";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { type Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDatabase } from "./connection.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
@@ -22,7 +22,10 @@ import type { DatabaseSchema } from "./schema.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
-import { readMachineResourceKeys } from "./device-inventory-store.js";
+import {
+  readMachineResourceKeys,
+  upsertSelfDeviceInTransaction,
+} from "./device-inventory-store.js";
 
 let clone: TestDatabase;
 let db: Kysely<DatabaseSchema>;
@@ -608,6 +611,26 @@ it.each(["cancel", "redeem"] as const)(
     else expect(runner?.revokedAt).toBeInstanceOf(Date);
   },
 );
+
+it("a main computer's handshake holds its policy to what a main computer's must", async () => {
+  const deviceId = DeviceIdSchema.parse(fixture.runnerId);
+  // As a computer promoted from a device might have stored it before this rule.
+  await db
+    .updateTable("devices")
+    .set({
+      accessPolicy: sql`access_policy || '{"use": false, "browser": false, "agents": false, "apps": false}'::jsonb`,
+    })
+    .where("id", "=", deviceId)
+    .execute();
+  const before = await policy(fixture.runnerId);
+  await upsertSelfDeviceInTransaction(db, fixture.runnerId);
+  const after = await policy(fixture.runnerId);
+  expect(after.accessPolicy).toMatchObject({ use: true, browser: true, agents: true, apps: false });
+  expect(after.accessPolicyRevision).toBe(before.accessPolicyRevision + 1);
+  // A handshake that changes nothing leaves the revision where it is.
+  await upsertSelfDeviceInTransaction(db, fixture.runnerId);
+  expect((await policy(fixture.runnerId)).accessPolicyRevision).toBe(after.accessPolicyRevision);
+});
 
 it("keeps Home Browser fixed while allowing its Apps switch to change", async () => {
   const home = await policy(fixture.runnerId);

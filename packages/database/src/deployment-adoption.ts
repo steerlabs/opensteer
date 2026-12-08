@@ -9,6 +9,7 @@ import {
   type RunnerId,
   type TriggerId,
 } from "@opensteer/core";
+import { mainComputerPolicyFixed, type MachineAccessPolicy } from "@opensteer/protocol";
 import { TriggerSourceSchema } from "@opensteer/triggers";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { settleOrphanedAgentOperations } from "./agent-session-store.js";
@@ -1065,6 +1066,14 @@ async function rebindMainComputer(
         ownerKind: to.ownerKind,
         ownerUserId: to.ownerUserId,
         kind: classifySelfDevice({ ...runner, ...to }).kind,
+        // The computer made main holds a main computer's policy from now on, as a change the
+        // person's clients are told of; the one stepping down keeps what it had.
+        ...(to.kind === "main"
+          ? {
+              accessPolicy: sql<MachineAccessPolicy>`devices.access_policy || ${JSON.stringify(mainComputerPolicyFixed)}::jsonb`,
+              accessPolicyRevision: sql<number>`devices.access_policy_revision + 1`,
+            }
+          : {}),
         updatedAt: now,
       })
       .where("id", "in", (eb) =>

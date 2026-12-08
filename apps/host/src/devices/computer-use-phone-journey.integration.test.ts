@@ -486,6 +486,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const { fakePhone, phoneId } = phoneOf(world);
     fakePhone.state = "unavailable";
     await fakePhone.attach();
+    // A task lists a phone's apps only while agents may use it.
+    await sql`update devices set access_policy = access_policy || '{"use": true, "apps": true}'::jsonb
+      where id = ${phoneId}`.execute(database);
     const run = await world.startRun("List phone apps");
     const gateway = await world.gateway(run);
     const result = json(

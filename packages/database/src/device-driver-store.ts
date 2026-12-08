@@ -238,7 +238,7 @@ async function foldScreenPhoneInTransaction(
     .execute();
   const screens = await transaction
     .selectFrom("integrationConnections")
-    .select(["id", "deviceId"])
+    .select(["id", "deviceId", "status", "computerBlockedAt", "computerAccess"])
     .where("connectionKind", "=", "computer")
     .where("status", "!=", "revoked")
     .where("integrationDefinitionId", "=", "iphone-screen")
@@ -254,9 +254,17 @@ async function foldScreenPhoneInTransaction(
       .set({ deviceId: input.into, updatedAt: now })
       .where("id", "=", moved.id)
       .execute();
-  // A connected agent's grant of that screen follows it, as the screen it named, nothing more.
+  // A connected agent's grant of that screen follows it, as the screen it named, nothing more. A
+  // `computer-app` grant carries no level of its own: the approval it names is its ceiling. So it
+  // moves onto the phone's own approval only when that gives no more than the folded one gave
+  // (a blocked or paused approval gave nothing); otherwise it is dropped and the agent asks again.
   if (moved)
-    await moveScreenGrantsInTransaction(transaction, input, moved.id, kept?.id ?? moved.id);
+    await moveScreenGrantsInTransaction(
+      transaction,
+      input,
+      moved.id,
+      !kept || screenCeilingRank(kept) <= screenCeilingRank(moved) ? (kept?.id ?? moved.id) : null,
+    );
   const revoked = await revokeComputerConnectionsInTransaction(transaction, {
     deviceId: input.from,
   });
@@ -275,6 +283,16 @@ async function foldScreenPhoneInTransaction(
     resolvedAt: now,
   });
   return revoked;
+}
+
+/** What a screen approval lets a grant of it do now: nothing (blocked, paused), read, or input. */
+function screenCeilingRank(approval: {
+  readonly status: string;
+  readonly computerBlockedAt: Date | null;
+  readonly computerAccess: "read" | "read-write" | null;
+}): number {
+  if (approval.status !== "connected" || approval.computerBlockedAt !== null) return 0;
+  return approval.computerAccess === "read-write" ? 2 : approval.computerAccess === "read" ? 1 : 0;
 }
 
 /**
@@ -306,13 +324,14 @@ async function lockScreenGrantHoldersInTransaction(
 /**
  * Each grant of the folded row's screen approval (`approvalId` on `from`) now names the same screen
  * on the iPhone's row (`intoApprovalId` on `into`): the same app, the same scope, so the person
- * does not grant it again. A grant of anything else is left as it was.
+ * does not grant it again. With `intoApprovalId` null the entry is dropped instead (the phone's
+ * approval would give more). A grant of anything else is left as it was.
  */
 async function moveScreenGrantsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: { readonly from: DeviceId; readonly into: DeviceId; readonly ownerId: UserId },
   approvalId: string,
-  intoApprovalId: string,
+  intoApprovalId: string | null,
 ): Promise<void> {
   const holders = await transaction
     .selectFrom("agentConnections")
@@ -324,15 +343,17 @@ async function moveScreenGrantsInTransaction(
   for (const holder of holders) {
     if (holder.grant.scope !== "selected") continue;
     let changed = false;
-    const resources = holder.grant.resources.map((resource) => {
+    const resources = holder.grant.resources.flatMap((resource) => {
       if (
         resource.kind !== "computer-app" ||
         resource.deviceId !== input.from ||
         resource.approvalId !== approvalId
       )
-        return resource;
+        return [resource];
       changed = true;
-      return { ...resource, approvalId: intoApprovalId, deviceId: input.into };
+      return intoApprovalId === null
+        ? []
+        : [{ ...resource, approvalId: intoApprovalId, deviceId: input.into }];
     });
     if (!changed) continue;
     const grant = {
@@ -531,10 +552,19 @@ export async function attachIphoneScreen(
                 selfSlot: "any",
               })
           : undefined;
-        // A screen-only row of this iPhone is folded only while it still is one.
+        // A screen-only row of this iPhone is folded only while it still is one, and only when it
+        // is this iPhone: a row whose stored identity is another phone's (the person chose "Set up
+        // again" on it with a different iPhone plugged in) is never removed or its approvals moved.
         const fold: DeviceId[] = [];
-        for (const id of join.fold)
-          fold.push((await requireScreenPhone(transaction, id, input.userId, deploymentId)).id);
+        for (const id of join.fold) {
+          const row = await requireScreenPhone(transaction, id, input.userId, deploymentId);
+          if (row.screenIdentityHash !== null && row.screenIdentityHash !== input.identityHash)
+            throw new OpensteerError({
+              code: "conflict",
+              message: `A different iPhone is connected. Plug in ${row.name} to set up its screen.`,
+            });
+          fold.push(row.id);
+        }
         const slots = await transaction
           .selectFrom("deviceDrivers")
           .selectAll()

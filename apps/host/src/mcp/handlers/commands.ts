@@ -416,6 +416,12 @@ export class CommandTools {
           grantedDeviceApprovals(this.#database, owner, lineageGrant),
         );
         const shown = lentDevice(lent);
+        // A Mac named in a phone's screen is told only when it is itself one of these devices.
+        const lentRunners = new Set(
+          machines.flatMap(({ id, selfRunnerId }) =>
+            selfRunnerId && shown(id) ? [selfRunnerId] : [],
+          ),
+        );
         return {
           area: input.area,
           view: {
@@ -432,6 +438,7 @@ export class CommandTools {
                       "read",
                     ),
                     canRunTasks: takesTasks(machine.selfRunnerId ?? machine.id),
+                    lentRunner: (runnerId) => lentRunners.has(runnerId),
                   },
                 ),
               ),
