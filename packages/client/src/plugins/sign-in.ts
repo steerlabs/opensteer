@@ -90,7 +90,7 @@ export function pluginSignInChoices(
     const setup = entry.setup;
     if (setup.kind !== "oauth2" || setup.grant !== "authorization_code") continue;
     if (setup.oneClickUnavailable === "account-not-linked")
-      oneClickUnavailable = "One-click sign-in needs a linked Opensteer account.";
+      oneClickUnavailable = "One-click sign-in needs you signed in to your Opensteer account.";
     else if (setup.oneClickUnavailable === "no-provider-app")
       oneClickUnavailable = `Opensteer has no sign-in app for ${providerName}.`;
     const scopes = strings(setup.scopes);
@@ -307,7 +307,7 @@ export function pluginSignInRefusal(
     return {
       kind: "account-link-required",
       message:
-        "This computer must be linked to an Opensteer account before you can sign in from here.",
+        "Sign in to your Opensteer account on the main computer before you sign in from here.",
     };
   if (reason === "plugin-consent-changed")
     return {

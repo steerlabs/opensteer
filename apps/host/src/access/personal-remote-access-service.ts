@@ -355,7 +355,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (isNetworkedPersonalAuthority(this.#authority))
       throw new OpensteerError({
         code: "not_found",
-        message: "Remote access is for a Home on a Mac; this Home is reached at its own address",
+        message: "This Opensteer is reached at its own address",
       });
     await requirePersonalAdministrator(this.#database, caller.session);
     const request = ConfigurePersonalRemoteAccessRequestSchema.parse(input);
@@ -382,7 +382,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Link an Opensteer Account before enabling Connect",
+          message: "Sign in to your Opensteer account first.",
         });
       }
       const unchanged =
@@ -576,11 +576,14 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!this.#grantVerifier || challenge.account.issuer !== this.#grantVerifier.issuer) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Account-link issuer does not match this Personal Host",
+        message: "That Opensteer account can’t hold this Opensteer.",
       });
     }
     if (!constantTimeJsonEqual(challenge.authorityEnvelope.document, this.#authority)) {
-      throw new OpensteerError({ code: "forbidden", message: "Account-link authority mismatch" });
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "That sign-in is for a different Opensteer.",
+      });
     }
     const issuedAt = this.#now();
     await this.purgeExpiredAccountLinkKeys();
@@ -599,7 +602,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (linked) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Personal Host already holds an Opensteer Account link",
+          message: "Opensteer is already in an Opensteer account.",
         });
       }
       await requestSettlementActor(transaction, caller.session.user.id, caller.session.id);
@@ -654,7 +657,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!grantVerifier)
       throw new OpensteerError({
         code: "not_found",
-        message: "Personal Account linking is unavailable",
+        message: "Adding Opensteer to an account isn’t available here.",
       });
     await this.purgeExpiredAccountLinkKeys();
     // Reading and decrypting does not consume the key. JWKS can require a network
@@ -695,7 +698,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       } catch {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account-link sealed completion is invalid",
+          message: "Adding Opensteer to your account didn’t finish. Try again.",
         });
       }
       let claims;
@@ -706,7 +709,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       } catch {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account-link completion grant is invalid or expired",
+          message: "Adding Opensteer to your account took too long. Try again.",
           reason: "personal-account-link-grant-expired",
         });
       }
@@ -720,7 +723,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account-link completion binding is invalid or expired",
+          message: "Adding Opensteer to your account took too long. Try again.",
         });
       }
       completion = { payload, claims };
@@ -805,7 +808,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!stored)
         throw new OpensteerError({
           code: "not_found",
-          message: "Personal Account link was not found",
+          message: "Opensteer isn’t in an Opensteer account.",
         });
       return this.#admitAccountOperation(transaction, stored, { kind: "activate" });
     });
@@ -911,7 +914,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!this.#grantVerifier) {
       throw new OpensteerError({
         code: "not_found",
-        message: "Personal Account sessions are unavailable",
+        message: "Signing in with an Opensteer account isn’t available here.",
       });
     }
     const claims = AccountHostSessionGrantClaimsSchema.parse(
@@ -927,7 +930,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     ) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Account Host session grant purpose or surface is invalid",
+        message: "That sign-in can’t be used here. Sign in again.",
       });
     }
     if (
@@ -936,7 +939,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     ) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Account session exchange must use the signed Connect route",
+        message: "Open Opensteer at its usual address, then sign in again.",
       });
     }
     const now = this.#now();
@@ -967,7 +970,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
           personalHostAccessRouteEnvelopeSha256(currentRoute) ||
         (input.expectedRoute && !constantTimeJsonEqual(currentRoute, input.expectedRoute))
       ) {
-        throw new OpensteerError({ code: "forbidden", message: "Connect route changed" });
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Opensteer’s address changed. Try again.",
+        });
       }
       const linked = await transaction
         .selectFrom("personalRemoteAccountLink")
@@ -983,7 +989,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account is not linked to this Host",
+          message: "Your Opensteer account doesn’t hold this Opensteer.",
         });
       }
       await transaction
@@ -1073,7 +1079,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!linked) {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Connect projection requires a linked Opensteer Account",
+          message: "Sign in to your Opensteer account first.",
         });
       }
       // Publishing Connect as on is the step of the person's Connect (or rotate) operation;
@@ -1090,13 +1096,13 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (request.state === "disabled" && status.mode === "connect") {
         throw new OpensteerError({
           code: "conflict",
-          message: "Disable the Connect route before publishing Connect as disabled",
+          message: "Disconnect Opensteer first.",
         });
       }
       if (request.state !== "disabled" && (status.mode !== "connect" || !status.route)) {
         throw new OpensteerError({
           code: "conflict",
-          message: "A signed Connect route is required",
+          message: "Opensteer’s address isn’t ready yet. Try again.",
         });
       }
       if (
@@ -1105,7 +1111,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "conflict",
-          message: "The Personal Connect route changed before it could be published",
+          message: "Opensteer’s address changed before it could be saved. Try again.",
         });
       }
       // Publishing Connect as off takes Remote access away only: it needs no operation (the Mac
@@ -1187,7 +1193,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       throw new OpensteerError({
         code: "conflict",
         message:
-          "This computer is now linked to another Opensteer Account. Check your name, then try again.",
+          "This computer is now in another Opensteer account. Check your name, then try again.",
       });
     return { account: link.account, ...(await link.client.updateOwnerProfile(request)) };
   }
@@ -1233,7 +1239,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (request.hostInstanceId !== this.#authority.hostInstanceId) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Personal Host authority changed before Connect could be revoked",
+        message: "Opensteer changed before it could disconnect. Try again.",
       });
     }
     const admitted = await this.#database.transaction().execute(async (transaction) => {
@@ -1249,7 +1255,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!linked) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Link an Opensteer Account before revoking Connect",
+          message: "Sign in to your Opensteer account first.",
         });
       }
       // Revoking the Connect resource takes Remote access away only: no operation is needed, and
@@ -1281,7 +1287,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!link || link.accountOperation?.kind === "unlink")
       throw new OpensteerError({
         code: "conflict",
-        message: "Link an Opensteer Account before enabling Connect",
+        message: "Sign in to your Opensteer account first.",
       });
     // A Connect credential is the step of the person's Connect, rotate, or repair operation,
     // or a self-heal reconnect of an already-committed Connect route (which widens nothing).
@@ -1308,7 +1314,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (admission.committedOrigin === null) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Connect route changed unexpectedly while reconnecting.",
+          message: "Opensteer’s address changed while reconnecting. Try again.",
         });
       }
       const sameOrigin = credential.routeOrigin === admission.committedOrigin;
@@ -1317,7 +1323,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!sameOrigin && !rehomeFromCommitted) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Connect route changed unexpectedly while reconnecting.",
+          message: "Opensteer’s address changed while reconnecting. Try again.",
         });
       }
       if (rehomeFromCommitted && !sameOrigin) {
@@ -1351,7 +1357,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
             metadata: JSON.stringify({
               repair: true,
               by: admission.via === "operation" ? "person" : "app-reconnect",
-              detail: "Opensteer reconnected Remote access",
+              detail: "Opensteer reconnected",
               rehomed:
                 admission.committedOrigin !== null &&
                 credential.routeOrigin !== admission.committedOrigin,
@@ -1367,7 +1373,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!this.#grantVerifier || link.issuer !== this.#grantVerifier.issuer) {
       throw new OpensteerError({
         code: "not_found",
-        message: "Opensteer Account isn’t available for this deployment.",
+        message: "Opensteer accounts aren’t available here.",
       });
     }
     return new AccountDirectoryClient({
@@ -1576,7 +1582,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (staleProjection)
       throw new OpensteerError({
         code: "conflict",
-        message: "The Personal Connect route changed while it was being published",
+        message: "Opensteer’s address changed while it was being saved. Try again.",
       });
     return result;
   }
@@ -1608,7 +1614,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         throw new OpensteerError({
           cause: error,
           code: "conflict",
-          message: "The Opensteer Account link expired before it was activated",
+          message: "Adding Opensteer to your account took too long. Try again.",
           reason: "personal-account-link-reservation-expired",
         });
       }
@@ -1616,7 +1622,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         throw new OpensteerError({
           cause: error,
           code: "conflict",
-          message: "The Opensteer Account link was cancelled",
+          message: "Adding Opensteer to your account was cancelled.",
           reason: "personal-account-link-cancelled",
         });
       }
@@ -1624,7 +1630,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         throw new OpensteerError({
           cause: error,
           code: "not_found",
-          message: "Opensteer Account holds no link for this Personal Host",
+          message: "Your Opensteer account doesn’t list this Opensteer.",
           reason: "personal-account-link-not-found",
         });
       }
@@ -1684,7 +1690,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (state.mode !== kind || state.routeOrigin === null) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Personal access route is stale or invalid",
+        message: "Opensteer’s address changed. Try again.",
       });
     }
     const current = this.#signedRoute(state).document;
@@ -1692,7 +1698,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!constantTimeJsonEqual(current, parsed)) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Personal access route is stale or invalid",
+        message: "Opensteer’s address changed. Try again.",
       });
     }
   }
@@ -1701,8 +1707,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
 function expiredAccountCompletion(): OpensteerError {
   return new OpensteerError({
     code: "forbidden",
-    message:
-      "Account-link completion has expired or was already consumed. Start Account linking again.",
+    message: "Adding Opensteer to your account took too long. Try again.",
   });
 }
 
@@ -1734,7 +1739,7 @@ async function linkEnded(
 function accountLinkChanged(): OpensteerError {
   return new OpensteerError({
     code: "conflict",
-    message: "Personal Account link changed while its Account operation was running",
+    message: "Your account changed while this was running. Try again.",
   });
 }
 
@@ -1748,7 +1753,7 @@ function assertStoredAccountLinkConsume(
   ) {
     throw new OpensteerError({
       code: "conflict",
-      message: "Personal Host is linked to another Account",
+      message: "Opensteer belongs to a different Opensteer account.",
     });
   }
 }
@@ -1812,7 +1817,7 @@ export async function requireRemoteAccessOperation(
       if (access.mode !== "connect" || access.routeOrigin === null) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Remote access changes only as part of a change you asked for in Opensteer.",
+          message: "This changes only as part of a change you asked for in Opensteer.",
         });
       }
       return { via: "operation", action: "repair", committedOrigin: access.routeOrigin };
@@ -1831,7 +1836,7 @@ export async function requireRemoteAccessOperation(
   }
   throw new OpensteerError({
     code: "conflict",
-    message: "Remote access changes only as part of a change you asked for in Opensteer.",
+    message: "This changes only as part of a change you asked for in Opensteer.",
   });
 }
 
@@ -1917,7 +1922,7 @@ async function requireConnectDisabled(transaction: Transaction<DatabaseSchema>):
   if (state.mode === "connect") {
     throw new OpensteerError({
       code: "conflict",
-      message: "Disable the Connect route before unlinking the Opensteer Account",
+      message: "Disconnect Opensteer before removing it from its account.",
     });
   }
 }

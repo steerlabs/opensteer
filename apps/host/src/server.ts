@@ -2968,7 +2968,7 @@ export async function createHostServer(
         if (!administration)
           throw new OpensteerError({
             code: "not_found",
-            message: "Personal remote access is unavailable",
+            message: "This isn’t available on this Opensteer",
           });
         const operation = await administration.request(
           session,
@@ -3286,7 +3286,7 @@ export async function createHostServer(
       if (!service)
         throw new OpensteerError({
           code: "not_found",
-          message: "Personal remote access is unavailable",
+          message: "This isn’t available on this Opensteer",
         });
       return rpcSuccess(await service.administration.status(context.session!));
     },

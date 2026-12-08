@@ -3316,7 +3316,7 @@ integration("Host vertical slice", () => {
     });
     expect(connectRefused.status).toBe(409);
     expect(await connectRefused.json()).toMatchObject({
-      error: { message: "Link an Opensteer Account before enabling Connect" },
+      error: { message: "Sign in to your Opensteer account first." },
     });
     const projectionRefused = await fetch(
       `${origin}/v1/personal-remote-access/connect-projection`,

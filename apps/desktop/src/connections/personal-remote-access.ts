@@ -322,9 +322,7 @@ export class DesktopPersonalRemoteAccessService {
     current: PersonalRemoteAccessStatus,
   ): Promise<DesktopPersonalRemoteAccessStatus> {
     if (current.accountLink?.state !== "active")
-      throw new Error(
-        "Link an Opensteer account from the device signing in before turning on Remote access.",
-      );
+      throw new Error("Sign in to your Opensteer account first.");
     return this.#enableConnect(runtime);
   }
 
@@ -337,7 +335,7 @@ export class DesktopPersonalRemoteAccessService {
     }
     this.#set(fromHost(runtime, await this.#host.status(), "linking-account", null, true));
     if ((await this.#host.status()).accountLink?.state !== "active")
-      throw new Error("Link an Opensteer account before turning on Remote access.");
+      throw new Error("Sign in to your Opensteer account first.");
     const current = await this.#host.status();
     if (current.mode === "private") await this.#host.disableConnect();
     this.#set(fromHost(runtime, await this.#host.status(), "provisioning", null, true));
@@ -352,7 +350,7 @@ export class DesktopPersonalRemoteAccessService {
 
   async #requireRuntime(): Promise<PersonalHostRuntimeRecord> {
     const runtime = await this.#runtime.current();
-    if (!runtime) throw new Error("Start This Computer before configuring remote access.");
+    if (!runtime) throw new Error("Opensteer isn’t running on this Mac yet.");
     return PersonalHostRuntimeRecordSchema.parse(runtime);
   }
 

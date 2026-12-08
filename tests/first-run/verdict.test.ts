@@ -41,7 +41,7 @@ describe("the first-run journey's verdict", () => {
 
   it("says the Mac app's own sentence for a missing helper, word for word", () => {
     expect(helperMissingSentence).toBe(
-      "Remote access can’t start because part of Opensteer is missing or damaged on this Mac. Reinstall Opensteer, then turn it on again.",
+      "Opensteer can’t connect because part of it is missing or damaged on this Mac. Reinstall Opensteer, then sign in again.",
     );
   });
 

@@ -958,7 +958,7 @@ export class IdentityService {
     ) {
       throw new OpensteerError({
         code: "not_found",
-        message: "Personal remote access is unavailable",
+        message: "This isn’t available on this Opensteer",
       });
     }
     const owner = await transaction

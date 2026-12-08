@@ -1053,7 +1053,7 @@ export async function createHostRuntime(
           // Its hosting Runner and the messaging service beside it never
           // travelled that route.
           disconnectRunners: async () => {
-            await runnerRegistry?.disconnectRouteAdmittedRunners("Remote access was reconfigured");
+            await runnerRegistry?.disconnectRouteAdmittedRunners("Opensteer’s address changed");
             disconnectBrowserSources();
           },
           ...(accountGrantVerifier ? { grantVerifier: accountGrantVerifier } : {}),

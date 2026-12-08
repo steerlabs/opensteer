@@ -872,8 +872,8 @@ export class PersonalAccountLinkReservationLostError extends Error {
   ) {
     super(
       reason === "personal-account-link-cancelled"
-        ? "This Opensteer account link was cancelled. Unlink this Opensteer, then link it again."
-        : "This Opensteer account link expired before it finished. Unlink this Opensteer, then link it again.",
+        ? "Adding Opensteer to your account was cancelled. Remove it from your account, then add it again."
+        : "Adding Opensteer to your account took too long. Remove it from your account, then add it again.",
     );
     this.code = reason;
     this.name = "PersonalAccountLinkReservationLostError";

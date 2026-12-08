@@ -135,7 +135,7 @@ describe("PersonalRemoteAccessService", () => {
   it("issues a Connect credential and publishes Connect as on only as the step of its operation (AD10)", async () => {
     const issuer = "https://accounts.opensteer.test";
     const keys = generateKeyPairSync("ed25519");
-    const refusal = "Remote access changes only as part of a change you asked for in Opensteer.";
+    const refusal = "This changes only as part of a change you asked for in Opensteer.";
     const steps = [
       {
         name: "connect-provision",
@@ -254,7 +254,7 @@ describe("PersonalRemoteAccessService", () => {
         schemaVersion: 2,
         state: "ready",
       }),
-    ).rejects.toThrow("Remote access changes only as part of a change you asked for in Opensteer.");
+    ).rejects.toThrow("This changes only as part of a change you asked for in Opensteer.");
   });
 
   it("self-heals an already-committed Connect route without a fresh operation, tracks live reach, and exposes legacy route aliases", async () => {
@@ -347,7 +347,7 @@ describe("PersonalRemoteAccessService", () => {
         },
         true,
       ),
-    ).rejects.toThrow("Remote access changes only as part of a change you asked for in Opensteer.");
+    ).rejects.toThrow("This changes only as part of a change you asked for in Opensteer.");
 
     // Publishing ready + healthy moves reach to "live" while fresh (<150s).
     await service.publishConnectProjection(ownerSession(), {
@@ -560,7 +560,7 @@ describe("PersonalRemoteAccessService", () => {
       }),
     ).rejects.toMatchObject({
       code: "forbidden",
-      message: "Account-link issuer does not match this Personal Host",
+      message: "That Opensteer account can’t hold this Opensteer.",
     });
 
     await expect(
@@ -788,7 +788,7 @@ describe("PersonalRemoteAccessService", () => {
 
       await expect(service.approveAccountLink(ownerSession(), challenge)).rejects.toMatchObject({
         code: "conflict",
-        message: "Personal Host already holds an Opensteer Account link",
+        message: "Opensteer is already in an Opensteer account.",
       });
 
       await expect(
@@ -851,7 +851,7 @@ describe("PersonalRemoteAccessService", () => {
 
     await expect(service.removeAccountLink(ownerSession())).rejects.toMatchObject({
       code: "conflict",
-      message: "Disable the Connect route before unlinking the Opensteer Account",
+      message: "Disconnect Opensteer before removing it from its account.",
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(fixture.deleteLink).not.toHaveBeenCalled();
@@ -882,7 +882,7 @@ describe("PersonalRemoteAccessService", () => {
 
     await expect(service.removeAccountLink(ownerSession())).rejects.toMatchObject({
       code: "conflict",
-      message: "Disable the Connect route before unlinking the Opensteer Account",
+      message: "Disconnect Opensteer before removing it from its account.",
     });
     expect(fetch).toHaveBeenCalledOnce();
     expect(fixture.deleteLink).not.toHaveBeenCalled();
@@ -1029,7 +1029,7 @@ describe("PersonalRemoteAccessService", () => {
       ),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: "Connect route changed unexpectedly while reconnecting.",
+      message: "Opensteer’s address changed while reconnecting. Try again.",
     });
 
     // An explicit repair must also refuse configure() switching to an unrelated origin.
@@ -1054,7 +1054,7 @@ describe("PersonalRemoteAccessService", () => {
       }),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: "Remote access changes only as part of a change you asked for in Opensteer.",
+      message: "This changes only as part of a change you asked for in Opensteer.",
     });
 
     // When the Account lists the committed origin as legacy, repair accepts the rehome and persists
@@ -1108,7 +1108,7 @@ describe("PersonalRemoteAccessService", () => {
       }),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: "Remote access changes only as part of a change you asked for in Opensteer.",
+      message: "This changes only as part of a change you asked for in Opensteer.",
     });
     await expect(
       restartedService.configure(ownerSession(), {

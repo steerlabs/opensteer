@@ -41,7 +41,7 @@ describe("DesktopPersonalRemoteAccessService", () => {
     await expect(turningOn).rejects.toBe(missing);
     const said = await turningOn.catch((error: unknown) => remoteAccessFailureDetail(error));
     expect(said).toBe(
-      "Remote access can’t start because part of Opensteer is missing or damaged on this Mac. Reinstall Opensteer, then turn it on again.",
+      "Opensteer can’t connect because part of it is missing or damaged on this Mac. Reinstall Opensteer, then sign in again.",
     );
     expect(said).not.toMatch(/ENOENT|release\.json|\//u);
   });
@@ -79,7 +79,7 @@ describe("DesktopPersonalRemoteAccessService", () => {
     fixture.host.accountLinked = false;
     await expect(
       fixture.service.configure({ mode: "connect", privateOrigin: null }),
-    ).rejects.toThrow("device signing in");
+    ).rejects.toThrow("Sign in to your Opensteer account first.");
     expect(fixture.events).toEqual([]);
   });
 
