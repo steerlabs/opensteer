@@ -422,6 +422,30 @@ describe("dispatchCommand", () => {
     expect(settled).toEqual(["unknown"]);
   });
 
+  it("counts an agent's command for the seal from before its admission until its answer", async () => {
+    const { registry } = spyRegistry();
+    const steps: string[] = [];
+    const door = {
+      registry,
+      admit: async () => {
+        steps.push("admit");
+        return { answer: "ask" as const, face: 0, execution: standInExecution };
+      },
+      scope: signedIn,
+      secretDigestKey,
+      counted: async <T>(apply: () => Promise<T>) => {
+        steps.push("counted");
+        try {
+          return await apply();
+        } finally {
+          steps.push("released");
+        }
+      },
+    };
+    await dispatchCommand(run("full-access"), sample("thread.rename"), door);
+    expect(steps).toEqual(["counted", "admit", "released"]);
+  });
+
   it("reads a folder install under a connection's grant like a kind the schema does not know (rule 5)", async () => {
     const { registry } = spyRegistry();
     const asked = async () => ({ answer: "ask" as const, face: 0, execution: standInExecution });

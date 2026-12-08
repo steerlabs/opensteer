@@ -72,6 +72,24 @@ describe("SealedHomeCommands", () => {
     expect(open.steps).toEqual(["apply:thread.rename", "apply:connection.revoke"]);
   });
 
+  it("counts an agent's command from before its admission until it finishes, refused or not", async () => {
+    const { rule } = await harness(false);
+    let during = -1;
+    await expect(
+      rule.count(async () => {
+        during = rule.running();
+        return "done";
+      }),
+    ).resolves.toBe("done");
+    expect(during).toBe(1);
+    await expect(
+      rule.count(async () => {
+        throw new Error("refused at the door");
+      }),
+    ).rejects.toThrow("refused at the door");
+    expect(rule.running()).toBe(0);
+  });
+
   it("holds the seal's drain until a change that passed the rule before the seal finishes", async () => {
     const state = new MemoryMainComputerState();
     await state.ensure();

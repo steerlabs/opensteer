@@ -99,6 +99,12 @@ export interface CommandDoor {
 }
 /** The door as an agent meets it: the same registry, and the one admission. */
 export interface AgentCommandDoor extends CommandDoor {
+  /**
+   * Counts this command as running from before its admission until it finishes
+   * (`SealedHomeCommands.count`), so a seal for a move waits for it and its change is in the
+   * snapshot.
+   */
+  readonly counted?: <T>(apply: () => Promise<T>) => Promise<T>;
   /** Private Host HMAC key (derived from credentialKey) for secret-field idempotency digests. */
   readonly secretDigestKey: Buffer;
   readonly admit: (
@@ -271,7 +277,19 @@ export async function dispatchCommand(
         .join("; ")}`.slice(0, 1_000),
     });
   }
-  command = parsed.data as HostApiCommand;
+  const admitted = parsed.data as HostApiCommand;
+  const act = () => dispatchAdmittedAgentCommand(door, actor, admitted, row, holder);
+  return door.counted ? door.counted(act) : act();
+}
+
+/** From the one admission to the answer: what the seal for a move waits for (`counted`). */
+async function dispatchAdmittedAgentCommand(
+  door: AgentCommandDoor,
+  actor: AgentCaller,
+  command: HostApiCommand,
+  row: CommandRow,
+  holder: CommandHolder,
+): Promise<AgentCommandOutcome> {
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
   const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;

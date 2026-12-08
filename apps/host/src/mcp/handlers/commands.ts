@@ -44,6 +44,7 @@ import {
   agentRunsNow,
   commandVariants,
   dispatchCommand,
+  type AgentCommandDoor,
   type AgentCommandOutcome,
   type CommandAuthority,
 } from "../../commands/dispatch.js";
@@ -75,6 +76,7 @@ export class CommandTools {
   readonly #administration: AdministrationToolHandlers;
   readonly #reads: () => Readonly<Record<string, unknown>> | undefined;
   readonly #secretDigestKey: Buffer;
+  readonly #counted: AgentCommandDoor["counted"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
     readonly reads?: () => Readonly<Record<string, unknown>> | undefined;
@@ -84,6 +86,8 @@ export class CommandTools {
     readonly sessions?: unknown;
     readonly administration: AdministrationToolHandlers;
     readonly secretDigestKey: Buffer;
+    /** Counts an agent's command for the seal's drain (`SealedHomeCommands.count`). */
+    readonly counted?: AgentCommandDoor["counted"];
   }) {
     this.#database = options.database;
     this.#registry = options.registry;
@@ -91,6 +95,7 @@ export class CommandTools {
     this.#administration = options.administration;
     this.#reads = options.reads ?? (() => undefined);
     this.#secretDigestKey = options.secretDigestKey;
+    this.#counted = options.counted;
   }
 
   /** What this caller holds, and how the Home answers each: from the rule, cut to the caller. */
@@ -308,6 +313,7 @@ export class CommandTools {
       database: this.#database,
       registry,
       secretDigestKey: this.#secretDigestKey,
+      ...(this.#counted ? { counted: this.#counted } : {}),
       ...(taskId ? { taskId } : {}),
       ...(requests
         ? {
@@ -644,6 +650,7 @@ export class CommandTools {
       database: this.#database,
       registry,
       secretDigestKey: this.#secretDigestKey,
+      ...(this.#counted ? { counted: this.#counted } : {}),
       ...(requests
         ? {
             propose: async (agent, command, ask, face) =>

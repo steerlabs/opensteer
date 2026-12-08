@@ -4271,9 +4271,19 @@ export async function createHostRuntime(
     });
     agentSessionsLate = agentSessions;
     onSessionRequestClosed = (requestId) => agentSessions.requestClosed(requestId);
+    // The person's changes while sealed for a move: refused, or ending the move when they only
+    // take authority away. The seal waits for the ones already running, an agent's included.
+    const sealedHome = new SealedHomeCommands({
+      read: () => readMainComputer(database),
+      stopMove: async () => {
+        await mainComputerChange?.stopForNarrowing();
+      },
+    });
+    const countedForSeal = <T>(apply: () => Promise<T>): Promise<T> => sealedHome.count(apply);
     const triggerTools = new TriggerToolHandlers(triggers, store, {
       requests: () => commandRequestsForTools,
       secretDigestKey: commandSecretDigestKey,
+      counted: countedForSeal,
     });
     const requestHold = new RequestHold({
       store,
@@ -4308,6 +4318,7 @@ export async function createHostRuntime(
           sessions: agentSessions,
           administration,
           secretDigestKey: commandSecretDigestKey,
+          counted: countedForSeal,
         }),
         plugins: pluginTools,
         localServers: localServerRegistry,
@@ -4517,14 +4528,6 @@ export async function createHostRuntime(
     await commandRequestStore.recoverRunning();
     // A command that was acting outside the database when the Home stopped may have happened.
     await recoverCommandAttempts(store.database);
-    // The person's changes while sealed for a move: refused, or ending the move when they only
-    // take authority away. The seal waits for the ones already running.
-    const sealedHome = new SealedHomeCommands({
-      read: () => readMainComputer(database),
-      stopMove: async () => {
-        await mainComputerChange?.stopForNarrowing();
-      },
-    });
     const app = await createHostServer(
       {
         superseded: () => leaseKeeper?.superseded === true,

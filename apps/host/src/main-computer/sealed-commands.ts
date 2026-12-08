@@ -46,6 +46,20 @@ export class SealedHomeCommands {
     return this.#running;
   }
 
+  /**
+   * An agent's command, counted from before the door reads the seal until it finishes. The door
+   * itself refuses it while this Home is held (`agentCommandAdmission`); counting it is what makes
+   * the seal wait for one admitted a moment earlier.
+   */
+  async count<T>(apply: () => Promise<T>): Promise<T> {
+    this.#running += 1;
+    try {
+      return await apply();
+    } finally {
+      this.#running -= 1;
+    }
+  }
+
   async run<T>(command: HostApiCommand, apply: () => Promise<T>): Promise<T> {
     this.#running += 1;
     try {

@@ -80,6 +80,8 @@ export interface TriggerToolHandlerOptions {
   readonly database?: Kysely<DatabaseSchema>;
   readonly requests?: () => CommandRequestService | undefined;
   readonly secretDigestKey?: Buffer;
+  /** Counts an agent's command for the seal's drain (`SealedHomeCommands.count`). */
+  readonly counted?: AgentCommandDoor["counted"];
   /** Unit-test seam when no PostgreSQL database is wired. */
   readonly door?: (caller: AgentCaller, registry: CommandRegistry) => AgentCommandDoor;
 }
@@ -100,6 +102,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
   readonly #database: Kysely<DatabaseSchema> | undefined;
   readonly #requests: () => CommandRequestService | undefined;
   readonly #secretDigestKey: Buffer | undefined;
+  readonly #counted: AgentCommandDoor["counted"];
   readonly #customDoor: TriggerToolHandlerOptions["door"];
 
   constructor(
@@ -112,6 +115,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
     this.#database = options?.database ?? lineage.database;
     this.#requests = options?.requests ?? (() => undefined);
     this.#secretDigestKey = options?.secretDigestKey;
+    this.#counted = options?.counted;
     this.#customDoor = options?.door;
   }
 
@@ -128,6 +132,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
       database,
       registry,
       secretDigestKey: this.#secretDigestKey ?? Buffer.alloc(0),
+      ...(this.#counted ? { counted: this.#counted } : {}),
       ...(requests
         ? {
             propose: async (agent, command, ask, face) => {
