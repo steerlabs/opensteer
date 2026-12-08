@@ -971,7 +971,10 @@ it.skipIf(Boolean(reportPath))(
       // Matches the 5369592d9 baseline (8 resolveResourceAccess calls across two concurrent
       // bindPage holds; before PH6 it was 9 resolveCalls / 194 statements and serialized).
       expect(resolveCalls).toBe(8);
-      expect(concurrentSql.length).toBeLessThanOrEqual(186);
+      // Each of those admissions also reads whether Opensteer is moving (one `main_computer` row),
+      // so the bound is the baseline's 186 and that one read apiece: 181 statements run alone, and
+      // a loaded machine interleaves the two holds into a few more.
+      expect(concurrentSql.length).toBeLessThanOrEqual(186 + resolveCalls);
 
       // Device switch is still honoured even without queuing holds on the runner admission lane:
       // turning browser access off while attachBrowserSession is in flight refuses and leaves no hold.

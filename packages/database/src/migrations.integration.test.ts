@@ -2405,6 +2405,11 @@ it("normalizes nonterminal runs.background_deadline_at on upgrade while leaving 
 
 it("migrates Chrome tab sharing data and preserves sign-ins and remaining authority", async () => {
   await migrateToLatest(database, migrationsBefore(removeChromeTabsMigrationName));
+  // Starting a session asks whether Opensteer is moving, of a table a later migration creates:
+  // it stands in while this data is made and goes again, so that migration still creates it.
+  await sql`create table main_computer (singleton_key text primary key, sealed_at timestamptz, superseded_epoch integer)`.execute(
+    database,
+  );
   const { userId, deploymentId } = await seedPersonalFixture(database, "/fixture/agent-home");
   const sources = new BrowserSourceStore(database);
   const connections = new AgentConnectionStore(database);
@@ -2589,6 +2594,7 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     values ('legacy-attempt', ${userId}, 'person', 'connection.authorize', 'approve-chrome', 'done', now(),
       ${JSON.stringify({ status: "done", result: recorded.result })}::jsonb)`);
 
+  await sql`drop table main_computer`.execute(database);
   await migrateToLatest(database);
 
   const rows = await database.selectFrom("agentConnections").selectAll().execute();
