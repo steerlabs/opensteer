@@ -43,7 +43,7 @@ it("collapses duplicates for one second, caps pending links and reports overflow
   for (let i = 1; i < 21; i++) links.accept(`https://example.com/${i}`);
   expect(notice).toHaveBeenCalledWith(expect.stringContaining("20"));
   vi.advanceTimersByTime(15000);
-  expect(notice).toHaveBeenCalledWith(expect.stringContaining("Personal"));
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("Web links are waiting"));
   const receive = vi.fn();
   links.attach(receive);
   for (let i = 0; i < 20; i++) {
