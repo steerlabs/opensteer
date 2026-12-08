@@ -9,6 +9,10 @@ export const deploymentBackupsMigrationName = "0050_deployment_backups";
  * from storage by a sweep that keeps retrying. A trigger queues that erasure whenever a backup row
  * is deleted, by retention or by the cascade from its Deployment (account deletion, unlink, a
  * Cloud Computer forgetting its Home), so no path that deletes a row can forget the bytes.
+ *
+ * An upload being completed carries its manifest and size before storage is asked to complete it,
+ * so an object storage completed is recognised and recorded even if the Account stopped before
+ * recording it.
  */
 export const deploymentBackupsMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -29,11 +33,11 @@ export const deploymentBackupsMigration: Migration = {
         created_at timestamptz not null,
         completed_at timestamptz,
         unique (deployment_id, archive_id),
+        check ((manifest is null) = (size_bytes is null)),
         check (
-          (state = 'uploading' and upload_id is not null and manifest is null
-            and size_bytes is null and completed_at is null)
+          (state = 'uploading' and upload_id is not null and completed_at is null)
           or (state = 'completed' and upload_id is null and manifest is not null
-            and size_bytes is not null and completed_at is not null)
+            and completed_at is not null)
         )
       )
     `.execute(database);

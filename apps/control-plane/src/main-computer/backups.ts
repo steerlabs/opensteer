@@ -166,7 +166,9 @@ export class DeploymentBackupService {
 
   /**
    * Completes the upload and records the backup, then lets retention go. Completing the same
-   * backup again with the same manifest answers the same.
+   * backup again with the same manifest answers the same. The manifest is recorded on the upload
+   * first, so an object storage already completed (the answer was lost, or the Account stopped
+   * before recording it) is recognised by its key and size and recorded, here or by the sweep.
    */
   async complete(
     authorization: string | undefined,
@@ -177,23 +179,35 @@ export class DeploymentBackupService {
     const request = HostBackupCompleteRequestSchema.parse(input);
     const backup = await this.#database.transaction().execute(async (tx) => {
       const current = await lockCurrentMainComputer(tx, credentialHash, {});
-      return ownBackup(tx, current, backupId);
-    });
-    if (
-      request.manifest.archiveId !== backup.archiveId ||
-      request.manifest.sourceEpoch !== backup.epoch ||
-      request.manifest.quiesced !== backup.quiesced
-    )
-      throw new ControlPlaneError("bad_request", "The manifest is not this backup's archive");
-    if (backup.state === "completed") {
+      const row = await ownBackup(tx, current, backupId);
       if (
-        Number(backup.sizeBytes) !== request.sizeBytes ||
-        !isDeepStrictEqual(BackupManifestSummarySchema.parse(backup.manifest), request.manifest)
+        request.manifest.archiveId !== row.archiveId ||
+        request.manifest.sourceEpoch !== row.epoch ||
+        request.manifest.quiesced !== row.quiesced
+      )
+        throw new ControlPlaneError("bad_request", "The manifest is not this backup's archive");
+      if (
+        row.manifest !== null &&
+        (Number(row.sizeBytes) !== request.sizeBytes ||
+          !isDeepStrictEqual(BackupManifestSummarySchema.parse(row.manifest), request.manifest))
       )
         throw new ControlPlaneError("conflict", "This backup was completed differently");
+      if (row.state === "uploading" && row.manifest === null)
+        await tx
+          .updateTable("deploymentBackups")
+          .set({ manifest: JSON.stringify(request.manifest), sizeBytes: request.sizeBytes })
+          .where("id", "=", backupId)
+          .executeTakeFirstOrThrow();
+      return row;
+    });
+    if (backup.state === "completed")
       return { backupId, completedAt: backup.completedAt!.toISOString() };
-    }
-    await this.#storage.completeUpload(backup.objectKey, backup.uploadId!, request.parts);
+    await this.#storage
+      .completeUpload(backup.objectKey, backup.uploadId!, request.parts)
+      .catch(async (error: unknown) => {
+        // Completed before, and the answer lost: the object at its unique key is this upload's.
+        if (!(await this.#completedInStorage(backup.objectKey, request.sizeBytes))) throw error;
+      });
     const completedAt = this.#now();
     const completed = await this.#database.transaction().execute(async (tx) => {
       // Still the current main computer at the backup's epoch, or the backup does not count.
@@ -237,25 +251,59 @@ export class DeploymentBackupService {
   }
 
   /**
-   * Removes abandoned uploads and erases what deleted rows left in storage. A failed erasure stays
-   * queued for the next pass.
+   * Removes abandoned uploads and erases what deleted rows left in storage. An upload storage
+   * already completed, at the epoch its Deployment is still at, is recorded instead of removed. A
+   * failed erasure stays queued for the next pass.
    */
   async sweep(onError: (error: unknown) => void = () => undefined): Promise<void> {
     const cutoff = new Date(this.#now().getTime() - abandonedUploadMilliseconds);
     const abandoned = await this.#database
       .selectFrom("deploymentBackups")
-      .select("id")
+      .select(["id", "deploymentId", "objectKey", "sizeBytes"])
       .where("state", "=", "uploading")
       .where("createdAt", "<", cutoff)
       .orderBy("id")
       .limit(100)
       .execute();
-    for (const { id } of abandoned)
-      await this.#database
-        .deleteFrom("deploymentBackups")
-        .where("id", "=", id)
-        .where("state", "=", "uploading")
-        .execute();
+    for (const upload of abandoned) {
+      try {
+        const completed =
+          upload.sizeBytes !== null &&
+          (await this.#completedInStorage(upload.objectKey, Number(upload.sizeBytes)));
+        await this.#database.transaction().execute(async (tx) => {
+          const deployment = await tx
+            .selectFrom("deployments")
+            .select("epoch")
+            .where("id", "=", upload.deploymentId)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
+          await tx
+            .selectFrom("deploymentBackups")
+            .select("id")
+            .where("deploymentId", "=", upload.deploymentId)
+            .orderBy("id")
+            .forUpdate()
+            .execute();
+          const row = await tx
+            .selectFrom("deploymentBackups")
+            .select(["state", "epoch", "manifest"])
+            .where("id", "=", upload.id)
+            .executeTakeFirst();
+          if (row?.state !== "uploading") return;
+          // A backup from an epoch the Deployment moved past must never become its newest.
+          if (completed && row.manifest !== null && deployment?.epoch === row.epoch) {
+            await tx
+              .updateTable("deploymentBackups")
+              .set({ state: "completed", uploadId: null, completedAt: this.#now() })
+              .where("id", "=", upload.id)
+              .executeTakeFirstOrThrow();
+            await this.#retain(tx, upload.deploymentId);
+          } else await tx.deleteFrom("deploymentBackups").where("id", "=", upload.id).execute();
+        });
+      } catch (error) {
+        onError(error);
+      }
+    }
     const queued = await this.#database
       .selectFrom("deploymentBackupPurges")
       .select(["objectKey", "uploadId"])
@@ -280,6 +328,11 @@ export class DeploymentBackupService {
         onError(error);
       }
     }
+  }
+
+  /** Whether storage holds this upload's whole object: its key is unique to the upload. */
+  async #completedInStorage(objectKey: string, sizeBytes: number): Promise<boolean> {
+    return (await this.#storage.headObject(objectKey))?.sizeBytes === sizeBytes;
   }
 
   /** Keeps the newest completed backups and any an open transfer points at; deletes the rest. */

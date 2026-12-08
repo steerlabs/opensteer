@@ -21,6 +21,8 @@ export interface DeploymentBackupStorage {
   beginUpload(key: string): Promise<string>;
   signPart(key: string, uploadId: string, partNumber: number, now: Date): SignedRequest;
   completeUpload(key: string, uploadId: string, parts: readonly UploadedPart[]): Promise<void>;
+  /** The stored object's size, or undefined when there is none at `key`. */
+  headObject(key: string): Promise<{ readonly sizeBytes: number } | undefined>;
   /** Succeeds when the upload is already gone. */
   abortUpload(key: string, uploadId: string): Promise<void>;
   signDownload(key: string, now: Date): SignedRequest;
@@ -77,6 +79,17 @@ export class S3BackupStorage implements DeploymentBackupStorage {
     // S3 may answer 200 and still report the completion failed in the body.
     if (/<Error>/u.test(xml) || !/<CompleteMultipartUploadResult[\s>]/u.test(xml))
       throw new Error("Backup storage did not complete the upload");
+  }
+
+  async headObject(key: string): Promise<{ readonly sizeBytes: number } | undefined> {
+    const response = await this.#send("HEAD", key, {});
+    await response.body?.cancel();
+    if (response.status === 404) return undefined;
+    if (!response.ok) throw new Error(`Deployment backup storage answered HTTP ${response.status}`);
+    const sizeBytes = Number(response.headers.get("content-length"));
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0)
+      throw new Error("Deployment backup storage answered no object size");
+    return { sizeBytes };
   }
 
   async abortUpload(key: string, uploadId: string): Promise<void> {
@@ -144,6 +157,24 @@ export class S3BackupStorage implements DeploymentBackupStorage {
     tolerated: readonly number[] = [],
   ): Promise<string> {
     const signal = AbortSignal.timeout(15_000);
+    const response = await this.#send(method, key, query, body, signal);
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (tolerated.includes(response.status)) return "";
+      throw new Error(`Deployment backup storage answered HTTP ${response.status}`);
+    }
+    return new TextDecoder().decode(
+      await readBoundedResponse(response, { maximumBytes: 64 * 1024, signal }),
+    );
+  }
+
+  async #send(
+    method: "POST" | "DELETE" | "HEAD",
+    key: string,
+    query: Readonly<Record<string, string>>,
+    body?: string,
+    signal: AbortSignal = AbortSignal.timeout(15_000),
+  ): Promise<Response> {
     const path = this.#path(key);
     const search = canonicalQuery(query);
     const url = new URL(`${path}${search ? `?${search}` : ""}`, this.#config.endpoint);
@@ -155,7 +186,7 @@ export class S3BackupStorage implements DeploymentBackupStorage {
       signingKey,
       `AWS4-HMAC-SHA256\n${dateTime}\n${scope}\n${hash(request)}`,
     ).toString("hex");
-    const response = await this.#fetch(url, {
+    return this.#fetch(url, {
       method,
       headers: {
         "x-amz-content-sha256": payloadHash,
@@ -167,14 +198,6 @@ export class S3BackupStorage implements DeploymentBackupStorage {
       redirect: "error",
       signal,
     });
-    if (!response.ok) {
-      await response.body?.cancel();
-      if (tolerated.includes(response.status)) return "";
-      throw new Error(`Deployment backup storage answered HTTP ${response.status}`);
-    }
-    return new TextDecoder().decode(
-      await readBoundedResponse(response, { maximumBytes: 64 * 1024, signal }),
-    );
   }
 }
 
@@ -222,6 +245,11 @@ export class MemoryBackupStorage implements DeploymentBackupStorage {
     });
     this.objects.set(key, Buffer.concat(bytes));
     this.uploads.delete(uploadId);
+  }
+
+  async headObject(key: string): Promise<{ readonly sizeBytes: number } | undefined> {
+    const object = this.objects.get(key);
+    return object && { sizeBytes: object.byteLength };
   }
 
   async abortUpload(_key: string, uploadId: string): Promise<void> {
