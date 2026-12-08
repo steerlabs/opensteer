@@ -12,6 +12,7 @@ import {
   personalHostAccountLinkCompletionContext,
   ControlPlaneAccountIdSchema,
   AccountHostSessionGrantClaimsSchema,
+  LeasedAccountHostSessionGrantClaimsSchema,
   AccountHostSessionGrantSchema,
   IssueAccountHostSessionGrantResponseSchema,
   IssuePersonalAccountHostSessionGrantRequestSchema,
@@ -772,7 +773,7 @@ export class PersonalRemoteAccountService {
     }
     const issuedAt = Math.floor(Date.now() / 1_000);
     const expiresAt = issuedAt + accountHostSessionGrantLifetimeSeconds;
-    const claims = AccountHostSessionGrantClaimsSchema.parse({
+    const baseClaims = {
       account: { issuer: this.#issuer, subject: ownerAccountId },
       aud: request.expectedAuthority.canonicalOrigin,
       authority: request.expectedAuthority,
@@ -784,19 +785,23 @@ export class PersonalRemoteAccountService {
       jti: `ahs_${crypto.randomUUID()}`,
       personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(expectedRoute),
       ...(request.portalOrigin ? { portalOrigin: request.portalOrigin } : {}),
-      // Only Hosts that have renewed a main-computer lease (`/v1/host/lease`) understand
-      // `signedInAt`; older Stable 0.1.808 Hosts verify grants with a strict schema and reject it.
-      ...(current.mainComputerLeaseGeneration !== null &&
-      signedInAt &&
-      Number.isFinite(signedInAt.getTime())
-        ? { signedInAt: Math.min(issuedAt, Math.floor(signedInAt.getTime() / 1_000)) }
-        : {}),
       route: expectedRoute.document,
       routeGeneration: expectedRoute.document.route.generation,
       sub: ownerAccountId,
-      targetKind: "personal-connect",
-      tokenUse: "opensteer-account-host-session",
-    });
+      targetKind: "personal-connect" as const,
+      tokenUse: "opensteer-account-host-session" as const,
+    };
+    // Only Hosts that have renewed a main-computer lease (`/v1/host/lease`) understand
+    // `signedInAt`; older Stable 0.1.808 Hosts verify grants with the strict base schema.
+    const claims =
+      current.mainComputerLeaseGeneration !== null
+        ? LeasedAccountHostSessionGrantClaimsSchema.parse({
+            ...baseClaims,
+            ...(signedInAt && Number.isFinite(signedInAt.getTime())
+              ? { signedInAt: Math.min(issuedAt, Math.floor(signedInAt.getTime() / 1_000)) }
+              : {}),
+          })
+        : AccountHostSessionGrantClaimsSchema.parse(baseClaims);
     const { token } = await this.#auth.api.signJWT({ body: { payload: claims } });
     return IssueAccountHostSessionGrantResponseSchema.parse({
       expiresAt: new Date(expiresAt * 1_000).toISOString(),

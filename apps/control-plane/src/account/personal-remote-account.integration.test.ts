@@ -593,10 +593,9 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         const completion = completed.json();
         return app.inject({
           method: "POST",
-          url: "/v1/host/personal-account-link/activate",
+          url: `/v1/host/personal-account-link/activate${query}`,
           headers: {
             authorization: `Bearer ${openCompletion(completion).hostCredential}`,
-            ...(understandsOneOpensteer ? { "x-opensteer-understands": "one-opensteer" } : {}),
           },
           payload: {
             challengeId: challenge.challengeId,

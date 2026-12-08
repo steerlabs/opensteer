@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import {
+  accountUnderstandings,
+  accountUnderstands,
+  accountUnderstandsParameter,
+  declareAccountUnderstanding,
+} from "./understands.js";
+
+describe("account understands query parameter", () => {
+  it("declares every understanding on the URL without duplicating existing ones", () => {
+    const url = declareAccountUnderstanding(
+      new URL("https://accounts.opensteer.test/v1/account/deployments?understands=stale&other=1"),
+    );
+    expect(url.searchParams.get("other")).toBe("1");
+    expect(url.searchParams.getAll(accountUnderstandsParameter)).toEqual([
+      ...accountUnderstandings,
+    ]);
+  });
+
+  it("reads declared understandings and ignores unknown names", () => {
+    expect(accountUnderstands("/v1/account/deployments", "canonical-personal")).toBe(false);
+    expect(accountUnderstands("/v1/account/deployments", "one-opensteer")).toBe(false);
+    expect(
+      accountUnderstands(
+        "/v1/account/deployments?understands=unknown-future&understands=one-opensteer",
+        "one-opensteer",
+      ),
+    ).toBe(true);
+    expect(
+      accountUnderstands(
+        "/v1/account/deployments?understands=unknown-future&understands=one-opensteer",
+        "canonical-personal",
+      ),
+    ).toBe(false);
+  });
+});

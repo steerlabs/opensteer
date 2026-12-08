@@ -90,7 +90,7 @@ describe("AccountDeploymentDirectoryService", () => {
       const headers = init?.headers as Record<string, string> | undefined;
       if (
         url ===
-        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal"
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer"
       ) {
         expect(headers?.authorization).toBe("Bearer account");
         return json({ deployments: [directoryDeployment()] }, url);
@@ -160,7 +160,7 @@ describe("AccountDeploymentDirectoryService", () => {
       fetch: vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         return url ===
-          "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal"
+          "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer"
           ? json({ deployments: [entry] }, url)
           : json(testHostDescriptor(signDiscovery(home), ["oidc"]), url);
       }),
@@ -209,7 +209,7 @@ describe("AccountDeploymentDirectoryService", () => {
       fetch: vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         return url ===
-          "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal"
+          "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer"
           ? json({ deployments: [...retired, entry] }, url)
           : json(testHostDescriptor(signed, ["oidc"]), url);
       }),
@@ -257,7 +257,7 @@ describe("AccountDeploymentDirectoryService", () => {
       const url = String(input);
       if (
         url ===
-        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal"
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer"
       ) {
         return json({ deployments: [deployment] }, url);
       }
@@ -305,7 +305,7 @@ describe("AccountDeploymentDirectoryService", () => {
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       expect(url).toBe(
-        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal",
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer",
       );
       return json({ deployments: [deployment] }, url);
     });
@@ -387,7 +387,8 @@ describe("AccountDeploymentDirectoryService", () => {
       const fetch = vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         if (
-          url === `${accountSource.issuer}/v1/account/deployments?understands=canonical-personal`
+          url ===
+          `${accountSource.issuer}/v1/account/deployments?understands=canonical-personal&understands=one-opensteer`
         ) {
           return json({ deployments: [listed] }, url);
         }
@@ -453,7 +454,7 @@ describe("AccountDeploymentDirectoryService", () => {
       const url = String(input);
       if (
         url ===
-        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal"
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer"
       ) {
         return json({ deployments: [personalDirectoryDeployment(route, "ready")] }, url);
       }
@@ -635,7 +636,7 @@ describe("AccountDeploymentDirectoryService", () => {
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       expect(url).toBe(
-        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal",
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer",
       );
       return json({ deployments: [deployment] }, url);
     });

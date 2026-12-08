@@ -13,10 +13,7 @@ import {
   ListAccountDeploymentsResponseSchema,
   RemoveAccountDeploymentResponseSchema,
   accountDeletionPath,
-  accountDirectoryUnderstandsParameter,
-  accountUnderstandsHeader,
-  canonicalPersonalHomeUnderstanding,
-  oneOpensteerUnderstanding,
+  accountUnderstands,
   isCanonicalPersonalHome,
   RevokeAccountSessionsResponseSchema,
   ProvisionConnectRequestSchema,
@@ -41,8 +38,10 @@ import {
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   AccountProfileSchema,
+  AccountSessionProfileSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
+  UpdateAccountSessionProfileResponseSchema,
   accountProfilePath,
   hostOwnerProfilePath,
 } from "@opensteer/control-plane-protocol";
@@ -96,7 +95,7 @@ export function registerControlPlaneRoutes(
   app.get(accountProfilePath, async (request, reply) => {
     const principal = await profilePrincipal(toWebHeaders(request.headers), false);
     void reply.header("cache-control", "no-store");
-    return AccountProfileSchema.parse(
+    return AccountSessionProfileSchema.parse(
       await profiles().read(principal.accountId, {
         sessionId: principal.sessionId,
         ...(principal.signInProvider !== undefined
@@ -110,7 +109,7 @@ export function registerControlPlaneRoutes(
     const principal = await profilePrincipal(toWebHeaders(request.headers), true);
     const body = UpdateAccountProfileRequestSchema.parse(request.body);
     void reply.header("cache-control", "no-store");
-    return UpdateAccountProfileResponseSchema.parse(
+    return UpdateAccountSessionProfileResponseSchema.parse(
       await profiles().update(principal.accountId, body, {
         sessionId: principal.sessionId,
         ...(principal.signInProvider !== undefined
@@ -125,12 +124,9 @@ export function registerControlPlaneRoutes(
       scope: "deployments:read",
     });
     void reply.header("cache-control", "no-store");
-    const understood = new URL(request.url, "http://account.invalid").searchParams.getAll(
-      accountDirectoryUnderstandsParameter,
-    );
     const deployments = await dependencies.store.listDeployments(principal.accountId);
     return ListAccountDeploymentsResponseSchema.parse({
-      deployments: understood.includes(canonicalPersonalHomeUnderstanding)
+      deployments: accountUnderstands(request.url, "canonical-personal")
         ? deployments
         : deployments.filter((deployment) => !isCanonicalPersonalHome(deployment)),
     });
@@ -186,7 +182,9 @@ export function registerControlPlaneRoutes(
     const response = await service.issueLinkChallenge(
       principal.accountId,
       IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
-      understandsOneOpensteer(request) ? undefined : { allowLegacyMultiDeployment: true },
+      accountUnderstands(request.url, "one-opensteer")
+        ? undefined
+        : { allowLegacyMultiDeployment: true },
     );
     void reply.code(201).header("cache-control", "no-store");
     return IssuePersonalHostAccountLinkChallengeResponseSchema.parse(response);
@@ -209,7 +207,9 @@ export function registerControlPlaneRoutes(
     const response = await service.completeLink(
       principal.accountId,
       body,
-      understandsOneOpensteer(request) ? undefined : { allowLegacyMultiDeployment: true },
+      accountUnderstands(request.url, "one-opensteer")
+        ? undefined
+        : { allowLegacyMultiDeployment: true },
     );
     void reply.code(201).header("cache-control", "no-store");
     return CompletePersonalHostAccountLinkResponseSchema.parse(response);
@@ -394,7 +394,9 @@ export function registerControlPlaneRoutes(
     const response = await service.activateLink(
       firstHeader(request.headers.authorization),
       body,
-      understandsOneOpensteer(request) ? undefined : { allowLegacyMultiDeployment: true },
+      accountUnderstands(request.url, "one-opensteer")
+        ? undefined
+        : { allowLegacyMultiDeployment: true },
     );
     void reply.header("cache-control", "no-store");
     return ActivatePersonalHostAccountLinkResponseSchema.parse(response);
@@ -480,28 +482,6 @@ export function toWebHeaders(input: Readonly<Record<string, unknown>>): Headers 
     }
   }
   return headers;
-}
-
-function understandsOneOpensteer(request: {
-  readonly url: string;
-  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
-}): boolean {
-  const query = new URL(request.url, "http://account.invalid").searchParams.getAll(
-    accountDirectoryUnderstandsParameter,
-  );
-  if (query.includes(oneOpensteerUnderstanding)) return true;
-  const header = request.headers[accountUnderstandsHeader];
-  const values: readonly string[] = Array.isArray(header)
-    ? header
-    : typeof header === "string"
-      ? [header]
-      : [];
-  return values.some((value) =>
-    value
-      .split(",")
-      .map((part) => part.trim())
-      .includes(oneOpensteerUnderstanding),
-  );
 }
 
 function firstHeader(value: string | readonly string[] | undefined): string | undefined {

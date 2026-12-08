@@ -1540,7 +1540,7 @@ integration("Cloud Computer Account service", () => {
     now = new Date(now.getTime() + 21 * 60_000);
     expect((await boot(replacement)).statusCode).toBe(401);
     expect((await complete(replacement)).statusCode).toBe(401);
-    // Older callers (Stable 0.1.808) that do not declare `understands=waiting-for-opensteer` see
+    // Older callers (Stable 0.1.808) that do not declare `understands=one-opensteer` see
     // `preparing`; callers that declare it see `waiting-for-opensteer`.
     expect((await requestAs(account, "GET", accountCloudComputerPath(id))).json()).toMatchObject({
       status: "preparing",
@@ -1548,11 +1548,7 @@ integration("Cloud Computer Account service", () => {
     });
     expect(
       (
-        await requestAs(
-          account,
-          "GET",
-          `${accountCloudComputerPath(id)}?understands=waiting-for-opensteer`,
-        )
+        await requestAs(account, "GET", `${accountCloudComputerPath(id)}?understands=one-opensteer`)
       ).json(),
     ).toMatchObject({
       status: "waiting-for-opensteer",
@@ -1563,11 +1559,7 @@ integration("Cloud Computer Account service", () => {
     ).toContainEqual(expect.objectContaining({ id, status: "preparing" }));
     expect(
       (
-        await requestAs(
-          account,
-          "GET",
-          `${accountCloudComputersPath}?understands=waiting-for-opensteer`,
-        )
+        await requestAs(account, "GET", `${accountCloudComputersPath}?understands=one-opensteer`)
       ).json().computers,
     ).toContainEqual(expect.objectContaining({ id, status: "waiting-for-opensteer" }));
   });

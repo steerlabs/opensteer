@@ -41,8 +41,8 @@ import type { DeploymentId } from "@opensteer/core";
 import { z } from "zod";
 import {
   CloudComputerIdSchema,
-  CloudComputerListResponseSchema,
-  CloudComputerViewSchema,
+  OneOpensteerCloudComputerListResponseSchema,
+  OneOpensteerCloudComputerViewSchema,
 } from "@opensteer/control-plane-protocol";
 import {
   RendererTelemetryPayloadSchema,
@@ -2140,7 +2140,7 @@ export type DesktopCloudComputerFailure = z.infer<typeof DesktopCloudComputerFai
 export const DesktopCloudComputerReadResultSchema = z.discriminatedUnion("ok", [
   z.strictObject({
     ok: z.literal(true),
-    data: CloudComputerListResponseSchema,
+    data: OneOpensteerCloudComputerListResponseSchema,
   }),
   z.strictObject({ ok: z.literal(false), failure: DesktopCloudComputerFailureSchema }),
 ]);
@@ -2156,7 +2156,7 @@ export const DesktopCloudComputerActInputSchema = z.discriminatedUnion("action",
 ]);
 export type DesktopCloudComputerActInput = z.infer<typeof DesktopCloudComputerActInputSchema>;
 export const DesktopCloudComputerActResultSchema = z.discriminatedUnion("ok", [
-  z.strictObject({ ok: z.literal(true), data: CloudComputerViewSchema }),
+  z.strictObject({ ok: z.literal(true), data: OneOpensteerCloudComputerViewSchema }),
   z.strictObject({ ok: z.literal(false), failure: DesktopCloudComputerFailureSchema }),
 ]);
 export type DesktopCloudComputerActResult = z.infer<typeof DesktopCloudComputerActResultSchema>;

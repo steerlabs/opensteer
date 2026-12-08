@@ -143,11 +143,10 @@ describe("Host-authorized control-plane routes", () => {
     const modern = await app.inject({
       headers: {
         authorization: `Bearer osc_${"a".repeat(43)}`,
-        "x-opensteer-understands": "one-opensteer",
       },
       method: "POST",
       payload: body,
-      url: "/v1/host/personal-account-link/activate",
+      url: "/v1/host/personal-account-link/activate?understands=canonical-personal&understands=one-opensteer",
     });
     expect(modern.statusCode).toBe(200);
     expect(activateLink).toHaveBeenLastCalledWith(`Bearer osc_${"a".repeat(43)}`, body, undefined);

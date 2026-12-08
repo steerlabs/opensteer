@@ -1,17 +1,21 @@
 import {
   AccountDeploymentAccountLinkSchema,
   AccountProfileSchema,
+  AccountSessionProfileSchema,
   ControlPlaneAccountIdSchema,
   PersonProfileReceiptClaimsSchema,
   PersonProfileReceiptSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
+  UpdateAccountSessionProfileResponseSchema,
   personProfileReceiptAudience,
   personProfileReceiptLifetimeSeconds,
   type AccountProfile,
+  type AccountSessionProfile,
   type ControlPlaneAccountId,
   type UpdateAccountProfileRequest,
   type UpdateAccountProfileResponse,
+  type UpdateAccountSessionProfileResponse,
 } from "@opensteer/control-plane-protocol";
 import {
   normalizePersonName,
@@ -63,13 +67,13 @@ export class AccountProfiles {
       readonly sessionId?: string;
       readonly sessionSignInProvider?: AccountSignInProvider | null;
     },
-  ): Promise<AccountProfile> {
+  ): Promise<AccountSessionProfile> {
     const accountId = ControlPlaneAccountIdSchema.parse(accountIdInput);
     const [row, signInProvider] = await Promise.all([
       this.#row(this.#database, accountId),
       resolveSessionSignInProvider(this.#database, { accountId, ...session }),
     ]);
-    return this.#profile(accountId, row, signInProvider);
+    return this.#sessionProfile(accountId, row, signInProvider);
   }
 
   async update(
@@ -79,13 +83,16 @@ export class AccountProfiles {
       readonly sessionId?: string;
       readonly sessionSignInProvider?: AccountSignInProvider | null;
     },
-  ): Promise<UpdateAccountProfileResponse> {
+  ): Promise<UpdateAccountSessionProfileResponse> {
     const accountId = ControlPlaneAccountIdSchema.parse(accountIdInput);
     const [written, signInProvider] = await Promise.all([
       this.#write(this.#database, accountId, request),
       resolveSessionSignInProvider(this.#database, { accountId, ...session }),
     ]);
-    return this.#answer(accountId, written, signInProvider);
+    return UpdateAccountSessionProfileResponseSchema.parse({
+      applied: written.applied,
+      profile: await this.#sessionProfile(accountId, written.row, signInProvider),
+    });
   }
 
   /** The owner of the personal Host holding `authority`, while its Account link is active. */
@@ -108,7 +115,10 @@ export class AccountProfiles {
         const accountId = await this.#hostOwner(transaction, authority);
         return { accountId, written: await this.#write(transaction, accountId, request) };
       });
-    return this.#answer(accountId, written);
+    return UpdateAccountProfileResponseSchema.parse({
+      applied: written.applied,
+      profile: await this.#profile(accountId, written.row),
+    });
   }
 
   async #write(
@@ -132,17 +142,6 @@ export class AccountProfiles {
     const row = written ?? (await this.#row(database, accountId));
     // Asking for the name that is already current is done, whoever saved it.
     return { applied: written !== undefined || row.displayName === request.name, row };
-  }
-
-  async #answer(
-    accountId: ControlPlaneAccountId,
-    written: Written,
-    signInProvider?: AccountSignInProvider,
-  ): Promise<UpdateAccountProfileResponse> {
-    return UpdateAccountProfileResponseSchema.parse({
-      applied: written.applied,
-      profile: await this.#profile(accountId, written.row, signInProvider),
-    });
   }
 
   async #hostOwner(
@@ -196,8 +195,7 @@ export class AccountProfiles {
   async #profile(
     accountId: ControlPlaneAccountId,
     row: { readonly displayName: string; readonly email: string; readonly nameRevision: string },
-    signInProvider?: AccountSignInProvider,
-  ) {
+  ): Promise<AccountProfile> {
     // Names stored before the canonical form existed are shown in it, never refused.
     const name = normalizePersonName(row.displayName) ?? personNameFromEmail(row.email);
     const revision = Number(row.nameRevision);
@@ -205,6 +203,17 @@ export class AccountProfiles {
       name,
       revision,
       receipt: await this.#receipt({ accountId, name, revision }),
+    });
+  }
+
+  async #sessionProfile(
+    accountId: ControlPlaneAccountId,
+    row: { readonly displayName: string; readonly email: string; readonly nameRevision: string },
+    signInProvider?: AccountSignInProvider,
+  ): Promise<AccountSessionProfile> {
+    const base = await this.#profile(accountId, row);
+    return AccountSessionProfileSchema.parse({
+      ...base,
       ...(signInProvider ? { signInProvider } : {}),
     });
   }

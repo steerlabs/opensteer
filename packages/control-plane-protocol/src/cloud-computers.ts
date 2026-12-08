@@ -549,16 +549,11 @@ const cloudComputerReasonFields = {
   reason: z.string().min(1).max(1000),
   reasonCode: CloudComputerViewReasonCodeSchema.optional(),
 };
-export const CloudComputerViewSchema = z.discriminatedUnion("status", [
+const baseCloudComputerViewVariants = [
   z.object({
     ...cloudComputerViewFields,
     status: z.literal("preparing"),
     steps: z.array(CloudComputerPreparationStepSchema).optional(),
-  }),
-  z.object({
-    ...cloudComputerViewFields,
-    status: z.literal("waiting-for-opensteer"),
-    adoptsDeploymentId: DeploymentIdSchema,
   }),
   z.object({ ...cloudComputerViewFields, status: z.literal("ready"), address: httpsUrl }),
   z.object({
@@ -572,9 +567,28 @@ export const CloudComputerViewSchema = z.discriminatedUnion("status", [
     status: z.literal("suspended"),
   }),
   z.object({ ...cloudComputerViewFields, status: z.literal("deleted") }),
-]);
-export type CloudComputerView = z.infer<typeof CloudComputerViewSchema>;
+] as const;
 
+const waitingForOpensteerCloudComputerViewVariant = z.object({
+  ...cloudComputerViewFields,
+  status: z.literal("waiting-for-opensteer"),
+  adoptsDeploymentId: DeploymentIdSchema,
+});
+
+/** Stable 0.1.808 Cloud Computer view shape (no `waiting-for-opensteer` status). */
+export const CloudComputerViewSchema = z.discriminatedUnion("status", [
+  ...baseCloudComputerViewVariants,
+]);
+export type LegacyCloudComputerView = z.infer<typeof CloudComputerViewSchema>;
+
+/** Cloud Computer view for callers that declare `understands=one-opensteer`. */
+export const OneOpensteerCloudComputerViewSchema = z.discriminatedUnion("status", [
+  ...baseCloudComputerViewVariants,
+  waitingForOpensteerCloudComputerViewVariant,
+]);
+export type CloudComputerView = z.infer<typeof OneOpensteerCloudComputerViewSchema>;
+
+/** Stable 0.1.808 Cloud Computer list response shape. */
 export const CloudComputerListResponseSchema = z.object({
   computers: z.array(CloudComputerViewSchema),
   /** The plan a Cloud Computer is on: what its status page shows. */
@@ -587,7 +601,14 @@ export const CloudComputerListResponseSchema = z.object({
   offer: CloudComputerPlanSchema.nullable().optional(),
 });
 
-export type CloudComputerListResponse = z.infer<typeof CloudComputerListResponseSchema>;
+/** Cloud Computer list response for callers that declare `understands=one-opensteer`. */
+export const OneOpensteerCloudComputerListResponseSchema = z.object({
+  computers: z.array(OneOpensteerCloudComputerViewSchema),
+  plan: CloudComputerPlanSchema,
+  offer: CloudComputerPlanSchema.nullable().optional(),
+});
+
+export type CloudComputerListResponse = z.infer<typeof OneOpensteerCloudComputerListResponseSchema>;
 
 export const CloudComputerCheckoutRequestSchema = z.strictObject({ requestId: z.uuid() });
 export type CloudComputerCheckoutRequest = z.infer<typeof CloudComputerCheckoutRequestSchema>;
@@ -610,14 +631,6 @@ export const accountCloudComputerSuspendPath = (id: CloudComputerId) =>
   `${accountCloudComputerPath(id)}/suspend`;
 export const accountCloudComputerResumePath = (id: CloudComputerId) =>
   `${accountCloudComputerPath(id)}/resume`;
-
-/**
- * What an app declares on Cloud Computer routes (`?understands=...`) that it understands.
- * Callers that do not declare `waiting-for-opensteer` receive `preparing` instead so older
- * apps parsing the `CloudComputerViewSchema` union do not fail.
- */
-export const cloudComputerUnderstandsParameter = "understands";
-export const waitingForOpensteerUnderstanding = "waiting-for-opensteer";
 
 /** The Home route the Account claims a ready managed Home on, once. */
 export const managedHomeClaimPath = "/v1/managed-home/claim";

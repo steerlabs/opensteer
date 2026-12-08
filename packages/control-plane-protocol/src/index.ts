@@ -52,6 +52,7 @@ export * from "./main-computer.js";
 export * from "./main-computer-completion.js";
 export * from "./notifications.js";
 export * from "./oauth-broker.js";
+export * from "./understands.js";
 export * from "./telemetry.js";
 
 export const HostAccountAdoptionProofIdSchema =
@@ -333,21 +334,6 @@ export type AccountDeploymentDirectoryEntry = z.infer<typeof AccountDeploymentDi
 export const accountOpensteerCapacity = 1;
 /** Upper bound on legacy Deployments listed while `0047_one_opensteer_per_account` is held. */
 export const maximumAccountDeployments = 100;
-
-/**
- * What an app declares on `GET /v1/account/deployments` that it understands.
- * A Home listed at its own HTTPS address (`canonical-personal`) is left out
- * for an app that does not say so: an older one could not open it.
- */
-export const accountDirectoryUnderstandsParameter = "understands";
-export const accountUnderstandsHeader = "x-opensteer-understands";
-export const canonicalPersonalHomeUnderstanding = "canonical-personal";
-/**
- * Declared by apps/Hosts that support one Opensteer per account + Devices (`understands` query
- * param or `x-opensteer-understands` header on personal-host-link routes). Callers without it are
- * Stable 0.1.808 apps that cannot join a second Mac as a device.
- */
-export const oneOpensteerUnderstanding = "one-opensteer";
 
 /** Whether a directory entry is a personal Home listed at its own address. */
 export function isCanonicalPersonalHome(entry: {
@@ -703,11 +689,6 @@ const AccountHostSessionGrantCommonShape = {
   iss: DeploymentOriginSchema,
   jti: AccountHostSessionGrantIdSchema,
   portalOrigin: DeploymentOriginSchema.optional(),
-  /**
-   * When the person last signed in to the Account, in seconds: what the Home reads as a recent
-   * sign-in when a session bound to no device must show the person is present.
-   */
-  signedInAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   sub: ControlPlaneAccountIdSchema,
   tokenUse: z.literal("opensteer-account-host-session"),
 } as const;
@@ -723,58 +704,82 @@ const PersonalConnectAccountHostSessionGrantClaimsSchema = z.strictObject({
   targetKind: z.literal("personal-connect"),
 });
 
+function validateAccountHostSessionGrantClaims(
+  claims: z.infer<typeof PersonalConnectAccountHostSessionGrantClaimsSchema>,
+  context: z.RefinementCtx,
+): void {
+  if (
+    claims.exp <= claims.iat ||
+    claims.exp - claims.iat > accountHostSessionGrantLifetimeSeconds
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Account Host session grants may live for at most two minutes",
+      path: ["exp"],
+    });
+  }
+  if (claims.account.issuer !== claims.iss || claims.account.subject !== claims.sub) {
+    context.addIssue({ code: "custom", message: "Signed Account identity does not match" });
+  }
+  if (
+    claims.authority.canonicalOrigin !== claims.aud ||
+    claims.authority.deploymentId !== claims.deploymentId
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Grant audience and Deployment must equal the signed Host authority",
+      path: ["authority"],
+    });
+  }
+  if (claims.clientSurface === "browser" && claims.portalOrigin === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Browser grants require the exact portal origin",
+      path: ["portalOrigin"],
+    });
+  }
+  if (claims.clientSurface !== "browser" && claims.portalOrigin !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Application grants cannot carry a portal origin",
+      path: ["portalOrigin"],
+    });
+  }
+  if (
+    !sameDiscoveryDocument(claims.authority, claims.route.authority) ||
+    claims.routeGeneration !== claims.route.route.generation
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Personal session route must equal the signed Host authority and generation",
+      path: ["route"],
+    });
+  }
+}
+
 export const AccountHostSessionGrantClaimsSchema = z
   .strictObject(PersonalConnectAccountHostSessionGrantClaimsSchema.shape)
-  .superRefine((claims, context) => {
-    if (
-      claims.exp <= claims.iat ||
-      claims.exp - claims.iat > accountHostSessionGrantLifetimeSeconds
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Account Host session grants may live for at most two minutes",
-        path: ["exp"],
-      });
-    }
-    if (claims.account.issuer !== claims.iss || claims.account.subject !== claims.sub) {
-      context.addIssue({ code: "custom", message: "Signed Account identity does not match" });
-    }
-    if (
-      claims.authority.canonicalOrigin !== claims.aud ||
-      claims.authority.deploymentId !== claims.deploymentId
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Grant audience and Deployment must equal the signed Host authority",
-        path: ["authority"],
-      });
-    }
-    if (claims.clientSurface === "browser" && claims.portalOrigin === undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "Browser grants require the exact portal origin",
-        path: ["portalOrigin"],
-      });
-    }
-    if (claims.clientSurface !== "browser" && claims.portalOrigin !== undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "Application grants cannot carry a portal origin",
-        path: ["portalOrigin"],
-      });
-    }
-    if (
-      !sameDiscoveryDocument(claims.authority, claims.route.authority) ||
-      claims.routeGeneration !== claims.route.route.generation
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Personal session route must equal the signed Host authority and generation",
-        path: ["route"],
-      });
-    }
-  });
+  .superRefine(validateAccountHostSessionGrantClaims);
 export type AccountHostSessionGrantClaims = z.infer<typeof AccountHostSessionGrantClaimsSchema>;
+
+/**
+ * Session grant claims for a Home that holds a main-computer lease (`/v1/host/lease`): adds
+ * `signedInAt` so the Home knows when the person last signed in to the Account. Homes without a
+ * lease (including Stable 0.1.808) receive {@link AccountHostSessionGrantClaimsSchema} instead.
+ */
+export const LeasedAccountHostSessionGrantClaimsSchema = z
+  .strictObject({
+    ...PersonalConnectAccountHostSessionGrantClaimsSchema.shape,
+    /**
+     * When the person last signed in to the Account, in seconds: what the Home reads as a recent
+     * sign-in when a session bound to no device must show the person is present.
+     */
+    signedInAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  })
+  .superRefine(validateAccountHostSessionGrantClaims);
+export type LeasedAccountHostSessionGrantClaims = z.infer<
+  typeof LeasedAccountHostSessionGrantClaimsSchema
+>;
 
 export const IssuePersonalAccountHostSessionGrantRequestSchema = z
   .strictObject({
@@ -851,14 +856,26 @@ export const PersonProfileReceiptClaimsSchema = z
   );
 export type PersonProfileReceiptClaims = z.infer<typeof PersonProfileReceiptClaimsSchema>;
 
-export const AccountProfileSchema = z.strictObject({
+const accountProfileShape = {
   name: PersonNameSchema,
   revision: PersonProfileRevisionSchema,
   receipt: PersonProfileReceiptSchema,
+} as const;
+
+export const AccountProfileSchema = z.strictObject(accountProfileShape);
+export type AccountProfile = z.infer<typeof AccountProfileSchema>;
+
+/**
+ * Signed-in caller view returned on `/v1/account/profile`: extends {@link AccountProfileSchema}
+ * with `signInProvider`. Host owner routes (`/v1/host/owner-profile`) keep returning
+ * {@link AccountProfileSchema} so Stable 0.1.808 Homes never see an unknown field.
+ */
+export const AccountSessionProfileSchema = z.strictObject({
+  ...accountProfileShape,
   /** Which sign-in provider this session used, when known. */
   signInProvider: AccountSignInProviderSchema.optional(),
 });
-export type AccountProfile = z.infer<typeof AccountProfileSchema>;
+export type AccountSessionProfile = z.infer<typeof AccountSessionProfileSchema>;
 
 /**
  * Applied only when `expectedRevision` is still current; otherwise `applied` is false and
@@ -875,6 +892,14 @@ export const UpdateAccountProfileResponseSchema = z.strictObject({
   profile: AccountProfileSchema,
 });
 export type UpdateAccountProfileResponse = z.infer<typeof UpdateAccountProfileResponseSchema>;
+
+export const UpdateAccountSessionProfileResponseSchema = z.strictObject({
+  applied: z.boolean(),
+  profile: AccountSessionProfileSchema,
+});
+export type UpdateAccountSessionProfileResponse = z.infer<
+  typeof UpdateAccountSessionProfileResponseSchema
+>;
 
 export const IssueHostAccountAdoptionProofRequestSchema = z
   .object({

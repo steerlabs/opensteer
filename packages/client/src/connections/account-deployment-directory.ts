@@ -1,6 +1,6 @@
 import { readBoundedText } from "@opensteer/shared/boundedJson";
 import {
-  AccountProfileSchema,
+  AccountSessionProfileSchema,
   CancelPersonalHostAccountLinkOperationResponseSchema,
   CompletePersonalHostAccountLinkRequestSchema,
   CompletePersonalHostAccountLinkResponseSchema,
@@ -10,15 +10,13 @@ import {
   IssueAccountHostSessionGrantResponseSchema,
   IssuePersonalAccountHostSessionGrantRequestSchema,
   ListAccountDeploymentsResponseSchema,
-  accountDirectoryUnderstandsParameter,
   accountProfilePath,
-  canonicalPersonalHomeUnderstanding,
-  oneOpensteerUnderstanding,
+  declareAccountUnderstanding,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   type AccountDeployment,
   type AccountDeploymentDirectoryEntry,
-  type AccountProfile,
+  type AccountSessionProfile,
   type CompletePersonalHostAccountLinkRequest,
   type CompletePersonalHostAccountLinkResponse,
   type ControlPlaneAccountId,
@@ -247,12 +245,12 @@ export class AccountDeploymentDirectoryService {
 
   async readAccountProfile(): Promise<{
     readonly identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId };
-    readonly profile: AccountProfile;
+    readonly profile: AccountSessionProfile;
   } | null> {
     if (this.#accountOrigin === null) return null;
     try {
       const result = await this.#accountJsonWithLease(accountProfilePath, { method: "GET" });
-      const parsed = AccountProfileSchema.safeParse(result.body);
+      const parsed = AccountSessionProfileSchema.safeParse(result.body);
       if (!parsed.success) return null;
       return { identity: result.identity, profile: parsed.data };
     } catch {
@@ -264,7 +262,7 @@ export class AccountDeploymentDirectoryService {
     input: IssuePersonalHostAccountLinkChallengeRequest,
   ): Promise<IssuePersonalHostAccountLinkChallengeResponse> {
     const response = await this.#accountJson(
-      `/v1/account/personal-host-links/challenges?${accountDirectoryUnderstandsParameter}=${oneOpensteerUnderstanding}`,
+      accountPathWithUnderstanding("/v1/account/personal-host-links/challenges"),
       {
         body: JSON.stringify(IssuePersonalHostAccountLinkChallengeRequestSchema.parse(input)),
         method: "POST",
@@ -278,7 +276,9 @@ export class AccountDeploymentDirectoryService {
     input: CompletePersonalHostAccountLinkRequest,
   ): Promise<CompletePersonalHostAccountLinkResponse> {
     const response = await this.#accountJson(
-      `/v1/account/personal-host-links/${encodeURIComponent(challengeId)}/complete?${accountDirectoryUnderstandsParameter}=${oneOpensteerUnderstanding}`,
+      accountPathWithUnderstanding(
+        `/v1/account/personal-host-links/${encodeURIComponent(challengeId)}/complete`,
+      ),
       {
         body: JSON.stringify(CompletePersonalHostAccountLinkRequestSchema.parse(input)),
         method: "POST",
@@ -403,9 +403,7 @@ export class AccountDeploymentDirectoryService {
     authorization: string,
     accountSignal: AbortSignal,
   ): Promise<readonly AccountDeploymentDirectoryEntry[]> {
-    const url = new URL("/v1/account/deployments", accountOrigin);
-    // This app understands a Home listed at its own HTTPS address.
-    url.searchParams.set(accountDirectoryUnderstandsParameter, canonicalPersonalHomeUnderstanding);
+    const url = declareAccountUnderstanding(new URL("/v1/account/deployments", accountOrigin));
     const endpoint = url.toString();
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -749,6 +747,11 @@ export class AccountDeploymentDirectoryService {
       return { deploymentId, reason: "host-unavailable" };
     }
   }
+}
+
+function accountPathWithUnderstanding(path: string): string {
+  const url = declareAccountUnderstanding(new URL(path, "http://account.invalid"));
+  return `${url.pathname}${url.search}`;
 }
 
 function withoutRetiredRows(decoded: unknown): unknown {

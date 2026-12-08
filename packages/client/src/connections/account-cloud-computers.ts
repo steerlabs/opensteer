@@ -1,15 +1,14 @@
 import {
-  CloudComputerListResponseSchema,
+  OneOpensteerCloudComputerListResponseSchema,
   CloudComputerReasonCodeSchema,
-  CloudComputerViewSchema,
+  OneOpensteerCloudComputerViewSchema,
   accountCloudComputerPath,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   accountCloudComputerResumePath,
   accountCloudComputerSuspendPath,
   accountCloudComputersPath,
-  cloudComputerUnderstandsParameter,
-  waitingForOpensteerUnderstanding,
+  declareAccountUnderstanding,
 } from "@opensteer/control-plane-protocol";
 import type {
   DesktopCloudComputerActInput,
@@ -73,7 +72,7 @@ export class AccountCloudComputerClient implements CloudComputerAccount {
       const body = await transport.accountRequest(withUnderstands(accountCloudComputersPath), {
         method: "GET",
       });
-      return { ok: true, data: CloudComputerListResponseSchema.parse(body) };
+      return { ok: true, data: OneOpensteerCloudComputerListResponseSchema.parse(body) };
     } catch (error) {
       return { ok: false, failure: cloudComputerFailure(error) };
     }
@@ -95,7 +94,7 @@ export class AccountCloudComputerClient implements CloudComputerAccount {
           ? { method: "DELETE", body: JSON.stringify({ confirmation: input.confirmation }) }
           : { method: "POST", body: "{}" },
       );
-      return { ok: true, data: CloudComputerViewSchema.parse(body) };
+      return { ok: true, data: OneOpensteerCloudComputerViewSchema.parse(body) };
     } catch (error) {
       return { ok: false, failure: cloudComputerFailure(error) };
     }
@@ -103,7 +102,8 @@ export class AccountCloudComputerClient implements CloudComputerAccount {
 }
 
 function withUnderstands(path: string): string {
-  return `${path}?${cloudComputerUnderstandsParameter}=${waitingForOpensteerUnderstanding}`;
+  const url = declareAccountUnderstanding(new URL(path, "http://account.invalid"));
+  return `${url.pathname}${url.search}`;
 }
 
 /**

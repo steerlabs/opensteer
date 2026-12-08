@@ -696,7 +696,7 @@ describe("PersonalRemoteAccessService", () => {
         return Response.json({ deploymentId: pinnedAuthority.deploymentId, published: true });
       }
       expect(input.toString()).toBe(
-        "https://accounts.opensteer.test/v1/host/personal-account-link/activate",
+        "https://accounts.opensteer.test/v1/host/personal-account-link/activate?understands=canonical-personal&understands=one-opensteer",
       );
       expect(init).toMatchObject({ method: "POST" });
       expect(JSON.parse(String(init?.body))).toEqual({

@@ -2256,7 +2256,10 @@ integration("Host vertical slice", () => {
           ],
         });
       }
-      if (url.href === `${accountIssuer.origin}/v1/host/personal-account-link/activate`) {
+      if (
+        url.origin === accountIssuer.origin &&
+        url.pathname === "/v1/host/personal-account-link/activate"
+      ) {
         if (!activationExpectation) throw new Error("Unexpected Account-link activation");
         return Response.json({
           activated: true,
@@ -2722,10 +2725,13 @@ integration("Host vertical slice", () => {
       method: "POST",
     });
     expect(linked.status, await linked.clone().text()).toBe(200);
-    const activationCall = personalAccountGrantFetch.mock.calls.find(
-      ([input]) =>
-        input.toString() === `${accountIssuer.origin}/v1/host/personal-account-link/activate`,
-    );
+    const activationCall = personalAccountGrantFetch.mock.calls.find(([input]) => {
+      const url = new URL(input.toString());
+      return (
+        url.origin === accountIssuer.origin &&
+        url.pathname === "/v1/host/personal-account-link/activate"
+      );
+    });
     expect(activationCall?.[1]).toMatchObject({
       headers: expect.objectContaining({ authorization: `Bearer ${hostCredential}` }),
       method: "POST",
@@ -3143,7 +3149,10 @@ integration("Host vertical slice", () => {
           keys: [{ ...accountJwk, alg: "EdDSA", kid: accountSigningKeyId, use: "sig" }],
         });
       }
-      if (url.href === `${accountIssuer.origin}/v1/host/personal-account-link/activate`) {
+      if (
+        url.origin === accountIssuer.origin &&
+        url.pathname === "/v1/host/personal-account-link/activate"
+      ) {
         return Response.json(
           {
             error: {

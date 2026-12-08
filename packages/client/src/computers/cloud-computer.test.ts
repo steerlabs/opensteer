@@ -283,13 +283,16 @@ describe("Cloud Computer Account client", () => {
     await client.act({ action: "suspend", id });
     await client.act({ action: "delete", id, confirmation: `DELETE:${id}` });
     expect(accountRequest.mock.calls).toEqual([
-      ["/v1/account/cloud-computers?understands=waiting-for-opensteer", { method: "GET" }],
       [
-        `/v1/account/cloud-computers/${id}/suspend?understands=waiting-for-opensteer`,
+        "/v1/account/cloud-computers?understands=canonical-personal&understands=one-opensteer",
+        { method: "GET" },
+      ],
+      [
+        `/v1/account/cloud-computers/${id}/suspend?understands=canonical-personal&understands=one-opensteer`,
         { method: "POST", body: "{}" },
       ],
       [
-        `/v1/account/cloud-computers/${id}?understands=waiting-for-opensteer`,
+        `/v1/account/cloud-computers/${id}?understands=canonical-personal&understands=one-opensteer`,
         { method: "DELETE", body: JSON.stringify({ confirmation: `DELETE:${id}` }) },
       ],
     ]);

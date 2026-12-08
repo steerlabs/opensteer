@@ -20,7 +20,7 @@ import {
 } from "@opensteer/core";
 import { requestSettlementActor, type DatabaseSchema } from "@opensteer/database";
 import {
-  AccountHostSessionGrantClaimsSchema,
+  LeasedAccountHostSessionGrantClaimsSchema,
   AccountLinkGenerationSchema,
   ConnectOperationIdSchema,
   type AccountHostSessionClientSurface,
@@ -917,7 +917,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         message: "Signing in with an Opensteer account isn’t available here.",
       });
     }
-    const claims = AccountHostSessionGrantClaimsSchema.parse(
+    const claims = LeasedAccountHostSessionGrantClaimsSchema.parse(
       await this.#grantVerifier.verifySession(input.grant),
     );
     if (
