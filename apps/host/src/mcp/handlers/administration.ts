@@ -4,7 +4,7 @@ import {
   grantedDeviceApprovals,
   type PersonalEnvironmentRecord,
 } from "@opensteer/database";
-import { lentNow } from "../lent-now.js";
+import { lentNow, lentPhoneDisplay } from "../lent-now.js";
 import type { z } from "zod";
 import {
   OpensteerError,
@@ -293,20 +293,17 @@ export class AdministrationToolHandlers {
           // reachable: nothing of its other apps, drivers, switches, shells or capabilities.
           if (grantedDevices) {
             const display = grantedPhones.has(device.id) ? summary?.phoneDisplay : null;
-            const driver = display?.driver;
-            const driverVisible =
-              driver &&
-              drivers.some(
-                (binding) =>
-                  binding.runnerId === driver.runnerId &&
-                  binding.role === "self" &&
-                  binding.detachedAt === null &&
-                  grantedDevices.has(binding.deviceId),
-              );
             const phoneDisplay =
-              display && !driverVisible
-                ? { ...display, driver: null, setup: { location: display.setup.location } }
-                : display;
+              display &&
+              lentPhoneDisplay(display, (runnerId) =>
+                drivers.some(
+                  (binding) =>
+                    binding.runnerId === runnerId &&
+                    binding.role === "self" &&
+                    binding.detachedAt === null &&
+                    grantedDevices.has(binding.deviceId),
+                ),
+              );
             const holdsDevice =
               self !== undefined &&
               selectedLent !== null &&
