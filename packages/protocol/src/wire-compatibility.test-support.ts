@@ -82,7 +82,9 @@ export function breakingChanges(
       }
       for (const name of Object.keys(nextProperties)) {
         if (name in oldProperties) continue;
-        if (required.has(name)) breaks.push(`${at}/${name} was added as required`);
+        // A reader that ignores unknown fields is not troubled by one that is always sent.
+        if (required.has(name) && direction === "input")
+          breaks.push(`${at}/${name} was added as required`);
         else if (direction === "output" && old.additionalProperties === false)
           breaks.push(`${at}/${name} was added where readers refuse unknown fields`);
       }
@@ -94,7 +96,9 @@ export function breakingChanges(
           ? [...nextRequired].filter(
               (name) => !oldRequired.has(name) && name in record(old.properties),
             )
-          : [...oldRequired].filter((name) => !nextRequired.has(name));
+          : [...oldRequired].filter(
+              (name) => !nextRequired.has(name) && name in record(next.properties),
+            );
       for (const name of narrowed)
         breaks.push(
           `${path}/properties/${name} became ${direction === "input" ? "required" : "optional"}`,
@@ -159,7 +163,7 @@ export function wireBreaks(before: Wire, after: Wire): string[] {
   );
 }
 
-function inlineReferences(value: unknown): unknown {
+export function inlineReferences(value: unknown): unknown {
   const root = record(value);
   const walk = (node: unknown, active: ReadonlySet<string> = new Set()): unknown => {
     if (Array.isArray(node)) return node.map((entry) => walk(entry, active));

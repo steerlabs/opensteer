@@ -38,6 +38,7 @@
     "test:migration-compat": "tsx scripts/test-migration-compat.ts",
     "test:gui": "vitest run --config vitest.gui.config.ts",
     "test:watch": "vitest",
+    "wire:lock": "tsx scripts/account-wire.ts --write",
     "typecheck": "pnpm -r --if-present typecheck && pnpm typecheck:tests",
     "typecheck:tests": "node scripts/typecheck-tests.mjs",
     "integration:rerun": "tsx scripts/integration-rerun.ts",
