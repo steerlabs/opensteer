@@ -3578,6 +3578,8 @@ button.start-apps__row--away:focus-visible {
 
   .workspace--phone-stage .workspace__middle {
     flex: 1 1 auto;
+    /* A phone's place fills the screen edge to edge, over voice.css's reserve. */
+    padding: 0;
   }
 
   .workspace--phone-stage .place {
