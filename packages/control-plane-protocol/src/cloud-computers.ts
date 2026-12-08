@@ -393,14 +393,6 @@ export const CloudComputerPoolNetworkResponseSchema = z.strictObject({
 export const cloudComputerPoolNetworkPath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/pool-network`;
 
-export const CloudComputerBackupReportSchema = z.strictObject({
-  completedAt: z.iso.datetime(),
-  snapshotId: CloudComputerSnapshotSchema,
-});
-export type CloudComputerBackupReport = z.infer<typeof CloudComputerBackupReportSchema>;
-export const cloudComputerBackupReportPath = (id: CloudComputerId) =>
-  `/v1/cloud-computers/${id}/backup`;
-
 export const CloudComputerBootRequestSchema = z.strictObject({
   hostname: CloudComputerHostnameSchema,
   bootstrapToken: CloudComputerBootstrapTokenSchema,
@@ -493,8 +485,9 @@ export const CloudComputerOfferResponseSchema = z.strictObject({
 });
 export type CloudComputerOfferResponse = z.infer<typeof CloudComputerOfferResponseSchema>;
 
-const CloudComputerViewReasonCodeSchema = z.enum([
+export const CloudComputerReasonCodeSchema = z.enum([
   "cloud-computer-already-exists",
+  "account-opensteer-exists",
   "cloud-computer-no-capacity",
   "cloud-computer-sales-not-open",
   "cloud-computer-billing-problem",
@@ -512,11 +505,6 @@ const CloudComputerViewReasonCodeSchema = z.enum([
   "cloud-computer-claim-failed",
   "cloud-computer-bootstrap-expired",
   "cloud-computer-provisioning-failed",
-]);
-
-export const CloudComputerReasonCodeSchema = z.enum([
-  ...CloudComputerViewReasonCodeSchema.options,
-  "account-opensteer-exists",
 ]);
 export type CloudComputerReasonCode = z.infer<typeof CloudComputerReasonCodeSchema>;
 
@@ -547,13 +535,18 @@ const cloudComputerViewFields = {
 };
 const cloudComputerReasonFields = {
   reason: z.string().min(1).max(1000),
-  reasonCode: CloudComputerViewReasonCodeSchema.optional(),
+  reasonCode: CloudComputerReasonCodeSchema.optional(),
 };
-const baseCloudComputerViewVariants = [
+export const CloudComputerViewSchema = z.discriminatedUnion("status", [
   z.object({
     ...cloudComputerViewFields,
     status: z.literal("preparing"),
     steps: z.array(CloudComputerPreparationStepSchema).optional(),
+  }),
+  z.object({
+    ...cloudComputerViewFields,
+    status: z.literal("waiting-for-opensteer"),
+    adoptsDeploymentId: DeploymentIdSchema,
   }),
   z.object({ ...cloudComputerViewFields, status: z.literal("ready"), address: httpsUrl }),
   z.object({
@@ -567,28 +560,9 @@ const baseCloudComputerViewVariants = [
     status: z.literal("suspended"),
   }),
   z.object({ ...cloudComputerViewFields, status: z.literal("deleted") }),
-] as const;
-
-const waitingForOpensteerCloudComputerViewVariant = z.object({
-  ...cloudComputerViewFields,
-  status: z.literal("waiting-for-opensteer"),
-  adoptsDeploymentId: DeploymentIdSchema,
-});
-
-/** Stable 0.1.808 Cloud Computer view shape (no `waiting-for-opensteer` status). */
-export const CloudComputerViewSchema = z.discriminatedUnion("status", [
-  ...baseCloudComputerViewVariants,
 ]);
-export type LegacyCloudComputerView = z.infer<typeof CloudComputerViewSchema>;
+export type CloudComputerView = z.infer<typeof CloudComputerViewSchema>;
 
-/** Cloud Computer view for callers that declare `understands=one-opensteer`. */
-export const OneOpensteerCloudComputerViewSchema = z.discriminatedUnion("status", [
-  ...baseCloudComputerViewVariants,
-  waitingForOpensteerCloudComputerViewVariant,
-]);
-export type CloudComputerView = z.infer<typeof OneOpensteerCloudComputerViewSchema>;
-
-/** Stable 0.1.808 Cloud Computer list response shape. */
 export const CloudComputerListResponseSchema = z.object({
   computers: z.array(CloudComputerViewSchema),
   /** The plan a Cloud Computer is on: what its status page shows. */
@@ -600,15 +574,7 @@ export const CloudComputerListResponseSchema = z.object({
    */
   offer: CloudComputerPlanSchema.nullable().optional(),
 });
-
-/** Cloud Computer list response for callers that declare `understands=one-opensteer`. */
-export const OneOpensteerCloudComputerListResponseSchema = z.object({
-  computers: z.array(OneOpensteerCloudComputerViewSchema),
-  plan: CloudComputerPlanSchema,
-  offer: CloudComputerPlanSchema.nullable().optional(),
-});
-
-export type CloudComputerListResponse = z.infer<typeof OneOpensteerCloudComputerListResponseSchema>;
+export type CloudComputerListResponse = z.infer<typeof CloudComputerListResponseSchema>;
 
 export const CloudComputerCheckoutRequestSchema = z.strictObject({ requestId: z.uuid() });
 export type CloudComputerCheckoutRequest = z.infer<typeof CloudComputerCheckoutRequestSchema>;

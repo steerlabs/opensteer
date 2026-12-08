@@ -271,7 +271,7 @@ describe("Cloud Computer Account client", () => {
   const id = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-0000000000aa");
   it("calls the Account's paths over the app's one Account client", async () => {
     const accountRequest = vi.fn(async (path: string) =>
-      path.startsWith("/v1/account/cloud-computers?")
+      path.endsWith("/cloud-computers")
         ? {
             computers: [],
             plan: { name: "Cloud", currency: "usd", amountMinor: 2000, interval: "month" },
@@ -283,16 +283,10 @@ describe("Cloud Computer Account client", () => {
     await client.act({ action: "suspend", id });
     await client.act({ action: "delete", id, confirmation: `DELETE:${id}` });
     expect(accountRequest.mock.calls).toEqual([
+      ["/v1/account/cloud-computers", { method: "GET" }],
+      [`/v1/account/cloud-computers/${id}/suspend`, { method: "POST", body: "{}" }],
       [
-        "/v1/account/cloud-computers?understands=canonical-personal&understands=one-opensteer",
-        { method: "GET" },
-      ],
-      [
-        `/v1/account/cloud-computers/${id}/suspend?understands=canonical-personal&understands=one-opensteer`,
-        { method: "POST", body: "{}" },
-      ],
-      [
-        `/v1/account/cloud-computers/${id}?understands=canonical-personal&understands=one-opensteer`,
+        `/v1/account/cloud-computers/${id}`,
         { method: "DELETE", body: JSON.stringify({ confirmation: `DELETE:${id}` }) },
       ],
     ]);

@@ -7,6 +7,7 @@ import {
 } from "@opensteer/control-plane-protocol";
 import type { DeploymentId } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
+import { accountMovedToOneOpensteer } from "../main-computer/lease.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 
@@ -45,9 +46,9 @@ export interface AccountOpensteerExclusions {
   readonly excludingCheckoutRequestId?: string;
   /**
    * Stable 0.1.808 apps cannot join a second Mac as a device, so callers that do not declare
-   * `one-opensteer` keep the 0.1.808 limit (`maximumAccountDeployments`) while this Account has
-   * not yet moved onto the main-computer model (no leased Opensteer, no Cloud Computer purchase
-   * or adoption in flight).
+   * `one-opensteer` (and the Account's own browser link popup) keep the 0.1.808 limit
+   * (`maximumAccountDeployments`) while this Account has not moved to one Opensteer
+   * (`accountMovedToOneOpensteer`).
    */
   readonly allowLegacyMultiDeployment?: boolean;
   readonly now?: Date;
@@ -177,52 +178,6 @@ export async function accountOpensteerSlots(
   return Object.values(counts).reduce<number>((total, count) => total + Number(count ?? 0), 0);
 }
 
-/**
- * Whether this Account has already moved onto the one-Opensteer main-computer model: it holds a
- * leased Opensteer (`mainComputerKind` set by `/v1/host/lease` or a new Cloud Computer claim), or
- * has a Cloud Computer purchase/adoption in flight. Once true, even a 0.1.808 Mac cannot add a
- * second Deployment beside it.
- */
-async function accountUsesMainComputerModel(
-  transaction: Transaction<ControlPlaneDatabaseSchema>,
-  accountId: ControlPlaneAccountId,
-  options: AccountOpensteerExclusions,
-): Promise<boolean> {
-  const deploymentId = options.excludingDeploymentId as DeploymentId | undefined;
-  let leased = transaction
-    .selectFrom("deployments")
-    .select("id")
-    .where("ownerAccountId", "=", accountId)
-    .where("mainComputerKind", "is not", null);
-  if (deploymentId) leased = leased.where("id", "!=", deploymentId);
-  const inFlightComputer = transaction
-    .selectFrom("cloudComputers")
-    .select("id")
-    .where("accountId", "=", accountId)
-    .where("tombstonedAt", "is", null)
-    .where("deletionRequestedAt", "is", null)
-    .where("billingStatus", "!=", "canceled")
-    .where((expression) =>
-      expression.or([
-        expression("deploymentId", "is", null),
-        expression("adoptDeploymentId", "is not", null),
-      ]),
-    );
-  const openCheckout = transaction
-    .selectFrom("cloudComputerCheckouts")
-    .select("requestId")
-    .where("accountId", "=", accountId)
-    .where("status", "=", "open");
-  const result = await transaction
-    .selectNoFrom((eb) => [
-      eb.exists(leased).as("leased"),
-      eb.exists(inFlightComputer).as("inFlightComputer"),
-      eb.exists(openCheckout).as("openCheckout"),
-    ])
-    .executeTakeFirstOrThrow();
-  return Boolean(result.leased || result.inFlightComputer || result.openCheckout);
-}
-
 /** Refuses when the Account already holds its Opensteer, other than the one named in `options`. */
 export async function requireAccountDeploymentCapacity(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
@@ -231,7 +186,7 @@ export async function requireAccountDeploymentCapacity(
 ): Promise<void> {
   const limit =
     options.allowLegacyMultiDeployment &&
-    !(await accountUsesMainComputerModel(transaction, accountId, options))
+    !(await accountMovedToOneOpensteer(transaction, accountId, options))
       ? maximumAccountDeployments
       : accountOpensteerCapacity;
   if ((await accountOpensteerSlots(transaction, accountId, options)) >= limit) {

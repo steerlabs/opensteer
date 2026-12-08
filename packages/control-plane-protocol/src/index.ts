@@ -328,11 +328,14 @@ export type AccountDeploymentDirectoryEntry = z.infer<typeof AccountDeploymentDi
 
 /**
  * How many Opensteers (Deployments) one Account may hold: one. New creations are refused
- * past it; existing accounts whose legacy Deployments are not yet cleaned up can still list
- * up to `maximumAccountDeployments`.
+ * past it; Stable 0.1.808 accounts that have not moved to one Opensteer may still link and
+ * list up to `maximumAccountDeployments` Deployments.
  */
 export const accountOpensteerCapacity = 1;
-/** Upper bound on legacy Deployments listed while `0047_one_opensteer_per_account` is held. */
+/**
+ * Upper bound on Deployments listed (and linked by Stable 0.1.808 accounts that have not moved
+ * to one Opensteer) while `0047_one_opensteer_per_account` is held.
+ */
 export const maximumAccountDeployments = 100;
 
 /** Whether a directory entry is a personal Home listed at its own address. */
@@ -650,11 +653,6 @@ export const UpdateAccountDeploymentNameRequestSchema = z.strictObject({
 });
 export const UpdateAccountDeploymentNameResponseSchema = z.object({
   deployment: AccountDeploymentSchema,
-});
-
-export const RemoveAccountDeploymentResponseSchema = z.object({
-  deploymentId: DeploymentIdSchema,
-  removed: z.literal(true),
 });
 
 export const AccountHostSessionGrantSchema = z

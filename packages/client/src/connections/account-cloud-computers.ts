@@ -1,14 +1,13 @@
 import {
-  OneOpensteerCloudComputerListResponseSchema,
+  CloudComputerListResponseSchema,
   CloudComputerReasonCodeSchema,
-  OneOpensteerCloudComputerViewSchema,
+  CloudComputerViewSchema,
   accountCloudComputerPath,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   accountCloudComputerResumePath,
   accountCloudComputerSuspendPath,
   accountCloudComputersPath,
-  declareAccountUnderstanding,
 } from "@opensteer/control-plane-protocol";
 import type {
   DesktopCloudComputerActInput,
@@ -69,10 +68,8 @@ export class AccountCloudComputerClient implements CloudComputerAccount {
     const transport = this.#transport;
     if (!transport) return { ok: false, failure: { kind: "unavailable", message: unavailable } };
     try {
-      const body = await transport.accountRequest(withUnderstands(accountCloudComputersPath), {
-        method: "GET",
-      });
-      return { ok: true, data: OneOpensteerCloudComputerListResponseSchema.parse(body) };
+      const body = await transport.accountRequest(accountCloudComputersPath, { method: "GET" });
+      return { ok: true, data: CloudComputerListResponseSchema.parse(body) };
     } catch (error) {
       return { ok: false, failure: cloudComputerFailure(error) };
     }
@@ -83,27 +80,20 @@ export class AccountCloudComputerClient implements CloudComputerAccount {
     if (!transport) return { ok: false, failure: { kind: "unavailable", message: unavailable } };
     try {
       const body = await transport.accountRequest(
-        withUnderstands(
-          input.action === "suspend"
-            ? accountCloudComputerSuspendPath(input.id)
-            : input.action === "resume"
-              ? accountCloudComputerResumePath(input.id)
-              : accountCloudComputerPath(input.id),
-        ),
+        input.action === "suspend"
+          ? accountCloudComputerSuspendPath(input.id)
+          : input.action === "resume"
+            ? accountCloudComputerResumePath(input.id)
+            : accountCloudComputerPath(input.id),
         input.action === "delete"
           ? { method: "DELETE", body: JSON.stringify({ confirmation: input.confirmation }) }
           : { method: "POST", body: "{}" },
       );
-      return { ok: true, data: OneOpensteerCloudComputerViewSchema.parse(body) };
+      return { ok: true, data: CloudComputerViewSchema.parse(body) };
     } catch (error) {
       return { ok: false, failure: cloudComputerFailure(error) };
     }
   }
-}
-
-function withUnderstands(path: string): string {
-  const url = declareAccountUnderstanding(new URL(path, "http://account.invalid"));
-  return `${url.pathname}${url.search}`;
 }
 
 /**

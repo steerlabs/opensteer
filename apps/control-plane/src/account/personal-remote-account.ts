@@ -55,6 +55,7 @@ import { createAccountDocumentSigner, type ControlPlaneAuth } from "../auth/auth
 import type { JWTPayload } from "jose";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { leaseRunOut } from "../main-computer/lease.js";
 import type {
   ControlPlaneDatabaseSchema,
   PersonalHostAccountLinkChallengeRow,
@@ -223,7 +224,7 @@ export class PersonalRemoteAccountService {
         // Counted after the supersede so the slot the stale attempt held is
         // already free for the attempt that replaces it.
         await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
-          ...(options?.allowLegacyMultiDeployment ? { allowLegacyMultiDeployment: true } : {}),
+          ...options,
           excludingDeploymentId: authority.deploymentId,
           now,
         });
@@ -347,7 +348,7 @@ export class PersonalRemoteAccountService {
         proof,
       });
       await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
-        ...(options?.allowLegacyMultiDeployment ? { allowLegacyMultiDeployment: true } : {}),
+        ...options,
         excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challengeId,
         now,
@@ -539,7 +540,7 @@ export class PersonalRemoteAccountService {
       }
       const now = new Date();
       await requireAccountDeploymentCapacity(transaction, challenge.ownerAccountId, {
-        ...(options?.allowLegacyMultiDeployment ? { allowLegacyMultiDeployment: true } : {}),
+        ...options,
         excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challenge.challengeId,
         now,
@@ -739,6 +740,7 @@ export class PersonalRemoteAccountService {
         "deployments.activeHostInstanceId as hostInstanceId",
         "deployments.canonicalOrigin as canonicalOrigin",
         "deployments.hostKeyFingerprint as hostKeyFingerprint",
+        "deployments.leaseExpiresAt as leaseExpiresAt",
         "deployments.mainComputerLeaseGeneration as mainComputerLeaseGeneration",
         "deploymentConnect.state as connectState",
         "deploymentConnect.origin as connectOrigin",
@@ -771,7 +773,8 @@ export class PersonalRemoteAccountService {
     ) {
       throw new ControlPlaneError("conflict", "Opensteer Connect route is stale");
     }
-    const issuedAt = Math.floor(Date.now() / 1_000);
+    const now = new Date();
+    const issuedAt = Math.floor(now.getTime() / 1_000);
     const expiresAt = issuedAt + accountHostSessionGrantLifetimeSeconds;
     const baseClaims = {
       account: { issuer: this.#issuer, subject: ownerAccountId },
@@ -791,10 +794,11 @@ export class PersonalRemoteAccountService {
       targetKind: "personal-connect" as const,
       tokenUse: "opensteer-account-host-session" as const,
     };
-    // Only Hosts that have renewed a main-computer lease (`/v1/host/lease`) understand
-    // `signedInAt`; older Stable 0.1.808 Hosts verify grants with the strict base schema.
+    // Only Hosts that currently hold an active main-computer lease (`/v1/host/lease`) understand
+    // `signedInAt`; a 0.1.808 Host (including a Mac that ran the new app once and went back) has
+    // no live lease and verifies grants with the strict base schema.
     const claims =
-      current.mainComputerLeaseGeneration !== null
+      current.mainComputerLeaseGeneration !== null && !leaseRunOut(current.leaseExpiresAt, now)
         ? LeasedAccountHostSessionGrantClaimsSchema.parse({
             ...baseClaims,
             ...(signedInAt && Number.isFinite(signedInAt.getTime())

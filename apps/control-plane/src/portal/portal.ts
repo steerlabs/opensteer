@@ -450,6 +450,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const result = await dependencies.personalRemoteAccount.issueLinkChallenge(
           ControlPlaneAccountIdSchema.parse(session.accountId),
           IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
+          { allowLegacyMultiDeployment: true },
         );
         return reply.header("cache-control", "no-store").send(result);
       });
@@ -462,6 +463,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const result = await dependencies.personalRemoteAccount.completeLink(
           ControlPlaneAccountIdSchema.parse(session.accountId),
           CompletePersonalHostAccountLinkRequestSchema.parse(request.body),
+          { allowLegacyMultiDeployment: true },
         );
         return reply.header("cache-control", "no-store").send(result);
       });

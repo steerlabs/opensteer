@@ -75,6 +75,7 @@ import {
   managedHomeClaimPath,
   ListAccountDeploymentsResponseSchema,
   accountCloudComputerCheckoutPath,
+  accountPathWithUnderstanding,
   cloudComputerBootCompletePath,
   cloudComputerBootPath,
   cloudComputerLeaseHeader,
@@ -825,7 +826,7 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       ),
     ).toContainEqual([identity.deploymentId, "routed"]);
     const listed = await buyer.browser.request(
-      account("/v1/account/deployments?understands=canonical-personal"),
+      account(accountPathWithUnderstanding("/v1/account/deployments")),
     );
     expect(listed.status, await listed.clone().text()).toBe(200);
     expect(ListAccountDeploymentsResponseSchema.parse(await listed.json()).deployments).toEqual(
@@ -1164,7 +1165,7 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       accountLink: null,
     });
     const listed = await person.browser.request(
-      account("/v1/account/deployments?understands=canonical-personal"),
+      account(accountPathWithUnderstanding("/v1/account/deployments")),
     );
     expect(
       ListAccountDeploymentsResponseSchema.parse(await listed.json()).deployments.map(

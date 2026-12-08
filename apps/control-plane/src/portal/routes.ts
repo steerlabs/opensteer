@@ -11,7 +11,6 @@ import {
   IssueAccountHostSessionGrantResponseSchema,
   HostAccountAdoptionProofIdSchema,
   ListAccountDeploymentsResponseSchema,
-  RemoveAccountDeploymentResponseSchema,
   accountDeletionPath,
   accountUnderstands,
   isCanonicalPersonalHome,
@@ -130,17 +129,6 @@ export function registerControlPlaneRoutes(
         ? deployments
         : deployments.filter((deployment) => !isCanonicalPersonalHome(deployment)),
     });
-  });
-
-  app.delete("/v1/account/deployments/:deploymentId", async (request, reply) => {
-    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    await dependencies.store.removeDeploymentFromDirectory(principal.accountId, deploymentId);
-    void reply.header("cache-control", "no-store");
-    return RemoveAccountDeploymentResponseSchema.parse({ deploymentId, removed: true });
   });
 
   app.put("/v1/account/deployments/:deploymentId/name", async (request, reply) => {

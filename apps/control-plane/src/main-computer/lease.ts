@@ -1,3 +1,4 @@
+import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import {
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
@@ -54,6 +55,27 @@ export function keepsLease(deployment: {
   readonly mainComputerKind: "mac" | "cloud-computer" | null;
 }): boolean {
   return deployment.mainComputerKind !== null;
+}
+
+/**
+ * Whether this Account has moved to the one-Opensteer model: at least one of its Deployments keeps
+ * a lease (`keepsLease`, `mainComputerKind !== null`). An account that has not moved is a Stable
+ * 0.1.808 account and keeps the 0.1.808 rules.
+ */
+export async function accountMovedToOneOpensteer(
+  database: Executor,
+  accountId: ControlPlaneAccountId,
+  options: { readonly excludingDeploymentId?: DeploymentId | string } = {},
+): Promise<boolean> {
+  let query = database
+    .selectFrom("deployments")
+    .select("id")
+    .where("ownerAccountId", "=", accountId)
+    .where("mainComputerKind", "is not", null);
+  if (options.excludingDeploymentId) {
+    query = query.where("id", "!=", options.excludingDeploymentId as DeploymentId);
+  }
+  return (await query.executeTakeFirst()) !== undefined;
 }
 
 export function leaseRunOut(leaseExpiresAt: Date, now: Date): boolean {

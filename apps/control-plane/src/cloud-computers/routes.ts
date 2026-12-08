@@ -2,7 +2,6 @@ import {
   accountCloudComputerBillingPortalPath,
   accountCloudComputerCheckoutPath,
   accountCloudComputersPath,
-  accountUnderstands,
   BrowserPoolHostBootCompleteRequestSchema,
   BrowserPoolHostBootCompleteResponseSchema,
   BrowserPoolHostBootRequestSchema,
@@ -23,7 +22,6 @@ import {
   BrowserPoolSlotReportSchema,
   browserPoolHostsDesiredPath,
   browserPoolSlotsDesiredPath,
-  CloudComputerBackupReportSchema,
   CloudComputerBillingUrlResponseSchema,
   CloudComputerBootRequestSchema,
   CloudComputerBootCompleteRequestSchema,
@@ -56,10 +54,6 @@ import {
   cloudComputerStripeWebhookPath,
   cloudComputersDesiredPath,
   CloudComputerViewSchema,
-  OneOpensteerCloudComputerListResponseSchema,
-  OneOpensteerCloudComputerViewSchema,
-  type CloudComputerView,
-  type LegacyCloudComputerView,
   ManagedBrowserPoolRegistrationRequestSchema,
   ManagedBrowserPoolTargetResponseSchema,
   managedBrowserPoolRegistrationPath,
@@ -282,18 +276,6 @@ export function registerCloudComputerRoutes(
     return CloudComputerReleaseFeedResponseSchema.parse(
       await store.releaseFeedForHome(id, request.headers.authorization),
     );
-  });
-
-  // Legacy 0.1.808 Cloud Computer Homes still post daily backup reports here via backup.sh.
-  app.post(`${provisionerPath}/backup`, { bodyLimit: 1024 }, async (request, reply) => {
-    privateResponse(reply);
-    const { id } = params.parse(request.params);
-    await store.reportBackupForHome(
-      id,
-      request.headers.authorization,
-      CloudComputerBackupReportSchema.parse(request.body),
-    );
-    return reply.code(204).send();
   });
 
   // A Cloud Computer waiting to adopt this account's Opensteer asks whether a move is ready for it.
@@ -574,16 +556,8 @@ export function registerCloudComputerRoutes(
   app.get(accountCloudComputersPath, async (request, reply) => {
     privateResponse(reply);
     const { accountId } = await read(request);
-    const computers = await store.listForAccount(accountId);
-    if (accountUnderstands(request.url, "one-opensteer")) {
-      return OneOpensteerCloudComputerListResponseSchema.parse({
-        computers,
-        plan: store.plan,
-        offer: store.offer,
-      });
-    }
     return CloudComputerListResponseSchema.parse({
-      computers: computers.map(legacyCloudComputerView),
+      computers: await store.listForAccount(accountId),
       plan: store.plan,
       offer: store.offer,
     });
@@ -591,8 +565,7 @@ export function registerCloudComputerRoutes(
   app.get(ownerPath, async (request, reply) => {
     privateResponse(reply);
     const { accountId } = await read(request);
-    return cloudComputerViewResponse(
-      request,
+    return CloudComputerViewSchema.parse(
       await store.show(params.parse(request.params).id, accountId),
     );
   });
@@ -612,8 +585,7 @@ export function registerCloudComputerRoutes(
     app.post(`${ownerPath}/${action}`, async (request, reply) => {
       privateResponse(reply);
       const { accountId } = await write(request);
-      return cloudComputerViewResponse(
-        request,
+      return CloudComputerViewSchema.parse(
         await store.mutate(params.parse(request.params).id, action, accountId),
       );
     });
@@ -628,7 +600,7 @@ export function registerCloudComputerRoutes(
         reason: "cloud-computer-delete-confirmation-required",
       });
     }
-    return cloudComputerViewResponse(request, await store.mutate(id, "delete", accountId));
+    return CloudComputerViewSchema.parse(await store.mutate(id, "delete", accountId));
   });
 
   void app.register((scope, _registrationOptions, done) => {
@@ -652,21 +624,6 @@ export function registerCloudComputerRoutes(
     });
     done();
   });
-}
-
-function legacyCloudComputerView(computer: CloudComputerView): LegacyCloudComputerView {
-  return computer.status === "waiting-for-opensteer"
-    ? { ...computer, status: "preparing" }
-    : computer;
-}
-
-function cloudComputerViewResponse(
-  request: FastifyRequest,
-  computer: CloudComputerView,
-): CloudComputerView | LegacyCloudComputerView {
-  return accountUnderstands(request.url, "one-opensteer")
-    ? OneOpensteerCloudComputerViewSchema.parse(computer)
-    : CloudComputerViewSchema.parse(legacyCloudComputerView(computer));
 }
 
 function privateResponse(reply: FastifyReply) {

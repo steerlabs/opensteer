@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  accountPathWithUnderstanding,
   accountUnderstandings,
   accountUnderstands,
   accountUnderstandsParameter,
@@ -15,6 +16,9 @@ describe("account understands query parameter", () => {
     expect(url.searchParams.getAll(accountUnderstandsParameter)).toEqual([
       ...accountUnderstandings,
     ]);
+    expect(accountPathWithUnderstanding("/v1/account/deployments?other=1")).toBe(
+      "/v1/account/deployments?other=1&understands=canonical-personal&understands=one-opensteer",
+    );
   });
 
   it("reads declared understandings and ignores unknown names", () => {

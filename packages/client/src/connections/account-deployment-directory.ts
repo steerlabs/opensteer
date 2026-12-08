@@ -10,6 +10,7 @@ import {
   IssueAccountHostSessionGrantResponseSchema,
   IssuePersonalAccountHostSessionGrantRequestSchema,
   ListAccountDeploymentsResponseSchema,
+  accountPathWithUnderstanding,
   accountProfilePath,
   declareAccountUnderstanding,
   UpdateAccountDeploymentNameRequestSchema,
@@ -747,11 +748,6 @@ export class AccountDeploymentDirectoryService {
       return { deploymentId, reason: "host-unavailable" };
     }
   }
-}
-
-function accountPathWithUnderstanding(path: string): string {
-  const url = declareAccountUnderstanding(new URL(path, "http://account.invalid"));
-  return `${url.pathname}${url.search}`;
 }
 
 function withoutRetiredRows(decoded: unknown): unknown {

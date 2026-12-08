@@ -21,10 +21,7 @@ import { browserPoolMigration } from "../cloud-computers/pool-migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
 import { organizationsMigrationBeforeRemoval } from "./one-person-account-migration.test-support.js";
-import {
-  dropDeploymentDirectoryMigration,
-  oneOpensteerPerAccountMigration,
-} from "./one-opensteer-migration.js";
+import { oneOpensteerPerAccountMigration } from "./one-opensteer-migration.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
@@ -338,8 +335,9 @@ integration("one Opensteer per Account migration", () => {
 
     await migrateControlPlaneToLatest(database);
 
-    // Held destructive migrations must NOT run during migrateControlPlaneToLatest: existing
-    // multi-Deployment accounts and deployment_directory_* tables stay untouched for 0.1.808.
+    // Held destructive migration 0047_one_opensteer_per_account must NOT run during
+    // migrateControlPlaneToLatest: existing multi-Deployment owner rows stay untouched for 0.1.808,
+    // while member-only deployment_directory_* tables are dropped by 0046_drop_deployment_directory.
     const keptBeforeHeld = await sql<{ id: string }>`
       select id from public.deployments order by id
     `.execute(database);
@@ -348,10 +346,9 @@ integration("one Opensteer per Account migration", () => {
       select table_name as name from information_schema.tables
       where table_schema = 'public' and table_name like 'deployment_directory%'
     `.execute(database);
-    expect(tablesBeforeHeld.rows).toHaveLength(2);
+    expect(tablesBeforeHeld.rows).toHaveLength(0);
 
-    // Still verify the held cleanup migrations directly for when they run after Stable promotion.
-    await dropDeploymentDirectoryMigration.up(database);
+    // Still verify the held cleanup migration directly for when it runs after Stable promotion.
     await oneOpensteerPerAccountMigration.up(database);
 
     const deliveries = await sql<{

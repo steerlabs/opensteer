@@ -17,6 +17,7 @@ import {
   accountCloudComputerPath,
   accountCloudComputersPath,
   accountDeploymentRestorePath,
+  accountPathWithUnderstanding,
   accountTransferClaimPath,
   CloudComputerBootResponseSchema,
   type CloudComputerCheck,
@@ -1540,28 +1541,10 @@ integration("Cloud Computer Account service", () => {
     now = new Date(now.getTime() + 21 * 60_000);
     expect((await boot(replacement)).statusCode).toBe(401);
     expect((await complete(replacement)).statusCode).toBe(401);
-    // Older callers (Stable 0.1.808) that do not declare `understands=one-opensteer` see
-    // `preparing`; callers that declare it see `waiting-for-opensteer`.
     expect((await requestAs(account, "GET", accountCloudComputerPath(id))).json()).toMatchObject({
-      status: "preparing",
-      adoptsDeploymentId: depId,
-    });
-    expect(
-      (
-        await requestAs(account, "GET", `${accountCloudComputerPath(id)}?understands=one-opensteer`)
-      ).json(),
-    ).toMatchObject({
       status: "waiting-for-opensteer",
       adoptsDeploymentId: depId,
     });
-    expect(
-      (await requestAs(account, "GET", accountCloudComputersPath)).json().computers,
-    ).toContainEqual(expect.objectContaining({ id, status: "preparing" }));
-    expect(
-      (
-        await requestAs(account, "GET", `${accountCloudComputersPath}?understands=one-opensteer`)
-      ).json().computers,
-    ).toContainEqual(expect.objectContaining({ id, status: "waiting-for-opensteer" }));
   });
 
   it("recovers a claim the Home committed from the Home's own receipt", async () => {
@@ -1785,24 +1768,16 @@ integration("Cloud Computer Account service", () => {
     const depId = DeploymentIdSchema.parse(identity.deploymentId);
     const read = () => requestAs(account, "GET", accountCloudComputerPath(id));
     expect((await read()).json()).not.toHaveProperty("lastBackupAt");
-    // Legacy 0.1.808 Cloud Computer Homes still post daily backup reports via backup.sh.
-    const oidcAuth = `Basic ${Buffer.from(
-      `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
-    ).toString("base64")}`;
+    // The legacy restic backup report route is retired.
     expect(
-      (
-        await http({
-          method: "POST",
-          url: `/v1/cloud-computers/${id}/backup`,
-          headers: { authorization: oidcAuth },
-          payload: {
-            completedAt: new Date(now.getTime() - 10_000).toISOString(),
-            snapshotId: "01234567",
-          },
-        })
-      ).statusCode,
-    ).toBe(204);
-    // Views and watch still read from completed deploymentBackups, not legacy cloud_computers.last_backup_at.
+      (await http({ method: "POST", url: `/v1/cloud-computers/${id}/backup`, payload: {} }))
+        .statusCode,
+    ).toBe(404);
+    // A stale cloud_computers.last_backup_at value is ignored by both views and watch.
+    const staleLegacy = new Date(now.getTime() - 10_000);
+    await sql`update public.cloud_computers set last_backup_at = ${staleLegacy} where id = ${id}`.execute(
+      database,
+    );
     expect((await read()).json()).not.toHaveProperty("lastBackupAt");
 
     // An uploading backup is not yet completed, so lastBackupAt stays absent.
@@ -4509,7 +4484,7 @@ integration("Cloud Computer Account service", () => {
       const dirAfterToCloud = await requestAs(
         account,
         "GET",
-        "/v1/account/deployments?understands=canonical-personal",
+        accountPathWithUnderstanding("/v1/account/deployments"),
       );
       expect(dirAfterToCloud.statusCode).toBe(200);
       expect(dirAfterToCloud.json()).toMatchObject({

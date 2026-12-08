@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { createPortalRouter } from "../portal/portal.js";
 import { registerControlPlaneRoutes } from "../portal/routes.js";
 import {
   generateOAuthBrokerEphemeralKeyPair,
@@ -12,6 +13,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import {
+  AccountHostSessionGrantClaimsSchema,
   AccountLinkGenerationSchema,
   PersonalHostAccountLinkCompletionPayloadSchema,
   personalHostAccountLinkCompletionContext,
@@ -25,6 +27,7 @@ import {
   PersonalHostAccountLinkChallengeIdSchema,
   PersonalHostAccountLinkProofEnvelopeSchema,
   PersonalHostAccountLinkOperationIdSchema,
+  accountPathWithUnderstanding,
   type PersonalHostAccountLinkOperationId,
   personalHostAccessRouteSigningBytes,
   personalHostAccountLinkProofSigningBytes,
@@ -572,10 +575,11 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         name: string,
         understandsOneOpensteer: boolean,
       ) => {
-        const query = understandsOneOpensteer ? "?understands=one-opensteer" : "";
+        const path = (base: string) =>
+          understandsOneOpensteer ? accountPathWithUnderstanding(base) : base;
         const challenged = await app.inject({
           method: "POST",
-          url: `/v1/account/personal-host-links/challenges${query}`,
+          url: path("/v1/account/personal-host-links/challenges"),
           payload: {
             authorityEnvelope: signedAuthorityEnvelope(host),
             name,
@@ -586,14 +590,16 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         const challenge = challenged.json() as IssuePersonalHostAccountLinkChallengeResponse;
         const completed = await app.inject({
           method: "POST",
-          url: `/v1/account/personal-host-links/${encodeURIComponent(challenge.challengeId)}/complete${query}`,
+          url: path(
+            `/v1/account/personal-host-links/${encodeURIComponent(challenge.challengeId)}/complete`,
+          ),
           payload: signedLinkRequest(challenge, host.privateKey),
         });
         if (completed.statusCode !== 201) return completed;
         const completion = completed.json();
         return app.inject({
           method: "POST",
-          url: `/v1/host/personal-account-link/activate${query}`,
+          url: path("/v1/host/personal-account-link/activate"),
           headers: {
             authorization: `Bearer ${openCompletion(completion).hostCredential}`,
           },
@@ -645,6 +651,101 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       const refusedAfterLease = await linkOverHttp(hostAuthority(), "Mac 3", false);
       expect(refusedAfterLease.statusCode).toBe(409);
       expect(refusedAfterLease.json()).toMatchObject({
+        error: { code: "conflict", reason: "account-deployment-quota-exceeded" },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("lets a Stable 0.1.808 account link a second Mac through the browser popup until it moves to one Opensteer", async () => {
+    const portalOrigin = new URL("https://portal.personal.test");
+    const app = Fastify();
+    app.setErrorHandler((error, _request, reply) => {
+      if (error instanceof Error && "code" in error && error.code === "conflict") {
+        const reason = "reason" in error ? error.reason : undefined;
+        return reply.code(409).send({
+          error: { code: "conflict", message: error.message, ...(reason ? { reason } : {}) },
+        });
+      }
+      return reply.code(500).send({ error: { code: "internal", message: String(error) } });
+    });
+    const portal = createPortalRouter({
+      accountDeletion: {} as never,
+      auth: {} as never,
+      personalRemoteAccount: service,
+      portalOrigin,
+      portalSessions: {
+        read: async () => ({
+          accountId: ownerA,
+          displayName: "Owner A",
+          email: `${ownerA}@example.test`,
+          expiresAt: new Date(Date.now() + 60_000),
+          sessionId: "ps_test",
+        }),
+      } as never,
+      publicOrigin: new URL(issuer),
+      store: adoptionStore(database),
+    });
+    portal.register(app);
+    try {
+      const linkThroughPopup = async (host: ReturnType<typeof hostAuthority>, name: string) => {
+        const headers = {
+          cookie: "__Host-opensteer.portal=test-session",
+          host: portalOrigin.host,
+          origin: portalOrigin.origin,
+        };
+        const challenged = await app.inject({
+          headers,
+          method: "POST",
+          payload: {
+            authorityEnvelope: signedAuthorityEnvelope(host),
+            name,
+            operationId: `plo_${crypto.randomUUID()}`,
+          },
+          url: "/personal-host-link/challenge",
+        });
+        if (challenged.statusCode !== 200) return challenged;
+        const challenge = challenged.json() as IssuePersonalHostAccountLinkChallengeResponse;
+        const completed = await app.inject({
+          headers,
+          method: "POST",
+          payload: signedLinkRequest(challenge, host.privateKey),
+          url: "/personal-host-link/complete",
+        });
+        if (completed.statusCode !== 200) return completed;
+        const completion = completed.json();
+        await service.activateLink(
+          `Bearer ${openCompletion(completion).hostCredential}`,
+          {
+            challengeId: challenge.challengeId,
+            linkGeneration: completion.linkGeneration,
+          },
+          { allowLegacyMultiDeployment: true },
+        );
+        return completed;
+      };
+
+      const mac1 = hostAuthority();
+      expect((await linkThroughPopup(mac1, "Popup Mac 1")).statusCode).toBe(200);
+      const mac2 = hostAuthority();
+      expect((await linkThroughPopup(mac2, "Popup Mac 2")).statusCode).toBe(200);
+
+      // Once the account moves onto one Opensteer (a Deployment keeps a lease), the browser popup
+      // enforces the one-Opensteer limit too.
+      await database
+        .updateTable("deployments")
+        .set({
+          mainComputerKind: "mac",
+          mainComputerLeaseGeneration: 1,
+          mainComputerName: "Popup Mac 1",
+          mainComputerSeenAt: new Date(),
+        })
+        .where("id", "=", mac1.authority.deploymentId)
+        .executeTakeFirstOrThrow();
+      const refused = await linkThroughPopup(hostAuthority(), "Popup Mac 3");
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({
         error: { code: "conflict", reason: "account-deployment-quota-exceeded" },
       });
     } finally {
@@ -1024,11 +1125,14 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     // Hosts that have not renewed a main-computer lease (e.g. Stable 0.1.808) reject `signedInAt`.
     expect(desktopClaims).not.toHaveProperty("signedInAt");
 
-    // Once a Host has renewed `/v1/host/lease`, it understands `signedInAt` and receives it.
+    // Once a Host holds a live `/v1/host/lease`, it understands `signedInAt` and receives it.
     const signedInAt = new Date("2026-08-21T11:59:00.000Z");
     await database
       .updateTable("deployments")
-      .set({ mainComputerLeaseGeneration: 1 })
+      .set({
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        mainComputerLeaseGeneration: 1,
+      })
       .where("id", "=", host.authority.deploymentId)
       .executeTakeFirstOrThrow();
     const upgradedDesktop = await service.issueSessionGrant(
@@ -1107,6 +1211,83 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         targetKind: "personal-connect",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("omits signedInAt from session grants once a Host's lease has run out for Stable 0.1.808 rollback", async () => {
+    const host = hostAuthority();
+    const challenge = await issueChallenge(service, ownerA, host);
+    const completion = await service.completeLink(
+      ownerA,
+      signedLinkRequest(challenge, host.privateKey),
+    );
+    await service.activateLink(`Bearer ${openCompletion(completion).hostCredential}`, {
+      challengeId: challenge.challengeId,
+      linkGeneration: completion.linkGeneration,
+    });
+    const route = signedRoute(host, 4);
+    const now = new Date();
+    await database
+      .updateTable("deploymentConnect")
+      .set({
+        accessRoute: route,
+        generation: 4,
+        observedAt: now,
+        origin: route.document.route.origin,
+        state: "ready",
+        updatedAt: now,
+      })
+      .where("deploymentId", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const signedInAt = new Date("2026-08-21T11:59:00.000Z");
+
+    // Live lease: grant carries `signedInAt`.
+    await database
+      .updateTable("deployments")
+      .set({
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        mainComputerKind: "mac",
+        mainComputerLeaseGeneration: 1,
+        mainComputerName: "Rollback Mac",
+        mainComputerSeenAt: now,
+      })
+      .where("id", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const active = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      signedInAt,
+    );
+    expect(decodeJwt(active.grant)).toMatchObject({
+      signedInAt: Math.floor(signedInAt.getTime() / 1_000),
+    });
+
+    // Once that lease has run out (e.g. Mac rolled back to Stable 0.1.808), `signedInAt` is
+    // omitted so 0.1.808's strict `AccountHostSessionGrantClaimsSchema` still accepts the grant.
+    await database
+      .updateTable("deployments")
+      .set({ leaseExpiresAt: new Date(Date.now() - 1_000) })
+      .where("id", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const expired = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      signedInAt,
+    );
+    const expiredClaims = decodeJwt(expired.grant);
+    expect(expiredClaims).not.toHaveProperty("signedInAt");
+    expect(AccountHostSessionGrantClaimsSchema.safeParse(expiredClaims).success).toBe(true);
   });
 
   it("fences reserved credentials to exact activation and expires abandoned reservations", async () => {

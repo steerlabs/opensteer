@@ -24,7 +24,7 @@ import {
   AccountProfileSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
-  declareAccountUnderstanding,
+  accountPathWithUnderstanding,
   hostOwnerProfilePath,
   type AccountProfile,
   type UpdateAccountProfileRequest,
@@ -96,11 +96,8 @@ export class AccountDirectoryClient {
     input: ActivatePersonalHostAccountLinkRequest,
   ): Promise<ActivatePersonalHostAccountLinkResponse> {
     const request = ActivatePersonalHostAccountLinkRequestSchema.parse(input);
-    const activateUrl = declareAccountUnderstanding(
-      new URL("/v1/host/personal-account-link/activate", this.#controlApiOrigin),
-    );
     const response = await this.#request(
-      `${activateUrl.pathname}${activateUrl.search}`,
+      accountPathWithUnderstanding("/v1/host/personal-account-link/activate"),
       "POST",
       request,
       "Personal Account-link activation",

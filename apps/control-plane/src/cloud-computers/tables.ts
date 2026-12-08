@@ -88,8 +88,6 @@ export interface CloudComputerTable {
   backupsUnreadableAt: Generated<Date | null>;
   backupObjectsRemovedAt: Generated<Date | null>;
   backupCleanupAttemptedAt: Generated<Date | null>;
-  lastBackupAt: Generated<Date | null>;
-  lastBackupSnapshotId: Generated<string | null>;
   ownerAccessAt: Generated<Date | null>;
   /** Always `pool`: a Cloud Computer's browser runs in the browser pool (0040_browser_always_pooled). */
   browserMode: Generated<"pool">;

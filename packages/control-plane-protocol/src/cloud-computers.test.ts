@@ -15,7 +15,6 @@ import {
   CloudComputerReleaseManifestUrlSchema,
   cloudComputerEgressPath,
   CloudComputerViewSchema,
-  OneOpensteerCloudComputerViewSchema,
   cloudComputerDeleteConfirmation,
   CloudComputerDesiredSchema,
   CloudComputerReportResponseSchema,
@@ -211,8 +210,7 @@ describe("Cloud Computer view facts", () => {
       status: "waiting-for-opensteer",
       adoptsDeploymentId: identity.deploymentId,
     };
-    expect(CloudComputerViewSchema.safeParse(waiting).success).toBe(false);
-    expect(OneOpensteerCloudComputerViewSchema.parse(waiting)).toEqual(waiting);
+    expect(CloudComputerViewSchema.parse(waiting)).toEqual(waiting);
   });
 
   it.each([

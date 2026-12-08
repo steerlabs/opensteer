@@ -880,45 +880,6 @@ export class ControlPlaneStore {
       .execute((transaction) => listDeploymentsIn(transaction, accountId));
   }
 
-  /**
-   * Keeps Stable 0.1.808's `DELETE /v1/account/deployments/:id` ("Remove from account") answering
-   * until the post-promotion cleanup drops `deployment_directory_*`.
-   */
-  async removeDeploymentFromDirectory(
-    accountId: ControlPlaneAccountId,
-    deploymentId: DeploymentId,
-  ): Promise<void> {
-    await this.#database.transaction().execute(async (transaction) => {
-      const access = await transaction
-        .selectFrom("deployments")
-        .leftJoin("deploymentDirectoryEntries", (join) =>
-          join
-            .onRef("deploymentDirectoryEntries.deploymentId", "=", "deployments.id")
-            .on("deploymentDirectoryEntries.accountId", "=", accountId),
-        )
-        .select([
-          "deployments.ownerAccountId as ownerAccountId",
-          "deploymentDirectoryEntries.present as memberPresent",
-        ])
-        .where("deployments.id", "=", deploymentId)
-        .executeTakeFirst();
-      if (access?.ownerAccountId === accountId) {
-        throw new ControlPlaneError(
-          "conflict",
-          "You own this deployment. Remove it from the computer that runs it.",
-        );
-      }
-      if (!access || access.memberPresent !== true) {
-        throw new ControlPlaneError("not_found", "Deployment was not found");
-      }
-      await transaction
-        .insertInto("deploymentDirectoryVisibility")
-        .values({ accountId, deploymentId, hiddenAt: new Date() })
-        .onConflict((conflict) => conflict.columns(["deploymentId", "accountId"]).doNothing())
-        .execute();
-    });
-  }
-
   /** Reads the Account's own current-protocol Deployment. */
   async deploymentForAccount(
     accountId: ControlPlaneAccountId,

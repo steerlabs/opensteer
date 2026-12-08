@@ -7,6 +7,7 @@ import {
   PersonalHostAccountLinkOperationIdSchema,
   RevokeConnectResponseSchema,
   UnlinkPersonalHostResponseSchema,
+  accountPathWithUnderstanding,
 } from "@opensteer/control-plane-protocol";
 import { createId } from "@opensteer/core";
 import Fastify from "fastify";
@@ -146,7 +147,7 @@ describe("Host-authorized control-plane routes", () => {
       },
       method: "POST",
       payload: body,
-      url: "/v1/host/personal-account-link/activate?understands=canonical-personal&understands=one-opensteer",
+      url: accountPathWithUnderstanding("/v1/host/personal-account-link/activate"),
     });
     expect(modern.statusCode).toBe(200);
     expect(activateLink).toHaveBeenLastCalledWith(`Bearer osc_${"a".repeat(43)}`, body, undefined);
@@ -223,33 +224,5 @@ describe("Host-authorized control-plane routes", () => {
     expect(result.json()).toEqual(response);
     expect(unlinkPersonalHost).toHaveBeenCalledWith(`Bearer osc_${"a".repeat(43)}`, body);
     expect(authenticateHostCredential).not.toHaveBeenCalled();
-  });
-});
-
-describe("Account directory routes", () => {
-  it("keeps DELETE /v1/account/deployments/:id answering for Stable 0.1.808 apps", async () => {
-    const accountId = `acct_${crypto.randomUUID()}`;
-    const deploymentId = createId("deployment");
-    const authenticate = vi.fn(async () => ({ accountId }));
-    const removeDeploymentFromDirectory = vi.fn(async () => undefined);
-    const app = Fastify();
-    registerControlPlaneRoutes(app, {
-      accountDeletion: {} as never,
-      authenticator: { authenticate } as never,
-      connectLifecycle: {} as never,
-      store: { removeDeploymentFromDirectory } as never,
-    });
-
-    const result = await app.inject({
-      headers: { authorization: `Bearer ${"a".repeat(32)}` },
-      method: "DELETE",
-      url: `/v1/account/deployments/${deploymentId}`,
-    });
-
-    expect(result.statusCode).toBe(200);
-    expect(result.json()).toEqual({ deploymentId, removed: true });
-    expect(authenticate).toHaveBeenCalledOnce();
-    expect(removeDeploymentFromDirectory).toHaveBeenCalledWith(accountId, deploymentId);
-    await app.close();
   });
 });

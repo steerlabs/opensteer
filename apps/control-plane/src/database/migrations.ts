@@ -28,6 +28,8 @@ import {
 import {
   deploymentConnectOrphansMigration,
   deploymentConnectOrphansMigrationName,
+  dropDeploymentDirectoryMigration,
+  dropDeploymentDirectoryMigrationName,
 } from "./one-opensteer-migration.js";
 import {
   mainComputerLeaseMigration,
@@ -587,9 +589,9 @@ const migrationProvider = {
       "0043_hosted_app_operations": hostedAppOperationsMigration,
       "0044_connect_legacy_domains": connectLegacyDomainsMigration,
       "0045_drop_hosted_apps": dropHostedAppsMigration,
-      // Held until after the next Stable promotion (would break live 0.1.808 apps or delete
-      // legacy multi-Deployment production rows): 0046_drop_deployment_directory,
-      // 0047_one_opensteer_per_account, and 0056_cloud_computers_routed.
+      [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
+      // Held until after the next Stable promotion (would delete legacy multi-Deployment owner
+      // rows while 0.1.808 Macs still link separate Deployments): 0047_one_opensteer_per_account.
       [deploymentConnectOrphansMigrationName]: deploymentConnectOrphansMigration,
       "0048_auth_session_sign_in_provider": authSessionSignInProviderMigration,
       [mainComputerLeaseMigrationName]: mainComputerLeaseMigration,
@@ -598,6 +600,7 @@ const migrationProvider = {
       [cloudComputerAdoptionMigrationName]: cloudComputerAdoptionMigration,
       "0053_device_connected_notifications": deviceConnectedNotificationsMigration,
       [mainComputerSignedOutMigrationName]: mainComputerSignedOutMigration,
+      "0056_cloud_computers_routed": cloudComputersRoutedMigration,
       [mainComputerLeaseGenerationMigrationName]: mainComputerLeaseGenerationMigration,
       [deploymentTransferReplacedTokensMigrationName]: deploymentTransferReplacedTokensMigration,
       [mainComputerLeaseStartMigrationName]: mainComputerLeaseStartMigration,
