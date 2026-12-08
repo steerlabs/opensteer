@@ -411,7 +411,7 @@ try {
     await settle(page);
     const closed = await page.evaluate(() => !!document.querySelector(".workspace--dock-closed"));
     await shot(page, "06-dock-hidden.png");
-    await page.locator(".place .chat-btn").click();
+    await page.locator(".place .chat-toggle__main").click();
     await settle(page);
     const back = await widthOf(page, dock.pane);
     const observed = { kept, edge, closed, back };
