@@ -246,6 +246,8 @@ export interface DeploymentAdoptOptions {
   readonly completion?: {
     readonly transferId: string;
     readonly completionToken: string;
+    /** The claim's `fromEpoch`; the adopted Home takes the next epoch. */
+    readonly fromEpoch?: number;
   };
   readonly now?: () => Date;
 }

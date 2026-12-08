@@ -3484,6 +3484,8 @@ export interface PersonalAdoption {
   readonly archivePath: string;
   readonly dataKeyPath: string;
   readonly completionTokenPath: string;
+  /** The epoch the claim moves from; the adopted Home takes the next one. */
+  readonly fromEpoch: number;
   /** This Mac's device Runner of that Opensteer, which becomes its main one (a Change here). */
   readonly runner: {
     readonly runnerId: string;
@@ -3542,6 +3544,8 @@ function adoptSpec(
       input.transferId,
       "--completion-token-file",
       input.completionTokenPath,
+      "--from-epoch",
+      String(input.fromEpoch),
       "--credential-key-out",
       credentialKeyOut,
       ...(input.runner ? ["--promote-runner", input.runner.runnerId] : []),

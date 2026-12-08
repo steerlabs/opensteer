@@ -37,7 +37,7 @@ import {
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { verifyHostEnvelope } from "../account/personal-host-proof.js";
-import { abandonDeployment } from "./abandon.js";
+import { abandonDeployment, keepsNoLeaseRefusal } from "./abandon.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
@@ -48,7 +48,7 @@ import type { DeploymentBackupService, ProtectedBackups } from "./backups.js";
 import {
   deploymentTakeover,
   freshLease,
-  hostLeaseSeconds,
+  keepsLease,
   presentedHostCredentialHash,
   type LeaseTransferLookup,
 } from "./lease.js";
@@ -57,8 +57,6 @@ import {
 export const transferClaimMilliseconds = 30 * 60 * 1_000;
 /** A `ready` transfer nobody completed in this long is cancelled. */
 export const readyTransferMilliseconds = 24 * 60 * 60 * 1_000;
-/** How long a completed transfer still answers a repeated completion. */
-export const completionReplayMilliseconds = 24 * 60 * 60 * 1_000;
 /** The longest a completion proof may be valid for, and the clock skew it tolerates. */
 const proofWindowMilliseconds = 5 * 60 * 1_000;
 const proofSkewMilliseconds = 60 * 1_000;
@@ -118,6 +116,8 @@ export interface DeploymentTransferServiceOptions {
   readonly cloudComputers?: TransferCloudComputers;
   /** Settles the Connect revoke a flip left owed; failures are retried by the sweep. */
   readonly settleConnectHandoff?: (deploymentId: DeploymentId) => Promise<void>;
+  /** Rebuilds a Cloud Computer left waiting by an abandoned Opensteer (`abandonDeployment`). */
+  readonly freshBoot?: (computerId: string) => Promise<void>;
 }
 
 interface TransferRow {
@@ -192,6 +192,7 @@ export class DeploymentTransferService {
   readonly #now: () => Date;
   readonly #cloudComputers: TransferCloudComputers | undefined;
   readonly #settleConnectHandoff: (deploymentId: DeploymentId) => Promise<void>;
+  readonly #freshBoot: ((computerId: string) => Promise<void>) | undefined;
 
   constructor(
     database: Kysely<ControlPlaneDatabaseSchema>,
@@ -204,6 +205,7 @@ export class DeploymentTransferService {
     this.#now = options.now ?? (() => new Date());
     this.#cloudComputers = options.cloudComputers;
     this.#settleConnectHandoff = options.settleConnectHandoff ?? (async () => undefined);
+    this.#freshBoot = options.freshBoot;
   }
 
   /** The main computer starts a change; starting the same one again returns it. */
@@ -344,6 +346,7 @@ export class DeploymentTransferService {
   ): Promise<AccountDeploymentRestoreResponse> {
     return this.#database.transaction().execute(async (tx) => {
       const deployment = await lockOwnedDeployment(tx, accountId, deploymentId);
+      if (!keepsLease(deployment)) throw keepsNoLeaseRefusal();
       const now = this.#now();
       const open = await openTransfer(tx, deploymentId);
       if (open?.kind === "change")
@@ -394,10 +397,11 @@ export class DeploymentTransferService {
   abandon(
     accountId: ControlPlaneAccountId,
     deploymentId: DeploymentId,
-    connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff" | "revoke">,
+    connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff">,
   ) {
     return abandonDeployment(this.#database, accountId, deploymentId, {
       ...(connectLifecycle ? { connectLifecycle } : {}),
+      ...(this.#freshBoot ? { freshBoot: this.#freshBoot } : {}),
       now: this.#now,
     });
   }
@@ -458,8 +462,10 @@ export class DeploymentTransferService {
 
   /**
    * The adopted Host on the target completes the claimed transfer: the Account flips the epoch to
-   * it, records the former instance, rotates the credential and hands the new one over. The same
-   * token and Host instance completing again get the same answer.
+   * it, records the former instance, rotates the credential and hands the new one over. No lease
+   * comes with it: the Host takes its lease by renewing, like any main computer. The pinned Host
+   * completing again, with a fresh proof by its key, gets the same credential until its first
+   * renewal acknowledges it.
    */
   async complete(
     transferId: string,
@@ -501,6 +507,7 @@ export class DeploymentTransferService {
           "activeHostInstanceId",
           "leaseExpiresAt",
           "accountLink",
+          "hostKeyFingerprint",
         ])
         .where("id", "=", deploymentId)
         .forNoKeyUpdate()
@@ -529,14 +536,26 @@ export class DeploymentTransferService {
       const transfer = await lockTransfer(tx, transferId, deploymentId);
       if (!transfer.completionTokenHash || !sameHash(transfer.completionTokenHash, tokenHash))
         throw transferNotFound();
+      // Every answer from here on, a refusal included, is to a Host that proved its key.
+      const now = this.#now();
+      verifyProof(request, authority, transfer, tokenHash, envelope, now);
+      if (authority.deploymentId !== deploymentId)
+        throw new ControlPlaneError("bad_request", "The Host is for another Opensteer");
+      const fingerprint = hostKeyFingerprint(envelope.publicKey.spki);
 
       if (transfer.state === "completed") {
+        // Only the Host the Account still pins, by instance and key, recovers its credential, and
+        // only until its first lease renewal shows it installed it.
         if (
           transfer.completedHostInstanceId !== authority.hostInstanceId ||
-          !transfer.sealedResult ||
+          deployment.lifecycle !== "active" ||
+          deployment.activeHostInstanceId !== authority.hostInstanceId ||
+          deployment.hostKeyFingerprint !== fingerprint ||
           deployment.epoch !== transfer.fromEpoch + 1
         )
           throw refusal("This move was completed by another Host", "main-computer-epoch-moved");
+        if (!transfer.sealedResult)
+          throw new ControlPlaneError("conflict", "This Host already installed its credential");
         return HostTransferCompleteResponseSchema.parse({
           deploymentCredential: this.#cipher.open(
             `transfer:${transfer.id}`,
@@ -544,22 +563,17 @@ export class DeploymentTransferService {
             transfer.sealedResult,
           ),
           epoch: deployment.epoch,
-          leaseSeconds: hostLeaseSeconds,
         });
       }
       if (transfer.state !== "ready" || !transfer.claimerKind)
         throw refusal("This move is not ready to complete", "main-computer-transfer-not-ready");
       if (deployment.lifecycle !== "active" || deployment.epoch !== transfer.fromEpoch)
         throw refusal("This Opensteer moved on", "main-computer-epoch-moved");
-      const now = this.#now();
       if (
         transfer.kind === "restore" &&
         !(await deploymentTakeover(tx, deploymentId, now))?.allowed
       )
         throw refusal("The old main computer's lease is held again", "main-computer-epoch-moved");
-      verifyProof(request, authority, transfer, tokenHash, envelope, now);
-      if (authority.deploymentId !== deploymentId)
-        throw new ControlPlaneError("bad_request", "The Host is for another Opensteer");
       if (authority.hostInstanceId === deployment.activeHostInstanceId)
         throw new ControlPlaneError("bad_request", "A move needs a new Host instance");
       const formerUse = await tx
@@ -569,7 +583,6 @@ export class DeploymentTransferService {
         .where("hostInstanceId", "=", authority.hostInstanceId)
         .executeTakeFirst();
       if (formerUse) throw new ControlPlaneError("bad_request", "A move needs a new Host instance");
-      const fingerprint = hostKeyFingerprint(envelope.publicKey.spki);
       const keyInUse = await tx
         .selectFrom("deployments")
         .select("id")
@@ -684,11 +697,7 @@ export class DeploymentTransferService {
         })
       )
         flipped = true;
-      return HostTransferCompleteResponseSchema.parse({
-        deploymentCredential,
-        epoch,
-        leaseSeconds: hostLeaseSeconds,
-      });
+      return HostTransferCompleteResponseSchema.parse({ deploymentCredential, epoch });
     });
     if (completedDeploymentId)
       await this.#settleConnectHandoff(completedDeploymentId).catch(() => undefined);
@@ -696,7 +705,7 @@ export class DeploymentTransferService {
     return answer;
   }
 
-  /** Cancels ready transfers nobody completed in a day and forgets old completion answers. */
+  /** Cancels ready transfers nobody completed in a day. */
   async sweep(): Promise<void> {
     const now = this.#now();
     const stale = await this.#database
@@ -718,21 +727,6 @@ export class DeploymentTransferService {
         const transfer = await lockTransfer(tx, id, deploymentId);
         if (transfer.state === "ready") await this.#cancel(tx, transfer);
       });
-    const answered = await this.#database
-      .selectFrom("deploymentTransfers")
-      .select("id")
-      .where("state", "=", "completed")
-      .where("sealedResult", "is not", null)
-      .where("completedAt", "<", new Date(now.getTime() - completionReplayMilliseconds))
-      .orderBy("id")
-      .limit(100)
-      .execute();
-    for (const { id } of answered)
-      await this.#database
-        .updateTable("deploymentTransfers")
-        .set({ sealedResult: null })
-        .where("id", "=", id)
-        .execute();
   }
 
   async #cancel(tx: Tx, transfer: TransferRow) {
@@ -926,7 +920,7 @@ async function lockOwnedDeployment(
 ) {
   const deployment = await tx
     .selectFrom("deployments")
-    .select(["id", "epoch", "leaseExpiresAt"])
+    .select(["id", "epoch", "leaseExpiresAt", "mainComputerKind"])
     .where("id", "=", deploymentId)
     .where("ownerAccountId", "=", accountId)
     .where("lifecycle", "=", "active")

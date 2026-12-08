@@ -29,8 +29,6 @@ export interface MainComputerState {
   recordTransferCompleted(input: {
     readonly transferId: string;
     readonly deploymentCredential: string;
-    readonly leaseUntil: Date;
-    readonly renewedAt: Date;
     readonly issuer?: string;
   }): Promise<boolean>;
   seal(input: { readonly transferId: string; readonly at: Date }): Promise<void>;

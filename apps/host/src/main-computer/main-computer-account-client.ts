@@ -32,12 +32,15 @@ import {
   type HostTransferBeginRequest,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
+  MainComputerRefusalReasonSchema,
   HostTransferCompleteRequestSchema,
   HostTransferCompleteResponseSchema,
   hostTransferCompletePath,
   type HostTransferCompleteRequest,
   type HostTransferCompleteResponse,
+  type MainComputerRefusalReason,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
+import { ControlPlaneErrorResponseSchema } from "@opensteer/control-plane-protocol";
 import { AccountRequestError } from "../access/account-directory-client.js";
 
 /** Where this Home's Account is and the credential it signs in with; null when not linked. */
@@ -298,10 +301,12 @@ export class MainComputerAccountClient implements MainComputerAccount {
       throw new MainComputerAccountUnreachable(error);
     }
     if (!response.ok) {
+      const refusal = await mainComputerRefusalReason(response);
       await response.body?.cancel();
-      throw new AccountRequestError({
+      throw new MainComputerAccountError({
         request: `${label} API returned HTTP ${response.status}`,
         status: response.status,
+        refusal,
       });
     }
     if (allowEmpty && (response.status === 204 || response.headers.get("content-length") === "0")) {
@@ -323,6 +328,40 @@ export class MainComputerAccountClient implements MainComputerAccount {
 }
 
 class EmptyResponse extends Error {}
+
+/** The Account's refusal of a main-computer step, with the reason it gave when it gave one. */
+export class MainComputerAccountError extends AccountRequestError {
+  readonly refusal: MainComputerRefusalReason | null;
+  constructor(options: {
+    readonly request: string;
+    readonly status: number;
+    readonly refusal: MainComputerRefusalReason | null;
+  }) {
+    super({ request: options.request, status: options.status });
+    this.refusal = options.refusal;
+  }
+}
+
+/** A typed main-computer reason only on a `409 conflict`, as the Account sends them. */
+async function mainComputerRefusalReason(
+  response: Response,
+): Promise<MainComputerRefusalReason | null> {
+  if (response.status !== 409) return null;
+  try {
+    const body = ControlPlaneErrorResponseSchema.safeParse(
+      await readBoundedJson(response, {
+        emptyError: () => new EmptyResponse(),
+        invalidJsonError: () => new EmptyResponse(),
+        maximumBytes: maximumResponseBytes,
+        sizeError: () => new EmptyResponse(),
+      }),
+    );
+    if (!body.success || body.data.error.code !== "conflict") return null;
+    return MainComputerRefusalReasonSchema.safeParse(body.data.error.reason).data ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** Whether an Account failure is one where nothing is known (retry later), not a refusal. */
 export function accountUnavailable(error: unknown): boolean {

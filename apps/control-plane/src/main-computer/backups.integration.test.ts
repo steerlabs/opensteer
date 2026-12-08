@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { HostBackupCompleteRequest } from "@opensteer/control-plane-protocol/main-computer";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
@@ -207,6 +207,90 @@ integration("Deployment backups", () => {
     await backups.sweep();
     expect(storage.objects.size).toBe(keptBackups);
     expect(await database.selectFrom("deploymentBackupPurges").selectAll().execute()).toEqual([]);
+  });
+
+  /** Storage completes the upload, then the Account stops before it records anything. */
+  function stopAfterStorageCompletes() {
+    const complete = storage.completeUpload.bind(storage);
+    vi.spyOn(storage, "completeUpload").mockImplementationOnce(async (...args) => {
+      await complete(...args);
+      throw new Error("The connection to storage dropped");
+    });
+    vi.spyOn(storage, "headObject").mockRejectedValueOnce(new Error("The Account stopped"));
+  }
+
+  async function uploadedButUnrecorded(credential: string, host: TestHost) {
+    const request = begin(host);
+    const started = await backups.begin(bearer(credential), request);
+    const part = await backups.signPart(bearer(credential), started.backupId, { partNumber: 1 });
+    const bytes = randomBytes(64);
+    const completion = {
+      parts: [{ partNumber: 1, etag: storage.put(part.url, bytes) }],
+      sizeBytes: bytes.byteLength,
+      manifest: manifest(request.archiveId),
+    };
+    stopAfterStorageCompletes();
+    await expect(
+      backups.complete(bearer(credential), started.backupId, completion),
+    ).rejects.toThrow("stopped");
+    const key = await objectKeyOf(started.backupId);
+    expect(storage.objects.get(key)).toEqual(bytes);
+    return { backupId: started.backupId, completion, key, bytes };
+  }
+
+  it("records an upload storage already completed when the completion is asked again", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const { backupId, completion, key, bytes } = await uploadedButUnrecorded(credential, host);
+    await expect(backups.complete(bearer(credential), backupId, completion)).resolves.toMatchObject(
+      { backupId },
+    );
+    const row = await database
+      .selectFrom("deploymentBackups")
+      .select(["state", "uploadId"])
+      .where("id", "=", backupId)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ state: "completed", uploadId: null });
+    expect(storage.objects.get(key)).toEqual(bytes);
+  });
+
+  it("records, rather than erases, an upload storage completed but the Account never recorded", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const { backupId, key, bytes } = await uploadedButUnrecorded(credential, host);
+    clock = new Date(clock.getTime() + 25 * 60 * 60 * 1_000);
+    await backups.sweep();
+    const row = await database
+      .selectFrom("deploymentBackups")
+      .select(["state", "uploadId", "sizeBytes"])
+      .where("id", "=", backupId)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ state: "completed", uploadId: null, sizeBytes: "64" });
+    expect(storage.objects.get(key)).toEqual(bytes);
+    const [listed] = await store.listDeployments(owner);
+    expect(listed?.lastBackupAt).toBe(clock.toISOString());
+  });
+
+  it("erases an upload completed in storage at an epoch the Deployment moved past", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const { backupId, key } = await uploadedButUnrecorded(credential, host);
+    await database
+      .updateTable("deployments")
+      .set({ epoch: 2 })
+      .where("id", "=", host.deploymentId)
+      .execute();
+    clock = new Date(clock.getTime() + 25 * 60 * 60 * 1_000);
+    await backups.sweep();
+    await backups.sweep();
+    expect(
+      await database
+        .selectFrom("deploymentBackups")
+        .select("id")
+        .where("id", "=", backupId)
+        .executeTakeFirst(),
+    ).toBeUndefined();
+    expect(storage.objects.has(key)).toBe(false);
   });
 
   it("aborts an upload abandoned for a day", async () => {

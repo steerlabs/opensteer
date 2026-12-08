@@ -77,6 +77,23 @@ describe("S3 backup storage", () => {
     await expect(storage.deleteObject("k")).rejects.toThrow("HTTP 500");
   });
 
+  it("reads a stored object's size, and nothing when there is none", async () => {
+    const { requests, fetch } = recording([
+      new Response(null, { status: 200, headers: { "content-length": "48" } }),
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 503 }),
+    ]);
+    const storage = new S3BackupStorage(config, { fetch });
+    await expect(storage.headObject("a/b")).resolves.toEqual({ sizeBytes: 48 });
+    await expect(storage.headObject("a/b")).resolves.toBeUndefined();
+    await expect(storage.headObject("a/b")).rejects.toThrow("HTTP 503");
+    expect(requests.map((request) => [request.method, request.url])).toEqual([
+      ["HEAD", "https://storage.example.test/opensteer-backups/a/b"],
+      ["HEAD", "https://storage.example.test/opensteer-backups/a/b"],
+      ["HEAD", "https://storage.example.test/opensteer-backups/a/b"],
+    ]);
+  });
+
   it("refuses an endpoint that is not a bare HTTPS origin", () => {
     expect(
       () => new S3BackupStorage({ ...config, endpoint: "http://storage.example.test" }),

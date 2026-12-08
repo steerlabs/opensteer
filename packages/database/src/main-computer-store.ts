@@ -179,16 +179,15 @@ export async function recordSuperseded(
 
 /**
  * The Account confirmed this computer as the new main computer: store its returned credential as
- * the active Account link, take its first lease from the answer, and delete the pending completion
- * record — all in one transaction in lock order (`main_computer` -> `personal_remote_account_link`).
+ * the active Account link and delete the pending completion record, in one transaction in lock
+ * order (`main_computer` -> `personal_remote_account_link`). No lease comes with it; the Home holds
+ * one only once it renews.
  */
 export async function recordTransferCompleted(
   database: Kysely<DatabaseSchema>,
   input: {
     readonly transferId: string;
     readonly deploymentCredential: string;
-    readonly leaseUntil: Date;
-    readonly renewedAt: Date;
     readonly issuer?: string;
   },
 ): Promise<boolean> {
@@ -199,8 +198,8 @@ export async function recordTransferCompleted(
       .set({
         pendingCompletionTransferId: null,
         pendingCompletionToken: null,
-        leaseUntil: input.leaseUntil,
-        leaseRenewedAt: input.renewedAt,
+        leaseUntil: null,
+        leaseRenewedAt: null,
         updatedAt: now,
       })
       .where("singletonKey", "=", "primary")

@@ -230,6 +230,7 @@
     "apps/host/src/access/integration-account-binding.ts",
     "apps/host/src/access/integration-auth-attempt-service.ts",
     "apps/host/src/access/integration-authorization-routes.ts",
+    "apps/host/src/access/managed-connector.ts",
     "apps/host/src/access/personal-account-grant-verifier.ts",
     "apps/host/src/access/personal-desktop-update-routes.ts",
     "apps/host/src/access/personal-desktop-update.ts",

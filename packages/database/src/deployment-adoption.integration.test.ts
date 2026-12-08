@@ -33,6 +33,7 @@ async function adopt(
     readonly now?: Date;
     /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
     readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
+    readonly completion?: { readonly fromEpoch?: number };
   } = {},
 ) {
   await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
@@ -66,6 +67,15 @@ async function adopt(
           environmentId: options.promote?.environmentId ?? createId("environment"),
         },
         ...(options.promote ? { promoteRunnerId: options.promote.runnerId } : {}),
+        ...(options.completion
+          ? {
+              completion: {
+                transferId: `dtr_${randomUUID()}`,
+                completionToken: `otc_${"t".repeat(43)}`,
+                ...options.completion,
+              },
+            }
+          : {}),
         links: threadPathLinks,
       },
       options.now ?? new Date(),
@@ -332,6 +342,29 @@ describeStore("adopting a Deployment", (test) => {
           : { status: "pending", cancellationReason: null },
       );
     });
+
+  test("a restore takes the epoch after the one the Account moves from, not after the archive's", async ({
+    storeFixture: f,
+  }) => {
+    // The archive is from epoch 1; the Opensteer moved on to epoch 2 before its new computer was
+    // lost without a backup, so the Account restores it from epoch 2.
+    await f.createRunFixture("adopt-epoch-from-claim");
+    const report = await adopt(f, "restore", { completion: { fromEpoch: 2 } });
+    expect(report.epoch).toBe(3);
+    const deployment = await f.database
+      .selectFrom("deployments")
+      .select("epoch")
+      .executeTakeFirstOrThrow();
+    expect(deployment.epoch).toBe(3);
+  });
+
+  test("refuses a transfer from an epoch before the archive's own", async ({ storeFixture: f }) => {
+    await f.createRunFixture("adopt-epoch-behind");
+    await f.database.updateTable("deployments").set({ epoch: 2 }).execute();
+    await expect(adopt(f, "restore", { completion: { fromEpoch: 1 } })).rejects.toThrow(
+      "later epoch",
+    );
+  });
 
   test("a change runs a queued Run on the new computer", async ({ storeFixture: f }) => {
     const task = await f.createRunFixture("adopt-queued-change");

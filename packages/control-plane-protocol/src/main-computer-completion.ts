@@ -216,13 +216,15 @@ export const HostTransferCompleteRequestSchema = z.strictObject({
 });
 export type HostTransferCompleteRequest = z.infer<typeof HostTransferCompleteRequestSchema>;
 
-/** The same token and Host instance completing again get this same answer. */
+/**
+ * The pinned Host completing again, with a fresh proof by its key, gets this same answer until its
+ * first lease renewal shows it installed the credential. No lease comes with it: the Host takes its
+ * lease by renewing, as every main computer does.
+ */
 export const HostTransferCompleteResponseSchema = z.strictObject({
   /** The Deployment's new credential for every `/v1/host/*` call; the old one stopped at the flip. */
   deploymentCredential: z.string().regex(/^osc_[A-Za-z0-9_-]{43}$/u),
   epoch: z.number().int().min(2),
-  /** The lease this instance now holds, counted from when it sent the request. */
-  leaseSeconds: z.number().int().min(1),
 });
 export type HostTransferCompleteResponse = z.infer<typeof HostTransferCompleteResponseSchema>;
 

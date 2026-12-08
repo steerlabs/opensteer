@@ -343,6 +343,78 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     expect(kickBackupSweep).not.toHaveBeenCalled();
   });
 
+  it("never abandons or restores a self-hosted Home, which keeps no lease", async () => {
+    const owner = await createSessionAccount();
+    // Linked, never renewed: a Home on the owner's own server keeps no lease.
+    const { host } = await insertMacDeployment(database, owner.id, undefined, { renewed: false });
+    clock = new Date(clock.getTime() + 2 * 60 * 60 * 1_000);
+    const refused = await http({
+      method: "POST",
+      url: accountDeploymentAbandonPath(host.deploymentId),
+      headers: owner.headers,
+    });
+    expect(refused.statusCode).toBe(409);
+    await expect(transfers.restore(owner.id, host.deploymentId)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(await store.listDeployments(owner.id)).toHaveLength(1);
+  });
+
+  it("decides in one locked step: a Mac that renews after the decision is refused, and Connect goes only then", async () => {
+    const owner = await createSessionAccount();
+    const { host, credential } = await insertMacDeployment(database, owner.id);
+    const authority = await store.authenticateHostCredential(bearer(credential));
+    await connectLifecycle.provision(authority, host.deploymentId, {
+      hostInstanceId: host.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+    });
+    await endLease(database, host.deploymentId, clock);
+    const renewal = {
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      epoch: 1,
+      mainComputer: { kind: "mac" as const, name: "Lost Mac" },
+    };
+    // The Mac comes back while Abandon cleans up Connect: once decided, it can no longer renew.
+    let renewed: unknown;
+    const racing = {
+      settleHandoff: async (deploymentId: typeof host.deploymentId) => {
+        renewed = await lease.renew(bearer(credential), renewal).catch((error: unknown) => error);
+        await connectLifecycle.settleHandoff(deploymentId);
+      },
+    };
+    await expect(transfers.abandon(owner.id, host.deploymentId, racing)).resolves.toEqual({
+      status: "abandoned",
+    });
+    expect(renewed).toMatchObject({ code: "unauthorized" });
+    expect(provider.calls).toContainEqual({ call: "delete", deploymentId: host.deploymentId });
+    expect(await store.listDeployments(owner.id)).toEqual([]);
+  });
+
+  it("revokes nothing when a renewal reached the Account first", async () => {
+    const owner = await createSessionAccount();
+    const { host, credential } = await insertMacDeployment(database, owner.id);
+    const authority = await store.authenticateHostCredential(bearer(credential));
+    await connectLifecycle.provision(authority, host.deploymentId, {
+      hostInstanceId: host.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+    });
+    await endLease(database, host.deploymentId, clock);
+    await lease.renew(bearer(credential), {
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      epoch: 1,
+      mainComputer: { kind: "mac", name: "Back again" },
+    });
+    await expect(transfers.abandon(owner.id, host.deploymentId, connectLifecycle)).resolves.toEqual(
+      { status: "lease-active", leaseEndsAt: expect.any(String) },
+    );
+    expect(provider.calls).not.toContainEqual({ call: "delete", deploymentId: host.deploymentId });
+    await expect(store.authenticateHostCredential(bearer(credential))).resolves.toBeDefined();
+  });
+
   it("removes the Opensteer, revokes Connect, clears adoption pointers, frees the slot, and rejects the returning old Host with 401", async () => {
     const owner = await createSessionAccount();
     const { host, credential } = await insertMacDeployment(database, owner.id);

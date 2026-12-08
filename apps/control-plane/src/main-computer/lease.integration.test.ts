@@ -59,7 +59,7 @@ integration("main computer lease", () => {
 
   it("starts a Deployment at epoch 1 with a lease already held", async () => {
     const owner = await insertAccount(database);
-    const { host } = await insertMacDeployment(database, owner);
+    const { host } = await insertMacDeployment(database, owner, undefined, { renewed: false });
     const takeover = await deploymentTakeover(database, host.deploymentId, new Date());
     expect(takeover?.allowed).toBe(false);
     const [listed] = await store.listDeployments(owner);

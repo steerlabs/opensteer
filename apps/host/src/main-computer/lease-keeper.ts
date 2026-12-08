@@ -10,8 +10,10 @@ import {
 import type { HostTransferCompleteRequest } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
 import { mainComputerStanding, type MainComputerStanding } from "@opensteer/database";
-import { AccountRequestError } from "../access/account-directory-client.js";
-import { accountUnavailable, type MainComputerAccount } from "./main-computer-account-client.js";
+import {
+  MainComputerAccountError,
+  type MainComputerAccount,
+} from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 
 export interface LeaseKeeperClock {
@@ -78,7 +80,8 @@ export interface LeaseKeeperOptions {
  * lease as over when either the wall clock or a monotonic clock says so. A persisted lease end is
  * trusted at boot only up to the wall clock. A Home that is not signed in to an Opensteer account
  * and never was holds no row and is never held. A Home that was told it is superseded records
- * that first, durably, and never renews again.
+ * that first, durably, and never renews again; every other failure, a refused credential included,
+ * only makes it wait and ask again.
  */
 export class MainComputerLeaseKeeper {
   readonly #options: LeaseKeeperOptions;
@@ -212,13 +215,13 @@ export class MainComputerLeaseKeeper {
     let next = hostLeaseRenewIntervalMilliseconds;
     try {
       const existing = await this.#options.state.read();
+      // A completed move hands over the credential only; the lease comes from renewing below.
       if (existing?.pendingCompletionTransferId && existing.pendingCompletionToken) {
-        await this.#completePendingTransfer(
+        const completed = await this.#completePendingTransfer(
           existing.pendingCompletionTransferId,
           existing.pendingCompletionToken,
         );
-        this.#failures = 0;
-        return;
+        if (!completed || this.#closed) return;
       }
       const managed = await this.#managed();
       if (!managed) return;
@@ -238,21 +241,8 @@ export class MainComputerLeaseKeeper {
       await this.#apply(answer, epoch, sentWall, sentMonotonic);
       this.#failures = 0;
     } catch (error) {
-      if (error instanceof AccountRequestError && error.status === 401) {
-        if (this.#closed) return;
-        // The Account no longer recognizes this Host's credential (abandoned, unlinked, or deleted).
-        const movedEpoch = Math.max((await this.#options.state.epoch()) + 1, 2);
-        await this.#options.state.recordSuperseded({
-          epoch: movedEpoch,
-          at: new Date(this.#clock.wall()),
-        });
-        this.#superseded = true;
-        this.#monotonicEnd = null;
-        clearTimeout(this.#expiryTimer);
-        this.#standing = "moved";
-        this.#options.onSuperseded?.(movedEpoch);
-        return;
-      }
+      // Nothing but the Account's explicit `superseded` finishes this Host: a refused credential
+      // (HTTP 401) may be a race with its own registration, so it waits and asks again.
       this.#failures += 1;
       next = Math.min(
         this.#retryBaseMs * 2 ** Math.min(this.#failures - 1, 10),
@@ -267,19 +257,19 @@ export class MainComputerLeaseKeeper {
   }
 
   /**
-   * Completes an adopted move/restore at the Account before this Host may start any work.
-   * Retrying is safe when the Account cannot be reached; a definitive refusal (cancelled transfer
-   * or moved epoch) marks this Home `moved` for good so it never starts work.
+   * Completes an adopted move/restore at the Account before this Host may start any work, and
+   * stores the credential it answers. Retrying is safe whenever the answer is unknown or refused
+   * for a reason that may pass; only the Account's authenticated answer that another Host is
+   * pinned (the move completed elsewhere or was cancelled) marks this Home `moved` for good.
+   * Returns whether the credential is now installed.
    */
-  async #completePendingTransfer(transferId: string, completionToken: string): Promise<void> {
+  async #completePendingTransfer(transferId: string, completionToken: string): Promise<boolean> {
     if (!this.#options.account.completeTransfer || !this.#options.completionProof)
       throw new Error("Transfer completion is not configured on this Host");
     const epoch = await this.#options.state.epoch();
     const name = ((await this.#options.state.computerName()) ?? this.#options.fallbackName())
       .trim()
       .slice(0, 120);
-    const sentWall = this.#clock.wall();
-    const sentMonotonic = this.#clock.monotonic();
     let answer;
     try {
       answer = await this.#options.account.completeTransfer(transferId, {
@@ -288,47 +278,41 @@ export class MainComputerLeaseKeeper {
         mainComputer: { kind: this.#options.kind, name: name || "Main computer" },
       });
     } catch (error) {
-      if (this.#closed) return;
+      if (this.#closed) return false;
       if (
-        !accountUnavailable(error) &&
-        error instanceof AccountRequestError &&
-        error.status >= 400 &&
-        error.status < 500
+        error instanceof MainComputerAccountError &&
+        (error.refusal === "main-computer-epoch-moved" ||
+          error.refusal === "main-computer-transfer-not-ready")
       ) {
-        // The transfer was cancelled or the epoch already moved: this Home must never start work.
-        const movedEpoch = Math.max(epoch + 1, 2);
-        await this.#options.state.recordSuperseded({
-          epoch: movedEpoch,
-          at: new Date(this.#clock.wall()),
-        });
-        this.#superseded = true;
-        this.#monotonicEnd = null;
-        clearTimeout(this.#expiryTimer);
-        this.#standing = "moved";
-        this.#options.onSuperseded?.(movedEpoch);
-        return;
+        await this.#finish(Math.max(epoch + 1, 2));
+        return false;
       }
       throw error;
     }
-    if (this.#closed) return;
+    if (this.#closed) return false;
     if (answer.epoch !== epoch)
       throw new Error(
         `The Account completed the move at epoch ${answer.epoch}, but this Home adopted epoch ${epoch}`,
       );
-    const lifetime = answer.leaseSeconds * 1_000 - hostLeaseClockMarginMilliseconds;
-    const leaseUntil = sentWall + lifetime;
     const issuer = await this.#options.completionIssuer?.().catch(() => null);
     const recorded = await this.#options.state.recordTransferCompleted({
       transferId,
       deploymentCredential: answer.deploymentCredential,
-      leaseUntil: new Date(leaseUntil),
-      renewedAt: new Date(sentWall),
       ...(issuer ? { issuer } : {}),
     });
-    if (!recorded) return;
-    this.#holdUntil(sentMonotonic + lifetime, leaseUntil);
-    await this.#refreshStanding();
+    if (!recorded) return false;
     this.#options.onTransferCompleted?.();
+    return true;
+  }
+
+  /** Durable before anything else: from this write on, nothing starts here, ever. */
+  async #finish(epoch: number): Promise<void> {
+    await this.#options.state.recordSuperseded({ epoch, at: new Date(this.#clock.wall()) });
+    this.#superseded = true;
+    this.#monotonicEnd = null;
+    clearTimeout(this.#expiryTimer);
+    this.#standing = "moved";
+    this.#options.onSuperseded?.(epoch);
   }
 
   /** Signed in now, or held a lease before: a Home that ever was managed stays managed. */
@@ -349,16 +333,7 @@ export class MainComputerLeaseKeeper {
     sentMonotonic: number,
   ): Promise<void> {
     if (answer.status === "superseded") {
-      // Durable before anything else: from this write on, nothing starts here, ever.
-      await this.#options.state.recordSuperseded({
-        epoch: answer.epoch,
-        at: new Date(this.#clock.wall()),
-      });
-      this.#superseded = true;
-      this.#monotonicEnd = null;
-      clearTimeout(this.#expiryTimer);
-      this.#standing = "moved";
-      this.#options.onSuperseded?.(answer.epoch);
+      await this.#finish(answer.epoch);
       return;
     }
     if (answer.epoch !== epoch)

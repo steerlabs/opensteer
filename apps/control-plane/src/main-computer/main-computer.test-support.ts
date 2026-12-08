@@ -65,13 +65,14 @@ export interface TestHost {
 export function testHost(
   deploymentId: DeploymentId = createId("deployment") as DeploymentId,
   canonicalOrigin = "http://127.0.0.1:4310",
+  hostInstanceId: HostInstanceId = createId("hostInstance") as HostInstanceId,
 ): TestHost {
   const keys = generateKeyPairSync("ed25519");
   const spki = keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
   const document = PersonalHostAccountAuthoritySchema.parse({
     canonicalOrigin,
     deploymentId,
-    hostInstanceId: createId("hostInstance"),
+    hostInstanceId,
     hostKey: { algorithm: "Ed25519" },
     deploymentShape: { kind: "personal" },
   });
@@ -91,11 +92,15 @@ export function testHost(
   };
 }
 
-/** A linked personal Mac Home, as activation writes it, with its Host credential. */
+/**
+ * A linked personal Mac Home with its Host credential, as activation and its first lease renewal
+ * write it (`renewed: false`: activation only, as a self-hosted Home stays).
+ */
 export async function insertMacDeployment(
   database: Kysely<ControlPlaneDatabaseSchema>,
   ownerAccountId: ControlPlaneAccountId,
   host: TestHost = testHost(),
+  options: { readonly renewed?: boolean } = {},
 ): Promise<{ readonly host: TestHost; readonly credential: string }> {
   const now = new Date();
   const credential = createHostCredential();
@@ -120,6 +125,10 @@ export async function insertMacDeployment(
       ownerAccountId,
       reachability: "routed",
       updatedAt: now,
+      // Once it renewed its lease, the Account knows it keeps one.
+      ...(options.renewed === false
+        ? {}
+        : { mainComputerKind: "mac", mainComputerName: "This Mac", mainComputerSeenAt: now }),
     })
     .execute();
   await database

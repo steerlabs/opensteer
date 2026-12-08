@@ -216,7 +216,16 @@ integration("Account profiles", () => {
         canonicalOrigin: "https://host.profiles.test.invalid",
         lifecycle: "active",
         oidcClientId: null,
-        authorityEnvelope: null,
+        // A linked Home is a Personal Host: its row carries the authority it signed.
+        authorityEnvelope: input.linked
+          ? {
+              canonicalOrigin: "http://127.0.0.1:4310",
+              deploymentId,
+              hostInstanceId,
+              hostKey: { algorithm: "Ed25519" },
+              deploymentShape: { kind: "personal" },
+            }
+          : null,
         accountLink: input.linked ? { generation: "g".repeat(43), ...input.linked } : null,
         createdAt: now,
         updatedAt: now,

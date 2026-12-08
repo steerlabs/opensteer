@@ -1,3 +1,4 @@
+import { accountDeploymentAbandonPath } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { resetManagedCloudTables } from "./reset.test-support.js";
 import { testBackupVault } from "./backup-erasure.test-support.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -426,6 +427,9 @@ integration("Cloud Computer Account service", () => {
       now: () => now,
       cloudComputers: cloudComputerTransfers(() => kickBilling(), cipher),
       settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
+      freshBoot: async (computerId) => {
+        await cloud.mutate(computerId as CloudComputerId, "reissue");
+      },
     });
     app = await createControlPlaneServer(
       {
@@ -4021,6 +4025,9 @@ integration("Cloud Computer Account service", () => {
           oidcClientId: null,
           ownerAccountId: accountId,
           updatedAt: now,
+          mainComputerKind: "mac",
+          mainComputerName: "This Mac",
+          mainComputerSeenAt: now,
         })
         .execute();
       return id;
@@ -4251,6 +4258,37 @@ integration("Cloud Computer Account service", () => {
       await expect(cloud.claimDue()).resolves.toBeUndefined();
     });
 
+    it("rebuilds a paid Cloud Computer waiting to adopt an abandoned Opensteer as a fresh one", async () => {
+      const account = await createAccount();
+      const mac = await ownedMac(account.id);
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      const waiting = (await getDesired(bought.id))!;
+      expect((await bootable(waiting)).adoptsDeploymentId).toBe(mac);
+
+      // The Mac is lost with no backup; its owner chooses "Start new".
+      await database
+        .updateTable("deployments")
+        .set({ leaseExpiresAt: new Date(now.getTime() - 1_000) })
+        .where("id", "=", mac)
+        .execute();
+      const abandoned = await requestAs(account, "POST", accountDeploymentAbandonPath(mac));
+      expect(abandoned.statusCode, abandoned.body).toBe(200);
+      expect(abandoned.json()).toEqual({ status: "abandoned" });
+
+      // Its next boot generation installs a new Opensteer instead of waiting for the old one.
+      const rebuilt = (await getDesired(bought.id))!;
+      expect(rebuilt.generation).toBe(waiting.generation + 1);
+      expect(rebuilt.bootstrapToken).not.toBe(waiting.bootstrapToken);
+      expect((await bootable(rebuilt)).adoptsDeploymentId).toBeUndefined();
+    });
+
     it("moves Opensteer from a Mac onto a waiting Cloud Computer and back to a Mac", async () => {
       const account = await createAccount();
       const { host: macHost, credential: macCredential } = await insertMacDeployment(
@@ -4396,7 +4434,6 @@ integration("Cloud Computer Account service", () => {
       const completed = completeResp.json() as {
         deploymentCredential: string;
         epoch: number;
-        leaseSeconds: number;
       };
       expect(completed.epoch).toBe(2);
       // The flip cut the Mac's connector off (its tunnel deleted after commit), the Mac's old
