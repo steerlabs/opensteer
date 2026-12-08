@@ -26,15 +26,10 @@
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  padding: var(--sheet-gutter) var(--sheet-gutter) var(--sheet-gutter) 0;
 }
 
 .workspace__middle[hidden] {
   display: none;
-}
-
-.app-shell--sidebar-collapsed .workspace__middle {
-  padding-left: var(--sheet-gutter);
 }
 
 .workspace__conversation {
@@ -49,15 +44,23 @@
 
 /* What a person is working in is the one sheet raised beside the sidebar:
    the place in the middle when there is one (below), the conversation when it
-   stands alone. A conversation docked beside the place stays on the ground. */
+   stands alone. A conversation docked beside the place stays on the ground.
+
+   ---- Gutters ----
+   Only the sheet carries the gutter, on all four of its sides, whatever stands
+   beside it. There is one sheet, so every gap around it is one gutter: to the
+   window's edge, to the sidebar, to the docked conversation. The panes on the
+   ground meet the sheet's gutter and add none of their own; each keeps one
+   gutter from the window's edge it runs along (the sidebar in shell.css), so
+   what it holds stands as far from the window as from the sheet. The seams
+   lie over the sheet's gutter and take no room (shell.css). */
 @media (min-width: 701px) {
-  .workspace--talk {
-    padding: var(--sheet-gutter) var(--sheet-gutter)
-      calc(var(--sheet-gutter) + var(--keyboard-inset, 0px)) 0;
+  .workspace__middle {
+    padding: var(--sheet-gutter);
   }
 
-  .app-shell--sidebar-collapsed .workspace--talk {
-    padding-left: var(--sheet-gutter);
+  .workspace--talk > .workspace__conversation {
+    margin: var(--sheet-gutter);
   }
 
   .workspace--talk .workspace__conversation {
@@ -77,15 +80,12 @@
 .workspace--work:not(.workspace--phone-stage) .workspace__conversation {
   flex: none;
   width: var(--dock-width);
-  margin-right: 0;
-}
-.workspace--work:not(.workspace--phone-stage):not(.workspace--dock-closed) .workspace__middle {
-  padding-right: 0;
+  padding-right: var(--sheet-gutter);
 }
 
 /* Put away without unmounting the draft, scroll or selection. */
 .workspace--work.workspace--dock-closed .workspace__conversation {
-  margin-right: calc(-1 * (var(--dock-width) + 7px));
+  margin-right: calc(-1 * var(--dock-width));
   visibility: hidden;
   pointer-events: none;
 }
@@ -766,7 +766,7 @@
 /* The name, then Voice, Search, New task and collapse, at the rows' scale. */
 .sidebar__header {
   gap: var(--space-2);
-  padding: var(--space-10) var(--space-10) var(--space-6) var(--space-8);
+  padding: var(--space-10) var(--space-4) var(--space-6) var(--space-2);
   min-height: 50px;
 }
 
@@ -824,7 +824,6 @@
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
-  padding: 0 var(--space-6);
 }
 
 .side-section--tasks,
@@ -851,7 +850,7 @@
   align-content: start;
   min-height: calc(var(--side-head) + (var(--side-floor-rows) + 1) * var(--side-pitch) + 1px);
   max-height: var(--side-tabs-height, max-content);
-  margin: var(--space-4) var(--space-6) 0;
+  margin-top: var(--space-4);
   padding: 0 var(--space-2);
   border: 1px solid var(--rim-sheet);
   border-bottom: 0;
@@ -936,7 +935,6 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 0 var(--space-6);
 }
 
 .side-results__scroll {
@@ -1098,7 +1096,7 @@
   gap: var(--space-8);
   min-width: 0;
   min-height: var(--control-height);
-  margin: var(--space-4) var(--space-6) 0;
+  margin-top: var(--space-4);
   padding: var(--space-4) var(--space-6) var(--space-4) var(--space-8);
   border: 1px solid var(--amber-line);
   border-radius: var(--radius-sm);
@@ -1175,8 +1173,6 @@
   flex-direction: column;
   gap: 1px;
   min-height: 0;
-  margin-right: -4px;
-  padding-right: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -1871,7 +1867,6 @@
 
 .sidebar__footer {
   border-top: 1px solid var(--line);
-  margin: 0 var(--space-6);
   padding: var(--space-6) 0 var(--space-6);
 }
 
@@ -2788,12 +2783,25 @@
   padding-inline: var(--space-16) var(--space-14);
 }
 
-.workspace--work .transcript {
+/* Docked, the conversation is a pane on the ground: its head, its words, the
+   composer and Home all keep the one inset from its edges. */
+.workspace--work:not(.workspace--phone-stage) .conv-header {
+  /* The buttons at its end bring the rest of their own inset. */
+  padding-inline: var(--pane-inset) var(--space-2);
+}
+
+.workspace--work:not(.workspace--phone-stage)
+  :is(.transcript, .composer-dock, .request-stack, .tasks-home__scroll) {
+  padding-inline: var(--pane-inset);
+}
+
+/* Under a place on a phone it is a sheet as wide as the screen. */
+.workspace--phone-stage .transcript {
   padding-inline: var(--space-16);
 }
 
-.workspace--work .composer-dock,
-.workspace--work .request-stack {
+.workspace--phone-stage .composer-dock,
+.workspace--phone-stage .request-stack {
   padding-inline: var(--space-12);
 }
 
@@ -3556,10 +3564,6 @@ button.start-apps__row--away:focus-visible {
 /* ---- Narrow screens ---- */
 
 @media (max-width: 1199px) {
-  .workspace__middle {
-    padding-left: 6px;
-  }
-
   .conv-header {
     padding-left: var(--space-8);
   }
@@ -3574,7 +3578,6 @@ button.start-apps__row--away:focus-visible {
 
   .workspace--phone-stage .workspace__middle {
     flex: 1 1 auto;
-    padding: 0;
   }
 
   .workspace--phone-stage .place {

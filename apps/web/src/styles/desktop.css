@@ -42,6 +42,11 @@ html.electron-shell .place {
   app-region: no-drag;
 }
 
+/* A seam lies over that gutter and sizes its pane; it does not move the window. */
+html.electron-shell .seam {
+  app-region: no-drag;
+}
+
 /* Controls are holes in their own header's native drag region. There is no
    separate hit target above the header or the routed page. A browser's tabs
    are one hole that holds still while they scroll inside it, since a scroll

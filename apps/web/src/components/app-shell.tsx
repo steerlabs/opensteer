@@ -1150,14 +1150,6 @@ export function AppShell({
                     onToggleCollapsed={toggleSidebar}
                   />
                 ) : null}
-                {!fullWindow && !mobileNavigation && !sidebarCollapsed ? (
-                  <SidebarSeam
-                    onCommit={commitSidebarWidth}
-                    onHide={toggleSidebar}
-                    shell={shellRef}
-                    value={sidebarWidth}
-                  />
-                ) : null}
                 <main className="app-shell__main" aria-hidden={overlayOpen} inert={overlayOpen}>
                   <ShellPill
                     desktopBridge={localBridge}
@@ -1210,6 +1202,15 @@ export function AppShell({
                     )}
                   </SidebarChromeProvider>
                 </main>
+                {/* After the main column, whose gutter it lies over (shell.css). */}
+                {!fullWindow && !mobileNavigation && !sidebarCollapsed ? (
+                  <SidebarSeam
+                    onCommit={commitSidebarWidth}
+                    onHide={toggleSidebar}
+                    shell={shellRef}
+                    value={sidebarWidth}
+                  />
+                ) : null}
 
                 {accountSignIn && !accountSignInAside ? (
                   <AccountSignInDialog

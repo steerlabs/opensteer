@@ -27,10 +27,8 @@ export const BesideSlot = createContext<HTMLElement | null>(null);
 
 const dockWidthKey = "opensteer.dock-width";
 const dockWidthRange: PaneSizeRange = { defaultValue: 400, max: 560, min: 340, step: 20 };
-/** The middle keeps at least this much beside the dock: a wide remembered dock gives way. */
-const middleFloor = 240;
-/** The card's inset on each side, and the divider between it and the dock. */
-const cardGutter = 6 + 6 + 8;
+/** The sheet in the middle keeps at least this much beside the dock: a wide remembered dock gives way. */
+const sheetFloor = 240;
 
 /**
  * Talk is the conversation alone, in a column; Work puts a place in the
@@ -50,6 +48,7 @@ export function WorkspaceLayout({
 }) {
   const { dock, layout, phone, work } = useWorkspace();
   const layoutRef = useRef<HTMLDivElement | null>(null);
+  const middleRef = useRef<HTMLDivElement | null>(null);
   const conversationRef = useRef<HTMLElement | null>(null);
   const [conversation, setConversation] = useState<HTMLElement | null>(null);
   const holdConversation = useCallback((element: HTMLElement | null) => {
@@ -70,11 +69,13 @@ export function WorkspaceLayout({
     if (!element) return;
     const measure = () => {
       const width = Math.round(element.getBoundingClientRect().width);
+      // The sheet's gutters are the middle's own (workspace.css), read rather than repeated here.
+      const middle = middleRef.current ? getComputedStyle(middleRef.current) : null;
+      const gutters =
+        (parseFloat(middle?.paddingLeft ?? "") || 0) +
+        (parseFloat(middle?.paddingRight ?? "") || 0);
       setDockMax(
-        Math.max(
-          dockWidthRange.min,
-          Math.min(dockWidthRange.max, width - middleFloor - cardGutter),
-        ),
+        Math.max(dockWidthRange.min, Math.min(dockWidthRange.max, width - sheetFloor - gutters)),
       );
     };
     const stopResize = observeResize([element], measure);
@@ -191,7 +192,7 @@ export function WorkspaceLayout({
         } as CSSProperties
       }
     >
-      <div className="workspace__middle" hidden={!work}>
+      <div className="workspace__middle" hidden={!work} ref={middleRef}>
         <ToastToolbarContext.Provider value={setToolbar}>{middle}</ToastToolbarContext.Provider>
       </div>
       {docked ? (
