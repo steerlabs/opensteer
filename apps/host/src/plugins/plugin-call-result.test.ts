@@ -1,5 +1,6 @@
-import { PluginCallResultSchema } from "@opensteer/protocol";
-import { expect, it } from "vitest";
+import { PluginCallResultSchema, type PluginCallResult } from "@opensteer/protocol";
+import type { OpensteerToolResult } from "apps";
+import { expect, expectTypeOf, it } from "vitest";
 import { pluginCallAnswer, pluginCallReceipt } from "./plugin-call-result.js";
 
 /** The engine's answer to one sandbox tool call. */
@@ -94,4 +95,8 @@ it("says a call still running or waiting for the person is pending", () => {
   for (const state of ["running", "waiting", "answered"])
     expect(pluginCallReceipt(row({ state }))).toMatchObject({ status: "pending" });
   expect(pluginCallAnswer({ status: "approval-required" })).toMatchObject({ status: "pending" });
+});
+
+it("is what plugin code's own ctx.opensteer.tools.call says it answers", () => {
+  expectTypeOf<PluginCallResult>().toExtend<OpensteerToolResult>();
 });

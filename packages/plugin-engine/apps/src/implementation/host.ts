@@ -78,6 +78,7 @@ import {
   type OpensteerContext,
   type OpensteerHomeTool,
   type OpensteerHostControls,
+  type OpensteerToolResult,
 } from "../contracts/opensteer.ts";
 import { inputInvalid } from "./input-problems.ts";
 import { ApprovalDecision } from "../contracts/approval.ts";
@@ -1258,7 +1259,10 @@ const opensteerContext = (
     tools: {
       call: toPromise(
         (name: string, input?: unknown) =>
-          opensteerRequest({ method: "tools.call", name, ...withInput(input) }),
+          opensteerRequest({ method: "tools.call", name, ...withInput(input) }).pipe(
+            // The Home's own answer; the app reads it as it is.
+            Effect.map((result) => result as unknown as OpensteerToolResult),
+          ),
         signal,
         telemetryContext,
       ),

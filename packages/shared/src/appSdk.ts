@@ -468,6 +468,17 @@ export interface OpensteerCommandReceipt {
   readonly next?: string;
 }
 
+/**
+ * What a call of this plugin's own tool answers, a read and a write alike: "completed" with the
+ * tool's value; "refused" (with its code) or "failed" with the reason; "unknown" when it may have
+ * taken effect (nothing retries it; read before acting again); "pending" while it runs or waits
+ * for the person (call again with the same idempotencyKey for its outcome).
+ */
+export type OpensteerToolResult =
+  | { readonly status: "completed"; readonly value: unknown }
+  | { readonly status: "refused"; readonly code: string; readonly reason: string }
+  | { readonly status: "failed" | "unknown" | "pending"; readonly reason: string };
+
 export interface OpensteerSdk {
   readonly version: 1;
   readonly available: boolean;
@@ -484,8 +495,8 @@ export interface OpensteerSdk {
   readonly tools: {
     /** Compatibility alias for home.tools.list(). */
     list(): Promise<{ readonly tools: readonly { readonly name: string; readonly title?: string; readonly description?: string; readonly inputSchema: unknown }[] }>;
-    /** Calls a tool declared by this plugin as the owner, even without a connection. */
-    call(name: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
+    /** Calls a tool declared by this plugin as the owner, even without a connection; answers as the owner's plugins.call does. */
+    call(name: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<OpensteerToolResult>;
   };
   readonly home: {
     readonly tools: {

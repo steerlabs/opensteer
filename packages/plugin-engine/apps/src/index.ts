@@ -387,6 +387,7 @@ export {
   OpensteerCallFailed,
   type OpensteerContext,
   type OpensteerHomeTool,
+  type OpensteerToolResult,
 } from "./contracts/opensteer.ts";
 export {
   appCron,
