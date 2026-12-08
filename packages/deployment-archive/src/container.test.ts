@@ -302,6 +302,50 @@ describe("the plaintext container", () => {
     }
   });
 
+  it("can keep staging directories writable for a read-only root and report modes deepest-first", async () => {
+    const home = join(root, "ro-root-source");
+    const nestedDir = join(home, "nested");
+    await mkdir(nestedDir, { recursive: true });
+    await writeFile(join(home, "root.txt"), "root", { mode: 0o444 });
+    await writeFile(join(nestedDir, "child.txt"), "child", { mode: 0o444 });
+    await chmod(nestedDir, 0o555);
+    await chmod(home, 0o555);
+    const out = join(root, "ro-root-deferred");
+    try {
+      await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+      await mkdir(join(root, "spool"));
+      const output = new PassThrough();
+      const archived = buffer(output);
+      await packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      );
+      const archive = await archived;
+      const unpacked = await unpackArchive(
+        { unauthenticatedPlain: Readable.from([archive]) },
+        async (value) => stagingUnder(out, {}, value),
+        { applyDirectoryModes: false },
+      );
+      // Staging root and nested directory remain owner-writable while deferred.
+      expect((await stat(join(out, "agent-home"))).mode & 0o777).toBe(0o700);
+      expect((await stat(join(out, "agent-home", "nested"))).mode & 0o777).toBe(0o700);
+      expect(unpacked.directoryModes).toEqual([
+        { root: "agent-home", segments: ["nested"], mode: 0o555 },
+        { root: "agent-home", segments: [], mode: 0o555 },
+      ]);
+    } finally {
+      for (const dir of [home, nestedDir]) {
+        await chmod(dir, 0o700).catch(() => undefined);
+      }
+    }
+  });
+
   it("fails naming the path and never leaks bytes when a regular file is hard-linked outside the tree", async () => {
     const home = join(root, "home-ext-link");
     const outside = join(root, "outside-ext-link");

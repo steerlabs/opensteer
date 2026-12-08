@@ -1,8 +1,8 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { writeCredentialKey } from "./deployment-transfer.js";
+import { placeFileNoReplace, writeCredentialKey } from "./deployment-transfer.js";
 
 let directory: string;
 beforeEach(async () => {
@@ -39,4 +39,17 @@ it("refuses a folder other users can write", async () => {
   );
   expect((await stat(open)).mode & 0o777).toBe(0o777);
   await expect(stat(join(open, "credential.key"))).rejects.toThrow(/ENOENT/u);
+});
+
+it("placeFileNoReplace refuses to overwrite an existing regular file", async () => {
+  const source = join(directory, "staged.txt");
+  const destination = join(directory, "existing.txt");
+  await writeFile(source, "archived\n", { mode: 0o600 });
+  await writeFile(destination, "user-created\n", { mode: 0o644 });
+
+  await expect(placeFileNoReplace(source, destination)).rejects.toThrow(
+    /Opensteer didn't put .+ there\. Move it to another folder, then try again\./u,
+  );
+  expect(await readFile(destination, "utf8")).toBe("user-created\n");
+  expect(await readFile(source, "utf8")).toBe("archived\n");
 });

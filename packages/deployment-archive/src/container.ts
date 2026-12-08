@@ -592,9 +592,27 @@ export type ArchiveInput =
   | { readonly sealed: Readable; readonly dataKey: Buffer }
   | { readonly unauthenticatedPlain: Readable };
 
+export interface ArchiveDirectoryMode {
+  readonly root: ArchiveTreeRoot;
+  /** Relative path segments inside `root`; empty for the tree root itself. */
+  readonly segments: readonly string[];
+  readonly mode: number;
+}
+
+export interface UnpackArchiveOptions {
+  /**
+   * Whether `unpackArchive` applies archived directory modes to staging after unpacking (default
+   * `true`). Pass `false` when placing entries out of staging into their final folders, so
+   * read-only roots and nested directories remain writable until placement finishes.
+   */
+  readonly applyDirectoryModes?: boolean;
+}
+
 export interface UnpackedArchive {
   readonly manifest: ArchiveManifest;
   readonly credentialKey: Buffer;
+  /** Archived directory modes across all trees, deepest-first so a read-only parent comes last. */
+  readonly directoryModes: readonly ArchiveDirectoryMode[];
 }
 
 /**
@@ -612,6 +630,7 @@ export interface UnpackedArchive {
 export async function unpackArchive(
   input: ArchiveInput,
   onManifest: (manifest: ArchiveManifest) => Promise<ArchiveStaging>,
+  options?: UnpackArchiveOptions,
 ): Promise<UnpackedArchive> {
   let sealedHeader: SealedArchiveHeader | undefined;
   const gunzip = createGunzip();
@@ -633,7 +652,7 @@ export async function unpackArchive(
       : pipeline(input.unauthenticatedPlain, gunzip, { signal: stop.signal });
   flowing.catch(() => undefined);
   try {
-    const { manifest, credentialKey, applyDirectoryModes } = await unpackEntries(
+    const { manifest, credentialKey, directoryModes, applyDirectoryModes } = await unpackEntries(
       new BlockReader(gunzip),
       async (manifest) => {
         if (
@@ -646,8 +665,8 @@ export async function unpackArchive(
       },
     );
     await flowing;
-    await applyDirectoryModes();
-    return { manifest, credentialKey };
+    if (options?.applyDirectoryModes ?? true) await applyDirectoryModes();
+    return { manifest, credentialKey, directoryModes };
   } catch (error) {
     stop.abort();
     throw error;
@@ -664,7 +683,7 @@ async function unpackEntries(
   let credentialKey: Buffer | undefined;
   const seenTrees = new Set<ArchiveTreeRoot>();
   const created = new Set<string>();
-  const directoryModes = new Map<string, { readonly depth: number; readonly mode: number }>();
+  const directoryModes = new Map<string, ArchiveDirectoryMode>();
   for (;;) {
     const next = await readEntry(reader);
     if (next === null) break;
@@ -735,14 +754,21 @@ async function unpackEntries(
   // Nothing may follow the end marker, not even a further gzip member.
   if ((await reader.readOrEnd(1)) !== null)
     throw new ArchiveFormatError("The archive continues past its end marker");
+  const orderedDirectoryModes = [...directoryModes.entries()].sort(
+    ([, a], [, b]) => b.segments.length - a.segments.length,
+  );
   const applyDirectoryModes = async () => {
     // Deepest-first so a read-only parent never blocks setting permissions on its children.
-    const ordered = [...directoryModes.entries()].sort(([, a], [, b]) => b.depth - a.depth);
-    for (const [directory, { mode }] of ordered) {
+    for (const [directory, { mode }] of orderedDirectoryModes) {
       await setPrivateDirectoryMode(directory, mode);
     }
   };
-  return { manifest, credentialKey, applyDirectoryModes };
+  return {
+    manifest,
+    credentialKey,
+    directoryModes: orderedDirectoryModes.map(([, entry]) => entry),
+    applyDirectoryModes,
+  };
 }
 
 function placeTreeEntry(
@@ -765,10 +791,14 @@ function placeTreeEntry(
 
 /** A tree's root is its staging directory, created here and nowhere that already exists. */
 async function createDirectory(
-  placed: { readonly root: string; readonly segments: readonly string[] },
+  placed: {
+    readonly name: ArchiveTreeRoot;
+    readonly root: string;
+    readonly segments: readonly string[];
+  },
   mode: number,
   created: Set<string>,
-  directoryModes: Map<string, { readonly depth: number; readonly mode: number }>,
+  directoryModes: Map<string, ArchiveDirectoryMode>,
 ): Promise<void> {
   if (placed.segments.length > 0) await ensureParents(placed.root, placed.segments, created);
   const path = join(placed.root, ...placed.segments);
@@ -779,7 +809,11 @@ async function createDirectory(
     if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !created.has(path)) throw error;
   }
   created.add(path);
-  directoryModes.set(path, { depth: placed.segments.length, mode: mode & 0o777 });
+  directoryModes.set(path, {
+    root: placed.name,
+    segments: [...placed.segments],
+    mode: mode & 0o777,
+  });
 }
 
 /** Every parent is one this unpack created, so nothing can redirect a write elsewhere. */

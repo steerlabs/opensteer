@@ -785,6 +785,213 @@ it(
   wholeLoopMs * 2,
 );
 
+it(
+  "preserves files added inside placed directories, sibling files beside failed staging ancestors, and concurrent destination files, then completes once moved",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-safe-placement-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { run, source } = await seedSource(bin, "change");
+      const sourceAgentHome = source.config.personal!.agentHome;
+      await mkdir(join(sourceAgentHome, "projects"), { recursive: true });
+      await writeFile(join(sourceAgentHome, "projects", "plan.md"), "archived-plan\n");
+      await writeFile(join(sourceAgentHome, "noise.bin"), randomBytes(512 * 1024));
+      const archivePath = join(scratch, "home.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: sourceAgentHome,
+      });
+      const ownFile =
+        /Opensteer didn't put .+ there\. Move it to another folder, then try again\./u;
+
+      // 1. A document added inside a placed directory survives retry; once moved, retry completes.
+      {
+        const target = await emptyDatabase();
+        const destination = await computer("inside-dir", target.url, bin);
+        const agentHome = destination.config.personal!.agentHome;
+        await expect(
+          adoptDeployment(destination.config, sealedFile(archivePath), {
+            kind: "change",
+            promoteRunnerId: createId("runner"),
+          }),
+        ).rejects.toThrow(/not one of the owner's computers/u);
+        const addedInside = join(agentHome, "projects", "my-draft.md");
+        await writeFile(addedInside, "keep-me\n");
+        await expect(
+          adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+        ).rejects.toThrow(ownFile);
+        expect(await readFile(addedInside, "utf8")).toBe("keep-me\n");
+        expect(await readFile(join(agentHome, "projects", "plan.md"), "utf8")).toBe(
+          "archived-plan\n",
+        );
+        await rm(addedInside);
+        await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+        expect((await readdir(join(agentHome, "projects"))).sort()).toEqual(["plan.md"]);
+        expect(await readFile(join(agentHome, "projects", "plan.md"), "utf8")).toBe(
+          "archived-plan\n",
+        );
+        expect(await readFile(join(agentHome, "MEMORY.md"), "utf8")).toBe("remember\n");
+        await destination.close();
+      }
+
+      // 2. A sibling file created beside a newly-created staging ancestor survives a failed unpack.
+      {
+        const target = await emptyDatabase();
+        const destination = await computer("ancestor-sibling", target.url, bin);
+        const ancestor = join(destination.directory, "fresh-parent");
+        const nestedAgentHome = join(ancestor, "nested", "agent-home");
+        const sibling = join(ancestor, "sibling.txt");
+        const whole = await readFile(archivePath);
+        const last = sealedFrames(whole).frames.at(-1)!.start;
+        const cutWithSibling = {
+          sealed: Readable.from(
+            (async function* () {
+              yield whole.subarray(0, last);
+              await vi.waitFor(
+                async () =>
+                  expect(
+                    (await readdir(nestedAgentHome).catch(() => [])).some((name) =>
+                      name.startsWith(".adopting-"),
+                    ),
+                  ).toBe(true),
+                { timeout: 120_000, interval: 50 },
+              );
+              await writeFile(sibling, "sibling-must-survive\n");
+              // Truncate so unpack fails before authentication finishes.
+            })(),
+          ),
+          dataKey,
+        };
+        await expect(
+          adoptDeployment(destination.config, cutWithSibling, {
+            kind: "change",
+            agentHome: nestedAgentHome,
+          }),
+        ).rejects.toThrow();
+        expect(await readFile(sibling, "utf8")).toBe("sibling-must-survive\n");
+        // Retry with the complete archive succeeds while the sibling outside agent-home stays put.
+        await adoptDeployment(destination.config, sealedFile(archivePath), {
+          kind: "change",
+          agentHome: nestedAgentHome,
+        });
+        expect(await readFile(sibling, "utf8")).toBe("sibling-must-survive\n");
+        expect(await readFile(join(nestedAgentHome, "MEMORY.md"), "utf8")).toBe("remember\n");
+        expect(await readFile(join(nestedAgentHome, "projects", "plan.md"), "utf8")).toBe(
+          "archived-plan\n",
+        );
+        await destination.close();
+      }
+
+      // 3. A regular file created at a destination between the absence check and placement is not
+      //    overwritten; moving it away lets the retry complete with every archived file once.
+      {
+        const target = await emptyDatabase();
+        const racingBin = join(scratch, "racing-bin");
+        await mkdir(racingBin);
+        const destination = await computer("race-file", target.url, racingBin);
+        const agentHome = destination.config.personal!.agentHome;
+        const racedMemory = join(agentHome, "MEMORY.md");
+        const injectFlag = join(scratch, "inject-race-once");
+        await writeFile(injectFlag, "1");
+        await writeFile(
+          join(racingBin, "pg_dump"),
+          `#!/bin/sh\nexec "${join(bin, "pg_dump")}" "$@"\n`,
+          { mode: 0o700 },
+        );
+        // Inject the conflicting file during pg_restore: strictly after verifyTargetTree and
+        // strictly before placeTree links files into place.
+        await writeFile(
+          join(racingBin, "pg_restore"),
+          `#!/bin/sh\nif [ -f "${injectFlag}" ]; then rm -f "${injectFlag}"; printf 'concurrent-user-file\\n' > "${racedMemory}"; fi\nexec "${join(bin, "pg_restore")}" "$@"\n`,
+          { mode: 0o700 },
+        );
+        await expect(
+          adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+        ).rejects.toThrow(ownFile);
+        expect(await readFile(racedMemory, "utf8")).toBe("concurrent-user-file\n");
+        // Retrying before the person moves the file still refuses without touching it.
+        await expect(
+          adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+        ).rejects.toThrow(ownFile);
+        expect(await readFile(racedMemory, "utf8")).toBe("concurrent-user-file\n");
+        // Once moved away, retry completes with every archived file present once.
+        await rm(racedMemory);
+        await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+        expect(await readFile(racedMemory, "utf8")).toBe("remember\n");
+        expect((await readdir(agentHome)).sort()).toEqual(["MEMORY.md", "noise.bin", "projects"]);
+        expect((await readdir(join(agentHome, "projects"))).sort()).toEqual(["plan.md"]);
+        await destination.close();
+      }
+
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs * 3,
+);
+
+it(
+  "adopts an archive with a read-only Agent home root and nested read-only directories",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-ro-root-")));
+    const restoreWritable: string[] = [];
+    try {
+      const bin = await postgresTools(scratch);
+      const { run, source } = await seedSource(bin, "change");
+      const sourceAgentHome = source.config.personal!.agentHome;
+      const readonlyDir = join(sourceAgentHome, "readonly");
+      const nestedDir = join(readonlyDir, "nested");
+      await mkdir(nestedDir, { recursive: true });
+      await writeFile(join(readonlyDir, "top.txt"), "top\n", { mode: 0o444 });
+      await writeFile(join(nestedDir, "deep.txt"), "deep\n", { mode: 0o444 });
+      await chmod(nestedDir, 0o555);
+      await chmod(readonlyDir, 0o555);
+      await chmod(sourceAgentHome, 0o555);
+      restoreWritable.push(sourceAgentHome, readonlyDir, nestedDir);
+
+      const archivePath = join(scratch, "readonly.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: sourceAgentHome,
+      });
+
+      const target = await emptyDatabase();
+      const destination = await computer("ro-target", target.url, bin);
+      const targetAgentHome = destination.config.personal!.agentHome;
+      restoreWritable.push(
+        targetAgentHome,
+        join(targetAgentHome, "readonly"),
+        join(targetAgentHome, "readonly", "nested"),
+      );
+
+      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
+        kind: "change",
+      });
+      expect(adopted.adoption.epoch).toBe(2);
+      expect(await readFile(join(targetAgentHome, "MEMORY.md"), "utf8")).toBe("remember\n");
+      expect(await readFile(join(targetAgentHome, "readonly", "top.txt"), "utf8")).toBe("top\n");
+      expect(await readFile(join(targetAgentHome, "readonly", "nested", "deep.txt"), "utf8")).toBe(
+        "deep\n",
+      );
+      expect((await stat(targetAgentHome)).mode & 0o777).toBe(0o555);
+      expect((await stat(join(targetAgentHome, "readonly"))).mode & 0o777).toBe(0o555);
+      expect((await stat(join(targetAgentHome, "readonly", "nested"))).mode & 0o777).toBe(0o555);
+      expect((await stat(join(targetAgentHome, "readonly", "nested", "deep.txt"))).mode & 0o777).toBe(
+        0o444,
+      );
+
+      for (const dir of restoreWritable) await chmod(dir, 0o700).catch(() => undefined);
+      await destination.close();
+      await source.close();
+    } finally {
+      for (const dir of restoreWritable) await chmod(dir, 0o700).catch(() => undefined);
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
 /** The same tools, with a pg_restore that leaves a mark each time it starts. */
 async function watchedTools(bin: string, directory: string) {
   const watched = join(directory, "watched-bin");
