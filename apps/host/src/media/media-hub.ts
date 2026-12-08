@@ -34,6 +34,7 @@ import {
   encodeRateRecord,
   isKeyFrame,
   legibleLongSide,
+  motionFirstLongSide,
   peekMediaRecord,
   readAckRecord,
   readFrameHeader,
@@ -96,9 +97,10 @@ const stillIntervalMs = 1_000;
 const defaultRoundTripPingMs = 2_000;
 const defaultProfileHysteresisMs = 400;
 const resolutionDownscaleMs = 3_000;
+const motionDownscaleMs = 800;
+const resolutionUpscaleHoldMs = 2_000;
+const resolutionUpscaleHeadroom = 1.15;
 const minProfileStep = 160;
-const browserResolutionFloorRaiseBps = 1_150_000;
-const browserResolutionFloorLowerBps = 850_000;
 const defaultMaxLongSide = 2560;
 const defaultMinLongSide = 256;
 const defaultHardMaxLongSide = 3840;
@@ -300,9 +302,11 @@ interface MediaStreamEntry {
   bitrateAtMs: number;
   profileAtMs: number | null;
   rateDownscale: { readonly sinceMs: number; longSide: number } | null;
+  lastRateDownscaleAtMs: number;
   lastDriverUserId: UserId | null;
-  highResolutionFloor: boolean;
   viewportLongSide: number;
+  captureAspectWidth: number;
+  captureAspectHeight: number;
   config: Uint8Array | null;
   configEpoch: number;
   poster: Uint8Array | null;
@@ -1060,6 +1064,13 @@ export class MediaHub {
     stream.config = raw;
     stream.configEpoch = epoch;
     stream.viewportLongSide = Math.max(rec.body.viewportWidth, rec.body.viewportHeight);
+    if (rec.body.captureWidth > 0 && rec.body.captureHeight > 0) {
+      stream.captureAspectWidth = rec.body.captureWidth;
+      stream.captureAspectHeight = rec.body.captureHeight;
+    } else if (rec.body.viewportWidth > 0 && rec.body.viewportHeight > 0) {
+      stream.captureAspectWidth = rec.body.viewportWidth;
+      stream.captureAspectHeight = rec.body.viewportHeight;
+    }
     for (const sub of stream.subscribers) {
       sub.pacer.markConfigSent(epoch);
       this.#sendBinary(sub.viewer.socket, raw);
@@ -1344,9 +1355,11 @@ export class MediaHub {
         bitrateAtMs: -Infinity,
         profileAtMs: null,
         rateDownscale: null,
+        lastRateDownscaleAtMs: -Infinity,
         lastDriverUserId: null,
-        highResolutionFloor: true,
         viewportLongSide: 0,
+        captureAspectWidth: 16,
+        captureAspectHeight: 10,
         config: null,
         configEpoch: 0,
         poster: null,
@@ -1448,7 +1461,8 @@ export class MediaHub {
     stream.firstPictureDeadlineMs =
       auth.firstPictureTimeoutMs !== undefined ? now + auth.firstPictureTimeoutMs : null;
     stream.maxBitrateBps = this.#targetBitrate(stream);
-    stream.maxLongSide = this.#targetLongSide(stream);
+    const initialView = this.#targetLongSide(stream);
+    stream.maxLongSide = this.#rateLongSide(stream, initialView, now);
     this.#startProducer(stream);
   }
 
@@ -1802,34 +1816,71 @@ export class MediaHub {
   }
 
   #rateLongSide(stream: MediaStreamEntry, view: number, now: number): number {
-    if (stream.maxBitrateBps >= browserResolutionFloorRaiseBps) stream.highResolutionFloor = true;
-    else if (stream.maxBitrateBps <= browserResolutionFloorLowerBps)
-      stream.highResolutionFloor = false;
-    const floor =
-      stream.target.kind === "display"
-        ? 640
-        : stream.highResolutionFloor
-          ? Math.max(1280, stream.viewportLongSide)
-          : 960;
-    const legible = legibleLongSide(
-      stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps,
-      16,
-      10,
-      Math.min(floor, view),
-      view,
-    );
-    const current = Math.min(stream.maxLongSide, view);
-    if (stream.state !== "live" || current - legible < minProfileStep) {
+    const isDisplay = stream.target.kind === "display";
+    const effectiveCap =
+      stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps;
+    const minFloor = isDisplay ? displayMinMaxLongSide : Math.min(view, 640);
+    const oneXFloor = Math.min(view, Math.max(1280, Math.min(1600, stream.viewportLongSide)));
+    const computeTarget = (capBps: number | null): number => {
+      if (isDisplay) {
+        const raw = legibleLongSide(
+          capBps,
+          stream.captureAspectWidth,
+          stream.captureAspectHeight,
+          displayMinMaxLongSide,
+          displayMaxMaxLongSide,
+        );
+        return Math.max(displayMinMaxLongSide, Math.min(displayMaxMaxLongSide, raw));
+      }
+      return motionFirstLongSide(
+        capBps,
+        stream.captureAspectWidth,
+        stream.captureAspectHeight,
+        minFloor,
+        oneXFloor,
+        view,
+      );
+    };
+    const target = computeTarget(effectiveCap);
+
+    if (stream.state !== "live") {
       stream.rateDownscale = null;
-      return Math.max(current, legible);
+      return Math.min(view, target);
     }
 
-    const pending = (stream.rateDownscale ??= { sinceMs: now, longSide: legible });
+    const current = Math.min(stream.maxLongSide, view);
+    if (current - target < minProfileStep) {
+      stream.rateDownscale = null;
+      if (target <= current) return current;
+      // Avoid flapping back up immediately after a rate-driven downscale or on the
+      // estimator's sawtooth boundary: require upscale hold + 15% bitrate headroom.
+      if (effectiveCap !== null) {
+        if (now - stream.lastRateDownscaleAtMs < resolutionUpscaleHoldMs) return current;
+        const headroomTarget = computeTarget(Math.floor(effectiveCap / resolutionUpscaleHeadroom));
+        return Math.max(current, Math.min(view, headroomTarget));
+      }
+      return Math.min(view, target);
+    }
+
+    const pending = (stream.rateDownscale ??= { sinceMs: now, longSide: target });
     // An even lower cap starts a separate step after this one. A partial recovery can
     // already justify a smaller step over the same interval.
-    pending.longSide = Math.max(pending.longSide, legible);
-    if (now - pending.sinceMs < resolutionDownscaleMs) return current;
+    pending.longSide = Math.max(pending.longSide, target);
+    const below30 =
+      !isDisplay &&
+      effectiveCap !== null &&
+      legibleLongSide(
+        effectiveCap,
+        stream.captureAspectWidth,
+        stream.captureAspectHeight,
+        1,
+        view,
+        30,
+      ) < current;
+    const holdMs = below30 ? motionDownscaleMs : resolutionDownscaleMs;
+    if (now - pending.sinceMs < holdMs) return current;
     stream.rateDownscale = null;
+    stream.lastRateDownscaleAtMs = now;
     return Math.min(current, pending.longSide);
   }
 

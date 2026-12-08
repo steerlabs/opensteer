@@ -57,4 +57,16 @@ describe("MediaCredit & PendingSample", () => {
     pending.clear();
     expect(disposed).toEqual([1, 2, 4]);
   });
+
+  it("allows high-RTT WAN uplinks to keep more than 3 frames in flight up to bytes and age bounds", () => {
+    const credit = new MediaCredit();
+    for (let seq = 1; seq <= 10; seq += 1) {
+      expect(credit.canEncode(1_000 + seq * 16, 0)).toBe(true);
+      credit.sent(1, seq, 20_000, 1_000 + seq * 16);
+    }
+    expect(credit.inFlightFrames).toBe(10);
+    // Still gates tightly on local hardware encoder queue depth and ack age.
+    expect(credit.canEncode(1_200, 3)).toBe(false);
+    expect(credit.canEncode(1_600, 0)).toBe(false);
+  });
 });

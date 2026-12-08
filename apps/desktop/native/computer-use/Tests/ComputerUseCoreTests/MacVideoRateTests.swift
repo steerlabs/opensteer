@@ -68,35 +68,50 @@ final class MacVideoRateTests: XCTestCase {
     XCTAssertThrowsError(try demand(#","maxBitrate":100"#).linkCap(negotiated: true))
   }
 
-  /// A distant Host is not a congested one: only delay beyond the path's own
-  /// round trip is queueing, so a fast 300 ms path keeps its full budget.
+  /// A distant Host is not a congested one: only confirmed standing queueing
+  /// beyond the path's own round trip cuts the budget, so a fast 300 ms path
+  /// and a single late ACK keep the full budget.
   func testUplinkJudgesQueueingAboveThePathsOwnRoundTrip() {
     var rate = MacVideoRate(maxFps: 60, mode: .negotiated(cap: 4_000_000))
     for step in 0..<40 {
       _ = rate.acknowledged(delay: 0.3, now: Double(step) * 0.25, width: 1180, height: 766)
     }
     XCTAssertNil(rate.uplink.estimate)
-    XCTAssertTrue(rate.acknowledged(delay: 0.6, now: 10.5, width: 1180, height: 766))
+    // First late ACK starts a queue observation without cutting immediately.
+    XCTAssertFalse(rate.acknowledged(delay: 0.6, now: 10.5, width: 1180, height: 766))
+    XCTAssertNil(rate.uplink.estimate)
+    // A subsequent frame sent after 10.5 still experiencing queueing past 2*baseline (0.6s) confirms the cut.
+    XCTAssertTrue(rate.acknowledged(delay: 0.6, now: 11.2, width: 1180, height: 766))
     XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 3_000_000)
   }
 
-  /// A queueing uplink lowers the budget at most once a second; sustained
-  /// healthy acknowledgements restore it until the estimate disappears.
+  /// A confirmed queueing uplink lowers the budget at most once a second;
+  /// sustained clear acknowledgements recover by 25% every two seconds until
+  /// the estimate disappears.
   func testUplinkEstimateBacksOffAndRecovers() {
     var rate = MacVideoRate(maxFps: 60, mode: .negotiated(cap: 4_000_000))
     XCTAssertFalse(rate.acknowledged(delay: 0.02, now: 0, width: 1180, height: 766))
-    XCTAssertTrue(rate.acknowledged(delay: 0.3, now: 1, width: 1180, height: 766))
+    // Single late ACK burst does not cut.
+    XCTAssertFalse(rate.acknowledged(delay: 0.3, now: 0.35, width: 1180, height: 766))
+    XCTAssertNil(rate.uplink.estimate)
+    // Confirmed standing queue (frame sent after 0.35, total span >= 0.4s) cuts to 75%.
+    XCTAssertTrue(rate.acknowledged(delay: 0.3, now: 0.7, width: 1180, height: 766))
     XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 3_000_000)
-    XCTAssertFalse(rate.acknowledged(delay: 0.3, now: 1.5, width: 1180, height: 766))
-    XCTAssertTrue(rate.acknowledged(delay: 0.3, now: 2, width: 1180, height: 766))
+    // Rate-limited within 1s reduce interval.
+    XCTAssertFalse(rate.acknowledged(delay: 0.3, now: 1.2, width: 1180, height: 766))
+    // Confirmed again after 1s -> cuts to 2_250_000.
+    XCTAssertTrue(rate.acknowledged(delay: 0.3, now: 1.8, width: 1180, height: 766))
     XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 2_250_000)
-    XCTAssertFalse(rate.acknowledged(delay: 0.02, now: 2.1, width: 1180, height: 766))
-    XCTAssertFalse(rate.acknowledged(delay: 0.02, now: 9, width: 1180, height: 766))
-    XCTAssertTrue(rate.acknowledged(delay: 0.02, now: 10.2, width: 1180, height: 766))
-    XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 2_475_000)
-    for step in 1...6 {
-      _ = rate.acknowledged(delay: 0.02, now: 10.2 + Double(step) * 8, width: 1180, height: 766)
-    }
+    // Mild delay above clear threshold (40ms) holds recovery.
+    XCTAssertFalse(rate.acknowledged(delay: 0.08, now: 2.0, width: 1180, height: 766))
+    // Clear flow recovers +25% every 2s.
+    XCTAssertFalse(rate.acknowledged(delay: 0.02, now: 2.25, width: 1180, height: 766))
+    XCTAssertFalse(rate.acknowledged(delay: 0.02, now: 4.0, width: 1180, height: 766))
+    XCTAssertTrue(rate.acknowledged(delay: 0.02, now: 4.25, width: 1180, height: 766))
+    XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 2_812_500)
+    XCTAssertTrue(rate.acknowledged(delay: 0.02, now: 6.25, width: 1180, height: 766))
+    XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 3_515_625)
+    XCTAssertTrue(rate.acknowledged(delay: 0.02, now: 8.25, width: 1180, height: 766))
     XCTAssertNil(rate.uplink.estimate, "The estimate gives way to the ceiling")
     XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 4_000_000)
   }

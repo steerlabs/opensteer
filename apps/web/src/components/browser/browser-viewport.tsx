@@ -246,6 +246,12 @@ export function BrowserViewport({
     | null
   >(null);
   const animationFrame = useRef<number | null>(null);
+  const pendingWheel = useRef<{
+    readonly deltaMode: number;
+    readonly modifiersKey: string;
+    command: Extract<BrowserCommand, { type: "input.wheel" }>;
+  } | null>(null);
+  const wheelAnimationFrame = useRef<number | null>(null);
   const pressedButton = useRef<"left" | "middle" | "right" | null>(null);
   const pointerPress = useRef<{ id: number; x: number; y: number; clickCount: number } | null>(
     null,
@@ -388,6 +394,18 @@ export function BrowserViewport({
     animationFrame.current = null;
     pendingMove.current = null;
   }, []);
+  const flushWheel = useCallback(() => {
+    if (wheelAnimationFrame.current !== null) cancelAnimationFrame(wheelAnimationFrame.current);
+    wheelAnimationFrame.current = null;
+    const queued = pendingWheel.current;
+    pendingWheel.current = null;
+    if (queued && canInputRef.current) sendWheel(onCommandRef.current, queued.command);
+  }, []);
+  const discardWheel = useCallback(() => {
+    if (wheelAnimationFrame.current !== null) cancelAnimationFrame(wheelAnimationFrame.current);
+    wheelAnimationFrame.current = null;
+    pendingWheel.current = null;
+  }, []);
   const touchGesture = useMemo(() => {
     const send = (command: BrowserCommand) => {
       try {
@@ -479,6 +497,7 @@ export function BrowserViewport({
       (surfaceId, size) => {
         if (!canFollow() || surfaceId !== activeSurfaceRef.current) return false;
         flushMove();
+        flushWheel();
         return onCommandRef.current({ ...size, surfaceId, type: "viewport.follow" }) !== false;
       },
       () => pressedButton.current !== null,
@@ -580,6 +599,7 @@ export function BrowserViewport({
   useEffect(
     () => () => {
       if (animationFrame.current !== null) cancelAnimationFrame(animationFrame.current);
+      if (wheelAnimationFrame.current !== null) cancelAnimationFrame(wheelAnimationFrame.current);
     },
     [],
   );
@@ -606,17 +626,49 @@ export function BrowserViewport({
       resetCursorRef.current(false);
       touchGesture.cancel();
       flushMove();
-      sendWheel(onCommandRef.current, {
-        deltaX:
-          event.deltaX *
-          (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? point.viewportWidth : 1),
-        deltaY:
-          event.deltaY *
-          (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? point.viewportHeight : 1),
-        modifiers: keyboardModifiers(event),
+      const deltaX =
+        event.deltaX *
+        (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? point.viewportWidth : 1);
+      const deltaY =
+        event.deltaY *
+        (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? point.viewportHeight : 1);
+      const modifiers = keyboardModifiers(event);
+      const modifiersKey = modifiers.join(",");
+      const command: Extract<BrowserCommand, { type: "input.wheel" }> = {
+        deltaX,
+        deltaY,
+        modifiers,
         ...point,
         type: "input.wheel",
-      });
+      };
+      if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+        flushWheel();
+        sendWheel(onCommandRef.current, command);
+        return;
+      }
+      const queued = pendingWheel.current;
+      if (
+        queued &&
+        queued.deltaMode === event.deltaMode &&
+        queued.modifiersKey === modifiersKey &&
+        queued.command.surfaceId === point.surfaceId &&
+        sameWheelDirection(queued.command.deltaX, deltaX) &&
+        sameWheelDirection(queued.command.deltaY, deltaY)
+      ) {
+        queued.command = {
+          ...command,
+          deltaX: queued.command.deltaX + deltaX,
+          deltaY: queued.command.deltaY + deltaY,
+        };
+        return;
+      }
+      if (queued) flushWheel();
+      pendingWheel.current = {
+        deltaMode: event.deltaMode,
+        modifiersKey,
+        command,
+      };
+      wheelAnimationFrame.current = requestAnimationFrame(flushWheel);
     };
     viewport.addEventListener("wheel", handleWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", handleWheel);
@@ -625,6 +677,7 @@ export function BrowserViewport({
   const cancelInput = useCallback(
     (surfaceId: BrowserTabSummary["id"] | null, send = onCommandRef.current) => {
       discardMove();
+      discardWheel();
       pressedButton.current = null;
       pointerPress.current = null;
       lastPointerPoint.current = null;
@@ -637,7 +690,7 @@ export function BrowserViewport({
       clickTracker.current = null;
       if (surfaceId) send({ type: "input.cancel", surfaceId });
     },
-    [discardMove, resetCursor, touchGesture],
+    [discardMove, discardWheel, resetCursor, touchGesture],
   );
   const flushMove = useCallback(() => {
     if (animationFrame.current !== null) cancelAnimationFrame(animationFrame.current);
@@ -653,12 +706,13 @@ export function BrowserViewport({
         ? {
             send: (operation: EditingOperation) => {
               flushMove();
+              flushWheel();
               return editingTarget.send(operation);
             },
             subscribeClipboard: editingTarget.activate,
           }
         : null,
-    [editingTarget, flushMove],
+    [editingTarget, flushMove, flushWheel],
   );
   useEffect(() => {
     const cancel = () => {
@@ -718,6 +772,7 @@ export function BrowserViewport({
 
   function pointerDown(event: PointerEvent<HTMLDivElement>) {
     flushMove();
+    flushWheel();
     if (event.pointerType === "touch") {
       resetCursor();
       discardMove();
@@ -867,6 +922,7 @@ export function BrowserViewport({
 
   function pointerUp(event: PointerEvent<HTMLDivElement>) {
     flushMove();
+    flushWheel();
     if (event.pointerType === "touch") {
       if (fingerId.current === event.pointerId) touchGesture.release();
       fingers.current.delete(event.pointerId);
@@ -922,6 +978,7 @@ export function BrowserViewport({
     resetCursor();
     if (pressedButton.current || fingers.current.size > 0) return;
     discardMove();
+    flushWheel();
     const point = lastPointerPoint.current;
     lastPointerPoint.current = null;
     if (point && canInputRef.current)
@@ -1245,6 +1302,11 @@ export function normalizedBrowserFramePoint(
 
 /** Long past a follow's round trip and a drag's 50 ms beat, so Fit never flickers mid-drag. */
 const followSettleMs = 500;
+
+/** True when two wheel deltas on an axis do not reverse direction. */
+function sameWheelDirection(previous: number, next: number): boolean {
+  return previous === 0 || next === 0 || Math.sign(previous) === Math.sign(next);
+}
 
 /** Keep each wire delta representable without losing a large native scroll. */
 function sendWheel(

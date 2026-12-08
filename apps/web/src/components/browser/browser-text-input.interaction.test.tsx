@@ -1068,4 +1068,53 @@ describe("browser viewport finger input", () => {
     await present();
     expect(inputs()).toHaveLength(1);
   });
+
+  it("coalesces same-direction desktop wheel events per animation frame and flushes on reversal or press", async () => {
+    const { viewport, inputs, present } = await ready();
+    // 4 trackpad wheel ticks in the same animation frame -> coalesced into ONE summed input.wheel!
+    void act(() => {
+      viewport.dispatchEvent(wheelEvent(200, 150, 12));
+      viewport.dispatchEvent(wheelEvent(200, 150, 18));
+      viewport.dispatchEvent(wheelEvent(200, 150, 10));
+      viewport.dispatchEvent(wheelEvent(200, 150, 20));
+    });
+    expect(inputs()).toHaveLength(0);
+    act(() => {
+      vi.advanceTimersByTime(16);
+    });
+    await present();
+    expect(inputs()).toMatchObject([{ type: "input.wheel", deltaY: 60 }]);
+
+    // Reversing direction flushes the first accumulated batch immediately before queueing the reversal!
+    void act(() => {
+      viewport.dispatchEvent(wheelEvent(200, 150, 15));
+      viewport.dispatchEvent(wheelEvent(200, 150, 25));
+      viewport.dispatchEvent(wheelEvent(200, 150, -30));
+    });
+    expect(inputs()).toMatchObject([
+      { type: "input.wheel", deltaY: 60 },
+      { type: "input.wheel", deltaY: 40 },
+    ]);
+    // Pressing pointerDown flushes the queued reversal BEFORE pointerDown goes out!
+    void act(() => {
+      viewport.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+          clientX: 200,
+          clientY: 150,
+          pointerId: 1,
+          pointerType: "mouse",
+        }),
+      );
+    });
+    expect(inputs()).toMatchObject([
+      { type: "input.wheel", deltaY: 60 },
+      { type: "input.wheel", deltaY: 40 },
+      { type: "input.wheel", deltaY: -30 },
+      { type: "input.pointer", action: "down" },
+    ]);
+  });
 });

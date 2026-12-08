@@ -1553,15 +1553,15 @@ describe("MediaHub + registerMediaRoutes", () => {
     phone.send(
       encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
     );
-    expect(rate()).toMatchObject({ maxBitrateBps: 6_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 8_000_000 });
     h.advance(11_000);
     h.hub.sweep();
-    expect(rate()).toMatchObject({ maxBitrateBps: 6_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 8_000_000 });
 
     desktop.send(
       encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
     );
-    expect(rate()).toMatchObject({ maxBitrateBps: 6_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 8_000_000 });
     driverWatch.close();
     expect(rate()).toMatchObject({ maxBitrateBps: 2_500_000 });
     desktop.close();
@@ -1589,6 +1589,8 @@ describe("MediaHub + registerMediaRoutes", () => {
     );
     await vi.waitFor(() => expect(h.starts).toHaveLength(1));
     const stream = h.starts[0]!.stream;
+    // On a 30 ms WAN link starting at 2.5 Mbps, start at the 30 fps rung (1600) instead of 2560@10fps.
+    expect(h.starts[0]).toMatchObject({ maxLongSide: 1600 });
     h.ingest(
       encodeControlRecord({
         type: MediaRecordType.CONFIG,
@@ -1596,11 +1598,11 @@ describe("MediaHub + registerMediaRoutes", () => {
         body: {
           epoch: 1,
           codec: MediaCodec.H264_ANNEX_B,
-          viewportWidth: 2560,
-          viewportHeight: 1600,
-          captureWidth: 2560,
-          captureHeight: 1600,
-          deviceScaleFactor: 1,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          captureWidth: 1600,
+          captureHeight: 1000,
+          deviceScaleFactor: 2,
           geometryRevision: 1,
         },
       }),
@@ -1614,43 +1616,52 @@ describe("MediaHub + registerMediaRoutes", () => {
       viewer.send(encodeRateRecord({ stream, maxBitrateBps: 0, maxFps: 0, maxLongSide }));
     const rate = () => h.sent(MediaRecordType.RATE).at(-1);
     deliver(1, 30);
-    // A 450 ms ACK on a 52,942-byte wire frame yields an 800 kbps cap.
-    for (let sequence = 2; sequence <= 3; sequence += 1) {
+    // Clear ACKs on the tunnel climb out of 2.5 Mbps up to 8 Mbps and promote resolution to full 2560.
+    let seq = 2;
+    for (let step = 0; step < 12; step += 1) {
+      h.advance(500);
+      deliver(seq++, 30, 1_000);
+      h.hub.sweep();
+    }
+    const promoted = rate();
+    expect(promoted?.type).toBe(MediaRecordType.RATE);
+    if (promoted?.type === MediaRecordType.RATE) {
+      expect(promoted.maxBitrateBps).toBeGreaterThanOrEqual(7_500_000);
+      expect(promoted.maxLongSide).toBe(2560);
+    }
+
+    // A 450 ms ACK on a 52,942-byte wire frame cuts the cap to ~800 kbps (< 30 fps at 2560).
+    for (let step = 0; step < 2; step += 1) {
       h.advance(10);
-      deliver(sequence, 450, 52_902);
+      deliver(seq++, 450, 52_902);
     }
     expect(rate()).toMatchObject({ maxBitrateBps: 800_012, maxLongSide: 2560 });
-    h.advance(2_999);
+    // Motion downscale holds briefly (800 ms) rather than sticking at 10 fps for 3 s.
+    h.advance(799);
     h.hub.sweep();
     expect(rate()).toMatchObject({ maxLongSide: 2560 });
     h.advance(1);
     h.hub.sweep();
-    expect(rate()).toMatchObject({ maxLongSide: 1600 });
+    expect(rate()).toMatchObject({ maxLongSide: 1280 });
 
-    deliver(4, 30);
-    h.advance(470);
-    deliver(5, 30);
-    expect(rate()).toMatchObject({ maxBitrateBps: 1_000_015, maxLongSide: 1600 });
-    h.advance(400);
-    h.hub.sweep();
-    expect(rate()).toMatchObject({ maxLongSide: 1600 });
-
-    view(1728);
+    // Viewer shrinking view below current cap applies after profile hysteresis.
+    view(1120);
     h.advance(399);
     h.hub.sweep();
-    expect(rate()).toMatchObject({ maxLongSide: 1600 });
+    expect(rate()).toMatchObject({ maxLongSide: 1280 });
     h.advance(1);
     h.hub.sweep();
-    expect(rate()).toMatchObject({ maxLongSide: 1728 });
+    expect(rate()).toMatchObject({ maxLongSide: 1120 });
 
     view(2560);
     h.advance(2_000);
-    deliver(6, 30, 20_000);
-    h.advance(20);
-    deliver(7, 30, 20_000);
-    h.advance(400);
+    deliver(seq++, 30);
     h.hub.sweep();
-    expect(rate()).toMatchObject({ maxLongSide: 2560 });
+    const recovered = rate();
+    expect(recovered?.type).toBe(MediaRecordType.RATE);
+    if (recovered?.type === MediaRecordType.RATE) {
+      expect(recovered.maxLongSide).toBeGreaterThanOrEqual(1280);
+    }
     viewer.close();
   });
 

@@ -101,7 +101,7 @@ import {
   type LoadedDesktopConfiguration,
 } from "./config.js";
 import { ensureConfiguredDeployment } from "@opensteer/client/connections";
-import { DesktopLocalVisibility } from "./app/local-visibility.js";
+import { DesktopLocalVisibility, DesktopScreenLockState } from "./app/local-visibility.js";
 import { DesktopLoginSession } from "./app/login-session.js";
 import { DesktopShutdown } from "./app/desktop-shutdown.js";
 import { DesktopMainProcess } from "./app/desktop-main-process.js";
@@ -429,9 +429,11 @@ async function runDesktop(
   await app.whenReady();
   shutdown.signal.throwIfAborted();
   configureDesktopBrowserUserAgent();
+  const screenLockState = new DesktopScreenLockState(powerMonitor);
   const tabCapture = new TabCaptureService({
     distDir: import.meta.dirname,
     preloadPath: path.join(import.meta.dirname, "browser-media-encoder-preload.cjs"),
+    lockState: screenLockState,
     onDiagnostic: ({ event, ...fields }) => reportEvent(event, fields),
   });
   shutdown.add({
@@ -439,7 +441,10 @@ async function runDesktop(
     step: "stop",
     order: 50,
     timeoutMs: 3_000,
-    stop: () => tabCapture.close(),
+    stop: async () => {
+      screenLockState.dispose();
+      await tabCapture.close();
+    },
   });
   void tabCapture
     .start()

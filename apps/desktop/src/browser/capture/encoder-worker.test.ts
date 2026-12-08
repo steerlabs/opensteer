@@ -170,6 +170,9 @@ describe("StreamEncoderWorker", () => {
           ) as unknown as VideoFrame,
         );
       },
+      closeReadable() {
+        controller.close();
+      },
     };
   }
 
@@ -431,9 +434,9 @@ describe("StreamEncoderWorker", () => {
       readable: env.readable,
       uplinkPort: env.uplinkPort as unknown as MessagePort,
     });
-    const rate = (maxFps: number) =>
+    const rate = (maxFps: number, maxLongSide = 0) =>
       env.uplinkPort.onmessage?.({
-        data: encodeRateRecord({ stream: 8, maxLongSide: 0, maxBitrateBps: 0, maxFps }),
+        data: encodeRateRecord({ stream: 8, maxLongSide, maxBitrateBps: 0, maxFps }),
       });
     try {
       rate(30);
@@ -441,7 +444,7 @@ describe("StreamEncoderWorker", () => {
       expect(env.workerEvents).toEqual([{ type: "started", captureId: 108 }]);
       rate(60);
       rate(60);
-      rate(15);
+      rate(15, 1600);
       expect(env.workerEvents).toEqual([
         { type: "started", captureId: 108 },
         { type: "capture-rate", captureId: 108, maxFps: 60 },
@@ -560,45 +563,6 @@ describe("StreamEncoderWorker", () => {
         }
         await vi.advanceTimersByTimeAsync(2_000);
         expect(encoder.encoded).toHaveLength(5);
-      } finally {
-        await worker.stop();
-        vi.useRealTimers();
-      }
-    });
-
-    it("does not spend refine attempts while a source frame waits on credit past 1.2s", async () => {
-      vi.useFakeTimers();
-      const env = setupEnvironment();
-      const worker = start(env);
-      const ack = (sequence: number) =>
-        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, sequence) });
-      try {
-        env.enqueueFrame(1280, 800, 1_000);
-        await vi.advanceTimersByTimeAsync(0);
-        const encoder = env.encoders[0]!;
-        // Fill credit completely so the next source frame waits in #pending.
-        output(env, "key", 1_100_000);
-        env.enqueueFrame(1280, 800, 2_000);
-        await vi.advanceTimersByTimeAsync(1_500);
-        expect(encoder.encoded).toHaveLength(1);
-
-        // Once credit opens via ACK, the waiting source frame encodes AND starts its refine burst.
-        ack(1);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(encoder.encoded).toHaveLength(2);
-        // Fill credit again on the source frame so the first refine pass also defers past 1.2s.
-        output(env, "delta", 1_100_000);
-        await vi.advanceTimersByTimeAsync(1_500);
-        expect(encoder.encoded).toHaveLength(2);
-
-        // Once ACK arrives, the deferred refine pass runs and sharpens the static page.
-        ack(2);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(encoder.encoded).toHaveLength(3);
-        output(env, "delta", 6);
-        ack(3);
-        const last = env.posted.findLast((record) => record.type === MediaRecordType.FRAME);
-        expect(last!.header.flags & MediaFrameFlags.REFINE).toBe(MediaFrameFlags.REFINE);
       } finally {
         await worker.stop();
         vi.useRealTimers();
@@ -795,7 +759,9 @@ describe("StreamEncoderWorker", () => {
         const frame = env.posted.find((r) => r.type === MediaRecordType.FRAME);
         expect(frame?.type === MediaRecordType.FRAME && frame.header.width).toBe(800);
         expect(frame?.type === MediaRecordType.FRAME && frame.header.height).toBe(500);
-        expect(env.draws).toEqual([{ enabled: true, quality: "high" }]);
+        expect(env.encoders[0]?.configurations[0]).toMatchObject({ width: 800, height: 500 });
+        // Downscaling is performed directly inside WebCodecs VideoEncoder without 2D OffscreenCanvas readback.
+        expect(env.draws).toEqual([]);
       } finally {
         await worker.stop();
       }
@@ -856,5 +822,446 @@ describe("StreamEncoderWorker", () => {
         await worker.stop();
       }
     });
+  });
+
+  it("defers live configure() while frames are queued and matches metadata by timestamp when hardware drops a frame", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 201,
+      stream: 11,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      // Frame 1 submitted and still queued inside VideoEncoder (encodeQueueSize = 1).
+      env.enqueueFrame(1280, 800, 10_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder = env.encoders[0]!;
+      expect(encoder.configurations).toHaveLength(1);
+      expect(encoder.encodeQueueSize).toBe(1);
+
+      // Rate changes while queue is non-empty -> configure() MUST be deferred on frame 2.
+      await vi.advanceTimersByTimeAsync(50);
+      env.uplinkPort.onmessage?.({
+        data: encodeRateRecord({
+          stream: 11,
+          maxLongSide: 2560,
+          maxBitrateBps: 2_000_000,
+          maxFps: 60,
+        }),
+      });
+      env.enqueueFrame(1280, 800, 60_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.encoded).toHaveLength(2);
+      expect(encoder.configurations).toHaveLength(1);
+
+      // Hardware silently drops frame 1 (ts=10_000) and outputs frame 2 (ts=60_000).
+      encoder.encodeQueueSize = 1;
+      encoder.emitChunk({
+        type: "key",
+        timestamp: 60_000,
+        byteLength: 6,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65, 0x77]);
+        },
+      });
+      const frames = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
+      expect(frames).toHaveLength(1);
+      expect(frames[0]!.type === MediaRecordType.FRAME && frames[0]!.header.ptsMicros).toBe(60_000);
+
+      // Queue is now empty (dropped frame 1 was pruned!) -> next frame applies the deferred 2 Mbps configure().
+      await vi.advanceTimersByTimeAsync(50);
+      env.enqueueFrame(1280, 800, 110_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.configurations).toHaveLength(2);
+      expect(encoder.configurations[1]!.bitrate).toBe(2_000_000);
+
+      // Emit frame 3 and let the single 100ms refine converge cleanly, then advance 4s:
+      // watchdog must NOT fire because dropped frame 1 (ts=10_000) was pruned cleanly!
+      encoder.emitChunk({
+        type: "delta",
+        timestamp: 110_000,
+        byteLength: 6,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41, 0x88]);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(encoder.encoded).toHaveLength(4);
+      encoder.emitChunk({
+        type: "delta",
+        timestamp: encoder.encoded[3]!.timestamp,
+        byteLength: 6,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41, 0x99]);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(env.encoders).toHaveLength(1);
+      expect(
+        env.workerEvents.filter((e) => (e as { type?: string }).type === "diagnostic"),
+      ).toEqual([]);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers from encoder stalls in-place, pins software after 2 stalls, and fails only after 3 recoveries in 30s", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 202,
+      stream: 12,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 8_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 2,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    const diagnostics = () =>
+      env.workerEvents.filter((e) => (e as { type?: string }).type === "diagnostic");
+    const fatals = () => env.workerEvents.filter((e) => (e as { type?: string }).type === "fatal");
+
+    try {
+      // Initial healthy frame establishes #encoderHasProduced = true (enabling 1.2s stall threshold).
+      env.enqueueFrame(2560, 1600, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(1);
+      expect(env.encoders[0]!.configurations[0]).toMatchObject({
+        width: 2560,
+        height: 1600,
+        hardwareAcceleration: "prefer-hardware",
+      });
+      env.encoders[0]!.emitChunk({
+        type: "key",
+        timestamp: 1_000,
+        byteLength: 6,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65, 0x01]);
+        },
+      });
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(12, 0x1_0001, 1) });
+
+      // Stall #1: a single frame (queueSize === 1!) wedges for >= 1200ms -> in-place HW recovery, no fatal!
+      await vi.advanceTimersByTimeAsync(50);
+      env.enqueueFrame(2560, 1600, 51_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders[0]!.encodeQueueSize).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(fatals()).toEqual([]);
+      expect(env.encoders[0]!.state).toBe("closed");
+      expect(env.encoders).toHaveLength(2);
+      expect(env.encoders[1]!.configurations[0]).toMatchObject({
+        width: 2560,
+        height: 1600,
+        hardwareAcceleration: "prefer-hardware",
+      });
+      expect(env.encoders[1]!.encoded[0]!.keyFrame).toBe(true);
+      expect(diagnostics()).toEqual([
+        expect.objectContaining({
+          kind: "encoder-recovered",
+          reason: "encoder-queue-stalled",
+          softwarePinned: false,
+          recoveriesInWindow: 1,
+        }),
+      ]);
+
+      // Stall #2 (first frame never produces on encoder[1] -> 3000ms threshold) -> pins software + caps to 1600/30fps!
+      await vi.advanceTimersByTimeAsync(3_200);
+      expect(fatals()).toEqual([]);
+      expect(env.encoders).toHaveLength(3);
+      expect(env.encoders[2]!.configurations[0]).toMatchObject({
+        width: 1600,
+        height: 1000,
+        framerate: 30,
+        hardwareAcceleration: "prefer-software",
+      });
+      expect(env.workerEvents).toContainEqual({
+        type: "capture-rate",
+        captureId: 202,
+        maxFps: 30,
+      });
+      expect(diagnostics()).toHaveLength(2);
+      expect(diagnostics()[1]).toMatchObject({
+        kind: "encoder-recovered",
+        softwarePinned: true,
+        recoveriesInWindow: 2,
+      });
+
+      // Stall #3 -> 3rd recovery (still software, still non-fatal).
+      await vi.advanceTimersByTimeAsync(3_200);
+      expect(fatals()).toEqual([]);
+      expect(env.encoders).toHaveLength(4);
+      expect(diagnostics()).toHaveLength(3);
+
+      // Stall #4 within 30s -> exceeds 3-recovery budget -> emits fatal last resort.
+      await vi.advanceTimersByTimeAsync(3_200);
+      expect(fatals()).toEqual([
+        { type: "fatal", captureId: 202, reason: "encoder-queue-stalled" },
+      ]);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shrinks producer resolution via motionFirstLongSide when uplink queueing is confirmed", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 203,
+      stream: 13,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 8_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 2,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      // Establish baseline 20ms RTT.
+      for (let i = 1; i <= 3; i += 1) {
+        env.enqueueFrame(2560, 1600, i * 200_000);
+        await vi.advanceTimersByTimeAsync(0);
+        const enc = env.encoders.at(-1)!;
+        enc.emitChunk({
+          type: i === 1 ? "key" : "delta",
+          timestamp: i * 200_000,
+          byteLength: 500,
+          copyTo(dest) {
+            dest.set([0, 0, 0, 1, 0x65]);
+          },
+        });
+        await vi.advanceTimersByTimeAsync(20);
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(13, 0x1_0001, i) });
+        await vi.advanceTimersByTimeAsync(180);
+      }
+      expect(env.encoders[0]!.configurations[0]).toMatchObject({ width: 2560, height: 1600 });
+
+      // Simulate sustained uplink queueing (500ms ACK delays across >1.5s) so MediaUplinkRate cuts estimate.
+      let seq = 4;
+      for (let i = 0; i < 4; i += 1) {
+        const ts = (10 + i) * 600_000;
+        env.enqueueFrame(2560, 1600, ts);
+        await vi.advanceTimersByTimeAsync(0);
+        const enc = env.encoders.at(-1)!;
+        enc.emitChunk({
+          type: "delta",
+          timestamp: ts,
+          byteLength: 500,
+          copyTo(dest) {
+            dest.set([0, 0, 0, 1, 0x41]);
+          },
+        });
+        await vi.advanceTimersByTimeAsync(500);
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(13, 0x1_0001, seq++) });
+        await vi.advanceTimersByTimeAsync(100);
+      }
+
+      // Next frame encodes at a shrunk 30fps-capable rung (< 2560) even without a Hub RATE reduction!
+      env.enqueueFrame(2560, 1600, 99_000_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders.length).toBeGreaterThan(1);
+      expect(env.encoders.at(-1)!.configurations[0]!.width).toBeLessThan(2560);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("supports trackless lock-screen still mode and seamless swapSource / detachSource without fatal", async () => {
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 204,
+      stream: 14,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1600,
+        viewportHeight: 1000,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      expect(env.workerEvents).toEqual([{ type: "started", captureId: 204 }]);
+
+      // Push a still while trackless -> produces normal H.264 on epoch 0x1_0001.
+      await worker.pushStill(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+      await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+      env.encoders[0]!.emitChunk({
+        type: "key",
+        timestamp: env.encoders[0]!.encoded[0]!.timestamp,
+        byteLength: 6,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65, 0x11]);
+        },
+      });
+      expect(env.posted.filter((r) => r.type === MediaRecordType.FRAME)).toHaveLength(1);
+
+      // Swap in a live GPU VideoFrame stream seamlessly on the same worker & encoder!
+      worker.swapSource(env.readable);
+      env.enqueueFrame(1600, 1000, 50_000_000);
+      await vi.waitFor(() => expect(env.encoders[0]!.encoded.length).toBe(2));
+      expect(env.encoders).toHaveLength(1);
+      expect(env.uplinkPort.close).not.toHaveBeenCalled();
+
+      // If the track ends unexpectedly, emit non-fatal source-ended and stay alive for stills.
+      env.closeReadable();
+      await vi.waitFor(() =>
+        expect(env.workerEvents).toContainEqual({
+          type: "source-ended",
+          captureId: 204,
+          reason: "track-ended",
+        }),
+      );
+      expect(env.workerEvents.some((e) => (e as { type?: string }).type === "fatal")).toBe(false);
+      expect(env.uplinkPort.close).not.toHaveBeenCalled();
+
+      // Stills still encode after track loss!
+      await worker.pushStill(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), false);
+      await vi.waitFor(() => expect(env.encoders[0]!.encoded.length).toBe(3));
+      // Pump stills (forceKey: false) encode as deltas rather than forcing an IDR on every tick.
+      expect(env.encoders[0]!.encoded[2]!.keyFrame).toBe(false);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it("handles silently dropped realtime trailing frames (queueSize === 0) without counting a stall recovery", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 205,
+      stream: 15,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder = env.encoders[0]!;
+      encoder.emitChunk({
+        type: "key",
+        timestamp: 1_000,
+        byteLength: 6,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65, 0x01]);
+        },
+      });
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(15, 0x1_0001, 1) });
+
+      // Frame 2 is submitted, then hardware silently drops it (encodeQueueSize returns to 0 with no output).
+      await vi.advanceTimersByTimeAsync(50);
+      env.enqueueFrame(1280, 800, 51_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.encoded).toHaveLength(2);
+      encoder.encodeQueueSize = 0;
+
+      // Past 1200ms watchdog: clears stale metadata and re-encodes retained frame on SAME encoder,
+      // emitting ZERO encoder-recovered diagnostics and NEVER pinning software.
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(env.encoders).toHaveLength(1);
+      expect(encoder.encoded.length).toBeGreaterThanOrEqual(3);
+      expect(encoder.encoded[2]!.keyFrame).toBe(true);
+      expect(
+        env.workerEvents.filter((e) => (e as { type?: string }).type === "diagnostic"),
+      ).toEqual([]);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a pre-resize frame if updateConfig lands while #ensureEncoder awaits codec probes", async () => {
+    const env = setupEnvironment();
+    const probe = Promise.withResolvers<{ supported: boolean }>();
+    const OrigEncoder = globalThis.VideoEncoder as unknown as {
+      isConfigSupported: () => Promise<{ supported: boolean }>;
+    };
+    OrigEncoder.isConfigSupported = () => probe.promise;
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 206,
+      stream: 16,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env.enqueueFrame(1280, 800, 1_000);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Resize lands while VideoEncoder.isConfigSupported is still pending!
+      worker.updateConfig(1, {
+        viewportWidth: 1440,
+        viewportHeight: 900,
+        deviceScaleFactor: 1,
+        geometryRevision: 2,
+      });
+      probe.resolve({ supported: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // The pre-resize frame MUST NOT be encoded under the new geometry/epoch!
+      expect(env.encoders.flatMap((e) => e.encoded)).toEqual([]);
+      expect(env.posted.filter((r) => r.type === MediaRecordType.CONFIG)).toEqual([]);
+    } finally {
+      await worker.stop();
+    }
   });
 });
