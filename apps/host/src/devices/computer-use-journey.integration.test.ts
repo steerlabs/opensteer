@@ -2250,6 +2250,35 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     }
   });
 
+  it("a Run learns nothing installed on a Mac whose Let agents use switch is off", async () => {
+    const world = await createWorld(database);
+    try {
+      const run = await world.startRun("Switched off");
+      const gateway = await world.gateway(run);
+      await sql`update devices set access_policy = access_policy || '{"use": true, "apps": true}'::jsonb,
+        access_policy_revision = access_policy_revision + 1 where id = ${world.macId}`.execute(
+        database,
+      );
+      expect(json(await gateway.call("computer_apps", { computerId: world.macId }))).toMatchObject({
+        total: 4,
+      });
+      await sql`update devices set access_policy = access_policy || '{"use": false}'::jsonb,
+        access_policy_revision = access_policy_revision + 1 where id = ${world.macId}`.execute(
+        database,
+      );
+      const sent = world.fakeMac.frames.length;
+      const result = await gateway.call("computer_apps", { computerId: world.macId });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("com.apple.Notes");
+      // Refused in the admission turn, before any frame left for the Mac.
+      expect(world.fakeMac.frames.slice(sent).map((frame) => frame.operation)).not.toContain(
+        "installed_apps",
+      );
+    } finally {
+      await world.close();
+    }
+  });
+
   it("asks on the Mac, continues into computer code, observes, acts, meets busy and Stop", async () => {
     const world = await createWorld(database);
     const runA = await world.startRun("Shopping list");

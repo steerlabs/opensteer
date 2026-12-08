@@ -2124,7 +2124,11 @@ export class DeviceService {
               session.driver,
               session,
             )
-          : undefined,
+          : this.runInventoryAuthority(
+              connection.deviceId,
+              row.server.transport.definitionId,
+              request.signal,
+            ),
       );
       return { value: z.json().parse(installed) };
     }
@@ -2197,6 +2201,35 @@ export class DeviceService {
           true,
           undefined,
           driver?.role === "screen" ? iphoneScreenDefinitionId : undefined,
+        );
+        if (blocked) throw new ToolBlockedError(blocked);
+        signal.throwIfAborted();
+      },
+    };
+  }
+
+  /**
+   * A Run's read of a device's installed apps: the device's own refusal (its "Let agents use"
+   * switch, its Apps switch, agents stopped) is read again in the admission turn the frame leaves
+   * in, exactly as for a connected agent. Only the person's own Devices screen reads without one.
+   */
+  runInventoryAuthority(
+    deviceId: DeviceId,
+    definitionId: string | undefined,
+    signal: AbortSignal = new AbortController().signal,
+    recheck?: () => Promise<void>,
+  ): ComputerInventoryAuthority {
+    return {
+      signal,
+      admit: (send) => this.#deviceApps.withAdmission(deviceId, send),
+      assertCurrent: async () => {
+        signal.throwIfAborted();
+        await recheck?.();
+        const blocked = await this.localDeviceAccessBlocked(
+          deviceId,
+          false,
+          undefined,
+          definitionId,
         );
         if (blocked) throw new ToolBlockedError(blocked);
         signal.throwIfAborted();
