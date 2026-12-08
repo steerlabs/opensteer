@@ -38,7 +38,7 @@ export function remoteAccessProgressDetail(phase: DesktopPersonalRemoteAccessPha
 }
 
 export function accountLinkProgressDetail(status: DesktopPersonalAccountLinkStatus): string | null {
-  if (status.status === "unlinking") return "Removing this computer from your account…";
+  if (status.status === "unlinking") return "Signing this computer out of your account…";
   if (status.status === "activating") return "Adding this computer to your account…";
   return null;
 }

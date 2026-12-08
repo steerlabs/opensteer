@@ -283,7 +283,7 @@ const unreadableSentence = "Couldn’t check this right now. Try again in a mome
 const connectUnavailableSentence =
   "Opening Opensteer from anywhere isn’t available in this version.";
 const elsewhereSentence = (name: string) =>
-  `${capitalized(name)} belongs to a different Opensteer account. Remove it from that account to use it with yours.`;
+  `${capitalized(name)} is signed in to a different Opensteer account. Sign it out of that account to use it with yours.`;
 const repairSentence = (name: string) =>
   `Opensteer on ${name} needs repair before your other devices can reach it.`;
 
@@ -384,8 +384,8 @@ export function remoteAccessView(
         return view(
           "removing-link",
           "busy",
-          "Removing…",
-          `Removing ${name} from your Opensteer account…`,
+          "Signing out…",
+          `Signing ${name} out of your Opensteer account…`,
           { on },
         );
       default:
@@ -429,7 +429,7 @@ export function remoteAccessView(
         : goal === "reset-key"
           ? "Couldn’t reset"
           : goal === "remove-link"
-            ? "Couldn’t remove"
+            ? "Couldn’t sign out"
             : "Couldn’t repair";
     return settled("change-failed", "attention", title, message, { primary: tryAgain });
   };
@@ -468,7 +468,7 @@ export function remoteAccessView(
     );
   if (link === "linked-elsewhere")
     return settled("linked-elsewhere", "attention", "Another account", elsewhereSentence(name), {
-      primary: action("remove-link", "Remove from that account", remoteAccessDisconnectWarning),
+      primary: action("remove-link", "Sign out of that account", remoteAccessDisconnectWarning),
     });
   if (link === "needs-repair")
     return settled("link-needs-repair", "attention", "Needs repair", repairSentence(name), {

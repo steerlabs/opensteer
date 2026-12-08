@@ -272,7 +272,7 @@ describe("remoteAccessView", () => {
     {
       name: "failed removal while connected",
       facts: facts({ status: { ...on, operation: operation({ action: "unlink" }, "failed") } }),
-      expected: { state: "change-failed", title: "Couldn’t remove" },
+      expected: { state: "change-failed", title: "Couldn’t sign out" },
     },
     {
       // Connecting commits the route before the Account publishes it.
@@ -318,7 +318,7 @@ describe("remoteAccessView", () => {
       facts: facts({ link: "linked-elsewhere" }),
       expected: {
         state: "linked-elsewhere",
-        primary: { id: "remove-link", label: "Remove from that account" },
+        primary: { id: "remove-link", label: "Sign out of that account" },
       },
     },
     {
