@@ -216,13 +216,34 @@ it("adopts a real sealed deployment archive end to end through managed-adopt.py 
   const completionToken = `otc_${"C".repeat(43)}`;
   let claim!: TransferClaim;
   let polls = 0;
+  const notHolding: unknown[] = [];
 
   const server = https.createServer(
     { cert: readFileSync(cert), key: readFileSync(key) },
     (req, res) => {
       const url = new URL(req.url ?? "/", "https://localhost");
-      req.resume();
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
+        // A cancelled earlier attempt the controller is still reconciling: the person took
+        // authority away mid-move, and the source began a newer transfer for this computer.
+        if (
+          req.method === "POST" &&
+          url.pathname === `/v1/cloud-computers/${computerId}/transfer/status`
+        ) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ status: "cancelled" }));
+          return;
+        }
+        if (
+          req.method === "POST" &&
+          url.pathname === `/v1/cloud-computers/${computerId}/transfer/not-holding`
+        ) {
+          notHolding.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ recorded: true, waiting: true }));
+          return;
+        }
         if (
           req.method === "POST" &&
           url.pathname === `/v1/cloud-computers/${computerId}/transfer/claim`
@@ -306,9 +327,10 @@ case "$1" in
       --completion-token-file "$token" \\
       --from-epoch "$from_epoch" \\
       < "$archive"
+    touch "${scratch}/adopted"
     ;;
   start) exit 0 ;;
-  host-status) echo ok ;;
+  host-status) if [[ -e "${scratch}/adopted" ]]; then echo ok; else echo waiting; fi ;;
   reset-attempt) exit 0 ;;
   *) exit 2 ;;
 esac
@@ -320,6 +342,12 @@ esac
   await mkdir(join(homeDir, "secrets"), { recursive: true, mode: 0o700 });
   const secretFile = join(homeDir, "secrets", "oidc_client_secret");
   await writeFile(secretFile, `${oidcClientSecret}\n`, { mode: 0o600 });
+  await mkdir(join(homeDir, "boot", "adopt"), { recursive: true, mode: 0o700 });
+  await writeFile(
+    join(homeDir, "boot", "adopt", "state.json"),
+    `${JSON.stringify({ phase: "adopted", transferId: "dtr_cloud_cancelled" })}\n`,
+    { mode: 0o600 },
+  );
 
   const runResult = await new Promise<{ code: number | null; stderr: string }>((resolveRun) => {
     const child = spawn(
@@ -361,6 +389,9 @@ esac
   });
 
   expect(runResult.code, runResult.stderr).toBe(0);
+  // The late report of the cancelled attempt sent it back to claiming, not to stopping for good.
+  expect(notHolding).toEqual([{ transferId: "dtr_cloud_cancelled", reason: "cancelled" }]);
+  expect(polls).toBe(2);
   expect(runResult.stderr).not.toContain(completionToken);
   expect(runResult.stderr).not.toContain(dataKey.toString("base64"));
 

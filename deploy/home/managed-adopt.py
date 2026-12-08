@@ -13,8 +13,10 @@ completion at the Account may already have succeeded.
 
 Exit codes:
   0  Adoption completed and the Host confirmed it is the main computer.
-  78 Adoption was called off by the Account (401/403/404); do not spin-retry.
-  1  Transient/unrecoverable error; systemd may restart with backoff.
+  78 Adoption was called off by the Account (401/403/404), or the Account acknowledged that
+     this Cloud Computer is not holding Opensteer; do not spin-retry.
+  1  Transient/unrecoverable error, including a not-holding report the Account has not
+     acknowledged yet (kept on disk and sent again by the next run); systemd restarts with backoff.
 """
 
 from __future__ import annotations
@@ -582,8 +584,14 @@ class AdoptionController:
             return ("retry", None)
         return ("status", transfer_status)
 
-    def _report_not_holding(self, transfer_id: str, reason: str) -> None:
-        """POST /v1/cloud-computers/:id/transfer/not-holding with bounded retries."""
+    def _report_not_holding(self, transfer_id: str, reason: str) -> str:
+        """POST /v1/cloud-computers/:id/transfer/not-holding with bounded retries.
+
+        Returns:
+          "recorded" — the Account acknowledged it, or answered there is nothing to report.
+          "waiting"  — acknowledged, but a newer transfer for this computer is open: claim again.
+          "pending"  — not acknowledged; the caller keeps its record so a later run sends it again.
+        """
         url = (
             f"{self.account_origin}/v1/cloud-computers/{self.cloud_computer_id}/transfer/not-holding"
         )
@@ -604,10 +612,20 @@ class AdoptionController:
                 with self.claim_opener.open(
                     request, timeout=CLAIM_REQUEST_TIMEOUT_SECONDS
                 ) as response:
-                    response.read(MAX_CLAIM_RESPONSE_BYTES)
+                    raw = response.read(MAX_CLAIM_RESPONSE_BYTES)
                     if response.status == 200:
+                        try:
+                            answer = json.loads(raw.decode("utf-8")) if raw else {}
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            answer = {}
+                        if isinstance(answer, dict) and answer.get("waiting") is True:
+                            log(
+                                f"Transfer {transfer_id} was replaced by a newer one for this "
+                                "Cloud Computer; waiting for it."
+                            )
+                            return "waiting"
                         log(f"Reported Cloud Computer as not holding Opensteer ({reason}).")
-                        return
+                        return "recorded"
                     log(f"Account transfer/not-holding returned HTTP {response.status}; retrying.")
             except urllib.error.HTTPError as error:
                 status = error.code
@@ -620,7 +638,7 @@ class AdoptionController:
                     pass
                 if status in (401, 403, 404, 409):
                     log(f"Account answered transfer/not-holding with HTTP {status}; stopping.")
-                    return
+                    return "recorded"
                 if attempt < 5:
                     delay = retry_after or min(
                         max(self.poll_interval, 1.0) * (2 ** min(attempt - 1, 3)),
@@ -632,7 +650,7 @@ class AdoptionController:
                     sleep_interruptible(delay)
                     continue
                 log(f"Account transfer/not-holding failed after {attempt} attempts (HTTP {status}).")
-                return
+                return "pending"
             except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
                 if attempt < 5:
                     delay = min(
@@ -649,7 +667,9 @@ class AdoptionController:
                     f"Account transfer/not-holding failed after {attempt} attempts "
                     f"({type(error).__name__})."
                 )
-                return
+                return "pending"
+        log("Account transfer/not-holding was not acknowledged.")
+        return "pending"
 
     def _save_state(
         self, phase: str, transfer_id: str | None = None, reason: str | None = None
@@ -987,9 +1007,18 @@ class AdoptionController:
                     else "claim-replaced"
                 )
                 self._ops_reset_attempt()
-                if transfer_id:
-                    self._report_not_holding(transfer_id, reason)
+                answer = self._report_not_holding(transfer_id, reason) if transfer_id else "recorded"
+                if answer == "pending":
+                    # The Account still shows this computer waiting: keep the record, and let
+                    # systemd run this again to send it once the Account is back.
+                    log("Keeping the not-holding report to send again.")
+                    return EXIT_ERROR
                 self._clear_attempt_dir()
+                if answer == "waiting":
+                    download_failures = 0
+                    claim_failures = 0
+                    adopt_failures = 0
+                    continue
                 return EXIT_CALLED_OFF
 
             if phase == "adopted":
