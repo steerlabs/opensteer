@@ -1065,13 +1065,13 @@ it("settles the owner's unconfirmed server write as unknown and replays its rece
   }
   const receipt = await work;
   expect(receipt).toMatchObject({ version: 1, result: { status: "unknown" } });
-  const { executionId } = receipt.result;
-  if (typeof executionId !== "string") throw new Error("Expected the owner execution ID");
-  expect(await records.execution(executionId)).toMatchObject({
-    state: "interrupted",
-    result: null,
-    contactLostAt: expect.any(Date),
-  });
+  expect(
+    await records.database
+      .selectFrom("pluginExecutions")
+      .select(["state", "result", "contactLostAt"])
+      .where("ownerCallDigest", "is not", null)
+      .execute(),
+  ).toEqual([{ state: "interrupted", result: null, contactLostAt: expect.any(Date) }]);
   await expect(executions.callOwner(owner, input)).resolves.toEqual(receipt);
   expect(write).toHaveBeenCalledOnce();
 });

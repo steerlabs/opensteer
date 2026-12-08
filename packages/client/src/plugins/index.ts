@@ -29,7 +29,11 @@ import type {
   PluginVersionView,
   PluginWorkflowRunView,
 } from "@opensteer/protocol";
-import { pluginStaleRunText } from "@opensteer/protocol";
+import {
+  PluginCallResultSchema,
+  pluginStaleRunText,
+  type PluginCallResult,
+} from "@opensteer/protocol";
 import { isHostRefusal, type HostClient } from "../host/client.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import { ClientOperationError } from "../connections/operation-error.js";
@@ -57,13 +61,20 @@ export type PluginsHost = Pick<HostClient, "rpc" | "dispatch">;
 
 export * from "./sign-in.js";
 
-/** Runs a declared tool as the signed-in owner. Embedded pages use their own bridge. */
-export function callPluginTool(
+/**
+ * Runs a declared tool as the signed-in owner: the version that answered and the call's result,
+ * a read and a write alike (`PluginCallResultSchema`). Embedded pages use their own bridge.
+ */
+export async function callPluginTool(
   client: Pick<HostClient, "rpc">,
   input: Parameters<HostClient["rpc"]["plugins.call"]>[0],
   signal?: AbortSignal,
-) {
-  return client.rpc["plugins.call"](input, signal ? { signal } : undefined).then(unwrapRpcResult);
+): Promise<{ readonly version: number; readonly result: PluginCallResult }> {
+  const { version, result } = unwrapRpcResult(
+    await client.rpc["plugins.call"](input, signal ? { signal } : undefined),
+  );
+  // The Host answers this one shape; the wire still declares any JSON for older apps.
+  return { version, result: PluginCallResultSchema.parse(result) };
 }
 
 /* ---- Reads ---- */

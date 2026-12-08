@@ -533,6 +533,23 @@ export const PluginWebhookSetupViewSchema = z.object({
 });
 export type PluginWebhookSetupView = z.infer<typeof PluginWebhookSetupViewSchema>;
 
+const callReason = text(4_000);
+/**
+ * What one plugin tool call answers, a read and a write alike: `completed` with the tool's value;
+ * `refused` (with the refusal's code) or `failed` with the reason; `unknown` when it may have taken
+ * effect (nothing retries it; read before acting again); `pending` while it still runs or waits
+ * for the person (call again with the same idempotencyKey for its outcome). A server tool's value
+ * is its structuredContent, or its content when it has none.
+ */
+export const PluginCallResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("completed"), value: json }),
+  z.object({ status: z.literal("refused"), code: z.string().min(1).max(100), reason: callReason }),
+  z.object({ status: z.literal("failed"), reason: callReason }),
+  z.object({ status: z.literal("unknown"), reason: callReason }),
+  z.object({ status: z.literal("pending"), reason: callReason }),
+]);
+export type PluginCallResult = z.infer<typeof PluginCallResultSchema>;
+
 export const pluginReads = {
   "plugins.call": {
     input: z.strictObject({
@@ -542,6 +559,11 @@ export const pluginReads = {
       input: jsonObject,
       idempotencyKey,
     }),
+    /**
+     * The version that answered, and the call's result: the Host always answers
+     * `PluginCallResultSchema` here. The wire still declares any JSON, as the apps inside the
+     * window read it; narrowing it waits for the next API version.
+     */
     output: z.object({ version: z.number().int().positive(), result: json }),
   },
   "plugins.page.view": {

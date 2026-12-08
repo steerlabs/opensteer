@@ -76,7 +76,8 @@ the person's (a conflict in a screen they customized), ask them with `ask_person
 guessing or stopping: it reaches them in Needs you. Until you publish, they keep what they have.
 
 A mobile interface uses plugins the same way as the web one: `callPluginTool` (the `plugins.call`
-RPC) for a plugin's tools and `plugins.page.view` to show its page in a web view.
+RPC, with the same result) for a plugin's tools and `plugins.page.view` to show its page in a web
+view.
 
 Use `ui.activate` with `platform: "mobile"` and an older `buildId` to roll back, or
 `buildId: null` for the standard interface. The app asks the Home natively at every launch,

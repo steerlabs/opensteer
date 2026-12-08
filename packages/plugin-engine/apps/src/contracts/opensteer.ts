@@ -32,6 +32,18 @@ export const OpensteerCommand = Schema.Union([
 export type OpensteerCommand = typeof OpensteerCommand.Type;
 
 /**
+ * What a call of this plugin's own tool answers, a read and a write alike: `completed` with the
+ * tool's value; `refused` (with its code) or `failed` with the reason; `unknown` when it may have
+ * taken effect (nothing retries it; read before acting again); `pending` while it runs or waits
+ * for the person (call again with the same key for its outcome). A server tool's value is its
+ * structuredContent, or its content when it has none.
+ */
+export type OpensteerToolResult =
+  | { readonly status: "completed"; readonly value: unknown }
+  | { readonly status: "refused"; readonly code: string; readonly reason: string }
+  | { readonly status: "failed" | "unknown" | "pending"; readonly reason: string };
+
+/**
  * A refused or failed `ctx.opensteer` call. `code` is the Home's: `not_found` (no such tool, or
  * none this plugin may use), `outcome_unknown` (the call may have happened; nothing retries it, and
  * calling again with the same `idempotencyKey` returns its receipt), `unavailable` (this invocation
@@ -75,9 +87,10 @@ export interface OpensteerContext {
   readonly tools: {
     /**
      * Calls a tool this plugin declares, its server part's tools included, with the authority this
-     * invocation already runs under, never more. Needs no connection.
+     * invocation already runs under, never more. Needs no connection. Answers as the owner's
+     * `plugins.call` does: the tool's value, or why it did not complete.
      */
-    readonly call: (name: string, input?: unknown) => Promise<unknown>;
+    readonly call: (name: string, input?: unknown) => Promise<OpensteerToolResult>;
   };
   readonly home: {
     readonly tools: {

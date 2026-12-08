@@ -242,7 +242,12 @@ page SDK's typed methods use the same Home tools.
 
 **The UI can use plugins.** An owner session can call a plugin's tools (`plugins.call`) and embed
 its page. The page can use private storage and call its own plugin's tools (`window.opensteer.tools.call`)
-through that same owner path without a connection. That is how a custom UI shows other agents' threads (a T3 Code plugin with a server part
+through that same owner path without a connection. Both give one result, a read and a write alike
+(`plugins.call` puts it in `result`, beside the `version` that answered): `{ status: "completed",
+value }` with the tool's value; `refused` (with its `code`) or `failed` with a `reason`; `unknown`
+with a `reason` when it may have taken effect (never retried: read before acting again); or
+`pending` while it runs or waits for the person (call again with the same idempotency key). Plugin
+code's `ctx.opensteer.tools.call` gives the same result. That is how a custom UI shows other agents' threads (a T3 Code plugin with a server part
 on the Mac reading T3's local API, a Grok plugin, and so on).
 
 A plugin page reads connections through `window.opensteer.connections.list()` and pages through

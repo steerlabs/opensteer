@@ -73,11 +73,7 @@ function response(items: readonly HomeSuggestion[]): CallResult {
     version: 1,
     result: {
       status: "completed",
-      execution: {
-        ok: true,
-        value: { ok: true, value: { setup: "done", items: items.map((item) => ({ ...item })) } },
-        toolCalls: [],
-      },
+      value: { setup: "done", items: items.map((item) => ({ ...item })) },
     },
   });
 }
@@ -200,7 +196,12 @@ it("routes the setup starter's dismissal to setSetup and shows the suggestions b
     input: { state: "dismissed" },
   });
   await act(async () =>
-    mutation.resolve(rpcSuccess({ version: 1, result: { status: "unknown" } })),
+    mutation.resolve(
+      rpcSuccess({
+        version: 1,
+        result: { status: "unknown", reason: "It may have taken effect." },
+      }),
+    ),
   );
   expect(result.starters).toEqual([homeSetupStarter]);
   expect(call).toHaveBeenCalledTimes(2);

@@ -110,26 +110,8 @@ async function callSuggestions(
     { pluginId, tool, input, idempotencyKey: mutationIdempotencyKey(`suggestions-${tool}`) },
     signal,
   );
-  // A read is the engine response. A write receipt has its own status and puts the response in data.
-  const receipt = record(result);
-  const response = tool === "get" ? receipt : record(receipt?.data);
-  const execution = record(response?.execution);
-  const outcome = record(execution?.value);
-  if (
-    receipt?.status !== "completed" ||
-    response?.status !== "completed" ||
-    execution?.ok !== true ||
-    outcome?.ok !== true
-  ) {
-    const reason = receipt?.reason;
-    if (receipt?.status === "unknown") {
-      throw new Error(
-        typeof reason === "string" ? reason : "The suggestion call's outcome is unknown.",
-      );
-    }
-    throw new Error(typeof reason === "string" ? reason : "The suggestion call did not complete.");
-  }
-  return outcome.value;
+  if (result.status !== "completed") throw new Error(result.reason);
+  return result.value;
 }
 
 export async function readHomeSuggestions(

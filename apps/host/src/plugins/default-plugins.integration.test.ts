@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { OpensteerError } from "@opensteer/core";
 import { PluginStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { PluginCallResultSchema } from "@opensteer/protocol";
 import { expect, it, vi, type TestContext } from "vitest";
 import { openRealtime } from "../runtime/machine-access-protocol.test-support.js";
 import {
@@ -102,13 +103,9 @@ function suggestionsCall(host: PrivateMachineHost, pluginId: string) {
       { pluginId, tool, input, idempotencyKey: randomUUID() },
       { headers: host.ownerHeaders },
     );
-    const envelope = result as {
-      data?: { execution?: { value?: { value?: unknown } } };
-      execution?: { value?: { value?: unknown } };
-    };
-    const value = (envelope.data ?? envelope).execution?.value?.value;
-    if (value === undefined) throw new Error(`No value from ${tool}: ${JSON.stringify(result)}`);
-    return value;
+    const call = PluginCallResultSchema.parse(result);
+    if (call.status !== "completed") throw new Error(`${tool}: ${JSON.stringify(call)}`);
+    return call.value;
   };
 }
 

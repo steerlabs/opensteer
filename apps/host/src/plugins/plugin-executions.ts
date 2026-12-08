@@ -63,6 +63,8 @@ import { workspaceMcpServers } from "apps/contracts";
 import { sql, type Transaction } from "kysely";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { answeredMcpError } from "./parts/server-mcp.js";
+import { pluginCallAnswer, pluginCallReceipt } from "./plugin-call-result.js";
+import type { PluginCallResult } from "@opensteer/protocol";
 
 export const pluginInterruptedReason =
   "Plugin program interrupted. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.";
@@ -141,7 +143,7 @@ export class PluginExecutions {
     signal?: AbortSignal,
     activationGeneration?: number,
     invocation?: Parameters<PluginAuthority["invocation"]>[2],
-  ) {
+  ): Promise<{ readonly version: number; readonly result: PluginCallResult }> {
     const { database } = this.options.store;
     const missing = () =>
       new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -169,15 +171,7 @@ export class PluginExecutions {
           code: "conflict",
           message: "This call key was used with different inputs.",
         });
-      return {
-        version,
-        result: {
-          executionId: row.id,
-          status: row.contactLostAt ? "unknown" : row.state,
-          ...(row.result ? { ...row.result } : {}),
-          ...(row.reason ? { reason: row.reason } : {}),
-        },
-      };
+      return { version, result: pluginCallReceipt(row) };
     };
     const activeVersion = () => new PluginStore(database).get(userId, input.pluginId);
     const active = activationGeneration === undefined ? undefined : await activeVersion();
@@ -229,14 +223,18 @@ export class PluginExecutions {
           undefined,
           signal ?? new AbortController().signal,
         );
-        if (reply.kind === "mcp") return { version, result: object.parse(reply.result) };
+        if (reply.kind === "mcp") return { version, result: pluginCallAnswer(reply.result) };
         const engine = reply.execution;
+        // A read takes no effect: one that did not complete failed.
         if (engine.state !== "completed" || !engine.result)
-          throw new OpensteerError({
-            code: "conflict",
-            message: engine.reason ?? "The plugin read ended.",
-          });
-        return { version, result: engine.result };
+          return {
+            version,
+            result: {
+              status: "failed",
+              reason: (engine.reason ?? "The plugin read ended.").slice(0, 4_000),
+            },
+          };
+        return { version, result: pluginCallAnswer(engine.result) };
       } finally {
         this.options.authority.endOwnerCall(transientId);
       }

@@ -880,9 +880,10 @@ it("publishes and disconnects all server variants and preserves data until remov
         idempotencyKey: "owner-ask",
       });
       if (!asked.ok) throw new Error(asked.error.message);
+      // A server tool with no structuredContent answers with its content.
       expect(asked.data.result).toMatchObject({
         status: "completed",
-        data: { content: [{ type: "text", text: "the question was answered: decline" }] },
+        value: [{ type: "text", text: "the question was answered: decline" }],
       });
     }
     if (kind === "start") {
@@ -1302,23 +1303,23 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
   });
   if (!relayed.ok) throw new Error(relayed.error.message);
   const outer = z
-    .object({
-      executionId: z.string(),
-      status: z.literal("completed"),
-      data: z.object({ execution: z.object({ value: z.object({ value: z.string() }) }) }),
-    })
+    .object({ status: z.literal("completed"), value: z.string() })
     .parse(relayed.data.result);
   const read = z
-    .object({ value: z.object({ executionId: z.string(), status: z.string() }) })
-    .parse(JSON.parse(outer.data.execution.value.value)).value;
+    .object({ value: z.object({ status: z.string(), reason: z.string() }) })
+    .parse(JSON.parse(outer.value)).value;
   expect(read.status).toBe("unknown");
   const rows = await executions();
-  expect(rows.find(({ id }) => id === read.executionId)).toMatchObject({
-    state: "interrupted",
-    result: null,
-    contactLostAt: expect.any(Date),
-  });
-  expect(rows.find(({ id }) => id === outer.executionId)).toMatchObject({ state: "completed" });
+  // Owner calls are keyed `owner:`: the relay's own completed, and its server write's unknown.
+  expect(
+    rows
+      .filter(({ id }) => id.startsWith("owner:"))
+      .map(({ state, result, contactLostAt }) => ({ state, result, lost: contactLostAt !== null }))
+      .sort((left, right) => left.state.localeCompare(right.state)),
+  ).toEqual([
+    { state: "completed", result: expect.anything(), lost: false },
+    { state: "interrupted", result: null, lost: true },
+  ]);
   expect(rows).toHaveLength(4);
   expect(await writes()).toBe(3);
   // The same owner call reads its receipt: the plugin's code does not run again.

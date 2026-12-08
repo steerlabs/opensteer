@@ -22,11 +22,12 @@ const count = query({ input: object({}) }, async () => ${answer});
 export default defineApp({}, { tools: router({ count }) });`;
 
 /** The server part's `ping`, a read answered on the real Runner: the tool's own result, no receipt. */
-const pinged = { result: { content: [{ type: "text", text: "from the real Runner" }] } };
+/** The server's `ping`: a server tool with no structuredContent answers with its content. */
+const pinged = {
+  result: { status: "completed", value: [{ type: "text", text: "from the real Runner" }] },
+};
 /** The sandbox's `count`, answered by the engine. */
-const counted = (value: number) => ({
-  result: { status: "completed", execution: { ok: true, value: { ok: true, value } } },
-});
+const counted = (value: number) => ({ result: { status: "completed", value } });
 
 type Home = Awaited<ReturnType<typeof publishingHome>>;
 type Parts = {

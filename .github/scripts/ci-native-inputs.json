@@ -434,6 +434,7 @@
     "apps/host/src/plugins/plugin-approval-device.ts",
     "apps/host/src/plugins/plugin-authority.ts",
     "apps/host/src/plugins/plugin-bridge.ts",
+    "apps/host/src/plugins/plugin-call-result.ts",
     "apps/host/src/plugins/plugin-catalogue.ts",
     "apps/host/src/plugins/plugin-executions.ts",
     "apps/host/src/plugins/plugin-home-calls.ts",

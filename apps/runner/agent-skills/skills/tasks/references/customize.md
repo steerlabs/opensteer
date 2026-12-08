@@ -55,7 +55,10 @@ or stopping: it reaches them in Needs you. Until you publish, they keep what the
 
 A custom interface can use plugins: call a plugin's declared tools with the `plugins.call` RPC
 (`callPluginTool` in `packages/client`) and embed a plugin's page with `plugins.page.view`, which
-returns the page's path for an iframe. Both act as the signed-in person.
+returns the page's path for an iframe. Both act as the signed-in person. A call answers
+`{ version, result }`: `result.status` is `completed` with the tool's `value`, or `refused`,
+`failed`, `unknown` (it may have taken effect: read before trying again) or `pending` with a
+`reason` (a refusal's `code` too).
 
 To build and publish your own phone interface, read [customize mobile](customize-mobile.md).
 
