@@ -89,7 +89,7 @@ If you find a security problem, please tell us privately. See [SECURITY.md](SECU
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should follow [AGENTS.md](AGENTS.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Acknowledgments
 

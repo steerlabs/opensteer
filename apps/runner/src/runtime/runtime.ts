@@ -2412,6 +2412,8 @@ export class RunnerRuntime {
             resolve(undefined);
           }, engineUpdateDeadlineMs);
         });
+        // Drained and dropped: an updater can echo its environment, secrets
+        // included, so its output reaches no log and no report.
         const output = Promise.all([
           collectProcessOutput(child.stdout),
           collectProcessOutput(child.stderr),
@@ -2560,6 +2562,8 @@ export class RunnerRuntime {
             resolve(undefined);
           }, engineUpdateDeadlineMs);
         });
+        // Drained and dropped: an updater can echo its environment, secrets
+        // included, so its output reaches no log and no report.
         const output = Promise.all([
           collectProcessOutput(child.stdout),
           collectProcessOutput(child.stderr),

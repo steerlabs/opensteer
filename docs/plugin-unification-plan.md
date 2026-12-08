@@ -3,8 +3,9 @@
 Verified against `feat/thin-platform` at `66ded82cb3f11b409488b4e3e83ee007e09a384e`. References
 point to that tree. A file named without its folder was in the Host's apps or local-servers
 folder, or was one of its plugin files, and was removed in stage 6: the plugin parts under
-`apps/host/src/plugins` replace it. The [target design](plugins-and-custom-ui.md) defines the product. The
-invariants in [AGENTS.md](../AGENTS.md) govern admission, handoff and cleanup.
+`apps/host/src/plugins` replace it. The [target design](plugins-and-custom-ui.md) defines the product. Admission
+resolves in `packages/database/src/resource-access.ts`; handoff and cleanup in
+`packages/database/src/connection-disconnect.ts`.
 
 ## Orchestrator decisions (these override the rest of this plan)
 
