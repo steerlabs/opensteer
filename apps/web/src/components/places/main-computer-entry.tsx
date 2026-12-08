@@ -322,7 +322,7 @@ export function AddThisMacScreen({
           <p className="place-card__title">{away.title}</p>
           <p className="place-card__body">{away.detail}</p>
           <button
-            className="btn btn--small btn--ghost"
+            className="btn btn--small"
             disabled={pending}
             onClick={() => run(() => bridge.checkDeployments())}
             type="button"
@@ -398,7 +398,7 @@ export function AddThisMacScreen({
 /**
  * A different account signed in on a Mac that has someone's Opensteer. Two ways on: erase that
  * Opensteer from this Mac (Start fresh, confirmed first), or sign in as the account it belongs
- * to. There are no backups yet, and the screen does not pretend otherwise.
+ * to. Whether its own account backed it up isn't known here, so the screen promises nothing.
  */
 export function OtherAccountScreen({ places }: { readonly places: DesktopPlaces }) {
   const { bridge, snapshot } = places;
@@ -535,8 +535,8 @@ function EraseDialog({
     >
       <p>
         Its tasks, files and settings leave Opensteer on this Mac for good. Opensteer moves them
-        into a folder on this Mac and never opens them again, and there’s no backup to restore them
-        from.
+        into a folder on this Mac and never opens them again. Only a backup in its own account can
+        bring them back.
       </p>
       {plan ? (
         <details className="start-fresh__moves">
@@ -605,7 +605,7 @@ function RestoreHere({
         </p>
         <ErrorNotice message={error} />
         <button
-          className="btn btn--small btn--ghost"
+          className="btn btn--small"
           disabled={pending || !bridge.startNewHere}
           onClick={() =>
             run(async () => {
@@ -635,7 +635,7 @@ function RestoreHere({
       </p>
       <ErrorNotice message={error} />
       <button
-        className="btn btn--small btn--ghost"
+        className="btn btn--small"
         disabled={pending || !bridge.restoreHere}
         onClick={() => run(() => bridge.restoreHere!({ deploymentId }))}
         type="button"
@@ -715,7 +715,7 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
           <p className="place-card__title">{mainComputerWords("moveHere.signIn")}</p>
           <ErrorNotice message={error} />
           <button
-            className="btn btn--small btn--ghost"
+            className="btn btn--small"
             disabled={pending}
             onClick={() => run(() => bridge.reauthorize())}
             type="button"
@@ -732,7 +732,7 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
           <p className="place-card__body">{moveHereProblemLine("download")}</p>
           <ErrorNotice message={error} />
           <button
-            className="btn btn--small btn--ghost"
+            className="btn btn--small"
             disabled={pending || !bridge.retryMoveHere}
             onClick={() => run(() => bridge.retryMoveHere!())}
             type="button"
