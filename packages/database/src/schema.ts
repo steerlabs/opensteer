@@ -180,7 +180,10 @@ export interface DeploymentPredecessorTable {
  */
 export interface MainComputerTable {
   singletonKey: "primary";
-  /** When this Home's lease runs out, as this Home counts it; null before the first renewal. */
+  /**
+   * When this Host's lease runs out, as it counts it; null until this Host process renews (a start
+   * clears it). What screens show and `homeWorkHeld` reads; the lease keeper is its authority.
+   */
   leaseUntil: NullableTimestamp;
   leaseRenewedAt: NullableTimestamp;
   /** Sealed for this transfer: it starts nothing more here until unsealed. */
@@ -199,12 +202,10 @@ export interface MainComputerTable {
   pendingCompletionToken: Generated<string | null>;
   /** Cloud Computer ids that an automatic move failed or was cancelled for, so it does not loop. */
   declinedCloudComputerIds: Generated<readonly string[]>;
-  /** Counts up at each Host start; a renewal answered for an older generation is not recorded. */
-  leaseGeneration: Generated<number>;
-  /** The latest wall-clock time this Home has seen; a clock behind it went back. */
-  clockSeenAt: Generated<Date | null>;
   /** The Account refused this computer's proof for its time: its date and time are wrong. */
   clockWrongAt: Generated<Date | null>;
+  /** The backup of this database in flight, by scope (`main-computer-pending-backups-migration`). */
+  pendingBackups: Generated<Record<string, unknown>>;
   updatedAt: Generated<Date>;
 }
 

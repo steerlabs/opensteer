@@ -112,6 +112,11 @@ import {
   mainComputerLeaseFenceMigrationName,
 } from "./main-computer-lease-fence-migration.js";
 export { mainComputerLeaseFenceMigrationName } from "./main-computer-lease-fence-migration.js";
+import {
+  applyMainComputerPendingBackups,
+  mainComputerPendingBackupsMigrationName,
+} from "./main-computer-pending-backups-migration.js";
+export { mainComputerPendingBackupsMigrationName } from "./main-computer-pending-backups-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1454,6 +1459,7 @@ export function migrationProvider(options?: {
               [mainComputerAutoMoveMigrationName]: { up: applyMainComputerAutoMove },
               [predecessorPublicOriginMigrationName]: { up: applyPredecessorPublicOrigin },
               [mainComputerLeaseFenceMigrationName]: { up: applyMainComputerLeaseFence },
+              [mainComputerPendingBackupsMigrationName]: { up: applyMainComputerPendingBackups },
             }
           : {}),
       };

@@ -8,19 +8,20 @@ import {
 } from "./index.js";
 import { commandRow, type CommandRow } from "@opensteer/protocol/command-table";
 import {
-  beginLeaseGeneration,
+  clearPendingBackup,
   ensureMainComputerRow,
   endLease,
   mainComputerStatus,
   readMainComputer,
-  recordClockSeen,
+  readPendingBackup,
+  recordBackupCompleted,
   recordClockWrong,
   recordLeaseRenewed,
-  releaseLeaseLocally,
   recordSuperseded,
   recordTransferCompleted,
   sealMainComputer,
   unsealMainComputer,
+  writePendingBackup,
 } from "./main-computer-store.js";
 import {
   describeStore,
@@ -137,61 +138,28 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(after).toEqual({ status: "queued", commandStatus: "pending" });
   });
 
-  it("clears an ended lease, fences renewals answered after Sign out, and keeps the latest time seen", async ({
+  it("clears an ended lease, so no clock set back later finds it current", async ({
     storeFixture,
   }) => {
     const { database } = storeFixture;
     await ensureMainComputerRow(database);
-    const generation = await beginLeaseGeneration(database);
-    expect(generation).toBe(1);
     const renewedAt = new Date();
     expect(
       await recordLeaseRenewed(database, {
         leaseUntil: new Date(renewedAt.getTime() + hour),
         renewedAt,
-        generation,
       }),
     ).toBe(true);
-    expect((await readMainComputer(database))?.clockSeenAt).toEqual(renewedAt);
+    await expect(assertHomeMayStartWork(database)).resolves.toBeUndefined();
 
-    // Ended: gone, not shortened, so no clock set back later finds it current.
+    // Ended (a Host start, its clock, a refusal or Sign out): gone, not shortened.
     await endLease(database);
-    expect((await readMainComputer(database))?.leaseUntil).toBeNull();
-
-    // Sign out: the lease ends here before the release is sent, and an answer to a renewal that
-    // was in flight is not recorded.
-    await recordLeaseRenewed(database, {
-      leaseUntil: new Date(Date.now() + hour),
-      renewedAt: new Date(),
-      generation,
+    const ended = await readMainComputer(database);
+    expect(ended?.leaseUntil).toBeNull();
+    expect(mainComputerStatus(ended, new Date())?.state).toBe("waiting-to-confirm");
+    await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
+      reason: homeWaitingReason,
     });
-    await releaseLeaseLocally(database);
-    expect(
-      await recordLeaseRenewed(database, {
-        leaseUntil: new Date(Date.now() + hour),
-        renewedAt: new Date(),
-        generation,
-      }),
-    ).toBe(false);
-    const released = await readMainComputer(database);
-    expect(released?.leaseUntil).toBeNull();
-    expect(mainComputerStatus(released, new Date())?.state).toBe("waiting-to-confirm");
-    // Started again after Sign in: a new generation, granted afresh.
-    const next = await beginLeaseGeneration(database);
-    expect(next).toBeGreaterThan(generation);
-    expect(
-      await recordLeaseRenewed(database, {
-        leaseUntil: new Date(Date.now() + hour),
-        renewedAt: new Date(),
-        generation: next,
-      }),
-    ).toBe(true);
-
-    // The latest time seen only moves forward.
-    const later = new Date(Date.now() + 10 * 60_000);
-    await recordClockSeen(database, later);
-    await recordClockSeen(database, new Date(later.getTime() - hour));
-    expect((await readMainComputer(database))?.clockSeenAt).toEqual(later);
 
     // Refused for its time: the apps say to check the date and time while it waits.
     await endLease(database);
@@ -204,6 +172,30 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(
       mainComputerStatus(await readMainComputer(database), new Date())?.clockWrong,
     ).toBeUndefined();
+  });
+
+  it("keeps the backup in flight beside the row and clears the daily one with its completion", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    await ensureMainComputerRow(database);
+    await writePendingBackup(database, "scheduled", { archiveId: "arc_daily" });
+    await writePendingBackup(database, "transfer:trf_1", { archiveId: "arc_move_1" });
+    // A newer move's replaces an older move's; the daily one stays.
+    await writePendingBackup(database, "transfer:trf_2", { archiveId: "arc_move_2" });
+    expect((await readMainComputer(database))?.pendingBackups).toEqual({
+      scheduled: { archiveId: "arc_daily" },
+      "transfer:trf_2": { archiveId: "arc_move_2" },
+    });
+    expect(await readPendingBackup(database, "transfer:trf_1")).toBeNull();
+
+    const completedAt = new Date();
+    await recordBackupCompleted(database, completedAt, "scheduled");
+    const recorded = await readMainComputer(database);
+    expect(recorded?.lastBackupAt).toEqual(completedAt);
+    expect(recorded?.pendingBackups).toEqual({ "transfer:trf_2": { archiveId: "arc_move_2" } });
+    await clearPendingBackup(database, "transfer:trf_2");
+    expect((await readMainComputer(database))?.pendingBackups).toEqual({});
   });
 
   it("fires no schedule while the Home may not start work, and fires it once it may", async ({

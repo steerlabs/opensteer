@@ -209,7 +209,8 @@ import {
 } from "@opensteer/protocol";
 import type { FastifyInstance } from "fastify";
 import { sign, verify } from "node:crypto";
-import { resolve } from "node:path";
+import { rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import { HostAuthorityPublisher } from "../access/host-authority-publisher.js";
 import { HostedOAuthBrokerClient } from "../access/hosted-oauth-broker-client.js";
@@ -304,7 +305,12 @@ import { MainComputerAccountClient } from "../main-computer/main-computer-accoun
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
 import { MainComputerSeal } from "../main-computer/seal.js";
 import { SealedHomeCommands } from "../main-computer/sealed-commands.js";
-import { BackupScheduler, FilePendingBackupStore, writeBackup } from "../main-computer/backups.js";
+import {
+  BackupScheduler,
+  legacyPendingBackupFileName,
+  statePendingBackups,
+  writeBackup,
+} from "../main-computer/backups.js";
 import { MainComputerChange } from "../main-computer/main-computer-change.js";
 import { exportDeployment } from "../transfer/deployment-transfer.js";
 import { CommandRequestService } from "../commands/requests.js";
@@ -4884,11 +4890,14 @@ export async function createHostRuntime(
     // Backups to the Opensteer account, and moving Opensteer to another computer.
     const reportMainComputerError = (message: string) => (error: unknown) =>
       app.log.warn({ err: error }, message);
-    const pendingBackups = new FilePendingBackupStore(dataDirectory);
+    const pendingBackups = statePendingBackups(mainComputerState);
+    // Pending backups once lived in this file; they live in the Home database now.
+    await rm(join(dataDirectory, legacyPendingBackupFileName), { force: true }).catch(
+      reportMainComputerError("Removing the old pending-backup file failed"),
+    );
     mainComputerBackups = mainComputerKind
       ? new BackupScheduler({
           state: mainComputerState,
-          pending: pendingBackups,
           write: async ({ quiesced, scope, onProgress, signal }) =>
             writeBackup({
               account: mainComputerAccount,

@@ -147,16 +147,19 @@ export class MainComputerLeaseStore {
         throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
           reason: "main-computer-epoch-moved",
         });
-      // Released at Sign out: only a Host started since (a newer generation) takes a lease again,
-      // so a renewal sent before the release, even one still in flight, cannot undo it.
-      const generation = request.leaseGeneration ?? 0;
-      if (
-        deployment.mainComputerSignedOutAt !== null &&
-        generation <= (deployment.mainComputerLeaseGeneration ?? -1)
-      )
-        throw new ControlPlaneError("conflict", "This main computer signed out", {
-          reason: "main-computer-signed-out",
-        });
+      // The generation is the Account's: a Host's first renewal after it starts asks for a new
+      // one, and only the current one renews. A released one never renews again, so a renewal
+      // sent before Sign out, even one still in flight, cannot undo the release.
+      if (request.leaseGeneration !== undefined) {
+        if (request.leaseGeneration !== deployment.mainComputerLeaseGeneration)
+          throw new ControlPlaneError("conflict", "This lease is no longer current", {
+            reason: "main-computer-lease-ended",
+          });
+        if (deployment.mainComputerSignedOutAt !== null)
+          throw new ControlPlaneError("conflict", "This main computer signed out", {
+            reason: "main-computer-signed-out",
+          });
+      }
       const transfer = await this.#openTransfer(transaction, deployment.id, deployment.epoch);
       // An open restore means the lease already ran out and another computer may adopt now.
       if (transfer.restoreOpen)
@@ -164,7 +167,7 @@ export class MainComputerLeaseStore {
           reason: "main-computer-restore-open",
         });
       const now = this.#now();
-      await transaction
+      const granted = await transaction
         .updateTable("deployments")
         .set({
           leaseExpiresAt: new Date(now.getTime() + hostLeaseAccountMilliseconds),
@@ -172,9 +175,14 @@ export class MainComputerLeaseStore {
           mainComputerName: request.mainComputer.name,
           mainComputerSeenAt: now,
           mainComputerSignedOutAt: null,
-          mainComputerLeaseGeneration: sql<number>`greatest(main_computer_lease_generation, ${generation})`,
+          ...(request.leaseGeneration === undefined
+            ? {
+                mainComputerLeaseGeneration: sql<number>`coalesce(main_computer_lease_generation, 0) + 1`,
+              }
+            : {}),
         })
         .where("id", "=", deployment.id)
+        .returning("mainComputerLeaseGeneration")
         .executeTakeFirstOrThrow();
       // Renewing with the credential a completed move handed over shows it is installed: no move
       // need answer it again.
@@ -207,6 +215,7 @@ export class MainComputerLeaseStore {
         status: "current",
         epoch: deployment.epoch,
         leaseSeconds: hostLeaseSeconds,
+        leaseGeneration: granted.mainComputerLeaseGeneration,
         transfer: transfer.view,
         ...(waitingCloudComputer ? { waitingCloudComputer } : {}),
       });
@@ -215,8 +224,9 @@ export class MainComputerLeaseStore {
 
   /**
    * Ends the current main computer's lease immediately when the person signs out there, and
-   * records that it signed out so other devices say so and Restore opens at once. It records the
-   * Host's generation too: from now on only a Host started since (a newer generation) renews.
+   * records that it signed out so other devices say so and Restore opens at once. Only the current
+   * generation is released, and it never renews again: only a Host started since, asking for a new
+   * generation, takes a lease.
    */
   async release(
     authorization: string | undefined,
@@ -234,7 +244,14 @@ export class MainComputerLeaseStore {
       if (!current) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
       const deployment = await transaction
         .selectFrom("deployments")
-        .select(["id", "activeHostInstanceId", "epoch", "lifecycle", "mainComputerLeaseGeneration"])
+        .select([
+          "id",
+          "activeHostInstanceId",
+          "epoch",
+          "lifecycle",
+          "mainComputerLeaseGeneration",
+          "mainComputerSignedOutAt",
+        ])
         .where("id", "=", current.id)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -257,18 +274,19 @@ export class MainComputerLeaseStore {
         throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
           reason: "main-computer-epoch-moved",
         });
-      // A release from a generation older than one that renewed since (a Host started again after
-      // it, then the release arrived late) is stale: that newer Host's lease stands.
-      const generation = request.leaseGeneration ?? 0;
-      if (generation < (deployment.mainComputerLeaseGeneration ?? 0))
-        return HostLeaseReleaseResponseSchema.parse({ released: true });
+      // Only the current generation is released; any other was ended already (a later start of
+      // this Host took a newer one, or it was released before) and is answered so.
+      if (
+        request.leaseGeneration !== deployment.mainComputerLeaseGeneration ||
+        deployment.mainComputerSignedOutAt !== null
+      )
+        return HostLeaseReleaseResponseSchema.parse({ released: false });
       const now = this.#now();
       await transaction
         .updateTable("deployments")
         .set({
           leaseExpiresAt: sql<Date>`least(lease_expires_at, ${now})`,
           mainComputerSignedOutAt: now,
-          mainComputerLeaseGeneration: generation,
         })
         .where("id", "=", deployment.id)
         .executeTakeFirstOrThrow();
@@ -304,13 +322,23 @@ export class MainComputerLeaseStore {
   }
 }
 
-/** The lease a flip hands the new main computer, from the moment the Account flipped. */
-export function freshLease(now: Date) {
+/**
+ * How long after a flip the Account still counts the new main computer as running before its first
+ * renewal: the adopted Host renews right after it completes, so this only covers a few failed
+ * tries. Nobody holds a lease meanwhile (the completion hands over a credential, never a lease);
+ * it only keeps Restore from being offered over a healthy computer that has not renewed yet.
+ */
+export const flipSettleMilliseconds = 10 * 60 * 1_000;
+
+/**
+ * The record a flip leaves: no Host holds a lease at the new epoch until its first renewal, and
+ * Restore waits only `flipSettleMilliseconds` for that renewal, never a full lease.
+ */
+export function flippedLease(now: Date) {
   return {
-    leaseExpiresAt: new Date(now.getTime() + hostLeaseAccountMilliseconds),
+    leaseExpiresAt: new Date(now.getTime() + flipSettleMilliseconds),
     mainComputerSeenAt: now,
     mainComputerSignedOutAt: null,
-    mainComputerLeaseGeneration: null,
   };
 }
 

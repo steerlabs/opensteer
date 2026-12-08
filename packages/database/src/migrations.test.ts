@@ -11,6 +11,7 @@ import { restoreSignInMigrationName } from "./restore-sign-in-migration.js";
 import { mainComputerAutoMoveMigrationName } from "./main-computer-auto-move-migration.js";
 import { predecessorPublicOriginMigrationName } from "./predecessor-public-origin-migration.js";
 import { mainComputerLeaseFenceMigrationName } from "./main-computer-lease-fence-migration.js";
+import { mainComputerPendingBackupsMigrationName } from "./main-computer-pending-backups-migration.js";
 import { expect, it } from "vitest";
 import {
   browserSourceHealthMigrationName,
@@ -173,6 +174,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     mainComputerAutoMoveMigrationName,
     predecessorPublicOriginMigrationName,
     mainComputerLeaseFenceMigrationName,
+    mainComputerPendingBackupsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

@@ -34,10 +34,12 @@ export const HostLeaseRequestSchema = z.strictObject({
   /** The epoch this Host believes it holds, from its own database. */
   epoch: z.number().int().min(1),
   /**
-   * Counts up each time this Host starts. A release fences out every renewal of its generation or
-   * older, so a renewal already in flight at Sign out cannot undo it. Absent counts as 0.
+   * The lease generation the Account issued this Host process, from the answer to its first
+   * renewal. Absent on that first renewal after every start: the Account then issues a new one
+   * (and every earlier one stops being current). Present, it is renewed only while it is the
+   * Account's current generation and not released.
    */
-  leaseGeneration: z.number().int().min(0).max(2_147_483_647).optional(),
+  leaseGeneration: z.number().int().min(1).max(2_147_483_647).optional(),
   /** The computer's own name as its owner sees it ("Tim's MacBook Pro"), for other devices. */
   mainComputer: z.strictObject({
     kind: MainComputerKindSchema,
@@ -53,15 +55,19 @@ export const HostLeaseReleaseRequestSchema = z.strictObject({
   /** The epoch this Host believes it holds, from its own database. */
   epoch: z.number().int().min(1),
   /**
-   * Counts up each time this Host starts. A release fences out every renewal of its generation or
-   * older, so a renewal already in flight at Sign out cannot undo it. Absent counts as 0.
+   * The generation the Account issued this Host process. Only the current one is released; from
+   * then on no renewal of it (one already in flight included) is granted.
    */
-  leaseGeneration: z.number().int().min(0).max(2_147_483_647).optional(),
+  leaseGeneration: z.number().int().min(1).max(2_147_483_647),
 });
 export type HostLeaseReleaseRequest = z.infer<typeof HostLeaseReleaseRequestSchema>;
 
+/**
+ * `released: false` when the generation was not the current one (a later start of this Host took
+ * a newer one, or it was released already): nothing changed. Either way the sender holds no lease.
+ */
 export const HostLeaseReleaseResponseSchema = z.strictObject({
-  released: z.literal(true),
+  released: z.boolean(),
 });
 export type HostLeaseReleaseResponse = z.infer<typeof HostLeaseReleaseResponseSchema>;
 
@@ -123,6 +129,8 @@ export const HostLeaseResponseSchema = z.discriminatedUnion("status", [
     epoch: z.number().int().min(1),
     /** Counted by the Host from the moment it sent the request, never from when the answer came. */
     leaseSeconds: z.number().int().min(1),
+    /** The generation this lease is under: issued anew on a start's first renewal, else echoed. */
+    leaseGeneration: z.number().int().min(1).max(2_147_483_647),
     /**
      * The transfer this Deployment has open, if any, so a sealed source learns that its change was
      * cancelled. Its completion arrives as `superseded`.

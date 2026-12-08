@@ -563,7 +563,14 @@ integration("main computer wire agreement: real Host client against real Account
     let after: MainComputerLeaseKeeper | undefined;
     try {
       await before.start();
-      const generation = state.row!.leaseGeneration;
+      // The generation the Account issued this Host at its start.
+      const generation = (
+        await database
+          .selectFrom("deployments")
+          .select("mainComputerLeaseGeneration")
+          .where("id", "=", host.deploymentId)
+          .executeTakeFirstOrThrow()
+      ).mainComputerLeaseGeneration!;
       await before.release();
       expect(mainComputerStanding(await state.read(), now())).toBe("waiting-to-confirm");
       expect(await store.listDeployments(owner.id)).toEqual([

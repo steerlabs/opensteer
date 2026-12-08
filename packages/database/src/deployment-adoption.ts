@@ -307,7 +307,7 @@ export async function completeDeploymentAdoption(
 }
 
 /**
- * Clears the source computer's lease, seal, supersession and in-progress move state from an
+ * Clears the source computer's lease, seal, supersession, in-flight backup and move state from an
  * adopted database, preserving `last_backup_at`. When `completion` is given, records the durable
  * pending completion so the target Host holds all work until the Account confirms it.
  */
@@ -324,6 +324,8 @@ async function resetAdoptedMainComputer(
     supersededEpoch: null,
     supersededAt: null,
     backupStartedAt: null,
+    // The source's backup in flight was of the source's database, never this one's.
+    pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
     change: null,
     pendingCompletionTransferId: completion?.transferId ?? null,
     pendingCompletionToken: completion?.completionToken ?? null,

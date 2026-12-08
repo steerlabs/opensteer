@@ -12,13 +12,9 @@ import { commandTable } from "@opensteer/protocol/command-table";
 import type { TransferTarget } from "@opensteer/control-plane-protocol/main-computer";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
-import { BackupScheduler, writeBackup } from "./backups.js";
+import { BackupScheduler, statePendingBackups, writeBackup } from "./backups.js";
 import { MainComputerChange, type MainComputerChangePorts } from "./main-computer-change.js";
-import {
-  FakeMainComputerAccount,
-  MemoryMainComputerState,
-  MemoryPendingBackupStore,
-} from "./main-computer.test-support.js";
+import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
@@ -441,13 +437,12 @@ describe("MainComputerChange", () => {
     const account = new FakeMainComputerAccount();
     account.partSizeBytes = 64 * 1024;
     account.loseCompleteResponses = 1;
-    const pending = new MemoryPendingBackupStore();
+    const pending = statePendingBackups(state);
     let exports = 0;
 
     const makeServices = () => {
       const backups = new BackupScheduler({
         state,
-        pending,
         write: async ({ quiesced, scope, onProgress, signal }) =>
           writeBackup({
             account,

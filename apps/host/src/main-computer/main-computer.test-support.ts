@@ -14,12 +14,16 @@ import type {
 import type {
   HostTransferCompleteRequest,
   HostTransferCompleteResponse,
+  MainComputerRefusalReason,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { MainComputerRow } from "@opensteer/database";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import type { PendingBackupRecord, PendingBackupStore } from "./backups.js";
 import type { MainComputerAccount } from "./main-computer-account-client.js";
-import { MainComputerAccountUnreachable } from "./main-computer-account-client.js";
+import {
+  MainComputerAccountError,
+  MainComputerAccountUnreachable,
+} from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 
 /** In-memory PendingBackupStore for unit tests. */
@@ -66,49 +70,20 @@ export class MemoryMainComputerState implements MainComputerState {
       pendingCompletionTransferId: null,
       pendingCompletionToken: null,
       declinedCloudComputerIds: [],
-      leaseGeneration: 0,
-      clockSeenAt: null,
       clockWrongAt: null,
+      pendingBackups: {},
       updatedAt: new Date(),
     };
   }
-  async recordLeaseRenewed(input: {
-    readonly leaseUntil: Date;
-    readonly renewedAt: Date;
-    readonly generation: number;
-  }) {
+  async recordLeaseRenewed(input: { readonly leaseUntil: Date; readonly renewedAt: Date }) {
     this.writes.push("lease");
-    if (
-      !this.row ||
-      this.row.supersededEpoch !== null ||
-      this.row.leaseGeneration !== input.generation
-    )
-      return false;
-    Object.assign(this.row, {
-      leaseUntil: input.leaseUntil,
-      leaseRenewedAt: input.renewedAt,
-      clockSeenAt: input.renewedAt,
-    });
+    if (!this.row || this.row.supersededEpoch !== null) return false;
+    Object.assign(this.row, { leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt });
     return true;
   }
   async endLease() {
     this.writes.push("end-lease");
     if (this.row) this.row.leaseUntil = null;
-  }
-  async releaseLocally() {
-    this.writes.push("release-locally");
-    if (!this.row) return;
-    this.row.leaseUntil = null;
-    this.row.leaseGeneration += 1;
-  }
-  async beginGeneration() {
-    if (!this.row) return 0;
-    this.row.leaseGeneration += 1;
-    return this.row.leaseGeneration;
-  }
-  async recordClockSeen(now: Date) {
-    if (this.row && (this.row.clockSeenAt === null || this.row.clockSeenAt < now))
-      this.row.clockSeenAt = now;
   }
   async recordClockWrong(at: Date | null) {
     if (this.row) this.row.clockWrongAt = at;
@@ -164,9 +139,32 @@ export class MemoryMainComputerState implements MainComputerState {
   async recordBackupRunning(at: Date | null) {
     if (this.row) this.row.backupStartedAt = at;
   }
-  async recordBackupCompleted(at: Date) {
+  async recordBackupCompleted(at: Date, clearPendingScope?: string) {
     this.writes.push("backup-completed");
-    if (this.row) this.row.lastBackupAt = at;
+    if (!this.row) return;
+    if (this.row.lastBackupAt === null || this.row.lastBackupAt < at) this.row.lastBackupAt = at;
+    if (clearPendingScope !== undefined) {
+      const { [clearPendingScope]: _cleared, ...kept } = this.row.pendingBackups;
+      this.row.pendingBackups = kept;
+    }
+  }
+  async readPendingBackup(scope: string) {
+    const found = this.row?.pendingBackups[scope];
+    return found === undefined ? null : structuredClone(found);
+  }
+  async writePendingBackup(scope: string, record: Readonly<Record<string, unknown>>) {
+    if (!this.row) return;
+    const kept = Object.fromEntries(
+      Object.entries(this.row.pendingBackups).filter(
+        ([key]) => !(scope.startsWith("transfer:") && key.startsWith("transfer:")),
+      ),
+    );
+    this.row.pendingBackups = { ...kept, [scope]: structuredClone(record) };
+  }
+  async clearPendingBackup(scope: string) {
+    if (!this.row) return;
+    const { [scope]: _cleared, ...kept } = this.row.pendingBackups;
+    this.row.pendingBackups = kept;
   }
   async writeChange(change: Readonly<Record<string, unknown>> | null) {
     this.writes.push(`change:${change === null ? "null" : String(change.step)}`);
@@ -218,14 +216,35 @@ export class FakeMainComputerAccount implements MainComputerAccount {
     if (!this.reachable) throw new MainComputerAccountUnreachable(new Error("offline"));
   }
 
+  /** The Account's current lease generation, and whether it was released at Sign out. */
+  generation = 0;
+  signedOut = false;
+  /** Every renewal is refused with this reason (409), as the Account would for a valid credential. */
+  refusal: MainComputerRefusalReason | null = null;
+
   async lease(request: HostLeaseRequest): Promise<HostLeaseResponse> {
     this.#reach("lease");
     this.leases.push(request);
     if (this.supersededAt !== null) return { status: "superseded", epoch: this.supersededAt };
+    const refuse = (refusal: MainComputerRefusalReason) => {
+      throw new MainComputerAccountError({
+        request: "Lease API returned HTTP 409",
+        status: 409,
+        refusal,
+      });
+    };
+    if (request.leaseGeneration !== undefined) {
+      if (request.leaseGeneration !== this.generation) refuse("main-computer-lease-ended");
+      if (this.signedOut) refuse("main-computer-signed-out");
+    }
+    if (this.refusal) refuse(this.refusal);
+    if (request.leaseGeneration === undefined) this.generation += 1;
+    this.signedOut = false;
     return {
       status: "current",
       epoch: this.epoch,
       leaseSeconds: this.leaseSeconds,
+      leaseGeneration: this.generation,
       transfer: this.transfer,
       ...(this.waitingCloudComputer ? { waitingCloudComputer: this.waitingCloudComputer } : {}),
     };
@@ -235,6 +254,7 @@ export class FakeMainComputerAccount implements MainComputerAccount {
     options?: { readonly timeoutMs?: number },
   ): Promise<void> {
     this.#reach("lease.release");
+    if (request.leaseGeneration === this.generation) this.signedOut = true;
     this.releases.push({
       request,
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),

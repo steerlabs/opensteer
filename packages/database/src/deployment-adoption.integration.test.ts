@@ -12,6 +12,11 @@ import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
 import { completeDeploymentAdoption } from "./deployment-adoption.js";
+import {
+  ensureMainComputerRow,
+  recordBackupCompleted,
+  writePendingBackup,
+} from "./main-computer-store.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
@@ -356,6 +361,24 @@ describeStore("adopting a Deployment", (test) => {
       .select("epoch")
       .executeTakeFirstOrThrow();
     expect(deployment.epoch).toBe(3);
+  });
+
+  test("adopting clears the source's backup in flight and keeps its last backup time", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("adopt-pending-backup");
+    const lastBackupAt = new Date("2026-12-06T12:00:00.000Z");
+    await ensureMainComputerRow(f.database);
+    await recordBackupCompleted(f.database, lastBackupAt);
+    // The source's own daily backup, and the move's, were in flight when the archive was made.
+    await writePendingBackup(f.database, "scheduled", { archiveId: "arc_source_daily" });
+    await writePendingBackup(f.database, "transfer:trf_1", { archiveId: "arc_source_move" });
+    await adopt(f, "change", { completion: {} });
+    const row = await f.database
+      .selectFrom("mainComputer")
+      .select(["pendingBackups", "lastBackupAt"])
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ pendingBackups: {}, lastBackupAt });
   });
 
   test("refuses a transfer from an epoch before the archive's own", async ({ storeFixture: f }) => {

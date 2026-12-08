@@ -1,7 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Readable, type Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
@@ -10,7 +7,7 @@ import { openArchive, type ArchiveManifest } from "@opensteer/deployment-archive
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BackupScheduler,
-  FilePendingBackupStore,
+  statePendingBackups,
   writeBackup,
   type ExportArchive,
 } from "./backups.js";
@@ -174,59 +171,52 @@ describe("writeBackup", () => {
     expect(await pending.read("scheduled")).toBeNull();
   });
 
-  it("persists pending completion across retries and restarts, resolving the same backup without re-uploading", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opensteer-pending-backup-"));
-    try {
-      const account = new FakeMainComputerAccount();
-      account.partSizeBytes = 64 * 1024;
-      account.loseCompleteResponses = 1;
-      const firstStore = new FilePendingBackupStore(directory);
-      let exports = 0;
-      const exportArchive: ExportArchive = async (output, options) => {
-        exports += 1;
-        return fakeExport(randomBytes(80 * 1024))(output, options);
-      };
-      await expect(
-        writeBackup({
-          account,
-          deploymentId,
-          hostInstanceId,
-          epoch: 3,
-          quiesced: false,
-          pending: firstStore,
-          completeAttempts: 1,
-          exportArchive,
-          sleep: async () => undefined,
-        }),
-      ).rejects.toThrow(/Couldn't reach your Opensteer account/u);
-
-      // The Account already completed it; the pending file is private and never holds the data key.
-      expect(account.backups.size).toBe(1);
-      const pendingPath = join(directory, "main-computer-pending-backups.json");
-      if (process.platform !== "win32") expect((await stat(pendingPath)).mode & 0o077).toBe(0);
-      expect(await readFile(pendingPath, "utf8")).not.toContain(account.dataKey);
-
-      // Simulated Host restart: a fresh store resolves the same backup via completeBackup only.
-      const restartedStore = new FilePendingBackupStore(directory);
-      const resolved = await writeBackup({
+  it("persists pending completion in the Home database across restarts, resolving the same backup without re-uploading", async () => {
+    const account = new FakeMainComputerAccount();
+    account.partSizeBytes = 64 * 1024;
+    account.loseCompleteResponses = 1;
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    let exports = 0;
+    const exportArchive: ExportArchive = async (output, options) => {
+      exports += 1;
+      return fakeExport(randomBytes(80 * 1024))(output, options);
+    };
+    await expect(
+      writeBackup({
         account,
         deploymentId,
         hostInstanceId,
         epoch: 3,
         quiesced: false,
-        pending: restartedStore,
+        pending: statePendingBackups(state),
+        completeAttempts: 1,
         exportArchive,
         sleep: async () => undefined,
-      });
-      expect(resolved.backupId).toBe("bkp_1");
-      expect(exports).toBe(1);
-      expect(account.backups.size).toBe(1);
-      expect(account.calls.filter((call) => call === "backup.begin")).toHaveLength(1);
-      expect(account.calls.filter((call) => call === "backup.complete")).toHaveLength(2);
-      expect(await restartedStore.read("scheduled")).toBeNull();
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      }),
+    ).rejects.toThrow(/Couldn't reach your Opensteer account/u);
+
+    // The Account already completed it; the pending record never holds the data key.
+    expect(account.backups.size).toBe(1);
+    expect(JSON.stringify(state.row!.pendingBackups)).not.toContain(account.dataKey);
+
+    // Simulated Host restart: a fresh store over the same database resolves the same backup.
+    const resolved = await writeBackup({
+      account,
+      deploymentId,
+      hostInstanceId,
+      epoch: 3,
+      quiesced: false,
+      pending: statePendingBackups(state),
+      exportArchive,
+      sleep: async () => undefined,
+    });
+    expect(resolved).toMatchObject({ backupId: "bkp_1", replayed: true });
+    expect(exports).toBe(1);
+    expect(account.backups.size).toBe(1);
+    expect(account.calls.filter((call) => call === "backup.begin")).toHaveLength(1);
+    expect(account.calls.filter((call) => call === "backup.complete")).toHaveLength(2);
+    expect(await statePendingBackups(state).read("scheduled")).toBeNull();
   });
 
   it("reuses the persisted archiveId when a failure before complete cannot reach the Account to abort", async () => {
@@ -369,6 +359,84 @@ describe("BackupScheduler", () => {
     await vi.advanceTimersByTimeAsync(3_600_000);
     expect(writes).toHaveLength(2);
     backups.close();
+  });
+
+  it("clears the daily backup's pending record in the write that records it completed", async () => {
+    const { backups, state } = await scheduler();
+    state.row!.pendingBackups = { scheduled: { stale: true }, "transfer:trf_1": { kept: true } };
+    const recorded: Record<string, unknown>[] = [];
+    const record = state.recordBackupCompleted.bind(state);
+    vi.spyOn(state, "recordBackupCompleted").mockImplementation(async (at, scope) => {
+      await record(at, scope);
+      recorded.push({ ...state.row!.pendingBackups });
+    });
+    await backups.start();
+    await vi.advanceTimersByTimeAsync(1);
+    // One write: by the time lastBackupAt is recorded, the daily pending record is gone.
+    expect(recorded).toEqual([{ "transfer:trf_1": { kept: true } }]);
+    backups.close();
+  });
+
+  it("does not count yesterday's completion, found pending after a crash, as today's backup", async () => {
+    const yesterday = new Date(Date.now() - 25 * 3_600_000);
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    state.row!.leaseUntil = new Date(Date.now() + 100 * 24 * 3_600_000);
+    state.row!.lastBackupAt = new Date(Date.now() - 49 * 3_600_000);
+    const writes: string[] = [];
+    let replayPending = true;
+    const backups = new BackupScheduler({
+      state,
+      write: async () => {
+        // The first pass finds yesterday's completion pending and finishes it; the next writes anew.
+        if (replayPending) {
+          replayPending = false;
+          writes.push("replayed");
+          return { backupId: "bkp_old", completedAt: yesterday, sizeBytes: 1, replayed: true };
+        }
+        writes.push("new");
+        return { backupId: "bkp_new", completedAt: new Date(), sizeBytes: 1 };
+      },
+      retryBaseMs: 1_000,
+    });
+    await backups.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(writes).toEqual(["replayed", "new"]);
+    expect(state.row!.lastBackupAt!.getTime()).toBe(Date.now());
+    backups.close();
+  });
+
+  it("writes a new backup on Back up now even when an old completion was pending", async () => {
+    const { backups, state } = await scheduler({
+      lastBackupAt: new Date(Date.now() - 3_600_000),
+    });
+    backups.close();
+    const written: string[] = [];
+    let replay = true;
+    const runner = new BackupScheduler({
+      state,
+      write: async () => {
+        if (replay) {
+          replay = false;
+          written.push("replayed");
+          return {
+            backupId: "bkp_old",
+            completedAt: new Date(Date.now() - 2 * 3_600_000),
+            sizeBytes: 1,
+            replayed: true,
+          };
+        }
+        written.push("new");
+        return { backupId: "bkp_new", completedAt: new Date(), sizeBytes: 1 };
+      },
+    });
+    await runner.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(written).toEqual([]);
+    await runner.runNow();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(written).toEqual(["replayed", "new"]);
+    runner.close();
   });
 
   it("does not back up again within a day of the last one", async () => {

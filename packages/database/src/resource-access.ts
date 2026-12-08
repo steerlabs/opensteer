@@ -963,6 +963,10 @@ async function bindingFacts(
  * may start work only while it is not superseded, not sealed and its lease has not run out; a Home
  * without the row (one on its own server) always may. Held work waits, never fails: it stays
  * queued and goes on when the lease is renewed or the Home is unsealed. Reads never ask this.
+ *
+ * `lease_until` is written only by the lease keeper, which clears it at every Host start before
+ * anything runs and again when its monotonic deadline passes: the wall-clock comparison here can
+ * only end admission sooner (a clock set forward), never extend it past the keeper's clearing.
  */
 export function homeWorkHeld(): RawBuilder<boolean> {
   return sql<boolean>`exists (
