@@ -327,7 +327,7 @@ describe("Devices: the main computer card", () => {
     async (scene, step) => {
       const { container } = await render(<DevicesSection />, { main: scene, onThisComputer: true });
       await vi.waitFor(() =>
-        expect(container.textContent).toContain("Moving Opensteer to Alex's MacBook Pro…"),
+        expect(container.textContent).toContain("Moving to Alex's MacBook Pro…"),
       );
       expect(container.textContent).toContain(step);
       expect(button("Change…")).toBeUndefined();

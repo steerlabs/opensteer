@@ -25,11 +25,11 @@ describe("the phone's main computer rows", () => {
 
   it("says where Opensteer moves and the step, with Stop until it is stopping", () => {
     expect(words(rows("moving-backup"))).toEqual([
-      "Moving Opensteer to Alex's MacBook Pro… · Backing up · 40%",
+      "Moving to Alex's MacBook Pro… · Backing up · 40%",
       "Stop",
     ]);
     expect(words(rows("stopping"))).toEqual([
-      "Moving Opensteer to Alex's MacBook Pro… · Stopping…",
+      "Moving to Alex's MacBook Pro… · Stopping…",
     ]);
   });
 
