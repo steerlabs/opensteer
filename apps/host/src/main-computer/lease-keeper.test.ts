@@ -302,7 +302,7 @@ describe("MainComputerLeaseKeeper", () => {
       account.completeError = new MainComputerAccountError({
         request: "Transfer complete returned HTTP 409",
         status: 409,
-        reason,
+        refusal: reason,
       });
       const { keeper: lease, standing, events } = keeper({ state, account, linked: false });
       await lease.start();
@@ -337,7 +337,7 @@ describe("MainComputerLeaseKeeper", () => {
       account.completeError = new MainComputerAccountError({
         request: `Transfer complete returned HTTP ${status}`,
         status,
-        reason,
+        refusal: reason,
       });
       const { keeper: lease, standing, events } = keeper({ state, account, linked: false });
       await lease.start();
@@ -389,11 +389,13 @@ describe("MainComputerLeaseKeeper", () => {
     expect(await standing()).toBe("ok");
 
     // A credential the Account has not recorded yet (a first claim), or no longer knows.
-    const spy = vi
-      .spyOn(account, "lease")
-      .mockRejectedValue(
-        new MainComputerAccountError({ request: "Lease API returned HTTP 401", status: 401, reason: null }),
-      );
+    const spy = vi.spyOn(account, "lease").mockRejectedValue(
+      new MainComputerAccountError({
+        request: "Lease API returned HTTP 401",
+        status: 401,
+        refusal: null,
+      }),
+    );
     await lease.renewNow();
     expect(lease.superseded).toBe(false);
     expect(state.row?.supersededEpoch).toBeNull();

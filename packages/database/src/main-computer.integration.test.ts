@@ -508,7 +508,10 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(row?.pendingCompletionToken).toBeNull();
     // The credential is installed, but work starts only under a lease the Account renews.
     expect(mainComputerStatus(row, now)?.state).toBe("waiting-to-confirm");
-    await recordLeaseRenewed(database, { leaseUntil: new Date(now.getTime() + hour), renewedAt: now });
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(now.getTime() + hour),
+      renewedAt: now,
+    });
     expect(mainComputerStatus(await readMainComputer(database), now)?.state).toBe("ok");
     const link = await database
       .selectFrom("personalRemoteAccountLink")

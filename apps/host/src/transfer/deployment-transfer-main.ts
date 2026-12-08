@@ -166,10 +166,7 @@ export async function deploymentTransferMain(
     return 2;
   }
   const fromEpoch = values["from-epoch"];
-  if (
-    fromEpoch !== undefined &&
-    (!hasTransferId || !/^[1-9][0-9]{0,8}$/u.test(fromEpoch.trim()))
-  ) {
+  if (fromEpoch !== undefined && (!hasTransferId || !/^[1-9][0-9]{0,8}$/u.test(fromEpoch.trim()))) {
     process.stderr.write(`${usage}\n`);
     return 2;
   }

@@ -954,7 +954,7 @@ integration("main computer wire agreement: real Host client against real Account
     }
   });
 
-  it("stops the returning Host for good when its deployment was abandoned", async () => {
+  it("keeps the returning Host waiting, never stopped, when its deployment was abandoned", async () => {
     const owner = await createSessionAccount();
     const { host, credential } = await insertMacDeployment(database, owner.id);
     const state = new MemoryMainComputerState();
@@ -984,10 +984,13 @@ integration("main computer wire agreement: real Host client against real Account
         status: "abandoned",
       });
 
-      // Returning old Host hits 401 on /v1/host/lease and permanently stops.
+      // A 401 is no authenticated answer that another instance is pinned: the Host waits, starts
+      // no work, and is never finished by it.
       await keeper.renewNow();
-      expect(keeper.superseded).toBe(true);
-      expect(mainComputerStanding(await state.read(), now())).toBe("moved");
+      expect(keeper.superseded).toBe(false);
+      const standing = mainComputerStanding(await state.read(), now());
+      expect(standing).not.toBe("moved");
+      expect(standing).not.toBe("ok");
     } finally {
       keeper.close();
     }

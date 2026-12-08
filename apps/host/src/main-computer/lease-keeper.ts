@@ -281,8 +281,8 @@ export class MainComputerLeaseKeeper {
       if (this.#closed) return false;
       if (
         error instanceof MainComputerAccountError &&
-        (error.reason === "main-computer-epoch-moved" ||
-          error.reason === "main-computer-transfer-not-ready")
+        (error.refusal === "main-computer-epoch-moved" ||
+          error.refusal === "main-computer-transfer-not-ready")
       ) {
         await this.#finish(Math.max(epoch + 1, 2));
         return false;

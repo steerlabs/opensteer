@@ -166,15 +166,14 @@ describe("MainComputerAccountClient", () => {
   it("reads a main-computer refusal reason only from a 409 conflict", async () => {
     const refusal = (status: number, code: string) =>
       client(() =>
-        json(
-          { error: { code, message: "moved", reason: "main-computer-epoch-moved" } },
-          status,
-        ),
-      ).account.abortBackup("bkp_1").catch((cause: unknown) => cause);
+        json({ error: { code, message: "moved", reason: "main-computer-epoch-moved" } }, status),
+      )
+        .account.abortBackup("bkp_1")
+        .catch((cause: unknown) => cause);
     const moved = await refusal(409, "conflict");
     expect(moved).toBeInstanceOf(MainComputerAccountError);
-    expect(moved).toMatchObject({ status: 409, reason: "main-computer-epoch-moved" });
-    expect(await refusal(403, "forbidden")).toMatchObject({ status: 403, reason: null });
-    expect(await refusal(409, "forbidden")).toMatchObject({ status: 409, reason: null });
+    expect(moved).toMatchObject({ status: 409, refusal: "main-computer-epoch-moved" });
+    expect(await refusal(403, "forbidden")).toMatchObject({ status: 403, refusal: null });
+    expect(await refusal(409, "forbidden")).toMatchObject({ status: 409, refusal: null });
   });
 });

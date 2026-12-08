@@ -301,12 +301,12 @@ export class MainComputerAccountClient implements MainComputerAccount {
       throw new MainComputerAccountUnreachable(error);
     }
     if (!response.ok) {
-      const reason = await mainComputerRefusalReason(response);
+      const refusal = await mainComputerRefusalReason(response);
       await response.body?.cancel();
       throw new MainComputerAccountError({
         request: `${label} API returned HTTP ${response.status}`,
         status: response.status,
-        reason,
+        refusal,
       });
     }
     if (allowEmpty && (response.status === 204 || response.headers.get("content-length") === "0")) {
@@ -331,14 +331,14 @@ class EmptyResponse extends Error {}
 
 /** The Account's refusal of a main-computer step, with the reason it gave when it gave one. */
 export class MainComputerAccountError extends AccountRequestError {
-  readonly reason: MainComputerRefusalReason | null;
+  readonly refusal: MainComputerRefusalReason | null;
   constructor(options: {
     readonly request: string;
     readonly status: number;
-    readonly reason: MainComputerRefusalReason | null;
+    readonly refusal: MainComputerRefusalReason | null;
   }) {
     super({ request: options.request, status: options.status });
-    this.reason = options.reason;
+    this.refusal = options.refusal;
   }
 }
 
