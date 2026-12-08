@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { OpensteerError } from "@opensteer/core";
 import type {
   HostBackupBeginRequest,
@@ -15,9 +16,26 @@ import type {
   HostTransferCompleteResponse,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { MainComputerRow } from "@opensteer/database";
+import { AccountRequestError } from "../access/account-directory-client.js";
+import type { PendingBackupRecord, PendingBackupStore } from "./backups.js";
 import type { MainComputerAccount } from "./main-computer-account-client.js";
 import { MainComputerAccountUnreachable } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
+
+/** In-memory PendingBackupStore for unit tests. */
+export class MemoryPendingBackupStore implements PendingBackupStore {
+  readonly records = new Map<string, PendingBackupRecord>();
+  async read(scope: string): Promise<PendingBackupRecord | null> {
+    const found = this.records.get(scope);
+    return found ? structuredClone(found) : null;
+  }
+  async write(record: PendingBackupRecord): Promise<void> {
+    this.records.set(record.scope, structuredClone(record));
+  }
+  async clear(scope: string): Promise<void> {
+    this.records.delete(scope);
+  }
+}
 
 /** The `main_computer` row and its writes, in memory, with the database's rules. */
 export class MemoryMainComputerState implements MainComputerState {
@@ -150,12 +168,15 @@ export class FakeMainComputerAccount implements MainComputerAccount {
       readonly parts: Map<number, Uint8Array>;
       state: "open" | "completed" | "aborted";
       complete?: HostBackupCompleteRequest;
+      completedAt?: string;
     }
   >();
   readonly dataKey = randomBytes(32).toString("base64");
   partSizeBytes = 5 * 1024 * 1024;
   failPartUploads = 0;
   failComplete = false;
+  /** Completes the backup on the Account side, then throws unreachable as if the response was lost. */
+  loseCompleteResponses = 0;
   #backups = 0;
 
   #reach(call: string) {
@@ -187,6 +208,22 @@ export class FakeMainComputerAccount implements MainComputerAccount {
   }
   async beginBackup(request: HostBackupBeginRequest) {
     this.#reach("backup.begin");
+    for (const [existingId, existing] of this.backups) {
+      if (
+        existing.state !== "aborted" &&
+        existing.request.deploymentId === request.deploymentId &&
+        existing.request.archiveId === request.archiveId &&
+        existing.request.epoch === request.epoch
+      ) {
+        if (existing.state === "completed") {
+          throw new AccountRequestError({
+            request: "Backup begin returned HTTP 409",
+            status: 409,
+          });
+        }
+        return { backupId: existingId, dataKey: this.dataKey, partSizeBytes: this.partSizeBytes };
+      }
+    }
     const backupId = `bkp_${++this.#backups}`;
     this.backups.set(backupId, { request, parts: new Map(), state: "open" });
     return { backupId, dataKey: this.dataKey, partSizeBytes: this.partSizeBytes };
@@ -211,10 +248,37 @@ export class FakeMainComputerAccount implements MainComputerAccount {
   async completeBackup(backupId: string, request: HostBackupCompleteRequest) {
     this.#reach("backup.complete");
     if (this.failComplete) throw new Error("complete refused");
-    const backup = this.backups.get(backupId)!;
+    const backup = this.backups.get(backupId);
+    if (!backup || backup.state === "aborted") {
+      throw new AccountRequestError({
+        request: "Backup complete returned HTTP 404",
+        status: 404,
+      });
+    }
+    if (backup.state === "completed") {
+      if (
+        backup.complete?.sizeBytes !== request.sizeBytes ||
+        !isDeepStrictEqual(backup.complete.manifest, request.manifest)
+      ) {
+        throw new AccountRequestError({
+          request: "Backup complete returned HTTP 409",
+          status: 409,
+        });
+      }
+      if (this.loseCompleteResponses > 0) {
+        this.loseCompleteResponses -= 1;
+        throw new MainComputerAccountUnreachable(new Error("complete response lost"));
+      }
+      return { backupId, completedAt: backup.completedAt! };
+    }
     backup.state = "completed";
     backup.complete = request;
-    return { backupId, completedAt: new Date().toISOString() };
+    backup.completedAt = new Date().toISOString();
+    if (this.loseCompleteResponses > 0) {
+      this.loseCompleteResponses -= 1;
+      throw new MainComputerAccountUnreachable(new Error("complete response lost"));
+    }
+    return { backupId, completedAt: backup.completedAt };
   }
   async abortBackup(backupId: string) {
     this.#reach("backup.abort");

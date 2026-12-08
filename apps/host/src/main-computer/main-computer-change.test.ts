@@ -1,16 +1,24 @@
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
   DeploymentIdSchema,
   HostInstanceIdSchema,
   OpensteerError,
   type DeviceId,
 } from "@opensteer/core";
+import type { ArchiveManifest } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { commandTable } from "@opensteer/protocol/command-table";
 import type { TransferTarget } from "@opensteer/control-plane-protocol/main-computer";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
+import { BackupScheduler, writeBackup } from "./backups.js";
 import { MainComputerChange, type MainComputerChangePorts } from "./main-computer-change.js";
-import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
+import {
+  FakeMainComputerAccount,
+  MemoryMainComputerState,
+  MemoryPendingBackupStore,
+} from "./main-computer.test-support.js";
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
@@ -397,5 +405,107 @@ describe("MainComputerChange", () => {
       "mainComputer.change.start",
       "mainComputer.change.cancel",
     ]);
+  });
+
+  it("resolves an ambiguous move backup completion across retry and restart without creating a second backup", async () => {
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    const now = Date.parse("2026-12-07T12:00:00.000Z");
+    state.row!.leaseUntil = new Date(now + 3_600_000);
+    const account = new FakeMainComputerAccount();
+    account.partSizeBytes = 64 * 1024;
+    account.loseCompleteResponses = 1;
+    const pending = new MemoryPendingBackupStore();
+    let exports = 0;
+
+    const makeServices = () => {
+      const backups = new BackupScheduler({
+        state,
+        pending,
+        write: async ({ quiesced, scope, onProgress, signal }) =>
+          writeBackup({
+            account,
+            deploymentId,
+            hostInstanceId,
+            epoch: await state.epoch(),
+            quiesced,
+            pending,
+            scope,
+            clearPendingOnComplete: false,
+            completeAttempts: 1,
+            sleep: async () => undefined,
+            exportArchive: async (output, options) => {
+              exports += 1;
+              await pipeline(Readable.from([Buffer.from("quiesced-archive")]), output);
+              return {
+                manifest: {
+                  format: 1,
+                  deploymentId,
+                  archiveId: options.archiveId,
+                  createdAt: "2026-12-07T12:00:00.000Z",
+                  quiesced: options.quiesced,
+                  source: {
+                    hostInstanceId,
+                    epoch: 1,
+                    shape: { kind: "personal" },
+                    hostVersion: "1.2.3",
+                    verificationKeys: [],
+                  },
+                  database: { postgresMajor: 17, latestMigration: "0159_main_computer" },
+                } as unknown as ArchiveManifest,
+              };
+            },
+            ...(onProgress ? { onProgress } : {}),
+            ...(signal ? { signal } : {}),
+          }),
+      });
+      const change = new MainComputerChange({
+        state,
+        account,
+        deploymentId,
+        hostInstanceId,
+        seal: {
+          seal: async (transferId) => {
+            await state.seal({ transferId, at: new Date(now) });
+          },
+          unseal: async (transferId) => {
+            await state.unseal(transferId);
+          },
+        },
+        backups,
+        resolveTarget: async () => ({ kind: "device", deviceId: "dev_other", name: "Studio Mac" }),
+        renewLease: async () => undefined,
+        retryBaseMs: 1,
+        sleep: () => new Promise((resolve) => setImmediate(resolve)),
+        now: () => now,
+      });
+      return { backups, change };
+    };
+
+    // First run: completeBackup succeeds on the Account, then the response is lost.
+    const first = makeServices();
+    await first.change.start(mac);
+    await first.change.idle({ attempts: 1 });
+    first.change.close();
+    first.backups.close();
+    expect(account.backups.size).toBe(1);
+    expect(account.backups.get("bkp_1")?.state).toBe("completed");
+    expect(state.row!.change).toMatchObject({ step: "backing-up", transferId: "trf_1" });
+    expect(await pending.read("transfer:trf_1")).toMatchObject({
+      completion: { backupId: "bkp_1" },
+    });
+
+    // Simulated restart: resumes from the persisted pending completion, attaches bkp_1, no second backup.
+    const second = makeServices();
+    await second.change.resume();
+    await second.change.idle();
+    second.change.close();
+    second.backups.close();
+    expect(exports).toBe(1);
+    expect(account.backups.size).toBe(1);
+    expect(account.transfers[0]?.backupId).toBe("bkp_1");
+    expect(account.transfer?.state).toBe("ready");
+    expect(state.row!.change).toMatchObject({ step: "waiting", backupId: "bkp_1" });
+    expect(await pending.read("transfer:trf_1")).toBeNull();
   });
 });

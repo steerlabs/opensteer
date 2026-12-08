@@ -1,5 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import {
+  appendFile,
+  chmod,
   link,
   mkdir,
   mkdtemp,
@@ -9,6 +11,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -198,7 +201,7 @@ describe("the plaintext container", () => {
     ).rejects.toThrow(ArchiveFormatError);
   });
 
-  it("fails, without crashing, when an entry cannot be read", async () => {
+  it("fails, without crashing, when an entry cannot be read, naming the path", async () => {
     const home = join(root, "unreadable");
     await mkdir(home);
     await writeFile(join(home, "secret"), "x", { mode: 0o000 });
@@ -216,11 +219,225 @@ describe("the plaintext container", () => {
         },
         output,
       ),
-    ).rejects.toThrow(/EACCES/u);
+    ).rejects.toThrow(/agent-home\/secret.*EACCES/u);
     expect(output.destroyed).toBe(true);
   });
 
-  it("archives only what is inside a tree: no symlinked folder, hard link, fifo or socket", async () => {
+  it("archives hard-linked regular files inside a tree under each name", async () => {
+    const home = join(root, "hardlinks");
+    await mkdir(join(home, "nested"), { recursive: true });
+    await writeFile(join(home, "original.txt"), "shared-bytes", { mode: 0o640 });
+    await link(join(home, "original.txt"), join(home, "nested", "alias.txt"));
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+    const output = new PassThrough();
+    const archived = buffer(output);
+    const report = await packArchive(
+      {
+        manifest: { ...manifest, trees: ["agent-home"] },
+        databaseDumpPath: join(root, "dump"),
+        trees: [{ root: "agent-home", directory: home }],
+        credentialKey: Buffer.alloc(32, 9),
+        spoolDirectory: join(root, "spool"),
+      },
+      output,
+    );
+    const archive = await archived;
+    expect(report.skipped).toEqual([]);
+    expect(report.files).toBe(2);
+
+    const out = join(root, "out-hardlinks");
+    await unpackPlain(Readable.from([archive]), out);
+    expect(await readFile(join(out, "agent-home", "original.txt"), "utf8")).toBe("shared-bytes");
+    expect(await readFile(join(out, "agent-home", "nested", "alias.txt"), "utf8")).toBe(
+      "shared-bytes",
+    );
+    expect((await stat(join(out, "agent-home", "original.txt"))).mode & 0o777).toBe(0o640);
+    expect((await stat(join(out, "agent-home", "nested", "alias.txt"))).mode & 0o777).toBe(0o640);
+  });
+
+  it("restores read-only directories and their contents, applying directory modes deepest-first", async () => {
+    const home = join(root, "ro-source");
+    const readonlyDir = join(home, "readonly");
+    const nestedDir = join(readonlyDir, "nested");
+    await mkdir(nestedDir, { recursive: true });
+    await writeFile(join(readonlyDir, "top.txt"), "top", { mode: 0o444 });
+    await writeFile(join(nestedDir, "deep.txt"), "deep", { mode: 0o444 });
+    await chmod(nestedDir, 0o555);
+    await chmod(readonlyDir, 0o555);
+    const out = join(root, "ro-out");
+    try {
+      await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+      await mkdir(join(root, "spool"));
+      const output = new PassThrough();
+      const archived = buffer(output);
+      await packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      );
+      const archive = await archived;
+      await unpackPlain(Readable.from([archive]), out);
+      const restoredRo = join(out, "agent-home", "readonly");
+      const restoredNested = join(restoredRo, "nested");
+      expect(await readFile(join(restoredRo, "top.txt"), "utf8")).toBe("top");
+      expect(await readFile(join(restoredNested, "deep.txt"), "utf8")).toBe("deep");
+      expect((await stat(restoredRo)).mode & 0o777).toBe(0o555);
+      expect((await stat(restoredNested)).mode & 0o777).toBe(0o555);
+      expect((await stat(join(restoredNested, "deep.txt"))).mode & 0o777).toBe(0o444);
+    } finally {
+      for (const dir of [
+        readonlyDir,
+        nestedDir,
+        join(out, "agent-home", "readonly"),
+        join(out, "agent-home", "readonly", "nested"),
+      ]) {
+        await chmod(dir, 0o700).catch(() => undefined);
+      }
+    }
+  });
+
+  it("fails naming the path and never leaks bytes when a regular file is hard-linked outside the tree", async () => {
+    const home = join(root, "home-ext-link");
+    const outside = join(root, "outside-ext-link");
+    await mkdir(home);
+    await mkdir(outside);
+    await writeFile(join(outside, "host-private.pem"), "PRIVATE");
+    await link(join(outside, "host-private.pem"), join(home, "linked.pem"));
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+    const chunks: Buffer[] = [];
+    const output = new Writable({
+      write: (chunk: Buffer, _encoding, callback) => {
+        chunks.push(Buffer.from(chunk));
+        callback();
+      },
+    });
+    await expect(
+      packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      ),
+    ).rejects.toThrow(/agent-home\/linked\.pem.*hard-linked outside the archived tree/u);
+    expect(Buffer.concat(chunks).includes(Buffer.from("PRIVATE"))).toBe(false);
+  });
+
+  it("omits a file whose directory entry vanishes mid-walk without failing the backup", async () => {
+    const home = join(root, "vanish-home");
+    await mkdir(home);
+    const keepPath = join(home, "a-keep.txt");
+    const vanishPath = join(home, "b-vanish.txt");
+    await writeFile(keepPath, "kept");
+    await writeFile(vanishPath, "transient");
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+
+    // Delete b-vanish.txt while a-keep.txt is being read (after readdir already listed both).
+    const probe = await open(keepPath, "r");
+    const prototype = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const originalRead = prototype.read;
+    let deleted = false;
+    const spy = vi.spyOn(prototype, "read").mockImplementation(async function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      const result = await (originalRead as (...values: unknown[]) => Promise<unknown>).apply(
+        this,
+        args,
+      );
+      if (!deleted) {
+        deleted = true;
+        await rm(vanishPath, { force: true });
+      }
+      return result as never;
+    });
+    try {
+      const output = new PassThrough();
+      const archived = buffer(output);
+      const report = await packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      );
+      const archive = await archived;
+      expect(report.files).toBe(1);
+      const out = join(root, "vanish-out");
+      await unpackPlain(Readable.from([archive]), out);
+      expect(await readFile(join(out, "agent-home", "a-keep.txt"), "utf8")).toBe("kept");
+      await expect(stat(join(out, "agent-home", "b-vanish.txt"))).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("fails naming the path when a file shrinks or grows mid-read", async () => {
+    for (const mode of ["shrink", "grow"] as const) {
+      const home = join(root, `mutate-${mode}`);
+      await mkdir(home);
+      const target = join(home, "changing.txt");
+      await writeFile(target, "0123456789");
+      await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+      await mkdir(join(root, `spool-${mode}`));
+
+      const probe = await open(target, "r");
+      const prototype = Object.getPrototypeOf(probe) as FileHandle;
+      await probe.close();
+      const originalRead = prototype.read;
+      let mutated = false;
+      const spy = vi.spyOn(prototype, "read").mockImplementation(async function (
+        this: FileHandle,
+        ...args: unknown[]
+      ) {
+        const position = args[3] as number | null | undefined;
+        // Mutate the target file on its first positioned read (inside readWhole).
+        if (!mutated && position === 0) {
+          mutated = true;
+          if (mode === "shrink") await truncate(target, 3);
+          else await appendFile(target, "extra-bytes");
+        }
+        return (originalRead as (...values: unknown[]) => Promise<unknown>).apply(
+          this,
+          args,
+        ) as never;
+      });
+      try {
+        const output = new Writable({ write: (_chunk, _encoding, callback) => callback() });
+        await expect(
+          packArchive(
+            {
+              manifest: { ...manifest, trees: ["agent-home"] },
+              databaseDumpPath: join(root, "dump"),
+              trees: [{ root: "agent-home", directory: home }],
+              credentialKey: Buffer.alloc(32, 9),
+              spoolDirectory: join(root, `spool-${mode}`),
+            },
+            output,
+          ),
+        ).rejects.toThrow(/agent-home\/changing\.txt changed size while it was being archived/u);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  });
+
+  it("skips symlinked folders, fifos and sockets without archiving outside data", async () => {
     const home = join(root, "home");
     const outside = join(root, "outside");
     await mkdir(home);
@@ -228,7 +445,6 @@ describe("the plaintext container", () => {
     await writeFile(join(outside, "host-private.pem"), "PRIVATE");
     await writeFile(join(home, "notes.md"), "mine");
     await symlink(outside, join(home, "elsewhere"));
-    await link(join(outside, "host-private.pem"), join(home, "linked.pem"));
     execFileSync("mkfifo", [join(home, "pipe")]);
     const server = createServer();
     await new Promise<void>((resolve) => server.listen(join(home, "socket"), resolve));
@@ -250,7 +466,6 @@ describe("the plaintext container", () => {
       const archive = await archived;
       expect(report.skipped.sort()).toEqual([
         "agent-home/elsewhere",
-        "agent-home/linked.pem",
         "agent-home/pipe",
         "agent-home/socket",
       ]);

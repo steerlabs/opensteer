@@ -1,12 +1,24 @@
 import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable, type Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { openArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BackupScheduler, writeBackup, type ExportArchive } from "./backups.js";
-import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
+import {
+  BackupScheduler,
+  FilePendingBackupStore,
+  writeBackup,
+  type ExportArchive,
+} from "./backups.js";
+import {
+  FakeMainComputerAccount,
+  MemoryMainComputerState,
+  MemoryPendingBackupStore,
+} from "./main-computer.test-support.js";
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
@@ -133,6 +145,138 @@ describe("writeBackup", () => {
       }),
     ).rejects.toThrow("complete refused");
     expect(unknown.calls).not.toContain("backup.abort");
+  });
+
+  it("retries an ambiguous backup completion without creating a duplicate backup", async () => {
+    const account = new FakeMainComputerAccount();
+    account.partSizeBytes = 64 * 1024;
+    account.loseCompleteResponses = 2;
+    const pending = new MemoryPendingBackupStore();
+    let exports = 0;
+    const written = await writeBackup({
+      account,
+      deploymentId,
+      hostInstanceId,
+      epoch: 3,
+      quiesced: false,
+      pending,
+      exportArchive: async (output, options) => {
+        exports += 1;
+        return fakeExport(randomBytes(100 * 1024))(output, options);
+      },
+      sleep: async () => undefined,
+    });
+    expect(exports).toBe(1);
+    expect(account.backups.size).toBe(1);
+    expect(account.backups.get(written.backupId)?.state).toBe("completed");
+    expect(account.calls.filter((call) => call === "backup.begin")).toHaveLength(1);
+    expect(account.calls.filter((call) => call === "backup.complete")).toHaveLength(3);
+    expect(await pending.read("scheduled")).toBeNull();
+  });
+
+  it("persists pending completion across retries and restarts, resolving the same backup without re-uploading", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-pending-backup-"));
+    try {
+      const account = new FakeMainComputerAccount();
+      account.partSizeBytes = 64 * 1024;
+      account.loseCompleteResponses = 1;
+      const firstStore = new FilePendingBackupStore(directory);
+      let exports = 0;
+      const exportArchive: ExportArchive = async (output, options) => {
+        exports += 1;
+        return fakeExport(randomBytes(80 * 1024))(output, options);
+      };
+      await expect(
+        writeBackup({
+          account,
+          deploymentId,
+          hostInstanceId,
+          epoch: 3,
+          quiesced: false,
+          pending: firstStore,
+          completeAttempts: 1,
+          exportArchive,
+          sleep: async () => undefined,
+        }),
+      ).rejects.toThrow(/Couldn't reach your Opensteer account/u);
+
+      // The Account already completed it; the pending file is private and never holds the data key.
+      expect(account.backups.size).toBe(1);
+      const pendingPath = join(directory, "main-computer-pending-backups.json");
+      if (process.platform !== "win32") expect((await stat(pendingPath)).mode & 0o077).toBe(0);
+      expect(await readFile(pendingPath, "utf8")).not.toContain(account.dataKey);
+
+      // Simulated Host restart: a fresh store resolves the same backup via completeBackup only.
+      const restartedStore = new FilePendingBackupStore(directory);
+      const resolved = await writeBackup({
+        account,
+        deploymentId,
+        hostInstanceId,
+        epoch: 3,
+        quiesced: false,
+        pending: restartedStore,
+        exportArchive,
+        sleep: async () => undefined,
+      });
+      expect(resolved.backupId).toBe("bkp_1");
+      expect(exports).toBe(1);
+      expect(account.backups.size).toBe(1);
+      expect(account.calls.filter((call) => call === "backup.begin")).toHaveLength(1);
+      expect(account.calls.filter((call) => call === "backup.complete")).toHaveLength(2);
+      expect(await restartedStore.read("scheduled")).toBeNull();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("reuses the persisted archiveId when a failure before complete cannot reach the Account to abort", async () => {
+    const account = new FakeMainComputerAccount();
+    account.partSizeBytes = 64 * 1024;
+    const pending = new MemoryPendingBackupStore();
+    const seenArchiveIds: string[] = [];
+    let failOnce = true;
+    await expect(
+      writeBackup({
+        account,
+        deploymentId,
+        hostInstanceId,
+        epoch: 3,
+        quiesced: false,
+        pending,
+        exportArchive: async (output, options) => {
+          seenArchiveIds.push(options.archiveId);
+          if (failOnce) {
+            failOnce = false;
+            account.reachable = false;
+            throw new Error("network dropped mid-export");
+          }
+          return fakeExport(randomBytes(20 * 1024))(output, options);
+        },
+        sleep: async () => undefined,
+      }),
+    ).rejects.toThrow("network dropped mid-export");
+
+    // Abort failed because Account was unreachable, so the archiveId stays persisted.
+    expect(await pending.read("scheduled")).toMatchObject({ archiveId: seenArchiveIds[0] });
+
+    account.reachable = true;
+    const completed = await writeBackup({
+      account,
+      deploymentId,
+      hostInstanceId,
+      epoch: 3,
+      quiesced: false,
+      pending,
+      exportArchive: async (output, options) => {
+        seenArchiveIds.push(options.archiveId);
+        return fakeExport(randomBytes(20 * 1024))(output, options);
+      },
+      sleep: async () => undefined,
+    });
+    expect(seenArchiveIds).toEqual([seenArchiveIds[0], seenArchiveIds[0]]);
+    expect(account.backups.size).toBe(1);
+    expect(completed.backupId).toBe("bkp_1");
+    expect(await pending.read("scheduled")).toBeNull();
   });
 });
 
@@ -324,6 +468,41 @@ describe("BackupScheduler", () => {
     backups.wake();
     await vi.advanceTimersByTimeAsync(1);
     expect(writes).toEqual([false]);
+    backups.close();
+  });
+
+  it("reports a regular-file export failure naming the path without recording backup completion", async () => {
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    state.row!.leaseUntil = new Date(Date.now() + 24 * 3_600_000);
+    const reported: unknown[] = [];
+    const account = new FakeMainComputerAccount();
+    const backups = new BackupScheduler({
+      state,
+      write: async ({ quiesced, signal }) =>
+        writeBackup({
+          account,
+          deploymentId,
+          hostInstanceId,
+          epoch: 1,
+          archiveId,
+          quiesced,
+          exportArchive: async () => {
+            throw new Error(
+              "agent-home/linked.pem is hard-linked outside the archived tree and cannot be archived",
+            );
+          },
+          ...(signal ? { signal } : {}),
+        }),
+      onError: (error) => reported.push(error),
+      retryBaseMs: 60_000,
+    });
+    await backups.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.row!.lastBackupAt).toBeNull();
+    expect(reported).toHaveLength(1);
+    expect(String(reported[0])).toContain("agent-home/linked.pem");
+    expect([...account.backups.values()][0]!.state).toBe("aborted");
     backups.close();
   });
 });

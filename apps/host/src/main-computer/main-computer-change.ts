@@ -33,7 +33,9 @@ export interface MainComputerChangePorts {
     writeQuiesced(
       onProgress?: (bytes: number) => void,
       signal?: AbortSignal,
+      transferId?: string,
     ): Promise<BackupWritten>;
+    clearPendingBackup?(transferId: string): Promise<void>;
   };
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
@@ -385,17 +387,22 @@ export class MainComputerChange {
         const estimate = await this.#ports.estimateBytes?.().catch(() => null);
         let reported = change.fraction;
         let reportedAt = 0;
-        const written = await this.#ports.backups.writeQuiesced((bytes) => {
-          if (!estimate || estimate <= 0) return;
-          const fraction = Math.min(bytes / estimate, 0.99);
-          const now = this.#now();
-          if (fraction - reported < 0.01 || now - reportedAt < progressEveryMs) return;
-          reported = fraction;
-          reportedAt = now;
-          void this.#transition(change, { fraction }).catch(() => undefined);
-        }, signal);
+        const written = await this.#ports.backups.writeQuiesced(
+          (bytes) => {
+            if (!estimate || estimate <= 0) return;
+            const fraction = Math.min(bytes / estimate, 0.99);
+            const now = this.#now();
+            if (fraction - reported < 0.01 || now - reportedAt < progressEveryMs) return;
+            reported = fraction;
+            reportedAt = now;
+            void this.#transition(change, { fraction }).catch(() => undefined);
+          },
+          signal,
+          change.transferId!,
+        );
         signal.throwIfAborted();
         await this.#transition(change, { step: "attaching", backupId: written.backupId });
+        await this.#ports.backups.clearPendingBackup?.(change.transferId!).catch(() => undefined);
         return;
       }
       case "attaching":
@@ -456,6 +463,12 @@ export class MainComputerChange {
         await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
       }
       await this.#ports.state.writeChange(null);
+      if (transferId) {
+        await this.#ports.backups.clearPendingBackup?.(transferId).catch(() => undefined);
+      }
+      if (change.transferId && change.transferId !== transferId) {
+        await this.#ports.backups.clearPendingBackup?.(change.transferId).catch(() => undefined);
+      }
       this.#ports.onChanged?.();
     });
   }

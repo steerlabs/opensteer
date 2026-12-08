@@ -177,6 +177,30 @@ describe("NativePersonalDeploymentCredentials", () => {
       new NativePersonalDeploymentCredentials(unavailable).ensure(created, paths),
     ).rejects.toThrow(/macOS Keychain|protected credential storage is unavailable/u);
   });
+
+  it("adopts a moved Host credential key into protected storage and returns it on subsequent starts", async () => {
+    const { created, paths, protectedKey } = await deployment();
+    const credentials = new NativePersonalDeploymentCredentials(cryptography());
+    const initial = await credentials.ensure(created, paths);
+    const adopted = randomBytes(32).toString("base64url");
+    expect(adopted).not.toBe(initial.credentialKey);
+
+    await credentials.adoptCredentialKey(created, paths, adopted);
+    const next = await credentials.ensure(
+      { ...created, databaseInitialized: true, ownerInitialized: true },
+      paths,
+    );
+    expect(next.credentialKey).toBe(adopted);
+    expect(await readFile(protectedKey, "utf8")).not.toContain(initial.credentialKey);
+
+    await expect(
+      credentials.adoptCredentialKey(
+        { ...created, ownerInitialized: true },
+        paths,
+        randomBytes(32).toString("base64url"),
+      ),
+    ).rejects.toThrow(/can't be adopted here/u);
+  });
 });
 
 async function deployment() {
