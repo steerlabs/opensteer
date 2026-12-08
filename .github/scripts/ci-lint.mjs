@@ -33,6 +33,7 @@ export function lintGroups(event, changed, isFile = () => true) {
       node("scripts/security/casa-readiness-check.mjs"),
       node(".github/scripts/ci-stable-api.mjs"),
       ["pnpm", "exec", "tsx", "scripts/quarantine.ts"],
+      ["pnpm", "exec", "tsx", "scripts/account-wire.ts"],
       // Prose guards: docs-only changes run no test lane, so lint carries them.
       [
         "pnpm",
