@@ -915,6 +915,78 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       expect(res.stderr).not.toContain(token);
     }
   });
+
+  it("keeps an unacknowledged not-holding report and exits for a restart, then sends it again and stops once acknowledged", async () => {
+    const work = makeTempDir("adopt-not-holding-pending-");
+    const home = join(work, "home");
+    let accountUp = false;
+    const account = await startFakeAccount(work, {
+      onClaim: () => {
+        throw new Error("Must not claim again after the transfer was cancelled");
+      },
+      onTransferStatus: () => ({ status: 200, body: { status: "cancelled" } }),
+      onNotHolding: () =>
+        accountUp
+          ? { status: 200, body: { recorded: true } }
+          : { status: 503, body: { error: { code: "unavailable", message: "down" } } },
+    });
+    const adoptDir = join(home, "boot/adopt");
+    mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(adoptDir, "state.json"),
+      JSON.stringify({ phase: "adopted", transferId: "dtr_pending" }),
+      { mode: 0o600 },
+    );
+    const ops = createFakeOpsScript(work, { hostStatuses: ["waiting"] });
+
+    // The Account is out of reach: the report stays on disk and systemd is asked to run again.
+    const first = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(first.code, first.stderr).toBe(1);
+    expect(account.getNotHoldingRequests()).toBe(5);
+    expect(JSON.parse(readFileSync(join(adoptDir, "state.json"), "utf8"))).toEqual({
+      phase: "not_holding",
+      transferId: "dtr_pending",
+      reason: "cancelled",
+    });
+
+    // The next run sends it again; once acknowledged, the record goes and it stops for good.
+    accountUp = true;
+    const second = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(second.code, second.stderr).toBe(78);
+    expect(account.getNotHoldingRequests()).toBe(6);
+    expect(account.getNotHoldingBodies().at(-1)).toEqual({
+      transferId: "dtr_pending",
+      reason: "cancelled",
+    });
+    expect(existsSync(join(adoptDir, "state.json"))).toBe(false);
+  });
+
+  it("goes back to claiming when the Account answers a newer transfer for this computer is open", async () => {
+    const work = makeTempDir("adopt-not-holding-waiting-");
+    const home = join(work, "home");
+    const account = await startFakeAccount(work, {
+      // Back to claim polling: nothing ready yet, then the purchase is called off to end the run.
+      onClaim: (n) =>
+        n === 1
+          ? { status: 200, body: { claim: null } }
+          : { status: 401, body: { error: { code: "unauthorized", message: "Gone" } } },
+      onTransferStatus: () => ({ status: 200, body: { status: "cancelled" } }),
+      onNotHolding: () => ({ status: 200, body: { recorded: true, waiting: true } }),
+    });
+    const adoptDir = join(home, "boot/adopt");
+    mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(adoptDir, "state.json"),
+      JSON.stringify({ phase: "adopted", transferId: "dtr_replaced" }),
+      { mode: 0o600 },
+    );
+    const ops = createFakeOpsScript(work, { hostStatuses: ["waiting"] });
+    const res = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(account.getNotHoldingRequests()).toBe(1);
+    expect(account.getClaimRequests()).toBe(2);
+    expect(res.stderr).toContain("waiting for it");
+    expect(res.code, res.stderr).toBe(78);
+  });
 });
 
 const composeAvailable = spawnSync("docker", ["compose", "version"]).status === 0;

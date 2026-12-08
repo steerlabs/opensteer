@@ -262,20 +262,87 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
-  it("asks for a new generation when the Account says its generation is no longer current", async () => {
+  it("waits for the rest of the process when a copy of this computer started later took the lease, until started again", async () => {
+    const clock = new ManualLeaseClock();
+    const account = new FakeMainComputerAccount();
+    const original = keeper({ account, clock });
+    await original.keeper.start();
+    expect(await original.standing()).toBe("ok");
+    // A copy of this computer's disk starts: same Host, same credential, its own database.
+    const copyState = new MemoryMainComputerState();
+    copyState.row = structuredClone(original.state.row);
+    const copy = keeper({ state: copyState, account, clock });
+    await copy.keeper.start();
+    expect(await copy.standing()).toBe("ok");
+    expect(account.generation).toBe(2);
+    // The original's next renewal is refused; it never asks for a fresh generation again.
+    clock.advance(hostLeaseRenewIntervalMilliseconds);
+    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    expect(await original.standing()).toBe("waiting-to-confirm");
+    expect(mainComputerStatus(original.state.row, new Date(clock.wall()))).toMatchObject({
+      state: "waiting-to-confirm",
+      startedElsewhere: true,
+    });
+    const asked = account.leases.length;
+    await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
+    clock.advance(10 * hostLeaseRenewIntervalMilliseconds);
+    // Only the copy renews meanwhile, always under its own generation; it never stops working.
+    expect(account.leases.slice(asked).every((request) => request.leaseGeneration === 2)).toBe(
+      true,
+    );
+    expect(account.generation).toBe(2);
+    expect(await copy.standing()).toBe("ok");
+    expect(await original.standing()).toBe("waiting-to-confirm");
+    original.keeper.close();
+    // Started again, the original takes the lease back, and now the copy waits.
+    const restarted = keeper({ state: original.state, account, clock });
+    await restarted.keeper.start();
+    expect(await restarted.standing()).toBe("ok");
+    expect(mainComputerStatus(restarted.state.row, new Date(clock.wall()))).not.toHaveProperty(
+      "startedElsewhere",
+    );
+    await copy.keeper.renewNow();
+    expect(await copy.standing()).toBe("waiting-to-confirm");
+    await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
+    expect(account.generation).toBe(3);
+    expect(await copy.standing()).toBe("waiting-to-confirm");
+    copy.keeper.close();
+    restarted.keeper.close();
+  });
+
+  it("retries a first renewal whose answer was lost without a generation, and works under the one granted", async () => {
     const { account, keeper: lease, standing } = keeper();
+    vi.spyOn(account, "lease").mockImplementationOnce(async (request) => {
+      await FakeMainComputerAccount.prototype.lease.call(account, request);
+      throw new MainComputerAccountError({ request: "Lease", status: 503, refusal: null });
+    });
     await lease.start();
-    // Another start of this Host took a newer generation.
-    account.generation += 1;
-    await lease.renewNow();
     expect(await standing()).toBe("waiting-to-confirm");
     await vi.advanceTimersByTimeAsync(1_000);
     expect(await standing()).toBe("ok");
+    expect(account.generation).toBe(2);
+    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
     expect(account.leases.map((request) => request.leaseGeneration)).toEqual([
       undefined,
-      1,
       undefined,
+      2,
     ]);
+    expect(await standing()).toBe("ok");
+    lease.close();
+  });
+
+  it("renews with its still-current generation after hours out of reach", async () => {
+    const { account, clock, keeper: lease, standing } = keeper();
+    await lease.start();
+    account.reachable = false;
+    clock.advance(5 * 3_600_000);
+    await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+    expect(await standing()).toBe("waiting-to-confirm");
+    account.reachable = true;
+    await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
+    expect(await standing()).toBe("ok");
+    expect(account.leases.at(-1)?.leaseGeneration).toBe(1);
+    expect(account.generation).toBe(1);
     lease.close();
   });
 

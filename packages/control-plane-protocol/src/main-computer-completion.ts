@@ -233,6 +233,12 @@ export type CloudComputerTransferNotHoldingRequest = z.infer<
 >;
 export const CloudComputerTransferNotHoldingResponseSchema = z.strictObject({
   recorded: z.literal(true),
+  /**
+   * The reported transfer is no longer the one this Cloud Computer waits for: a newer one for it
+   * (or a restore it could adopt) is open, so it still waits for its Opensteer and goes back to
+   * claiming instead of stopping.
+   */
+  waiting: z.literal(true).optional(),
 });
 export type CloudComputerTransferNotHoldingResponse = z.infer<
   typeof CloudComputerTransferNotHoldingResponseSchema

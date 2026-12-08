@@ -363,6 +363,11 @@ export const MainComputerStatusSchema = z.object({
    * them. Only with `waiting-to-confirm`; absent otherwise and from older Homes.
    */
   clockWrong: z.boolean().optional(),
+  /**
+   * Waiting because this Opensteer was started again on a copy of this computer, which now runs
+   * it; it continues here only once started here again. Only with `waiting-to-confirm`.
+   */
+  startedElsewhere: z.boolean().optional(),
   lastBackupAt: z.iso.datetime().nullable(),
   backingUp: z.boolean(),
   change: z

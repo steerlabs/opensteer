@@ -332,6 +332,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0171_main_computer_lease_fence",
       "0180_main_computer_pending_backups",
       "0182_deployment_token_derivation_salt",
+      "0183_main_computer_lease_taken",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

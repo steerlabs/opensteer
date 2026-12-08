@@ -99,6 +99,15 @@ describe("Opensteer moving or paused", () => {
     });
   });
 
+  it("says a copy of this computer runs Opensteer now, and how to use this one again", () => {
+    expect(mainComputerHold({ ...status("paused"), startedElsewhere: true })).toMatchObject({
+      kind: "paused",
+      title: "Opensteer is paused",
+      detail:
+        "Opensteer was started on a copy of this computer and runs there now, so it isn’t starting tasks or automations here. Restart Opensteer on this computer to use it here instead.",
+    });
+  });
+
   it("says it is paused, and offers no button", () => {
     expect(mainComputerHold(status("paused"))).toEqual({
       kind: "paused",

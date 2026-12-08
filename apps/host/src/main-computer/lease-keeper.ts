@@ -87,7 +87,10 @@ export interface LeaseKeeperOptions {
  * The Account issues the lease generation: a start's first renewal asks for a new one, and this
  * process sends it with every renewal and with the release. An authenticated refusal that says
  * work must not go on (signed out, a restore open, another epoch, a generation no longer current)
- * clears the lease at once. Sign out clears it here before the release is sent, and from then on
+ * clears the lease at once. A generation no longer current means a newer start of this same
+ * Opensteer (a copy of this computer's disk) took the lease: this process never asks for a new one,
+ * so the two copies never take it from each other; it waits until it is started again, which takes
+ * the lease back. Sign out clears it here before the release is sent, and from then on
  * neither an answer to a renewal already in flight (here) nor that renewal itself (at the Account)
  * grants one. A Home that is not signed in to an Opensteer account and never was holds no row and
  * is never held. A Home that was told it is superseded records that first, durably, and never
@@ -117,7 +120,10 @@ export class MainComputerLeaseKeeper {
   #renewing: Promise<void> | undefined;
   /** The generation the Account issued this process; null until its first renewal is granted. */
   #generation: number | null = null;
-  /** Sign out released the lease: this process never renews again; a new start after Sign in does. */
+  /**
+   * Sign out released the lease, or a newer start of this Opensteer took it: this process never
+   * renews again; a new start does.
+   */
   #released = false;
   /** Lease writes, one at a time, so a release's clearing is never overtaken by a renewal's record. */
   #writes: Promise<unknown> = Promise.resolve();
@@ -144,7 +150,10 @@ export class MainComputerLeaseKeeper {
       this.#standing = "moved";
       return;
     }
-    if (row) await this.#options.state.endLease();
+    if (row) {
+      await this.#options.state.endLease();
+      await this.#options.state.recordLeaseTaken(null);
+    }
     const timeout = this.#options.bootTimeoutMs ?? 20_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -255,9 +264,17 @@ export class MainComputerLeaseKeeper {
       // Anything else (unreachable, 401/403, 5xx) leaves the lease running down while it retries.
       const refusal = error instanceof MainComputerAccountError ? error.refusal : undefined;
       if (refusal && leaseEndingRefusals.has(refusal)) {
-        if (refusal === "main-computer-lease-ended") this.#generation = null;
-        // Released by Sign out: only a Host started again after Sign in renews.
-        if (refusal === "main-computer-signed-out") this.#released = true;
+        // Released by Sign out: only a Host started again after Sign in renews. Taken by a newer
+        // start of this same Opensteer: asking for a new generation would take it back, and the two
+        // would take it from each other forever; only starting this one again does.
+        if (refusal === "main-computer-signed-out" || refusal === "main-computer-lease-ended")
+          this.#released = true;
+        if (refusal === "main-computer-lease-ended") {
+          this.#generation = null;
+          await this.#options.state
+            .recordLeaseTaken(new Date(this.#clock.wall()))
+            .catch((cause: unknown) => this.#options.onError?.(cause));
+        }
         await this.#endLocally().catch((cause: unknown) => this.#options.onError?.(cause));
       } else {
         await this.#checkExpiry().catch((cause: unknown) => this.#options.onError?.(cause));

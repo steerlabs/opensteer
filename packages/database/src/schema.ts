@@ -206,6 +206,8 @@ export interface MainComputerTable {
   declinedCloudComputerIds: Generated<readonly string[]>;
   /** The Account refused this computer's proof for its time: its date and time are wrong. */
   clockWrongAt: Generated<Date | null>;
+  /** A newer start of this same Opensteer holds the lease; this Host process waits. */
+  leaseTakenAt: Generated<Date | null>;
   /** The backup of this database in flight, by scope (`main-computer-pending-backups-migration`). */
   pendingBackups: Generated<Record<string, unknown>>;
   updatedAt: Generated<Date>;

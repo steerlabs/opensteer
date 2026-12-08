@@ -241,6 +241,11 @@
   like any credential it does not know. A Host never stops for good on a refused credential (that
   can also be a race with its own first registration), so it keeps asking and starts nothing; the
   Mac app learns of the removal from the account's own listing.
+- **A move to a bought Cloud Computer restarted because access was taken away mid-move can still
+  stop.** The Cloud Computer keeps waiting when the move that replaced the cancelled one has
+  begun. If it reports the cancelled move before the main computer begins the new one (the main
+  computer could not reach the account right after cancelling), it stops waiting and says the move
+  was cancelled: delete it, or contact support.
 - **A paid Cloud Computer waiting for an Opensteer its owner abandoned is rebuilt as a new
   Opensteer.** If that rebuild fails after the old Opensteer is gone, the computer keeps waiting
   until an operator reissues it.
@@ -248,6 +253,11 @@
   reaches the account; until then its screens say it is paused and waiting to reach the account.
 - **After Sign out, Opensteer on that Mac waits until it is started again.** If stopping it fails
   and it keeps running, it stays paused until the app is quit and reopened.
+- **A copy of the main computer's whole disk started while the original still runs can both act**
+  until the original's next check with the account, at most until the lease it already held runs
+  out. After that only the one started last works; the other says it is paused because Opensteer
+  was started on a copy of this computer, and works again only once it is started again (which
+  pauses the copy in turn).
 - **A Home on your own Linux server keeps no lease,** so the Account never restores, abandons or
   moves it. A Mac counts the same until its first lease renewal right after it links: buying a
   Cloud Computer in those seconds is refused.

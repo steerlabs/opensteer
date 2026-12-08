@@ -405,6 +405,20 @@ export async function adoptDeployment(
             stagingDirectory(directories[root], manifest.archiveId),
           ]),
         ) as Record<ArchiveTreeRoot, string>;
+        const own: NonNullable<typeof cleanup> = { work, treeStaging: [], createdAncestors: [] };
+        if (!(await deploymentAdoptionUnfinished(database))) {
+          await nothingHere();
+          // A fresh attempt makes its own work folder, before the database names it as started:
+          // whatever is already there (another attempt's dump or journal, anyone's files) is never
+          // read as this attempt's nor deleted, here or by a resumed attempt later.
+          try {
+            await mkdir(work, { mode: 0o700 });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(work);
+            throw error;
+          }
+          cleanup = own;
+        }
         const state = await beginDeploymentAdoption(database, manifest.archiveId);
         if (state === "resumed") {
           // Clear only our own leftover private staging; placed files stay verified in place so
@@ -414,15 +428,13 @@ export async function adoptDeployment(
           for (const root of archiveTreeRoots)
             await verifyTargetTree(directories[root], manifest.archiveId, placed);
           await verifyTargetKey(keyPath, placed);
-        } else {
-          await nothingHere();
+          cleanup = own;
+          await mkdir(work, { recursive: true, mode: 0o700 });
         }
-        cleanup = { work, treeStaging: [], createdAncestors: [] };
-        await mkdir(work, { recursive: true, mode: 0o700 });
         for (const root of archiveTreeRoots) {
           const made = await mkdir(directories[root], { recursive: true, mode: 0o700 });
-          if (made) cleanup.createdAncestors.push({ leaf: directories[root], firstCreated: made });
-          cleanup.treeStaging.push(trees[root]);
+          if (made) own.createdAncestors.push({ leaf: directories[root], firstCreated: made });
+          own.treeStaging.push(trees[root]);
         }
         return { databaseDumpPath: join(work, "database.dump"), trees };
       },
@@ -516,7 +528,10 @@ export async function adoptDeployment(
       await setPrivateDirectoryMode(join(directories[entry.root], ...entry.segments), entry.mode);
     }
     cleanup = undefined;
-    await rm(work, { recursive: true, force: true });
+    // Only what this code writes there, by name; the folder goes only once it is empty.
+    await clearPrivateStaging(work, []);
+    await rm(join(work, journalName), { force: true });
+    await rmdir(work).catch(() => undefined);
     return { manifest, adoption };
   } finally {
     if (cleanup) {

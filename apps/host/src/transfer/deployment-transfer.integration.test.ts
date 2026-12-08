@@ -46,6 +46,7 @@ import {
 } from "@opensteer/database/test-support/database";
 import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-support/store";
 import {
+  archiveTreeRoots,
   packArchive,
   sealArchive,
   unpackArchive,
@@ -1198,6 +1199,51 @@ it("refuses a live backup as a move, writing nothing", async () => {
     await destination.close();
   } finally {
     await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it("refuses a work folder it did not make on a fresh attempt, and deletes nothing in it", async () => {
+  for (const leftover of ["notes.txt", "database.dump"]) {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-work-")));
+    try {
+      const target = await emptyDatabase();
+      const destination = await computer("work", target.url, scratch);
+      const dump = join(scratch, "database.dump");
+      await writeFile(dump, "not read");
+      const trees = [];
+      for (const root of archiveTreeRoots) {
+        const directory = join(scratch, "trees", root);
+        await mkdir(directory, { recursive: true });
+        trees.push({ root, directory });
+      }
+      const manifest: ArchiveManifest = { ...plainManifest(), trees: [...archiveTreeRoots] };
+      const archivePath = join(scratch, "work.osarchive");
+      await packArchive(
+        { ...plainArchiveInput(dump, scratch), manifest, trees },
+        createWriteStream(archivePath, { flags: "wx" }),
+      );
+      // Another attempt's, or anyone's, folder where this attempt keeps its work.
+      const work = join(destination.config.dataDirectory, `.adoption-${manifest.archiveId}`);
+      await mkdir(work, { recursive: true });
+      await writeFile(join(work, leftover), "someone else's\n");
+      await writeFile(join(work, "placed.json"), "[]\n");
+      const error = await adoptDeployment(
+        destination.config,
+        { unauthenticatedPlain: createReadStream(archivePath) },
+        { kind: "change" },
+      ).catch((caught: unknown) => caught);
+      expect((error as Error).message).toBe(
+        `Opensteer didn't put ${work} there. Move it to another folder, then try again.`,
+      );
+      expect(await readFile(join(work, leftover), "utf8")).toBe("someone else's\n");
+      expect(await readFile(join(work, "placed.json"), "utf8")).toBe("[]\n");
+      // Nor named as started, so no later attempt resumes into it.
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);
+      expect(await databaseIsEmpty(target.database)).toBe(true);
+      await destination.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   }
 });
 

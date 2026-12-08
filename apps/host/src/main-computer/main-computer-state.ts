@@ -8,6 +8,7 @@ import {
   recordBackupCompleted,
   recordBackupRunning,
   recordClockWrong,
+  recordLeaseTaken,
   recordDeclinedCloudComputer,
   recordLeaseRenewed,
   recordSuperseded,
@@ -35,6 +36,8 @@ export interface MainComputerState {
   /** Clears the lease, so no clock can make it current again. */
   endLease(): Promise<void>;
   recordClockWrong(at: Date | null): Promise<void>;
+  /** A newer start of this same Opensteer holds the lease (`at`), or this Host asks anew (null). */
+  recordLeaseTaken(at: Date | null): Promise<void>;
   recordSuperseded(input: { readonly epoch: number; readonly at: Date }): Promise<void>;
   recordTransferCompleted(input: {
     readonly transferId: string;
@@ -70,6 +73,7 @@ export function databaseMainComputerState(database: Kysely<DatabaseSchema>): Mai
     recordLeaseRenewed: (input) => recordLeaseRenewed(database, input),
     endLease: () => endLease(database),
     recordClockWrong: (at) => recordClockWrong(database, at),
+    recordLeaseTaken: (at) => recordLeaseTaken(database, at),
     recordSuperseded: (input) => recordSuperseded(database, input),
     recordTransferCompleted: (input) => recordTransferCompleted(database, input),
     seal: (input) => sealMainComputer(database, input),
