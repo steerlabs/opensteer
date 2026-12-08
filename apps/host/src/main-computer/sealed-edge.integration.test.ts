@@ -1,4 +1,5 @@
-import { createId, type UserId } from "@opensteer/core";
+import { randomUUID } from "node:crypto";
+import type { UserId } from "@opensteer/core";
 import {
   beginAgentSession,
   ensureMainComputerRow,
@@ -57,7 +58,7 @@ it("refuses every route and RPC method while sealed unless it says why it may pa
         method: method as "GET",
         url: url.replace(/:[A-Za-z]+/gu, "x").replace("*", "x"),
         headers: { "content-type": "application/json" },
-        payload: method === "GET" || method === "OPTIONS" ? undefined : "{}",
+        ...(method === "GET" || method === "OPTIONS" ? {} : { payload: "{}" }),
       });
       const body = response.json() as Record<string, unknown>;
       const refusedAsMoving =
@@ -79,7 +80,7 @@ it("refuses every route and RPC method while sealed unless it says why it may pa
     await expect(
       beginAgentSession(store.database, {
         userId: host.ownerId as UserId,
-        agentConnectionId: createId("agentConnection"),
+        agentConnectionId: randomUUID(),
       }),
     ).rejects.toMatchObject({ reason: "home-waiting", retryable: true });
     await expect(
