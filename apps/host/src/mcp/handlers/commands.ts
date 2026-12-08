@@ -85,7 +85,6 @@ export class CommandTools {
     readonly database: Kysely<DatabaseSchema>;
     readonly registry: CommandRegistry;
     readonly requests: () => CommandRequestService | undefined;
-    readonly sessions?: unknown;
     readonly administration: AdministrationToolHandlers;
     readonly secretDigestKey: Buffer;
   }) {

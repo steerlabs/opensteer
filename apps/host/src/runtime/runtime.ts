@@ -4524,7 +4524,6 @@ export async function createHostRuntime(
         owner: () => ownerCommandRun,
       }),
       requests: () => commandRequestsForTools,
-      sessions: agentSessions,
       administration,
       secretDigestKey: commandSecretDigestKey,
     });
