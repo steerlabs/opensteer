@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { IntegrationServerIdSchema } from "@opensteer/integration-core";
 import { AppRuntimeSpecSchema } from "./apps.js";
-import { HostIntegrationsMcpOpenSchema, IntegrationsModuleEventSchema } from "./computer-apps.js";
+import {
+  HostIntegrationsMcpOpenSchema,
+  IntegrationsModuleEventSchema,
+  RunnerIntegrationsMcpClosedSchema,
+} from "./computer-apps.js";
 
 /**
  * Runners are not held to the Host API window: a Runner dials `/internal/v1/runners`, which the
@@ -32,6 +36,28 @@ describe("a 0.1.808 Runner and Agent Phone with a Home of this tree", () => {
       type: "runner.integrations.mcp.closed",
     };
     expect(IntegrationsModuleEventSchema.safeParse(released).error?.issues ?? []).toEqual([]);
+  });
+
+  it("sends an MCP session's close in a shape a 0.1.808 Home reads", () => {
+    // The reverse: a second Mac or Agent Phone on Beta attached to a Home still on Stable.
+    // 0.1.808's `RunnerIntegrationsMcpClosedSchema` is this strict object without `confirmed`
+    // (`git show desktop-v0.1.808:packages/protocol/src/computer-apps.ts`), and its Home closes the
+    // integrations stream on a frame it cannot parse, as this tree's does.
+    const releasedHomeReads = RunnerIntegrationsMcpClosedSchema.omit({ confirmed: true });
+    const sentByThisTree = RunnerIntegrationsMcpClosedSchema.parse({
+      bootId: "rbt_22222222-2222-4222-8222-222222222222",
+      connectionGeneration: 7,
+      connectionId: "rcn_99999999-9999-4999-8999-999999999999",
+      connectionLeaseId: "rls_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      runnerId: "rnr_33333333-3333-4333-8333-333333333333",
+      auxiliaryStreamId: "rax_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      module: "integrations",
+      confirmed: true,
+      error: { code: "unapproved", message: "An Android phone runs no MCP servers." },
+      sessionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      type: "runner.integrations.mcp.closed",
+    });
+    expect(releasedHomeReads.safeParse(sentByThisTree).error?.issues ?? []).toEqual([]);
   });
 
   it("opens an MCP server on a 0.1.808 Runner only with an ID that Runner reads", () => {
