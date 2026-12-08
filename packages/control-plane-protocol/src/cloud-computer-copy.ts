@@ -51,6 +51,8 @@ export const cloudComputerCopy = {
   "cloud.setup.link":
     "Opensteer couldn’t link this Cloud Computer to your account. Contact support.",
   "cloud.setup.timeout": "Your Cloud Computer took too long to set up. Contact support.",
+  "cloud.setup.opensteerElsewhere":
+    "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
   "cloud.ready.title": "Cloud Computer is ready",
   "cloud.ready.open": "Open it",
   "cloud.ready.start": "Start",
@@ -224,8 +226,17 @@ export function cloudComputerReasonSentence(
   return Object.hasOwn(cloudComputerCopy, id) ? cloudWords(id as CloudComputerCopyId) : null;
 }
 
+/**
+ * The claim error the Account records when the account's Opensteer keeps no lease, so it can
+ * neither move onto a new Cloud Computer nor have a second one listed beside it.
+ */
+export const cloudComputerOpensteerStaysError =
+  "The account's Opensteer keeps no lease and cannot move onto this Cloud Computer.";
+
 export function cloudComputerSetupIssue(details: string | null): string {
   switch (details) {
+    case cloudComputerOpensteerStaysError:
+      return cloudWords("cloud.setup.opensteerElsewhere");
     case "The Cloud Computer reported a different Home identity for this generation.":
       return cloudWords("cloud.setup.notVerified");
     case "The Cloud Computer DNS operation failed.":

@@ -19,6 +19,7 @@ import { purgeBackupObjects, type BackupPurgeStep } from "./backup-purge.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   hostOidcCallbackPath,
+  cloudComputerOpensteerStaysError,
   cloudComputerSetupIssue,
   cloudWords,
   type ManagedHomeClaimReceipt,
@@ -625,7 +626,7 @@ export class CloudComputerStore {
         owner && paid
           ? await tx
               .selectFrom("deployments")
-              .select("id")
+              .select(["id", "mainComputerKind"])
               .where("ownerAccountId", "=", accountId)
               .orderBy("id", "asc")
               .forKeyShare()
@@ -737,7 +738,7 @@ export class CloudComputerStore {
           !existing.deploymentId &&
           !existing.adoptDeploymentId &&
           owned &&
-          !this.#options.transfersAvailable
+          (!this.#options.transfersAvailable || !keepsLease(owned))
         ) {
           await refund();
           return;
@@ -769,7 +770,9 @@ export class CloudComputerStore {
         await releaseCheckoutTarget(tx, accountId, requestId);
         return;
       }
-      if (owned && !this.#options.transfersAvailable) {
+      // An Opensteer that keeps no lease (on the owner's own server) never moves: nothing proves
+      // it stopped. Refund rather than adopt it, as the checkout itself would have refused.
+      if (owned && (!this.#options.transfersAvailable || !keepsLease(owned))) {
         await refund();
         return;
       }
@@ -2606,7 +2609,13 @@ export class CloudComputerStore {
       const deploymentId = DeploymentIdSchema.parse(job.deploymentId);
       const matching = await tx
         .selectFrom("deployments")
-        .select(["id", "canonicalOrigin", "hostKeyFingerprint", "ownerAccountId"])
+        .select([
+          "id",
+          "canonicalOrigin",
+          "hostKeyFingerprint",
+          "ownerAccountId",
+          "mainComputerKind",
+        ])
         .where((eb) =>
           eb.or([eb("id", "=", deploymentId), eb("ownerAccountId", "=", job.accountId)]),
         )
@@ -2639,6 +2648,18 @@ export class CloudComputerStore {
             )
         )
           throw new ControlPlaneError("conflict", "This Home is already listed as another Home");
+      }
+      if (!listed && existingOther && !keepsLease(existingOther)) {
+        // The account's Opensteer keeps no lease (it runs on the owner's own server), so it is
+        // never moved onto this computer and no second one is listed beside it. The claim stops
+        // here with a reason the person sees; that Opensteer and its data stay as they are.
+        await tx
+          .updateTable("cloudComputers")
+          .where((eb) => claimFence(eb, job))
+          .where("bootstrapReceiptAt", "is", null)
+          .set({ claimError: cloudComputerOpensteerStaysError, claimNextAt: null, updatedAt: now })
+          .executeTakeFirst();
+        return;
       }
       if (!listed && !existingOther) {
         await tx
