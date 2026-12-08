@@ -21,3 +21,4 @@ export * from "./mock-cloud-computers.js";
 export * from "./mock-agent-work.js";
 export * from "./browser-sleep-fixtures.js";
 export * from "./mock-tool-step.js";
+export { mockElsewherePluginId, mockElsewhereRows, mockPhoneLayout } from "./mock-phone-layout.js";

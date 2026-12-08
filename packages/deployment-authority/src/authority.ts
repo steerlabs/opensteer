@@ -73,9 +73,12 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  *    as one version, sets plugin access to Off or All, answers a schedule's ask as a Request
  *    (plugins.schedule.answer is gone), gives plugin code Home calls as its own connection and a
  *    data change notice, and records who started each workflow run.
+ * 78 makes a phone interface a layout and its own screens: ui.publish { platform: "mobile" }
+ *    takes a folder with layout.json, ui.get answers the layout, runtimeVersions and the mobile
+ *    ui.update are gone, plugins.call takes readOnly and plugins.page.view a path.
  */
-export const hostApiVersion = 77;
-export const minimumHostApiVersion = 77;
+export const hostApiVersion = 78;
+export const minimumHostApiVersion = 78;
 /**
  * The interface epoch: each interface build records the one of the source it was made from, and
  * is served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A

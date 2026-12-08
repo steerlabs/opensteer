@@ -38,6 +38,12 @@ import {
 } from "@opensteer/protocol";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
 import { prepareAppHtml } from "@opensteer/shared/appFrame";
+import {
+  mockElsewherePage,
+  mockElsewherePlugin,
+  mockElsewherePluginId,
+  mockElsewhereRows,
+} from "./mock-phone-layout.js";
 import { z } from "zod";
 import { HostClientRequestError } from "../host/client.js";
 import {
@@ -1027,6 +1033,8 @@ export class MockPlugins {
     readonly onPluginRemoved?: (pluginId: string) => void;
     readonly scenario?: MockPluginScenario;
     readonly suggestions?: MockHostClientOptions["suggestions"];
+    /** Adds the plugin a mock phone layout reads ("Threads from elsewhere"). */
+    readonly elsewhere?: boolean;
   }) {
     this.#changed = options.changed;
     this.#accountLinked = options.accountLinked;
@@ -1066,6 +1074,7 @@ export class MockPlugins {
         hasPage: false,
       });
     }
+    if (options.elsewhere) this.plugins.push(mockElsewherePlugin());
     this.accounts = this.scenario === "empty" ? [] : [...seedAccounts];
     this.engine =
       this.scenario === "unavailable"
@@ -1222,8 +1231,9 @@ export class MockPlugins {
   }
 
   /** The page `plugins.page.view` opened for `pluginId`, as a `data:` URL. */
-  pageUrl(pluginId: string, theme: "light" | "dark"): string {
+  pageUrl(pluginId: string, theme: "light" | "dark", path?: string): string {
     const plugin = this.#plugin(pluginId);
+    if (plugin.id === mockElsewherePluginId) return mockElsewherePage(path, theme);
     if (plugin.sandbox === false) {
       const active = this.versions(plugin).find((entry) => entry.active);
       return this.programmableApps.viewUrl(
@@ -1728,17 +1738,58 @@ export class MockPlugins {
     const filterScope = (filter?: PluginsInstalledFilter) =>
       `installed:${JSON.stringify([filter?.hasPage, filter?.query?.trim().toLocaleLowerCase(), filter?.pluginId])}`;
     return {
-      "plugins.call": async ({ pluginId, version, tool, input }) => {
-        const plugin = pluginId === mockSuggestionsPluginId ? this.find(pluginId) : undefined;
+      "plugins.call": async ({ pluginId, version, tool, input, readOnly }) => {
+        const plugin = this.find(pluginId);
+        const run =
+          pluginId === mockSuggestionsPluginId
+            ? this.#suggestions
+            : pluginId === mockElsewherePluginId
+              ? (name: string) =>
+                  rpcSuccess({
+                    version: 1,
+                    result:
+                      name === "listThreads"
+                        ? { status: "completed", value: z.json().parse(mockElsewhereRows()) }
+                        : { status: "completed", value: {} },
+                  })
+              : undefined;
+        // As the Home: a section's read of an Off plugin says so.
+        if (readOnly && plugin?.access === "off")
+          return rpcSuccess({
+            version: 1,
+            result: {
+              status: "refused",
+              code: "plugin_off",
+              reason: "This plugin is off, so its tool was not called.",
+            },
+          });
         if (
-          !this.#suggestions ||
+          !run ||
           !plugin ||
           plugin.access === "off" ||
           plugin.activeVersion === null ||
           (version !== undefined && version !== 1)
         )
-          throw refusal("not_found", "That item is unavailable.");
-        return this.#suggestions(tool, input);
+          // As the Home answers: the refusal's code, not a mock failure.
+          return {
+            ok: false as const,
+            error: {
+              code: "not_found" as const,
+              message: "That item is unavailable.",
+              retryable: false,
+            },
+          };
+        const declared = plugin.tools.find(({ name }) => name === tool);
+        if (readOnly && declared && !declared.readOnly)
+          return rpcSuccess({
+            version: 1,
+            result: {
+              status: "refused",
+              code: "not_read_only",
+              reason: `${tool} is not a read tool, so it was not called.`,
+            },
+          });
+        return run(tool, input);
       },
       "plugins.page.view": async ({ pluginId }) => {
         const plugin = this.find(pluginId);

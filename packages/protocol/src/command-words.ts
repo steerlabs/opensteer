@@ -43,7 +43,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "viewer.timeZone.update": "Change the time zone",
   "ui.publish": "Publish an interface build",
   "ui.activate": "Switch the active interface",
-  "ui.update": "Update the interface to this Home",
+  "ui.update": "Update the web interface to this Home",
   "viewer.quietTasks.update": "Change quiet days for tasks",
   "viewer.name.update": "Change your name",
   "settings.idleCompaction.set": "Change idle compaction for Claude",

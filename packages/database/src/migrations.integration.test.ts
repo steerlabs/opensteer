@@ -38,6 +38,7 @@ import {
   personalCurrentStateMigrationName,
   uiBuildConnectionsMigrationName,
   uiUpdatesMigrationName,
+  phoneLayoutsMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -1517,6 +1518,55 @@ describe("fresh personal/team lineage", () => {
       expect(upgradedSchema).toEqual(await publicSchema());
     },
   );
+  it("retires phone builds and their updates, and leaves web builds and updates as they were", async () => {
+    await migrateToLatest(database, migrationsBefore(phoneLayoutsMigrationName));
+    // A Home that published an Expo export for the phone, and had an update of each platform.
+    await sql`
+      insert into ui_builds (build_id, platform, created_at, host_api_version, files, size_bytes, author,
+        runtime_versions, active, epoch)
+      values
+        ('uib_web', 'web', now(), 77, '[]'::jsonb, 0, '{"kind":"person"}'::jsonb, null, true, 1),
+        ('uib_phone', 'mobile', now(), 77, '[]'::jsonb, 0, '{"kind":"person"}'::jsonb,
+          '["exposdk:55.0.0"]'::jsonb, true, 1);
+      insert into ui_updates (id, platform, cause, build_id, created_at)
+      values
+        ('uiu_web', 'web', '{"kind":"source"}'::jsonb, 'uib_web', now()),
+        ('uiu_phone', 'mobile', '{"kind":"runtime"}'::jsonb, 'uib_phone', now());
+    `.execute(database);
+    await migrateToLatest(database);
+    expect(
+      (
+        await sql<{
+          buildId: string;
+          active: boolean;
+          layout: unknown;
+          screens: unknown;
+        }>`select build_id, active, layout, screens from ui_builds`.execute(database)
+      ).rows,
+    ).toEqual([{ buildId: "uib_web", active: true, layout: null, screens: null }]);
+    expect((await sql<{ id: string }>`select id from ui_updates`.execute(database)).rows).toEqual([
+      { id: "uiu_web" },
+    ]);
+    expect(
+      (
+        await sql<{ name: string }>`
+          select column_name as name from information_schema.columns
+          where table_schema = 'public' and table_name = 'ui_builds' and column_name = 'runtime_versions'
+        `.execute(database)
+      ).rows,
+    ).toEqual([]);
+    // Only web has updates now, and a phone build is a layout.
+    await expect(
+      sql`insert into ui_updates (id, platform, build_id, created_at)
+        values ('uiu_new', 'mobile', 'uib_web', now())`.execute(database),
+    ).rejects.toThrow(/ui_updates_platform_check/);
+    await expect(
+      sql`insert into ui_builds (build_id, platform, created_at, host_api_version, files, size_bytes, author, epoch)
+        values ('uib_bare', 'mobile', now(), 78, '[]'::jsonb, 0, '{"kind":"person"}'::jsonb, 1)`.execute(
+        database,
+      ),
+    ).rejects.toThrow(/ui_builds_layout_platform/);
+  });
   it("upgrades a thin database that already ran the server admission migration", async () => {
     // `thin/r4-fix-servers` (5e21c765b) registers thin's history and 0158 with none of main's
     // five: a Home run from that commit holds exactly this ledger.

@@ -1,23 +1,27 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   appBundleMaxBytes,
+  appBundleMaxFiles,
+  appFolderSegments,
   OpensteerError,
   raisedBeforeEffect,
   type ThreadId,
+  type UserId,
 } from "@opensteer/core";
 import {
   administrationCommand,
   holdStandingConnections,
   personalDeploymentOwner,
+  PluginStore,
   replayAdministrationCommand,
   requirePersonalOwner,
   subjectAgentConnectionId,
   type AuthoritySubject,
   type CommandIdentity,
   type DatabaseSchema,
+  type PluginStaticPages,
   type UiUpdateCause,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -27,6 +31,11 @@ import {
   minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
 import {
+  PhoneLayoutSchema,
+  phoneLayoutFile,
+  phoneLayoutMaxBytes,
+  phoneLayoutVersions,
+  phoneScreensAppId,
   UiBuildFileSchema,
   UiBuildIdSchema,
   UiBuildStampSchema,
@@ -34,6 +43,7 @@ import {
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   uiBuildStampPath,
+  type PhoneLayout,
   type UiBuild,
   type UiBuildFile,
   type UiBuildManifest,
@@ -45,18 +55,14 @@ import { forEachBoundedResponseChunk } from "@opensteer/shared/boundedJson";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
 import { sql, type Kysely, type Selectable } from "kysely";
-import {
-  mobileExportProblem,
-  type ActiveMobileUiBuild,
-  type MobileUiBuildSource,
-} from "./expo-updates.js";
+import { z } from "zod";
 import { staticBundleFiles } from "../threads/static-bundle-files.js";
 import type { Actor } from "../commands/actor.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { staticContentType } from "../server/static-distribution.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
-import { PhoneRuntimes } from "./phone-runtimes.js";
 import { hostSourceRevision } from "./source-revision.js";
+import type { PagesPart } from "../plugins/parts/pages-part.js";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 import {
   behind,
@@ -92,8 +98,6 @@ const retainedBuilds = 10;
 const stagingStepMs = 60_000;
 const stagingTimeoutMs = (sizeBytes: number) =>
   stagingStepMs * Math.max(1, Math.ceil(sizeBytes / appBundleMaxBytes));
-/** What `expo export` writes beside the bundles, and the app config the agent exports with it. */
-const mobileExportFiles = ["metadata.json", "expoConfig.json"];
 const invalid = (message: string) => new OpensteerError({ code: "bad_request", message });
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -118,8 +122,14 @@ export class UiBuildService {
   readonly #staging = new Set<string>();
   #manifests = new Map<string, StoredManifest>();
   #web: Promise<{ active: WebBuild | null; kept: WebBuild[] }> | undefined;
-  #mobile: Promise<ActiveMobileUiBuild | null> | undefined;
-  readonly #phones: PhoneRuntimes;
+  /** The active phone interface's screens, while it has any: what its page origin serves. */
+  #screens:
+    Promise<{ readonly appId: string; readonly stored: PluginStaticPages } | null> | undefined;
+  /** The screens' page id last served, so it is revoked the moment another build is active. */
+  #served: string | null = null;
+  readonly #revocations = new Set<(appId: string) => void>();
+  readonly #pages: Pick<PagesPart, "prepare">;
+  readonly #appAddresses: boolean;
   readonly #release: UiRelease;
   readonly #startTask: StartUiUpdateTask | undefined;
   readonly #updates: DeadlineDrain;
@@ -130,6 +140,13 @@ export class UiBuildService {
     database: Kysely<DatabaseSchema>;
     dataDirectory: string;
     files: Pick<AgentHomeFiles, "list" | "download">;
+    /** Where a phone interface's screens are stored: the plugin pages' own static store. */
+    pages: Pick<PagesPart, "prepare">;
+    /**
+     * Whether this Home serves pages at an address of their own. Without one, a page can't open
+     * and a phone interface can't have screens.
+     */
+    appAddresses?: boolean;
     /** Starts an update's task; without it, updates are recorded and wait. */
     startTask?: StartUiUpdateTask;
     onError?: (error: unknown) => void;
@@ -139,6 +156,8 @@ export class UiBuildService {
     this.#database = options.database;
     this.#directory = join(options.dataDirectory, "ui-builds");
     this.#files = options.files;
+    this.#pages = options.pages;
+    this.#appAddresses = options.appAddresses ?? true;
     this.#release = options.release ?? {
       hostApiVersion,
       minimumHostApiVersion,
@@ -146,7 +165,6 @@ export class UiBuildService {
       sourceRevision: hostSourceRevision(),
     };
     this.#startTask = options.startTask;
-    this.#phones = new PhoneRuntimes(this.#directory);
     const onError = options.onError ?? ((error) => console.warn("Interface update failed", error));
     this.#updates = new DeadlineDrain({
       drain: async () => ((await this.#reconcileUpdates(onError)) ? retryWithBackoff : null),
@@ -176,12 +194,16 @@ export class UiBuildService {
     for (const row of rows) {
       const build = this.#view(row);
       platforms[row.platform].builds.push(build);
-      if (row.active) platforms[row.platform].active = build;
+      if (!row.active) continue;
+      platforms[row.platform].active = build;
+      // What the phone draws: the active layout, while it is one this Home reads.
+      if (row.layout && build.compatible) {
+        platforms.mobile.layout = row.layout;
+        if (row.screens) platforms.mobile.screens = true;
+      }
     }
     for (const task of tasks.toReversed())
       if (task.threadId) platforms[task.platform].updateTaskId = task.threadId;
-    const phones = await this.#phones.read();
-    if (phones.ios || phones.android) platforms.mobile.phoneRuntimeVersions = phones;
     return {
       sourceRevision: this.#release.sourceRevision,
       hostApiVersion: this.#release.hostApiVersion,
@@ -242,43 +264,6 @@ export class UiBuildService {
     return join(this.#directory, sha256);
   }
 
-  /**
-   * What the phone's updater serves: the active mobile build while this Home accepts it. The
-   * update routes admit only the owner before asking.
-   */
-  mobileUpdates(): MobileUiBuildSource {
-    return {
-      // Read once per activation, as `web()` is: a phone asks for a manifest and every asset.
-      active: () => {
-        this.#mobile ??= this.#database
-          .selectFrom("uiBuilds")
-          .select(["buildId", "createdAt", "runtimeVersions", "files", "hostApiVersion", "epoch"])
-          .where("platform", "=", "mobile")
-          .where("active", "=", true)
-          .executeTakeFirst()
-          .then((row) => {
-            if (!row || !served(row, this.#release)) return null;
-            const { ios, android } = row.runtimeVersions ?? {};
-            return {
-              buildId: row.buildId,
-              createdAt: row.createdAt.toISOString(),
-              runtimeVersions: { ...(ios ? { ios } : {}), ...(android ? { android } : {}) },
-              files: new Map(row.files.map((file) => [file.path, file])),
-            };
-          })
-          .catch((error: unknown) => {
-            this.#mobile = undefined;
-            throw error;
-          });
-        return this.#mobile;
-      },
-      open: (file) => createReadStream(this.blobPath(file.sha256)),
-      // What phones run is one of the facts the Home updates an interface for: look again.
-      sawRuntime: (platform, runtimeVersion) =>
-        void this.#phones.saw(platform, runtimeVersion).then(() => this.#updates.wake()),
-    };
-  }
-
   async command(
     actor: Actor,
     command: UiCommand,
@@ -327,14 +312,15 @@ export class UiBuildService {
     identity: CommandIdentity,
   ) {
     let carried: string[] | null = null;
-    // Only a Run can work on an update: anyone else's command is admitted as it was.
-    if (subject?.kind !== "binding" || !subject.bindingId.startsWith("run:"))
+    // Only a Run can work on an update, and only a web build has one: anything else is admitted
+    // as it was.
+    if (platform !== "web" || subject?.kind !== "binding" || !subject.bindingId.startsWith("run:"))
       return { held: () => null, admit: identity };
     const admit: CommandIdentity = {
       ...identity,
       admit: async (tx) => {
         carried = null;
-        const update = await lineageUpdate(tx, subject, platform);
+        const update = await lineageUpdate(tx, subject);
         if (update) {
           const replaced = await tx
             .selectFrom("uiBuilds")
@@ -397,7 +383,9 @@ export class UiBuildService {
       if (row === undefined) throw notFound();
       if (row && !served(row, this.#release))
         throw invalid(
-          "That build was made for an interface epoch or Opensteer API this Home does not serve. Rebuild it with the repository's own build and publish it again.",
+          platform === "mobile"
+            ? `That layout has a version this Home does not read (it reads ${phoneLayoutVersions.join(", ")}). Write it again and publish it.`
+            : "That build was made for an interface epoch or Opensteer API this Home does not serve. Rebuild it with the repository's own build and publish it again.",
         );
       await this.#setActive(tx, platform, buildId, own);
       // An update that makes a kept build active keeps every connection behind the one it replaces.
@@ -434,11 +422,13 @@ export class UiBuildService {
     const staged = new Map<string, string>();
     const created: string[] = [];
     try {
-      const row = await this.#stage(command, author(actor), { staged, created }, signal).catch(
-        (error: unknown) => {
-          throw raisedBeforeEffect(error instanceof Error ? error : new Error(String(error)));
-        },
-      );
+      const staging =
+        command.platform === "mobile"
+          ? this.#stageLayout(actor.userId, command, author(actor), signal)
+          : this.#stage(command, author(actor), { staged, created }, signal);
+      const row = await staging.catch((error: unknown) => {
+        throw raisedBeforeEffect(error instanceof Error ? error : new Error(String(error)));
+      });
       // A build is served only as what it was made from: an earlier dist published again is not.
       const release = this.#release;
       if (command.activate !== false && !served(row, release))
@@ -449,11 +439,14 @@ export class UiBuildService {
         );
       return await this.#mutations.run(async () => {
         try {
-          for (const [partial, sha256] of staged) {
-            await rename(partial, this.blobPath(sha256));
-            staged.delete(partial);
+          // A layout stages no files, so it has no blob to move.
+          if (staged.size > 0) {
+            for (const [partial, sha256] of staged) {
+              await rename(partial, this.blobPath(sha256));
+              staged.delete(partial);
+            }
+            await syncDirectory(this.#directory);
           }
-          await syncDirectory(this.#directory);
           const result = await this.#commit(identity, async (tx) => {
             await requirePersonalOwner(tx, actor.userId);
             const { own, carried } = await connection(tx);
@@ -463,6 +456,9 @@ export class UiBuildService {
               .values({
                 ...row,
                 files: sql<UiBuildFile[]>`${JSON.stringify(row.files)}::jsonb`,
+                layout: row.layout && sql<PhoneLayout>`${JSON.stringify(row.layout)}::jsonb`,
+                screens:
+                  row.screens && sql<PluginStaticPages>`${JSON.stringify(row.screens)}::jsonb`,
                 publisherConnectionId: own,
                 carriedConnectionIds: carried ?? [],
               })
@@ -486,13 +482,13 @@ export class UiBuildService {
   }
 
   /**
-   * `ui.update`: an update of the platform's active build, started now. While an update of that
+   * `ui.update`: an update of the active web build, started now. While an update of that
    * build is still at work (its task running or asking, or waiting to start), that task is the
    * answer. Whoever asks, the update is the Home's work: the build it publishes keeps only the
    * connections behind the one it replaces.
    */
   async #requestUpdate(actor: Actor, command: Command<"ui.update">, identity: CommandIdentity) {
-    const { platform } = command;
+    const platform = "web" as const;
     const { updateId } = await this.#commit(identity, async (tx) => {
       await requirePersonalOwner(tx, actor.userId);
       await this.#lockPlatform(tx, platform);
@@ -558,10 +554,10 @@ export class UiBuildService {
   }
 
   /**
-   * The one rule, read from state: records the update each platform's active build needs now (a
-   * new epoch, a Host API minimum past it, phones on another runtime) and starts every recorded
-   * update with no task and no refusal. It runs at startup, when a phone reports, when a build is
-   * activated, and when what a waiting update needs arrives. True owes a retry.
+   * The one rule, read from state: records the update the active web build needs now (a new
+   * epoch, a Host API minimum past it) and starts every recorded update with no task and no
+   * refusal. It runs at startup, when a build is activated, and when what a waiting update needs
+   * arrives. True owes a retry.
    */
   async #reconcileUpdates(onError: (error: unknown) => void): Promise<boolean> {
     // A Home serving only the standard interface, with no update waiting, has nothing to do.
@@ -579,16 +575,14 @@ export class UiBuildService {
       .limit(1)
       .executeTakeFirst();
     if (!work) return false;
-    const phones = await this.#phones.read();
-    for (const platform of ["web", "mobile"] as const)
-      await this.#mutations.run(() =>
-        commitPersonalMutation(this.#database, async (tx) => {
-          await this.#lockPlatform(tx, platform);
-          const active = await this.#activeRow(tx, platform);
-          const cause = active ? updateCause(active, this.#release, phones) : null;
-          if (active && cause) await this.#recordUpdate(tx, active, cause);
-        }),
-      );
+    await this.#mutations.run(() =>
+      commitPersonalMutation(this.#database, async (tx) => {
+        await this.#lockPlatform(tx, "web");
+        const active = await this.#activeRow(tx, "web");
+        const cause = active ? updateCause(active, this.#release) : null;
+        if (active && cause) await this.#recordUpdate(tx, active, cause);
+      }),
+    );
     const pending = await this.#database
       .selectFrom("uiUpdates")
       .selectAll()
@@ -625,7 +619,7 @@ export class UiBuildService {
       .insertInto("uiUpdates")
       .values({
         id,
-        platform: active.platform,
+        platform: "web",
         cause: cause && sql<UiUpdateCause>`${JSON.stringify(cause)}::jsonb`,
         buildId: active.buildId,
         threadId: null,
@@ -664,9 +658,8 @@ export class UiBuildService {
       threadId = await this.#startTask({
         ownerId: owner,
         updateId: update.id,
-        title: updateTaskTitle(update.platform),
+        title: updateTaskTitle,
         message: updateTaskMessage({
-          platform: update.platform,
           cause: update.cause,
           build,
           release: this.#release,
@@ -711,11 +704,10 @@ export class UiBuildService {
       createdAt: row.createdAt.toISOString(),
       hostApiVersion: row.hostApiVersion,
       compatible: served(row, this.#release),
-      behind: behind(row, this.#release),
+      ...(row.platform === "web" ? { behind: behind(row, this.#release) } : {}),
       fileCount: row.files.length,
       sizeBytes: row.sizeBytes,
       author: row.author,
-      ...(row.runtimeVersions ? { runtimeVersions: row.runtimeVersions } : {}),
     };
   }
 
@@ -742,9 +734,59 @@ export class UiBuildService {
     this.#invalidate();
   }
 
+  /**
+   * The active phone interface's screens, when `appId` is theirs: what the plugin page gateway
+   * serves at that origin. Any other build's, including one active before, is no page at all.
+   */
+  async screens(appId: string): Promise<PluginStaticPages | null> {
+    const screens = await this.#activeScreens();
+    return screens?.appId === appId ? screens.stored : null;
+  }
+
+  /**
+   * Calls `listener` with the screens' page id when they stop being served: another build is
+   * active, the standard interface is, or a Disconnect put the one before back.
+   */
+  onScreensRevoked(listener: (appId: string) => void): () => void {
+    this.#revocations.add(listener);
+    return () => this.#revocations.delete(listener);
+  }
+
+  #activeScreens() {
+    this.#screens ??= this.#database
+      .selectFrom("uiBuilds")
+      .select(["buildId", "layout", "screens", "platform", "epoch", "hostApiVersion"])
+      .where("platform", "=", "mobile")
+      .where("active", "=", true)
+      .executeTakeFirst()
+      .then((row) => {
+        const screens =
+          row?.screens && served(row, this.#release)
+            ? { appId: phoneScreensAppId(row.buildId), stored: row.screens }
+            : null;
+        this.#served = screens?.appId ?? null;
+        return screens;
+      });
+    const claimed = this.#screens;
+    return claimed.catch((error: unknown) => {
+      if (this.#screens === claimed) this.#screens = undefined;
+      throw error;
+    });
+  }
+
   #invalidate() {
+    this.#screens = undefined;
+    const before = this.#served;
+    if (before)
+      void this.#activeScreens().then(
+        (now) => {
+          if (now?.appId === before) return;
+          for (const listener of this.#revocations) listener(before);
+        },
+        // Unread, nothing is served: every request reads again and is refused if it is not current.
+        () => undefined,
+      );
     this.#web = undefined;
-    this.#mobile = undefined;
     this.#manifests = new Map();
   }
 
@@ -766,10 +808,7 @@ export class UiBuildService {
   ): Promise<StagedBuild> {
     const within = (ms: number) =>
       caller ? AbortSignal.any([caller, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
-    const { platform } = command;
-    const runtimeVersions = platform === "mobile" ? command.runtimeVersions : undefined;
-    if (platform === "mobile" && !runtimeVersions)
-      throw invalid("Name at least one mobile runtime version");
+    const platform = "web";
 
     const files = await staticBundleFiles(this.#files, command.path, {
       signal: within(stagingStepMs),
@@ -790,9 +829,8 @@ export class UiBuildService {
       throw invalid(
         `Interface build must contain ${uiBuildStampPath} at its root: build it with the repository's own build, which writes it, and publish the build as it is.`,
       );
-    for (const required of platform === "web" ? ["index.html"] : mobileExportFiles)
-      if (!paths.has(required))
-        throw invalid(`Interface build must contain ${required} at its root`);
+    if (!paths.has("index.html"))
+      throw invalid("Interface build must contain index.html at its root");
     const sizeBytes = files.reduce((total, file) => total + file.sizeBytes, 0);
     if (sizeBytes > uiBuildMaximumBytes)
       throw invalid("Interface build exceeds the 256 MiB total limit");
@@ -800,9 +838,7 @@ export class UiBuildService {
 
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const manifest: UiBuildFile[] = [];
-    // The files the Home reads, by path: the build's stamp, and for mobile what `expo export` wrote.
-    const read = [uiBuildStampPath, ...(runtimeVersions ? mobileExportFiles : [])];
-    const exported = new Map<string, string>();
+    let stampFile: string | undefined;
     // Pipeline a few transfers through the Runner, waiting for them before pruning any blobs.
     for (let offset = 0; offset < files.length; offset += 8) {
       const batch = await Promise.allSettled(
@@ -811,20 +847,12 @@ export class UiBuildService {
       for (const result of batch) {
         if (result.status === "rejected") throw result.reason;
         manifest.push(result.value.file);
-        if (read.includes(result.value.file.path))
-          exported.set(result.value.file.path, result.value.partial);
+        if (result.value.file.path === uiBuildStampPath) stampFile = result.value.partial;
       }
     }
 
-    if (runtimeVersions) {
-      const [metadata, expoConfig] = await Promise.all(
-        mobileExportFiles.map((path) => readJson(exported.get(path)!)),
-      );
-      const problem = mobileExportProblem({ metadata, expoConfig }, paths, runtimeVersions);
-      if (problem) throw invalid(problem);
-    }
     // What it was made from, as its stamp says.
-    const stamp = UiBuildStampSchema.safeParse(await readJson(exported.get(uiBuildStampPath)!));
+    const stamp = UiBuildStampSchema.safeParse(await readJson(stampFile!));
     if (!stamp.success)
       throw invalid(
         `${uiBuildStampPath} does not say what the build was made from: build it again with the repository's own build`,
@@ -840,7 +868,130 @@ export class UiBuildService {
       files: manifest,
       sizeBytes,
       author,
-      runtimeVersions: runtimeVersions ?? null,
+      layout: null,
+      screens: null,
+    };
+  }
+
+  /**
+   * A phone interface: a folder in Agent home holding `layout.json`, read whole, checked against
+   * the layout schema and kept on the build's row, and, when the folder has `index.html`, the
+   * interface's own web screens: every file in it, stored as a plugin's static page is, under the
+   * same bounds. Each plugin the layout names must be one of the owner's. Every refusal says what
+   * to change.
+   */
+  async #stageLayout(
+    owner: UserId,
+    command: Command<"ui.publish">,
+    author: UiBuild["author"],
+    caller: AbortSignal | undefined,
+  ): Promise<StagedBuild> {
+    const signal = caller
+      ? AbortSignal.any([caller, AbortSignal.timeout(stagingStepMs)])
+      : AbortSignal.timeout(stagingStepMs);
+    let folder: string;
+    try {
+      folder = appFolderSegments(command.path).join("/");
+    } catch {
+      folder = "";
+    }
+    if (!folder || command.path.toLowerCase().endsWith(".json"))
+      throw invalid(
+        `Name the interface's folder in Agent home, such as ui/phone: it holds ${phoneLayoutFile} and any screens.`,
+      );
+    const missing = () =>
+      invalid(
+        `No ${phoneLayoutFile} is in ${command.path} in Agent home. Write the layout there and publish the folder.`,
+      );
+    let folders = false;
+    const top = await staticBundleFiles(this.#files, folder, {
+      signal,
+      maximumFiles: appBundleMaxFiles,
+      maximumDepth: 0,
+      include: (entry) => {
+        if (entry.kind === "directory") folders = true;
+        return entry.kind === "file";
+      },
+    }).catch((error: unknown) => {
+      throw error instanceof OpensteerError && error.code === "bad_request" ? missing() : error;
+    });
+    const file = top.find(({ relPath }) => relPath === phoneLayoutFile);
+    if (!file) throw missing();
+    if (file.sizeBytes > phoneLayoutMaxBytes)
+      throw invalid(
+        `${phoneLayoutFile} is ${Math.ceil(file.sizeBytes / 1_024)} KiB; a layout is at most ${phoneLayoutMaxBytes / 1_024} KiB. Leave out what the phone doesn't draw.`,
+      );
+    const response = await this.#files.download(file.key, signal, "ui-build", file.revision);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw missing();
+    }
+    const chunks: Uint8Array[] = [];
+    await forEachBoundedResponseChunk(
+      response,
+      {
+        maximumBytes: file.sizeBytes,
+        signal,
+        sizeError: () => invalid(`${phoneLayoutFile} changed while publishing. Publish it again.`),
+      },
+      (chunk) => void chunks.push(chunk),
+    );
+    const text = Buffer.concat(chunks).toString("utf8");
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch (error) {
+      throw invalid(`${phoneLayoutFile} is not JSON: ${(error as Error).message}`);
+    }
+    const version = (value as { version?: unknown } | null)?.version;
+    if (typeof version === "number" && !phoneLayoutVersions.includes(version))
+      throw invalid(
+        `This Home reads layout version ${phoneLayoutVersions.join(", ")}, and the layout says ${version}.`,
+      );
+    const parsed = PhoneLayoutSchema.safeParse(value);
+    if (!parsed.success)
+      throw invalid(
+        `The layout is not valid. ${z.prettifyError(parsed.error).slice(0, 1_500)}\nThe layout and its rows are described in references/customize-mobile.md of opensteer:tasks.`,
+      );
+    const plugins = new PluginStore(this.#database);
+    for (const pluginId of new Set(parsed.data.sidebar.map(({ rows }) => rows.plugin)))
+      if (!(await plugins.get(owner, pluginId)))
+        throw invalid(
+          `No plugin ${pluginId} is on this Home. Name an installed plugin's id (plugins list shows each).`,
+        );
+    // The interface's own screens: the whole folder, served from its index.html.
+    const others = folders || top.some(({ relPath }) => relPath !== phoneLayoutFile);
+    if (others && !top.some(({ relPath }) => relPath === "index.html"))
+      throw invalid(
+        `The interface's screens need index.html at the root of ${command.path}: it answers every screen path without a file of its own.`,
+      );
+    const opening = parsed.data.sidebar.find(({ open }) => open);
+    if (opening && !others)
+      throw invalid(
+        `Section ${opening.id} opens screen ${opening.open!.screen}, and ${command.path} has no screens. Add index.html (and the files it loads) beside ${phoneLayoutFile}, or leave out the section's open.`,
+      );
+    if (others && !this.#appAddresses)
+      throw invalid(
+        `This Home has no separate address for pages, so a phone interface here can't have screens. Publish ${phoneLayoutFile} alone in its folder: its sections still show, and a row opens a task or a link.`,
+      );
+    const screens = others
+      ? await this.#pages.prepare({ path: folder, static: true }, caller)
+      : null;
+    const release = this.#release;
+    return {
+      buildId: `uib_${randomUUID()}`,
+      active: false,
+      platform: "mobile",
+      createdAt: new Date(),
+      // A layout depends on no source: it records this Home's, which nothing reads back.
+      hostApiVersion: release.hostApiVersion,
+      epoch: release.interfaceEpoch,
+      sourceRevision: null,
+      files: [],
+      sizeBytes: Buffer.byteLength(text) + (screens?.sizeBytes ?? 0),
+      author,
+      layout: parsed.data,
+      screens,
     };
   }
 

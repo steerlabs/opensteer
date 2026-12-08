@@ -197,13 +197,7 @@ import {
 } from "@opensteer/triggers/models";
 import { AutomationSecretMapSchema, AutomationSecretNameSchema } from "@opensteer/triggers/script";
 import { z } from "zod";
-import {
-  UiBuildIdSchema,
-  UiBuildSchema,
-  UiPlatformSchema,
-  UiRuntimeVersionsSchema,
-  UiStateSchema,
-} from "./ui-builds.js";
+import { UiBuildIdSchema, UiBuildSchema, UiPlatformSchema, UiStateSchema } from "./ui-builds.js";
 import { ReferenceResolveInputSchema, ReferenceResolveResultSchema } from "./references.js";
 import { AgentPhoneHostTargetViewSchema } from "./android-phone.js";
 import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
@@ -677,30 +671,31 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     policy: IdleCompactionPolicySchema,
   }),
-  z
-    .strictObject({
-      type: z.literal("ui.publish"),
-      idempotencyKey: idempotencyKeySchema,
-      platform: UiPlatformSchema,
-      path: z.string().min(1).max(4_096).describe("Build folder relative to Agent home"),
-      activate: z.boolean().optional().describe("Activate the published build (defaults to true)"),
-      runtimeVersions: UiRuntimeVersionsSchema.optional().describe("Required for mobile"),
-    })
-    .refine((build) => build.platform !== "mobile" || build.runtimeVersions !== undefined, {
-      path: ["runtimeVersions"],
-      message: "Name at least one mobile runtime version",
-    }),
+  z.strictObject({
+    type: z.literal("ui.publish"),
+    idempotencyKey: idempotencyKeySchema,
+    platform: UiPlatformSchema,
+    path: z
+      .string()
+      .min(1)
+      .max(4_096)
+      .describe(
+        "Web: build folder; mobile: a folder holding layout.json and its screens. Relative to Agent home",
+      ),
+    activate: z.boolean().optional().describe("Activate the published build (defaults to true)"),
+  }),
   z.strictObject({
     type: z.literal("ui.activate"),
     idempotencyKey: idempotencyKeySchema,
     platform: UiPlatformSchema,
     buildId: UiBuildIdSchema.nullable().describe("Use null for the standard interface"),
   }),
-  // Starts a task that rebuilds the active interface on this Home's source and publishes it.
+  // Starts a task that rebuilds the active web interface on this Home's source and publishes it.
+  // A phone layout depends on no source, so it has no update.
   z.strictObject({
     type: z.literal("ui.update"),
     idempotencyKey: idempotencyKeySchema,
-    platform: UiPlatformSchema,
+    platform: z.literal("web"),
   }),
   // How many untouched days move the reader's tasks to Done. Needs `quiet-tasks-v1`.
   z.strictObject({
@@ -1455,7 +1450,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     platform: UiPlatformSchema,
     active: UiBuildSchema.nullable(),
   }),
-  z.object({ type: z.literal("ui.update"), platform: UiPlatformSchema, taskId: ThreadIdSchema }),
+  z.object({ type: z.literal("ui.update"), platform: z.literal("web"), taskId: ThreadIdSchema }),
   z.object({ quietTaskDays: QuietTaskDaysSchema, type: z.literal("viewer.quietTasks.update") }),
   // `applied` is false when the Account already had a newer name, which `profile` then shows.
   z.object({

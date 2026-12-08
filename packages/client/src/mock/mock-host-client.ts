@@ -170,6 +170,8 @@ import {
   mockSuggestionsPluginId,
 } from "./mock-plugins.js";
 import { MockSettingsFixtures } from "./settings-fixtures.js";
+import { MockPhoneInterface, mockElsewhereScreen, mockPhoneLayout } from "./mock-phone-layout.js";
+import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PasswordSignInCard } from "@opensteer/protocol";
 import { BrowserCursorStore } from "../host/browser-cursor.js";
 import {
@@ -1910,6 +1912,11 @@ export interface MockHostClientOptions {
     readonly setup?: HomeSetupState;
     readonly items?: readonly HomeSuggestion[];
   };
+  /**
+   * `elsewhere`: the Home holds a phone layout with one sidebar section, read from a
+   * "Threads from elsewhere" plugin whose page opens each thread (`mock-phone-layout.ts`).
+   */
+  readonly phoneLayout?: "elsewhere";
 
   agentPlugins?: { id: string; name: string }[];
   memoryPasses?: "active" | "off" | "waiting-for-model";
@@ -2184,8 +2191,14 @@ function mockItemsPage(
 
 function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): HostApiHandlers {
   let referenceFailurePending = failureId !== undefined;
+  const pluginReads = client.enginePlugins.reads();
   const handlers: Partial<HostApiHandlers> = {
-    ...client.enginePlugins.reads(),
+    ...pluginReads,
+    // The phone interface's screens open as a page of their own, as on a Home.
+    "plugins.page.view": async (input, context) =>
+      client.phoneInterface.isScreens(input.pluginId)
+        ? rpcSuccess({ path: mockPluginPagePath, title: "Phone interface" })
+        : pluginReads["plugins.page.view"](input, context),
     "references.resolve": async ({ ids }) => {
       const snapshot = client.getSnapshot();
       if (snapshot.session !== "authenticated")
@@ -2683,7 +2696,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       rpcSuccess({
         sourceRevision: null,
         hostApiVersion,
-        platforms: { web: { active: null, builds: [] }, mobile: { active: null, builds: [] } },
+        platforms: { web: { active: null, builds: [] }, mobile: client.phoneInterface.view() },
       }),
     "automaticModels.get": async () => rpcSuccess(mockAutomaticModelsView(client)),
     "harness.catalog.refresh": async () => rpcSuccess({}),
@@ -3138,6 +3151,21 @@ async function executeMockCommand(
     client.removeDevicePlugin(command.pluginId)
   ) {
     return rpcSuccess({ type: command.type });
+  }
+  if (command.type === "ui.activate" && command.platform === "mobile") {
+    try {
+      return rpcSuccess({
+        type: command.type,
+        platform: command.platform,
+        active: client.phoneInterface.activate(command.buildId),
+      });
+    } catch {
+      throw new HostClientRequestError({
+        code: "not_found",
+        status: 404,
+        message: "No such interface build",
+      });
+    }
   }
   if (isMockPluginCommand(command)) return rpcSuccess(await client.enginePlugins.command(command));
   if (isMockSignInCommand(command))
@@ -4265,6 +4293,10 @@ export class MockHostClient implements HostClient {
   get enginePlugins() {
     return this.#state.enginePlugins;
   }
+  /** The mock Home's phone layout: publish one, as an agent would, to see it arrive live. */
+  get phoneInterface() {
+    return this.#state.phoneInterface;
+  }
   readonly #state: MockHostState;
   readonly #places: MockPlaceWorld;
   readonly #worldSubscription: () => void;
@@ -5000,12 +5032,25 @@ export class MockHostClient implements HostClient {
       binaryChunks(input.source, input.signal),
     );
   }
-  async viewPluginPage(pluginId: string, theme: "light" | "dark", signal?: AbortSignal) {
+  async viewPluginPage(
+    pluginId: string,
+    theme: "light" | "dark",
+    signal?: AbortSignal,
+    path?: string,
+  ) {
     signal?.throwIfAborted();
-    const view = unwrapRpcResult(await this.rpc["plugins.page.view"]({ pluginId, theme }));
+    const view = unwrapRpcResult(
+      await this.rpc["plugins.page.view"]({
+        pluginId,
+        theme,
+        ...(path === undefined ? {} : { path }),
+      }),
+    );
     const url =
       view.path === mockPluginPagePath
-        ? this.enginePlugins.pageUrl(pluginId, theme)
+        ? this.#state.phoneInterface.isScreens(pluginId)
+          ? mockElsewhereScreen(path, theme)
+          : this.enginePlugins.pageUrl(pluginId, theme, path)
         : (view.entryUrl ?? view.path);
     return { title: view.title ?? pluginId, url };
   }
@@ -5266,8 +5311,8 @@ export class MockHostClient implements HostClient {
     this.#mockOverlays.set(key, page.next);
     this.#state.refreshBrowserView();
   }
-  watchPersonalResource() {
-    return () => {};
+  watchPersonalResource(kind: PersonalResourceKind, listener: () => void) {
+    return this.#state.watchResource(kind, listener);
   }
 
   observeThread(_threadId: string): () => void {
@@ -6956,6 +7001,19 @@ class MockHostState {
     }),
   );
   readonly enginePlugins: MockPlugins;
+  /** The phone layout `ui.get` reports and `ui.activate` changes. */
+  readonly phoneInterface: MockPhoneInterface;
+  readonly #resourceListeners = new Map<PersonalResourceKind, Set<() => void>>();
+  /** As the Host's personal resource feed: a listener hears each new revision of its kind. */
+  watchResource(kind: PersonalResourceKind, listener: () => void): () => void {
+    let listeners = this.#resourceListeners.get(kind);
+    if (!listeners) this.#resourceListeners.set(kind, (listeners = new Set()));
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+  resourceChanged(kind: PersonalResourceKind): void {
+    for (const listener of this.#resourceListeners.get(kind) ?? []) listener();
+  }
   /** A link the person made answers every Request waiting on that requirement. */
   private settlePluginAccount(target: PluginRequirementTarget): void {
     for (const request of Object.values(this.snapshot.requests).flat()) {
@@ -7710,7 +7768,12 @@ class MockHostState {
       },
       ...(options.plugins ? { scenario: options.plugins } : {}),
       suggestions: options.suggestions,
+      elsewhere: options.phoneLayout === "elsewhere",
     });
+    this.phoneInterface = new MockPhoneInterface(
+      () => this.resourceChanged("settings"),
+      options.phoneLayout === "elsewhere" ? mockPhoneLayout : undefined,
+    );
     this.tabCatalog.bind(
       () => this.snapshot,
       () => this.enginePlugins.allSummaries(),

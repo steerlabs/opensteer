@@ -52,6 +52,7 @@ import type { PagesPart } from "./parts/pages-part.js";
 import type { ServerPart } from "./parts/server-part.js";
 import type { PluginCatalogue, PluginPage } from "./plugin-catalogue.js";
 import type { PluginService } from "./plugin-service.js";
+import type { UiBuildService } from "../ui/ui-build-service.js";
 import {
   appCorsHeaders,
   appGatewayCookieName,
@@ -244,6 +245,8 @@ interface PluginPageGatewayOptions {
   pages: Pick<PluginPages, "page" | "respond" | "connect">;
   /** Same-origin owner API bridge (`/__opensteer/*`). Absent disables bridge endpoints. */
   bridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
+  /** The bridge a phone interface's screens have instead: plugin calls as the person, nothing more. */
+  screensBridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
   identity: Pick<IdentityService, "isSessionCurrent">;
   signingKey: Uint8Array;
   canonicalOrigin: string;
@@ -299,11 +302,13 @@ export class PluginPageGateway {
     });
   }
 
+  /** An owner's one-use entry to the page at its own origin, at `path` in it (its root by default). */
   entryUrl(
     appId: string,
     session: AuthenticatedSession,
     theme: AppTheme,
     headers: Readonly<Record<string, string | readonly string[] | undefined>>,
+    path = "/",
   ): string | undefined {
     if (!this.#options.realOrigins) return undefined;
     const canonical = new URL(this.#options.canonicalOrigin);
@@ -347,7 +352,7 @@ export class PluginPageGateway {
       },
       expiry: now + 60_000,
     });
-    return `${origin}/?${appOriginTicketParameter}=${ticket}`;
+    return `${origin}${path}${path.includes("?") ? "&" : "?"}${appOriginTicketParameter}=${ticket}`;
   }
 
   installHttp(app: FastifyInstance): void {
@@ -687,11 +692,12 @@ export class PluginPageGateway {
       input.reply.end(input.method === "HEAD" ? undefined : text);
     };
 
-    if (!this.#options.bridge) {
+    const bridge =
+      input.admitted.page.source === "screens" ? this.#options.screensBridge : this.#options.bridge;
+    if (!bridge) {
       sendJson(404, { ok: false, error: { code: "not_found", message: "Not found" } });
       return;
     }
-    const bridge = this.#options.bridge;
     const { pathname, method } = input;
     const ownerId = input.admitted.userId;
     const appId = input.identity.appId;
@@ -983,8 +989,10 @@ export class PluginPageGateway {
       readonly signal: AbortSignal;
     },
   ): Promise<AppHttpResponse> {
+    const bridge =
+      admitted.page.source === "screens" ? this.#options.screensBridge : this.#options.bridge;
     const bridgeToken =
-      this.#options.bridge && this.#isBridgeDocumentLoad(input.method, input.headers)
+      bridge && this.#isBridgeDocumentLoad(input.method, input.headers)
         ? this.#signBridgeToken({
             appId: identity.appId,
             userId: admitted.userId,
@@ -1156,7 +1164,18 @@ export interface PluginPagesOptions {
   readonly pages: Pick<PagesPart, "response" | "errorResponse">;
   readonly server: Pick<ServerPart, "connect">;
   readonly sandbox: Pick<PluginService, "page" | "readStream" | "discardStream">;
+  /** The active phone interface's screens, served as a page of their own build's id. */
+  readonly screens?: Pick<UiBuildService, "screens">;
 }
+
+/** Each build's screens are another page id, so one activation of them is the only one. */
+const screensPage = (name: string): PluginPage => ({
+  name,
+  version: 1,
+  generation: 1,
+  source: "screens",
+  state: "running",
+});
 
 /**
  * Every plugin's page, whatever part serves it: stored static pages, a server on a computer, or
@@ -1181,11 +1200,16 @@ export class PluginPages {
       }
   }
 
-  page(user: UserId, plugin: string): Promise<PluginPage | null> {
+  async page(user: UserId, plugin: string): Promise<PluginPage | null> {
+    if (this.#options.screens && (await this.#options.screens.screens(plugin))) {
+      await this.#options.assertOwner(user);
+      return screensPage("Phone interface");
+    }
     return this.#options.catalogue.page(user, plugin);
   }
 
-  async view(user: UserId, plugin: string, theme: "light" | "dark") {
+  /** The page's capability path, at `path` in the page (its root by default). */
+  async view(user: UserId, plugin: string, theme: "light" | "dark", path = "/") {
     await this.#options.assertOwner(user);
     const page = await this.page(user, plugin);
     if (!page) throw unavailable();
@@ -1193,7 +1217,7 @@ export class PluginPages {
     const token = this.#tokens.get(pair) ?? randomBytes(32).toString("base64url");
     this.#tokens.set(pair, token);
     this.#views.set(token, { plugin, user });
-    return { path: `${pageRoute}/${plugin}/${theme}/${token}/`, title: page.name };
+    return { path: `${pageRoute}/${plugin}/${theme}/${token}${path}`, title: page.name };
   }
 
   /** Whose view a capability path's token is, while that owner may still see the page. */
@@ -1213,6 +1237,11 @@ export class PluginPages {
 
   async respond(user: UserId, page: PluginPage, input: PluginPageRequest) {
     if (page.source === "server") return this.#serverPage(user, page, input);
+    if (page.source === "screens") {
+      const stored = await this.#options.screens?.screens(input.pluginId);
+      if (!stored) throw unavailable();
+      return this.#options.pages.response(input, stored, input.bridgeToken);
+    }
     const version = await this.#version(user, input.pluginId, page);
     if (page.source === "pages") {
       if (!version.pages) throw unavailable();

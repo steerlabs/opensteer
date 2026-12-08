@@ -2204,10 +2204,14 @@ export async function createHostRuntime(
           ),
       },
     });
+    // Plugin pages and a phone interface's screens are stored alike.
+    const pagesPart = new PagesPart({ dataDirectory, files });
     const ui = new UiBuildService({
       database,
       dataDirectory,
       files,
+      pages: pagesPart,
+      appAddresses: hostAppRealOrigins(config),
       startTask: (task) => {
         if (!startUiUpdateTask)
           throw new OpensteerError({ code: "conflict", message: "Tasks are not ready yet." });
@@ -4200,7 +4204,6 @@ export async function createHostRuntime(
         return { issuer, hostCredential: row.hostCredential };
       },
     });
-    const pagesPart = new PagesPart({ dataDirectory, files });
     const hosting = new PluginHosting({
       dataDirectory,
       plugins: pluginStore,
@@ -4339,6 +4342,7 @@ export async function createHostRuntime(
       pages: pagesPart,
       server: servers,
       sandbox: pluginService,
+      screens: ui,
     });
     // A plugin whose version changed or which was removed: its page tickets, open responses and
     // bridge streams end now, not at their next recheck.
@@ -4350,6 +4354,8 @@ export async function createHostRuntime(
     hosting.onRevoked((pluginId, accessIds) => {
       if (!accessIds) pluginRevoked(pluginId);
     });
+    // A phone interface's screens end with their build: the same revocation as a plugin's page.
+    ui.onScreensRevoked(pluginRevoked);
     const sandboxPart = new SandboxPart({
       service: pluginService,
       folder: (directory) =>

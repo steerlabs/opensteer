@@ -88,6 +88,8 @@ import {
 import { applyDefaultPlugins, defaultPluginsMigrationName } from "./default-plugins-migration.js";
 import { applyUiUpdates, uiUpdatesMigrationName } from "./ui-updates-migration.js";
 export { uiUpdatesMigrationName } from "./ui-updates-migration.js";
+import { applyPhoneLayouts, phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
+export { phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
@@ -1452,6 +1454,7 @@ export function migrationProvider(options?: {
               // the first release on they are expand-only: a released one never changes, and a
               // new one adds tables and columns without altering or dropping any.
               [uiUpdatesMigrationName]: { up: applyUiUpdates },
+              [phoneLayoutsMigrationName]: { up: applyPhoneLayouts },
             }
           : {}),
       };

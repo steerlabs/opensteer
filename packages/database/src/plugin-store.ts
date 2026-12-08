@@ -1367,6 +1367,8 @@ export class PluginStore {
       select 'html' as kind, pages->>'sha256' as digest from plugin_versions where pages ? 'sha256'
       union select 'blobs', file->>'sha256' from plugin_versions
         cross join lateral jsonb_each(pages->'bundle') entry(path, file)
+      union select 'blobs', file->>'sha256' from ui_builds
+        cross join lateral jsonb_each(screens->'bundle') entry(path, file)
     `.execute(this.database);
     const html: string[] = [];
     const blobs: string[] = [];

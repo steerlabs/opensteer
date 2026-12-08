@@ -1,3 +1,4 @@
+import type { PhoneLayout } from "@opensteer/protocol";
 import { expect, it } from "vitest";
 import {
   behind,
@@ -20,7 +21,7 @@ const build = {
   epoch: 2,
   hostApiVersion: 79,
   sourceRevision: "c".repeat(40) as string | null,
-  runtimeVersions: null as { ios?: string; android?: string } | null,
+  layout: null as PhoneLayout | null,
 };
 
 it("serves a build of the Home's interface epoch that meets its Host API minimum", () => {
@@ -43,46 +44,37 @@ it("calls a build behind when it was made from another source revision than the 
 });
 
 it("reads the cause of an update from state alone", () => {
-  expect(updateCause(build, release, {})).toBeNull();
-  expect(updateCause({ ...build, epoch: 1 }, release, {})).toEqual({ kind: "epoch", epoch: 2 });
-  expect(updateCause({ ...build, hostApiVersion: 77 }, release, {})).toEqual({
+  expect(updateCause(build, release)).toBeNull();
+  expect(updateCause({ ...build, epoch: 1 }, release)).toEqual({ kind: "epoch", epoch: 2 });
+  expect(updateCause({ ...build, hostApiVersion: 77 }, release)).toEqual({
     kind: "minimum",
     minimumHostApiVersion: 78,
   });
   // The epoch is checked first: one big update, not two.
-  expect(updateCause({ ...build, epoch: 1, hostApiVersion: 77 }, release, {})).toEqual({
+  expect(updateCause({ ...build, epoch: 1, hostApiVersion: 77 }, release)).toEqual({
     kind: "epoch",
     epoch: 2,
   });
+});
 
-  // On the phone, the runtime each OS's phones reported most recently, against the build's.
-  const phone = { ...build, platform: "mobile" as const, runtimeVersions: { ios: "rt-1" } };
-  const seen = (...versions: string[]) =>
-    versions.map((runtimeVersion, index) => ({
-      runtimeVersion,
-      seenAt: new Date(Date.UTC(2026, 11, 7, 10, 0, 59 - index)).toISOString(),
-    }));
-  expect(updateCause(phone, release, {})).toBeNull();
-  expect(updateCause(phone, release, { ios: seen("rt-1", "rt-2") })).toBeNull();
-  expect(updateCause(phone, release, { ios: seen("rt-2", "rt-1") })).toEqual({
-    kind: "runtime",
-    platform: "ios",
-    runtimeVersion: "rt-2",
-  });
-  // An OS the build was not made for is no cause.
-  expect(updateCause(phone, release, { android: seen("rt-a") })).toBeNull();
-  // Nor is a runtime on the web.
-  expect(updateCause({ ...phone, platform: "web" }, release, { ios: seen("rt-2") })).toBeNull();
+it("serves a phone layout of a version this Home reads, whatever Opensteer took it", () => {
+  const layout: PhoneLayout = {
+    version: 1,
+    sidebar: [{ id: "t3", title: "T3 Code", rows: { plugin: "app_x", tool: "listThreads" } }],
+  };
+  const phone = { ...build, platform: "mobile" as const, layout, epoch: 1, hostApiVersion: 1 };
+  expect(served(phone, release)).toBe(true);
+  expect(served({ ...phone, layout: { ...layout, version: 2 } as never }, release)).toBe(false);
+  expect(served({ ...phone, layout: null }, release)).toBe(false);
 });
 
 it("tells the update task why it started, what the person has meanwhile, where the source is, and to ask when stuck", () => {
   const web = updateTaskMessage({
-    platform: "web",
     cause: { kind: "epoch", epoch: 2 },
     build: { ...build, epoch: 1 },
     release,
   });
-  expect(updateTaskTitle("web")).toBe("Update the web interface");
+  expect(updateTaskTitle).toBe("Update the web interface");
   expect(web).toContain("no longer serves interfaces made before it");
   expect(web).toContain("the person has the standard interface");
   expect(web).toContain(
@@ -97,30 +89,21 @@ it("tells the update task why it started, what the person has meanwhile, where t
   );
 
   const minimum = updateTaskMessage({
-    platform: "web",
     cause: { kind: "minimum", minimumHostApiVersion: 78 },
     build: { ...build, hostApiVersion: 77 },
     release,
   });
   expect(minimum).toContain("no longer serves interfaces made for Opensteer API before 78");
 
-  const phone = updateTaskMessage({
-    platform: "mobile",
-    cause: { kind: "runtime", platform: "ios", runtimeVersion: "rt-2" },
-    build: { ...build, runtimeVersions: { ios: "rt-1" }, sourceRevision: null },
+  const unknown = updateTaskMessage({
+    cause: { kind: "minimum", minimumHostApiVersion: 78 },
+    build: { ...build, sourceRevision: null },
     release: { ...release, sourceRevision: null },
   });
-  expect(updateTaskTitle("mobile")).toBe("Update the phone interface");
-  expect(phone).toContain("ios runtime rt-2");
-  expect(phone).toContain("usually ios rt-2");
-  expect(phone).toContain(
-    "made from source revision unknown (Opensteer API 79, runtime versions ios rt-1)",
-  );
-  expect(phone).toContain("The current build stays in use until you publish the new one.");
-  expect(phone).toContain('read opensteer_state with area "ui"');
-  expect(phone).toContain("branch custom-mobile;");
-  expect(phone).toContain("references/customize-mobile.md");
+  expect(unknown).toContain("made from source revision unknown (Opensteer API 79)");
+  expect(unknown).toContain("The current build stays in use until you publish the new one.");
+  expect(unknown).toContain('read opensteer_state with area "ui"');
 
-  const asked = updateTaskMessage({ platform: "web", cause: null, build, release });
+  const asked = updateTaskMessage({ cause: null, build, release });
   expect(asked).toContain("because an update was asked for");
 });

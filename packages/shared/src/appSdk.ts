@@ -11,11 +11,15 @@ export const appBridgeMockRpcResultType = "opensteer-app:mock-rpc-result";
 export type AppUiNavigateTarget =
   | { readonly taskId: string }
   | { readonly tabId: string }
-  | { readonly appId: string }
-  | { readonly path: "/" };
+  | { readonly appId: string; readonly path?: string }
+  | { readonly path: "/" }
+  /** Another screen of the phone interface showing this page: the phone alone opens one. */
+  | { readonly screen: string };
 
 export type AppUiAction =
   | { readonly action: "navigate"; readonly target: AppUiNavigateTarget }
+  /** Leave this page: the phone goes back from a screen; elsewhere nothing happens. */
+  | { readonly action: "close" }
   | { readonly action: "open-request"; readonly requestId: string }
   | {
       readonly action: "draft-message";
@@ -65,6 +69,19 @@ function sanitizeDraftFolder(value: unknown): string | null {
   return new TextEncoder().encode(normalized).byteLength <= draftFolderMaxBytes ? normalized : null;
 }
 
+/** A path inside a page: as `PluginPagePathSchema` in the protocol, which this package can't import. */
+function isPagePath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 1_024 &&
+    /^\/(?![/\\])[^\s\\#\p{Cc}]*$/u.test(value) &&
+    value
+      .split("?", 1)[0]!
+      .split("/")
+      .every((segment) => segment !== "." && segment !== "..")
+  );
+}
+
 // TabIdSchema accepts browser surface IDs (arbitrary non-control strings up to 512 chars).
 function isValidTabId(value: string): boolean {
   if (value.length === 0 || value.length > 512 || value.trim().length === 0) return false;
@@ -91,11 +108,17 @@ export function appUiActionRequest(value: unknown): AppUiAction | null {
       return { action: "navigate", target: { taskId: t.taskId } };
     if (typeof t.tabId === "string" && isValidTabId(t.tabId))
       return { action: "navigate", target: { tabId: t.tabId } };
-    if (typeof t.appId === "string" && appIdPattern.test(t.appId))
-      return { action: "navigate", target: { appId: t.appId } };
+    if (typeof t.appId === "string" && appIdPattern.test(t.appId)) {
+      if (t.path === undefined) return { action: "navigate", target: { appId: t.appId } };
+      return isPagePath(t.path)
+        ? { action: "navigate", target: { appId: t.appId, path: t.path } }
+        : null;
+    }
+    if (isPagePath(t.screen)) return { action: "navigate", target: { screen: t.screen } };
     if (t.path === "/") return { action: "navigate", target: { path: "/" } };
     return null;
   }
+  if (record.action === "close") return { action: "close" };
   if (record.action === "open-request") {
     if (typeof record.requestId !== "string" || !requestIdPattern.test(record.requestId))
       return null;
@@ -274,6 +297,10 @@ export function appSdkBootstrapSnippet(options: {
       list:()=>callApi('home.tools.list',{}),
       call:(name,input={},o)=>callApi('tools.call',{name,input},o),
     }),
+    plugins:Object.freeze({
+      call:(pluginId,tool,input={},o)=>callApi('plugins.call',{pluginId:String(pluginId),tool:String(tool),input},o),
+      onChanged:(pluginId,fn)=>subscribeApi(['plugin:'+String(pluginId)],fn),
+    }),
     home:Object.freeze({tools:Object.freeze({
       list:()=>callApi('home.tools.list',{}),
       call:homeTool,
@@ -319,6 +346,7 @@ export function appSdkBootstrapSnippet(options: {
       openRequest:(requestId)=>uiPressAction({action:'open-request',requestId}),
       draftMessage:(input)=>uiPressAction({action:'draft-message',...(input||{})}),
       openLink:(url)=>{const href=departure(String(url||''),location.href);if(href)leave(href,false)},
+      close:()=>uiPressAction({action:'close'}),
     }),
   });
   Object.defineProperty(window,'opensteer',{value:sdk,writable:false,configurable:false,enumerable:true});
@@ -334,7 +362,10 @@ export default opensteer;
 /** Served at `/__opensteer/sdk.d.ts` for agents and editors authoring Opensteer Apps. */
 export const appSdkDts = `// Opensteer App SDK v1 — available globally on window.opensteer inside Opensteer Apps.
 export type OpensteerTheme = "light" | "dark";
-/** "plugin": this page’s own plugin said its data changed. */
+/**
+ * "plugin": this page’s own plugin said its data changed. "plugin:<id>": on a phone interface's
+ * screen, that plugin did (plugins.onChanged subscribes to it).
+ */
 export type OpensteerEventKind =
   | "tasks"
   | "tabs"
@@ -343,7 +374,8 @@ export type OpensteerEventKind =
   | "automations"
   | "connections"
   | "kv"
-  | "plugin";
+  | "plugin"
+  | \`plugin:\${string}\`;
 
 export interface OpensteerAppInfo {
   readonly available: boolean;
@@ -498,6 +530,16 @@ export interface OpensteerSdk {
     /** Calls a tool declared by this plugin as the owner, even without a connection; answers as the owner's plugins.call does. */
     call(name: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<OpensteerToolResult>;
   };
+  /**
+   * On a phone interface's screen only: any plugin of the person's. A screen has no tools,
+   * home.tools, kv or connections of its own.
+   */
+  readonly plugins: {
+    /** Calls a plugin's tool as the person; answers as tools.call does. "unknown" is never retried. */
+    call(pluginId: string, tool: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<OpensteerToolResult>;
+    /** Calls the listener each time the plugin says its data changed; read again then. */
+    onChanged(pluginId: string, listener: (event: OpensteerChangeEvent) => void): () => void;
+  };
   readonly home: {
     readonly tools: {
       list(): ReturnType<OpensteerSdk["tools"]["list"]>;
@@ -604,9 +646,13 @@ export interface OpensteerSdk {
       target:
         | { readonly taskId: string }
         | { readonly tabId: string }
-        | { readonly appId: string }
-        | { readonly path: "/" },
+        | { readonly appId: string; readonly path?: string }
+        | { readonly path: "/" }
+        /** On the phone: another screen of this interface, at a path. */
+        | { readonly screen: string },
     ): boolean;
+    /** On the phone: go back from this screen. */
+    close(): boolean;
     /** Requires a user click/press. Opens Trusted Chrome to answer a Request. */
     openRequest(requestId: string): boolean;
     /** Requires a user click/press. Prefills Opensteer's native composer for a new or existing task. */

@@ -156,12 +156,7 @@ export type JsonColumn<T> = ColumnType<T, T, T>;
  */
 export type UiUpdateCause =
   | { readonly kind: "epoch"; readonly epoch: number }
-  | { readonly kind: "minimum"; readonly minimumHostApiVersion: number }
-  | {
-      readonly kind: "runtime";
-      readonly platform: "ios" | "android";
-      readonly runtimeVersion: string;
-    };
+  | { readonly kind: "minimum"; readonly minimumHostApiVersion: number };
 
 export interface DeploymentTable {
   id: DeploymentId;
@@ -2274,21 +2269,29 @@ export interface DatabaseSchema {
     buildId: string;
     platform: import("@opensteer/protocol").UiPlatform;
     createdAt: Timestamp;
-    /** The Host API version of the source it was made from (its stamp; the Home's without one). */
+    /**
+     * The Host API version of the source it was made from (its stamp; the Home's without one, and
+     * for a layout).
+     */
     hostApiVersion: number;
+    /** A web build's files; a layout has none. */
     files: JsonColumn<import("@opensteer/protocol").UiBuildFile[]>;
     sizeBytes: number;
     author: JsonColumn<import("@opensteer/protocol").UiBuild["author"]>;
-    runtimeVersions: JsonColumn<
-      NonNullable<import("@opensteer/protocol").UiBuild["runtimeVersions"]>
-    > | null;
+    /** A mobile build: the phone layout, exactly as it was published. Null for web. */
+    layout: JsonColumn<import("@opensteer/protocol").PhoneLayout> | null;
+    /**
+     * A mobile build's own web screens: static files in the plugin pages' blob store, served at
+     * the build's own page origin. Null when the layout has none, and for web.
+     */
+    screens: JsonColumn<PluginStaticPages> | null;
     /** The connection that published it; null for the person's own or a Run's of theirs. */
     publisherConnectionId: string | null;
     /** While active, the connection that made it active; null for the person or their Run. */
     activatorConnectionId: string | null;
     /**
-     * The interface epoch of the source it was made from (its stamp; the first without one): it is
-     * served only in that epoch.
+     * The interface epoch of the source it was made from (its stamp; the first without one): a web
+     * build is served only in that epoch. A layout records the Home's and is not held to it.
      */
     epoch: number;
     /** The upstream revision its source is based on (its stamp); null when unknown. */
@@ -2301,7 +2304,8 @@ export interface DatabaseSchema {
   };
   uiUpdates: {
     id: string;
-    platform: import("@opensteer/protocol").UiPlatform;
+    /** Only a web build has updates: a phone layout depends on no source. */
+    platform: "web";
     /** Why the Home started it, once per platform and cause; null when someone asked for it. */
     cause: JsonColumn<UiUpdateCause> | null;
     /**

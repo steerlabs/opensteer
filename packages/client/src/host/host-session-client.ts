@@ -1425,9 +1425,17 @@ export class HttpHostClient {
     );
   }
 
-  async viewPluginPage(pluginId: string, theme: "light" | "dark", signal?: AbortSignal) {
+  async viewPluginPage(
+    pluginId: string,
+    theme: "light" | "dark",
+    signal?: AbortSignal,
+    path?: string,
+  ) {
     const view = unwrapRpcResult(
-      await this.rpc["plugins.page.view"]({ pluginId, theme }, signal ? { signal } : undefined),
+      await this.rpc["plugins.page.view"](
+        { pluginId, theme, ...(path === undefined ? {} : { path }) },
+        signal ? { signal } : undefined,
+      ),
     );
     return { title: view.title ?? pluginId, url: view.entryUrl ?? this.#url(view.path) };
   }

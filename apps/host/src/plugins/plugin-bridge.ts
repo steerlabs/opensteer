@@ -113,7 +113,7 @@ const connectionListResultSchema = z.object({
   ),
 });
 
-function parseOrBadRequest<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
+export function parseOrBadRequest<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
     throw new OpensteerError({
