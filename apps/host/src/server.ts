@@ -247,7 +247,8 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
+import { STATUS_CODES, type IncomingMessage } from "node:http";
+import { Readable, type Duplex } from "node:stream";
 import type WebSocket from "ws";
 import type { RawData } from "ws";
 import { z } from "zod";
@@ -625,26 +626,61 @@ const supersededHostAnswers = new Set(["/healthz", "/ready", "/.well-known/opens
  * Once Opensteer moved to another computer, this Host is nobody's Opensteer: every request but
  * the moved descriptor (`/healthz` says `superseded`, the signed discovery names this Host) is
  * refused here, before any route runs. MCP, session exchange and checks, Runner sockets, apps
- * and the app API all go through this one hook; a client that is refused reads its Opensteer's
- * listing again and finds the computer it moved to.
+ * and the app API all go through this one hook, and the upgrades taken beside Fastify through
+ * `installSupersededUpgradeGate`; a client that is refused reads its Opensteer's listing again and
+ * finds the computer it moved to.
  */
+const opensteerMovedError = {
+  code: "conflict",
+  message: "Opensteer moved to another computer.",
+  reason: opensteerMovedReason,
+  retryable: false,
+} as const;
+
 function installSupersededGate(app: FastifyInstance, superseded: (() => boolean) | undefined) {
   if (!superseded) return;
   app.addHook("onRequest", async (request, reply) => {
     if (!superseded()) return;
     const path = (request.url ?? "").split("?", 1)[0] ?? "";
     if (supersededHostAnswers.has(path)) return;
-    const error = {
-      code: "conflict",
-      message: "Opensteer moved to another computer.",
-      reason: opensteerMovedReason,
-      retryable: false,
-    } as const;
+    const error = opensteerMovedError;
     // An app's RPC reads its own envelope; everything else the Host's plain error.
     return reply
       .code(409)
       .header("cache-control", "no-store")
       .send(path.startsWith("/v1/rpc/") ? { error, ok: false } : { error });
+  });
+}
+
+/**
+ * The same refusal for every WebSocket upgrade, as the outermost `upgrade` listener: the media
+ * viewer, phone and display streams, shell streams and app sockets take their upgrades on the Node
+ * server, beside Fastify's `onRequest` hook, so the hook alone would let them through. No new
+ * upgrade is accepted on purpose. Sockets already open when Opensteer moved (a Runner's stream
+ * among them, whose answers are the terminal evidence of work it already holds) are not closed
+ * here; they end as they would.
+ */
+function installSupersededUpgradeGate(
+  app: FastifyInstance,
+  superseded: (() => boolean) | undefined,
+) {
+  if (!superseded) return;
+  const server = app.server;
+  const inherited = server.listeners("upgrade") as ((...args: unknown[]) => void)[];
+  server.removeAllListeners("upgrade");
+  server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (!superseded()) {
+      for (const listener of inherited) listener.call(server, request, socket, head);
+      return;
+    }
+    socket.on("error", () => undefined);
+    const body = JSON.stringify({ error: opensteerMovedError });
+    if (!socket.destroyed && socket.writable)
+      socket.end(
+        `HTTP/1.1 409 ${STATUS_CODES[409]}\r\nCache-Control: no-store\r\nConnection: close\r\n` +
+          `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+      );
+    else socket.destroy();
   });
 }
 
@@ -3724,6 +3760,8 @@ export async function createHostServer(
   dependencies.staticDistribution?.service.register(app);
   installRunnerIngressUpgradeGuard(app);
   appGateway.installUpgrades(app);
+  // Last, so it is the outermost upgrade listener.
+  installSupersededUpgradeGate(app, dependencies.superseded);
   return app;
 }
 
