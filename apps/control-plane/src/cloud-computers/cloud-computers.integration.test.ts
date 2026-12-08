@@ -6506,14 +6506,19 @@ integration("Cloud Computer Account service", () => {
       expect(activeResp.statusCode).toBe(200);
       expect(activeResp.json()).toEqual({ status: "active" });
 
-      // Cannot report not-holding while this computer still holds the active claim.
+      // A report while this computer still holds the claim of the open Restore (it kept an
+      // out-of-date token, or reported too soon) ends nothing: it is told to wait and claim again.
       const premature = await http({
         method: "POST",
         url: cloudComputerTransferNotHoldingPath(bought.id),
         headers: { authorization: oidcAuth },
         payload: { transferId, reason: "claim-replaced" },
       });
-      expect(premature.statusCode).toBe(409);
+      expect(premature.statusCode).toBe(200);
+      expect(premature.json()).toEqual({ recorded: true, waiting: true });
+      expect((await cloud.show(bought.id, account.id)).adoptsDeploymentId).toBe(
+        macHost.deploymentId,
+      );
 
       // Claim expires, a Mac replaces the claim and completes the Restore.
       now = new Date(now.getTime() + 31 * 60_000);

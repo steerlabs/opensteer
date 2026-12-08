@@ -349,6 +349,14 @@ integration("main computer lease", () => {
     await expect(
       lease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 }),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-lease-ended" });
+    // The start it replaced asks again as if for the first time (it never got its answer): it is
+    // the older start, so it is told its lease ended and the newer one keeps renewing.
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseStart: start }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-lease-ended" });
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 2 }),
+    ).resolves.toMatchObject({ leaseGeneration: 2 });
     // Released by Sign out, that start's late first request does not undo the release.
     await expect(
       lease.release(bearer(credential), { ...fence, leaseGeneration: 2 }),
@@ -356,6 +364,17 @@ integration("main computer lease", () => {
     await expect(
       lease.renew(bearer(credential), { ...request(host), leaseStart: "start-bbbbbbbbbbbbbbbb" }),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-signed-out" });
+    // Nor does the replaced start's: Opensteer stays signed out there.
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseStart: start }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-lease-ended" });
+    expect(
+      await database
+        .selectFrom("deployments")
+        .select(["mainComputerLeaseGeneration", "mainComputerSignedOutAt"])
+        .where("id", "=", host.deploymentId as never)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ mainComputerLeaseGeneration: 2, mainComputerSignedOutAt: expect.any(Date) });
     await expect(
       lease.renew(bearer(credential), { ...request(host), leaseStart: "start-cccccccccccccccc" }),
     ).resolves.toMatchObject({ leaseGeneration: 3 });

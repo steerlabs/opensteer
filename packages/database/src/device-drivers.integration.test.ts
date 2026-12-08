@@ -1529,3 +1529,71 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
     grantRevision: 2,
   });
 });
+
+it("moves a folded screen's approval to an iPhone that has none only when it gives no more there", async () => {
+  const driver = await mac();
+  const letAgentsUse = (deviceId: ReturnType<typeof DeviceIdSchema.parse>, on: boolean) =>
+    db
+      .updateTable("devices")
+      .set({
+        accessPolicy: jsonValue({ ...machineAccessPolicyDefault, use: on, apps: true }) as never,
+      })
+      .where("id", "=", deviceId)
+      .execute();
+  const fold = async (n: number, screenRowOn: boolean) => {
+    // The iPhone's own row, its screen set up by an older Mac app and never approved for agents.
+    const phone = await iphoneApp(`Bare phone ${n}`);
+    await screenAttach(driver, { kind: "phone", deviceId: phone });
+    // The same screen set up as its own row and approved there for input.
+    const screenOnly = await screenAttach(
+      driver,
+      { kind: "new", name: `Bare screen ${n}` },
+      udidHash(n),
+    );
+    const approval = await approveScreen(screenOnly.deviceId);
+    await db
+      .updateTable("integrationConnections")
+      .set({ computerAccess: "read-write" })
+      .where("id", "=", approval)
+      .execute();
+    await letAgentsUse(phone, true);
+    await letAgentsUse(screenOnly.deviceId, screenRowOn);
+    // An agent granted the whole screen-only row: its screen is all that row has.
+    const readGrant = await screenAgent([{ kind: "device", deviceId: screenOnly.deviceId }]);
+    expect(
+      await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(n)),
+    ).toMatchObject({ deviceId: phone, mergedDeviceIds: [screenOnly.deviceId] });
+    const row = await db
+      .selectFrom("integrationConnections")
+      .select(["deviceId", "status"])
+      .where("id", "=", approval)
+      .executeTakeFirstOrThrow();
+    return { phone, screenOnly: screenOnly.deviceId, approval, row, readGrant };
+  };
+  // Both switches on: the approval gives on the phone what it gave, so it moves, and the grant of
+  // the whole row becomes a grant of that one screen, never of the whole iPhone.
+  const same = await fold(8, true);
+  expect(same.row).toEqual({ deviceId: same.phone, status: "connected" });
+  expect(await same.readGrant()).toEqual({
+    grant: { scope: "selected", resources: [phoneScreenGrant(same.approval, same.phone)] },
+    grantRevision: 2,
+  });
+  // "Let agents use" was off on the screen-only row, so its approval gave agents nothing. Moved
+  // under the phone's switch it would start working for every agent the phone admits: it stays
+  // with its row and is revoked, the grant is dropped, and an agent asks again.
+  const off = await fold(9, false);
+  expect(off.row).toEqual({ deviceId: off.screenOnly, status: "revoked" });
+  expect(await off.readGrant()).toEqual({
+    grant: { scope: "selected", resources: [] },
+    grantRevision: 2,
+  });
+  expect(
+    await db
+      .selectFrom("integrationConnections")
+      .select("id")
+      .where("deviceId", "=", off.phone)
+      .where("connectionKind", "=", "computer")
+      .where("status", "!=", "revoked")
+      .execute(),
+  ).toEqual([]);
+});

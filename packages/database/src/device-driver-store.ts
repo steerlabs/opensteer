@@ -5,6 +5,7 @@ import {
   DeviceIdSchema,
   OpensteerError,
   type AgentGrant,
+  type AgentGrantResource,
   type AuthSessionId,
   type DeviceId,
   type ResourceAccessLevel,
@@ -260,7 +261,21 @@ async function foldScreenPhoneInTransaction(
     .execute();
   const moved = screens.find((row) => row.deviceId === input.from);
   const kept = screens.find((row) => row.deviceId === input.into);
-  if (moved && !kept)
+  const rises = (before: ResourceAccessLevel | null, after: ResourceAccessLevel | null) =>
+    after !== null && deviceApprovalWidened(before, after);
+  // Authority only narrows by itself. The approval is read by every agent the phone's row admits
+  // (a Run, an agent granted everything or the whole phone), so it moves onto the phone only when
+  // it gives no more under the phone's switch than it gave under its own row's: an approval whose
+  // row had "Let agents use" off gave nothing, and must not start working because the phone's
+  // switch is on. Left where it is, it is revoked with its row below, and an agent asks again.
+  const carried =
+    moved !== undefined &&
+    !kept &&
+    !rises(
+      deviceApprovalStanding(moved, policies.get(input.from)),
+      deviceApprovalStanding(moved, policies.get(input.into)),
+    );
+  if (moved && carried)
     await transaction
       .updateTable("integrationConnections")
       .set({ deviceId: input.into, updatedAt: now })
@@ -276,10 +291,9 @@ async function foldScreenPhoneInTransaction(
   // onto an active one would start working when the phone's switch is next turned on), and what
   // it gives now under each row's switch.
   if (moved) {
-    const target = kept ?? moved;
-    const rises = (before: ResourceAccessLevel | null, after: ResourceAccessLevel | null) =>
-      after !== null && deviceApprovalWidened(before, after);
+    const target = kept ?? (carried ? moved : null);
     const wider =
+      target === null ||
       rises(deviceApprovalInForce(moved), deviceApprovalInForce(target)) ||
       rises(
         deviceApprovalStanding(moved, policies.get(input.from)),
@@ -326,7 +340,8 @@ async function lockScreenGrantHoldersInTransaction(
     .where(
       sql<boolean>`exists (select 1
         from jsonb_array_elements(coalesce(agent_connections."grant"->'resources', '[]'::jsonb)) as named(entry)
-        where named.entry->>'kind' = 'computer-app' and named.entry->>'deviceId' in (${sql.join(fold)}))`,
+        where named.entry->>'kind' in ('computer-app', 'device')
+          and named.entry->>'deviceId' in (${sql.join(fold)}))`,
     )
     .orderBy("id")
     .forNoKeyUpdate()
@@ -334,10 +349,12 @@ async function lockScreenGrantHoldersInTransaction(
 }
 
 /**
- * Each grant of the folded row's screen approval (`approvalId` on `from`) now names the same screen
+ * Each grant of the folded row's screen approval (`approval` on `from`) now names the same screen
  * on the iPhone's row (`intoApprovalId` on `into`): the same app, the same scope, so the person
- * does not grant it again. With `intoApprovalId` null the entry is dropped instead (the phone's
- * approval would give more). A grant of anything else is left as it was.
+ * does not grant it again. A grant of the whole folded row held that screen and nothing else (a
+ * screen-only row has no more), so it becomes a grant of that screen too, never of the whole
+ * iPhone. With `intoApprovalId` null the entry is dropped instead (the phone's approval would
+ * give more, or the phone has none). A grant of anything else is left as it was.
  */
 async function moveScreenGrantsInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -355,17 +372,24 @@ async function moveScreenGrantsInTransaction(
   for (const holder of holders) {
     if (holder.grant.scope !== "selected") continue;
     let changed = false;
-    const resources = holder.grant.resources.flatMap((resource) => {
-      if (
-        resource.kind !== "computer-app" ||
-        resource.deviceId !== input.from ||
-        resource.approvalId !== approvalId
-      )
-        return [resource];
+    const resources = holder.grant.resources.flatMap((resource): AgentGrantResource[] => {
+      const screen =
+        resource.kind === "computer-app" &&
+        resource.deviceId === input.from &&
+        resource.approvalId === approvalId;
+      const wholeRow = resource.kind === "device" && resource.deviceId === input.from;
+      if (!screen && !wholeRow) return [resource];
       changed = true;
       return intoApprovalId === null
         ? []
-        : [{ ...resource, approvalId: intoApprovalId, deviceId: input.into }];
+        : [
+            {
+              kind: "computer-app",
+              approvalId: intoApprovalId,
+              deviceId: input.into,
+              app: { kind: "phone-screen", definitionId: "iphone-screen" },
+            },
+          ];
     });
     if (!changed) continue;
     const grant = {

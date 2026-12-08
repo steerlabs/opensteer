@@ -299,6 +299,8 @@ export interface DeploymentTable {
   mainComputerLeaseGeneration: Generated<number | null>;
   /** The Host start that took that generation, so the same start asking twice is given it once. */
   mainComputerLeaseStart: Generated<string | null>;
+  /** Earlier starts the current one replaced, oldest first; none of them takes a lease again. */
+  mainComputerLeaseStartsEnded: Generated<string[]>;
 }
 
 /** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */

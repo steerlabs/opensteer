@@ -148,6 +148,10 @@
   phone's hardware identity; the Opensteer app on the phone cannot read it. A screen added from
   Add a device is its own device until you add it from that iPhone's own page, or until the
   same screen was added there before.
+- **Joining a screen to its iPhone never gives agents more.** What agents were allowed on the
+  screen moves to the iPhone only when it allows no more there than it did: a screen whose "Let
+  agents use this device" was off, or one allowed less than the iPhone's own, is not carried
+  over, and an agent asks again.
 
 ## One account, one Opensteer
 
@@ -273,6 +277,11 @@
   out. After that only the one started last works; the other says it is paused because Opensteer
   was started on a copy of this computer, and works again only once it is started again (which
   pauses the copy in turn).
+- **A restart can be paused by its own earlier start's first request.** The account tells an
+  earlier start it has already answered that its lease ended. A first request it has never seen,
+  sent by a Host that then ended and delivered only after the restarted Host's own, reads as a
+  newer start: the restarted Host says it is paused because Opensteer was started on a copy, and
+  works again once it is started again.
 - **A Home on your own Linux server keeps no lease,** so the Account never restores, abandons or
   moves it. A Mac counts the same until its first lease renewal right after it links: buying a
   Cloud Computer in those seconds is refused.

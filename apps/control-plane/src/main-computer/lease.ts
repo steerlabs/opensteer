@@ -24,6 +24,8 @@ type Executor = Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDat
 export const hostLeaseAccountMilliseconds =
   hostLeaseLifetimeMilliseconds + hostLeaseClockMarginMilliseconds;
 export const hostLeaseSeconds = hostLeaseLifetimeMilliseconds / 1_000;
+/** How many replaced starts of a main computer's Host the Account remembers as ended. */
+const endedLeaseStartsKept = 16;
 
 /**
  * The one answer to "may this Deployment be taken over without its current main computer?":
@@ -123,6 +125,7 @@ export class MainComputerLeaseStore {
           "mainComputerSignedOutAt",
           "mainComputerLeaseGeneration",
           "mainComputerLeaseStart",
+          "mainComputerLeaseStartsEnded",
         ])
         .where("id", "=", current.id)
         .forNoKeyUpdate()
@@ -161,6 +164,17 @@ export class MainComputerLeaseStore {
             reason: "main-computer-signed-out",
           });
       }
+      // A start the Account already answered and another start has replaced since, asking again
+      // without a generation (its answer was lost): it is the older start, so its lease ended. It
+      // never takes the lease back from the start that replaced it, nor undoes that one's Sign out.
+      if (
+        request.leaseGeneration === undefined &&
+        request.leaseStart !== undefined &&
+        deployment.mainComputerLeaseStartsEnded.includes(request.leaseStart)
+      )
+        throw new ControlPlaneError("conflict", "This lease is no longer current", {
+          reason: "main-computer-lease-ended",
+        });
       // The start that already holds the current generation, asking again without one: its first
       // answer was lost, or its first request arrived after its own retry. It is given that same
       // generation, so a Host never loses its lease to its own late request; and one released by
@@ -193,6 +207,13 @@ export class MainComputerLeaseStore {
             ? {
                 mainComputerLeaseGeneration: sql<number>`coalesce(main_computer_lease_generation, 0) + 1`,
                 mainComputerLeaseStart: request.leaseStart ?? null,
+                mainComputerLeaseStartsEnded:
+                  deployment.mainComputerLeaseStart === null
+                    ? deployment.mainComputerLeaseStartsEnded
+                    : [
+                        ...deployment.mainComputerLeaseStartsEnded,
+                        deployment.mainComputerLeaseStart,
+                      ].slice(-endedLeaseStartsKept),
               }
             : {}),
         })

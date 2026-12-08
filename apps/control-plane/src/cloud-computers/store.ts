@@ -2428,9 +2428,14 @@ export class CloudComputerStore {
         })
       )
         return { recorded: true as const, waiting: true as const };
+      // This computer still holds the claim of a transfer that is still open, so what it kept of
+      // that claim is out of date (its own late request replaced the token it saved, or it
+      // reported too soon). It is still the computer Opensteer moves to: it waits and claims again.
+      if (holdsCurrentClaim && (transfer.state === "preparing" || transfer.state === "ready"))
+        return { recorded: true as const, waiting: true as const };
       // What the transfer is now decides, not the reason the computer recorded when it stopped:
       // it does not hold a cancelled transfer, nor one that is ready or completed under another
-      // claim. Only a computer that still holds the claim is refused.
+      // claim.
       const notHolding =
         transfer.state === "cancelled" ||
         ((transfer.state === "ready" || transfer.state === "completed") && !holdsCurrentClaim);
