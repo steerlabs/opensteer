@@ -110,6 +110,7 @@ export async function reconcileTurn(options: ReconcileOptions): Promise<void> {
   for (const sessionId of sessions) {
     const result = history[index++];
     if (!result) continue;
+    if (sessionId !== turn.root && running.has(sessionId)) turn.ensureChildNode(sessionId);
     for (const item of result.messages) turn.backfillMessage(sessionId, item);
     if (sessionId === turn.root || running.has(sessionId)) continue;
     if (result.idle) {

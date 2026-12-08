@@ -173,15 +173,19 @@ export class OpencodeTurn {
     return earliest;
   }
 
-  addChild(id: string, parent: string): boolean {
-    if (this.children.has(id)) return false;
-    this.children.set(id, parent);
+  ensureChildNode(id: string, parent = this.children.get(id)): void {
     this.nodes.ensure(id, {
-      parentKey: parent,
+      ...(parent ? { parentKey: parent } : {}),
       sessionRef: id,
       nativeRef: id,
       stopSupported: true,
     });
+  }
+
+  addChild(id: string, parent: string): boolean {
+    if (this.children.has(id)) return false;
+    this.children.set(id, parent);
+    this.ensureChildNode(id, parent);
     return true;
   }
 
@@ -196,6 +200,7 @@ export class OpencodeTurn {
       previous.info.time.started >= info.time.started
     )
       return;
+    const isNewInvocation = !previous || previous.info.time.started < info.time.started;
     if (previous && previous.info.time.started < info.time.started)
       this.#reportedJobs.delete(info.id);
     this.jobs.set(info.id, {
@@ -209,6 +214,9 @@ export class OpencodeTurn {
           }),
     });
     if (info.childSessionID) {
+      if (info.status === "running" || isNewInvocation) {
+        this.ensureChildNode(info.childSessionID, info.sessionID);
+      }
       this.nodes.update(info.childSessionID, { title: info.title ?? info.description ?? null });
     }
   }

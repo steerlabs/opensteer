@@ -371,17 +371,16 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           break;
         }
       }
-      const connected = available.some((model) => model.enabled !== false);
-      const defaultModel = available.length ? await api.defaultModel() : null;
-      const models = opencodeCatalogModels(available, defaultModel?.id, context.sourceId);
-      if (models.length === 0) {
+      const enabled = available.filter((model) => model.enabled !== false);
+      const defaultModel = enabled.length ? await api.defaultModel() : null;
+      if (available.length === 0) {
         return {
           detail: `OpenCode reported no models for ${opencodeConnectionLabel(source.label, config.baseUrl)}`,
           setupMethods: opencodeSetupMethods(context.sourceId),
           status: "unavailable",
         };
       }
-      if (!connected) {
+      if (enabled.length === 0) {
         return {
           connections: [
             {
@@ -396,6 +395,14 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           status: "authentication-required",
         };
       }
+      const models = opencodeCatalogModels(enabled, defaultModel?.id, context.sourceId);
+      if (models.length === 0) {
+        return {
+          detail: `OpenCode reported no models for ${opencodeConnectionLabel(source.label, config.baseUrl)}`,
+          setupMethods: opencodeSetupMethods(context.sourceId),
+          status: "unavailable",
+        };
+      }
       return {
         connections: [
           {
@@ -408,7 +415,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
         ],
         detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} is ready`,
         models,
-        lightModel: opencodeLightModel(available, providerId, context.sourceId),
+        lightModel: opencodeLightModel(enabled, providerId, context.sourceId),
         setupMethods: opencodeSetupMethods(context.sourceId),
         status: "ready",
       };
@@ -544,6 +551,7 @@ function opencodeCatalogModels(
   const descriptors: HarnessModelDescriptor[] = [];
   const canonicalIndexes = new Map<string, number>();
   for (const model of models) {
+    if (model.enabled === false) continue;
     const reference = canonicalModelReference(model.id, sourceId);
     const modelId = ModelIdSchema.safeParse(reference.modelId);
     const providerId = ModelProviderIdSchema.safeParse(reference.providerId);

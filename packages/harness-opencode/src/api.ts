@@ -74,6 +74,7 @@ export class OpencodeApi {
     body?: unknown,
     query?: Query,
     timeoutMs?: number,
+    headerTimeoutMs?: number,
   ): Promise<T> {
     const url = new URL(`/api${route}`, this.connection.baseUrl);
     if (this.directory) url.searchParams.set("location[directory]", this.directory);
@@ -83,6 +84,7 @@ export class OpencodeApi {
     const response = await requestJson(this.connection, method, url.href, {
       body,
       timeoutMs: timeoutMs ?? this.limits?.requestTimeoutMs,
+      headerTimeoutMs,
       maxBytes: this.limits?.maxResponseBytes,
     });
     return parseOpencode(schema, response, `${method} ${route}`);
@@ -323,12 +325,15 @@ export class OpencodeApi {
     );
   }
 
-  generateText(prompt: string, model?: ModelRef) {
+  generateText(prompt: string, model?: ModelRef, timeoutMs = 60_000) {
     return this.#call(
       "POST",
       "/experimental/generate/text",
       data(z.looseObject({ text: z.string() })),
       { prompt, model },
+      undefined,
+      timeoutMs,
+      timeoutMs,
     );
   }
 }

@@ -283,4 +283,52 @@ describe("OpenCode turn holds", () => {
       );
     expect(turn.canSettle).toBe(state === "ready");
   });
+
+  it("reopens a child node when recovery sees a new invocation for a completed child session", () => {
+    const events: HarnessEvent[] = [];
+    const run = { runId: createId("run") } as HarnessRunInput;
+    const turn = new OpencodeTurn("ses_root", run, 1, undefined, (event) => events.push(event), {
+      onBudgetExceeded() {},
+    });
+    turn.addChild("ses_child", "ses_root");
+    turn.noteJob({
+      id: "job_1",
+      sessionID: "ses_root",
+      childSessionID: "ses_child",
+      kind: "subagent",
+      status: "completed",
+      time: { started: 10 },
+    });
+    const firstNode = turn.nodes.nodeId("ses_child");
+    expect(firstNode).toBeTruthy();
+    turn.finishChild("ses_child", "completed");
+    expect(turn.nodes.nodeId("ses_child")).toBeUndefined();
+
+    // Re-observing the already completed job does not reopen the finished card.
+    turn.noteJob({
+      id: "job_1",
+      sessionID: "ses_root",
+      childSessionID: "ses_child",
+      kind: "subagent",
+      status: "completed",
+      time: { started: 10 },
+    });
+    expect(turn.nodes.nodeId("ses_child")).toBeUndefined();
+
+    // A new invocation of the same child session during a gap reopens a fresh card.
+    turn.noteJob({
+      id: "job_2",
+      sessionID: "ses_root",
+      childSessionID: "ses_child",
+      kind: "subagent",
+      status: "running",
+      title: "Second pass",
+      time: { started: 20 },
+    });
+    const secondNode = turn.nodes.nodeId("ses_child");
+    expect(secondNode).toBeTruthy();
+    expect(secondNode).not.toBe(firstNode);
+    turn.finishChild("ses_child", "completed");
+    expect(events.filter((event) => event.type === "node.completed")).toHaveLength(2);
+  });
 });
