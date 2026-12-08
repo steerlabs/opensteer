@@ -1,7 +1,8 @@
 /**
  * The system browser's part of signing in to the Opensteer account, for a journey with no person
  * at the browser: it loads the authorization page the app opened, is sent to the account
- * service's own sign-in page, fills in its App Review form, accepts its consent page and returns
+ * service's own sign-in page, opens the App Review sign-in at its own address with the same
+ * request, fills in its form, accepts its consent page and returns
  * where that sends a browser, which is the app's own callback address (macOS would then hand it
  * to the app). Every page and every answer is the account service's; this only does what a
  * browser does with them: follow redirects, keep cookies, send the form's fields and its origin.
@@ -94,7 +95,17 @@ export async function signInAtAccount(input: {
 
   const signInPage = await navigate(new URL(input.authorizeUrl));
   if (!signInPage.page) throw new Error("Authorization left the account service before sign-in");
-  const signIn = pageForm(signInPage.page, "/sign-in/app-review");
+  // The ordinary sign-in page offers Apple and Google only; the App Review account signs in at
+  // its own address, carrying the same request, as a reviewer opens it by hand.
+  if (signInPage.page.url.pathname !== "/sign-in") {
+    throw new Error(
+      `Authorization sent the browser to ${signInPage.page.url.pathname}, not /sign-in`,
+    );
+  }
+  const reviewUrl = new URL(`/sign-in/app-review${signInPage.page.url.search}`, account);
+  const reviewPage = await navigate(reviewUrl);
+  if (!reviewPage.page) throw new Error("The App Review sign-in left the account service");
+  const signIn = pageForm(reviewPage.page, "/sign-in/app-review");
   signIn.fields.set("email", input.email);
   signIn.fields.set("password", input.password);
   const consentPage = await submit(signIn);

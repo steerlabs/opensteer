@@ -86,7 +86,12 @@ integration("the first-run journey's account service", () => {
       password: journeyAccount.password,
     });
     expect(signedIn.visited).toEqual(
-      expect.arrayContaining(["GET /sign-in", "POST /sign-in/app-review", "POST /consent"]),
+      expect.arrayContaining([
+        "GET /sign-in",
+        "GET /sign-in/app-review",
+        "POST /sign-in/app-review",
+        "POST /consent",
+      ]),
     );
     const callback = new URL(signedIn.callback);
     expect(`${callback.protocol}${callback.pathname}`).toBe(opensteerDesktopAccountOAuthCallback);
