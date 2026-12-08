@@ -11,7 +11,7 @@ import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { integrationBundleEntry } from "@opensteer/shared/test-support/integrationRunnerBuild";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { sql } from "kysely";
-import { vi, type TestContext } from "vitest";
+import { vi } from "vitest";
 import { ownChild } from "../../agents/owned-child.test-support.js";
 import {
   enrollmentToken,
@@ -142,9 +142,42 @@ require("node:http").createServer(async (request, reply) => {
 }).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
+/**
+ * What a fixture's cleanups belong to: a test, or a whole file through `fileFixtures`. Each
+ * cleanup runs when its owner ends, the last registered first.
+ */
+export interface FixtureOwner {
+  onTestFinished(cleanup: () => unknown): void;
+}
+
+/**
+ * An owner for fixtures a file's cases share, started in `beforeAll` and ended by `close` in
+ * `afterAll`: a Home and its Runner cost several CPU-seconds to start, which a case that needs
+ * no fresh one should not spend again.
+ */
+export function fileFixtures(): FixtureOwner & { close(): Promise<void> } {
+  const cleanups: (() => unknown)[] = [];
+  return {
+    onTestFinished(cleanup) {
+      cleanups.push(cleanup);
+    },
+    async close() {
+      const failures: unknown[] = [];
+      for (const cleanup of cleanups.splice(0).toReversed()) {
+        try {
+          await cleanup();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length) throw new AggregateError(failures, "File fixtures did not close");
+    },
+  };
+}
+
 /** A Host, one real Runner attached to it, and the HTTP server's source in Agent home. */
 export async function runnerHome(
-  test: TestContext,
+  test: FixtureOwner,
   options: Pick<NonNullable<Parameters<typeof startPrivateMachineHost>[1]>, "pluginEngine"> = {},
 ) {
   const platform = process.platform === "win32" ? "windows" : process.platform;
@@ -194,7 +227,7 @@ export async function runnerHome(
 }
 
 export async function startRunner(
-  test: TestContext,
+  test: FixtureOwner,
   host: PrivateMachineHost,
   work: string,
   name: string,

@@ -4,15 +4,17 @@ import { dirname, join } from "node:path";
 import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@opensteer/database";
 import { RunnerRegistry } from "@opensteer/orchestration";
 import { sql } from "kysely";
-import { expect, it, vi, type TestContext } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
+  fileFixtures,
   pluginFixture,
   runnerHome,
   startRunner,
   stdio,
+  type FixtureOwner,
 } from "./parts/server-runner.test-support.js";
 
 /** A sandbox whose one tool answers, so a call proves the version that is active. */
@@ -38,11 +40,11 @@ type Parts = {
 type PageSource = "sandbox" | "pages" | "server";
 
 /** A Home with a real Runner, the plugin engine, and one folder in Agent home for each part. */
-async function publishingHome(test: TestContext) {
+async function publishingHome(owner: FixtureOwner) {
   const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
   const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
-  test.onTestFinished(() => registry.close());
-  const home = await runnerHome(test, {
+  owner.onTestFinished(() => registry.close());
+  const home = await runnerHome(owner, {
     pluginEngine: {
       npmRegistry: registry.origin,
       catalogUrl: `${registry.origin}/catalog`,
@@ -67,14 +69,15 @@ async function publishingHome(test: TestContext) {
   // A sandbox the engine refuses to build.
   await write("unbuildable", [...base, { path: "index.ts", content: "invalid TypeScript [" }]);
   const { host, device, db } = home;
-  const parts = (chosen: Parts) => ({
+  /** The parts a publish names; a server runs on `target`, the Home's Runner unless said. */
+  const parts = (chosen: Parts, target: { readonly id: string } = device) => ({
     ...(chosen.sandbox ? { sandbox: { path: chosen.sandbox } } : {}),
     ...(chosen.pages ? { pages: { path: "site" } } : {}),
     ...(chosen.server === "launch"
       ? {
           server: {
             kind: "launch" as const,
-            targetDeviceId: device.id,
+            targetDeviceId: target.id,
             launch: { command: "node", args: ["-e", stdio] },
           },
         }
@@ -86,7 +89,7 @@ async function publishingHome(test: TestContext) {
               start: "node plugin.cjs",
               page: chosen.server === "paged",
               mcpPath: "/mcp",
-              targetDeviceId: device.id,
+              targetDeviceId: target.id,
             },
           }
         : {}),
@@ -94,13 +97,16 @@ async function publishingHome(test: TestContext) {
   const publish = (
     name: string,
     chosen: Parts,
-    more: { pluginId?: string; pageSource?: PageSource } = {},
+    {
+      target,
+      ...more
+    }: { pluginId?: string; pageSource?: PageSource; target?: { readonly id: string } } = {},
   ) =>
     host.api["commands.dispatch"]({
       type: "plugins.publish",
       name,
       idempotencyKey: randomUUID(),
-      parts: parts(chosen),
+      parts: parts(chosen, target),
       ...more,
     });
   const published = async (...args: Parameters<typeof publish>) => {
@@ -145,6 +151,16 @@ async function publishingHome(test: TestContext) {
   return { ...home, parts, publish, published, rows, versions, call, page };
 }
 
+// One Home for the file: each case works on plugins of its own names, and a Home, its Runner and
+// its engine cost several CPU-seconds to start, which starved the files running beside this one
+// when every case started its own. A case that takes a computer away starts one of its own.
+const file = fileFixtures();
+let home: Home;
+beforeAll(async () => {
+  home = await publishingHome(file);
+});
+afterAll(() => file.close());
+
 /** While `work` runs, how many `plugins` rows of that name any moment showed. */
 async function mostRows<T>(home: Home, name: string, work: () => Promise<T>) {
   let most = 0;
@@ -165,8 +181,7 @@ async function mostRows<T>(home: Home, name: string, work: () => Promise<T>) {
   }
 }
 
-it("publishes each of the seven part combinations onto a new plugin, one row and one version each", async (test) => {
-  const home = await publishingHome(test);
+it("publishes each of the seven part combinations onto a new plugin, one row and one version each", async () => {
   const combinations: readonly {
     name: string;
     parts: Parts;
@@ -252,8 +267,7 @@ it("publishes each of the seven part combinations onto a new plugin, one row and
   expect(await home.db.selectFrom("plugins").select("id").execute()).toEqual(before);
 }, 480_000);
 
-it("publishes new parts onto an existing plugin: the same ID, its data and share kept, versions in order", async (test) => {
-  const home = await publishingHome(test);
+it("publishes new parts onto an existing plugin: the same ID, its data and share kept, versions in order", async () => {
   const { host, db } = home;
   const kv = new PluginHostingStore(db);
   const kept = async (pluginId: string) => (await kv.kvGet(host.ownerId, pluginId, "kept"))?.value;
@@ -351,7 +365,6 @@ it("publishes new parts onto an existing plugin: the same ID, its data and share
 }, 480_000);
 
 it("makes a new plugin for a name another plugin has, and never refuses by a plugin the caller cannot see", async (test) => {
-  const home = await publishingHome(test);
   const { host, db, device } = home;
   // The person's own plugin, which a connection granted nothing of it cannot see.
   const hidden = await home.published("Notes", { sandbox: "plain" });
@@ -426,9 +439,14 @@ it("makes a new plugin for a name another plugin has, and never refuses by a plu
 }, 240_000);
 
 it("keeps the earlier version when the sandbox does not build after the server staged, and reads unknown when the staged server cannot be stopped", async (test) => {
-  const home = await publishingHome(test);
-  const { host, db, device } = home;
-  const first = await home.published("Atomic", { sandbox: "plain", server: "start" });
+  const { host, db, work } = home;
+  // Its own computer: this case takes it away, and the other cases keep the Home's.
+  const device = await startRunner(test, host, join(work, "atomic"), "Atomic Runner");
+  const first = await home.published(
+    "Atomic",
+    { sandbox: "plain", server: "start" },
+    { target: device },
+  );
   const { pluginId } = first;
   const placed = async () => {
     const row = await db
@@ -456,7 +474,11 @@ it("keeps the earlier version when the sandbox does not build after the server s
     ]);
   };
   const unbuildable = () =>
-    home.publish("Atomic", { sandbox: "unbuildable", server: "start" }, { pluginId });
+    home.publish(
+      "Atomic",
+      { sandbox: "unbuildable", server: "start" },
+      { pluginId, target: device },
+    );
 
   // The server stages, then the engine refuses the sandbox: no version, the staged generation
   // stopped with evidence, and version 1's server running again at the generation after it.
@@ -546,7 +568,6 @@ it.for([
   "refuses a sandbox publish whose connection %s while the engine built it, and keeps nothing of it",
   { timeout: 240_000 },
   async ([change, refusal], test) => {
-    const home = await publishingHome(test);
     const { host, db } = home;
     const agent = await connectAgent(host, { scope: "everything" });
     test.onTestFinished(() => agent.close());
@@ -588,11 +609,10 @@ it.for([
   },
 );
 
-it("sends a published plugin's skill package to the connected Runner before any Run needs it", async (test) => {
+it("sends a published plugin's skill package to the connected Runner before any Run needs it", async () => {
   // origin/main (#816) queued a plugin sync for every connected Runner on each plugin change, so
   // a Run started after a publish finds the package in the Runner's cache. A Run resolves its
   // plugins from that cache alone and goes on without the ones that are missing.
-  const home = await publishingHome(test);
   const { host, device } = home;
   const { pluginId } = await home.published("Skilled", { sandbox: "plain" });
   // The Host's own sync inventory names the package.
@@ -616,16 +636,15 @@ it("sends a published plugin's skill package to the connected Runner before any 
 it.for(["remove", "disable"] as const)(
   "drops a plugin from the connected Runner's inventory after %s",
   async (action, test) => {
-    const home = await publishingHome(test);
     const { host, work } = home;
-    const { pluginId } = await home.published("Skilled", { sandbox: "plain" });
+    const { pluginId } = await home.published(`Skilled before ${action}`, { sandbox: "plain" });
     const sync = vi.spyOn(RunnerRegistry.prototype, "sendPluginsSync");
     test.onTestFinished(() => {
       sync.mockRestore();
     });
     // Enrollment sync already works. Start with a Runner that holds the published inventory,
     // so either mutation is exercised independently of publishing's push.
-    const device = await startRunner(test, host, join(work, "second"), "Inventory Runner");
+    const device = await startRunner(test, host, join(work, action), `Inventory Runner ${action}`);
     const manifests = () =>
       sync.mock.calls
         .filter(([runnerId]) => runnerId === device.runnerId)
@@ -659,7 +678,6 @@ it.for(["remove", "disable"] as const)(
 );
 
 it("lets a Full-access connection install a catalog plugin and roll back its version", async (test) => {
-  const home = await publishingHome(test);
   const agent = await connectAgent(home.host, { scope: "everything" });
   test.onTestFinished(() => agent.close());
   const call = async (command: object) =>
@@ -704,8 +722,7 @@ it("lets a Full-access connection install a catalog plugin and roll back its ver
   expect(await plugin()).toEqual({ originConnectionId: agent.id, activeVersion: 1 });
 }, 240_000);
 
-it("gives a key to one command: a publish under the key of an install in flight is refused, and neither is answered as the other", async (test) => {
-  const home = await publishingHome(test);
+it("gives a key to one command: a publish under the key of an install in flight is refused, and neither is answered as the other", async () => {
   const { host } = home;
   const idempotencyKey = randomUUID();
   const install = () =>
@@ -765,7 +782,6 @@ it.for(["available", "unavailable"] as const)(
   "settles a committed publish when access changes and its receipt is %s",
   { timeout: 240_000 },
   async (receipt, test) => {
-    const home = await publishingHome(test);
     const { host } = home;
     const agent = await connectAgent(host, { scope: "everything" });
     test.onTestFinished(() => agent.close());
@@ -820,7 +836,6 @@ it.for(["available", "unavailable"] as const)(
 );
 
 it("lets a connection granted only the computer use a plugin's server tools, and nothing else of the plugin", async (test) => {
-  const home = await publishingHome(test);
   const { host, device } = home;
   const { pluginId } = await home.published("Composite", { sandbox: "plain", server: "start" });
   expect(await home.call(pluginId, "ping")).toMatchObject(pinged);
@@ -895,7 +910,6 @@ it(
   "never answers a committed catalog install as a failure when access changes before its answer",
   { timeout: 240_000 },
   async (test) => {
-    const home = await publishingHome(test);
     const { host } = home;
     const agent = await connectAgent(host, { scope: "everything" });
     test.onTestFinished(() => agent.close());
@@ -951,7 +965,7 @@ it.for(["done", "failed"] as const)(
   "redacts a catalog install that the command door settled as %s before access changed",
   { timeout: 240_000 },
   async (status, test) => {
-    const { host } = await publishingHome(test);
+    const { host } = home;
     const agent = await connectAgent(host, { scope: "everything" });
     test.onTestFinished(() => agent.close());
     if (status === "failed")
