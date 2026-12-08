@@ -1,4 +1,8 @@
-import { IntegrationInstallStore } from "@opensteer/database";
+import {
+  createDatabase,
+  IntegrationInstallStore,
+  withPersonalTransaction,
+} from "@opensteer/database";
 import {
   pluginPackageFormat,
   readPluginSnapshot,
@@ -56,6 +60,152 @@ integration("local servers as plugin tools", () => {
   afterEach(async () => {
     for (const close of closers.splice(0)) await close().catch(() => undefined);
   }, 60_000);
+
+  it("refuses local server registration and removal when authorization ends", async () => {
+    const host = await startMachineAccessWireHost(databaseUrl, {
+      remoteAccess: true,
+      manualRunner: true,
+    });
+    closers.unshift(() => host.close());
+    const caller = await connectCallerMachine(host, {
+      name: "Caller",
+      token: host.hostingRunnerEnrollmentToken,
+    });
+    closers.unshift(() => caller.close());
+    const computer = await connectComputerAppMachine(host, []);
+    closers.unshift(() => computer.close());
+    const run = await dispatchCallerRun(host, caller, {
+      key: "register",
+      title: "Register a server",
+    });
+    closers.unshift(() => run.complete());
+
+    const registry = host.runtime.localServers;
+    const actor = { userId: host.ownerId, threadId: run.threadId };
+    const input = {
+      name: "fixture-refused",
+      computerId: DeviceIdSchema.parse(computer.runnerId),
+      url: "http://127.0.0.1:12345/mcp",
+    };
+    const ended = new Error("Call ended");
+    const authorize = async () => {
+      await sql`select 1`.execute(host.store.database);
+      throw ended;
+    };
+    const record = async () => ({
+      plugins: await registry.options.store.plugins.list(),
+      installations: await registry.options.store.listInstallations(),
+      servers: await registry.options.store.localMcp.list(),
+    });
+    const before = await record();
+    await expect(registry.add(actor, input, randomUUID(), { checkLive: authorize })).rejects.toBe(
+      ended,
+    );
+    expect(await record()).toEqual(before);
+
+    await registry.add(actor, input, randomUUID());
+    const registered = await record();
+    expect(registered.servers).toHaveLength(before.servers.length + 1);
+    await expect(
+      registry.remove(actor, input.name, randomUUID(), { checkLive: authorize }),
+    ).rejects.toBe(ended);
+    expect(await record()).toEqual(registered);
+  });
+
+  it.each([
+    ["add", "the Run grant is revoked", "Run tool authority has ended"],
+    ["add unchanged", "the Run grant is revoked", "Run tool authority has ended"],
+    ["remove", "the Run grant is revoked", "Run tool authority has ended"],
+    ["add", "the task mode is lowered", "Changing settings requires full-access"],
+  ] as const)(
+    "refuses to %s a local server when %s while waiting for the personal fence",
+    async (mutation, change, refusal) => {
+      const host = await startMachineAccessWireHost(databaseUrl, {
+        remoteAccess: true,
+        manualRunner: true,
+      });
+      closers.unshift(() => host.close());
+      const caller = await connectCallerMachine(host, {
+        name: "Caller",
+        token: host.hostingRunnerEnrollmentToken,
+      });
+      closers.unshift(() => caller.close());
+      const computer = await connectComputerAppMachine(host, []);
+      closers.unshift(() => computer.close());
+      const run = await dispatchCallerRun(host, caller, {
+        key: "register",
+        title: "Register a server",
+      });
+      closers.unshift(() => run.complete());
+      const gateway = await integrationGateway(run.integrationTools);
+      closers.unshift(() => gateway.close());
+
+      const registration = {
+        name: "fixture-fence",
+        computerId: DeviceIdSchema.parse(computer.runnerId),
+        url: "http://127.0.0.1:12345/mcp",
+      };
+      if (mutation !== "add") await gateway.call("local_server_add", registration);
+
+      const store = host.runtime.localServers.options.store;
+      const operationKey = randomUUID();
+      const record = async () => ({
+        plugins: await store.plugins.list(),
+        installations: await store.listInstallations(),
+        servers: await store.localMcp.list(),
+        commands: await host.store.database
+          .selectFrom("commands")
+          .selectAll()
+          .where("type", "in", ["local-server.add", "local-server.remove"])
+          .orderBy("id")
+          .execute(),
+      });
+      const before = await record();
+      await using other = createDatabase({ connectionString: databaseUrl, maxConnections: 1 });
+      const { result } = await withPersonalTransaction(other, async (transaction) => {
+        const result =
+          mutation === "remove"
+            ? gateway.call("local_server_remove", { name: registration.name, operationKey })
+            : gateway.call("local_server_add", { ...registration, operationKey });
+        void result.catch(() => undefined);
+        await vi.waitFor(
+          async () => {
+            await sql`select pg_stat_clear_snapshot()`.execute(transaction);
+            const { rows } = await sql<{ waiting: boolean }>`
+            select exists (
+              select 1 from pg_stat_activity
+              where datname = current_database()
+                and query like '%client_sync_state%'
+                and pg_backend_pid() = any(pg_blocking_pids(pid))
+            ) as waiting
+          `.execute(transaction);
+            expect(rows[0]?.waiting).toBe(true);
+          },
+          { timeout: 10_000 },
+        );
+        if (change === "the task mode is lowered") {
+          await transaction
+            .updateTable("threads")
+            .set({ accessMode: "auto" })
+            .where("id", "=", run.threadId)
+            .returning("id")
+            .executeTakeFirstOrThrow();
+        } else {
+          await transaction
+            .updateTable("grants")
+            .set({ status: "revoked", revokedAt: new Date(), revokedReason: "stopped" })
+            .where("runId", "=", run.runId)
+            .where("status", "=", "active")
+            .returning("id")
+            .executeTakeFirstOrThrow();
+        }
+        return { result };
+      });
+
+      await expect(result).rejects.toThrow(refusal);
+      expect(await record()).toEqual(before);
+    },
+  );
 
   it("places and lists a local server by Device ID and waits for its opening before uninstall", async () => {
     const host = await startMachineAccessWireHost(databaseUrl, {

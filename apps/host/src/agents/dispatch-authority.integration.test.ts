@@ -1,6 +1,7 @@
 import { createId, OpensteerError, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  createDatabase,
   ChannelStore,
   OpensteerStore,
   TriggerStore,
@@ -317,14 +318,15 @@ describeStore("a connected agent's authority at the send", (it) => {
     // Right after the claim's first read of the chat's standing, the chat is resumed (by its
     // person, on another device). A second read would now see it live, and its "not live, not
     // waiting" would fail the Run; one read answers "waiting" and the Run is held.
+    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
     const standingReads = new Set<unknown>();
     let resumed = false;
     const resume = async () => {
       await sql`update channel_accounts set status = 'connected' where id = ${configured.account.id}`.execute(
-        database,
+        other,
       );
       await sql`update integration_connections set status = 'connected' where id = ${configured.connection.id}`.execute(
-        database,
+        other,
       );
     };
     const observed = database.withPlugin({
@@ -1180,10 +1182,7 @@ describeStore("a connected agent's authority at the send", (it) => {
   it("skips, never pauses, an automation whose chat started waiting between the due read and its authority", async ({
     storeFixture,
   }) => {
-    const { chat, channels, configured, fixture, thread } = await chatWithTask(
-      storeFixture,
-      "auto-race",
-    );
+    const { chat, configured, fixture, thread } = await chatWithTask(storeFixture, "auto-race");
     const { database } = storeFixture;
     const triggers = new TriggerStore(database);
     const { trigger } = await triggers.create({
@@ -1202,10 +1201,12 @@ describeStore("a connected agent's authority at the send", (it) => {
       .set({ nextFireAt: at })
       .where("id", "=", trigger.id)
       .execute();
+    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
+    const editor = new ChannelStore(other);
     // Due when read; then the account needs attention before its authority is read.
     const claimed = await triggers.claimDueSchedules(new Date(), 64, {
       afterDueRead: async () => {
-        await channels.setRuntimeConnectionHealth({
+        await editor.setRuntimeConnectionHealth({
           connectionId: configured.connection.id,
           detail: "Signed out",
           reason: "credentials",
@@ -1231,7 +1232,11 @@ describeStore("a connected agent's authority at the send", (it) => {
   });
 
   /** A chat automation due a minute ago, for a claim whose seams the test forces. */
-  async function dueChatAutomation(storeFixture: Fixture, suffix: string) {
+  async function dueChatAutomation(
+    storeFixture: Fixture,
+    other: Fixture["database"],
+    suffix: string,
+  ) {
     const chat = await chatWithTask(storeFixture, suffix);
     const triggers = new TriggerStore(storeFixture.database);
     const { trigger } = await triggers.create({
@@ -1249,8 +1254,9 @@ describeStore("a connected agent's authority at the send", (it) => {
       .set({ nextFireAt: at })
       .where("id", "=", trigger.id)
       .execute();
+    const editor = new ChannelStore(other);
     const health = async (status: "needs-attention" | "connected") => {
-      await chat.channels.setRuntimeConnectionHealth({
+      await editor.setRuntimeConnectionHealth({
         connectionId: chat.configured.connection.id,
         detail: status === "connected" ? null : "Signed out",
         reason: status === "connected" ? null : "credentials",
@@ -1278,7 +1284,12 @@ describeStore("a connected agent's authority at the send", (it) => {
   it("never pauses a live chat's automation when its account needs attention for a moment mid-claim", async ({
     storeFixture,
   }) => {
-    const { at, health, standing, triggers } = await dueChatAutomation(storeFixture, "auto-flap");
+    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
+    const { at, health, standing, triggers } = await dueChatAutomation(
+      storeFixture,
+      other,
+      "auto-flap",
+    );
     // Waiting when its authority is read, live again by the next read.
     const claimed = await triggers.claimDueSchedules(new Date(), 64, {
       afterDueRead: () => health("needs-attention"),
@@ -1299,7 +1310,12 @@ describeStore("a connected agent's authority at the send", (it) => {
   it("holds, never reports a failure, when its chat starts waiting just before the occurrence is recorded", async ({
     storeFixture,
   }) => {
-    const { at, health, standing, triggers } = await dueChatAutomation(storeFixture, "auto-late");
+    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
+    const { at, health, standing, triggers } = await dueChatAutomation(
+      storeFixture,
+      other,
+      "auto-late",
+    );
     const claimed = await triggers.claimDueSchedules(new Date(), 64, {
       beforeEnqueue: () => health("needs-attention"),
     });

@@ -819,13 +819,13 @@ describeStore("published app HTML", (it) => {
     await expect(
       service.stop(actor, reservation.appId, { signal: aborted.signal }),
     ).rejects.toThrow();
-    await expect(
-      service.delete(actor, reservation.appId, {
-        checkLive: async () => {
-          throw new Error("Call ended");
-        },
-      }),
-    ).rejects.toThrow("Call ended");
+    const ended = new Error("Call ended");
+    const checkLive = async () => {
+      await sql`select 1`.execute(f.database);
+      throw ended;
+    };
+    await expect(service.stop(actor, reservation.appId, { checkLive })).rejects.toBe(ended);
+    await expect(service.delete(actor, reservation.appId, { checkLive })).rejects.toBe(ended);
     const entered = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
     const fence = withPersonalTransaction(f.database, async (tx) => {

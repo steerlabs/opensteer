@@ -400,7 +400,8 @@ it("rolls back an in-flight attach when its person session is revoked", async ()
   const driver = await mac();
   const idempotencyKey = randomUUID();
   let attempt: Promise<unknown> | undefined;
-  await db.transaction().execute(async (transaction) => {
+  await using other = createDatabase({ connectionString: clone.url });
+  await other.transaction().execute(async (transaction) => {
     await transaction
       .selectFrom("runners")
       .select("id")

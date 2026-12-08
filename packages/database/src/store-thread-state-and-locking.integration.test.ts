@@ -2,6 +2,7 @@ import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projecti
 import { DeviceIdSchema } from "@opensteer/core";
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { createDatabase } from "./connection.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 
 import { prepareThreadInsertion } from "./thread-insertion.js";
@@ -25,6 +26,7 @@ describeStore("PostgreSQL store", (it) => {
     storeFixture,
   }) => {
     const { database, startRunFixture } = storeFixture;
+    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
     const run = await startRunFixture("many-retired-projection-rows");
     const { providerSessionId } = await database
       .selectFrom("runs")
@@ -71,14 +73,14 @@ describeStore("PostgreSQL store", (it) => {
         providerSessionId,
       );
       await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.runId] });
-      const retired = await database.transaction().execute(async (other) => {
+      const retired = await other.transaction().execute(async (probe) => {
         const sessions = await sql`select id from provider_sessions
           where id like 'retired-projection-session-%' order by id for no key update nowait`.execute(
-          other,
+          probe,
         );
         const commands = await sql`select id from commands
           where id like 'retired-projection-command-%' order by id for no key update nowait`.execute(
-          other,
+          probe,
         );
         return [sessions.rows.length, commands.rows.length];
       });

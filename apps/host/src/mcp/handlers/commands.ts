@@ -19,6 +19,7 @@ import {
   commandSubject,
   connectionRequests,
   grantedDeviceApprovals,
+  listAgentOperations,
   requestFromRow,
   stillReaches,
   storedProposal,
@@ -27,7 +28,7 @@ import {
   type DatabaseSchema,
 } from "@opensteer/database";
 import { PluginCommandResultSchema, type HostApiCommand } from "@opensteer/protocol";
-import { commandActivity } from "../../commands/activity.js";
+import { commandActivity, reconcileCommandActivity } from "../../commands/activity.js";
 import {
   commandFamilies,
   commandRow,
@@ -611,28 +612,23 @@ export class CommandTools {
                   ? caller.thread.id
                   : (caller as Extract<AgentCaller, { kind: "program" }>).anchor.id,
             };
-        const view = connectionId
-          ? await read("connections.activity", { connectionId })
-          : await read("threads.activity", of);
+        const activity = { userId: caller.userId, ...of };
+        const operations = await listAgentOperations(this.#database, { ...activity, limit: 50 });
         // The door's commands as an agent reads them: no Home sentence or looked-up name, and,
         // under a connection's grant, only what it still reaches now, read in one transaction.
         const subject = commandSubject(caller.key);
-        const commands = await withDatabaseTransaction(this.#database, (transaction) =>
-          commandActivity(
-            transaction,
-            {
-              name: async () => null,
-              reconcileShown: (rows) => this.#requests()?.reconcileShown(rows) ?? Promise.resolve(),
-            },
-            { userId: caller.userId, ...of } as Parameters<typeof commandActivity>[2],
-            {
-              reaches: async (command) =>
-                !connectionId ||
-                stillReaches(transaction, caller.userId, subject, command as HostApiCommand),
-            },
-          ),
+        const commands = await reconcileCommandActivity(
+          () =>
+            withDatabaseTransaction(this.#database, (transaction) =>
+              commandActivity(transaction, { name: async () => null }, activity, {
+                reaches: async (command) =>
+                  !connectionId ||
+                  stillReaches(transaction, caller.userId, subject, command as HostApiCommand),
+              }),
+            ),
+          this.#requests(),
         );
-        return { area: input.area, view: { ...view, commands: [...commands] } };
+        return { area: input.area, view: { ...operations, commands: [...commands] } };
       }
       case "problems": {
         // Home-wide, like settings: an everything grant or the person's own agents only.

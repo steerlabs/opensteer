@@ -613,9 +613,10 @@ export async function createHostRuntime(
   const database = createDatabase({
     applicationName: "opensteer-host",
     connectionString: config.databaseUrl,
-    // The authority lock occupies one pool slot. Homes serialize writes on
-    // client_sync_state and run on tight memory budgets (e.g. 4 GiB Cloud Computers),
-    // so keep fewer idle PostgreSQL backends resident.
+    // At most six PostgreSQL backends, for tight memory budgets (e.g. 4 GiB Cloud Computers).
+    // The authority lease holds one for the Host's lifetime, so five serve everything else,
+    // and a writer waiting on client_sync_state keeps its backend while it waits. Work that
+    // holds a connection must never check out a second one.
     maxConnections: 6,
     minConnections: 1,
     idleTimeoutMs: 60_000,
@@ -1240,8 +1241,8 @@ export async function createHostRuntime(
         tabs?.changed();
         announceResources("tab");
       },
-      requireAgentAccess: async (runnerId) =>
-        requireRunnerDeviceAccess(database, runnerId, "apps", runners.isRunnerConnected(runnerId), {
+      requireAgentAccess: async (runnerId, db = database) =>
+        requireRunnerDeviceAccess(db, runnerId, "apps", runners.isRunnerConnected(runnerId), {
           asleep: runners.isRunnerAsleep(runnerId),
           stopped: runners.agentsStoppedSince(runnerId) !== null,
         }),
@@ -1627,19 +1628,13 @@ export async function createHostRuntime(
     await sealedHome.load();
     const browser = new BrowserService({
       admitViewerSend: () => sealedHome.admit(),
-      requireAgentAccess: async (runnerId) =>
-        requireRunnerDeviceAccess(
-          database,
-          runnerId,
-          "browser",
-          runners.isRunnerConnected(runnerId),
-          {
-            asleep: runners.isRunnerAsleep(runnerId),
-            stopped: runners.agentsStoppedSince(runnerId) !== null,
-          },
-        ),
-      requireAgentVisibility: async (runnerId) =>
-        requireRunnerDeviceAccess(database, runnerId, "browser", true),
+      requireAgentAccess: async (runnerId, db = database) =>
+        requireRunnerDeviceAccess(db, runnerId, "browser", runners.isRunnerConnected(runnerId), {
+          asleep: runners.isRunnerAsleep(runnerId),
+          stopped: runners.agentsStoppedSince(runnerId) !== null,
+        }),
+      requireAgentVisibility: async (runnerId, db = database) =>
+        requireRunnerDeviceAccess(db, runnerId, "browser", true),
       detachRunnerAgents: (runnerId) =>
         commitPersonalMutation(database, async (tx, mutation) => {
           const sessions = await tx
@@ -1976,8 +1971,8 @@ export async function createHostRuntime(
         }
       : undefined;
     const integrationPlatformStore = new IntegrationPlatformStore(database);
-    const listConnections = (ownerUserId: UserId) =>
-      listIntegrationConnections(database, ownerUserId);
+    const listConnections = (ownerUserId: UserId, db = database) =>
+      listIntegrationConnections(db, ownerUserId);
     let logComputerLifecycle = (event: string, details: Readonly<Record<string, unknown>>) =>
       console.info(event, details);
     computerViews = new ComputerViewService({
@@ -2012,8 +2007,8 @@ export async function createHostRuntime(
     nativeTabs = new NativeTabTargets({
       views: computerViews,
       connections: listConnections,
-      owns: async (owner, computer) =>
-        (await store.effectiveDeviceOwners([DeviceIdSchema.parse(computer)])).get(
+      owns: async (owner, computer, db) =>
+        (await store.effectiveDeviceOwners([DeviceIdSchema.parse(computer)], db)).get(
           DeviceIdSchema.parse(computer),
         )?.effectiveOwner === owner,
       connected: (computer) => computerApps.attached(computer),
@@ -2057,7 +2052,7 @@ export async function createHostRuntime(
       pages: browser.pageTabs,
       nativeTargets: nativeTabs,
       deviceNativeTargets: nativeTabs,
-      apps: { get: (owner, id) => requiredService(apps, "Apps").get(owner, id) },
+      apps: { get: (owner, id, db) => requiredService(apps, "Apps").get(owner, id, db) },
       computer: async (owner, id, db) => {
         const computer = await tabComputer(owner, id, db);
         return {

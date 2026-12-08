@@ -1,3 +1,5 @@
+import type { DatabaseSchema } from "@opensteer/database";
+import type { Kysely } from "kysely";
 import type { KnownDevice } from "../administration/device-access.js";
 import type { DeviceDriverResolver, DeviceDriverRoute } from "../computer-use/device-drivers.js";
 import {
@@ -355,7 +357,10 @@ export interface ComputerAppHubOptions {
   ) => void;
   readonly onDeviceInputWithdrawn?: (deviceId: DeviceId) => void;
   readonly onDeviceRemoved?: (deviceId: DeviceId, removed: boolean) => void;
-  readonly requireAgentAccess?: (runnerId: RunnerId) => Promise<void>;
+  readonly requireAgentAccess?: (
+    runnerId: RunnerId,
+    database?: Kysely<DatabaseSchema>,
+  ) => Promise<void>;
   readonly packageSource?: (
     serverId: IntegrationServerId,
     runnerId: RunnerId,
@@ -3038,8 +3043,8 @@ export class ComputerAppHub {
     await this.#options.requireDeviceAgentAccess?.(deviceId, known, definitionId);
   }
 
-  async requireAgentAccess(runnerId: RunnerId): Promise<void> {
-    await this.#options.requireAgentAccess?.(runnerId);
+  async requireAgentAccess(runnerId: RunnerId, database?: Kysely<DatabaseSchema>): Promise<void> {
+    await this.#options.requireAgentAccess?.(runnerId, database);
   }
   async disableAgentAccess(target: ComputerTargetId): Promise<void> {
     const screen = this.#isScreen(target);

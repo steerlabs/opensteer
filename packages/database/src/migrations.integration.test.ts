@@ -1195,8 +1195,9 @@ describe("fresh personal/team lineage", () => {
   it("publishes one authority generation per owner at commit and rolls invalidations back", async () => {
     await migrateToLatest(database);
     const owner = await createOwner();
+    await using other = createDatabase({ connectionString: clone.url });
     const generation = () =>
-      database
+      other
         .selectFrom("integrationAuthorityGenerations")
         .select("generation")
         .where("ownerUserId", "=", owner)

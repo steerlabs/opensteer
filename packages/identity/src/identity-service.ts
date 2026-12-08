@@ -779,8 +779,8 @@ export class IdentityService {
     });
   }
 
-  async configuration(): Promise<IdentityConfig> {
-    const administrator = await this.#database
+  async configuration(database = this.#database): Promise<IdentityConfig> {
+    const administrator = await database
       .selectFrom("users")
       .select("id")
       .where("disabledAt", "is", null)

@@ -421,8 +421,9 @@ export class OpensteerStore {
   }
   async requireDeviceSelfRunnerId(
     input: Parameters<typeof deviceInventoryStore.requireDeviceSelfRunnerId>[1],
+    database = this.#database,
   ) {
-    return deviceInventoryStore.requireDeviceSelfRunnerId(this.#database, input);
+    return deviceInventoryStore.requireDeviceSelfRunnerId(database, input);
   }
   async renameDevice(
     deviceId: import("@opensteer/core").DeviceId,
@@ -538,8 +539,11 @@ export class OpensteerStore {
   > {
     return machineStore.updateMachineAccessPolicy(this.#database, input);
   }
-  async effectiveDeviceOwners(ids: Parameters<typeof machineStore.effectiveDeviceOwners>[1]) {
-    return machineStore.effectiveDeviceOwners(this.#database, ids);
+  async effectiveDeviceOwners(
+    ids: Parameters<typeof machineStore.effectiveDeviceOwners>[1],
+    database = this.#database,
+  ) {
+    return machineStore.effectiveDeviceOwners(database, ids);
   }
   async effectiveMachineOwner(runnerId: RunnerId): Promise<MachineOwnershipRecord | null> {
     return machineStore.effectiveMachineOwner(this.#database, runnerId);
@@ -1015,8 +1019,8 @@ export class OpensteerStore {
   }
 
   /** Is this execution still allowed at all? See `admitExecution`. */
-  admitExecution(input: Parameters<typeof admitExecution>[1]) {
-    return admitExecution(this.#database, input);
+  admitExecution(input: Parameters<typeof admitExecution>[1], database = this.#database) {
+    return admitExecution(database, input);
   }
 
   connectionCdpAttempts() {

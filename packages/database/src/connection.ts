@@ -24,6 +24,7 @@ interface DatabaseConnectionOptions {
   readonly maxConnections?: number;
   readonly minConnections?: number;
   readonly idleTimeoutMs?: number;
+  readonly connectionTimeoutMs?: number;
   readonly applicationName?: string;
 }
 
@@ -88,6 +89,7 @@ export function createDatabase<Schema = DatabaseSchema>(
       application_name: options.applicationName ?? "opensteer-host",
       connectionString: options.connectionString,
       max: options.maxConnections ?? 10,
+      connectionTimeoutMillis: options.connectionTimeoutMs ?? 15_000,
       ...(options.minConnections === undefined ? {} : { min: options.minConnections }),
       ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMillis: options.idleTimeoutMs }),
     });

@@ -1,4 +1,4 @@
-import { commandActivity } from "./commands/activity.js";
+import { commandActivity, reconcileCommandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
 import { registerStandardCdpRoute } from "./browser/standard-cdp-route.js";
@@ -3320,8 +3320,14 @@ export async function createHostServer(
       ? createConnectionRpcHandlers(
           dependencies.connections,
           dependencies.commandRequests
-            ? (input) =>
-                commandActivity(dependencies.store.database, dependencies.commandRequests!, input)
+            ? async (input) => {
+                const database = dependencies.store.database;
+                const requests = dependencies.commandRequests!;
+                return reconcileCommandActivity(
+                  () => commandActivity(database, requests, input),
+                  requests,
+                );
+              }
             : undefined,
         )
       : {

@@ -262,6 +262,7 @@ const database = createControlPlaneDatabase({
   connectionString: controlPlaneUrl ?? "",
   maxConnections: 4,
 });
+const other = createControlPlaneDatabase({ connectionString: controlPlaneUrl ?? "" });
 const subscriptions = new Map<string, StripeSubscription>();
 const checkouts = new Map<string, string>();
 let stripeUnavailable = false;
@@ -787,7 +788,7 @@ afterAll(async () => {
     server.close();
   }
   (tls as { connect: typeof tls.connect }).connect = connect;
-  await database.destroy();
+  await Promise.all([database.destroy(), other.destroy()]);
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -1198,7 +1199,7 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
 
     // Account deletion's order: the owner FOR UPDATE, then what hangs off them.
     let booting: Promise<Response> | undefined;
-    const deletion = database.transaction().execute(async (tx) => {
+    const deletion = other.transaction().execute(async (tx) => {
       await tx.selectFrom("users").select("id").where("id", "=", buyer.id).forUpdate().execute();
       booting = operator.request(
         account(cloudComputerBootPath(computer.id)),

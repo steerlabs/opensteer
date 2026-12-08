@@ -16,7 +16,7 @@ import type {
   UserId,
   WindowId,
 } from "@opensteer/core";
-import type { DatabaseSchema, TabRecord } from "@opensteer/database";
+import type { DatabaseSchema, TabDatabase, TabRecord, TabWrite } from "@opensteer/database";
 import type {
   ComputerView,
   TabBootstrap,
@@ -92,8 +92,37 @@ export interface TabServicePort {
   authorizeShow(claims: RunToolScope, tabId: TabId): Promise<void>;
   appsChanged(appIds: AppId[]): void;
 }
+export interface PageTabsPort {
+  open(
+    actor: TabActor,
+    target: Extract<TabTarget, { kind: "page" }>,
+    key: string,
+    typed?: boolean,
+    onRollback?: (rollback: () => void) => void,
+  ): Promise<TabWrite>;
+  admitted?(row: TabWrite): Promise<void>;
+  states?(
+    ownerId: UserId,
+    rows: TabRecord[],
+    database: TabDatabase,
+  ): Promise<Map<TabId, NativeTabTargetState>>;
+  state(ownerId: UserId, row: TabRecord, database: TabDatabase): Promise<NativeTabTargetState>;
+  activate(
+    ownerId: UserId,
+    row: TabRecord,
+    key: string,
+  ): Promise<Extract<TabViewer, { kind: "page" }>>;
+  bind(claims: RunToolScope, row: TabRecord): Promise<PageAgentBinding>;
+  bindBrowserScript?(actor: BrowserBindingTabActor, row: TabRecord): Promise<PageAgentBinding>;
+  closeViewers(ownerId: UserId, row: TabRecord, closePage?: boolean): Promise<void>;
+  /**
+   * The person closed this page tab: work using its page learns that cause when the page ends
+   * under it (said, never acted on: the close itself is `closeViewers`).
+   */
+  personClosed?(row: TabRecord): void;
+}
 export interface AppTabPort {
-  get(ownerId: UserId, appId: AppId): Promise<App>;
+  get(ownerId: UserId, appId: AppId, database?: TabDatabase): Promise<App>;
   // Uses the existing personal transaction; no native or process I/O.
   removeTabs(tx: Transaction<DatabaseSchema>, appId: AppId): Promise<TabId[]>;
 }
@@ -124,7 +153,11 @@ export type DeviceNativeTargetAcquired = {
   membershipRevision: number;
 } & ({ kind: "window"; windowId: WindowId } | { kind: "phone" });
 export interface DeviceNativeTabTargetsPort {
-  phoneState(ownerId: UserId, deviceId: DeviceId): Promise<NativeTabTargetState>;
+  phoneState(
+    ownerId: UserId,
+    deviceId: DeviceId,
+    database?: TabDatabase,
+  ): Promise<NativeTabTargetState>;
   openOwnerView(
     ownerId: UserId,
     input: {
@@ -147,6 +180,7 @@ export interface NativeTabTargetsPort {
     computerId: RunnerId,
     windowId: WindowId,
     app?: ComputerAppIdentity | null,
+    database?: TabDatabase,
   ): Promise<NativeTabTargetState>;
   windowStates?(
     ownerId: UserId,
@@ -156,8 +190,13 @@ export interface NativeTabTargetsPort {
       readonly windowId: WindowId;
       readonly app?: ComputerAppIdentity | null | undefined;
     }[],
+    database?: TabDatabase,
   ): Promise<Map<TabId, NativeTabTargetState>>;
-  phoneState(ownerId: UserId, computerId: RunnerId): Promise<NativeTabTargetState>;
+  phoneState(
+    ownerId: UserId,
+    computerId: RunnerId,
+    database?: TabDatabase,
+  ): Promise<NativeTabTargetState>;
   openOwnerView(
     ownerId: UserId,
     input: {

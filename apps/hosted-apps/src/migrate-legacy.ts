@@ -49,7 +49,11 @@ const legacyRow = z.object({
 
 const legacy = new Kysely<unknown>({
   dialect: new PostgresDialect({
-    pool: new Pool({ connectionString: environment.LEGACY_ACCOUNT_DATABASE_URL, max: 1 }),
+    pool: new Pool({
+      connectionString: environment.LEGACY_ACCOUNT_DATABASE_URL,
+      connectionTimeoutMillis: 15_000,
+      max: 1,
+    }),
   }),
   plugins: [new CamelCasePlugin()],
 });

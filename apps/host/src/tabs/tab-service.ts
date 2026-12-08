@@ -52,6 +52,7 @@ import {
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import type {
   AppTabPort,
+  PageTabsPort,
   BrowserBindingTabActor,
   NativeTabTargetsPort,
   DeviceNativeTabTargetsPort,
@@ -65,31 +66,6 @@ import type {
 /** A last admission, run in the transaction that makes the change (an approved proposal's). */
 type TabReadmit = (transaction: TabDatabase) => Promise<void>;
 
-export interface PageTabsPort {
-  open(
-    actor: TabActor,
-    target: Extract<TabTarget, { kind: "page" }>,
-    key: string,
-    typed?: boolean,
-    onRollback?: (rollback: () => void) => void,
-  ): Promise<TabWrite>;
-  admitted?(row: TabWrite): Promise<void>;
-  states?(ownerId: UserId, rows: TabRecord[]): Promise<Map<TabId, NativeTabTargetState>>;
-  state(ownerId: UserId, row: TabRecord): Promise<NativeTabTargetState>;
-  activate(
-    ownerId: UserId,
-    row: TabRecord,
-    key: string,
-  ): Promise<Extract<TabViewer, { kind: "page" }>>;
-  bind(claims: RunToolScope, row: TabRecord): Promise<PageAgentBinding>;
-  bindBrowserScript?(actor: BrowserBindingTabActor, row: TabRecord): Promise<PageAgentBinding>;
-  closeViewers(ownerId: UserId, row: TabRecord, closePage?: boolean): Promise<void>;
-  /**
-   * The person closed this page tab: work using its page learns that cause when the page ends
-   * under it (said, never acted on: the close itself is `closeViewers`).
-   */
-  personClosed?(row: TabRecord): void;
-}
 export interface TabComputerFact {
   readonly name: string;
   readonly connected: boolean;
@@ -624,7 +600,7 @@ export class TabService implements TabServicePort {
           async (appId) =>
             [
               appId,
-              await this.options.apps.get(ownerId, appId).catch((error: unknown) => {
+              await this.options.apps.get(ownerId, appId, database).catch((error: unknown) => {
                 if (error instanceof OpensteerError && error.code === "not_found") return null;
                 throw error;
               }),
@@ -651,7 +627,10 @@ export class TabService implements TabServicePort {
     ];
     await Promise.all(
       needRunnerIds.map(async (deviceId) => {
-        selfRunnerIds.set(deviceId, await this.options.devices.requireDeviceSelfRunnerId(deviceId));
+        selfRunnerIds.set(
+          deviceId,
+          await this.options.devices.requireDeviceSelfRunnerId(deviceId, database),
+        );
       }),
     );
     const activeWindows = shown.flatMap((row) => {
@@ -667,16 +646,17 @@ export class TabService implements TabServicePort {
         ? this.options.pages.states(
             ownerId,
             shown.filter((row) => row.kind === "page"),
+            database,
           )
         : undefined,
       activeWindows.length && this.options.nativeTargets.windowStates
-        ? this.options.nativeTargets.windowStates(ownerId, activeWindows)
+        ? this.options.nativeTargets.windowStates(ownerId, activeWindows, database)
         : undefined,
     ]);
     const groupByTab = catalog ? undefined : layoutGroupMap(projected);
     let tabs = await Promise.all(
       shown.map(async (row) => {
-        const tab = await this.#tab(actor, row, projected, {
+        const tab = await this.#tab(actor, row, projected, database, {
           computer: computers.get(row.computerId)!,
           profile: row.profileId ? profiles.get(row.profileId) : undefined,
           live:
@@ -719,6 +699,7 @@ export class TabService implements TabServicePort {
     actor: TabActor,
     row: TabRecord,
     layout: TabLayout,
+    database: TabDatabase,
     facts: {
       computer: TabComputerFact;
       profile?: string | undefined;
@@ -752,25 +733,27 @@ export class TabService implements TabServicePort {
         (await this.options.nativeTargets.windowState(
           ownerId,
           facts.selfRunnerId ??
-            (await this.options.devices.requireDeviceSelfRunnerId(row.computerId)),
+            (await this.options.devices.requireDeviceSelfRunnerId(row.computerId, database)),
           row.windowId!,
           row.windowApp,
+          database,
         ));
     else if (row.kind === "phone")
       live = this.options.deviceNativeTargets
-        ? await this.options.deviceNativeTargets.phoneState(ownerId, row.computerId)
+        ? await this.options.deviceNativeTargets.phoneState(ownerId, row.computerId, database)
         : await this.options.nativeTargets.phoneState(
             ownerId,
             facts.selfRunnerId ??
-              (await this.options.devices.requireDeviceSelfRunnerId(row.computerId)),
+              (await this.options.devices.requireDeviceSelfRunnerId(row.computerId, database)),
+            database,
           );
     else if (row.kind === "page")
-      live = facts.live ?? (await this.options.pages.state(ownerId, row));
+      live = facts.live ?? (await this.options.pages.state(ownerId, row, database));
     else {
       const app =
         facts.app !== undefined
           ? facts.app
-          : await this.options.apps.get(ownerId, row.appId!).catch((error: unknown) => {
+          : await this.options.apps.get(ownerId, row.appId!, database).catch((error: unknown) => {
               if (error instanceof OpensteerError && error.code === "not_found") return null;
               throw error;
             });

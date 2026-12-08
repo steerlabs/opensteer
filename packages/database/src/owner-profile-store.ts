@@ -46,8 +46,8 @@ export class OwnerProfileStore {
   }
 
   /** Null before the Home has an owner. */
-  async read(): Promise<OwnerProfile | null> {
-    return ownerProfile(this.#database);
+  async read(database = this.#database): Promise<OwnerProfile | null> {
+    return ownerProfile(database);
   }
 
   /** A name the owner chose while no Account owns it. */

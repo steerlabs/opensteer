@@ -13,7 +13,12 @@ import {
 } from "@opensteer/core";
 import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
-import type { AdministrationCommandIdentity, IntegrationPlatformStore } from "@opensteer/database";
+import type {
+  AdministrationCommandIdentity,
+  DatabaseSchema,
+  IntegrationPlatformStore,
+} from "@opensteer/database";
+import type { Transaction } from "kysely";
 import {
   createIntegrationId,
   pluginDeviceFromManifest,
@@ -30,6 +35,11 @@ import {
 } from "./local-server-service.js";
 
 const registrationResult = local_server_add.output.required({ server: true });
+
+interface LocalServerAuthorization {
+  readonly checkLive?: (() => Promise<void>) | undefined;
+  readonly authorizeInTransaction?: (transaction: Transaction<DatabaseSchema>) => Promise<void>;
+}
 
 export interface LocalServerRegistration {
   readonly name: string;
@@ -87,7 +97,7 @@ export class LocalServerRegistry {
     actor: { readonly userId: UserId; readonly threadId: ThreadId },
     input: LocalServerRegistration,
     requestId: string,
-    authorize?: () => Promise<void>,
+    authorization?: LocalServerAuthorization,
   ) {
     const store = this.#options.store;
     const administration = {
@@ -108,7 +118,7 @@ export class LocalServerRegistry {
       this.installPackage({
         actorUserId: actor.userId,
         administration,
-        authorize,
+        authorization,
         directory,
         registration: input,
         threadId: actor.threadId,
@@ -173,7 +183,7 @@ export class LocalServerRegistry {
     actor: { readonly userId: UserId },
     name: string,
     requestId: string,
-    authorize?: () => Promise<void>,
+    authorization?: LocalServerAuthorization,
   ) {
     const store = this.#options.store;
     const administration = serverAdministration(actor.userId, requestId, "local-server.remove", {
@@ -191,7 +201,7 @@ export class LocalServerRegistry {
         message: `No local server is named ${name}.`,
         next: "Use local_server_list for the registered names.",
       });
-    await this.removePlugin(actor, plugin.id, requestId, administration, authorize);
+    await this.removePlugin(actor, plugin.id, requestId, administration, authorization);
     return { ok: true as const };
   }
 
@@ -201,7 +211,7 @@ export class LocalServerRegistry {
     pluginId: string,
     requestId: string,
     administration?: AdministrationCommandIdentity,
-    authorize?: () => Promise<void>,
+    authorization?: LocalServerAuthorization,
   ) {
     const store = this.#options.store;
     if (administration && (await store.replayAdministration(administration))) return;
@@ -210,22 +220,26 @@ export class LocalServerRegistry {
       await Promise.all(installations.map(({ id }) => this.#installationDevices(id)))
     ).flat();
     const removed = await this.#options.devices.withDeviceAdmissions(devices, async () => {
-      const { result, applied } = await store.administer(administration, async (scoped) => {
-        await scoped.plugins.assertCanRemove(pluginId, actor);
-        await authorize?.();
-        // Plugin writes precede installation locks, as they do on install and update.
-        await scoped.plugins.remove(pluginId);
-        const changes = [];
-        for (const installation of installations)
-          changes.push(
-            await scoped.uninstall({
-              installationId: installation.id,
-              actorUserId: actor.userId,
-              requestId,
-            }),
-          );
-        return { pluginId, changes };
-      });
+      await authorization?.checkLive?.();
+      const { result, applied } = await store.administer(
+        administration,
+        async (scoped, transaction) => {
+          await authorization?.authorizeInTransaction?.(transaction);
+          await scoped.plugins.assertCanRemove(pluginId, actor);
+          // Plugin writes precede installation locks, as they do on install and update.
+          await scoped.plugins.remove(pluginId);
+          const changes = [];
+          for (const installation of installations)
+            changes.push(
+              await scoped.uninstall({
+                installationId: installation.id,
+                actorUserId: actor.userId,
+                requestId,
+              }),
+            );
+          return { pluginId, changes };
+        },
+      );
       if (!applied) return;
       for (const change of result.changes)
         await this.#options.devices.endSessionsForRemovedApps(change.removedApps);
@@ -243,7 +257,7 @@ export class LocalServerRegistry {
   async installPackage(input: {
     readonly actorUserId: UserId;
     readonly administration?: AdministrationCommandIdentity;
-    readonly authorize?: (() => Promise<void>) | undefined;
+    readonly authorization?: LocalServerAuthorization | undefined;
     readonly directory: string;
     readonly registration: LocalServerRegistration;
     readonly threadId?: ThreadId | undefined;
@@ -317,14 +331,13 @@ export class LocalServerRegistry {
       const mutation = unchanged
         ? await (async () => {
             if (setupThreadId !== undefined) {
-              await input.authorize?.();
               await scoped.plugins.recordSetupThread(pluginId, setupThreadId);
             }
             return { installation: unchanged };
           })()
         : await scoped.install({
             beforeInstall: async (transaction) => {
-              await input.authorize?.();
+              await input.authorization?.authorizeInTransaction?.(transaction);
               if (updating)
                 await scoped.plugins.update(
                   { pluginId, source: { directory: input.directory }, ...version },
@@ -370,9 +383,14 @@ export class LocalServerRegistry {
         : undefined;
       return { ...mutation, registration };
     };
-    const { result: mutation, applied } = input.administration
-      ? await store.administer(input.administration, persist)
-      : { result: await persist(store), applied: true };
+    await input.authorization?.checkLive?.();
+    const { result: mutation, applied } =
+      input.administration || (unchanged && input.authorization?.authorizeInTransaction)
+        ? await store.administer(input.administration, async (scoped, transaction) => {
+            if (unchanged) await input.authorization?.authorizeInTransaction?.(transaction);
+            return persist(scoped);
+          })
+        : { result: await persist(store), applied: true };
     if (applied && (!unchanged || setupThreadId !== undefined)) {
       if (!unchanged) {
         await this.#options.onSettingsChanged({ installationId: mutation.installation.id });

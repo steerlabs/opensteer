@@ -788,8 +788,8 @@ export class AppService {
     }
   }
 
-  async get(ownerId: UserId, appId: string): Promise<App> {
-    return this.#view(await this.#options.apps.get(ownerId, appId));
+  async get(ownerId: UserId, appId: string, database?: AppStore["database"]): Promise<App> {
+    return this.#view(await this.#options.apps.get(ownerId, appId, database));
   }
 
   /**
@@ -1798,6 +1798,7 @@ export class AppService {
 
   /** Persists stopped intent before any I/O, so it beats a pending start and survives reconnect. */
   async stop(actor: AppActor, appId: string, lifetime: AppCallLifetime = {}): Promise<App> {
+    await this.#live(lifetime);
     const id = parseAppId(appId);
     const ownerId = ownerOf(actor);
     const record = await this.#options.apps.setDesiredState(
@@ -1823,6 +1824,7 @@ export class AppService {
    * the app's tabs together. The folder stays on disk.
    */
   async delete(actor: AppActor, appId: string, lifetime: AppCallLifetime = {}): Promise<void> {
+    await this.#live(lifetime);
     const id = parseAppId(appId);
     const ownerId = ownerOf(actor);
     const record = await this.#options.apps.markDeleting(
@@ -2165,7 +2167,6 @@ export class AppService {
   ): AppAuthorization {
     return async (database) => {
       lifetime.signal?.throwIfAborted();
-      await lifetime.checkLive?.();
       if (actor.kind === "run") await new OpensteerStore(database).assertActiveGrant(actor.claims);
       if (actor.kind === "program") {
         const triggers = new TriggerStore(database);
@@ -2228,6 +2229,11 @@ export class AppService {
     };
   }
 
+  async #live(lifetime: AppCallLifetime): Promise<void> {
+    lifetime.signal?.throwIfAborted();
+    await lifetime.checkLive?.();
+  }
+
   async #admit(
     actor: AppReader,
     lifetime: AppCallLifetime,
@@ -2235,8 +2241,7 @@ export class AppService {
     required: "read" | "read-write" = "read-write",
     command?: Command,
   ): Promise<void> {
-    lifetime.signal?.throwIfAborted();
-    await lifetime.checkLive?.();
+    await this.#live(lifetime);
     if (actor.kind === "run") {
       await this.#options.tokens.reauthorize(actor.claims);
     }
