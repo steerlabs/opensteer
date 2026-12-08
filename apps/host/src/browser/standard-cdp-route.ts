@@ -413,51 +413,46 @@ function relayStandardCdp(
         // whole-context branch; a connection's page auto-attach is limited here as well, so a
         // runtime of any version receives it limited.
         const release = admitSend ? admitSend() : () => undefined;
-        const refusal =
-          (release ? undefined : movingRefusal) ??
-          cdpCommandRefusal(request.method, request.params, connectionWork) ??
-          (connectionWork && nestsAutoAttach(request.method, request.params)
-            ? connectionNestedAutoAttachRefusal
-            : undefined);
-        if (refusal) {
-          release?.();
-          await send(
-            Buffer.from(
-              JSON.stringify({
-                id: request.id,
-                sessionId: request.sessionId,
-                error: { code: -32000, message: refusal },
-              }),
-            ),
-          );
-          if (pending.has(key)) {
-            inBytes -= pending.get(key)!;
-            pending.delete(key);
-          }
-          return;
-        }
+        // Released on every path once the frame is sent or refused.
         try {
-          await confirm(attached.reauthorize);
-        } catch (error) {
-          release?.();
-          throw error;
-        }
-        // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
-        if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
-        const sent =
-          connectionWork &&
-          request.method === "Target.setAutoAttach" &&
-          request.sessionId &&
-          !rootAliases.has(request.sessionId)
-            ? Buffer.from(
+          const refusal =
+            (release ? undefined : movingRefusal) ??
+            cdpCommandRefusal(request.method, request.params, connectionWork) ??
+            (connectionWork && nestsAutoAttach(request.method, request.params)
+              ? connectionNestedAutoAttachRefusal
+              : undefined);
+          if (refusal) {
+            await send(
+              Buffer.from(
                 JSON.stringify({
-                  ...request,
-                  params: connectionAutoAttachParameters(request.params),
+                  id: request.id,
+                  sessionId: request.sessionId,
+                  error: { code: -32000, message: refusal },
                 }),
-                "utf8",
-              )
-            : frame;
-        try {
+              ),
+            );
+            if (pending.has(key)) {
+              inBytes -= pending.get(key)!;
+              pending.delete(key);
+            }
+            return;
+          }
+          await confirm(attached.reauthorize);
+          // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
+          if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
+          const sent =
+            connectionWork &&
+            request.method === "Target.setAutoAttach" &&
+            request.sessionId &&
+            !rootAliases.has(request.sessionId)
+              ? Buffer.from(
+                  JSON.stringify({
+                    ...request,
+                    params: connectionAutoAttachParameters(request.params),
+                  }),
+                  "utf8",
+                )
+              : frame;
           if (!stopping.signal.aborted) await attached.send(sent);
         } finally {
           release?.();
