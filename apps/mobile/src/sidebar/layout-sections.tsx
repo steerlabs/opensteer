@@ -28,11 +28,11 @@ const readTimes = new WeakMap<HostClient, Map<string, number>>();
 
 /**
  * The active layout's sections, each read through this Home's client. A section reads its tool
- * once, then whenever its plugin says its data changed (and after a reconnect, when a notice may
- * have been missed), on a pull, and when the sidebar comes into view with rows older than
- * `sectionStaleMs`. Nothing reads on a timer, so a Home that sleeps when idle stays asleep. A
- * section keeps its last rows while it reads again. With no layout there is nothing to read or
- * draw.
+ * once, then whenever its plugin says its data changed or the plugin itself changes (Off, On,
+ * removed, a new version), after a reconnect (when a notice may have been missed), on a pull, and
+ * when the sidebar comes into view with rows older than `sectionStaleMs`. Nothing reads on a
+ * timer, so a Home that sleeps when idle stays asleep. A section keeps its last rows while it
+ * reads again. With no layout there is nothing to read or draw.
  */
 export function useLayoutSections(
   hostClient: HostClient | null,
@@ -60,7 +60,7 @@ export function useLayoutSections(
             return readSectionRows(hostClient, section, signal);
           },
           subscribeInvalidation: (invalidate) =>
-            onPluginData(hostClient, section.rows.plugin, invalidate),
+            onSectionPlugin(hostClient, section.rows.plugin, invalidate),
         }),
         readAt: () => calls.get(key),
       };
@@ -79,6 +79,27 @@ export function useLayoutSections(
     await Promise.all((sections ?? []).map(({ read }) => read.refresh()));
   }, [sections]);
   return useMemo(() => (sections === null ? null : { sections, refresh }), [refresh, sections]);
+}
+
+/**
+ * Calls `listener` whenever a section's plugin may answer differently: its data changed, or its
+ * record did (turned Off or On, removed, installed again, a new version), so an Off line or a
+ * plugin's return shows without a pull. Both come from this Home's own notices.
+ */
+function onSectionPlugin(hostClient: HostClient, pluginId: string, listener: () => void) {
+  const record = () => hostClient.getSnapshot().pluginRecordVersions?.[pluginId] ?? 0;
+  let seen = record();
+  const releaseRecord = hostClient.subscribe(() => {
+    const version = record();
+    if (version === seen) return;
+    seen = version;
+    listener();
+  });
+  const releaseData = onPluginData(hostClient, pluginId, listener);
+  return () => {
+    releaseRecord();
+    releaseData();
+  };
 }
 
 /**

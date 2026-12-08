@@ -20,7 +20,8 @@ import { phoneScreensAppId, type PhoneLayout } from "@opensteer/protocol";
  * - one Home's sections show while another Home is chosen, or its calls go through another's
  *   client;
  * - the standard interface chosen elsewhere shows only after a relaunch;
- * - a plugin's change notice is missed while the sidebar is out of view.
+ * - a plugin's change notice is missed while the sidebar is out of view;
+ * - a plugin turned Off, On or removed keeps its old rows until a pull.
  */
 
 const linking = vi.hoisted(() => ({ openURL: vi.fn(async () => undefined) }));
@@ -329,6 +330,39 @@ describe("a phone interface's sidebar sections", () => {
     await vi.waitFor(() => expect(calls.count).toBe(1));
     await vi.waitFor(() => expect(container.textContent).toContain(sectionLines.gone));
     expect(container.textContent).not.toContain(sectionLines.failed);
+  });
+
+  it("shows a plugin turned Off, back On, or removed, from the Home's own notice, with no pull", async () => {
+    const host = await home();
+    const { container } = await sidebar(host, false);
+    await vi.waitFor(() => expect(titles(container)).toHaveLength(3));
+    const access = (to: "off" | "all") =>
+      act(async () => {
+        await host.dispatch({
+          type: "plugins.access.set",
+          pluginId: mockElsewherePluginId,
+          access: to,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      });
+
+    await access("off");
+    await vi.waitFor(() => expect(container.textContent).toContain(sectionLines.off));
+    expect(titles(container)).toEqual([]);
+
+    await access("all");
+    await vi.waitFor(() => expect(titles(container)).toHaveLength(3));
+    expect(container.textContent).not.toContain(sectionLines.off);
+
+    await act(async () => {
+      await host.dispatch({
+        type: "plugins.remove",
+        pluginId: mockElsewherePluginId,
+        idempotencyKey: crypto.randomUUID(),
+      });
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain(sectionLines.gone));
+    expect(titles(container)).toEqual([]);
   });
 
   it("shows only the chosen Home's sections, each read through that Home's own client", async () => {
