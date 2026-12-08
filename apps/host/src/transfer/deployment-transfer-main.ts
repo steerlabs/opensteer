@@ -88,7 +88,13 @@ export async function writeFileWhole<Result>(
     await syncDirectory(dirname(path));
     return result;
   } finally {
-    output.destroy();
+    // The stream may still be opening its file: the partial is removed only once it has closed,
+    // or a failed export would leave one the open made a moment later.
+    await new Promise<void>((resolve) => {
+      if (output.closed) resolve();
+      else output.once("close", () => resolve());
+      output.destroy();
+    });
     await rm(temporary, { force: true });
   }
 }

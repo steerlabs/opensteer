@@ -63,6 +63,8 @@ describe("control-plane protocol", () => {
       "main-computer-transfer-claimed",
       "main-computer-epoch-moved",
       "main-computer-target-unavailable",
+      "main-computer-signed-out",
+      "main-computer-clock-wrong",
     ]);
     expect(
       ControlPlaneErrorResponseSchema.safeParse({

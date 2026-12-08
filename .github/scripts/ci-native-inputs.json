@@ -389,6 +389,7 @@
     "apps/host/src/main-computer/main-computer-change.ts",
     "apps/host/src/main-computer/main-computer-state.ts",
     "apps/host/src/main-computer/seal.ts",
+    "apps/host/src/main-computer/sealed-commands.ts",
     "apps/host/src/main.ts",
     "apps/host/src/mcp/agent-caller.ts",
     "apps/host/src/mcp/agent-tool-failure.ts",
