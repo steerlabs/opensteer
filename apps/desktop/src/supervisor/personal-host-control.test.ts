@@ -610,7 +610,7 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     await expect(refusal(reason, 409).resumeAccountLink(runtime)).rejects.toMatchObject({
       code: reason,
       // The message names the move the owner has, since no refresh can help.
-      message: expect.stringContaining("Unlink this Opensteer"),
+      message: expect.stringContaining("Remove it from your account"),
     });
   });
 

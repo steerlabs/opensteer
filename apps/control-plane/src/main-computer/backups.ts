@@ -283,7 +283,7 @@ export class DeploymentBackupService {
             .select("id")
             .where("deploymentId", "=", upload.deploymentId)
             .orderBy("id")
-            .forUpdate()
+            .forNoKeyUpdate()
             .execute();
           const row = await tx
             .selectFrom("deploymentBackups")

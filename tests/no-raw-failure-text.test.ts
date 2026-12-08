@@ -206,7 +206,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "packages/client/src/host/browser-editing.ts": { count: 1, reason: reasons.local },
   "packages/client/src/host/harness-authentication.ts": { count: 1, reason: reasons.desktop },
   "packages/client/src/host/host-api-client.ts": { count: 4, reason: reasons.wire },
-  "packages/client/src/host/host-session-client.ts": { count: 1, reason: reasons.wire },
+  "packages/client/src/host/host-session-client.ts": { count: 2, reason: reasons.wire },
   "packages/client/src/host/remote-access.ts": { count: 1, reason: reasons.local },
   "packages/client/src/mock/chat-parity.ts": { count: 2, reason: reasons.mock },
   "packages/client/src/mock/mock-host-client.ts": { count: 3, reason: reasons.mock },

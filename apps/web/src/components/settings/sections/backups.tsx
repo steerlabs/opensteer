@@ -1,10 +1,9 @@
 import { mainComputerBackupDetail, mainComputerWords } from "@opensteer/client/computers";
 import {
-  HostClientRequestError,
+  homeFailureText,
   isPresenceCancelled,
   mutationIdempotencyKey,
 } from "@opensteer/client/host";
-import { presenceRequiredReason } from "@opensteer/core";
 import { useState } from "react";
 import { useShell } from "../../app-shell.js";
 import { act, failureWords } from "../../use-action.js";
@@ -47,12 +46,7 @@ export function BackupsAndExport() {
       .catch((reason: unknown) => {
         // Cancelling "Confirm it’s you" is no failure; "Sign in again" and a moved Opensteer say so.
         if (isPresenceCancelled(reason)) return;
-        setError(
-          reason instanceof HostClientRequestError &&
-            (reason.reason === presenceRequiredReason || reason.code === "conflict")
-            ? reason.message
-            : "Couldn’t download everything. Try again in a moment.",
-        );
+        setError(homeFailureText(reason, "Couldn’t download everything. Try again in a moment."));
       })
       .finally(() => setExporting(false));
   };

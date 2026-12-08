@@ -37,7 +37,7 @@ describe("settleAccountLinkOperation", () => {
     const outcome = await settled;
     expect(outcome.kind).toBe("activation-pending");
     expect(outcome.succeeded).toBe(false);
-    expect(outcome.message).toContain("Finish adding");
+    expect(outcome.message).toContain("Try again to finish adding it");
   });
 
   it("treats a repair-needing link and another Account as failures of the link", async () => {

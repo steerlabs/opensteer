@@ -86,7 +86,10 @@ describe("integration-test launcher", () => {
     const create = commands[0]!.arguments_;
     expect(create[create.indexOf("--name") + 1]).toMatch(/^opensteer-integration-[a-f0-9-]{36}$/);
     expect(create[create.indexOf("--publish") + 1]).toBe("127.0.0.1::5432");
-    expect(create.at(-1)).toMatch(/^postgres:18-alpine@sha256:[a-f0-9]{64}$/);
+    // The image, then the server's own settings: a lock table large enough for files that drop
+    // their schema at the same time.
+    expect(create.at(-3)).toMatch(/^postgres:18-alpine@sha256:[a-f0-9]{64}$/);
+    expect(create.slice(-2)).toEqual(["-c", "max_locks_per_transaction=512"]);
     expect(commands.at(-1)?.arguments_).toEqual(["rm", "--force", "--volumes", "a".repeat(64)]);
     expect(commands[4]?.environment).toMatchObject({
       OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL:

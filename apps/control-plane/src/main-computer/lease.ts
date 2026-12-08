@@ -166,7 +166,7 @@ export class MainComputerLeaseStore {
         .where("state", "=", "completed")
         .where("sealedResult", "is not", null)
         .orderBy("id")
-        .forUpdate()
+        .forNoKeyUpdate()
         .execute();
       if (answered.length > 0)
         await transaction
