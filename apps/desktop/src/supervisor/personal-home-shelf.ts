@@ -1,10 +1,20 @@
-import { lstat, readdir, readFile, rename, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
+import {
+  readPrivateFileText,
+  replacePrivateFileAtomically,
+} from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
 import { desktopDeploymentPaths } from "../app/application-paths.js";
 
 const manifestName = "personal-deployment.v1.json";
+const handoffName = "main-computer-handoff.v1.json";
+
+export interface ShelvedHome {
+  readonly deploymentId: string;
+  readonly hostInstanceId: string;
+}
 
 /**
  * Where this Mac's own Opensteer is put when it stops being this Mac's: renamed aside beside
@@ -17,6 +27,9 @@ const manifestName = "personal-deployment.v1.json";
  * - That adoption stopped: the Home it made (record, folder, Agent home) is kept aside as
  *   `*.unfinished-<new host instance>`, and what was set aside for it is put back. Its Host may
  *   have started and written work there, so it is never deleted either.
+ *
+ * Which Home a record names decides what starts, so a record is always the first thing set aside
+ * and the last thing put back: no record on this Mac ever names a folder that isn't its own.
  */
 export class PersonalHomeShelf {
   readonly #dataDirectory: string;
@@ -32,10 +45,7 @@ export class PersonalHomeShelf {
   }
 
   /** The Home this Mac keeps now, as its record names it; null when there is none. */
-  async current(): Promise<{
-    readonly deploymentId: string;
-    readonly hostInstanceId: string;
-  } | null> {
+  async current(): Promise<ShelvedHome | null> {
     let text: string;
     try {
       text = await readFile(this.manifestPath, "utf8");
@@ -43,24 +53,49 @@ export class PersonalHomeShelf {
       if (nodeErrorCode(error) === "ENOENT") return null;
       throw error;
     }
-    const value = JSON.parse(text) as { deploymentId?: unknown; hostInstanceId?: unknown };
-    if (typeof value.deploymentId !== "string" || typeof value.hostInstanceId !== "string")
-      throw new Error("This Mac's Opensteer record can't be read.");
-    return { deploymentId: value.deploymentId, hostInstanceId: value.hostInstanceId };
+    return homeOf(text);
   }
 
-  /** Opensteer moved to another computer: this Mac's copy is kept aside, never started again. */
-  async setAsideMoved(home: {
-    readonly deploymentId: string;
-    readonly hostInstanceId: string;
-  }): Promise<void> {
+  /**
+   * Opensteer moved to another computer: this Mac's copy is kept aside, never started again.
+   * Before its record goes, the handoff is written down (`pendingHandoff`): once the record is
+   * gone nothing else says this Mac was that Opensteer's main computer, and it still has to carry
+   * on as one of its devices.
+   */
+  async setAsideMoved(home: ShelvedHome): Promise<void> {
     const label = `.moved-${home.hostInstanceId}`;
     const current = await this.current();
     // The record goes first: once it is gone, nothing on this Mac starts that Home again.
-    if (current?.hostInstanceId === home.hostInstanceId)
+    if (current?.hostInstanceId === home.hostInstanceId) {
+      await replacePrivateFileAtomically(
+        this.#handoffPath,
+        JSON.stringify({ deploymentId: home.deploymentId, hostInstanceId: home.hostInstanceId }),
+      );
       await moveAside(this.manifestPath, `${this.manifestPath}${label}`);
+    }
     const root = this.#root(home.deploymentId);
     await moveAside(root, `${root}${label}`);
+  }
+
+  /** A Home set aside by `setAsideMoved` whose Mac isn't yet that Opensteer's device again. */
+  async pendingHandoff(): Promise<ShelvedHome | null> {
+    const text = await readPrivateFileText(this.#handoffPath, 4_096, {
+      exposed: () => new Error("The record of Opensteer moving away from this Mac is not private."),
+      invalid: () => new Error("The record of Opensteer moving away from this Mac can't be read."),
+    });
+    return text === undefined ? null : homeOf(text);
+  }
+
+  /** This Mac carries on as a device of the Home `setAsideMoved` set aside: nothing is pending. */
+  async handoffDone(home: ShelvedHome): Promise<void> {
+    const pending = await this.pendingHandoff();
+    if (pending?.hostInstanceId !== home.hostInstanceId) return;
+    await rm(this.#handoffPath, { force: true });
+    await syncDirectory(this.#dataDirectory);
+  }
+
+  get #handoffPath(): string {
+    return path.join(this.#dataDirectory, handoffName);
   }
 
   /** Where the Runner identity of a Home set aside by `setAsideMoved` is. */
@@ -81,6 +116,8 @@ export class PersonalHomeShelf {
     const current = await this.current();
     if (current?.hostInstanceId === hostInstanceId) {
       // An adoption of this same attempt that didn't finish: it starts over on an empty Home.
+      // Only adoption ever opened that folder (while the move's record says it is adopting, no
+      // ordinary start opens a Home here: `moveHoldsHome`), so only adoption ever wrote there.
       await rm(this.#root(current.deploymentId), { force: true, recursive: true });
       await rm(this.manifestPath, { force: true });
       await syncDirectory(this.#dataDirectory);
@@ -100,31 +137,41 @@ export class PersonalHomeShelf {
   }
 
   /**
-   * Sets the Home made with `hostInstanceId` aside, only when this Mac's record still names it,
-   * and puts back what was set aside for it. Any other Home is left exactly as it is.
+   * Sets the Home made with `hostInstanceId` aside, only when this Mac's record names it (or a
+   * crash left it part-way aside), and puts back what was set aside for it. Any other Home is
+   * left exactly as it is. Repeatable after a crash at any point:
+   *
+   * 1. Its record is renamed `*.parking-<id>`: nothing starts that Home again, and the name says
+   *    which folders are still its own to set aside.
+   * 2. Its folder, then its Agent home (which nothing has been put back over yet), are renamed
+   *    `*.unfinished-<id>`; then its record is. From here on, nothing of it is touched again.
+   * 3. What adoption set aside comes back, every folder first and the record last, each only
+   *    into an empty place: the record put back never names a folder that isn't its own.
    */
   async parkAdopted(hostInstanceId: string): Promise<void> {
     const label = `.before-${hostInstanceId}`;
     const parked = `.unfinished-${hostInstanceId}`;
-    const current = await this.current();
-    if (current?.hostInstanceId === hostInstanceId) {
-      // The record goes first: once it is gone, nothing on this Mac starts that Home again.
-      await moveAside(this.manifestPath, `${this.manifestPath}${parked}`);
-      const root = this.#root(current.deploymentId);
+    const parking = `${this.manifestPath}.parking-${hostInstanceId}`;
+    if ((await this.current())?.hostInstanceId === hostInstanceId)
+      await moveAside(this.manifestPath, parking);
+    if (await exists(parking)) {
+      const adopted = homeOf(await readFile(parking, "utf8"));
+      const root = this.#root(adopted.deploymentId);
       await moveAside(root, `${root}${parked}`);
+      // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
       if (!(await emptyOrAbsent(this.#agentHome)))
         await moveAside(this.#agentHome, await unused(`${this.#agentHome}${parked}`));
-      else await rm(this.#agentHome, { force: true, recursive: true });
+      await putBack(parking, `${this.manifestPath}${parked}`);
     }
-    await moveAside(`${this.manifestPath}${label}`, this.manifestPath);
     const deployments = path.join(this.#dataDirectory, "deployments");
     for (const name of await readdir(deployments).catch(() => [] as string[]))
       if (name.endsWith(label))
-        await moveAside(
+        await putBack(
           path.join(deployments, name),
           path.join(deployments, name.slice(0, -label.length)),
         );
-    await moveAside(`${this.#agentHome}${label}`, this.#agentHome);
+    await putBack(`${this.#agentHome}${label}`, this.#agentHome);
+    await putBack(`${this.manifestPath}${label}`, this.manifestPath);
   }
 
   #root(deploymentId: string): string {
@@ -156,6 +203,38 @@ async function unused(name: string): Promise<string> {
   for (let attempt = 1; ; attempt += 1) {
     const candidate = attempt === 1 ? name : `${name}-${attempt}`;
     if (!(await exists(candidate))) return candidate;
+  }
+}
+
+function homeOf(text: string): ShelvedHome {
+  const value = JSON.parse(text) as { deploymentId?: unknown; hostInstanceId?: unknown };
+  if (typeof value.deploymentId !== "string" || typeof value.hostInstanceId !== "string")
+    throw new Error("This Mac's Opensteer record can't be read.");
+  return { deploymentId: value.deploymentId, hostInstanceId: value.hostInstanceId };
+}
+
+/**
+ * Renames `source` back to `destination` when it is still aside. An empty folder in its place
+ * (one an adoption made and left empty) gives way; anything else there stops it, so nothing is
+ * put back over something else, and the caller tries again later.
+ */
+async function putBack(source: string, destination: string): Promise<void> {
+  if (!(await exists(source))) return;
+  if (await exists(destination)) {
+    if (!(await emptyDirectory(destination)))
+      throw new Error("Something on this Mac is in the way of putting Opensteer back.");
+    await rmdir(destination);
+  }
+  await rename(source, destination);
+  await syncDirectory(path.dirname(source));
+}
+
+async function emptyDirectory(file: string): Promise<boolean> {
+  try {
+    return (await readdir(file)).length === 0;
+  } catch (error) {
+    if (nodeErrorCode(error) === "ENOTDIR") return false;
+    throw error;
   }
 }
 

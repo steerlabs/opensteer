@@ -30,6 +30,17 @@ import { z } from "zod";
  * record and carries on where it was, while that account is the one signed in; another account
  * leaves it exactly as it is. Two claims by the same claimant replace each other's token, so once
  * adoption has begun with one token this Mac never claims again.
+ *
+ * That record is the one authority for an unfinished move. Each step is written down before it is
+ * carried out, and repeating it after a crash is harmless. While it says `adopting`, or names a
+ * Home to set aside (`setAside`), no ordinary start opens a Home on this Mac (`moveHoldsHome`):
+ * only the move itself does, so a half-adopted Home is never opened as if it were whole, and
+ * nothing but adoption ever writes into the folder it is adopting into.
+ *
+ * A pass acts for the record's account only while that account is signed in and moves are not
+ * suspended. Sign out suspends them (`suspend`) for its whole length: once suspended, a pass
+ * started before acts on nothing more, and a step already under way on this Mac's Home (adopt,
+ * start, set aside) has returned before Sign out goes on.
  */
 
 /** An account as the sign-in names it. */
@@ -64,8 +75,24 @@ export const MoveRecordSchema = z.strictObject({
   refusedDownloads: z.number().int().min(0).max(100),
   /** The epoch the claim moves from; the adopted Home takes the next one. Set once claimed. */
   fromEpoch: z.number().int().min(1).optional(),
+  /**
+   * A Home this move made (the Host instance it was made with) that is to be set aside before
+   * anything else happens, written down before it is. With step `fetching`, the download it was
+   * made from didn't authenticate: it is set aside, that download's files are removed, and the
+   * move goes on with a fresh claim into a Home made with `hostInstanceId`. With any other step,
+   * the move is over: once it is set aside, the record goes.
+   */
+  setAside: z.string().min(1).max(200).optional(),
 });
 export type MoveRecord = z.infer<typeof MoveRecordSchema>;
+
+/**
+ * Whether the move's record keeps ordinary starts off this Mac's Home: while it is adopting, or
+ * setting a Home it made aside, only the move itself opens one. Whoever is signed in.
+ */
+export function moveHoldsHome(record: MoveRecord | null): boolean {
+  return record !== null && (record.step === "adopting" || record.setAside !== undefined);
+}
 
 /** What the account's list says about its Opensteer, read for the account signed in now. */
 export interface ListedOpensteer {
@@ -147,11 +174,17 @@ export interface MoveHomePort {
   adopt(input: MoveAdoptInput): Promise<void>;
   /** Starts that Home as this Mac's own Opensteer; repeating it is harmless. */
   start(hostInstanceId: string): Promise<void>;
+  /**
+   * Whatever Home this Mac keeps now starts again as it would at launch, and this Mac is the
+   * device it was: after a Home this move made was set aside, once the record no longer holds.
+   */
+  resume(): Promise<void>;
   /** What its Host says: `superseded` once the Account told it the move is not its. */
   hostState(hostInstanceId: string): Promise<"running" | "superseded" | "down">;
   /**
    * Stops the Home made with `hostInstanceId` if it is still the one on this Mac and sets it
-   * aside, never deleted, and puts back whatever adopting set aside. Never touches any other Home.
+   * aside, never deleted, and puts back whatever adopting set aside. Never touches any other Home,
+   * and starts nothing: `resume` does, once the record allows it. Repeatable after a crash.
    */
   park(hostInstanceId: string): Promise<void>;
 }
@@ -185,12 +218,15 @@ export type MoveView =
       /** For `space`: the archive's size, the least this Mac needs free; null when unknown. */
       readonly neededBytes: number | null;
     }
-  /** Restore asked for while the old main computer's lease still runs: it continues at `until`. */
+  /**
+   * Restore asked for while the old main computer's lease still runs: it continues at `until`,
+   * or, when the Account then wants a recent sign-in (`sign-in`), right after one.
+   */
   | {
       readonly kind: "restore";
       readonly step: "waiting";
       readonly until: string;
-      readonly problem: null;
+      readonly problem: "sign-in" | null;
       readonly neededBytes: null;
     };
 
@@ -200,6 +236,8 @@ export type MoveNotice =
   | { readonly kind: "move-stopped" }
   | { readonly kind: "restore-stopped" }
   | { readonly kind: "restore-failed" }
+  /** Restore here didn't start: another account's move onto this Mac is unfinished. */
+  | { readonly kind: "restore-blocked" }
   | { readonly kind: "start-new-later"; readonly until: string }
   | { readonly kind: "start-new-failed" };
 
@@ -246,6 +284,18 @@ export class MoveArchiveRefusedError extends Error {
 /** How many downloads in a row may fail to authenticate before the person is asked. */
 export const maxRefusedDownloads = 3;
 
+/** A pass that is no longer current (suspended, or another account signed in): it acts on nothing. */
+class PassEnded extends Error {
+  constructor() {
+    super("This move isn't the signed-in account's to act on now.");
+    this.name = "PassEnded";
+  }
+}
+
+function sameAccount(a: MoveAccount | null, b: MoveAccount | null): boolean {
+  return a !== null && b !== null && a.issuer === b.issuer && a.subject === b.subject;
+}
+
 /** A step of the Home on this Mac (adopt or start) failed, rather than a step at the Account. */
 class HomeStepError extends Error {
   constructor(cause: unknown) {
@@ -284,6 +334,15 @@ export interface MainComputerMoveOptions {
   readonly pollMilliseconds?: number;
 }
 
+/** A Restore waiting for the old lease to end, for the account that asked for it. */
+interface WaitingRestore {
+  readonly deploymentId: string;
+  readonly until: string;
+  readonly account: MoveAccount;
+  /** The Account wanted a recent sign-in when asked again: it goes on after one. */
+  readonly signIn: boolean;
+}
+
 const firstRetryMilliseconds = 5_000;
 const maxRetryMilliseconds = 5 * 60_000;
 
@@ -302,7 +361,7 @@ export class MainComputerMove {
   #record: MoveRecord | null = null;
   #loaded = false;
   #problem: MoveProblem | null = null;
-  #waiting: { readonly deploymentId: string; readonly until: string } | null = null;
+  #waiting: WaitingRestore | null = null;
   #notice: MoveNotice | null = null;
   /** A choice the Account wanted a recent sign-in for, kept for the account that made it. */
   #afterSignIn: {
@@ -310,8 +369,17 @@ export class MainComputerMove {
     readonly deploymentId: string;
     readonly account: MoveAccount;
   } | null = null;
-  #listed: ListedOpensteer | null = null;
+  /** The account's list as last read, and the account it was read for. */
+  #listed: { readonly account: MoveAccount; readonly listed: ListedOpensteer | null } | null = null;
   #running: Promise<void> | null = null;
+  /** Bumped by every suspension: a pass or a choice from an older one acts on nothing. */
+  #generation = 0;
+  /** The generation the pass running now started in. */
+  #passGeneration = 0;
+  /** How many suspensions are held; no pass runs while any is. */
+  #holds = 0;
+  /** The step under way on this Mac's Home now, if any: a suspension waits for it. */
+  #inFlight: Promise<unknown> | null = null;
   #again = false;
   #retry = 0;
   #cancelTimer: (() => void) | null = null;
@@ -338,7 +406,7 @@ export class MainComputerMove {
 
   /** Whether a move onto this Mac is under way for the account signed in now. */
   get active(): boolean {
-    return this.#ours() !== null || this.#waiting !== null;
+    return this.#ours() !== null || this.#waitingOurs() !== null;
   }
 
   view(): MoveView | null {
@@ -350,9 +418,15 @@ export class MainComputerMove {
         problem: this.#problem,
         neededBytes: this.#problem === "space" ? record.archiveBytes : null,
       };
-    const waiting = this.#waiting;
+    const waiting = this.#waitingOurs();
     return waiting
-      ? { kind: "restore", step: "waiting", until: waiting.until, problem: null, neededBytes: null }
+      ? {
+          kind: "restore",
+          step: "waiting",
+          until: waiting.until,
+          problem: waiting.signIn ? "sign-in" : null,
+          neededBytes: null,
+        }
       : null;
   }
 
@@ -367,7 +441,7 @@ export class MainComputerMove {
     readonly lastSeenAt: string;
     readonly lastBackupAt: string | null;
   } | null {
-    const listed = this.#listed;
+    const listed = this.#listedOurs();
     if (!listed?.leaseExpired || !listed.mainComputer || listed.transfer?.kind === "change")
       return null;
     return {
@@ -406,8 +480,34 @@ export class MainComputerMove {
    * under way learns from it that its transfer was cancelled, or that the Account finished it.
    */
   observe(listed: ListedOpensteer | null): void {
-    this.#listed = listed;
+    const account = this.#ports.account.identity();
+    this.#listed = account ? { account, listed } : null;
     void this.nudge();
+  }
+
+  /**
+   * Sign out (or anything else that changes whose this Mac is) begins: until the returned
+   * release is called no pass runs, a pass already running acts on nothing more, and this
+   * resolves once a step it had begun on this Mac's Home has returned. Release starts a pass.
+   */
+  async suspend(): Promise<() => void> {
+    this.#holds += 1;
+    this.#generation += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.#holds -= 1;
+      if (this.#holds > 0) return;
+      void this.nudge();
+      this.#askWaitingAgain();
+    };
+    try {
+      await this.#inFlight;
+    } catch {
+      // Its pass sees the failure, and discards it: suspended, it is no longer current.
+    }
+    return release;
   }
 
   /**
@@ -423,11 +523,11 @@ export class MainComputerMove {
   signedIn(): void {
     const waiting = this.#afterSignIn;
     if (waiting) {
-      const account = this.#ports.account.identity();
       this.#afterSignIn = null;
-      if (account?.issuer === waiting.account.issuer && account.subject === waiting.account.subject)
+      if (sameAccount(this.#ports.account.identity(), waiting.account))
         void this.#choose(waiting.choice, waiting.deploymentId);
     }
+    this.#askWaitingAgain();
     if (this.#problem !== "sign-in") return;
     this.#problem = null;
     this.#retry = 0;
@@ -439,14 +539,24 @@ export class MainComputerMove {
 
   /**
    * Restore here, after the person confirmed with Touch ID. Opens the restore at the Account, or
-   * learns when the old main computer's lease ends and asks again then by itself.
+   * learns when the old main computer's lease ends and asks again then by itself. Another
+   * account's unfinished move onto this Mac holds the one place a move is kept: the restore
+   * isn't asked for, and the person is told so.
    */
   async restore(deploymentId: string): Promise<void> {
+    const account = this.#ports.account.identity();
+    const generation = this.#generation;
     await this.#load();
-    if (this.#record) return this.nudge();
+    if (!account || !this.#stillFor(account, generation)) return;
+    if (this.#record) {
+      if (this.#ours()) return this.nudge();
+      return this.#say({ kind: "restore-blocked" });
+    }
     const answer = await this.#ports.account.restore(deploymentId);
+    // Signed out, or another account signed in, while the Account answered: nothing is begun.
+    if (!this.#stillFor(account, generation)) return;
     if (answer.status === "lease-active") {
-      this.#waiting = { deploymentId, until: answer.leaseEndsAt };
+      this.#waiting = { deploymentId, until: answer.leaseEndsAt, account, signIn: false };
       this.#emit();
       this.#schedule(Math.max(1_000, Date.parse(answer.leaseEndsAt) - this.#now()), () => {
         void this.#askAgain(deploymentId);
@@ -454,12 +564,16 @@ export class MainComputerMove {
       return;
     }
     this.#waiting = null;
-    await this.#begin({
-      kind: "restore",
-      deploymentId,
-      transferId: answer.transfer.transferId,
-      promoteRunnerId: null,
-    });
+    await this.#begin(
+      {
+        kind: "restore",
+        deploymentId,
+        transferId: answer.transfer.transferId,
+        promoteRunnerId: null,
+      },
+      account,
+      generation,
+    );
     await this.nudge();
   }
 
@@ -490,6 +604,7 @@ export class MainComputerMove {
   /** Stops waiting for a Restore the person no longer wants (they left the screen). */
   cancelWaiting(): void {
     if (!this.#waiting) return;
+    if (this.#afterSignIn?.choice === "restore") this.#afterSignIn = null;
     this.#waiting = null;
     this.#cancelTimer?.();
     this.#cancelTimer = null;
@@ -512,6 +627,10 @@ export class MainComputerMove {
       this.#say({ kind: "start-new-later", until: answer.leaseEndsAt });
     } catch (error) {
       this.#ports.log?.("desktop.main-computer-move.choice-failed", error);
+      const waiting = choice === "restore" ? this.#waitingOurs() : null;
+      if (waiting?.deploymentId === deploymentId)
+        // A Restore waiting here goes on waiting: after another sign-in, or asked again shortly.
+        return this.#waitAgain(waiting, classifyAccountFailure(error) === "sign-in");
       // A sign-in that didn't finish says so on its own screen; anything else is said here.
       if (classifyAccountFailure(error) === "sign-in") return;
       this.#say({ kind: choice === "restore" ? "restore-failed" : "start-new-failed" });
@@ -532,7 +651,7 @@ export class MainComputerMove {
   }
 
   nudge(): Promise<void> {
-    if (this.#disposed) return Promise.resolve();
+    if (this.#disposed || this.#holds > 0) return Promise.resolve();
     if (this.#running) {
       this.#again = true;
       return this.#running;
@@ -552,16 +671,52 @@ export class MainComputerMove {
   }
 
   async #askAgain(deploymentId: string): Promise<void> {
-    if (!this.#waiting || this.#waiting.deploymentId !== deploymentId) return;
+    const waiting = this.#waiting;
+    if (!waiting || waiting.deploymentId !== deploymentId) return;
+    // Its account isn't the one signed in now (or Sign out is under way): it waits, with no timer
+    // of its own, until that account signs in again (`signedIn`) or Sign out is over.
+    if (this.#holds > 0 || !sameAccount(this.#ports.account.identity(), waiting.account)) return;
     try {
       await this.restore(deploymentId);
     } catch (error) {
       this.#ports.log?.("desktop.main-computer-move.restore-retry-failed", error);
-      // Unknown: asked again shortly, never assumed refused.
-      this.#schedule(firstRetryMilliseconds, () => {
-        void this.#askAgain(deploymentId);
-      });
+      this.#waitAgain(waiting, classifyAccountFailure(error) === "sign-in");
     }
+  }
+
+  /** A Restore of the account signed in now, left waiting with no timer: asked again now. */
+  #askWaitingAgain(): void {
+    const waiting = this.#waitingOurs();
+    if (
+      waiting &&
+      !waiting.signIn &&
+      !this.#cancelTimer &&
+      Date.parse(waiting.until) <= this.#now()
+    )
+      void this.#askAgain(waiting.deploymentId);
+  }
+
+  /**
+   * A waiting Restore that wasn't opened yet. When the Account wants a recent sign-in, only one
+   * gets past that: the screen offers Sign in again, and the restore goes on right after it for
+   * the same account. Anything else is unknown: asked again shortly, never assumed refused.
+   */
+  #waitAgain(waiting: WaitingRestore, signIn: boolean): void {
+    if (this.#waiting?.deploymentId !== waiting.deploymentId) return;
+    this.#waiting = { ...waiting, signIn };
+    if (signIn) {
+      this.#afterSignIn = {
+        choice: "restore",
+        deploymentId: waiting.deploymentId,
+        account: waiting.account,
+      };
+      this.#cancelTimer?.();
+      this.#cancelTimer = null;
+    } else
+      this.#schedule(firstRetryMilliseconds, () => {
+        void this.#askAgain(waiting.deploymentId);
+      });
+    this.#emit();
   }
 
   async #load(): Promise<void> {
@@ -574,23 +729,68 @@ export class MainComputerMove {
   /** The record, while the account it is for is the one signed in; null otherwise. */
   #ours(): MoveRecord | null {
     const record = this.#record;
-    const account = record ? this.#ports.account.identity() : null;
-    return record &&
-      account?.issuer === record.account.issuer &&
-      account.subject === record.account.subject
-      ? record
+    return record && sameAccount(this.#ports.account.identity(), record.account) ? record : null;
+  }
+
+  #waitingOurs(): WaitingRestore | null {
+    const waiting = this.#waiting;
+    return waiting && sameAccount(this.#ports.account.identity(), waiting.account) ? waiting : null;
+  }
+
+  #listedOurs(): ListedOpensteer | null {
+    const listed = this.#listed;
+    return listed && sameAccount(this.#ports.account.identity(), listed.account)
+      ? listed.listed
       : null;
   }
 
-  async #begin(input: {
-    readonly kind: "change" | "restore";
-    readonly deploymentId: string;
-    readonly transferId: string;
-    readonly promoteRunnerId: string | null;
-  }): Promise<void> {
-    if (this.#record) return;
-    const account = this.#ports.account.identity();
-    if (!account) return;
+  /** Still `account`'s to act on: signed in, and nothing suspended since `generation`. */
+  #stillFor(account: MoveAccount, generation: number): boolean {
+    return (
+      !this.#disposed &&
+      this.#holds === 0 &&
+      generation === this.#generation &&
+      sameAccount(this.#ports.account.identity(), account)
+    );
+  }
+
+  /**
+   * Ends the running pass unless it is still current: not suspended since it started, and (for
+   * `record`) that record's account signed in. Checked right before every effect.
+   */
+  #fence(record: MoveRecord | null): void {
+    if (
+      this.#disposed ||
+      this.#holds > 0 ||
+      this.#passGeneration !== this.#generation ||
+      (record !== null && this.#ours()?.transferId !== record.transferId)
+    )
+      throw new PassEnded();
+  }
+
+  /** A step on this Mac's Home, begun only while the pass is current; a suspension waits for it. */
+  async #onHome<T>(record: MoveRecord | null, run: () => Promise<T>): Promise<T> {
+    this.#fence(record);
+    const effect = run();
+    this.#inFlight = effect;
+    try {
+      return await effect;
+    } finally {
+      if (this.#inFlight === effect) this.#inFlight = null;
+    }
+  }
+
+  async #begin(
+    input: {
+      readonly kind: "change" | "restore";
+      readonly deploymentId: string;
+      readonly transferId: string;
+      readonly promoteRunnerId: string | null;
+    },
+    account: MoveAccount,
+    generation: number,
+  ): Promise<void> {
+    if (this.#record || !this.#stillFor(account, generation)) return;
     const record: MoveRecord = {
       schemaVersion: 2,
       account: { issuer: account.issuer, subject: account.subject },
@@ -612,6 +812,7 @@ export class MainComputerMove {
   }
 
   async #pass(): Promise<void> {
+    this.#passGeneration = this.#generation;
     try {
       await this.#load();
     } catch (error) {
@@ -627,6 +828,13 @@ export class MainComputerMove {
     if (!record) return;
     if (this.#cancelTimer) return; // A retry is scheduled; nudges meanwhile are not retries.
     try {
+      // A Home this move made, written down to be set aside, is set aside before anything else:
+      // until it is, the record holds every start on this Mac.
+      if (record.setAside !== undefined) {
+        if (record.step === "fetching") await this.#setAsideRefused(record);
+        else await this.#stop(record);
+        return;
+      }
       // The Account's word first, even while waiting on the person: a move it finished, or one
       // that ended without this Mac, is settled before any step here pauses or goes on.
       if (await this.#settledByAccount(record)) return;
@@ -644,7 +852,7 @@ export class MainComputerMove {
           return;
       }
     } catch (error) {
-      if (this.#abort.signal.aborted) return;
+      if (this.#abort.signal.aborted || error instanceof PassEnded) return;
       this.#fail(
         error,
         isOutOfSpace(error) ? "space" : error instanceof HomeStepError ? "start" : "account",
@@ -654,7 +862,9 @@ export class MainComputerMove {
 
   /** A Change the main computer aimed at this Mac, ready to adopt, starts without a question. */
   async #noticeChangeHere(): Promise<void> {
-    const listed = this.#listed;
+    const generation = this.#generation;
+    const account = this.#listed?.account ?? null;
+    const listed = this.#listedOurs();
     const transfer = listed?.transfer;
     if (
       !listed ||
@@ -665,13 +875,17 @@ export class MainComputerMove {
     )
       return;
     const runnerId = await this.#ports.device.runnerFor(listed.deploymentId);
-    if (!runnerId || runnerId !== transfer.target.deviceId) return;
-    await this.#begin({
-      kind: "change",
-      deploymentId: listed.deploymentId,
-      transferId: transfer.transferId,
-      promoteRunnerId: runnerId,
-    });
+    if (!runnerId || runnerId !== transfer.target.deviceId || !account) return;
+    await this.#begin(
+      {
+        kind: "change",
+        deploymentId: listed.deploymentId,
+        transferId: transfer.transferId,
+        promoteRunnerId: runnerId,
+      },
+      account,
+      generation,
+    );
   }
 
   /**
@@ -690,7 +904,8 @@ export class MainComputerMove {
       }
       throw error;
     }
-    this.#listed = listed;
+    this.#fence(record);
+    this.#listed = { account: record.account, listed };
     if (listed && listed.deploymentId === record.deploymentId) {
       if (listed.activeHostInstanceId === record.hostInstanceId) {
         await this.#completed(record);
@@ -742,6 +957,7 @@ export class MainComputerMove {
       if (kind === "refused" || kind === "not-found") return this.#stop(record);
       throw error;
     }
+    this.#fence(record);
     if (claim.deploymentId !== record.deploymentId || claim.kind !== record.kind)
       return this.#stop(record);
     if (record.archiveBytes !== claim.archive.sizeBytes)
@@ -764,21 +980,24 @@ export class MainComputerMove {
 
   async #adopt(record: MoveRecord): Promise<void> {
     const files = this.#ports.files;
-    const name = this.#listed?.name ?? "Opensteer";
+    const name = this.#listedOurs()?.name ?? "Opensteer";
     try {
-      await this.#ports.home.adopt({
-        kind: record.kind,
-        deploymentId: record.deploymentId,
-        name,
-        hostInstanceId: record.hostInstanceId,
-        transferId: record.transferId,
-        archivePath: files.path(record.transferId, "archive"),
-        dataKeyPath: files.path(record.transferId, "data-key"),
-        completionTokenPath: files.path(record.transferId, "completion-token"),
-        promoteRunnerId: record.promoteRunnerId,
-        fromEpoch: record.fromEpoch!,
-      });
+      await this.#onHome(record, () =>
+        this.#ports.home.adopt({
+          kind: record.kind,
+          deploymentId: record.deploymentId,
+          name,
+          hostInstanceId: record.hostInstanceId,
+          transferId: record.transferId,
+          archivePath: files.path(record.transferId, "archive"),
+          dataKeyPath: files.path(record.transferId, "data-key"),
+          completionTokenPath: files.path(record.transferId, "completion-token"),
+          promoteRunnerId: record.promoteRunnerId,
+          fromEpoch: record.fromEpoch!,
+        }),
+      );
     } catch (error) {
+      if (error instanceof PassEnded) throw error;
       if (error instanceof MoveUpdateRequiredError) return this.#setProblem("update");
       if (error instanceof MoveArchiveRefusedError) return this.#refused(record);
       throw new HomeStepError(error);
@@ -787,35 +1006,64 @@ export class MainComputerMove {
   }
 
   /**
-   * The archive arrived whole but didn't authenticate, so adopting it placed nothing. Whatever
-   * this attempt set aside is put back, and the archive is downloaded again with a fresh claim,
-   * into a fresh Home; after `maxRefusedDownloads` in a row the person is asked.
+   * The archive arrived whole but didn't authenticate, so adopting it placed nothing. The archive
+   * is downloaded again with a fresh claim, into a fresh Home. Written down first, in one record
+   * write: the Home this try made is to be set aside and its files removed (`setAside`), and
+   * the next try's Host instance. A crash anywhere after it finishes exactly that.
    */
   async #refused(record: MoveRecord): Promise<void> {
-    await this.#ports.home.park(record.hostInstanceId);
-    await this.#ports.files.removeAttempt(record.transferId);
-    const refusedDownloads = record.refusedDownloads + 1;
+    this.#fence(record);
     await this.#write({
       ...record,
       step: "fetching",
       hostInstanceId: createId("hostInstance"),
-      refusedDownloads,
+      refusedDownloads: record.refusedDownloads + 1,
+      setAside: record.hostInstanceId,
     });
-    this.#retry = 0;
-    if (refusedDownloads >= maxRefusedDownloads) return this.#setProblem("download");
-    this.#problem = null;
-    this.#emit();
     this.#again = true;
+  }
+
+  /**
+   * Sets aside the Home a refused download was adopted into, puts back what it set aside, and
+   * removes that download's files; then the move goes on. After `maxRefusedDownloads` in a row
+   * the person is asked.
+   */
+  async #setAsideRefused(record: MoveRecord): Promise<void> {
+    const { setAside, ...next } = record;
+    await this.#onHome(record, () => this.#ports.home.park(setAside!));
+    await this.#ports.files.removeAttempt(record.transferId);
+    this.#fence(record);
+    await this.#write(next);
+    this.#retry = 0;
+    if (next.refusedDownloads >= maxRefusedDownloads) this.#setProblem("download");
+    else {
+      this.#problem = null;
+      this.#emit();
+      this.#again = true;
+    }
+    await this.#resumeHome(next);
+  }
+
+  /** This Mac's own Home runs again, now that the record no longer holds it. */
+  async #resumeHome(record: MoveRecord | null): Promise<void> {
+    try {
+      await this.#onHome(record, () => this.#ports.home.resume());
+    } catch (error) {
+      if (error instanceof PassEnded) throw error;
+      this.#ports.log?.("desktop.main-computer-move.resume-home-failed", error);
+    }
   }
 
   async #finish(record: MoveRecord): Promise<void> {
     let state: Awaited<ReturnType<MoveHomePort["hostState"]>>;
     try {
-      await this.#ports.home.start(record.hostInstanceId);
+      await this.#onHome(record, () => this.#ports.home.start(record.hostInstanceId));
       state = await this.#ports.home.hostState(record.hostInstanceId);
     } catch (error) {
+      if (error instanceof PassEnded) throw error;
       throw new HomeStepError(error);
     }
+    this.#fence(record);
     // The Host's own word that the Account turned it down: final.
     if (state === "superseded") return this.#stop(record);
     // Completion is the Account naming this Host; the next pass reads it.
@@ -830,6 +1078,7 @@ export class MainComputerMove {
   }
 
   async #advance(record: MoveRecord, step: MoveRecord["step"]): Promise<void> {
+    this.#fence(record);
     await this.#write({ ...record, step });
     this.#problem = null;
     this.#retry = 0;
@@ -838,6 +1087,7 @@ export class MainComputerMove {
   }
 
   async #completed(record: MoveRecord): Promise<void> {
+    this.#fence(record);
     await this.#ports.files.removeAttempt(record.transferId);
     await this.#ports.files.writeRecord(null);
     this.#record = null;
@@ -850,18 +1100,30 @@ export class MainComputerMove {
   /**
    * The move is over without this Mac, on the Account's or the Host's word for this transfer:
    * set aside what this attempt made, and only that, and say so once. The adopted Home is never
-   * deleted, only kept aside, and nothing happens while another account is signed in.
+   * deleted, only kept aside, and nothing happens while another account is signed in. Once a
+   * Home was made, the stop is written down first (`setAside`): from then on it is final, and a
+   * crash anywhere finishes it without asking anyone again.
    */
-  async #stop(record: MoveRecord): Promise<void> {
+  async #stop(stopping: MoveRecord): Promise<void> {
+    let record = stopping;
     if (this.#ours()?.transferId !== record.transferId) return;
-    if (record.step !== "fetching") await this.#ports.home.park(record.hostInstanceId);
+    this.#fence(record);
+    const madeHome = record.step !== "fetching";
+    if (madeHome) {
+      if (record.setAside === undefined)
+        record = await this.#write({ ...record, setAside: record.hostInstanceId });
+      const hostInstanceId = record.setAside!;
+      await this.#onHome(record, () => this.#ports.home.park(hostInstanceId));
+    }
     await this.#ports.files.removeAttempt(record.transferId);
+    this.#fence(record);
     await this.#ports.files.writeRecord(null);
     this.#record = null;
     this.#problem = null;
     this.#retry = 0;
     this.#notice = { kind: record.kind === "restore" ? "restore-stopped" : "move-stopped" };
     this.#emit();
+    if (madeHome) await this.#resumeHome(null);
   }
 
   #setProblem(problem: MoveProblem): void {

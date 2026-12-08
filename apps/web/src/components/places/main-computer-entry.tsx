@@ -663,15 +663,35 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
   if (!move) return <CheckingAccount />;
 
   if (move.step === "waiting") {
+    // The lease ended, and the Account wants a recent sign-in before it restores: the restore
+    // goes on by itself right after one.
+    const signIn = move.problem === "sign-in";
     return (
       <OnboardingCard
         bare
-        description="This continues by itself then, while this window is open."
+        description={
+          signIn ? undefined : "This continues by itself then, while this window is open."
+        }
         live
         title={
-          move.until ? `You can restore at ${timeOfDay(move.until)}` : "Restore Opensteer here"
+          move.until && !signIn
+            ? `You can restore at ${timeOfDay(move.until)}`
+            : "Restore Opensteer here"
         }
       >
+        {signIn ? (
+          <div className="place-card place-card--attention" role="status">
+            <p className="place-card__title">{mainComputerWords("moveHere.signIn")}</p>
+            <button
+              className="btn btn--small"
+              disabled={pending}
+              onClick={() => run(() => bridge.reauthorize())}
+              type="button"
+            >
+              Sign in again
+            </button>
+          </div>
+        ) : null}
         <ErrorNotice message={error} />
         <button
           className="btn btn--ghost onboarding__back"
@@ -772,6 +792,8 @@ export function mainComputerNoticeWords(
       return mainComputerWords("notice.restoreStopped");
     case "restore-failed":
       return mainComputerWords("notice.restoreFailed");
+    case "restore-blocked":
+      return mainComputerWords("notice.restoreBlocked");
     case "start-new-later":
       return notice.until
         ? `You can start new on this Mac at ${timeOfDay(notice.until)}.`

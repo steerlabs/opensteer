@@ -2125,6 +2125,7 @@ function supervisorFixture(
       PersonalHostControlPort["checkPluginAgentWorkStopped"]
     >;
     readonly shelf?: PersonalHomeShelf;
+    readonly moveHoldsHome?: () => Promise<boolean>;
     readonly onSuperseded?: (home: { deploymentId: string; hostInstanceId: string }) => void;
     readonly superseded?: NonNullable<PersonalHostControlPort["superseded"]>;
   } = {},
@@ -2255,6 +2256,7 @@ function supervisorFixture(
     ...(restarts.upgradePostgres ? { upgradePostgres: restarts.upgradePostgres } : {}),
     ...(userEnvironment ? { userEnvironment } : {}),
     ...(restarts.shelf ? { shelf: restarts.shelf } : {}),
+    ...(restarts.moveHoldsHome ? { moveHoldsHome: restarts.moveHoldsHome } : {}),
     ...(restarts.onSuperseded ? { onSuperseded: restarts.onSuperseded } : {}),
     supersededPollMs: 5,
   });
@@ -3141,6 +3143,31 @@ describe("this Mac's own Opensteer moving", () => {
         runner: null,
       }),
     ).rejects.toBeInstanceOf(PersonalAdoptionArchiveRefusedError);
+  });
+
+  it("opens nothing while a move onto this Mac is adopting, not even a fresh Home", async () => {
+    for (const existing of [
+      // Adoption wrote this Home's record and quit before its database was made.
+      { ...deploymentManifest(), databaseInitialized: false, ownerInitialized: false },
+      // Adoption set the older Home aside and quit before writing the new record.
+      null,
+    ]) {
+      let held = true;
+      const fixture = supervisorFixture(existing, undefined, undefined, undefined, {
+        shelf: fakeShelf() as never,
+        moveHoldsHome: async () => held,
+      });
+      await fixture.supervisor.resumeIfConfigured();
+      await fixture.supervisor.start();
+      expect(fixture.processes.specs).toEqual([]);
+      expect(fixture.files.manifest).toEqual(existing);
+      expect(fixture.supervisor.status.state).not.toBe("ready");
+      // Once the move no longer holds it (its Home is made, and the move starts it), it opens.
+      held = false;
+      await fixture.supervisor.start();
+      expect(fixture.supervisor.status.state).toBe("ready");
+      await fixture.supervisor.stop();
+    }
   });
 
   it("hears the running Host say Opensteer moved, then stops it and sets it aside", async () => {

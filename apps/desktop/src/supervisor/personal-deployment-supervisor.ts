@@ -212,6 +212,13 @@ interface PersonalDeploymentSupervisorOptions {
    */
   readonly shelf?: PersonalHomeShelf;
   /**
+   * Whether a move onto this Mac holds its Home now (`moveHoldsHome`, read from the move's own
+   * record on disk): while it does, only adoption opens a Home here, and an ordinary start leaves
+   * everything as it is. A half-adopted Home is never opened as if it were whole, and no fresh
+   * one is made in its place.
+   */
+  readonly moveHoldsHome?: () => Promise<boolean>;
+  /**
    * The running Host said Opensteer moved to another computer (for good). Asked every
    * `supersededPollMs` while the Home is ready; once said, it is not asked again until a start.
    */
@@ -370,6 +377,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #runtime: PersonalHostRuntimeRecord | null = null;
   #ownerClaim: PersonalOwnerClaimCapability | null = null;
   readonly #shelf: PersonalHomeShelf | undefined;
+  readonly #moveHoldsHome: (() => Promise<boolean>) | undefined;
   readonly #onSuperseded: PersonalDeploymentSupervisorOptions["onSuperseded"];
   readonly #supersededPollMs: number;
   #supersededWatch: (() => void) | null = null;
@@ -443,6 +451,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#loopbackPorts = options.loopbackPorts ?? new NativePersonalLoopbackPorts();
     this.#upgradePostgres = options.upgradePostgres ?? upgradePersonalPostgres;
     this.#shelf = options.shelf;
+    this.#moveHoldsHome = options.moveHoldsHome;
     this.#onSuperseded = options.onSuperseded;
     this.#supersededPollMs = boundedDuration(
       options.supersededPollMs ?? 60_000,
@@ -596,6 +605,12 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         // and launch a duplicate graph; if recovery gave up, this Retry is the
         // newer wish to keep the stack running.
         if (this.#status.state === "ready") return this.#status;
+        // A move onto this Mac is adopting (or setting aside a Home it made): only it opens one.
+        // Read inside the queue adoption runs in, so no start opens what adoption begins after.
+        if (await this.#moveHoldsHome?.()) {
+          this.#desiredRunning = false;
+          return this.#status;
+        }
         this.#desiredRunning = true;
         return this.#startOperation(false, input.name);
       });
@@ -894,7 +909,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
     return this.#mutations.run(async () => {
       const current = await shelf.current();
-      if (current?.hostInstanceId === hostInstanceId) {
+      const adopted = current?.hostInstanceId === hostInstanceId;
+      if (adopted) {
         this.#supersededWatch?.();
         this.#supersededWatch = null;
         this.#desiredRunning = false;
@@ -902,14 +918,16 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       }
       await shelf.parkAdopted(hostInstanceId);
       this.#configuredManifestLookup = undefined;
-      this.#setStatus({
-        components: stoppedComponents(this.#status.components),
-        deploymentId: null,
-        environmentId: null,
-        issue: null,
-        state: "stopped",
-        step: null,
-      });
+      // Any other Home that runs here (one put back earlier, before a crash) runs on.
+      if (adopted || this.#children.size === 0)
+        this.#setStatus({
+          components: stoppedComponents(this.#status.components),
+          deploymentId: null,
+          environmentId: null,
+          issue: null,
+          state: "stopped",
+          step: null,
+        });
     });
   }
 
