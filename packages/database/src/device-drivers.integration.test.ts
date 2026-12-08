@@ -1267,3 +1267,43 @@ async function approveScreen(deviceId: ReturnType<typeof DeviceIdSchema.parse>) 
     })
   ).connection.id;
 }
+
+it("asks the person present for a new or raised screen approval, never for a lower one", async () => {
+  const driver = await mac();
+  const screen = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(3));
+  const { platform, definition } = await installIphoneScreenDefinition();
+  const widens = vi.fn(async () => undefined);
+  const set = (access: "read" | "read-write", confirm = widens) =>
+    platform.setDeviceComputerConnection({
+      deviceId: screen.deviceId,
+      actorUserId: fixture.userId,
+      access,
+      app: null,
+      definitionId: definition.id,
+      definitionDigest: integrationDefinitionDigest(definition),
+      createIfMissing: true,
+      requestId: randomUUID(),
+      tools: () => [],
+      widens: confirm,
+    });
+  await set("read");
+  expect(widens).toHaveBeenCalledTimes(1);
+  await set("read-write");
+  expect(widens).toHaveBeenCalledTimes(2);
+  await set("read");
+  await set("read");
+  expect(widens).toHaveBeenCalledTimes(2);
+  // Not confirmed: nothing is written.
+  const refuse = vi.fn(async () => {
+    throw new Error("Confirm it’s you to continue.");
+  });
+  await expect(set("read-write", refuse)).rejects.toThrow("Confirm");
+  expect(
+    await db
+      .selectFrom("integrationConnections")
+      .select("computerAccess")
+      .where("integrationDefinitionId", "=", definition.id)
+      .where("status", "!=", "revoked")
+      .execute(),
+  ).toEqual([{ computerAccess: "read" }]);
+});
