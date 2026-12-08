@@ -28,9 +28,7 @@ describe("the phone's main computer rows", () => {
       "Moving to Alex's MacBook Pro… · Backing up · 40%",
       "Stop",
     ]);
-    expect(words(rows("stopping"))).toEqual([
-      "Moving to Alex's MacBook Pro… · Stopping…",
-    ]);
+    expect(words(rows("stopping"))).toEqual(["Moving to Alex's MacBook Pro… · Stopping…"]);
   });
 
   it("says Opensteer is paused, with no button", () => {
