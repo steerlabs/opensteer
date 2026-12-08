@@ -769,6 +769,7 @@ async function signInAgainAfterRestore(
       .select("codeHash")
       .where("consumedAt", "is", null)
       .orderBy("codeHash")
+      // FOR UPDATE: Deletes these rows.
       .forUpdate()
       .execute();
     if (pairings.length > 0)
@@ -937,6 +938,7 @@ async function rebindMainComputer(
     .where("consumedAt", "is", null)
     .$if(input.kind !== "restore", (query) => query.where("createdBy", "is", null))
     .orderBy("id")
+    // FOR UPDATE: Deletes these rows.
     .forUpdate()
     .execute();
   if (unconsumedEnrollments.length > 0)
