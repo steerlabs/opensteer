@@ -656,6 +656,51 @@ describeStore("computerId placement and live facts", (it) => {
     expect(selectedMachines.find((m) => m.id === laptop.deviceId)?.live).toEqual(laptopLive);
     expect(selectedMachines.find((m) => m.id === appOnlyMac.deviceId)?.live).toBeUndefined();
     expect(selectedMachines.some((m) => m.id === homeDeviceId)).toBe(false);
+
+    // The person turns "Let agents use" off on the Laptop the grant holds whole: it is still
+    // listed, named and said to be off, with none of what it reports now.
+    const laptopGrant = await makeConnectionCaller({
+      scope: "selected",
+      tasks: true,
+      resources: [{ kind: "device", deviceId: laptop.deviceId }],
+    });
+    const laptopRow = async () =>
+      (
+        await admin.computer_list({ caller: laptopGrant, input: {}, operationKey: "list-laptop" })
+      ).computers.find((row) => row.computerId === laptop.deviceId);
+    const laptopSwitch = (use: boolean) =>
+      store.database
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, use })}::jsonb`,
+        })
+        .where("id", "=", laptop.deviceId)
+        .execute();
+    await laptopSwitch(true);
+    expect(await laptopRow()).toMatchObject({ live: laptopLive, access: { apps: "enabled" } });
+    await laptopSwitch(false);
+    const off = await laptopRow();
+    expect(off).toMatchObject({
+      name: "Laptop",
+      canRunTasks: false,
+      access: { apps: "disabled" },
+    });
+    expect(off).not.toHaveProperty("live");
+    machinesListPayload.machines[1]!.access = { policy: { apps: true, use: false } as never };
+    const offState = await commandTools.opensteer_state({
+      caller: laptopGrant,
+      input: { area: "devices" },
+      operationKey: "state-laptop-off",
+    });
+    expect((offState.view as { machines: unknown[] }).machines).toEqual([
+      {
+        id: laptop.deviceId,
+        name: "Laptop",
+        kind: "computer",
+        status: "online",
+        access: { policy: { use: false, apps: true } },
+      },
+    ]);
   });
 
   it("says canRunTasks exactly where naming the computer is admitted, and refuses a temporary computer while it is gone", async ({

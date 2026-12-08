@@ -1,5 +1,9 @@
 import { isAgentGrantCoveringResource, type AgentGrant, type UserId } from "@opensteer/core";
-import type { GrantedDeviceApproval, IntegrationRequesterLent } from "@opensteer/database";
+import {
+  deviceSwitchAdmits,
+  type GrantedDeviceApproval,
+  type IntegrationRequesterLent,
+} from "@opensteer/database";
 import { callerLineage, type AgentCaller } from "./agent-caller.js";
 
 /**
@@ -114,7 +118,9 @@ export function lentRequester(lent: LentNow | null): { readonly lent?: Integrati
  * the apps, data stores, permissions or capabilities it does not hold (rule 5). Its name, whether
  * it is online, its Apps switch, and the state of each app it holds; for a Mac app, whether
  * computer use is ready there; for a phone screen, the screen's own state; for a device it holds
- * whole, its live facts and whether a task can start there.
+ * whole, its live facts and whether a task can start there. A device whose "Let agents use" is
+ * off, read as every tool's admission reads it (`deviceSwitchAdmits`), is named and said to be off
+ * (`access.policy.use` false), with nothing it reports now.
  */
 export function lentMachineView(
   machine: { readonly id: string } & Record<string, unknown>,
@@ -130,6 +136,14 @@ export function lentMachineView(
   const app = (kind: "mac-app" | "phone-screen") =>
     held.some(({ target }) => target.kind === "computer-app" && target.app.kind === kind);
   const access = machine.access as { readonly policy?: { readonly apps?: unknown } } | undefined;
+  if (!deviceSwitchAdmits(access?.policy, "use"))
+    return {
+      id: machine.id,
+      name: machine.name,
+      kind: machine.kind,
+      status: machine.status,
+      access: { policy: { use: false, apps: access?.policy?.apps ?? null } },
+    };
   const computerUse = machine.computerUse as
     { readonly state?: unknown; readonly detail?: unknown } | undefined;
   const apps = Array.isArray(machine.apps)
