@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { OpensteerError } from "@opensteer/core";
-import { pluginReads } from "@opensteer/protocol";
+import { pluginReads, type PluginCallResult } from "@opensteer/protocol";
 import type { z } from "zod";
 
 const ownToolInput = pluginReads["plugins.call"].input;
@@ -11,9 +11,10 @@ export interface OwnPluginToolPrincipal {
     input: z.infer<typeof ownToolInput>,
     signal: AbortSignal | undefined,
     generation: number,
-  ) => Promise<{ readonly result: unknown }>;
+  ) => Promise<{ readonly result: PluginCallResult }>;
 }
 
+/** The call's result, the same as the owner's `plugins.call` answers in its `result`. */
 export async function callOwnPluginTool(
   principal: OwnPluginToolPrincipal,
   pluginId: string,

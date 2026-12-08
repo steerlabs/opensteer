@@ -119,10 +119,9 @@ const recurse = query({ input: object({ remaining: number(), path: string() }) }
   if (remaining === 0) return JSON.stringify({ finished: true });
   try {
     const input = { remaining: remaining - 1, path };
-    const result = path && remaining % 2 === 1
-      ? (await ctx.opensteer.home.tools.call("plugin_call", { calls: { path, input } })).structuredContent.result
-      : await ctx.opensteer.tools.call("recurse", input);
-    return result.execution.value.value;
+    return path && remaining % 2 === 1
+      ? (await ctx.opensteer.home.tools.call("plugin_call", { calls: { path, input } })).structuredContent.result.execution.value.value
+      : (await ctx.opensteer.tools.call("recurse", input)).value;
   } catch (error) {
     return JSON.stringify({ code: error.code, message: error.message });
   }
@@ -1010,7 +1009,10 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(read).toContain("7");
     expect(read).not.toContain("failed");
     const ownerFailure = await run("ownFailure", {});
-    expect.soft(ownerFailure).toMatchObject({ failed: { code: "conflict" } });
+    // A read that did not complete answers failed, with its reason, as a write would.
+    expect.soft(ownerFailure).toMatchObject({
+      value: { status: "failed", reason: expect.any(String) },
+    });
     const inherited = JSON.parse(await callAs("read", "ownFailure")) as { result: unknown };
     expect.soft(answered(inherited.result)).toEqual(ownerFailure);
     const write = await callAs("read", "ownWrite");
@@ -1323,13 +1325,17 @@ interface Created {
   };
 }
 
-/** What a plugin tool returned through the owner's call; tools here answer with JSON text. */
+/** What a plugin tool returned; tools here answer with JSON text. */
 function returned(result: unknown): unknown {
-  // A write answers with its execution record; a read answers with the execution itself.
+  // The owner's call answers with the tool's value; an agent's plugin_call with the engine's
+  // record (a write's inside its receipt's data).
   const record = result as {
+    status?: string;
+    value?: unknown;
     data?: { execution?: { value?: { value?: unknown } } };
     execution?: { value?: { value?: unknown } };
   };
+  if (record.status === "completed" && "value" in record) return record.value;
   const value = (record.data ?? record).execution?.value?.value;
   if (value === undefined) throw new Error(`No return value in ${JSON.stringify(result)}`);
   return value;

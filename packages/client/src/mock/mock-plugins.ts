@@ -923,18 +923,7 @@ function mockSuggestions(
 
   return (tool: string, input: unknown) => {
     try {
-      const value = run(tool, input);
-      const data = {
-        status: "completed",
-        execution: { ok: true, value: { ok: true, value }, toolCalls: [] },
-      };
-      return rpcSuccess({
-        version: 1,
-        result:
-          tool === "get"
-            ? data
-            : { executionId: `owner:${crypto.randomUUID()}`, status: "completed", data },
-      });
+      return rpcSuccess({ version: 1, result: { status: "completed", value: run(tool, input) } });
     } catch (error) {
       if (error instanceof z.ZodError)
         throw refusal("bad_request", "Invalid suggestion arguments.");

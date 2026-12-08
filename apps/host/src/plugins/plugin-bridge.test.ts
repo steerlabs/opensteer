@@ -42,7 +42,7 @@ function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {
     ),
   };
   const callTool = vi.fn<NonNullable<AppBridgeServiceOptions["ownerTools"]>["callTool"]>(
-    async () => ({ version: 2, result: { greeting: "Hello" } }),
+    async () => ({ version: 2, result: { status: "completed", value: { greeting: "Hello" } } }),
   );
   const store = { database: {} } as AppBridgeServiceOptions["store"];
   const dataListeners = new Map<string, Set<() => void>>();
@@ -141,8 +141,10 @@ describe("the plugin page bridge", () => {
     });
     expect(await f.rpc("kv.list")).toMatchObject({ entries: [{ key: "draft" }] });
     expect(await f.rpc("kv.delete", { key: "draft" })).toEqual({ deleted: true });
+    // The page gets the result the owner's plugins.call answers.
     expect(await f.rpc("tools.call", { name: "greet", input: { name: "Ada" } })).toEqual({
-      greeting: "Hello",
+      status: "completed",
+      value: { greeting: "Hello" },
     });
     expect(f.callTool).toHaveBeenCalledExactlyOnceWith(
       userId,
@@ -203,14 +205,18 @@ describe("the plugin page bridge", () => {
     f.agentTools.callInternalToolResult.mockReturnValue(result.promise);
     const pending = Array.from({ length: 12 }, () => f.rpc("home.tools.call", toolInput));
     await expect(f.rpc("tools.call", { name: "greet", input: {} })).resolves.toEqual({
-      greeting: "Hello",
+      status: "completed",
+      value: { greeting: "Hello" },
     });
     expect(await f.rpc("kv.get", { key: "draft" })).toEqual({ entry: null });
     expect(f.agentTools.callInternalToolResult).toHaveBeenCalledTimes(pending.length);
     const answer = { structuredContent: { requests: [] }, content: [] };
     result.resolve(answer);
     expect(await Promise.all(pending)).toEqual(pending.map(() => answer));
-    expect(await f.rpc("tools.call", { name: "greet", input: {} })).toEqual({ greeting: "Hello" });
+    expect(await f.rpc("tools.call", { name: "greet", input: {} })).toEqual({
+      status: "completed",
+      value: { greeting: "Hello" },
+    });
   });
 
   it("keeps the operation key stable for each step of a retried tool call", async () => {

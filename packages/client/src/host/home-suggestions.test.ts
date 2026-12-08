@@ -73,7 +73,7 @@ it("shows only the setup starter when offered and filters expiry again at displa
   ]);
 });
 
-it("finds the plugin by the ID the Home recorded without waking the engine and decodes both tool envelopes", async () => {
+it("finds the plugin by the ID the Home recorded without waking the engine and reads its reads and writes alike", async () => {
   expect(suggestionsPluginId(new MockHostClient().getSnapshot())).toBeNull();
   const host = new MockHostClient({ suggestions: { items: [suggestion] } });
   try {
@@ -121,7 +121,7 @@ it("finds the plugin by the ID the Home recorded without waking the engine and d
   }
 });
 
-it("rejects failed tool executions and unknown receipts even inside an RPC success", async () => {
+it("rejects a refused, failed or unknown call with its reason", async () => {
   const call = vi.fn<HostClient["rpc"]["plugins.call"]>();
   const host = new MockHostClient();
   const client = { rpc: { ...host.rpc, "plugins.call": call } };
@@ -129,18 +129,24 @@ it("rejects failed tool executions and unknown receipts even inside an RPC succe
     call.mockResolvedValueOnce(
       rpcSuccess({
         version: 1,
-        result: {
-          status: "completed",
-          execution: { ok: true, value: { ok: false, error: { message: "Read refused" } } },
-        },
+        result: { status: "refused", code: "bad_request", reason: "Read refused" },
       }),
     );
-    await expect(readHomeSuggestions(client, "plg_suggestions")).rejects.toThrow(
-      "did not complete",
+    await expect(readHomeSuggestions(client, "plg_suggestions")).rejects.toThrow("Read refused");
+    call.mockResolvedValueOnce(
+      rpcSuccess({ version: 1, result: { status: "failed", reason: "Read failed" } }),
     );
-    call.mockResolvedValueOnce(rpcSuccess({ version: 1, result: { status: "unknown" } }));
-    await expect(dismissHomeSetup(client, "plg_suggestions")).rejects.toThrow("outcome is unknown");
-    expect(call).toHaveBeenCalledTimes(2);
+    await expect(readHomeSuggestions(client, "plg_suggestions")).rejects.toThrow("Read failed");
+    call.mockResolvedValueOnce(
+      rpcSuccess({
+        version: 1,
+        result: { status: "unknown", reason: "It may have taken effect." },
+      }),
+    );
+    await expect(dismissHomeSetup(client, "plg_suggestions")).rejects.toThrow(
+      "It may have taken effect.",
+    );
+    expect(call).toHaveBeenCalledTimes(3);
   } finally {
     host.dispose();
   }

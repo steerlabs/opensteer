@@ -46,7 +46,6 @@ const pluginFixture = () =>
 
 // These need a PostgreSQL test database, which `pnpm test:integration` provides.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
-const executionReceipt = z.object({ executionId: z.string() });
 
 /**
  * A supervised connected agent and a plugin the person installed: its write tool is offered and
@@ -163,6 +162,15 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
       .select("id")
       .where("status", "=", "pending")
       .execute();
+  /** The owner write made last; its answer names no execution. */
+  const lastOwnerExecution = () =>
+    host.store.database
+      .selectFrom("pluginExecutions")
+      .selectAll()
+      .where("ownerCallDigest", "is not", null)
+      .orderBy("createdAt", "desc")
+      .limit(1)
+      .executeTakeFirstOrThrow();
   const ticks = async () =>
     (
       await host.store.database
@@ -241,7 +249,7 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
     const call = () =>
       testRpcData(host.origin, "plugins.call", input, { headers: host.ownerHeaders });
     const result = await call();
-    expect(result.version).toBe(1);
+    expect(result).toMatchObject({ version: 1, result: { status: "completed" } });
     expect(JSON.stringify(result.result)).toContain("ticked owner");
     expect(await call()).toEqual(result);
     const rows = await host.store.database
@@ -268,9 +276,7 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
       .execute();
     const count = await call("tools.call", { name: "count", input: {} });
     expect(count.statusCode, count.body).toBe(200);
-    expect(count.json()).toMatchObject({
-      result: { execution: { value: { ok: true, value: 0 } } },
-    });
+    expect(count.json()).toEqual({ ok: true, result: { status: "completed", value: 0 } });
     expect(
       await database.selectFrom("pluginExecutions").select("id").orderBy("id").execute(),
     ).toEqual(prior);
@@ -280,16 +286,12 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
     const write = await call("tools.call", input, key);
     expect(write.statusCode, write.body).toBe(200);
     const receipt = write.json().result;
-    expect(receipt).toMatchObject({ executionId: expect.any(String), status: "completed" });
-    expect(JSON.stringify(receipt)).toContain("page write");
+    // A read and a write answer in the same shape.
+    expect(receipt).toMatchObject({ status: "completed" });
+    expect(Object.keys(receipt).sort()).toEqual(Object.keys(count.json().result).sort());
+    expect(JSON.stringify(receipt.value)).toContain("page write");
     expect((await call("tools.call", input, key)).json().result).toEqual(receipt);
-    expect(
-      await database
-        .selectFrom("pluginExecutions")
-        .selectAll()
-        .where("id", "=", receipt.executionId)
-        .executeTakeFirst(),
-    ).toMatchObject({
+    expect(await lastOwnerExecution()).toMatchObject({
       ownerCallVersion: 1,
       state: "completed",
       connectionId: null,
@@ -544,8 +546,11 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     } finally {
       fault.mockRestore();
     }
-    expect(result.result).toMatchObject({ status: "unknown" });
-    const { executionId: id } = executionReceipt.parse(result.result);
+    expect(result).toMatchObject({
+      version: 1,
+      result: { status: "unknown", reason: expect.any(String) },
+    });
+    const { id } = await lastOwnerExecution();
     const records = host.runtime.pluginRequests.options.records;
     await expect(records.execution(id)).resolves.toMatchObject({
       connectionId: null,
@@ -561,9 +566,9 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       .where("id", "=", id)
       .execute();
     await host.runtime.pluginRequests.recover();
-    expect((await testRpcData(host.origin, "plugins.call", call, owner)).result).toMatchObject({
-      executionId: id,
-      status: "unknown",
+    expect(await testRpcData(host.origin, "plugins.call", call, owner)).toMatchObject({
+      version: 1,
+      result: { status: "unknown" },
     });
   });
 
@@ -579,15 +584,15 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       },
       { headers: host.ownerHeaders },
     );
-    const { executionId } = executionReceipt.parse(answered.result);
-    await expect(
-      host.runtime.pluginRequests.options.records.execution(executionId),
-    ).resolves.toMatchObject({
+    await expect(lastOwnerExecution()).resolves.toMatchObject({
       engineUnsent: null,
       terminalEvidenceAt: expect.any(Date),
       contactLostAt: null,
     });
-    expect(answered.result).toMatchObject({ status: "failed" });
+    expect(answered).toMatchObject({
+      version: 1,
+      result: { status: "failed", reason: expect.any(String) },
+    });
   });
 
   it("records an oversized owner reply as unknown after the engine writes", async () => {
@@ -599,11 +604,8 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     };
     const owner = { headers: host.ownerHeaders };
     const unknown = await testRpcData(host.origin, "plugins.call", call, owner);
-    expect(unknown.result).toMatchObject({ status: "unknown" });
-    const { executionId } = executionReceipt.parse(unknown.result);
-    await expect(
-      host.runtime.pluginRequests.options.records.execution(executionId),
-    ).resolves.toMatchObject({
+    expect(unknown).toMatchObject({ version: 1, result: { status: "unknown" } });
+    await expect(lastOwnerExecution()).resolves.toMatchObject({
       engineUnsent: null,
       contactLostAt: expect.any(Date),
       terminalEvidenceAt: expect.any(Date),
@@ -620,10 +622,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       { pluginId, tool: "count", input: {}, idempotencyKey: randomUUID() },
       owner,
     );
-    expect(count.result).toMatchObject({
-      execution: { value: { ok: true, value: 1 } },
-    });
-    expect(count.result).not.toHaveProperty("executionId");
+    expect(count).toEqual({ version: 1, result: { status: "completed", value: 1 } });
     expect(
       await host.store.database.selectFrom("pluginExecutions").select("id").orderBy("id").execute(),
     ).toEqual(prior);
@@ -736,7 +735,8 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       { rpc: host.api },
       { pluginId, tool: "tick", input: { source: "owner UI" }, idempotencyKey: randomUUID() },
     );
-    expect(JSON.stringify(ownerCall.result)).toContain("ticked owner UI");
+    expect(ownerCall).toMatchObject({ version: 1, result: { status: "completed" } });
+    expect(JSON.stringify(ownerCall)).toContain("ticked owner UI");
 
     const custom = join(host.agentHome.path, "custom-plugin-owner-ui");
     await mkdir(custom, { recursive: true });
@@ -790,7 +790,8 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
         }),
     }) as Promise<{ view: Awaited<ReturnType<typeof pageView>>; call: typeof ownerCall }>);
     expect(frame.src).toBe(customView.view.entryUrl);
-    expect(JSON.stringify(customView.call.result)).toContain("ticked custom UI");
+    expect(customView.call).toMatchObject({ version: 1, result: { status: "completed" } });
+    expect(JSON.stringify(customView.call)).toContain("ticked custom UI");
     const callLightPage = await loadView(customView.view);
     const discovery = (
       await callDarkPage("home.tools.call", {
