@@ -2986,12 +2986,13 @@ export async function createHostServer(
               ? { requestReview: command.requestReview }
               : {}),
             // Turning on something agents may use needs the person present; narrowing never does.
-            widens: () =>
+            widens: (tx) =>
               presence.require({
                 session,
                 name: command.type,
                 input: command as unknown as Readonly<Record<string, unknown>>,
                 request: context,
+                ...(tx ? { database: tx } : {}),
               }),
           });
           if (result.outcome === "updated" && !result.replayed) {
@@ -3134,13 +3135,14 @@ export async function createHostServer(
           session,
           command.sessionId,
           context.afterResponse,
-          (deviceId) =>
+          (deviceId, tx) =>
             presence.require({
               session,
               name: command.type,
               input: command as unknown as Readonly<Record<string, unknown>>,
               request: context,
               unlessOwnDevice: deviceId,
+              ...(tx ? { database: tx } : {}),
             }),
         );
         return { type: command.type };

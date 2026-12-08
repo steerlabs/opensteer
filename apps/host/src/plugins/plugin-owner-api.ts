@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { PresenceWidensCheck } from "../commands/presence.js";
 import { isLocalProviderId } from "./provider-names.js";
 import { pluginIconRefOf } from "./plugin-icons.js";
 import {
@@ -1038,7 +1039,7 @@ export class PluginOwnerApi {
   async command(
     command: PluginCommand,
     context: HostApiServerContext,
-    widens?: () => Promise<void>,
+    widens?: PresenceWidensCheck,
   ) {
     const session = await this.#owner(context);
     const key = `${session.user.id}:${command.type}:${command.idempotencyKey}`;
@@ -1055,7 +1056,7 @@ export class PluginOwnerApi {
     command: PluginCommand,
     userId: UserId,
     sessionId: string,
-    widens?: () => Promise<void>,
+    widens?: PresenceWidensCheck,
   ): Promise<PluginCommandResult> {
     const { service, settings } = this.#options;
     const creationKey = JSON.stringify([userId, command.type, command.idempotencyKey]);

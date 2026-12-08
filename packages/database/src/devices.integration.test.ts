@@ -374,7 +374,7 @@ it("signing out a device's session removes it only when the removal check allows
   await expect(
     store.revokeDeviceSession({ sessionId: one, userId: fixture.userId, removesDevice }),
   ).rejects.toBe(refused);
-  expect(removesDevice).toHaveBeenCalledWith(deviceId);
+  expect(removesDevice).toHaveBeenCalledWith(deviceId, expect.anything());
   expect((await policy(target.runnerId)).revokedAt).toBeNull();
   expect(
     await db.selectFrom("authSessions").select("id").where("id", "=", one).executeTakeFirst(),
@@ -385,7 +385,7 @@ it("signing out a device's session removes it only when the removal check allows
     userId: fixture.userId,
     removesDevice: allowed,
   });
-  expect(allowed).toHaveBeenCalledWith(deviceId);
+  expect(allowed).toHaveBeenCalledWith(deviceId, expect.anything());
   expect((await policy(target.runnerId)).revokedAt).not.toBeNull();
 });
 

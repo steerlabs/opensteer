@@ -109,7 +109,7 @@ export class PluginAgentStore {
     owner: UserId,
     plugin: string,
     access: PluginAgentAccess,
-    widens?: () => Promise<void>,
+    widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>,
   ) {
     if (!["all", "read-only", "off"].includes(access))
       throw new OpensteerError({ code: "bad_request", message: "Choose all, read-only or off." });
@@ -123,7 +123,7 @@ export class PluginAgentStore {
           .where("pluginId", "=", plugin)
           .forNoKeyUpdate()
           .executeTakeFirst();
-        if (pluginAgentAccessWidened(stored?.access ?? "all", access)) await widens();
+        if (pluginAgentAccessWidened(stored?.access ?? "all", access)) await widens(tx);
       }
       const changed = await tx
         .insertInto("pluginAgentSettings")

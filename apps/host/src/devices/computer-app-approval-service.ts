@@ -1,4 +1,5 @@
 import type { ComputerInventoryAuthority } from "../computer-use/computer-use-service.js";
+import type { PresenceWidensCheck } from "../commands/presence.js";
 import type { RemovedComputerApp as RemovedDeviceComputerApp } from "@opensteer/database";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import {
@@ -162,7 +163,7 @@ interface ComputerApprovalAuthorization {
    * The person's door asking them present, called by the store under the approval's row lock
    * only when the change lets agents do more (a new or raised approval, "Allow any app" on).
    */
-  readonly widens?: () => Promise<void>;
+  readonly widens?: PresenceWidensCheck;
 }
 
 export interface ComputerAppApprovalServiceOptions {
@@ -343,7 +344,7 @@ export class ComputerAppApprovalService {
     readonly requestId: string;
     readonly authorize: () => Promise<void>;
     /** Allowing lets agents do more: the person's door asks them present (`widens`). */
-    readonly widens?: () => Promise<void>;
+    readonly widens?: PresenceWidensCheck;
   }): Promise<void> {
     await this.#store.connections.assertOwner(input.actorUserId);
     const request = await this.#store.getDeviceComputerAppSetupRequest({

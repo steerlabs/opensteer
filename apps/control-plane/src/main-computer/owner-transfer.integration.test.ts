@@ -105,33 +105,41 @@ integration("what a Mac moving Opensteer onto itself reads from the Account", ()
     // The completion commits between the listing's first read and its later ones: the lock holds
     // the listing at its backups read while the move flips underneath it.
     let listing: ReturnType<ControlPlaneStore["listDeployments"]> | undefined;
-    await database.transaction().execute(async (tx) => {
-      await sql`lock table deployment_backups in access exclusive mode`.execute(tx);
-      listing = store.listDeployments(owner);
-      await vi.waitFor(
-        async () => {
-          const blocked = await sql<{ count: number }>`
-            select count(*)::int as count from pg_locks
-            where relation = 'deployment_backups'::regclass and not granted`.execute(database);
-          expect(blocked.rows[0]!.count).toBeGreaterThan(0);
-        },
-        { timeout: 30_000, interval: 50 },
-      );
-      await tx
-        .updateTable("deployments")
-        .set({ activeHostInstanceId: newHost.hostInstanceId })
-        .where("id", "=", host.deploymentId)
-        .execute();
-      await tx
-        .updateTable("deploymentTransfers")
-        .set({
-          state: "completed",
-          completedHostInstanceId: newHost.hostInstanceId,
-          completedAt: new Date(),
-        })
-        .where("id", "=", transferId)
-        .execute();
+    const competing = createControlPlaneDatabase({
+      connectionString: databaseUrl ?? "postgresql://unconfigured",
+      maxConnections: 2,
     });
+    try {
+      await competing.transaction().execute(async (tx) => {
+        await sql`lock table deployment_backups in access exclusive mode`.execute(tx);
+        listing = store.listDeployments(owner);
+        await vi.waitFor(
+          async () => {
+            const blocked = await sql<{ count: number }>`
+              select count(*)::int as count from pg_locks
+              where relation = 'deployment_backups'::regclass and not granted`.execute(database);
+            expect(blocked.rows[0]!.count).toBeGreaterThan(0);
+          },
+          { timeout: 30_000, interval: 50 },
+        );
+        await tx
+          .updateTable("deployments")
+          .set({ activeHostInstanceId: newHost.hostInstanceId })
+          .where("id", "=", host.deploymentId)
+          .execute();
+        await tx
+          .updateTable("deploymentTransfers")
+          .set({
+            state: "completed",
+            completedHostInstanceId: newHost.hostInstanceId,
+            completedAt: new Date(),
+          })
+          .where("id", "=", transferId)
+          .execute();
+      });
+    } finally {
+      await competing.destroy();
+    }
     const [listed] = await listing!;
     // The moment before the flip, whole: the old Host and the transfer still open.
     expect(listed?.authority.hostInstanceId).toBe(host.hostInstanceId);

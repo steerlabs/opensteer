@@ -11,7 +11,7 @@ import {
   type IntegrationInstallationId,
 } from "@opensteer/integration-core/ids";
 import { type IntegrationAccess } from "@opensteer/integration-core/access";
-import { sql, type Selectable, type Transaction } from "kysely";
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { DatabaseSchema, IntegrationGrantTable } from "./schema.js";
 
 export interface CreateIntegrationGrantInput {
@@ -26,7 +26,7 @@ export interface CreateIntegrationGrantInput {
    * The person's own edit asks "Confirm it's you" through this, under the grant's lock, only when
    * the grant is new or its access goes up (`deviceApprovalWidened`).
    */
-  readonly widens?: () => Promise<void>;
+  readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
 }
 
 export function integrationGrantFromRow(row: Selectable<IntegrationGrantTable>): IntegrationGrant {
@@ -97,7 +97,7 @@ export async function writeIntegrationGrantInTransaction(
   const now = new Date();
   const existing = await activeIntegrationGrantInTransaction(transaction, input);
   if (input.widens && deviceApprovalWidened(existing?.access ?? null, input.access))
-    await input.widens();
+    await input.widens(transaction);
   const row = existing
     ? await transaction
         .updateTable("integrationGrants")

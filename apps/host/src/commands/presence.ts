@@ -29,7 +29,12 @@ export interface PresenceAction {
    * no prompt: only a session bound to the device with exactly this key is that device.
    */
   readonly unlessOwnKey?: string | null;
+  /** Caller's active transaction when checking presence inside a database transaction. */
+  readonly database?: Kysely<DatabaseSchema>;
 }
+
+/** A command's presence check, invoked under the writer's row lock when a change widens. */
+export type PresenceWidensCheck = (database?: Kysely<DatabaseSchema>) => Promise<void>;
 
 /**
  * The Home's one check that the person is present: a device's signature over exactly this action,
@@ -62,7 +67,7 @@ export function createPresenceCheck(
   const used = new Map<string, { readonly until: number; readonly by: string }>();
   return {
     async require(action) {
-      const standing = await readPresenceStanding(database, action.session.id);
+      const standing = await readPresenceStanding(action.database ?? database, action.session.id);
       if (!standing) throw presenceRequired();
       if (
         standing.deviceId !== null &&
@@ -133,14 +138,15 @@ export function presenceFor(
   session: AuthenticatedSession,
   command: { readonly type: string },
   request: PresenceAction["request"],
-): () => Promise<void> {
-  return () =>
+): PresenceWidensCheck {
+  return (database) =>
     presence
       ? presence.require({
           session,
           name: command.type,
           input: command as unknown as Readonly<Record<string, unknown>>,
           request,
+          ...(database ? { database } : {}),
         })
       : Promise.reject(presenceRequired());
 }

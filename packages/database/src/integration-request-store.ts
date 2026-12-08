@@ -102,7 +102,7 @@ export class IntegrationRequestStore {
     readonly settlementSessionId?: string;
     readonly response: RequestResponse;
     /** Asked by the grant writer, under its lock, when allowing makes or raises the grant. */
-    readonly widens?: () => Promise<void>;
+    readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
   }): Promise<ResolvedIntegrationAccessRequest> {
     return commitPersonalMutation(this.#database, async (transaction) => {
       const observed = await transaction
@@ -1088,7 +1088,7 @@ async function createPersonalIntegrationGrantForRequest(
     readonly installationId: IntegrationInstallationId;
     readonly ownerUserId: UserId;
     readonly requestedServerId: IntegrationServerId | null;
-    readonly widens?: () => Promise<void>;
+    readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
   },
 ): Promise<IntegrationGrant> {
   const grantStore = new IntegrationGrantStore(transaction);

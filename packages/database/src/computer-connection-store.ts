@@ -40,7 +40,7 @@ import {
   type UserId,
   type RunnerId,
 } from "@opensteer/core";
-import { type Transaction } from "kysely";
+import { type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { integrationConnectionFromRow } from "./integration-connections.js";
 import {
@@ -332,7 +332,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
            * Called under the computer's row lock when "Allow any app" was not already on
            * (`appApprovalModeWidened`): the person's door asks them present there.
            */
-          readonly widens?: () => Promise<void>;
+          readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
         }
     ),
   ): Promise<{ readonly appApproval: "ask" | "automatic"; readonly revision: number }> {
@@ -376,7 +376,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
         input.widens &&
         appApprovalModeWidened(previous.appApproval, input.appApproval)
       )
-        await input.widens();
+        await input.widens(transaction);
       const revision = previous.revision + 1;
       await transaction
         .insertInto("computerUsePolicies")
@@ -709,7 +709,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
             input.app !== null &&
             !computerAppIdentitiesEqual(held.computerApp, input.app)))
       )
-        await input.widens();
+        await input.widens(transaction);
       return input.setupRequestId
         ? consumeComputerAppApprovalInTransaction(transaction, {
             ...input,

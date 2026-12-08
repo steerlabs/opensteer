@@ -304,7 +304,7 @@ export async function updateDeviceAccessPolicy(
      * commits against, when the change lets agents use more than it does; throws to refuse
      * (the presence rule). A change that only narrows never calls it.
      */
-    readonly widens?: () => Promise<void>;
+    readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
   },
 ): Promise<
   | { readonly outcome: "conflict"; readonly replayed: boolean }
@@ -454,7 +454,7 @@ export async function updateDeviceAccessPolicy(
       stored.accessPolicyRevision === input.expectedRevision &&
       machineAccessWidens(stored.accessPolicy, policy)
     )
-      await input.widens();
+      await input.widens(transaction);
     const updated = await transaction
       .updateTable("devices")
       .set({
