@@ -47,7 +47,7 @@
 /* A page's or app's own actions, behind one ⋯, and the way to put the
    conversation beside it away, last in the same row. */
 .surface-menu.icon-btn,
-.chat-toggle.icon-btn {
+.chat-toggle .icon-btn {
   flex: none;
   width: var(--control-height);
   min-width: var(--control-height);
@@ -59,7 +59,7 @@
 }
 
 .surface-menu.icon-btn > svg,
-.chat-toggle.icon-btn > svg {
+.chat-toggle .icon-btn > svg {
   width: 16px;
   height: 16px;
   color: inherit;
@@ -69,6 +69,40 @@
 .surface-menu.is-open {
   color: var(--text);
   background-color: var(--fill-quiet);
+}
+
+/* The conversation's toggle: one neutral panel button, and while the
+   conversation is away a slim chevron beside it for the task switcher. */
+.chat-toggle {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.chat-toggle .icon-btn {
+  position: relative;
+}
+
+.chat-toggle__switch.icon-btn {
+  width: 18px;
+  min-width: 18px;
+}
+
+.chat-toggle__switch.icon-btn > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.chat-toggle__switch[aria-expanded="true"] {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+
+.chat-toggle .attention-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
 }
 
 /* Taller than the shared popover: the whole menu should be readable without
@@ -98,90 +132,10 @@
   opacity: 0.55;
 }
 
-/* Tab strip: the tab on screen takes the toolbar's ground, so the two read as
-   one piece. New tab follows the last tab, as in Chrome; All tabs keeps the
-   far end. */
-
-/* The tabs, and while they overflow an arrow at each end: one box that holds
-   still while the tabs scroll inside it. */
-
-/* How far each end fades, --tabs-fade, comes from the strip's width (TabStrip). */
-
-/* An end with tabs past it fades. */
-
-/* The agent's tab is past this edge, or out of the strip's view for All tabs. */
-
-/* Tabs shrink together from 200px, as Chrome's do, but only to a width whose
-   name still reads; past that the strip scrolls. The whole tab opens it,
-   except its close. */
-.browser-tab {
-  --tab-close: 24px;
-  position: relative;
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  width: 200px;
-  min-width: 128px;
-  height: var(--control-height);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  color: var(--muted);
-  transition:
-    color var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out);
-  border: 1px solid transparent;
-}
-
-.browser-tab:hover:not(.is-active) {
-  color: var(--text-soft);
-  background-color: var(--fill-quiet);
-}
-
-.browser-tab.is-active {
-  color: var(--text);
-  border-color: var(--rim-selected);
-  background: var(--sheen) var(--fill-plate-hover);
-  box-shadow: var(--edge-plate);
-}
-
-/* A hairline between two quiet tabs, as Chrome draws one. */
-.browser-tab:not(.is-active, :hover) + .browser-tab:not(.is-active, :hover)::before {
-  content: "";
-  position: absolute;
-  top: 11px;
-  bottom: 11px;
-  left: -2px;
-  width: 1px;
-  background-color: var(--line-strong);
-}
-
-/* The agent's badge, in the green that marks an agent acting anywhere it works. */
-
-/* A name too long fades out, as in Chrome. */
-
-/* The close sits over the end of the name, which fades under it, so showing
-   it moves nothing. It overlaps the name by its width less the 2px between
-   the close's inset and the label's. */
-
-/* Centered on the tabs beside them. */
-
-/* On a phone the count is the tabs, in a square as Chrome draws it. */
-
-/* An agent at work here, said in the row beside the address, never inside it,
-   where a dot would read as the site's security. */
-
-/* Beside a conversation the page is often narrower than a browser window, so
-   the row gives its room to the address: All pages is its icon, and the agent
-   is "Agent", still read in full. */
-
-/* Nothing to point at: every tab shows its close, bigger, over its faded name. */
+/* Nothing to point at: controls grow to a fingertip. */
 @media (any-pointer: coarse) {
-  .browser-tab {
-    --tab-close: 32px;
-    height: var(--touch-target);
-  }
-
   .surface-menu,
-  .chat-toggle {
+  .chat-toggle .icon-btn {
     min-height: var(--touch-target);
   }
 }
