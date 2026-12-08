@@ -1327,7 +1327,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#hostControllers.clear();
     for (const cancel of this.#flowExpiries.values()) cancel();
     this.#flowExpiries.clear();
-    for (const state of [...this.#reverifying.keys()]) this.#settleReverify(state, false);
+    for (const state of this.#reverifying.keys()) this.#settleReverify(state, false);
     this.#pending.clear();
     this.#refreshes.clear();
     this.#hostCredentials = [];

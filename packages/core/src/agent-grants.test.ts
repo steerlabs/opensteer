@@ -426,6 +426,7 @@ describe("covering resources", () => {
 
 describe("what widens", () => {
   const none = AgentGrantSchema.parse({ scope: "selected", tasks: false, resources: [] });
+  const tasksOnly = AgentGrantSchema.parse({ scope: "selected", tasks: true, resources: [] });
   const withProfile = AgentGrantSchema.parse({
     scope: "selected",
     tasks: false,
@@ -450,7 +451,7 @@ describe("what widens", () => {
     expect(agentGrantWidened(none, { scope: "everything" })).toBe(true);
     expect(agentGrantWidened(none, withProfile)).toBe(true);
     expect(agentGrantWidened(readPlugin, writePlugin)).toBe(true);
-    expect(agentGrantWidened(none, { ...none, tasks: true })).toBe(true);
+    expect(agentGrantWidened(none, tasksOnly)).toBe(true);
   });
 
   it("narrowing, keeping and lowering never widen", () => {
@@ -458,7 +459,7 @@ describe("what widens", () => {
     expect(agentGrantWidened(withProfile, none)).toBe(false);
     expect(agentGrantWidened(withProfile, withProfile)).toBe(false);
     expect(agentGrantWidened(writePlugin, readPlugin)).toBe(false);
-    expect(agentGrantWidened({ ...none, tasks: true }, none)).toBe(false);
+    expect(agentGrantWidened(tasksOnly, none)).toBe(false);
   });
 
   it("a connection widens by its grant or a higher access mode", () => {
