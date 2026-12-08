@@ -145,7 +145,7 @@ function fixture(
     webContents: contents,
     appView,
     isDestroyed: () => false,
-    isFocused: () => true,
+    isFocused: (): boolean => true,
     isVisible: () => true,
     isMinimized: () => false,
     contentView: {
@@ -159,11 +159,12 @@ function fixture(
   manager.attachWindow(window as unknown as ElectronAppWindow);
   const pageContents = Object.assign(new EventEmitter(), {
     isCrashed: () => false,
+    isDestroyed: () => false,
     getURL: () => "https://origin.test/page",
     getZoomFactor: () => 1,
     setIgnoreMenuShortcuts: vi.fn(),
     stopFindInPage: vi.fn(),
-    isFocused: () => true,
+    isFocused: (): boolean => true,
     focus: vi.fn(),
     findInPage: vi.fn(),
   });
@@ -305,6 +306,8 @@ describe("a hidden window", () => {
       view: {
         webContents: Object.assign(new EventEmitter(), {
           isCrashed: () => false,
+          isDestroyed: () => false,
+          isFocused: () => false,
           stopFindInPage: vi.fn(),
         }),
       },
@@ -492,6 +495,32 @@ it("publishes committed native bounds after an origin-only stage move without a 
   expect(placements()).toEqual(published);
 });
 
+it.each([
+  { pageFocused: true, windowFocused: true, handsBack: true },
+  { pageFocused: true, windowFocused: false, handsBack: false },
+  { pageFocused: false, windowFocused: true, handsBack: false },
+])(
+  "hands back focus after unmount only when the page and window held it ($pageFocused, $windowFocused)",
+  async ({ pageFocused, windowFocused, handsBack }) => {
+    const f = fixture();
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+    const page = f.native.view.webContents;
+    vi.spyOn(page, "isFocused").mockReturnValue(pageFocused);
+    vi.spyOn(f.window, "isFocused").mockReturnValue(windowFocused);
+    f.native.unmount.mockImplementation(() => {
+      vi.mocked(page.isFocused).mockReturnValue(false);
+    });
+    f.contents.focus.mockClear();
+
+    f.manager.release(f.sender, target);
+
+    expect(f.native.unmount).toHaveBeenCalledOnce();
+    expect(f.contents.focus).toHaveBeenCalledTimes(handsBack ? 1 : 0);
+    if (handsBack) expect(f.contents.focus).toHaveBeenCalledAfter(f.native.unmount);
+  },
+);
+
 it.each(["socket", "did-start-navigation", "render-process-gone", "destroyed"])(
   "hides glass synchronously and refuses stale native actions after %s revocation",
   async (reason) => {
@@ -591,6 +620,8 @@ it("switches to an unplaced page without exposing it or keeping the old page's g
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
+        isFocused: () => false,
         stopFindInPage: vi.fn(),
       }),
     },
@@ -653,6 +684,8 @@ it("disposes a closing outgoing page during a switch without ending the incoming
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
+        isFocused: () => false,
         getZoomFactor: () => 1,
         stopFindInPage: vi.fn(),
       }),
@@ -745,6 +778,7 @@ it("keeps a visible tab interactive across background control sockets while bloc
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
         isFocused: () => false,
         getZoomFactor: () => 1,
         stopFindInPage: vi.fn(),
@@ -793,6 +827,8 @@ it("promotes a switched native view immediately without waiting on renderer pain
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
+        isFocused: () => false,
         getZoomFactor: () => 1,
         stopFindInPage: vi.fn(),
       }),

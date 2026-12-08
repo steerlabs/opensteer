@@ -2068,6 +2068,7 @@ export const DesktopDeviceAskDismissInputSchema = z.strictObject({
 export type DesktopDeviceAskDismissInput = z.infer<typeof DesktopDeviceAskDismissInputSchema>;
 
 export interface OpensteerDesktopBridge {
+  readonly clipboard?: { writeText(text: string): Promise<void> };
   readonly passkeys?: {
     available(): Promise<boolean>;
     present(input: { readonly requestId: string }): Promise<void>;

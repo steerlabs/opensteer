@@ -1293,6 +1293,8 @@ export class DesktopBrowserPresentationManager {
   }
   #end(presentation: Presentation, reason: DesktopBrowserPresentationEnd): void {
     if (!this.#presentations.has(presentation.id)) return;
+    const pageContents = presentation.page?.native.view.webContents;
+    const pageHadFocus = pageContents && !pageContents.isDestroyed() && pageContents.isFocused();
     this.#dismissAutofill(presentation);
     this.#presentations.delete(presentation.id);
     const owner = presentation.owner;
@@ -1303,6 +1305,13 @@ export class DesktopBrowserPresentationManager {
     presentation.page = null;
     this.#passkeyChanged();
     this.#order(owner);
+    if (
+      pageHadFocus &&
+      !owner.window.isDestroyed() &&
+      owner.window.isFocused() &&
+      !owner.contents.isDestroyed()
+    )
+      owner.contents.focus();
     this.#emit(owner, { type: "ended", presentationId: presentation.id, reason });
   }
   #disposePage(page: PageSlot): void {

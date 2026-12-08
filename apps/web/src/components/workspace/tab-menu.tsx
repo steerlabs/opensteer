@@ -1,5 +1,5 @@
-import { copyText } from "@opensteer/shared/clipboard";
 import type { BrowserCommand, HostClient, PlaceItem } from "@opensteer/client/host";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useHostSelector, useTabLayout } from "@opensteer/client/react";
 import { deviceElsewhere } from "@opensteer/client/computers";
 import {
@@ -17,6 +17,7 @@ import { Popover } from "../popover.js";
 import { SurfaceMenuRow, type SurfaceMenuItem } from "../surface-menu.js";
 import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
 import { useToast } from "../toast.js";
+import { copyLink } from "./copy-link.js";
 import { ProfileAvatar, browserWords, type BrowserPresentation } from "./identity.js";
 import { OpenInRow } from "./open-in.js";
 import { useTabCloser } from "./tab-closer.js";
@@ -63,8 +64,7 @@ export function TabMenu({
   const page = place.kind === "page" ? place.tab : null;
   const pageSession = viewer?.kind === "page" ? viewer.sessionId : null;
   const url = page?.url && /^https?:\/\//iu.test(page.url) ? page.url : null;
-  // The clipboard exists only in a secure context; a Host over plain HTTP has no Copy link.
-  const clipboard = globalThis.navigator?.clipboard;
+  const clipboard = desktopBridge()?.clipboard ?? globalThis.navigator?.clipboard;
   const view = viewer?.kind === "window" ? viewer.view : null;
   const useHere =
     place.kind === "window" &&
@@ -123,14 +123,7 @@ export function TabMenu({
           {
             icon: "copy",
             label: "Copy link",
-            onSelect: () =>
-              void copyText(url).then(
-                (success) =>
-                  success
-                    ? toast.success("Link copied")
-                    : toast.error("Copy was blocked. Select the link to copy it."),
-                failed,
-              ),
+            onSelect: () => void copyLink(url, toast),
           },
         ]
       : [];

@@ -1,21 +1,235 @@
-import { act, toastFailure } from "../use-action.js";
 import { useEffect, useRef } from "react";
-import type { DesktopPersonalTabCommand } from "@opensteer/protocol/desktop";
-import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import type { DesktopForwardedKey, DesktopPersonalTabCommand } from "@opensteer/protocol/desktop";
 import { useLocation } from "react-router";
 import { tabAtShortcut, tabBeside, taskList, type HostClient } from "@opensteer/client/host";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { fromLivePage } from "../../ui-utils.js";
 import { Dialog } from "../dialog.js";
-import { destinationPlaceKey, taskAt } from "./navigation.js";
-import { useTabCloser } from "./tab-closer.js";
 import { useToast } from "../toast.js";
+import { act, toastFailure } from "../use-action.js";
+import { copyLink } from "./copy-link.js";
+import { destinationPlaceKey, isSettingsPath, isSetupPath, taskAt } from "./navigation.js";
+import { useTabCloser } from "./tab-closer.js";
 import { useWorkspace } from "./workspace-context.js";
 
-/**
- * Native menu accelerators and the web keyboard listener share one command
- * path. Desktop tab chords belong to the menu even while a field or the live
- * page owns focus; the web leaves browser-reserved chords to its browser.
- */
+type WorkspaceAction =
+  "search" | "sidebar" | "copy-link" | "new-task" | "task" | "computer" | "help";
+type ShortcutKey = Pick<
+  KeyboardEvent,
+  "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
+>;
+
+interface Chord {
+  readonly label: string;
+  readonly key: string | RegExp;
+  readonly code?: string;
+  readonly command?: boolean;
+  readonly control?: boolean;
+  readonly alt?: boolean;
+  readonly shift?: boolean | "either";
+  readonly desktop?: boolean;
+}
+
+interface Shortcut {
+  readonly description: string;
+  readonly chords: readonly Chord[];
+  readonly desktop?: boolean;
+  readonly page?: boolean;
+  readonly action?: WorkspaceAction;
+  readonly tab?: Exclude<DesktopPersonalTabCommand["type"], "open-web-url">;
+}
+
+const shortcuts: readonly Shortcut[] = [
+  {
+    description: "New tab",
+    chords: [{ label: "⌘T", key: "t", command: true }],
+    desktop: true,
+    tab: "new-tab",
+  },
+  {
+    description: "Close the tab",
+    chords: [{ label: "⌘W", key: "w", command: true }],
+    desktop: true,
+    tab: "close-tab",
+  },
+  {
+    description: "Reopen the tab you closed",
+    chords: [{ label: "⌘⇧T", key: "t", command: true, shift: true }],
+    desktop: true,
+    tab: "reopen-closed-tab",
+  },
+  {
+    description: "Next tab",
+    chords: [
+      { label: "⌃Tab", key: "tab", control: true },
+      { label: "⌥⌘→", key: "arrowright", command: true, alt: true },
+      { label: "⌘⇧]", key: /^[\]}]$/u, code: "BracketRight", command: true, shift: true },
+    ],
+    desktop: true,
+    tab: "next-tab",
+  },
+  {
+    description: "Previous tab",
+    chords: [
+      { label: "⌃⇧Tab", key: "tab", control: true, shift: true },
+      { label: "⌥⌘←", key: "arrowleft", command: true, alt: true },
+      { label: "⌘⇧[", key: /^[[{]$/u, code: "BracketLeft", command: true, shift: true },
+    ],
+    desktop: true,
+    tab: "previous-tab",
+  },
+  {
+    description: "Go to that tab (⌘9 is the last)",
+    chords: [{ label: "⌘1 – ⌘9", key: /^[1-9]$/u, command: true }],
+    desktop: true,
+    tab: "select-tab",
+  },
+  {
+    description: "Go to the address bar",
+    chords: [{ label: "⌘L", key: "l", command: true }],
+    desktop: true,
+    page: true,
+  },
+  {
+    description: "Reload, or reload without the cache",
+    chords: [
+      { label: "⌘R", key: "r", command: true },
+      { label: "⌘⇧R", key: "r", command: true, shift: true },
+    ],
+    desktop: true,
+    page: true,
+  },
+  {
+    description: "Back or forward",
+    chords: [
+      { label: "⌘[", key: "[", command: true },
+      { label: "⌘]", key: "]", command: true },
+    ],
+    desktop: true,
+    page: true,
+  },
+  {
+    description: "Find next or previous match",
+    chords: [
+      { label: "⌘G", key: "g", command: true },
+      { label: "⌘⇧G", key: "g", command: true, shift: true },
+    ],
+    desktop: true,
+    page: true,
+  },
+  {
+    description: "Copy current link",
+    chords: [{ label: "⌘⇧C", key: "c", command: true, shift: true }],
+    desktop: true,
+    action: "copy-link",
+  },
+  {
+    description: "Search tasks",
+    chords: [{ label: "⌘K", key: "k", command: true }],
+    action: "search",
+  },
+  {
+    description: "New task",
+    chords: [{ label: "⌘N", key: "n", command: true }],
+    action: "new-task",
+  },
+  {
+    description: "Previous or next task",
+    chords: [
+      { label: "⌥⌘↑", key: "arrowup", command: true, alt: true },
+      { label: "⌥⌘↓", key: "arrowdown", command: true, alt: true },
+    ],
+    action: "task",
+  },
+  {
+    description: "Find in the page or the conversation you’re in",
+    chords: [{ label: "⌘F", key: "f", command: true }],
+    page: true,
+  },
+  {
+    description: "Show or hide the computer",
+    chords: [{ label: "⌘.", key: ".", command: true }],
+    action: "computer",
+  },
+  {
+    description: "Collapse or expand the sidebar",
+    chords: [
+      { label: "⌘\\", key: "\\", command: true },
+      { label: "⌘S", key: "s", command: true, desktop: true },
+    ],
+    action: "sidebar",
+  },
+  {
+    description: "Move between the page and the conversation",
+    chords: [
+      { label: "F6", key: "f6" },
+      { label: "⇧F6", key: "f6", shift: true },
+    ],
+    page: true,
+  },
+  {
+    description: "Close what is open",
+    chords: [{ label: "Esc", key: "escape" }],
+    page: true,
+  },
+  {
+    description: "Keyboard shortcuts",
+    chords: [{ label: "?", key: "?", shift: "either" }],
+    action: "help",
+  },
+];
+
+function matches(chord: Chord, event: ShortcutKey): boolean {
+  const key = event.key.toLowerCase();
+  return (
+    (chord.control
+      ? event.ctrlKey && !event.metaKey
+      : (event.metaKey || event.ctrlKey) === (chord.command ?? false)) &&
+    event.altKey === (chord.alt ?? false) &&
+    (chord.shift === "either" || event.shiftKey === (chord.shift ?? false)) &&
+    ((typeof chord.key === "string" ? key === chord.key : chord.key.test(key)) ||
+      (chord.code !== undefined && chord.code === event.code))
+  );
+}
+
+export function workspaceActionForKey(
+  event: ShortcutKey,
+  desktop: boolean,
+): WorkspaceAction | null {
+  return (
+    shortcuts.find(
+      (row) =>
+        row.action &&
+        (desktop || !row.desktop) &&
+        row.chords.some((chord) => (desktop || !chord.desktop) && matches(chord, event)),
+    )?.action ?? null
+  );
+}
+
+export function workspaceTabKey(event: ShortcutKey): DesktopPersonalTabCommand | null {
+  const type = shortcuts.find(
+    (row) => row.tab && row.chords.some((chord) => matches(chord, event)),
+  )?.tab;
+  if (type === "select-tab") return { type, index: Number(event.key) };
+  return type ? { type } : null;
+}
+
+export function isBrowserPageKey(event: ShortcutKey): boolean {
+  return shortcuts.some((row) => row.page && row.chords.some((chord) => matches(chord, event)));
+}
+
+export function forwardedShortcutKey(key: DesktopForwardedKey): ShortcutKey {
+  return {
+    key: key.key,
+    code: key.code,
+    altKey: key.alt,
+    ctrlKey: key.ctrl,
+    metaKey: key.meta,
+    shiftKey: key.shift,
+  };
+}
+
+/** Workspace chords have one listener for DOM keys and one for desktop menu keys. */
 export function useWorkspaceShortcuts({
   desktop,
   hostClient,
@@ -27,7 +241,7 @@ export function useWorkspaceShortcuts({
   readonly onNewTab: () => void;
   readonly onShowShortcuts: () => void;
 }) {
-  const { nav, selection, startPage } = useWorkspace();
+  const { nav, selection, sidebar, startPage } = useWorkspace();
   const requestClose = useTabCloser();
   const toast = useToast();
   const { pathname } = useLocation();
@@ -38,15 +252,29 @@ export function useWorkspaceShortcuts({
     pathname,
     requestClose,
     selection,
+    sidebar,
     startPage,
   });
-  state.current = { nav, onNewTab, onShowShortcuts, pathname, requestClose, selection, startPage };
+  state.current = {
+    nav,
+    onNewTab,
+    onShowShortcuts,
+    pathname,
+    requestClose,
+    selection,
+    sidebar,
+    startPage,
+  };
 
   useEffect(() => {
     const execute = (command: DesktopPersonalTabCommand) => {
-      const { nav, onNewTab, requestClose, selection, startPage } = state.current;
-      // Every shortcut walks the one visible layout order, whatever each tab's kind.
-      const strip = hostClient.getSnapshot().tabs.strip;
+      const { nav, onNewTab, pathname, requestClose, selection, startPage } = state.current;
+      if (isSettingsPath(pathname)) {
+        if (command.type === "close-tab") nav.leaveSettings();
+        return;
+      }
+      if (isSetupPath(pathname)) return;
+      const { tabs } = hostClient.getSnapshot();
       const shownKey =
         selection.kind === "place" ? destinationPlaceKey(selection.destination) : null;
       switch (command.type) {
@@ -62,106 +290,102 @@ export function useWorkspaceShortcuts({
           ).then((tab) => show({ kind: "tab", tabId: tab.tabId }), toastFailure(toast));
           return;
         }
-        case "close-tab": {
+        case "close-tab":
           if (selection.kind === "launcher") startPage.leave();
-          else if (shownKey && hostClient.getSnapshot().tabs.get(shownKey))
-            requestClose({ key: shownKey });
+          else if (shownKey && tabs.get(shownKey)) requestClose({ key: shownKey });
           return;
-        }
         case "next-tab":
         case "previous-tab": {
-          const next = tabBeside(strip, shownKey, command.type === "previous-tab" ? -1 : 1);
+          const next = tabBeside(tabs.strip, shownKey, command.type === "previous-tab" ? -1 : 1);
           if (next) nav.showPlace({ kind: "tab", tabId: next });
           return;
         }
         case "select-tab": {
-          const tabId = tabAtShortcut(strip, command.index);
+          const tabId = tabAtShortcut(tabs.strip, command.index);
           if (tabId) nav.showPlace({ kind: "tab", tabId });
         }
       }
     };
-    const nativeCommands = desktop ? desktopBridge()?.onPersonalTabCommand?.(execute) : undefined;
-    const handle = (event: KeyboardEvent) => {
-      // The menu consumes native tab chords before they reach Chromium. The
-      // DOM path is for hosts without native accelerators and runs before a
-      // field/page can interpret the same chord as editing or remote input.
-      const tabCommand = desktop && !nativeCommands ? workspaceTabKey(event) : null;
-      if (tabCommand) {
-        event.preventDefault();
-        event.stopPropagation();
-        execute(tabCommand);
-        return;
-      }
-      if (fromLivePage(event)) return;
-      const { nav, onShowShortcuts, pathname, selection } = state.current;
-      const command = event.metaKey || event.ctrlKey;
-      const key = event.key.toLocaleLowerCase();
-      const snapshot = hostClient.getSnapshot();
 
-      // ⌘. — show or hide the computer, everywhere.
-      if (command && !event.altKey && !event.shiftKey && key === ".") {
-        event.preventDefault();
-        if (selection.kind === "talk") {
-          nav.showComputer((destination) => !!snapshot.tabs.get(destinationPlaceKey(destination)));
-        } else nav.hideComputer();
-        return;
+    const run = (key: ShortcutKey, target: EventTarget | null, forwarded = false): boolean => {
+      const action = workspaceActionForKey(key, desktop);
+      if (!action) return false;
+      const { nav, onShowShortcuts, pathname, selection, sidebar } = state.current;
+      if (isSetupPath(pathname)) return false;
+      if (isSettingsPath(pathname)) {
+        if (action !== "new-task") return false;
+        nav.openConversation("/");
+        return true;
       }
-      // ⌥⌘↑ / ⌥⌘↓ — the previous or next task; the place stays.
-      if (command && event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-        const list = taskList(snapshot, { personTasksOnly: true });
-        const order = [
-          ...list.working.map((row) => row.threadId),
-          ...list.ready.map((row) => row.threadId),
-        ];
-        const open = taskAt(pathname);
-        const at = open ? order.indexOf(open) : -1;
-        const next = order[at + (event.key === "ArrowUp" ? -1 : 1)];
-        if (next === undefined) return;
-        event.preventDefault();
-        nav.openConversation(nav.threadPath(next));
-        return;
+      switch (action) {
+        case "search":
+          sidebar.openSearch();
+          break;
+        case "sidebar":
+          sidebar.toggle();
+          break;
+        case "copy-link": {
+          if (selection.kind !== "place" || (!forwarded && hasSelectedText())) return false;
+          const tabId = destinationPlaceKey(selection.destination);
+          if (hostClient.getSnapshot().tabs.get(tabId)?.kind !== "page") return false;
+          const viewer = hostClient.tabViewer(tabId);
+          if (viewer?.kind !== "page") return false;
+          const url = hostClient.browserViewerSurface(viewer.sessionId, tabId)?.url;
+          if (!url || !/^https?:\/\//iu.test(url)) return false;
+          void copyLink(url, toast);
+          break;
+        }
+        case "new-task":
+          nav.openConversation("/");
+          break;
+        case "task": {
+          const list = taskList(hostClient.getSnapshot(), { personTasksOnly: true });
+          const order = [
+            ...list.working.map((row) => row.threadId),
+            ...list.ready.map((row) => row.threadId),
+          ];
+          const open = taskAt(pathname);
+          const at = open ? order.indexOf(open) : -1;
+          const next = order[at + (key.key.toLowerCase() === "arrowup" ? -1 : 1)];
+          if (next === undefined) return false;
+          nav.openConversation(nav.threadPath(next));
+          break;
+        }
+        case "computer":
+          if (selection.kind === "talk") {
+            const { tabs } = hostClient.getSnapshot();
+            nav.showComputer((destination) => !!tabs.get(destinationPlaceKey(destination)));
+          } else nav.hideComputer();
+          break;
+        case "help":
+          if (editable(target)) return false;
+          onShowShortcuts();
+          break;
       }
-      // ? — this list, when nothing is being typed.
-      if (event.key === "?" && !command && !event.altKey && !editable(event.target)) {
-        event.preventDefault();
-        onShowShortcuts();
-        return;
-      }
+      return true;
+    };
+
+    const bridge = desktop ? desktopBridge() : null;
+    const nativeCommands = bridge?.onPersonalTabCommand?.(execute);
+    const nativeKeys = bridge?.browserPresentation?.onEvent((event) => {
+      if (event.type === "key") run(forwardedShortcutKey(event.key), document.activeElement, true);
+    });
+    const handle = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      // Native accelerators own tab chords. The DOM fallback also runs before remote input.
+      const tabCommand = desktop && !nativeCommands ? workspaceTabKey(event) : null;
+      if (tabCommand) execute(tabCommand);
+      else if (fromLivePage(event) || !run(event, event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
     };
     window.addEventListener("keydown", handle, true);
     return () => {
       nativeCommands?.();
+      nativeKeys?.();
       window.removeEventListener("keydown", handle, true);
     };
   }, [desktop, hostClient, toast]);
-}
-
-export function workspaceTabKey(event: KeyboardEvent): DesktopPersonalTabCommand | null {
-  const command = event.metaKey || event.ctrlKey;
-  if (
-    command &&
-    event.altKey &&
-    !event.shiftKey &&
-    (event.key === "ArrowLeft" || event.key === "ArrowRight")
-  )
-    return { type: event.key === "ArrowLeft" ? "previous-tab" : "next-tab" };
-  if (command && event.shiftKey && !event.altKey) {
-    if (event.code === "BracketLeft" || event.key === "{" || event.key === "[")
-      return { type: "previous-tab" };
-    if (event.code === "BracketRight" || event.key === "}" || event.key === "]")
-      return { type: "next-tab" };
-  }
-  if (event.altKey) return null;
-  if (event.ctrlKey && !event.metaKey && event.key === "Tab")
-    return { type: event.shiftKey ? "previous-tab" : "next-tab" };
-  if (event.shiftKey && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "t")
-    return { type: "reopen-closed-tab" };
-  if (event.shiftKey || !(event.metaKey || event.ctrlKey)) return null;
-  const key = event.key.toLowerCase();
-  if (key === "t") return { type: "new-tab" };
-  if (key === "w") return { type: "close-tab" };
-  if (/^[1-9]$/u.test(key)) return { type: "select-tab", index: Number(key) };
-  return null;
 }
 
 function editable(target: EventTarget | null): boolean {
@@ -171,28 +395,14 @@ function editable(target: EventTarget | null): boolean {
   );
 }
 
-const opensteerKeys: readonly (readonly [string, string])[] = [
-  ["⌘K", "Search tasks"],
-  ["⌘N", "New task"],
-  ["⌥⌘↑  ⌥⌘↓", "Previous or next task"],
-  ["⌘F", "Find in the page or the conversation you’re in"],
-  ["⌘.", "Show or hide the computer"],
-  ["⌘\\", "Collapse or expand the sidebar"],
-  ["F6  ⇧F6", "Move between the page and the conversation"],
-  ["Esc", "Close what is open"],
-];
-
-/** Chrome's tab and page keys, which only the Opensteer app for your computer can claim. */
-const browserKeys: readonly (readonly [string, string])[] = [
-  ["⌘T", "New tab"],
-  ["⌘W", "Close the tab"],
-  ["⌘⇧T", "Reopen the tab you closed"],
-  ["⌃Tab  ⌃⇧Tab", "Next or previous tab"],
-  ["⌘1 – ⌘9", "Go to that tab; ⌘9 is the last"],
-  ["⌘L", "Go to the address bar"],
-  ["⌘R  ⌘⇧R", "Reload, or reload without the cache"],
-  ["⌘[  ⌘]", "Back or forward"],
-];
+function hasSelectedText(): boolean {
+  if (document.getSelection()?.isCollapsed === false) return true;
+  const field = document.activeElement;
+  return (
+    (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
+    field.selectionStart !== field.selectionEnd
+  );
+}
 
 /** Every shortcut, in one quiet list: the browser's keys beside Opensteer's own. */
 export function ShortcutsHelp({
@@ -202,12 +412,13 @@ export function ShortcutsHelp({
   readonly desktop: boolean;
   readonly onClose: () => void;
 }) {
+  const opensteer = shortcuts.filter((row) => !row.desktop);
   const groups = desktop
     ? [
-        { title: "Tabs and pages", rows: browserKeys },
-        { title: "Opensteer", rows: opensteerKeys },
+        { title: "Tabs and pages", rows: shortcuts.filter((row) => row.desktop && !row.action) },
+        { title: "Opensteer", rows: shortcuts.filter((row) => !row.desktop || row.action) },
       ]
-    : [{ title: null, rows: opensteerKeys }];
+    : [{ title: null, rows: opensteer }];
   return (
     <Dialog
       labelledBy="shortcuts-title"
@@ -220,14 +431,16 @@ export function ShortcutsHelp({
           <section className="shortcuts__group" key={group.title ?? "shortcuts"}>
             {group.title ? <h3 className="shortcuts__title">{group.title}</h3> : null}
             <dl className="shortcuts__list">
-              {group.rows.map(([keys, what]) => (
-                <div className="shortcuts__row" key={keys}>
+              {group.rows.map(({ chords, description }) => (
+                <div className="shortcuts__row" key={description}>
                   <dt>
-                    {keys.split("  ").map((chord) => (
-                      <kbd key={chord}>{chord}</kbd>
-                    ))}
+                    {chords
+                      .filter((chord) => desktop || !chord.desktop)
+                      .map(({ label }) => (
+                        <kbd key={label}>{label}</kbd>
+                      ))}
                   </dt>
-                  <dd>{what}</dd>
+                  <dd>{description}</dd>
                 </div>
               ))}
             </dl>

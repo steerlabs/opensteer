@@ -144,7 +144,7 @@ export const TabGroupHeader = memo(function TabGroupHeader({
   );
 });
 
-function TabGroupEditor({
+export function TabGroupEditor({
   anchor,
   at,
   group,

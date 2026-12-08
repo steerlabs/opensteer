@@ -9,6 +9,7 @@ import type {
 import type { DesktopUpdateState } from "@opensteer/protocol/desktop";
 import {
   workspaceTabCommand,
+  desktopBrowserAppFocusShortcut,
   desktopBrowserAppShortcut,
   createDesktopApplicationMenu,
   showDesktopUpdateMenuItem,
@@ -18,6 +19,61 @@ const { build } = vi.hoisted(() => ({ build: vi.fn((template: unknown) => templa
 vi.mock("electron", () => ({ Menu: { buildFromTemplate: build } }));
 
 describe("browser navigation menu", () => {
+  it.each([
+    ["Open Location", "L", "l", "KeyL", false],
+    ["Toggle Sidebar", "\\", "\\", "Backslash", false],
+    ["Toggle Sidebar", "S", "s", "KeyS", false],
+    ["Copy Link", "Shift+C", "C", "KeyC", true],
+  ])("forwards %s (CommandOrControl+%s) through Browser", (label, chord, key, code, shift) => {
+    const browserKey = vi.fn();
+    createDesktopApplicationMenu({ workspaceContents: () => null, browserKey });
+    const template = build.mock.calls.at(-1)![0] as MenuItemConstructorOptions[];
+    const items = template.find((item) => item.label === "Browser")!
+      .submenu as MenuItemConstructorOptions[];
+    const item = items.find((item) => item.accelerator === `CommandOrControl+${chord}`);
+    expect(item?.label).toBe(label);
+    item!.click!({} as MenuItem, undefined, {} as KeyboardEvent);
+    expect(browserKey).toHaveBeenCalledExactlyOnceWith({
+      key,
+      code,
+      shift,
+      alt: false,
+      meta: process.platform === "darwin",
+      ctrl: process.platform !== "darwin",
+    });
+  });
+
+  it("leaves Save and Shift-Copy to the page first", () => {
+    for (const [key, shift] of [
+      ["s", false],
+      ["C", true],
+    ] as const) {
+      const input = {
+        key,
+        shift,
+        alt: false,
+        meta: process.platform === "darwin",
+        control: process.platform !== "darwin",
+      } as Input;
+      expect(desktopBrowserAppShortcut(input)).toBe(false);
+    }
+  });
+
+  it("keeps focus handoff for the chords that open workspace fields", () => {
+    for (const key of ["l", "f", "k", "n", "t", "s", "C", "\\", "."]) {
+      expect(
+        desktopBrowserAppFocusShortcut({
+          key,
+          code: key,
+          shift: key === "C",
+          alt: false,
+          meta: process.platform === "darwin",
+          ctrl: process.platform !== "darwin",
+        }),
+      ).toBe(["l", "f", "k", "n", "t"].includes(key));
+    }
+  });
+
   it("workspace commands ignore auxiliary, destroyed and absent windows", () => {
     const send = vi.fn();
     const workspace = { isDestroyed: () => false } as unknown as BaseWindow;

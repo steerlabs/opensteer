@@ -70,7 +70,7 @@ describe("one tab list", () => {
     },
   );
 
-  it("draws every kind of tab in the Host's one order, a group's members under it, New tab last", async () => {
+  it("draws every kind of tab in the Host's one order, a group's members under it, New tab first", async () => {
     await mount("/");
     expect(drawnRows()).toEqual(expectedRows());
     const members = strip().entries.find((entry) => entry.kind === "group")!;
@@ -78,9 +78,12 @@ describe("one tab list", () => {
     expect(new Set(members.tabIds.map((id) => row(id).dataset.kind))).toEqual(
       new Set(["page", "window", "phone", "app"]),
     );
-    // New tab follows the list, outside it: it never scrolls away with the rows.
-    expect(element(".side-section--tabs .side-list").nextElementSibling?.className).toContain(
+    // New tab heads the list, outside it, under Tabs' heading: it never scrolls away with the rows.
+    expect(element(".side-section--tabs .side-head").nextElementSibling?.className).toContain(
       "side-new",
+    );
+    expect(element(".side-section--tabs .side-new").nextElementSibling?.className).toContain(
+      "side-list",
     );
     // A tab the Host cannot show says why, in its row.
     const closed = placeList(client.getSnapshot()).find(
@@ -90,7 +93,7 @@ describe("one tab list", () => {
     expect(main(closed.key).title).toContain(closed.unavailableReason!);
   });
 
-  it("New tab, opened, lights its own row at Tabs' foot instead of adding a second New tab", async () => {
+  it("New tab, opened, lights its own row at Tabs' head instead of adding a second New tab", async () => {
     await mount("/");
     const before = drawnRows();
     await click(element(".side-section--tabs .side-new__main"));

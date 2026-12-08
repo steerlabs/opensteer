@@ -30,6 +30,7 @@ import { DrawerButton } from "./place-stage.js";
 import { useTaskMark, useTaskStanding } from "./task-directory.js";
 import { LivePlace } from "./viewfinder.js";
 import { useBarYield } from "./bar-yield.js";
+import { OtherTaskDot, TaskSwitcher } from "./task-switcher.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -110,7 +111,6 @@ export function ConversationHeader({
   useEffect(() => {
     onPictureYield?.(yielded >= barRanks.picture);
   }, [onPictureYield, yielded]);
-  const menu = true;
   const taskMark = useTaskMark(hostClient, threadId);
   const requesterMark = useTaskMark(hostClient, requester?.threadId ?? null);
   return (
@@ -161,7 +161,7 @@ export function ConversationHeader({
                   requestAnimationFrame(() => menuRef.current?.focus());
                 }}
               />
-            ) : menu ? (
+            ) : (
               <button
                 aria-expanded={menuOpen}
                 aria-haspopup="dialog"
@@ -176,15 +176,8 @@ export function ConversationHeader({
                   {title}
                 </span>
                 <Icon className="conv-header__chevron" name="chevron-down" />
+                <OtherTaskDot hostClient={hostClient} threadId={threadId} />
               </button>
-            ) : (
-              <span
-                className="conv-header__name conv-header__name--static"
-                data-yield-name
-                title={title}
-              >
-                {title}
-              </span>
             )}
           </h1>
           {(cause ?? standing?.failure ?? null) ? (
@@ -294,6 +287,7 @@ export function ConversationHeader({
           )}
           anchor={menuRef.current}
           label={title}
+          tasks={{ hostClient, threadId }}
           view={
             findInMenu
               ? {
@@ -508,13 +502,15 @@ function TaskActions({
 }
 
 /**
- * The actions available under this conversation's name.
+ * What is under a conversation's name: the person's tasks to switch between,
+ * first, then what the view can do and the open task's own actions.
  */
 function ConversationMenu({
   actions,
   anchor,
   label,
   onClose,
+  tasks,
   view,
 }: {
   /** The open task's own actions, last; told when one asks first. */
@@ -522,6 +518,8 @@ function ConversationMenu({
   readonly anchor: HTMLElement;
   readonly label: string;
   readonly onClose: () => void;
+  /** The task switcher, for the conversation open now (null on a page that is not one). */
+  readonly tasks: { readonly hostClient: HostClient; readonly threadId: string | null } | null;
   /** What the header has no room for: docked beside the computer, or on a bar too narrow to hold Find. */
   readonly view: {
     readonly expand: (() => void) | null;
@@ -538,6 +536,13 @@ function ConversationMenu({
       role="dialog"
     >
       <div className="conversation-menu">
+        {asking || !tasks ? null : (
+          <TaskSwitcher
+            hostClient={tasks.hostClient}
+            onChoose={onClose}
+            threadId={tasks.threadId}
+          />
+        )}
         {asking || !view ? null : (
           <div aria-label="This conversation" className="conversation-menu__actions" role="group">
             {view.expand ? (
@@ -590,6 +595,7 @@ export function AreaHeader({
   // Docked, its name opens the menu a conversation's does, so Expand is found
   // in one place beside the computer.
   const docked = work && !phone;
+  const hasMenu = docked || hostClient !== null;
   return (
     <header className="conv-header conv-header--area" data-slot="conversation-header">
       <div className="conv-header__bar">
@@ -597,7 +603,7 @@ export function AreaHeader({
         {mark ? <span className="conv-header__mark">{mark}</span> : null}
         <div className="conv-header__text">
           <h1 className="conv-header__title" tabIndex={-1}>
-            {docked ? (
+            {hasMenu ? (
               <button
                 aria-expanded={menuOpen}
                 aria-haspopup="dialog"
@@ -608,6 +614,7 @@ export function AreaHeader({
               >
                 <span className="conv-header__name">{title}</span>
                 <Icon className="conv-header__chevron" name="chevron-down" />
+                {hostClient ? <OtherTaskDot hostClient={hostClient} threadId={null} /> : null}
               </button>
             ) : (
               <span className="conv-header__name conv-header__name--static">{title}</span>
@@ -630,20 +637,25 @@ export function AreaHeader({
           </div>
         )}
       </div>
-      {docked && menuOpen && menuRef.current ? (
+      {hasMenu && menuOpen && menuRef.current ? (
         <ConversationMenu
           actions={null}
           anchor={menuRef.current}
           label={title}
           onClose={() => setMenuOpen(false)}
-          view={{
-            expand: () => {
-              setMenuOpen(false);
-              nav.hideComputer();
-              focusAfterExpand();
-            },
-            find: null,
-          }}
+          tasks={hostClient ? { hostClient, threadId: null } : null}
+          view={
+            docked
+              ? {
+                  expand: () => {
+                    setMenuOpen(false);
+                    nav.hideComputer();
+                    focusAfterExpand();
+                  },
+                  find: null,
+                }
+              : null
+          }
         />
       ) : null}
     </header>

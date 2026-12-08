@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { autofillKeeps, type BrowserCommand } from "@opensteer/client/host";
 import type { BrowserSurfaceId } from "@opensteer/core";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import { forwardedShortcutKey, isBrowserPageKey } from "../workspace/shortcuts.js";
 
 interface BrowserCommandKeys {
   /** The native page's autofill chooser is shown and keeps its own keys. */
@@ -104,6 +105,8 @@ export function useBrowserCommandKeys(options: BrowserCommandKeys): void {
     const unsubscribe = bridge?.onEvent((event) => {
       if (event.type !== "key" || !current.current.visible) return;
       const key = event.key;
+      const shortcut = forwardedShortcutKey(key);
+      if (!isBrowserPageKey(shortcut)) return;
       if (current.current.autofillShown && autofillKeeps(key)) return;
       const stage = current.current.stageRef.current;
       const view = stage?.closest(".browser-view");
@@ -113,12 +116,7 @@ export function useBrowserCommandKeys(options: BrowserCommandKeys): void {
           : stage;
       focused?.dispatchEvent(
         new KeyboardEvent("keydown", {
-          key: key.key,
-          code: key.code,
-          altKey: key.alt,
-          ctrlKey: key.ctrl,
-          metaKey: key.meta,
-          shiftKey: key.shift,
+          ...shortcut,
           bubbles: true,
           cancelable: true,
         }),
