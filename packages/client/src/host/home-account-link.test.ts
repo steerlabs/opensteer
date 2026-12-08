@@ -60,7 +60,7 @@ describe("a Home's Account link, without Remote access", () => {
     await client.link(courier);
     expect(courier).toHaveBeenCalledWith(authorityEnvelope);
     const view = homeAccountLinkView(client.getSnapshot());
-    expect(view.title).toBe("In your Opensteer account");
+    expect(view.title).toBe("Signed in");
     expect(view.action).toMatchObject({
       id: "unlink",
       confirm: expect.stringContaining("signed out"),

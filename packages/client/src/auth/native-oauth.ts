@@ -348,10 +348,10 @@ export class NativeOAuthManager implements HostCredentialProvider {
       this.#storageError?.message ??
       this.#hostDetails.get(key) ??
       (this.#accountChangedHosts.has(connection.authority.document.deploymentId)
-        ? "Changing your Account signed this device out of this Home."
+        ? "Changing your account signed this device out of Opensteer."
         : null) ??
       (credential && !credentialMatchesConnection(credential, connection)
-        ? "Saved authorization no longer matches this Host identity."
+        ? "Sign in again to keep using Opensteer here."
         : null);
     return {
       connection: structuredClone(connection),
@@ -562,7 +562,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       ]);
       if (final.status !== "signed-in")
         throw new ClientOperationError(
-          final.detail ?? "Signing in to your Home didn’t finish. Try again.",
+          final.detail ?? "Signing in didn’t finish. Try again.",
           "blocked",
         );
       return final;

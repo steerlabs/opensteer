@@ -482,7 +482,7 @@ function DesktopWhere({
             title="A Cloud Computer"
           />
           <p className="desktop-entry__note">
-            This is your main computer. Changing it later isn’t available yet.
+            This is your main computer. You can change it later in Devices.
           </p>
         </div>
       )}

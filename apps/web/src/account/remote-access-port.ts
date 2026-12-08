@@ -273,6 +273,8 @@ export function useWebRemoteAccess(
     computerName: name,
     hostClient,
     link: linkStatus,
+    // Only this Mac's own app knows whether it is online.
+    online: route.kind === "desktop" ? (deploymentAccess?.mainComputer?.online ?? null) : null,
     port,
     remote,
     signedIn:

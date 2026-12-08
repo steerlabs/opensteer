@@ -53,7 +53,6 @@ vi.mock("./add-device-guide.js", () => ({
   AddDeviceGuide: () => null,
   addDeviceGuideSections: () => [],
 }));
-vi.mock("./settings-computer-enrollment.js", () => ({ SettingsComputerEnrollment: () => null }));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     if (props.sections.some(({ key }) => key === "main")) state.page = props;

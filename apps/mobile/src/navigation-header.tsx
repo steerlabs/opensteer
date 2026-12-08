@@ -162,7 +162,7 @@ function InstallMenu(): null {
   return null;
 }
 
-export const menuHint = "Shows your tasks, Tabs, connected agents and this Home";
+export const menuHint = "Shows your tasks, Tabs, connected agents and Devices";
 
 /**
  * The questions waiting on the reader, which the Menu carries in the amber the

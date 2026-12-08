@@ -111,7 +111,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "It starts as a new Home. Connected agents connect again to its new address. You sign in to your sites again in its browser. Your Mac can be added to it as a device.",
+      "If Opensteer runs on your Mac, it moves to the Cloud Computer and your Mac stays one of your devices. You sign in to your sites again in its browser.",
     );
   });
 
@@ -133,7 +133,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       accountDeployments: [{ id: "dep_mac", source: "account" }],
     });
     expect(page.textContent).toContain(
-      "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
     );
     expect(
       [...document.querySelectorAll("button")].some(
@@ -168,7 +168,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       ["Payment confirmed", "done"],
       ["Setting up your computer", "current"],
       ["Starting Opensteer", "pending"],
-      ["Linking it to your account", "pending"],
+      ["Adding it to your account", "pending"],
     ]);
     expect(page.textContent).toContain("What changes");
   });

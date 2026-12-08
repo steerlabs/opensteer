@@ -249,7 +249,7 @@ function attachmentFromObservation(observation: HostSessionObservation): Attachm
     return {
       failure: {
         code: "host-sign-in-required",
-        detail: observation.detail ?? "Sign in to this server to continue.",
+        detail: observation.detail ?? "Sign in to this Opensteer to continue.",
         retryable: true,
       },
       status: "needs-sign-in",

@@ -862,7 +862,10 @@ export class PersonalHostAccountLinkCompletionGrantRejectedError extends Error {
 
 /**
  * The central reservation this link was built on is gone. No Desktop-side
- * refresh can bring it back, so the message names the only move the owner has.
+ * refresh can bring it back, and no screen offers removing the half-made link
+ * any more, so the message says only what happened: it names no action the
+ * person couldn't find. (Clearing the link and linking afresh is the recovery
+ * this still lacks; see the main-computer reconciler.)
  */
 export class PersonalAccountLinkReservationLostError extends Error {
   readonly code: "personal-account-link-cancelled" | "personal-account-link-reservation-expired";
@@ -872,8 +875,8 @@ export class PersonalAccountLinkReservationLostError extends Error {
   ) {
     super(
       reason === "personal-account-link-cancelled"
-        ? "Adding Opensteer to your account was cancelled. Remove it from your account, then add it again."
-        : "Adding Opensteer to your account took too long. Remove it from your account, then add it again.",
+        ? "Adding Opensteer to your account was cancelled before it finished."
+        : "Adding Opensteer to your account took too long and didn’t finish.",
     );
     this.code = reason;
     this.name = "PersonalAccountLinkReservationLostError";

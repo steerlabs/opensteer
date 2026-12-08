@@ -41,17 +41,15 @@ describe("Cloud Computer website pages", () => {
     expect(body).not.toContain("<form");
   });
 
-  it("says before buying that it starts as a new Home, with nothing moved across", () => {
+  it("says before buying what moves and what you do again", () => {
     const body = cloudComputerCheckoutBody({
       plan,
       requestId: "00000000-0000-4000-8000-000000000009",
       refusal: null,
     });
     for (const fact of [
-      "It starts as a new Home.",
-      "Connected agents connect again to its new address.",
+      "your Mac stays one of your devices",
       "You sign in to your sites again in its browser.",
-      "Your Mac can be added to it as a device.",
     ])
       expect(body).toContain(words(fact));
     expect(body).not.toContain(words("stays connected"));
@@ -163,12 +161,12 @@ describe("Cloud Computer website pages", () => {
   it("shows an Account with Opensteer elsewhere why it cannot check out, in place", () => {
     const refusal = cloudComputerRefusal(
       "conflict",
-      "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
       "account-opensteer-exists",
     );
     expect(refusal).toEqual({
       sentence: "Opensteer already runs on another computer.",
-      next: "Moving it to a Cloud Computer isn’t available yet.",
+      next: "To move it there, choose Change… next to Main computer in Devices.",
     });
     const body = cloudComputerCheckoutBody({
       plan,

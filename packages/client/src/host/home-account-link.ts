@@ -139,28 +139,30 @@ export function homeAccountLinkView(snapshot: HomeAccountLinkSnapshot): HomeAcco
         "This Cloud Computer belongs to the Opensteer account that bought it. It stays there until you delete it.",
       action: null,
     };
+  // Signed in is the one state a person manages, here as on a Mac: in the account means signed
+  // in, and leaving it is signing out.
   if (link?.state === "activating")
     return {
-      title: "Almost in your Opensteer account",
-      sentence: "Finish adding this Opensteer to your account.",
+      title: "Signing in…",
+      sentence: "Finish signing this Opensteer in to your account.",
       action: { id: "link", label: "Finish", confirm: null },
     };
   if (link)
     return {
-      title: "In your Opensteer account",
+      title: "Signed in",
       sentence: "It’s in the Opensteer app wherever you sign in with that account.",
       action: {
         id: "unlink",
-        label: "Remove from account",
+        label: "Sign out…",
         confirm:
-          "Devices signed in to this Opensteer through your Opensteer account will be signed out. Remove it from your account?",
+          "Devices that reach this Opensteer through your account will be signed out. Sign it out?",
       },
     };
   return {
-    title: "Not in an Opensteer account",
+    title: "Signed out",
     sentence:
-      "Add this Opensteer to your account to find it in the Opensteer app on any device you sign in on, and to get its notifications.",
-    action: { id: "link", label: "Add to account", confirm: null },
+      "Sign in to find this Opensteer in the Opensteer app on any device you sign in on, and to get its notifications.",
+    action: { id: "link", label: "Sign in", confirm: null },
   };
 }
 

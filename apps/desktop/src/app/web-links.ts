@@ -35,9 +35,7 @@ export class DesktopWebLinks {
     this.#timer ??= setTimeout(() => {
       this.#timer = undefined;
       if (this.#pending.length)
-        this.#notice(
-          "Web links are waiting. Open your signed-in Personal deployment to open them in its browser.",
-        );
+        this.#notice("Web links are waiting. Open Opensteer to open them in its browser.");
     }, 15000);
     this.#deliver();
     return true;

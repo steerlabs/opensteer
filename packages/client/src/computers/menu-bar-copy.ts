@@ -7,7 +7,7 @@ export const menuBarCopy = {
   "menubar.title": "Opensteer",
   "menubar.home": "Main computer: {home}",
   "menubar.moreHomes": "+{count} more",
-  "menubar.noHome": "This Mac isn’t in an Opensteer yet.",
+  "menubar.noHome": "This Mac isn’t added to Opensteer yet.",
   "menubar.status.connected": "Connected",
   "menubar.status.local": "This Mac is your main computer · Running",
   "menubar.status.localStarting": "This Mac is your main computer · Starting…",

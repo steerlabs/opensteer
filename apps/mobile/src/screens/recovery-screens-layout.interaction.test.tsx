@@ -217,7 +217,7 @@ describe("the screens a person meets when something is wrong, at the largest tex
             action={{ label: "Reconnect", onPress: () => undefined }}
             explanation="Your phone can’t reach Studio Mac mini. Messages you send wait here and go when it’s back."
             mark={<View style={{ height: 28, width: 28 }} />}
-            meta="Last connected 9:41 · via Connect"
+            meta="Last connected 9:41 · over the internet"
             name="Studio Mac mini"
             others={[
               { key: "a", name: "Office", onPress: () => undefined, state: "Reconnecting…" },

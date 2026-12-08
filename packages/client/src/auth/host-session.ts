@@ -641,7 +641,7 @@ function oauthObservation(state: HostOAuthState): HostSessionObservation {
   return observation(
     target,
     "needs-sign-in",
-    state.detail ?? "Sign in to this server to continue.",
+    state.detail ?? "Sign in to this Opensteer to continue.",
   );
 }
 
@@ -660,7 +660,7 @@ function observationFromRecovery(
       resolved,
       "needs-sign-in",
       supportsHostNativeSignIn(resolved.bootstrapMethods)
-        ? "Sign in to this server to continue."
+        ? "Sign in to this Opensteer to continue."
         : "Sign in to your Opensteer account again to reconnect.",
     );
   }

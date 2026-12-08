@@ -1,5 +1,4 @@
 import { useUnreadableResources } from "@opensteer/client/react";
-import { SettingsComputerEnrollment } from "./settings-computer-enrollment.js";
 import { Sheet } from "../ui/sheet.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
@@ -10,7 +9,6 @@ import {
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { pluginChangeAffects } from "@opensteer/client/plugins";
-import { connectDeviceDraftText } from "@opensteer/client/settings";
 import { useNavigation } from "@react-navigation/native";
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -377,15 +375,9 @@ export function DevicesSettingsController(): ReactNode {
         ) : null}
       </Sheet>
       <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
-        {adding && selection.hostClient ? (
-          <SettingsComputerEnrollment host={selection.hostClient} />
-        ) : null}
         <AddDeviceGuide
           sections={addDeviceGuideSections({
             mac: {
-              homeName:
-                selection.hostClient?.getSnapshot().identityConfig?.deployment.name ??
-                deploymentName,
               portalOrigin:
                 selection.hostClient?.getSnapshot().identityConfig?.portalOrigin ?? null,
               publicOrigin:
@@ -393,10 +385,6 @@ export function DevicesSettingsController(): ReactNode {
                   ? (selection.hostClient?.getSnapshot().identityConfig?.publicOrigin ?? null)
                   : null,
               onShareLink: shareMacLink,
-            },
-            onConnectSomethingElse: () => {
-              setAdding(false);
-              void tasks.openNewTask(connectDeviceDraftText);
             },
           })}
         />

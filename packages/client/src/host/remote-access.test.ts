@@ -118,6 +118,48 @@ describe("remoteAccessView", () => {
       expected: { state: "connecting", primary: null },
     },
     {
+      // "Connecting…" never stands forever: its own app knows when it is offline.
+      name: "signed in on the computer's own app, offline",
+      facts: facts({
+        link: "unlinked",
+        online: false,
+        signedIn: true,
+        status: status({ accountLink: null }),
+      }),
+      expected: {
+        state: "offline",
+        tone: "attention",
+        title: "Offline",
+        sentence:
+          "Studio Mac isn’t connected to the internet. Your other devices can reach it once it’s back online.",
+        primary: null,
+      },
+    },
+    {
+      // Nor when it has been connecting too long: Try again runs the missing step and its
+      // refusal (another computer is main, say) is what the screen says next.
+      name: "signed in on the computer's own app, connecting too long",
+      facts: facts({
+        connectingStalled: true,
+        link: "unlinked",
+        signedIn: true,
+        status: status({ accountLink: null }),
+      }),
+      expected: {
+        state: "connect-stalled",
+        tone: "attention",
+        title: "Couldn’t connect",
+        sentence: "Your other devices can’t reach Studio Mac yet. Try again to see why.",
+        primary: { id: "try-again", label: "Try again" },
+      },
+    },
+    {
+      // A phone can't know why: it keeps the calm line.
+      name: "connecting too long, seen from another device",
+      facts: facts({ connectingStalled: true }),
+      expected: { state: "connecting", primary: null },
+    },
+    {
       // A phone signed in says nothing about the computer Opensteer runs on.
       name: "signed in on another device only",
       facts: facts({ signedIn: true, status: status({ accountLink: null }) }),
@@ -230,7 +272,7 @@ describe("remoteAccessView", () => {
     {
       name: "failed removal while connected",
       facts: facts({ status: { ...on, operation: operation({ action: "unlink" }, "failed") } }),
-      expected: { state: "change-failed", title: "Couldn’t remove" },
+      expected: { state: "change-failed", title: "Couldn’t sign out" },
     },
     {
       // Connecting commits the route before the Account publishes it.
@@ -276,7 +318,7 @@ describe("remoteAccessView", () => {
       facts: facts({ link: "linked-elsewhere" }),
       expected: {
         state: "linked-elsewhere",
-        primary: { id: "remove-link", label: "Remove from that account" },
+        primary: { id: "remove-link", label: "Sign out of that account" },
       },
     },
     {
@@ -339,6 +381,8 @@ describe("remoteAccessView", () => {
       }),
     ).toBe("remove-link");
     expect(remoteAccessActionGoal("sign-in", facts(), { kind: "idle" })).toBe("turn-on");
+    const stalled = facts({ connectingStalled: true, link: "unlinked", signedIn: true });
+    expect(remoteAccessActionGoal("try-again", stalled, { kind: "idle" })).toBe("turn-on");
   });
 });
 

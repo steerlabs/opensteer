@@ -268,7 +268,7 @@ describe("a command Request as the person reviews it", () => {
       settled("fulfilled", {
         status: "failed",
         code: "conflict",
-        message: "The Home refused it, so nothing changed.",
+        message: "Opensteer refused it, so nothing changed.",
       }).state,
     ).toBe("refused");
     const unknown = settled("fulfilled", { status: "unknown" });

@@ -5,6 +5,7 @@ import {
   RemoteAccessPortError,
   RemoteAccessRunner,
   remoteAccessActionGoal,
+  remoteAccessStallMs,
   remoteAccessView,
   type RemoteAccessActionId,
   type RemoteAccessFacts,
@@ -35,17 +36,22 @@ export function useRemoteAccess(input: {
   readonly link: RemoteAccessLink | null;
   readonly signedIn: boolean | null;
   readonly computerName: string | null;
+  /** The computer's own app knows whether it is online; null elsewhere. */
+  readonly online?: boolean | null;
 }): RemoteAccessController {
-  const { computerName, hostClient, link, port, remote, signedIn } = input;
+  const { computerName, hostClient, link, online = null, port, remote, signedIn } = input;
+  const [connectingStalled, setConnectingStalled] = useState(false);
   const facts = useMemo<RemoteAccessFacts>(
     () => ({
       computerName,
+      connectingStalled,
       link,
+      online,
       signedIn,
       status: remote.status,
       statusUnreadable: remote.status === null && remote.error !== null,
     }),
-    [computerName, link, remote.error, remote.status, signedIn],
+    [computerName, connectingStalled, link, online, remote.error, remote.status, signedIn],
   );
   const hostClientRef = useRef(hostClient);
   hostClientRef.current = hostClient;
@@ -65,6 +71,19 @@ export function useRemoteAccess(input: {
   useEffect(() => runner.update(facts, port), [facts, port, runner]);
   useEffect(() => () => runner.stop(), [runner]);
   const run = useSyncExternalStore(runner.subscribe, runner.getSnapshot, runner.getSnapshot);
+  // "Connecting…" while nothing runs gets `remoteAccessStallMs` to resolve; then the view says
+  // so and offers Try again. Anything else (reachable, a failure, a run) starts the wait over.
+  const waiting =
+    run.kind === "idle" && remoteAccessView({ ...facts, connectingStalled: false }, run).state;
+  const quietlyConnecting = waiting === "connecting";
+  useEffect(() => {
+    if (!quietlyConnecting) {
+      setConnectingStalled(false);
+      return;
+    }
+    const timer = setTimeout(() => setConnectingStalled(true), remoteAccessStallMs);
+    return () => clearTimeout(timer);
+  }, [quietlyConnecting]);
   const view = useMemo(() => remoteAccessView(facts, run), [facts, run]);
   const act = useCallback(
     (action: RemoteAccessActionId) => {

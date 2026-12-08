@@ -65,7 +65,7 @@ function channelName(channel: DesktopUpdateChannel): "Stable" | "Beta" {
 }
 
 function restartCopy(name: string): string {
-  return `Opensteer on ${name} restarts, along with its Host and Runner. Agents running there are interrupted and can resume afterwards.`;
+  return `Opensteer on ${name} restarts. Agents running there are interrupted and can resume afterwards.`;
 }
 
 function updateAction(state: DesktopUpdateState, name: string): DesktopUpdateAction | null {

@@ -55,7 +55,7 @@ describe("safe client issues", () => {
       } as ClientConnectionState);
     expect(say({ code: "sign-in", reason: "account-required" })).toEqual({
       title: "Sign in to your Opensteer account",
-      detail: "Use the Account linked to Mac mini.",
+      detail: "Use the account Mac mini belongs to.",
       action: "sign-in",
     });
     expect(say({ code: "login-storage-unavailable" })).toEqual({
@@ -85,7 +85,7 @@ describe("safe client issues", () => {
     ],
     [
       "computer-app-installation-invalid",
-      "The Host couldn't read this app's installation. Check for an Opensteer update on the Host.",
+      "Opensteer couldn't read this app's installation. Update Opensteer on your main computer.",
     ],
   ])("explains a computer app refusal (%s)", (reason, detail) => {
     const error = new HostClientRequestError({

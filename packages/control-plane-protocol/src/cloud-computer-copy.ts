@@ -26,7 +26,7 @@ export const cloudComputerCopy = {
   "cloud.notForSaleDetail": "Opensteer isn’t setting up new Cloud Computers right now.",
   "cloud.changes.title": "What changes",
   "cloud.changes.detail":
-    "It starts as a new Home. Connected agents connect again to its new address. You sign in to your sites again in its browser. Your Mac can be added to it as a device.",
+    "If Opensteer runs on your Mac, it moves to the Cloud Computer and your Mac stays one of your devices. You sign in to your sites again in its browser.",
   "cloud.checkout": "Continue to checkout",
   "cloud.checkoutWeb": "Set up on the web",
   "cloud.checkoutWebDetail":
@@ -49,7 +49,7 @@ export const cloudComputerCopy = {
   "cloud.setup.notVerified": "Opensteer couldn’t verify this computer. Contact support.",
   "cloud.setup.address": "The Cloud Computer’s address isn’t ready. Try again in a moment.",
   "cloud.setup.link":
-    "Opensteer couldn’t link this Cloud Computer to your account. Contact support.",
+    "Opensteer couldn’t add this Cloud Computer to your account. Contact support.",
   "cloud.setup.timeout": "Your Cloud Computer took too long to set up. Contact support.",
   "cloud.setup.opensteerElsewhere":
     "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
@@ -57,7 +57,7 @@ export const cloudComputerCopy = {
   "cloud.ready.open": "Open it",
   "cloud.ready.start": "Start",
   "cloud.ready.reconnect": "Connect your agents again",
-  "cloud.ready.thisMac": "Connect this Mac as a device",
+  "cloud.ready.thisMac": "Add this Mac as a device",
   "cloud.ready.thisMacDetail":
     "Your agents can then use this Mac’s browser and apps from the Cloud Computer.",
   "cloud.ready.notListed":
@@ -143,7 +143,7 @@ export const cloudComputerCopy = {
   "cloud.web.personal": "Your own Cloud Computer",
   "cloud.step.payment": "Payment confirmed",
   "cloud.step.opensteer": "Starting Opensteer",
-  "cloud.step.claim": "Linking it to your account",
+  "cloud.step.claim": "Adding it to your account",
   "cloud.step.failed": "This step didn’t finish.",
   "cloud.region": "Region",
   "cloud.ip.address": "Browser IP",
@@ -166,7 +166,8 @@ export const cloudComputerCopy = {
   "cloud.reason.deletion-pending": "Deleting. Waiting for Stripe to end the subscription.",
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
   "cloud.next.already-exists": "You already have one. Manage it below.",
-  "cloud.next.account-opensteer-exists": "Moving it to a Cloud Computer isn’t available yet.",
+  "cloud.next.account-opensteer-exists":
+    "To move it there, choose Change… next to Main computer in Devices.",
   "cloud.next.no-capacity": "Try again later.",
   "cloud.next.sales-not-open": "Try again later.",
   "cloud.next.checkout-expired": "Start again to get a fresh checkout.",

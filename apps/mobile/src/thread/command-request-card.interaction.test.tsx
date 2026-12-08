@@ -342,7 +342,7 @@ describe("a command an agent proposed, on the phone", () => {
       outcome: {
         status: "failed",
         code: "conflict",
-        message: "The Home refused it, so nothing changed.",
+        message: "Opensteer refused it, so nothing changed.",
       },
     } as never);
     vi.useFakeTimers();

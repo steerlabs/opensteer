@@ -157,11 +157,6 @@ export const allowed: readonly {
     reason: "what the share sheet hands another app: the exact address, not drawn text",
   },
   {
-    file: "apps/mobile/src/screens/settings-computer-enrollment.tsx",
-    snippet: "{commands.bareHost}",
-    reason: "a shell command to copy and run, selectable, not an address",
-  },
-  {
     file: "apps/mobile/src/screens/chrome.tsx",
     snippet: "label: `remove ${domain}`,",
     reason:

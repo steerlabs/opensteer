@@ -379,7 +379,7 @@ export const connectedAgentsCopy = {
   "agent.about.connected": "Added",
   "agent.about.expires": "Ends if unused",
   "agent.legacy":
-    "Update Opensteer on your Home to choose what this agent can use. Until then it can do everything Opensteer can.",
+    "Update Opensteer on your main computer to choose what this agent can use. Until then it can do everything Opensteer can.",
   "agent.notFound": "This agent isn’t connected anymore.",
   "agent.back": "Connected agents",
   "agent.disconnect": "Disconnect {agent}",

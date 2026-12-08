@@ -67,7 +67,7 @@ describe("header", () => {
   it("says this Mac has no Home yet, with no switches, Right now or Needs you", async () => {
     const view = await render(bridge(menuBarStates.noHome));
     try {
-      expect(view.text()).toContain("This Mac isn’t in an Opensteer yet.");
+      expect(view.text()).toContain("This Mac isn’t added to Opensteer yet.");
       expect(view.node.querySelector("#menu-bar-this-mac")).toBeNull();
       expect(view.text()).not.toContain("Right now");
       expect(view.text()).not.toContain("need");

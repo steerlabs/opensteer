@@ -14,14 +14,12 @@ const details = {
     retryable: true,
   },
   "deployment-changed": {
-    message:
-      "The selected deployment changed during this request. Try again on the selected deployment.",
+    message: "Opensteer changed while this was being sent. Try again.",
     retryable: false,
   },
   cancelled: { message: "The Host request was cancelled.", retryable: false },
   unreachable: {
-    message:
-      "The Host could not be reached. Check your connection and that the deployment is running, then try again.",
+    message: "Opensteer couldn’t be reached. Check your connection, then try again.",
     retryable: true,
   },
 } as const;

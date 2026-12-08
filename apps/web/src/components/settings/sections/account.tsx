@@ -117,7 +117,7 @@ function AccountSessionRow({
         action={
           action === "account" ? (
             <Link className="btn" to="/account">
-              Open
+              Account…
             </Link>
           ) : action === "sign-in" ? (
             <button
@@ -171,7 +171,7 @@ const accountStateCopy: Readonly<
     title: "Signed out",
     detail: "Sign in again. Opensteer keeps running meanwhile.",
   },
-  "signed-in": { title: "Opensteer account", detail: "Signed in. Sign out from Account." },
+  "signed-in": { title: "Opensteer account", detail: "Signed in" },
   "signed-out": {
     title: "Not signed in",
     detail: "Sign in to use Opensteer.",
