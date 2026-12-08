@@ -1245,6 +1245,18 @@ it(
 
         // 2. Owner archive download (POST /maintenance/v1/archive) also exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
+        // A copy of everything is the person's to take, moments after they signed in: this
+        // Mac's own unattended claim is nobody being present.
+        const presenceDb = createDatabase({
+          connectionString: clone.url,
+          applicationName: "opensteer-mac-key-export-presence",
+          maxConnections: 1,
+        });
+        try {
+          await presenceDb.updateTable("authSessions").set({ signedInAt: new Date() }).execute();
+        } finally {
+          await presenceDb.destroy();
+        }
         const download = await runtime.app.inject({
           method: "POST",
           url: "/maintenance/v1/archive",
