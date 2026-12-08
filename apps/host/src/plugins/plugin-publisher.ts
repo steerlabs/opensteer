@@ -56,6 +56,10 @@ export interface PublisherContext {
   readonly authority?: CommandAuthority;
   /** The agent whose ask the person approved, and its admission where the change is written. */
   readonly subject?: AuthoritySubject;
+  /**
+   * The asker read again in each transaction that writes: an approved ask's admission, or an
+   * admitted agent's own standing (a Run's tool grant, a program's binding).
+   */
   readonly readmit?: PluginAdmission;
   readonly signal?: AbortSignal;
 }
@@ -590,20 +594,24 @@ export class PluginPublisher {
   /**
    * The asker's standing for this command, read where it is called and again in the transaction
    * that writes: what they held may have narrowed. `homeSource` adds the Files switch of the
-   * hosting computer, for a part read out of Agent home.
+   * hosting computer, for a part read out of Agent home. A refusal is raised before the effect it
+   * guards: nothing of that write has happened.
    */
   #admission(context: PublisherContext, command: Command, homeSource: boolean) {
-    return async (database: Kysely<DatabaseSchema>) => {
-      context.signal?.throwIfAborted();
-      if (database.isTransaction && context.readmit)
-        await context.readmit(database as Transaction<DatabaseSchema>);
-      return admitPluginPublisher(
-        database,
-        context.owner,
-        standing(context, command, homeSource),
-        this.#options.runnerActivity,
+    return (database: Kysely<DatabaseSchema>) =>
+      beforeEffect(
+        (async () => {
+          context.signal?.throwIfAborted();
+          if (database.isTransaction && context.readmit)
+            await context.readmit(database as Transaction<DatabaseSchema>);
+          return admitPluginPublisher(
+            database,
+            context.owner,
+            standing(context, command, homeSource),
+            this.#options.runnerActivity,
+          );
+        })(),
       );
-    };
   }
 }
 

@@ -15,6 +15,8 @@ import {
   commandNotFoundMessage,
   commandSubject,
   connectionAdmissionSubject,
+  OpensteerStore,
+  TriggerStore,
   type AuthoritySubject,
   type CommandAdmission,
   type CommandAskReason,
@@ -152,6 +154,23 @@ export function agentCommandScope(
 ): AgentCommandDoor["scope"] {
   return async (caller) =>
     commandCallerHolder(database, caller.userId, await admittedSubject(database, caller, taskId));
+}
+
+/**
+ * The asking agent's own standing, read again in the transaction that writes: a Run's tool grant
+ * and a program's binding. `admitCommand` reads a connection's there itself.
+ */
+export async function assertCallerStanding(
+  transaction: Kysely<DatabaseSchema>,
+  caller: AgentCaller,
+): Promise<void> {
+  if (caller.kind === "run") await new OpensteerStore(transaction).assertActiveGrant(caller.claims);
+  else if (caller.kind === "program") {
+    const triggers = new TriggerStore(transaction);
+    if (caller.program.kind === "trigger")
+      await triggers.assertActiveExecutionBinding(caller.program);
+    else await triggers.assertActiveWatchBinding(caller.program);
+  }
 }
 
 /** The last admission before an outside command acts, as the door admitted it (G3). */

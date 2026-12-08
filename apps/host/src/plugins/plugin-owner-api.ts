@@ -34,7 +34,7 @@ import {
   type PluginJson,
 } from "./engine-protocol.js";
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
-import type { CommandAuthority } from "../commands/dispatch.js";
+import { assertCallerStanding, type CommandAuthority } from "../commands/dispatch.js";
 import type { CommandProposal } from "../commands/actor.js";
 import { defaultCatalogEntry, type DefaultPlugin } from "./default-plugins.js";
 import { hostError, installFailure } from "./parts/sandbox-part.js";
@@ -404,17 +404,24 @@ export class PluginOwnerApi {
     return queueKey ? this.#versions.run(queueKey, run) : run();
   }
 
-  /** Who asks, as the publisher and the parts admit them where they write. */
+  /**
+   * Who asks, as the publisher and the parts admit them where they write. Each write transaction
+   * reads the asker again: the approved ask's admission, or the agent's own standing (a Run's
+   * tool grant, a program's binding) beside the command's admission.
+   */
   #context(
     userId: UserId,
     authority?: CommandAuthority,
     proposal?: CommandProposal,
   ): PublisherContext {
+    const readmit: PublisherContext["readmit"] =
+      proposal?.readmit ??
+      (authority && ((transaction) => assertCallerStanding(transaction, authority.caller)));
     return {
       owner: userId,
       ...(authority ? { authority } : {}),
       ...(proposal?.subject ? { subject: proposal.subject } : {}),
-      ...(proposal?.readmit ? { readmit: proposal.readmit } : {}),
+      ...(readmit ? { readmit } : {}),
     };
   }
 
