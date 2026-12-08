@@ -986,7 +986,7 @@ it("refuses a live backup as a move, writing nothing", async () => {
         { unauthenticatedPlain: createReadStream(archivePath) },
         { kind: "change" },
       ),
-    ).rejects.toThrow(/can only be restored/u);
+    ).rejects.toThrow(/can be restored but not used to move/u);
     expect(await databaseIsEmpty(target.database)).toBe(true);
     await destination.close();
   } finally {
