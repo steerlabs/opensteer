@@ -38,6 +38,7 @@ import {
   startPersonalRuntime,
   type PersonalRuntime,
 } from "../apps/host/src/runtime/personal-startup.test-support.js";
+import { ownerSignedInMomentsAgo } from "../apps/host/src/runtime/personal-machine.test-support.js";
 import {
   BrowserRuntime,
   BrowserRuntimeServer,
@@ -423,6 +424,12 @@ integration("a second agent on the person's computer", () => {
       const { code: confirmationCode } = (await status.json()) as { code: string };
       const consent = ok(await home.api["connections.authorization.get"]({ requestId }));
       expect(consent.grantsAvailable).toBe(true);
+      // Connecting an agent asks the person present; they signed in moments ago.
+      const { ownerId } = await home.host.store.database
+        .selectFrom("personalSettings")
+        .select("ownerId")
+        .executeTakeFirstOrThrow();
+      await ownerSignedInMomentsAgo({ store: home.host.store, ownerId });
       const approval = ok(
         await home.api["commands.dispatch"]({
           type: "connection.authorize",
