@@ -122,6 +122,11 @@ import {
   deploymentTokenDerivationSaltMigrationName,
 } from "./deployment-token-derivation-salt-migration.js";
 export { deploymentTokenDerivationSaltMigrationName } from "./deployment-token-derivation-salt-migration.js";
+import {
+  applyMainComputerLeaseTaken,
+  mainComputerLeaseTakenMigrationName,
+} from "./main-computer-lease-taken-migration.js";
+export { mainComputerLeaseTakenMigrationName } from "./main-computer-lease-taken-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1468,6 +1473,7 @@ export function migrationProvider(options?: {
               [deploymentTokenDerivationSaltMigrationName]: {
                 up: applyDeploymentTokenDerivationSalt,
               },
+              [mainComputerLeaseTakenMigrationName]: { up: applyMainComputerLeaseTaken },
             }
           : {}),
       };

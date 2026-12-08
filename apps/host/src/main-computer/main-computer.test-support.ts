@@ -71,6 +71,7 @@ export class MemoryMainComputerState implements MainComputerState {
       pendingCompletionToken: null,
       declinedCloudComputerIds: [],
       clockWrongAt: null,
+      leaseTakenAt: null,
       pendingBackups: {},
       updatedAt: new Date(),
     };
@@ -87,6 +88,9 @@ export class MemoryMainComputerState implements MainComputerState {
   }
   async recordClockWrong(at: Date | null) {
     if (this.row) this.row.clockWrongAt = at;
+  }
+  async recordLeaseTaken(at: Date | null) {
+    if (this.row) this.row.leaseTakenAt = at;
   }
   async recordSuperseded(input: { readonly epoch: number; readonly at: Date }) {
     this.writes.push("superseded");

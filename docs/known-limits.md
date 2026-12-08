@@ -248,6 +248,11 @@
   reaches the account; until then its screens say it is paused and waiting to reach the account.
 - **After Sign out, Opensteer on that Mac waits until it is started again.** If stopping it fails
   and it keeps running, it stays paused until the app is quit and reopened.
+- **A copy of the main computer's whole disk started while the original still runs can both act**
+  until the original's next check with the account, at most until the lease it already held runs
+  out. After that only the one started last works; the other says it is paused because Opensteer
+  was started on a copy of this computer, and works again only once it is started again (which
+  pauses the copy in turn).
 - **A Home on your own Linux server keeps no lease,** so the Account never restores, abandons or
   moves it. A Mac counts the same until its first lease renewal right after it links: buying a
   Cloud Computer in those seconds is refused.

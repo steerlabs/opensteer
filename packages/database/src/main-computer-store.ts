@@ -67,6 +67,9 @@ export function mainComputerStatus(
   return {
     state,
     ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
+    ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
+      ? { startedElsewhere: true }
+      : {}),
     lastBackupAt: row.lastBackupAt?.toISOString() ?? null,
     backingUp: row.backupStartedAt !== null,
     change: !change?.step
@@ -193,6 +196,21 @@ export async function recordClockWrong(
   await database
     .updateTable("mainComputer")
     .set({ clockWrongAt: at })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/**
+ * The Account answered that a newer start of this same Opensteer holds the lease (`at`), or this
+ * Host started again and asks for it anew (null).
+ */
+export async function recordLeaseTaken(
+  database: Kysely<DatabaseSchema>,
+  at: Date | null,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ leaseTakenAt: at })
     .where("singletonKey", "=", "primary")
     .execute();
 }
