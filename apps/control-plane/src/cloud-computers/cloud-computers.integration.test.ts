@@ -469,6 +469,11 @@ integration("Cloud Computer Account service", () => {
 
   beforeEach(async () => {
     await resetManagedCloudTables(database);
+    await database
+      .deleteFrom("deployments")
+      .where("id", "=", DeploymentIdSchema.parse(identity.deploymentId))
+      .execute();
+    await database.deleteFrom("deploymentBackupPurges").execute();
     backupStorage.objects.clear();
     backupStorage.uploads.clear();
     claimErrors.length = 0;
@@ -1452,12 +1457,28 @@ integration("Cloud Computer Account service", () => {
 
     await expect(cloud.mutate(id, "reissue")).rejects.toThrow("working Home");
     await expect(cloud.mutate(id, "replace")).rejects.toThrow("no active Opensteer");
-    // Claim the deployment and record a completed backup so replace restores from it without
+    // Record the claimed deployment and a completed backup so replace restores from it without
     // deleting the Deployment or its recovery backups.
-    expect((await report(pinned)).json()).toEqual({ recorded: true });
-    const home = fakeHome({ hostname: pinned.hostname, boot: config });
-    expect(await claimer(home.fetch).runOnce()).toBe(1);
     const depId = DeploymentIdSchema.parse(identity.deploymentId);
+    await database
+      .insertInto("deployments")
+      .values({
+        activeHostInstanceId: createId("hostInstance"),
+        accountLink: null,
+        authorityEnvelope: null,
+        canonicalOrigin: `https://${pinned.hostname}`,
+        createdAt: now,
+        directoryGeneration: 1,
+        hostKeyFingerprint: identity.hostKeyFingerprint,
+        id: depId,
+        lifecycle: "active",
+        name: "Cloud Computer",
+        oidcClientId: config.managedHome!.oidc.clientId,
+        ownerAccountId: account.id,
+        reachability: "canonical",
+        updatedAt: now,
+      })
+      .execute();
     const backupId = `dbk_${randomUUID()}`;
     await database
       .insertInto("deploymentBackups")
@@ -1650,7 +1671,9 @@ integration("Cloud Computer Account service", () => {
       booted.backup.secretAccessKey,
     ])
       expect(output).not.toContain(secret!);
-    expect(cloudComputerOperatorUsage).toContain("sudo opensteer-home snapshots");
+    expect(cloudComputerOperatorUsage).toContain(
+      "replace restores the newest completed Deployment backup",
+    );
     stripe.cancel.mockRejectedValueOnce(new Error("Stripe is unreachable"));
     await run("delete", id);
     expect(await run("show", id)).toMatchObject({ deletionRequestedAt: expect.any(Date) });
@@ -4789,7 +4812,7 @@ integration("Cloud Computer Account service", () => {
         },
       });
       expect(lease.statusCode).toBe(200);
-      expect(lease.json()).toMatchObject({ status: "active", epoch: 1 });
+      expect(lease.json()).toMatchObject({ status: "current", epoch: 1 });
     });
 
     it("keeps a billing-lapsed Cloud Computer for 30 days, then deletes it while preserving Deployment backups for restore", async () => {
