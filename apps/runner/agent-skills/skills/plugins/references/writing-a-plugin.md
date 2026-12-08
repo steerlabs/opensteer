@@ -78,7 +78,7 @@ Use async framework APIs for storage, workflows, schedules and webhook definitio
 }
 ```
 
-- Listen on `127.0.0.1` at the `PORT` environment variable and serve the page at `/` (`page: true`). Each server keeps its port for life; `port_in_use` means another program holds it: report it rather than changing ports.
+- Listen on `127.0.0.1` at the `PORT` environment variable and serve the page at `/` (`page: true`). If another program holds the port at a start, the Home moves the server to a free one: read `localUrl` from `opensteer_plugin_list` rather than remembering a port.
 - `start` runs in the computer's shell: `/bin/sh -c` on macOS and Linux, `cmd.exe /d /s /c` on Windows (join with `&&`; set a variable with `set "NAME=value" && next`). Use portable commands such as `node`, `python3` or `npm start`.
 - Behind the Home, use relative URLs or the base path from `x-forwarded-prefix` (Vite `base: './'`).
 - `mcpPath` names an MCP endpoint on the same server; its tools join the plugin's namespace.
