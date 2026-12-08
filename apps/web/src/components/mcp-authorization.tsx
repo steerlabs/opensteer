@@ -42,6 +42,7 @@ import {
   agentSignInStatus,
   consentFinePrintId,
   waitForAgentSignIn,
+  isPresenceCancelled,
 } from "@opensteer/client/host";
 import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
 import { AgentGrantEditor, ConnectionModeChoices } from "./settings/agent-grant-editor.js";
@@ -313,6 +314,11 @@ export function AgentConsent({
       setBusy(null);
     } catch (reason) {
       if (stale()) return;
+      // The person cancelled "Confirm it's you": nothing was answered, and nothing is an error.
+      if (isPresenceCancelled(reason)) {
+        setBusy(null);
+        return;
+      }
       const refusal = signInCodeRefusal(reason);
       if (refusal !== null) {
         if (refusal === "mismatch") wrongCodes.current += 1;

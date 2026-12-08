@@ -109,13 +109,25 @@
   whether the device's prompt was Touch ID, Face ID, a fingerprint or the device passcode.
 - **A plain browser relies on signing in again.** Any sign-in of the last five minutes counts as
   presence, on any device.
-- **A Mac without Touch ID** cannot prompt from the Mac app, so it signs in again too, and Erase
-  there goes ahead without a prompt.
+- **A Mac without Touch ID confirms by signing in to its Opensteer account again.** Electron's
+  prompt is Touch ID only and cannot fall back to the Mac's password, and no native code shipped
+  in every build can ask with the password instead. So on a Mac mini or Mac Studio the Mac app
+  opens a fresh sign-in to the person's account (it must be signed in to one on that Mac); once
+  it finishes, the Mac app tells the Home this window's session signed in just now, which counts
+  for five minutes. The Home takes that from the Mac app on its word (the app holds the
+  computer's owner claim, which can already sign the owner in): it does not check the Account's
+  sign-in itself. Erase on such a Mac goes ahead without a prompt.
+- **The Mac's own window has no password prompt.** Asking with the Mac's login password
+  (`deviceOwnerAuthentication`) needs native code built into every release in the Mac app's own
+  process; the only such code today is the passkeys addon, which ships only in builds signed with
+  the passkey entitlement.
 - **A used proof is remembered in memory.** A Home that restarts inside the two minutes a proof
   lasts may accept that proof once more, for the same command and input.
-- **Approving an agent's ask always asks.** Signing out a session or changing what agents may use
-  on a device asks you only when it removes a device or turns something on; approving an agent's
-  ask for one of these asks you whatever it changes.
+- **Approving an agent's ask always asks.** Signing out a session, changing what agents may use
+  on a device, editing a connected agent, setting a device app's access or a plugin's access for
+  agents asks you only when it removes a device or lets agents do more; approving an agent's ask
+  for one of these asks you whatever it changes. Approving an agent's sign-in and starting a chat
+  others can write in always ask; declining, renaming and narrowing never do.
 
 ## iPhone screens
 
