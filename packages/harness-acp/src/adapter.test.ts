@@ -4880,3 +4880,1027 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 });
+
+describe("ACP reply-ended and background phase", () => {
+  interface ControlledPrompt {
+    readonly deferred: Deferred<{ readonly stopReason: string }>;
+  }
+
+  async function openControlled(options?: {
+    readonly holdAssistant?: boolean;
+    readonly mapUsageAsReplyEnded?: boolean;
+    readonly rejectSteerWithBusy?: boolean;
+    readonly toolHoldsCompletion?: (call: {
+      readonly id: string;
+      readonly kind?: string;
+      readonly rawInput?: unknown;
+      readonly title?: string;
+    }) => boolean;
+  }) {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-acp-reply-ended-"));
+    directories.push(directory);
+    const workspacePath = join(directory, "workspace");
+    await mkdir(workspacePath);
+    const instanceId = createId("harnessInstance") as HarnessInstanceId;
+    const environment = { PATH: process.env.PATH ?? "" };
+    let handlers: AcpProtocolHandlers | undefined;
+    const processExited = new Deferred<{
+      readonly code: number | null;
+      readonly signal: NodeJS.Signals | null;
+    }>();
+    const fakeProc: SupervisedProcess = {
+      child: {
+        stderr: new PassThrough(),
+        stdin: new Writable({
+          write(_chunk, _encoding, callback) {
+            callback();
+          },
+        }),
+        stdout: new PassThrough(),
+      } as unknown as SupervisedProcess["child"],
+      exited: processExited.promise,
+      stderr: (async function* () {})(),
+      stdout: (async function* () {})(),
+      terminate: async () => {
+        processExited.resolve({ code: 1, signal: null });
+      },
+    };
+    const activePrompts: ControlledPrompt[] = [];
+    const mapReplyEnded = options?.mapUsageAsReplyEnded ?? true;
+    const adapter = new AcpHarnessAdapter(
+      instanceId,
+      {
+        capabilities: {
+          approvals: true,
+          attachments: true,
+          interruption: true,
+          mcpImageContent: true,
+          resume: true,
+          steering: true,
+          toolCalls: true,
+          userInput: true,
+        },
+        engineLabel: "Antigravity",
+        hooks: {
+          classifyError: (error) =>
+            new OpensteerError({
+              cause: error,
+              code: "harness_error",
+              message: error instanceof Error ? error.message : "ACP error",
+            }),
+          ...(options?.holdAssistant
+            ? {
+                holdAssistant: {
+                  deadlineMs: 500,
+                  maxCharacters: 256,
+                  settle: () => ({ status: "succeeded" }),
+                },
+              }
+            : {}),
+          normalizeUpdate: (update) => {
+            if (
+              typeof update === "object" &&
+              update !== null &&
+              "sessionUpdate" in update &&
+              (update as { sessionUpdate: unknown }).sessionUpdate === "child-started"
+            ) {
+              return [
+                {
+                  key: "child-1",
+                  kind: "subagent",
+                  sessionReference: "child-session",
+                  state: "started",
+                  title: "Child worker",
+                },
+              ];
+            }
+            if (
+              mapReplyEnded &&
+              typeof update === "object" &&
+              update !== null &&
+              "sessionUpdate" in update &&
+              (update as { sessionUpdate: unknown }).sessionUpdate === "usage_update"
+            ) {
+              return [...normalizeAcpUpdate(update), { kind: "reply-ended" }];
+            }
+            return normalizeAcpUpdate(update);
+          },
+          permissionChoices: (request) =>
+            request.options.map((option) => ({
+              hint: "allow-once" as const,
+              label: option.label,
+              optionId: option.id,
+            })),
+          permissionDisposition: () => "ask",
+          ...(options?.toolHoldsCompletion
+            ? { toolHoldsCompletion: options.toolHoldsCompletion }
+            : {}),
+        },
+        launch: () => ({ args: [], cwd: workspacePath, environment, executable: "fake-acp" }),
+        policy: {
+          accessModeIds: {
+            "approval-required": "default",
+            "auto-accept-edits": "auto_edit",
+            auto: "auto",
+            "full-access": "yolo",
+          },
+          cancel: { behavior: "wait-for-prompt" },
+          clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
+          clientInfo: { name: "opensteer", version: "0.0.0" },
+          eagerAuthentication: false,
+          initializeDeadlineMs: 1_000,
+          model: { type: "set-model" },
+          protocolVersion: 1,
+          resume: { method: "resume", suppressReplay: false },
+          steering: "prompt",
+        },
+      },
+      {
+        createClient: ((input: { readonly handlers: AcpProtocolHandlers }) => {
+          handlers = input.handlers;
+          const client: AcpProtocolClient = {
+            version: 1,
+            authenticate: async () => undefined,
+            cancel: async () => {
+              for (const entry of activePrompts)
+                entry.deferred.resolve({ stopReason: "cancelled" });
+            },
+            close: () => undefined,
+            closeSession: async () => undefined,
+            initialize: async () => ({
+              agentCapabilities: {},
+              authMethods: [],
+              metadata: {},
+              protocolVersion: 1,
+            }),
+            logout: async () => undefined,
+            newSession: async () => ({
+              configOptions: [],
+              metadata: {},
+              sessionId: "root-session",
+            }),
+            prompt: async (_sessionId, _blocks, _signal, promptOptions) => {
+              promptOptions?.onWritten?.();
+              if (activePrompts.length > 0 && options?.rejectSteerWithBusy) {
+                throw new RequestError(-32602, "Session is busy");
+              }
+              const deferred = new Deferred<{ readonly stopReason: string }>();
+              activePrompts.push({ deferred });
+              return deferred.promise;
+            },
+            resumeSession: async (reference) => ({
+              configOptions: [],
+              metadata: {},
+              sessionId: reference,
+            }),
+            setConfigOption: async () => [],
+            setMode: async () => undefined,
+            setModel: async () => undefined,
+          };
+          return client;
+        }) as typeof createAcpProtocolClient,
+        spawn: () => fakeProc,
+      },
+    );
+    const context: HarnessSessionContext = {
+      accessMode: "full-access",
+      agentTools: {
+        instructions: "Host instructions",
+        skills: ["opensteer:tasks"],
+        token: "agent-token",
+        tools: ["opensteer_task_read"],
+        toolsRevision: "v1",
+        url: "https://host/mcp",
+      },
+      commandEnvironment: {},
+      environment,
+      environmentId: createId("environment"),
+      harnessInstanceId: instanceId,
+      history: [],
+      historyWindow: { byteCount: 0, hasEarlier: false, itemCount: 0 },
+      instructions: undefined,
+      machineAccessNotice: "No other computers are reachable.",
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "model",
+        options: {},
+        providerId: "test",
+      }),
+      personLineage: false,
+      personalContext: false,
+      platformGuide: "Opensteer guide.",
+      providerState: {
+        continuationKey: "test-store",
+        kind: "ambient",
+        privateStateRoot: directory,
+        providerHomeDirectory: undefined,
+        store: { directory, id: "test-store" },
+      },
+      signal: new AbortController().signal,
+      skills: undefined,
+      threadId: createId("thread"),
+      threadStateDirectory: join(directory, "thread-state"),
+      workspacePath,
+      wrapProcessLaunch: (launch) => launch,
+      writableRoots: [workspacePath],
+    };
+    const turn = (text: string, signal = new AbortController().signal): HarnessRunInput => ({
+      context: {
+        assignment: null,
+        startedAt: "2026-12-08T00:00:00.000Z",
+        threadState: { previousAssignment: null, previousRun: null },
+      },
+      environment,
+      inputs: [
+        {
+          author: {
+            displayName: "Person",
+            kind: "human",
+            principalId: "person:test",
+            userId: createId("user"),
+          },
+          content: [{ text, type: "text" }],
+          createdAt: "2026-12-08T00:00:00.000Z",
+          kind: "input",
+          messageId: createId("message"),
+        },
+      ],
+      reports: { messages: [], omittedCount: 0, throughSequence: null },
+      requestedBy: createId("user"),
+      runId: createId("run"),
+      signal,
+    });
+    const steerInput = (text: string) => ({
+      attachments: new Map(),
+      input: {
+        author: {
+          displayName: "Person",
+          kind: "human" as const,
+          principalId: "person:test",
+          userId: createId("user"),
+        },
+        content: [{ text, type: "text" as const }],
+        createdAt: "2026-12-08T00:00:01.000Z",
+        kind: "input" as const,
+        messageId: createId("message"),
+      },
+    });
+    return {
+      adapter,
+      context,
+      activePrompts,
+      get handlers() {
+        return handlers!;
+      },
+      get process() {
+        return fakeProc;
+      },
+      steerInput,
+      turn,
+    };
+  }
+
+  const flushMicrotasks = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  it("flushes assistant and reasoning immediately on reply-ended without duplicating at prompt finish", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Status"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", {
+        content: { text: "Checking counts", type: "text" },
+        sessionUpdate: "agent_thought_chunk",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "All done.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true),
+      );
+      expect(observed.events.filter((event) => event.type === "reasoning.completed")).toHaveLength(
+        1,
+      );
+      expect(observed.events.filter((event) => event.type === "assistant.message")).toHaveLength(1);
+      expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+      expect(observed.events.filter((event) => event.type === "assistant.message")).toHaveLength(1);
+      expect(observed.events.filter((event) => event.type === "reasoning.completed")).toHaveLength(
+        1,
+      );
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("flushes thought-only reply immediately on reply-ended", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Think"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", {
+        content: { text: "Weighing options", type: "text" },
+        sessionUpdate: "agent_thought_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "reasoning.completed")).toBe(true),
+      );
+      expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+      expect(observed.events.filter((event) => event.type === "reasoning.completed")).toHaveLength(
+        1,
+      );
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("never emits run.phase during a normal foreground tool turn", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Read a file"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", {
+        kind: "read",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "Running read_file",
+        toolCallId: "read-1",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "tool_call_update",
+        status: "completed",
+        toolCallId: "read-1",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "Read complete.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_500,
+      });
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+
+      expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("emits assistant.message before run.phase: background and returns to turn on wake, new tool, or permission", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Watch background work"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      // Background tools start, then reply ends with status text while tools remain open.
+      f.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "python3 work.py",
+        toolCallId: "bg-cmd",
+      });
+      f.handlers.update("root-session", {
+        kind: "other",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "Running schedule",
+        toolCallId: "sched-1",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "Still running; waiting on the timer.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 10_000,
+      });
+
+      await vi.waitFor(() =>
+        expect(
+          observed.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      const msgIdx = observed.events.findIndex((event) => event.type === "assistant.message");
+      const bgIdx = observed.events.findIndex(
+        (event) => event.type === "run.phase" && event.data.phase === "background",
+      );
+      expect(bgIdx).toBeGreaterThan(msgIdx);
+      expect(observed.events[bgIdx]).toMatchObject({
+        data: { holdsCompletion: true, phase: "background" },
+        type: "run.phase",
+      });
+
+      // Terminal frame for the schedule alone stays in background.
+      f.handlers.update("root-session", {
+        sessionUpdate: "tool_call_update",
+        status: "completed",
+        toolCallId: "sched-1",
+      });
+      await vi.waitFor(() =>
+        expect(
+          observed.events.some(
+            (event) => event.type === "tool.completed" && event.data.callId === "sched-1",
+          ),
+        ).toBe(true),
+      );
+      expect(observed.events.filter((event) => event.type === "run.phase")).toHaveLength(1);
+
+      // Wake chunk flips to turn before assistant.delta.
+      f.handlers.update("root-session", {
+        content: { text: "Timer fired; checking.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 10_500,
+      });
+      await vi.waitFor(() =>
+        expect(observed.events.filter((event) => event.type === "run.phase")).toHaveLength(3),
+      );
+      const firstTurnIdx = observed.events.findIndex(
+        (event, idx) => idx > bgIdx && event.type === "run.phase" && event.data.phase === "turn",
+      );
+      const wakeDeltaIdx = observed.events.findIndex(
+        (event, idx) =>
+          idx > bgIdx &&
+          event.type === "assistant.delta" &&
+          event.data.text === "Timer fired; checking.",
+      );
+      expect(wakeDeltaIdx).toBeGreaterThan(firstTurnIdx);
+
+      // New root tool flips from background back to turn before tool.started.
+      const secondBgIdx = observed.events.findLastIndex(
+        (event) => event.type === "run.phase" && event.data.phase === "background",
+      );
+      f.handlers.update("root-session", {
+        kind: "read",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "Running read_file",
+        toolCallId: "read-2",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "tool_call_update",
+        status: "completed",
+        toolCallId: "read-2",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "Back to waiting.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 11_000,
+      });
+      await vi.waitFor(() =>
+        expect(
+          observed.events.some(
+            (event, idx) =>
+              idx > secondBgIdx && event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      const toolTurnIdx = observed.events.findIndex(
+        (event, idx) =>
+          idx > secondBgIdx && event.type === "run.phase" && event.data.phase === "turn",
+      );
+      const toolStartIdx = observed.events.findIndex(
+        (event) => event.type === "tool.started" && event.data.callId === "read-2",
+      );
+      expect(toolStartIdx).toBeGreaterThan(toolTurnIdx);
+
+      // Root permission request flips from background to turn before request.opened.
+      const thirdBgIdx = observed.events.findLastIndex(
+        (event) => event.type === "run.phase" && event.data.phase === "background",
+      );
+      const permissionPromise = f.handlers.permission(
+        {
+          options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
+          toolCall: { id: "perm-1", kind: "execute", title: "Run rm" },
+        },
+        new AbortController().signal,
+      );
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      const permTurnIdx = observed.events.findIndex(
+        (event, idx) =>
+          idx > thirdBgIdx && event.type === "run.phase" && event.data.phase === "turn",
+      );
+      const permOpenIdx = observed.events.findIndex((event) => event.type === "request.opened");
+      expect(permOpenIdx).toBeGreaterThan(permTurnIdx);
+
+      const opened = observed.events[permOpenIdx];
+      if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+      await session.resolveRequest(opened.data.request.id, {
+        kind: "choice",
+        optionId: "allow",
+      });
+      expect(await permissionPromise).toBe("allow");
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+      expect(observed.events.some((event) => event.type === "run.completed")).toBe(true);
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("sets holdsCompletion: false when only a daemon tool remains open on background entry", async () => {
+    const f = await openControlled({
+      toolHoldsCompletion: (call) =>
+        !(
+          call.kind === "execute" &&
+          typeof call.rawInput === "object" &&
+          call.rawInput !== null &&
+          (call.rawInput as { IsDaemon?: unknown }).IsDaemon === true
+        ),
+    });
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Start dev server"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", {
+        kind: "execute",
+        rawInput: { CommandLine: "pnpm dev", IsDaemon: true },
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "pnpm dev",
+        toolCallId: "daemon-1",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "Dev server is running on port 3000.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 8_000,
+      });
+
+      await vi.waitFor(() =>
+        expect(
+          observed.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      expect(observed.events.find((event) => event.type === "run.phase")).toMatchObject({
+        data: { holdsCompletion: false, phase: "background" },
+        type: "run.phase",
+      });
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("flips to turn on admitted steer from background and stays background on explicit steer refusal", async () => {
+    const admitted = await openControlled();
+    const admittedSession = await admitted.adapter.startSession(admitted.context);
+    const admittedObserved = observe(admittedSession.events);
+    try {
+      const running = admittedSession.execute(admitted.turn("Start background"));
+      await vi.waitFor(() => expect(admitted.activePrompts).toHaveLength(1));
+      admitted.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "sleep 60",
+        toolCallId: "bg-1",
+      });
+      admitted.handlers.update("root-session", {
+        content: { text: "Sleeping.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      admitted.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+      await vi.waitFor(() =>
+        expect(
+          admittedObserved.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      await admittedSession.steer?.(admitted.steerInput("How is it going?"));
+      expect(
+        admittedObserved.events
+          .filter((event) => event.type === "run.phase")
+          .map((e) => e.data.phase),
+      ).toEqual(["background", "turn"]);
+
+      for (const prompt of admitted.activePrompts)
+        prompt.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+    } finally {
+      await admittedSession.stop();
+      await admittedObserved.done;
+      await admitted.adapter.close();
+    }
+
+    const refused = await openControlled({ rejectSteerWithBusy: true });
+    const refusedSession = await refused.adapter.startSession(refused.context);
+    const refusedObserved = observe(refusedSession.events);
+    try {
+      const running = refusedSession.execute(refused.turn("Start background"));
+      await vi.waitFor(() => expect(refused.activePrompts).toHaveLength(1));
+      refused.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "sleep 60",
+        toolCallId: "bg-2",
+      });
+      refused.handlers.update("root-session", {
+        content: { text: "Sleeping.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      refused.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+      await vi.waitFor(() =>
+        expect(
+          refusedObserved.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      await expect(refusedSession.steer?.(refused.steerInput("Ping"))).rejects.toThrow(/busy/i);
+      expect(
+        refusedObserved.events
+          .filter((event) => event.type === "run.phase")
+          .map((e) => e.data.phase),
+      ).toEqual(["background"]);
+
+      refused.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+    } finally {
+      await refusedSession.stop();
+      await refusedObserved.done;
+      await refused.adapter.close();
+    }
+  });
+
+  it("handles interrupt and process exit directly from background without emitting a spurious turn phase", async () => {
+    const interrupted = await openControlled();
+    const intSession = await interrupted.adapter.startSession(interrupted.context);
+    const intObserved = observe(intSession.events);
+    try {
+      const controller = new AbortController();
+      const running = intSession.execute(interrupted.turn("Run", controller.signal));
+      await vi.waitFor(() => expect(interrupted.activePrompts).toHaveLength(1));
+      interrupted.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "sleep 60",
+        toolCallId: "bg-int",
+      });
+      interrupted.handlers.update("root-session", {
+        content: { text: "Waiting.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      interrupted.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+      await vi.waitFor(() =>
+        expect(
+          intObserved.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      controller.abort(new Error("user stopped"));
+      await running;
+      expect(
+        intObserved.events.filter((event) => event.type === "run.phase").map((e) => e.data.phase),
+      ).toEqual(["background"]);
+      expect(intObserved.events.some((event) => event.type === "run.interrupted")).toBe(true);
+    } finally {
+      await intSession.stop();
+      await intObserved.done;
+      await interrupted.adapter.close();
+    }
+
+    const crashed = await openControlled();
+    const crashSession = await crashed.adapter.startSession(crashed.context);
+    const crashObserved = observe(crashSession.events);
+    try {
+      const running = crashSession.execute(crashed.turn("Run"));
+      await vi.waitFor(() => expect(crashed.activePrompts).toHaveLength(1));
+      crashed.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "sleep 60",
+        toolCallId: "bg-crash",
+      });
+      crashed.handlers.update("root-session", {
+        content: { text: "Waiting.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      crashed.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 9_000,
+      });
+      await vi.waitFor(() =>
+        expect(
+          crashObserved.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+      await crashed.process.terminate();
+      await running;
+      expect(
+        crashObserved.events.filter((event) => event.type === "run.phase").map((e) => e.data.phase),
+      ).toEqual(["background"]);
+      expect(crashObserved.events.some((event) => event.type === "run.failed")).toBe(true);
+    } finally {
+      await crashSession.stop();
+      await crashObserved.done.catch(() => undefined);
+      await crashed.adapter.close();
+    }
+  });
+
+  it("does not enter background before run.started or while a request is pending, and releases holdAssistant on reply-ended", async () => {
+    const f = await openControlled({ holdAssistant: true });
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Short reply"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      // reply-ended before any activity must not start the run or emit phase.
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 1_000,
+      });
+      await flushMicrotasks();
+      expect(observed.events).toHaveLength(0);
+
+      // Short held assistant chunk followed by reply-ended releases hold and flushes immediately.
+      f.handlers.update("root-session", {
+        content: { text: "Short answer.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      await flushMicrotasks();
+      expect(observed.events.some((event) => event.type === "assistant.message")).toBe(false);
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 2_000,
+      });
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true),
+      );
+
+      // With a pending permission request open, reply-ended must not enter background.
+      f.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "bg",
+        toolCallId: "bg-pending",
+      });
+      const perm = f.handlers.permission(
+        {
+          options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
+          toolCall: { id: "perm-open", kind: "execute", title: "Allow?" },
+        },
+        new AbortController().signal,
+      );
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+      f.handlers.update("root-session", {
+        content: { text: "Please approve.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 3_000,
+      });
+      await flushMicrotasks();
+      expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
+
+      const opened = observed.events.find((event) => event.type === "request.opened");
+      if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+      await session.resolveRequest(opened.data.request.id, { kind: "choice", optionId: "allow" });
+      await perm;
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("flushes child-session text on child reply-ended without touching root state or phase", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Run subagent"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", { sessionUpdate: "child-started" });
+      f.handlers.update("root-session", {
+        content: { text: "Root still streaming", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("child-session", {
+        content: { text: "Child update", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("child-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 4_000,
+      });
+
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "node.message")).toBe(true),
+      );
+      expect(observed.events.some((event) => event.type === "assistant.message")).toBe(false);
+      expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+      expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true);
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("does not flush or emit run.phase on context usage_update when the engine does not map it to reply-ended", async () => {
+    const f = await openControlled({ mapUsageAsReplyEnded: false });
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Grok-like turn"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", {
+        kind: "execute",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "sleep 60",
+        toolCallId: "cmd-grok",
+      });
+      f.handlers.update("root-session", {
+        content: { text: "Still streaming", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 5_000,
+      });
+      await flushMicrotasks();
+      expect(observed.events.some((event) => event.type === "assistant.message")).toBe(false);
+      expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+      expect(observed.events.some((event) => event.type === "assistant.message")).toBe(true);
+      expect(observed.events.some((event) => event.type === "run.phase")).toBe(false);
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+
+  it("ignores child permissions and repeated subagent started updates when entering or holding background", async () => {
+    const f = await openControlled();
+    const session = await f.adapter.startSession(f.context);
+    const observed = observe(session.events);
+    try {
+      const running = session.execute(f.turn("Child work"));
+      await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
+
+      f.handlers.update("root-session", { sessionUpdate: "child-started" });
+      const childPerm = f.handlers.permission(
+        {
+          options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
+          sessionId: "child-session",
+          toolCall: { id: "child-perm-1", kind: "execute", title: "Child cmd" },
+        },
+        new AbortController().signal,
+      );
+      await vi.waitFor(() =>
+        expect(observed.events.some((event) => event.type === "request.opened")).toBe(true),
+      );
+
+      // Root finishes its update while child permission is open -> enters background.
+      f.handlers.update("root-session", {
+        content: { text: "Child is waiting on approval.", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      });
+      f.handlers.update("root-session", {
+        sessionUpdate: "usage_update",
+        size: 1_048_576,
+        used: 6_000,
+      });
+      await vi.waitFor(() =>
+        expect(
+          observed.events.some(
+            (event) => event.type === "run.phase" && event.data.phase === "background",
+          ),
+        ).toBe(true),
+      );
+
+      // Repeated started frame for an existing child must not flip root back to turn.
+      f.handlers.update("root-session", { sessionUpdate: "child-started" });
+      await flushMicrotasks();
+      expect(
+        observed.events.filter((event) => event.type === "run.phase").map((e) => e.data.phase),
+      ).toEqual(["background"]);
+
+      const opened = observed.events.find((event) => event.type === "request.opened");
+      if (opened?.type !== "request.opened") throw new Error("Expected request.opened");
+      await session.resolveRequest(opened.data.request.id, { kind: "choice", optionId: "allow" });
+      await childPerm;
+
+      f.activePrompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await running;
+    } finally {
+      await session.stop();
+      await observed.done;
+      await f.adapter.close();
+    }
+  });
+});
