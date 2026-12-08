@@ -168,7 +168,9 @@ export class PluginPublisher {
           ...(command.pluginId ? { pluginId: command.pluginId } : {}),
           name: command.name,
           ...key,
-          source: { origin: "files" },
+          source: home?.defaultPlugin
+            ? { origin: "default", key: home.defaultPlugin.key }
+            : { origin: "files" },
           threadId: execution.threadId,
           runId: execution.runId,
           originConnectionId:

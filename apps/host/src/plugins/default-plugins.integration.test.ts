@@ -129,6 +129,10 @@ it("seeds Suggestions once, keeps a removal through a newer source, and installs
   expect((await list(pluginId)).plugins).toMatchObject([
     { id: pluginId, name: "Suggestions", version: 1 },
   ]);
+  expect((await plugins.get(ownerId, pluginId))?.source).toEqual({
+    origin: "default",
+    key: "suggestions",
+  });
   // Agents find these tools by what they say (discover, plugin_search), so each says what it does
   // rather than the framework's "Query get" or "Mutate upsert".
   const { tools } = await testRpcData(origin, "plugins.tools.list", { pluginId }, auth);
@@ -244,6 +248,10 @@ it("seeds Suggestions once, keeps a removal through a newer source, and installs
   });
   expect(await ledger()).toEqual({
     suggestions: { pluginId: reinstalled, version: 1, digest: suggestionsDefaultPlugin.digest },
+  });
+  expect((await plugins.get(ownerId, reinstalled))?.source).toEqual({
+    origin: "default",
+    key: "suggestions",
   });
   expect((await testResourceData(origin, "settings", auth)).settings?.defaultPlugins).toEqual({
     suggestions: reinstalled,
