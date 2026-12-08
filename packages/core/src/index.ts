@@ -43,6 +43,7 @@ export * from "./background-models.js";
 
 export * from "./model-selection.js";
 export * from "./model-candidates.js";
+export * from "./task-selection.js";
 export * from "./personal.js";
 
 export * from "./idle-compaction.js";

@@ -2,9 +2,11 @@ import {
   catalogDefaultCandidate,
   catalogDefaultModelSelection,
   excludedBackgroundAccounts,
+  selectionForExecutionComputer,
   type EnvironmentId,
   type HarnessInstanceId,
   type ModelSelection,
+  type TaskPlacement,
   type UserId,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
@@ -13,10 +15,20 @@ type SelectionStore = Pick<
   OpensteerStore,
   | "getAgentHomeSettings"
   | "getExecutionPreferences"
-  | "getHarnessCatalog"
   | "listHarnessCatalogs"
   | "listHarnessInstances"
 >;
+
+/**
+ * Whether a default may land on an account: not an arbitrary endpoint, nor one the person keeps
+ * out of automatic choices.
+ */
+export function automaticallyEligible(
+  harness: { readonly id: HarnessInstanceId; readonly sourceId: string },
+  excluded: readonly HarnessInstanceId[],
+): boolean {
+  return harness.sourceId !== "openai-compatible" && !excluded.includes(harness.id);
+}
 
 /** The account and model the catalogue picks for a new task on a computer, with none named. */
 export async function automaticTaskDefault(
@@ -56,24 +68,53 @@ export async function automaticTaskDefault(
 
 /**
  * What a new task of the person's on a computer starts with when nothing names it: the access
- * mode their new tasks start in, and the account and model they last chose there, else the
- * catalogue's default. Null when that computer has no account to run it.
+ * mode their new tasks start in, and the account and model the person's composer picks there
+ * (`selectionForExecutionComputer`): the one they chose last while it can still run, else the
+ * computer's default account, else any account a default may use. A new task waits for its
+ * computer like any other, so whether an account can run is its own: turned on, not removed, and
+ * with a model to run. Null when that computer has no account to run it.
  */
 export async function newTaskSelection(
   store: SelectionStore,
   userId: UserId,
   environmentId: EnvironmentId,
 ) {
-  const preferences = await store.getExecutionPreferences(userId);
-  const preferred = preferences.history.find((entry) => entry.environmentId === environmentId);
-  const automatic = preferred ? null : await automaticTaskDefault(store, userId, environmentId);
-  const harnessInstanceId = preferred?.harnessInstanceId ?? automatic?.harnessInstanceId;
-  if (!harnessInstanceId) return null;
-  const modelSelection =
-    preferred?.modelSelection ??
-    automatic?.modelSelection ??
-    catalogDefaultModelSelection(await store.getHarnessCatalog(environmentId, harnessInstanceId));
-  return modelSelection
-    ? { accessMode: preferences.accessMode, harnessInstanceId, modelSelection }
+  const [preferences, { settings }, harnesses, catalogs] = await Promise.all([
+    store.getExecutionPreferences(userId),
+    store.getAgentHomeSettings(userId),
+    store.listHarnessInstances({ environmentIds: [environmentId] }),
+    store.listHarnessCatalogs([environmentId]),
+  ]);
+  const excluded = excludedBackgroundAccounts(settings);
+  const placements = harnesses.flatMap((harness): TaskPlacement[] => {
+    const catalog = catalogs.find((record) => record.harnessInstanceId === harness.id)?.catalog;
+    const models =
+      catalog?.status === "ready" ? catalog.models.filter((model) => !model.unavailableReason) : [];
+    const modelSelection = catalogDefaultModelSelection(catalog ?? null);
+    if (!harness.enabled || harness.removedAt !== null || !models.length || !modelSelection)
+      return [];
+    return [
+      {
+        environmentId: harness.environmentId,
+        harnessInstanceId: harness.id,
+        available: true,
+        automaticEligible: automaticallyEligible(harness, excluded),
+        defaultAccount: harness.isDefault,
+        models,
+        modelSelection,
+      },
+    ];
+  });
+  const selection = selectionForExecutionComputer({
+    environmentId,
+    history: preferences.history,
+    placements,
+  });
+  return selection
+    ? {
+        accessMode: preferences.accessMode,
+        harnessInstanceId: selection.harnessInstanceId as HarnessInstanceId,
+        modelSelection: selection.modelSelection,
+      }
     : null;
 }

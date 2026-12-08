@@ -37,6 +37,7 @@ import {
 } from "@opensteer/protocol/resources";
 import { z } from "zod";
 import { harnessView } from "../administration/authority.js";
+import { automaticallyEligible } from "../agents/new-task-selection.js";
 import type { HostServerDependencies } from "../server.js";
 
 type Detail = z.infer<typeof PersonalResourceDetailSchema>["data"];
@@ -424,12 +425,11 @@ export class PersonalResources {
           }),
           store.getAgentHomeSettings(ownerId),
         ]);
-        const excluded = new Set(excludedBackgroundAccounts(models.settings));
+        const excluded = excludedBackgroundAccounts(models.settings);
         return page(
           rows.map((harness) => ({
             ...harnessView(harness),
-            automaticEligible:
-              harness.sourceId !== "openai-compatible" && !excluded.has(harness.id),
+            automaticEligible: automaticallyEligible(harness, excluded),
           })),
           (harnesses) => ({ kind: "harness", harnesses }),
         );
