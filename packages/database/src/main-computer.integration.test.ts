@@ -18,7 +18,13 @@ import {
   sealMainComputer,
   unsealMainComputer,
 } from "./main-computer-store.js";
-import { describeStore } from "./store.integration.test-support.js";
+import {
+  describeStore,
+  pendingEvent,
+  testContinuationIdentity,
+  testMessagingRunnerId,
+  testModelSelection,
+} from "./store.integration.test-support.js";
 import { settleSealedHomeWork } from "./deployment-adoption.js";
 import {
   readHomeDatabaseBytes,
@@ -321,6 +327,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       runningOccurrences: 0,
       dispatchedCommands: 0,
       openOperations: 0,
+      activeDeliveries: 0,
     });
     const settled = await database
       .selectFrom("runs")
@@ -329,6 +336,161 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       .executeTakeFirstOrThrow();
     expect(settled.status).toBe("failed");
     expect(settled.failure).toMatchObject({ code: "execution_termination_unproven" });
+  });
+
+  it("never finishes a task's delegation as failed when the seal could not confirm its Run stopped", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("main-computer-delegation");
+    const worker = await store.delegateThread({
+      accessMode: f.thread.accessMode,
+      createdBy: f.userId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harnessInstance.id,
+      idempotencyKey: "main-computer-delegation",
+      modelSelection: testModelSelection,
+      origin: { kind: "run", parentRunId: f.run.id, parentThreadId: f.thread.id },
+      task: [{ type: "text", text: "Send the report" }],
+      title: "Send the report",
+    });
+    await store.claimCommand(worker.command.id, "main-computer-delegation-dispatcher");
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: f.harnessInstance.id,
+      leaseTokenHash: "main-computer-delegation-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId: worker.run.id,
+      threadId: worker.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      event: pendingEvent({
+        environmentId: f.environmentId,
+        bindingGeneration: binding.bindingGeneration,
+        runId: worker.run.id,
+        threadId: worker.thread.id,
+        ordinal: 0,
+        type: "run.started",
+        data: { status: "running" },
+      }),
+    });
+    await ensureMainComputerRow(database);
+    await sealMainComputer(database, { transferId: "transfer-delegation", at: new Date() });
+    await settleSealedHomeWork(database, {
+      links: { threadUrl: (threadId) => `http://localhost/tasks/${threadId}` },
+      liveOperationIds: new Set(),
+    });
+    // The worker's Run ends as an unproven stop, holding its task, as a Runner lost mid-action.
+    const run = await database
+      .selectFrom("runs")
+      .select(["status", "failure"])
+      .where("id", "=", worker.run.id)
+      .executeTakeFirstOrThrow();
+    expect(run).toMatchObject({
+      status: "failed",
+      failure: { code: "execution_termination_unproven" },
+    });
+    const thread = await database
+      .selectFrom("threads")
+      .select("unconfirmedStopRunId")
+      .where("id", "=", worker.thread.id)
+      .executeTakeFirstOrThrow();
+    expect(thread.unconfirmedStopRunId).toBe(worker.run.id);
+    // Whoever reads the delegation never reads a definite failure: it may have finished.
+    const delegation = await database
+      .selectFrom("delegations")
+      .select(["status", "resultText", "finishedAt"])
+      .where("id", "=", worker.assignment.id)
+      .executeTakeFirstOrThrow();
+    expect(delegation).toEqual({ status: "open", resultText: null, finishedAt: null });
+  });
+
+  it("sends no chat reply and keeps no chat message once sealed, and settles a send it cannot confirm as unknown", async ({
+    storeFixture,
+  }) => {
+    const { database, insertChannelDelivery } = storeFixture;
+    const { channels, configured, conversationId } =
+      await storeFixture.createChannelDeliveryFixture("main-computer-chat");
+    const status = async (id: string) =>
+      (
+        await database
+          .selectFrom("bridgeDeliveries")
+          .select("status")
+          .where("id", "=", id as never)
+          .executeTakeFirstOrThrow()
+      ).status;
+    await ensureMainComputerRow(database);
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + hour),
+      renewedAt: new Date(),
+    });
+    const first = await insertChannelDelivery({
+      accountId: configured.account.id,
+      conversationId,
+      status: "pending",
+    });
+    // Claimed before the seal, about to start after it: it goes back to wait, unsent.
+    const claimed = (await channels.claimDelivery(testMessagingRunnerId))!;
+    expect(claimed.delivery.id).toBe(first);
+    expect((await readHomeWorkInFlight(database)).activeDeliveries).toBe(1);
+    await sealMainComputer(database, { transferId: "transfer-chat", at: new Date() });
+    await expect(
+      channels.startDeliveryAttempt(claimed.delivery.id, claimed.claimToken),
+    ).rejects.toMatchObject({ reason: homeWaitingReason });
+    expect(await status(first)).toBe("pending");
+    expect(await channels.claimDelivery(testMessagingRunnerId)).toBeNull();
+    expect((await readHomeWorkInFlight(database)).activeDeliveries).toBe(0);
+    // A message from the chat is not kept: the provider gives it to the next computer.
+    const ingressBefore = await database
+      .selectFrom("channelIngressEvents")
+      .select((eb) => eb.fn.countAll().as("count"))
+      .executeTakeFirstOrThrow();
+    await expect(
+      channels.commitIngress(configured.connection.id, {
+        accountExternalId: configured.account.externalAccountId,
+        actor: { displayName: "Tim", externalUserId: "U-OWNER" },
+        content: [{ text: "Hello", type: "text" }],
+        conversation: {
+          displayName: null,
+          externalConversationId: "D-main-computer-chat",
+          externalScopeId: "T-main-computer-chat",
+          externalThreadId: null,
+          type: "dm",
+        },
+        eventId: "evt-sealed",
+        occurredAt: new Date().toISOString(),
+        provider: "slack",
+        providerMessageId: "evt-sealed",
+        trigger: "direct-message",
+      }),
+    ).rejects.toMatchObject({ reason: homeWaitingReason, standing: "moving" });
+    expect(
+      await database
+        .selectFrom("channelIngressEvents")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .executeTakeFirstOrThrow(),
+    ).toEqual(ingressBefore);
+
+    // Unsealed, a send starts; sealed again while it is out, the seal waits for it, and one
+    // never confirmed settles as unknown, never sent again.
+    await unsealMainComputer(database, "transfer-chat");
+    const again = (await channels.claimDelivery(testMessagingRunnerId))!;
+    await channels.startDeliveryAttempt(again.delivery.id, again.claimToken);
+    await sealMainComputer(database, { transferId: "transfer-chat-2", at: new Date() });
+    expect((await readHomeWorkInFlight(database)).activeDeliveries).toBe(1);
+    await settleSealedHomeWork(database, {
+      links: { threadUrl: (threadId) => `http://localhost/tasks/${threadId}` },
+      liveOperationIds: new Set(),
+    });
+    expect(await status(first)).toBe("unknown");
+    expect((await readHomeWorkInFlight(database)).activeDeliveries).toBe(0);
+    await unsealMainComputer(database, "transfer-chat-2");
+    expect(await channels.claimDelivery(testMessagingRunnerId)).toBeNull();
   });
 
   it("moves only to another of this Opensteer's Macs, or another Cloud Computer", async ({

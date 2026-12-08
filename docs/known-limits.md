@@ -160,7 +160,19 @@
   command a Runner was sent, an automation firing, a chat message whose sending had started and an
   agent's direct effect all settle as unknown and never run again. A Run's unknown end is an
   unconfirmed stop: its task stays held until its computer proves the stop, even when someone had
-  stopped it before the move.
+  stopped it before the move. A delegated task whose Run ends this way stays open to whoever
+  delegated it, never failed: it may have finished.
+- **While Opensteer is moving, it changes only to take authority away.** Every other change (a
+  message, a rename, an approval, an agent's command) is refused with "Opensteer is moving to
+  {name}. Try again in a moment." Signing a device out, removing it, revoking an agent or turning
+  a switch off is applied and stops the move, which starts again from a new backup by itself when
+  it was the automatic move to a bought Cloud Computer, and otherwise waits for the person to start
+  it again. One made after the other computer already began adopting the backup reaches only the
+  old computer: do it again on the new one.
+- **Chats wait while Opensteer moves or is paused.** No reply leaves while Opensteer is moving or
+  can't reach the account; it is sent when Opensteer continues, or by the new computer. A message
+  sent to a chat during a move is left with the chat's provider, which hands it to the computer
+  Opensteer runs on next, for as long as that provider keeps an undelivered message.
 - **A move does not catch up schedules.** A run due before the archive was made does not fire on
   the new computer; the automation continues from its next time and says once what it skipped.
 - **Restoring a backup loses the work after it, and runs nothing twice.** The old computer kept

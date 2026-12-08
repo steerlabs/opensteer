@@ -1775,6 +1775,19 @@ export function commandFace(command: Command): number | undefined {
   return row.face ? row.face(command) : 0;
 }
 
+/**
+ * Whether a command may take authority away or remove something: the face its input shows is
+ * `narrow` or `destroy`, or, where only the stored state can tell, one of its faces is.
+ */
+export function commandMayNarrow(command: Command): boolean {
+  if (!Object.hasOwn(commandTable, command.type)) return false;
+  const row = commandRow(command.type) as CommandRow;
+  const at = commandFace(command);
+  return (at === undefined ? row.faces : [row.faces[at]!]).some(
+    (face) => face.class === "narrow" || face.class === "destroy",
+  );
+}
+
 /** The face's step for one caller: a connection lineage, a selected grant, or neither. */
 export function commandFaceStep(
   row: CommandRow,

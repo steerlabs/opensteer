@@ -433,7 +433,7 @@ async function settleInFlightWork(
     /**
      * Present when an archive is being adopted. Absent at a seal, where this Home is still alive
      * and may yet stay the main computer: nothing signs in again, no schedule is skipped, no
-     * service is retired, and a chat message this process is sending settles itself.
+     * service is retired.
      */
     readonly adoption?: DeploymentAdoptionInput;
   },
@@ -450,8 +450,9 @@ async function settleInFlightWork(
   // again: what was ended after the backup is not in it.
   if (restored && adoption) await signInAgainAfterRestore(database, step, adoption, now);
 
-  // Messages to chats, before anything below writes new ones.
-  if (adoption) await step((transaction) => settleChatDeliveries(transaction, input.kind, now));
+  // Messages to chats, before anything below writes new ones. At a seal too: a send whose runtime
+  // never answered the seal's drain may have left, and none is sent again by the next computer.
+  await step((transaction) => settleChatDeliveries(transaction, input.kind, now));
   // Messages from chats the old Home may have taken in after the backup.
   if (restored) await step((transaction) => settleChatIngress(transaction, now));
 

@@ -974,6 +974,37 @@ export function homeWorkHeld(): RawBuilder<boolean> {
       or held_home.lease_until <= statement_timestamp())`;
 }
 
+/**
+ * `homeWorkHeld`, read inside the transaction that claims work: the row is held shared so a seal
+ * waits for this claim to commit, and every claim after it sees the seal.
+ */
+export async function homeWorkHeldAtClaim(transaction: Kysely<DatabaseSchema>): Promise<boolean> {
+  await sql`select 1 from main_computer where singleton_key = 'primary' for share`.execute(
+    transaction,
+  );
+  const held = await sql<{ held: boolean }>`select ${homeWorkHeld()} as held`.execute(transaction);
+  return held.rows[0]?.held === true;
+}
+
+/**
+ * A message from a chat is refused before it is kept while this Home is sealed for a move or has
+ * moved: the provider, never told it arrived, gives it to the computer Opensteer runs on next.
+ * One kept while only the lease is out waits here, unclaimed, as other held work does. The row is
+ * held shared so a seal waits for the message being kept.
+ */
+export async function assertHomeTakesInMessages(
+  transaction: Kysely<DatabaseSchema>,
+): Promise<void> {
+  const row = await transaction
+    .selectFrom("mainComputer")
+    .select(["sealedAt", "supersededEpoch"])
+    .where("singletonKey", "=", "primary")
+    .forShare()
+    .executeTakeFirst();
+  if (row?.supersededEpoch != null) throw raisedBeforeEffect(new HomeWorkWaiting("moved"));
+  if (row?.sealedAt != null) throw raisedBeforeEffect(new HomeWorkWaiting("moving"));
+}
+
 /** Refuses, before any effect, work this Home may not start now (`homeWorkHeld`). */
 export async function assertHomeMayStartWork(database: Kysely<DatabaseSchema>): Promise<void> {
   const row = await readMainComputer(database);

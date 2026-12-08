@@ -156,6 +156,7 @@ import {
   acquireDeploymentAuthorityLease,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
+  readMainComputer,
   recordCloudComputerAutoMoveAudit,
   resolveMainComputerTarget,
   settleSealedHomeWork,
@@ -298,6 +299,7 @@ import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
 import { MainComputerSeal } from "../main-computer/seal.js";
+import { SealedHomeCommands } from "../main-computer/sealed-commands.js";
 import { BackupScheduler, FilePendingBackupStore, writeBackup } from "../main-computer/backups.js";
 import { MainComputerChange } from "../main-computer/main-computer-change.js";
 import { exportDeployment } from "../transfer/deployment-transfer.js";
@@ -4515,9 +4517,18 @@ export async function createHostRuntime(
     await commandRequestStore.recoverRunning();
     // A command that was acting outside the database when the Home stopped may have happened.
     await recoverCommandAttempts(store.database);
+    // The person's changes while sealed for a move: refused, or ending the move when they only
+    // take authority away. The seal waits for the ones already running.
+    const sealedHome = new SealedHomeCommands({
+      read: () => readMainComputer(database),
+      stopMove: async () => {
+        await mainComputerChange?.stopForNarrowing();
+      },
+    });
     const app = await createHostServer(
       {
         superseded: () => leaseKeeper?.superseded === true,
+        sealedHome,
         exportArchive: (output) =>
           exportDeployment(config, output, {
             quiesced: false,
@@ -4828,6 +4839,7 @@ export async function createHostRuntime(
     const mainComputerSeal = new MainComputerSeal({
       state: mainComputerState,
       inFlight: () => readHomeWorkInFlight(database),
+      commandsRunning: () => sealedHome.running(),
       stopWork: async () => {
         await watchService?.deploymentChanged().catch((error: unknown) => {
           app.log.warn({ err: error }, "Watch reconciliation failed during seal");

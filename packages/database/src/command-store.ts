@@ -7,7 +7,11 @@ import {
   wakeExecutionCommands,
 } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
-import { assertRequestOriginMayContinue, homeWorkHeld } from "./resource-access.js";
+import {
+  assertRequestOriginMayContinue,
+  homeWorkHeld,
+  homeWorkHeldAtClaim,
+} from "./resource-access.js";
 import { environmentAgentsOff } from "./device-store.js";
 import { failNodeStop } from "./node-control.js";
 import {
@@ -1761,15 +1765,8 @@ export async function claimCommand(
     if (!observed) return null;
     // This Home may not start work now: the work stays queued, held, not failed. The row is read
     // shared so a seal waits for this claim to commit, and every claim after it sees the seal.
-    if (homeHeldCommandTypes.includes(observed.type)) {
-      await sql`select 1 from main_computer where singleton_key = 'primary' for share`.execute(
-        transaction,
-      );
-      const held = await sql<{ held: boolean }>`select ${homeWorkHeld()} as held`.execute(
-        transaction,
-      );
-      if (held.rows[0]?.held) return null;
-    }
+    if (homeHeldCommandTypes.includes(observed.type) && (await homeWorkHeldAtClaim(transaction)))
+      return null;
     // Switched off since it was listed: the Run or automation program stays queued there, held,
     // not failed.
     if (
