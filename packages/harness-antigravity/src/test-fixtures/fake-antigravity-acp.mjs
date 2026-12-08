@@ -191,6 +191,47 @@ function prompt(id, params) {
     emitResult();
     return;
   }
+  if (scenario === "background-schedule-wake") {
+    if (promptCount === 1) {
+      update({
+        kind: "execute",
+        rawInput: { CommandLine: "python3 process_media.py" },
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "python3 process_media.py",
+        toolCallId: "cmd-bg-1",
+      });
+      update({
+        kind: "other",
+        rawInput: { DurationSeconds: 900, Prompt: "Check progress" },
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        title: "Running schedule",
+        toolCallId: "sched-1",
+      });
+      update({ sessionUpdate: "usage_update", size: 1_048_576, used: 12_000 });
+      emitChunk("Media wave is running; watching on a 15m timer.");
+      update({ sessionUpdate: "usage_update", size: 1_048_576, used: 12_400 });
+      setTimeout(() => {
+        update({
+          sessionUpdate: "tool_call_update",
+          status: "completed",
+          toolCallId: "sched-1",
+        });
+        update({
+          sessionUpdate: "tool_call_update",
+          status: "completed",
+          toolCallId: "cmd-bg-1",
+        });
+        emitChunk("Media wave finished cleanly.");
+        update({ sessionUpdate: "usage_update", size: 1_048_576, used: 13_100 });
+        emitResult();
+      }, 60);
+      return;
+    }
+    emitResult();
+    return;
+  }
 
   const failure =
     scenario === "unauthorized"

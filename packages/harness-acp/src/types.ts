@@ -166,6 +166,7 @@ export type AcpNormalizedUpdate = { readonly nodeKey?: string } & (
       readonly reasoningTokens?: number;
     }
   | { readonly kind: "compaction"; readonly compactionId?: string }
+  | { readonly kind: "reply-ended" }
   | { readonly kind: "plan" }
   | { readonly kind: "ignore" }
 );
@@ -224,6 +225,12 @@ export interface AcpNativeHooks {
    * call's first frame. Undefined falls back to the structured ACP fields.
    */
   toolIdentity?(call: AcpToolCall, context: HarnessSessionContext): ToolIdentity | undefined;
+  /**
+   * Whether an open root tool left running after a reply ends still holds the
+   * task's completion (true by default). Return false only for unawaited
+   * persistent commands such as a background daemon.
+   */
+  toolHoldsCompletion?(call: AcpToolCall): boolean;
   /** Also interprets a settled prompt result when `error` is undefined. */
   classifyError(error: unknown, context: AcpErrorContext): OpensteerError;
   /** Holds a short assistant-only prefix until the prompt result can validate it. */
