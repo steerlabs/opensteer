@@ -16,11 +16,16 @@ invariant in [AGENTS.md](../AGENTS.md) still holds.
 2. **Escape hatches instead of approvals.** Reset, safe mode, rollback, revoke and Disconnect are
    always available to the person. Nothing has to be approved up front.
 3. **The UI is source code, not configuration.** There are no theme files, CSS hooks or bindable
-   slots. To change the UI, an agent changes its source and publishes a build.
-4. **The UI is the person's hands.** It holds the person's session, so publishing one needs
+   slots. To change the web UI, an agent changes its source and publishes a build. The phone's
+   frame is native and fixed: a phone interface places sections into it with a small layout and
+   brings its own web screens, which are code.
+4. **Plugins are data; the interface is looks.** A plugin brings tools (and may bring a page of
+   its own); the interface on each device calls them as the person and draws them. An interface
+   change is done when web and mobile are both published.
+5. **The UI is the person's hands.** It holds the person's session, so publishing one needs
    authority equal to the person's on the Home. It never gets powers the Home does not have
    (the Opensteer account, the desktop's device setup, passwords, data reset).
-5. **The UI gets outside data through plugins.** It is served with the Home's CSP
+6. **The UI gets outside data through plugins.** It is served with the Home's CSP
    (`connect-src 'self' ws: wss:`, `frame-src 'self' https: http://*.localhost:*`), which does not
    keep it from reaching other hosts over WebSockets, frames or navigation. Plugins are the way
    outside data is meant to reach it: they hold their own grant and their own network.
@@ -31,10 +36,11 @@ invariant in [AGENTS.md](../AGENTS.md) still holds.
 
 The Home reports the exact commit it was built from (`sourceRevision`, the release's
 `OPENSTEER_SOURCE_REVISION`; in development, the checkout's `HEAD`) and its `hostApiVersion`.
-The repository is public. An agent customizes the UI by cloning
+The repository is public. An agent customizes the web UI by cloning
 `https://github.com/steerlabs/opensteer` at that commit into Agent home (for example
-`<Agent home>/ui/opensteer`, branch `custom` for web and `custom-mobile` for mobile), editing
-`apps/web` or `apps/mobile`, building with the repository's own build, and publishing the output.
+`<Agent home>/ui/opensteer`, branch `custom`), editing `apps/web`, building with the repository's
+own build, and publishing the output. A phone interface is not built from this source (Mobile,
+below).
 That build writes `opensteer-interface.json` at the root of its output
 (`scripts/interface-stamp.mjs`): the `interfaceEpoch` and `hostApiVersion` of the source tree, and
 the upstream revision it is based on, the merge base of `HEAD` and `refs/opensteer/upstream`, which
@@ -47,27 +53,28 @@ an update task finds the source: the Home records no source location.
 
 Three commands through the door, each admitted by `admitCommand`:
 
-- `ui.publish { platform: "web" | "mobile", path, activate?, runtimeVersions? }` stores a build from a folder in
-  Agent home on the Home's own computer (default `activate: true`). For mobile, supply
-  `runtimeVersions: { ios?, android? }` with at least one runtime version and publish an Expo
-  export whose `metadata.json` names the corresponding bundles. A folder without
+- `ui.publish { platform: "web" | "mobile", path, activate? }` stores a build from a folder in
+  Agent home on the Home's own computer (default `activate: true`). A web folder without
   `opensteer-interface.json` is refused (`bad_request`): build it with the repository's own build.
+  A mobile folder holds `layout.json` and, optionally, the interface's screens (Mobile, below);
+  it is validated as it is published, and each refusal says what to change.
 - `ui.activate { platform, buildId: string | null }` makes a stored build active; `null` returns to the
   stock UI. Rolling back is activating an earlier build.
-- `ui.update { platform }` starts an update of the active build (see Updates) and answers with
+- `ui.update { platform: "web" }` starts an update of the active web build (see Updates) and answers with
   its task (`taskId`). While an update of that build is still at work, it answers with that task.
   When the task cannot start yet, it refuses with why and the update starts by itself once it can.
 
 A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build,
-the kept builds, and the task updating the active build (`updateTaskId`, while that task is
-listed). Each build says whether it is served (`compatible`) and whether it was made from
+the kept builds, and the task updating the active web build (`updateTaskId`, while that task is
+listed); for mobile, the active `layout` the phone draws and `screens: true` when it brings
+screens. Each build says whether it is served (`compatible`) and whether it was made from
 another upstream revision than the Home's, or one it could not tell (`behind`). Agents read the same through `opensteer_state` with
 `area: "ui"`.
 Signed-in owner clients fetch the manifest at `/v1/ui/builds/:buildId/manifest` and individual
 files at `/v1/ui/builds/:buildId/files/*`.
 
-**What an interface can do:** it runs with the person's session, so publishing or activating one
-acts as the person. It can do anything the person can do in Opensteer: approve asks, create
+**What an interface can do:** it runs with the person's session (a phone interface's screens as
+the person, through their own bridge), so publishing or activating one acts as the person. It can do anything the person can do in Opensteer: approve asks, create
 connections and their tokens, and reach the network. That is why only a Run, or a connection with
 the whole Home at Full access, may publish or activate one without asking.
 
@@ -94,11 +101,12 @@ rolls back.
 **Storage:** builds are content-addressed blobs in the Home's data directory with one row per
 build (platform, files with sha256/size/content type, the interface epoch, `hostApiVersion` and
 upstream revision its `opensteer-interface.json` says it was made from, author, time; for mobile,
-its runtime version and per-platform launch asset). Builds published before the stamp keep what
+its layout and its screens, stored as a plugin's static pages are). Builds published before the stamp keep what
 was recorded for them: the first epoch, at the `hostApiVersion` of the Home that took them, from
 an unknown revision. The last ten builds per platform and the active one are kept.
 
-**Compatibility:** a build is served only while it was made from source of the Home's
+**Compatibility:** a mobile build is served while its layout's version is one the Home reads
+(`phoneLayoutVersions`), whatever Opensteer took it. A web build is served only while it was made from source of the Home's
 `interfaceEpoch` and its `hostApiVersion` is from `minimumHostApiVersion` to the Home's own
 `hostApiVersion` (all in `packages/deployment-authority/src/authority.ts`): a build from a later
 Opensteer than the Home is not served either. `minimumHostApiVersion` is the oldest apps the
@@ -111,27 +119,25 @@ interface updates are in the first epoch.
 
 ### Updates
 
-An ordinary Home update never changes a custom interface: the build stays served, and once the
+Only a web build is made from Opensteer's source, so only it has updates. An ordinary Home update
+never changes a custom interface: the build stays served, and once the
 Home's `sourceRevision` differs from the revision the build was made from (or that revision is
-unknown, or the Home's own is), Settings → Interface (web and mobile) says it was built for an
+unknown, or the Home's own is), Settings → Interface says it was built for an
 earlier Opensteer and offers **Update** (`ui.update`), as it does for a build no longer served.
 Agents
 see the same in `ui.get` and `opensteer_state`.
 
 The Home starts the update itself, asking no one first, when the active build needs one for a
-reason a rebuild fixes: a new interface epoch, `minimumHostApiVersion` past the build, or, for
-each OS the active mobile build was made for, phones of that OS that most recently reported
-another runtime version (the app was updated from the store). It reads this from state alone, at
-startup, when a phone reports its runtime, and when a build is activated. Each cause starts at
-most one update per platform (`ui_updates`, one row per platform and cause): a Home restart, or
-the person stopping or marking the task Done, never starts it again; a new cause (a later epoch or
-minimum, another runtime) starts a new one. Nothing starts while the stock interface is active.
+reason a rebuild fixes: a new interface epoch, or `minimumHostApiVersion` past the build. It reads
+this from state alone, at startup and when a build is activated. Each cause starts at most one
+update (`ui_updates`, one row per cause): a Home restart, or the person stopping or marking the
+task Done, never starts it again; a new cause (a later epoch or minimum) starts a new one. Nothing starts while the stock interface is active.
 
 An update is an ordinary task of the person's on the Home's computer, in Agent home, with the
 access mode and model their new tasks get. Its first message is the Home's own (a platform
 message): why it started, the build and Home facts, and the steps in "Updating" of the customize
-guides: find the source (`<Agent home>/ui/opensteer`, branch `custom` or `custom-mobile`; if it is
-not there, look for it in Agent home), fetch the Home's `sourceRevision` and rebase, settle the
+guide: find the source (`<Agent home>/ui/opensteer`, branch `custom`; if it is not there, look
+for it in Agent home), fetch the Home's `sourceRevision` and rebase, settle the
 conflicts whose answer is clear, install, typecheck and build, then publish and activate, from
 the task or a task it delegates to. When it cannot finish (no source, a build that will not pass)
 or a choice is the person's (a conflict in a screen they customized), it asks them with
@@ -191,15 +197,48 @@ Access, computer use) are always stock.
 
 ### Mobile
 
-The mobile app adds `expo-updates`. The Home is the update server for its own mobile UI: it
-implements the Expo Updates protocol (v1) at an authenticated endpoint, serving a manifest for the
-active build when the app's `expo-runtime-version` and platform match the build, `noUpdateAvailable`
-when nothing newer applies, and the `rollBackToEmbedded` directive when the stock UI is active.
-The app points expo-updates at its attached Home with
-`setUpdateURLAndRequestHeadersOverride` and applies an update on next launch. The embedded stock
-UI is always in the binary, expo-updates rolls back a build that crashes on launch, and activating
-the stock UI from any other client reaches the phone on its next launch. A mobile UI can change
-JavaScript only: native modules are fixed by the installed app, which the runtime version pins.
+The phone's frame is native and the same for every Home: navigation and back swipe, the Home
+switcher and sign-in, tasks, the thread and composer, the live browser, Needs you and Settings. A
+phone interface (`packages/protocol/src/phone-layout.ts`) adds two things to it.
+
+**Sections.** `layout.json` names up to eight sidebar sections, drawn natively below Tasks. Each
+names a plugin's read tool, which returns rows (`id`, `title`, `subtitle?`, `status?`, `badge?`,
+`time?`, `open?`), and may name the screen a tapped row opens (`open: { screen: "/thread" }`, with
+the row's id as `?row=`). A row in a section without a screen opens its own plugin's page at a
+path, a task, or an `https` link. Rows are untrusted data, bounded by one schema
+(`PhoneLayoutRowsSchema`); a section that fails, or whose plugin is Off or gone, shows a quiet line
+of its own. The phone calls the tool as the person with `plugins.call { readOnly: true }`, which the
+Home refuses before it runs unless the tool is a read of a plugin that is on: a section needs no
+new permission and can change nothing. It reads a section once, again on the plugin's own data
+notice (`ctx.opensteer.changed()`, and after a reconnect, when one may have been missed), on pull
+to refresh, and every minute while the sidebar is in view, keeping the last rows meanwhile. With
+the standard interface there is nothing to read or draw. The Home screen stays native: a page in
+its place would have to share it with the composer and the task list, so a phone interface does
+not replace it.
+
+**Screens.** The rest of the folder is the interface's own web screens: static files with
+`index.html`, stored and bounded as a plugin's static pages are (500 files, 20 MiB). They are
+served by the plugin page gateway as a page of their own whose id is derived from the build
+(`phoneScreensAppId`): one-use ticket, the build's own origin and storage (shared with no plugin
+page and no other build), a sealed view cookie and bridge token, all bound to that id. Only the
+active build's screens are served: activating another build, the standard interface, or a
+Disconnect that reverts it ends the build's tickets, cookies, bridge tokens and open streams at
+once (`UiBuildService.onScreensRevoked`, the same revocation as a plugin's page). The phone opens
+a screen in the same `AppFrame` as any app, under a native header with back swipe; one that fails
+to load says so quietly, with the header's way back. A screen's bridge
+(`apps/host/src/ui/phone-screens-bridge.ts`) has only `plugins.call` as the person, with its
+result (`unknown` is never retried), and each plugin's data notices (`plugins.onChanged`); no
+storage, connection or Home tools. A screen can open another screen, a plugin's page at a path,
+a task, a link, or close itself. No credential is in the web view. A Home with no separate
+address for pages (a networked Home without an app host suffix) refuses screens at publish, and a
+row's page there says it can't open.
+
+**Several Homes.** Each Home's interface is read with `ui.get` through that Home's own client and
+again on its settings notice, so a change applies live; its sections show only while that Home
+is chosen, and every section and screen call goes through that Home. Screens of two Homes never
+share an origin. Settings → Interface on the phone shows what is active, or why the standard
+interface shows (a layout version the Home or the app does not read), and offers the standard
+interface.
 
 ## One plugin concept
 
@@ -241,7 +280,7 @@ connection, so reads are filtered by its grant and changes go through `dispatchC
 page SDK's typed methods use the same Home tools.
 
 **The UI can use plugins.** An owner session can call a plugin's tools (`plugins.call`) and embed
-its page. The page can use private storage and call its own plugin's tools (`window.opensteer.tools.call`)
+its page; a phone interface's sections and screens call them the same way. The page can use private storage and call its own plugin's tools (`window.opensteer.tools.call`)
 through that same owner path without a connection. Both give one result, a read and a write alike
 (`plugins.call` puts it in `result`, beside the `version` that answered): `{ status: "completed",
 value }` with the tool's value; `refused` (with its `code`) or `failed` with a `reason`; `unknown`

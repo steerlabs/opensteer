@@ -1,5 +1,23 @@
 # Customizing Opensteer
 
+A plugin is data: its tools (and it may bring a page of its own). The interface is looks: it
+calls plugins as the person. On the desktop and the web you edit `apps/web`; on the phone you add
+native sidebar sections and the interface's own web screens ([customize mobile](customize-mobile.md)).
+A change to the interface is done only when both are published: `opensteer_state` with
+`area: "ui"` lists `web` and `mobile`. Where one plugin brings both data and looks, its own page is
+the quickest; write screens to combine plugins or to give the interface its own looks.
+
+For example, to show T3 Code threads:
+
+1. A plugin with read tools `listThreads` (rows as the phone reads them: `id`, `title`,
+   `subtitle`, `status`, `time`) and `readThread({ id })`, calling `ctx.opensteer.changed()` when
+   threads change (the `plugins` skill's writing-a-plugin guide).
+2. Desktop: a sidebar block in `apps/web` calling `listThreads` with `callPluginTool`, and a thread
+   view calling `readThread`. Build and publish `web` (below).
+3. Phone: a "T3 Code" section reading `listThreads` that opens `/thread`, and a screen at
+   `/thread` calling `opensteer.plugins.call(plugin, "readThread", { id: row })`. Publish
+   `mobile`.
+
 ## Web interface
 
 1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision`.
@@ -33,7 +51,7 @@ The desktop app shows the Home's web interface, so it picks up the published web
 
 ### Updating
 
-A Home update leaves the published build as it is; `opensteer_state` shows it `behind` (made from
+A phone interface has no update: it is not built from Opensteer's source. A Home update leaves the published build as it is; `opensteer_state` shows it `behind` (made from
 an earlier source revision than the Home's). When a release stops serving it, the Home starts a
 task to update it; the person can also start one with Update in Settings, or you with
 `ui.update`. In an update task:
@@ -53,14 +71,12 @@ When you cannot finish (you cannot find the source, or the build does not pass) 
 person's (a conflict in a screen they customized), ask them with `ask_person` instead of guessing
 or stopping: it reaches them in Needs you. Until you publish, they keep what they have.
 
-A custom interface can use plugins: call a plugin's declared tools with the `plugins.call` RPC
+The web interface uses plugins: call a plugin's declared tools with the `plugins.call` RPC
 (`callPluginTool` in `packages/client`) and embed a plugin's page with `plugins.page.view`, which
 returns the page's path for an iframe. Both act as the signed-in person. A call answers
 `{ version, result }`: `result.status` is `completed` with the tool's `value`, or `refused`,
 `failed`, `unknown` (it may have taken effect: read before trying again) or `pending` with a
 `reason` (a refusal's `code` too).
-
-To build and publish your own phone interface, read [customize mobile](customize-mobile.md).
 
 ## Settings (`<Agent home>/settings.json`)
 

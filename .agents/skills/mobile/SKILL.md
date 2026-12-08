@@ -26,7 +26,7 @@ Script and VM options live in `--help`: `pnpm test:vm -- --help` (including `--m
 - Android push requires `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE=/abs/google-services.json` from the
   Account's Firebase FCM project at prebuild (never commit).
 - Native H.264 viewing requires a binary declaring `binaryPresentationVersion`; older binaries keep
-  the placeholder after OTA updates.
+  the placeholder.
 
 ## Signed iPhone beta and App Store Connect release
 

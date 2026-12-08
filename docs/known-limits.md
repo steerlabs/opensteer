@@ -95,38 +95,14 @@
 - **An away Run's files are on its computer.** What it writes stays in that computer's
   workspace folder unless the agent copies it to Agent home over `ssh`. Saved logins and cards
   stay in the browser of the Home's own Mac.
-- **A phone leaves a custom interface one launch after it hears.** The app asks the Home natively
-  at each launch without waiting for it, and what the Home says (the standard interface, or that
-  it no longer knows this phone) applies from the next launch; that launch first waits for one
-  answer from the Home. Choosing the standard interface in the phone's Settings opens it at once.
-  A phone that can no longer reach the Home it got a build from keeps that build until the person
-  signs out of that Home, removes it or switches to another Home there. If the build no longer
-  offers those, delete and reinstall Opensteer on an iPhone, or clear its storage on Android
-  (Settings → Apps → Opensteer → Storage → Clear storage). Both also sign the phone out.
-- **A custom mobile interface runs as the whole app.** Its JavaScript can use every sign-in the
-  phone holds, including other Homes'. Switching to another Home reopens the standard interface
-  before that Home is opened (should the reload not come, it stays unopened, shown as offline,
-  until Opensteer is reopened), but a build written to skip that step keeps running. Keep the standard interface on a phone
-  signed in to Homes that must stay apart.
-- **Choosing the standard interface on the phone may need a reopen.** Settings opens it at once by
-  reloading the app. After Opensteer was updated from the App Store or Play Store while a custom
-  interface was set, or while the launch's own check of the Home is still out (up to a minute),
-  the reload can fail or never come; Settings then says to reopen Opensteer, and the next launch
-  opens the standard interface.
-- **A mobile build reaches the phones of one app version per platform.** It is made for one
-  runtime version on iOS and one on Android; phones on any other version keep the standard
-  interface until their app is updated to it. The Home lists the last eight versions phones
-  reported per platform.
-- **An interface update finds its source by convention.** The Home records no source location:
-  an update task looks for the clone at `<Agent home>/ui/opensteer` (branch `custom` or
-  `custom-mobile`), then elsewhere in Agent home, and asks the person with `ask_person` when it
-  cannot find it. The Home reads the runtime of the phones of each OS that reported most recently,
-  so an older second phone that checks in last starts an update as a store update would; the
-  task's agent judges which runtime to build for.
-- **An app update can open a custom interface one launch late.** When an update from the store
-  keeps the runtime version but carries a newer standard interface than the active build,
-  expo-updates passes over the older build at that launch; the next launch waits for it to
-  download from the Home and opens it.
+- **A phone interface's screens run as the person.** They call any of the person's plugins'
+  tools as the person, writes included, through their own bridge; the person's credential never
+  reaches them. Publishing one is acting as the person, under the same rule as the web interface.
+- **A phone interface's screens need an address of their own.** A networked Home without an app
+  host suffix refuses them; its sections still show, and a row there opens a task or a link.
+- **A web interface update finds its source by convention.** The Home records no source location:
+  an update task looks for the clone at `<Agent home>/ui/opensteer` (branch `custom`), then
+  elsewhere in Agent home, and asks the person with `ask_person` when it cannot find it.
 - **An away Run may start with older instructions while the Home computer is offline.** The
   Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
   has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.
