@@ -1,0 +1,334 @@
+import { z } from "zod";
+import { OpencodeProtocolError } from "./failures.js";
+import { requestJson, type OpencodeHttpOptions } from "./http.js";
+import {
+  credential,
+  dictionary,
+  form,
+  historyPage,
+  inbox,
+  job,
+  modelInfo,
+  parseOpencode,
+  permissionRequest,
+  sessionInfo,
+  type HistoryMessage,
+  type ModelRef,
+} from "./protocol.js";
+import type { OpencodePermissionRule } from "./configuration.js";
+
+const data = <T extends z.ZodType>(value: T) =>
+  z.looseObject({ data: value }).transform((result): z.output<T> => result.data as z.output<T>);
+const success = z.undefined();
+const path = (id: string) => `/session/${encodeURIComponent(id)}`;
+const idString = z.looseObject({ id: z.string() });
+export const requestReplyTimeoutMs = 10_000;
+
+export interface Prompt {
+  readonly id: string;
+  readonly text: string;
+  readonly files?: readonly { readonly uri: string; readonly name?: string }[];
+  readonly delivery?: "steer" | "queue";
+}
+export type OpencodeFormAnswer = string | string[] | number | boolean;
+type Query = Record<string, string | number | boolean | undefined>;
+
+export class OpencodeApi {
+  private readonly connection: OpencodeHttpOptions;
+  readonly directory: string | undefined;
+  private readonly limits:
+    | {
+        readonly requestTimeoutMs?: number;
+        readonly maxResponseBytes?: number;
+      }
+    | undefined;
+
+  constructor(
+    connection: OpencodeHttpOptions,
+    directory?: string,
+    limits?: {
+      readonly requestTimeoutMs?: number;
+      readonly maxResponseBytes?: number;
+    },
+  ) {
+    this.connection = connection;
+    this.directory = directory;
+    this.limits = limits;
+  }
+
+  withSignal(signal: AbortSignal): OpencodeApi {
+    return new OpencodeApi(
+      {
+        ...this.connection,
+        signal: this.connection.signal ? AbortSignal.any([signal, this.connection.signal]) : signal,
+      },
+      this.directory,
+      this.limits,
+    );
+  }
+
+  async #call<T>(
+    method: string,
+    route: string,
+    schema: z.ZodType<T>,
+    body?: unknown,
+    query?: Query,
+    timeoutMs?: number,
+  ): Promise<T> {
+    const url = new URL(`/api${route}`, this.connection.baseUrl);
+    if (this.directory) url.searchParams.set("location[directory]", this.directory);
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    }
+    const response = await requestJson(this.connection, method, url.href, {
+      body,
+      timeoutMs: timeoutMs ?? this.limits?.requestTimeoutMs,
+      maxBytes: this.limits?.maxResponseBytes,
+    });
+    return parseOpencode(schema, response, `${method} ${route}`);
+  }
+
+  info() {
+    return this.#call("GET", "/info", z.looseObject({ version: z.string() }));
+  }
+  models() {
+    return this.#call("GET", "/model", data(z.array(modelInfo)));
+  }
+  defaultModel() {
+    return this.#call("GET", "/model/default", data(modelInfo.nullable()));
+  }
+  config() {
+    return this.#call(
+      "GET",
+      "/config",
+      z.array(
+        z.looseObject({
+          type: z.string(),
+          path: z.string().optional(),
+          info: dictionary.optional(),
+        }),
+      ),
+    );
+  }
+  skills() {
+    return this.#call("GET", "/skill", data(z.array(dictionary)));
+  }
+  mcp() {
+    return this.#call(
+      "GET",
+      "/mcp",
+      data(
+        z.array(
+          z.looseObject({
+            name: z.string(),
+            status: z.looseObject({ status: z.string() }),
+          }),
+        ),
+      ),
+    );
+  }
+
+  credentials() {
+    return this.#call("GET", "/credential", data(z.array(credential)));
+  }
+  createCredential(integrationID: string, key: string) {
+    return this.#call("POST", "/credential", data(credential), {
+      integrationID,
+      value: { type: "key", key },
+    });
+  }
+  deleteCredential(id: string) {
+    return this.#call("DELETE", `/credential/${encodeURIComponent(id)}`, success);
+  }
+  activateCredential(id: string) {
+    return this.#call("POST", `/credential/${encodeURIComponent(id)}/activate`, success);
+  }
+
+  createSession(model: ModelRef, permissions: readonly OpencodePermissionRule[]) {
+    return this.#call("POST", "/session", data(sessionInfo), {
+      model,
+      permissions,
+      ...(this.directory ? { location: { directory: this.directory } } : {}),
+    });
+  }
+  session(id: string) {
+    return this.#call("GET", path(id), data(sessionInfo));
+  }
+  deleteSession(id: string) {
+    return this.#call("DELETE", path(id), success);
+  }
+  children(id: string) {
+    return this.#call("GET", "/session", data(z.array(sessionInfo)), undefined, { parentID: id });
+  }
+  updateSession(
+    id: string,
+    body: {
+      permissions?: readonly OpencodePermissionRule[];
+      title?: string;
+      archived?: boolean;
+      metadata?: Record<string, unknown>;
+    },
+  ) {
+    return this.#call("PATCH", path(id), success, body);
+  }
+  activeSessions() {
+    return this.#call(
+      "GET",
+      "/session/active",
+      data(z.record(z.string(), z.looseObject({ type: z.string() }))),
+    );
+  }
+  selectModel(id: string, model: ModelRef) {
+    return this.#call("POST", `${path(id)}/model`, success, { model });
+  }
+  prompt(id: string, input: Prompt) {
+    return this.#call(
+      "POST",
+      `${path(id)}/prompt`,
+      z.unknown(),
+      input,
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+  inbox(id: string) {
+    return this.#call("GET", `${path(id)}/inbox`, data(z.array(inbox)));
+  }
+  cancelInbox(id: string, item: string) {
+    return this.#call(
+      "DELETE",
+      `${path(id)}/inbox/${encodeURIComponent(item)}`,
+      success,
+      undefined,
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+  interrupt(id: string, resume?: boolean) {
+    return this.#call(
+      "POST",
+      `${path(id)}/interrupt`,
+      z.looseObject({ interrupted: z.boolean() }),
+      undefined,
+      { resume },
+      requestReplyTimeoutMs,
+    );
+  }
+  environment(id: string, variables: Readonly<Record<string, string>>) {
+    return this.#call("PUT", `${path(id)}/environment`, success, { variables });
+  }
+  instructions(id: string) {
+    return this.#call(
+      "GET",
+      `/experimental${path(id)}/instructions/entries`,
+      data(z.array(dictionary)),
+    );
+  }
+  setInstructions(id: string, key: string, value: string) {
+    return this.#call(
+      "PUT",
+      `/experimental${path(id)}/instructions/entries/${encodeURIComponent(key)}`,
+      success,
+      { value },
+    );
+  }
+  deleteInstructions(id: string, key: string) {
+    return this.#call(
+      "DELETE",
+      `/experimental${path(id)}/instructions/entries/${encodeURIComponent(key)}`,
+      success,
+    );
+  }
+
+  messages(id: string, cursor?: string, limit = 50) {
+    return this.#call("GET", `${path(id)}/message`, historyPage, undefined, {
+      limit,
+      ...(cursor === undefined ? { order: "desc" } : { cursor }),
+    });
+  }
+  async *paginateMessages(id: string): AsyncIterable<HistoryMessage> {
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const page = await this.messages(id, cursor);
+      yield* page.data;
+      cursor = page.cursor.next ?? undefined;
+      if (cursor && seen.has(cursor))
+        throw new OpencodeProtocolError("OpenCode returned a repeated history cursor");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+  }
+
+  permissions(id: string) {
+    return this.#call("GET", `${path(id)}/permission`, data(z.array(permissionRequest)));
+  }
+  replyPermission(
+    id: string,
+    request: string,
+    body: { decision: "once" | "reject"; message?: string },
+  ) {
+    return this.#call(
+      "POST",
+      `${path(id)}/permission/${encodeURIComponent(request)}/reply`,
+      success,
+      body,
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+  savedPermissions() {
+    return this.#call("GET", "/permission/saved", data(z.array(idString)));
+  }
+  deleteSavedPermission(id: string) {
+    return this.#call("DELETE", `/permission/saved/${encodeURIComponent(id)}`, success);
+  }
+  forms(id: string) {
+    return this.#call("GET", `${path(id)}/form`, data(z.array(form)));
+  }
+  replyForm(id: string, formId: string, answer: Record<string, OpencodeFormAnswer>) {
+    return this.#call(
+      "POST",
+      `${path(id)}/form/${encodeURIComponent(formId)}/reply`,
+      z.unknown(),
+      { answer },
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+  dismissForm(id: string, formId: string, message: string) {
+    return this.#call(
+      "DELETE",
+      `${path(id)}/form/${encodeURIComponent(formId)}`,
+      success,
+      undefined,
+      { message },
+      requestReplyTimeoutMs,
+    );
+  }
+  jobs(sessionID: string, kind?: string, descendants?: boolean) {
+    return this.#call("GET", "/experimental/job", data(z.array(job)), undefined, {
+      sessionID,
+      kind,
+      descendants,
+    });
+  }
+  cancelJob(id: string) {
+    return this.#call(
+      "POST",
+      `/experimental/job/${encodeURIComponent(id)}/cancel`,
+      success,
+      undefined,
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+
+  generateText(prompt: string, model?: ModelRef) {
+    return this.#call(
+      "POST",
+      "/experimental/generate/text",
+      data(z.looseObject({ text: z.string() })),
+      { prompt, model },
+    );
+  }
+}

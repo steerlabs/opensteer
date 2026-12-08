@@ -27,11 +27,13 @@ const artifactVersions: Record<ShippedHarnessKind, (executable: string) => Promi
     }
     return `codex-cli ${version.slice(0, -suffix.length)}`;
   },
-  opencode: (executable) =>
-    engineArtifactPackageVersion(
+  opencode: async (executable) => {
+    const version = await engineArtifactPackageVersion(
       executable,
-      /^opencode-(?:darwin|linux|windows)-(?:arm64|x64)(?:-musl)?$/u,
-    ),
+      /^@opencode\/cli-(?:darwin|linux|windows)-(?:arm64|x64)(?:-baseline)?(?:-musl)?$/u,
+    );
+    return `opencode v${version}`;
+  },
   pi: (executable) =>
     engineArtifactPackageVersion(executable, /^@earendil-works\/pi-coding-agent$/u),
 };

@@ -10,7 +10,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
 
 /*
- * OpenCode has no way to take a message mid-turn, so a steer restarts the Run:
+ * This fixture disables native steering to exercise the Run restart fallback:
  * the attempt it was steering is interrupted, and a new attempt in the same
  * Run and conversation starts with the message. Each journey drives the real
  * Host, Runner and OpenCode driver against a fake `opencode serve` whose held
@@ -68,12 +68,19 @@ integration("Run attempts", () => {
       },
       harnesses: () => {
         const registry = new HarnessRegistry();
-        registry.registerDriver(
-          new OpencodeHarnessDriver({
-            arguments: [fakeOpencodeServer, "--scenario=steer-restart", ...engineArguments],
-            executable: process.execPath,
-          }),
-        );
+        const driver = new OpencodeHarnessDriver({
+          arguments: [fakeOpencodeServer, "--scenario=steer-restart", ...engineArguments],
+          executable: process.execPath,
+        });
+        const create = driver.create.bind(driver);
+        Object.assign(driver, { capabilities: { ...driver.capabilities, steering: false } });
+        vi.spyOn(driver, "create").mockImplementation(async (context) => {
+          const adapter = await create(context);
+          return Object.assign(adapter, {
+            capabilities: { ...adapter.capabilities, steering: false },
+          });
+        });
+        registry.registerDriver(driver);
         return registry;
       },
       runTimeoutMs: 60_000,
@@ -445,7 +452,10 @@ function answeredWith(reply: string | null): string[] {
       .slice("Answered: ".length)
       .split(" | ")
       // Every Run opens with its thread context; the answer is about the messages.
-      .filter((input) => !input.startsWith("[Opensteer task context]"))
+      .filter(
+        (input) =>
+          !input.startsWith("[Opensteer task context]") && !input.startsWith("[Opensteer input]"),
+      )
       .map((input) => input.split("\n").at(-1) ?? "")
   );
 }

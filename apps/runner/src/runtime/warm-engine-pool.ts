@@ -45,10 +45,10 @@ const mebibyte = 1024 ** 2;
 const gibibyte = 1024 ** 3;
 
 /**
- * The memory one Run's engine may need, measured: OpenCode 1.18.32 writing a
- * 500-word essay on a 4 GB Cloud Computer (Nov 25) peaked at 0.98 to 1.06 GiB
- * of anonymous memory; this is that peak and half again. The other engines are
- * not measured yet.
+ * Memory allowance per Run. OpenCode 1.18.32 peaked at 0.98 to 1.06 GiB of
+ * anonymous memory while writing a 500-word essay on a 4 GB Cloud Computer
+ * (Nov 25). The 1.5 GiB allowance still uses that measurement. OpenCode 2.4.5
+ * and the other engines have yet to be measured on a Cloud Computer.
  */
 export const runMemoryAllowanceBytes = 1536 * mebibyte;
 

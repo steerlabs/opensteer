@@ -15,17 +15,7 @@ export const opencodeCompatibleProviderId = "opensteer";
 /**
  * Every source this engine can be pointed at, as one table.
  *
- * All of them are API keys. OpenCode's OAuth flows are unreachable from a
- * Runner in 1.18.31: `POST /provider/{id}/oauth/authorize` fails with an
- * internal TypeError for every provider, and `opencode auth login` is a TUI
- * that reads the key from raw keystrokes (opencode-facts §5). `github-copilot`
- * is therefore not offered at all — it has no key path — and `amazon-bedrock`
- * is not offered because it needs the machine's ambient AWS identity while
- * every OpenCode account here holds its own isolated home.
- *
- * Every source declares `quota: "none"`: OpenCode has no usage, quota, or
- * identity API of any kind (opencode-facts §5), so a usage bar would be
- * invented rather than reported.
+ * Opensteer supports isolated API-key profiles for these sources.
  */
 const keySourceDetail = "Opensteer signs OpenCode in with an API key.";
 
