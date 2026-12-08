@@ -11,6 +11,7 @@ import {
 import {
   PersonalRemoteAccessStatusSchema,
   type ConfigurePersonalRemoteAccessRequest,
+  type DeviceInitialAccess,
   type RunnerModuleName,
 } from "@opensteer/protocol";
 import type { MachineAccessHost } from "./machine-access.test-support.js";
@@ -61,12 +62,21 @@ export async function ownerSignedInMomentsAgo(
     .execute();
 }
 
+/**
+ * A computer the person adds for their agents, as setup leaves it: "Let agents use" on, with
+ * Browser, Apps and tasks allowed and Files off. A new device starts off; setup is where the
+ * person turns it on.
+ */
+const addedForAgents: DeviceInitialAccess = { use: true, browser: true, apps: true, files: false };
+
 export async function enrollmentToken(
   host: Pick<MachineAccessHost, "api"> & Partial<Pick<MachineAccessHost, "store" | "ownerId">>,
   input: {
     readonly allowedModules: readonly RunnerModuleName[];
     readonly idempotencyKey: string;
     readonly name: string;
+    /** What the person turns on while adding it; omitted: `addedForAgents`. */
+    readonly access?: DeviceInitialAccess;
   },
 ) {
   if (host.store && host.ownerId)
@@ -74,6 +84,7 @@ export async function enrollmentToken(
   const response = await host.api["commands.dispatch"]({
     type: "runner.enrollment.createLocal",
     ...input,
+    access: input.access ?? addedForAgents,
     allowedModules: [...input.allowedModules],
   });
   if (!response.ok) throw new Error(response.error.message);

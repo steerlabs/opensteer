@@ -621,7 +621,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       .execute();
     const off = await agentPluginCall(agent, world.macPath());
     expect(JSON.stringify(off.raw)).toContain(
-      "Apps access is off on Studio Mac. The person can turn it on in Opensteer.",
+      "Screen & apps access is off on Studio Mac. The person can turn it on in Opensteer.",
     );
     expect(JSON.stringify(off.raw)).not.toContain("computer_access_request");
     // Discover says the same reason, word for word, on the app, its tools and a tool by id.
@@ -1284,6 +1284,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       type: "runner.enrollment.createPhone",
       name: "Test iPhone",
       idempotencyKey: "iphone",
+      access: phoneSetUpForAgents,
     });
     expect(conflict.status).toBe(409);
     await mint(host, "android-first", null);
@@ -1294,6 +1295,7 @@ integration.sequential("iPhone integrations Host contract", () => {
           profile: "iphone",
           name: "Test iPhone",
           idempotencyKey: "android-first",
+          access: phoneSetUpForAgents,
         })
       ).status,
     ).toBe(409);
@@ -1984,6 +1986,11 @@ function answerSetup(
     decision,
   });
 }
+/**
+ * What phone setup sends: the person's app choices turn on "Let agents use" (a new phone starts
+ * off), with Screen & apps allowed.
+ */
+const phoneSetUpForAgents = { use: true, browser: true, apps: true, files: false } as const;
 async function mint(
   host: MachineAccessWireHost,
   idempotencyKey: string,
@@ -1996,6 +2003,7 @@ async function mint(
       type: "runner.enrollment.createPhone",
       idempotencyKey,
       name: "Test iPhone",
+      access: phoneSetUpForAgents,
       ...(profile ? { profile } : {}),
     },
     { headers: host.ownerHeaders },

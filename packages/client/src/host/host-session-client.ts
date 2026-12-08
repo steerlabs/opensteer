@@ -7,7 +7,7 @@ import {
 
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { deviceAccess, unsupportedVersionCloseCode } from "@opensteer/protocol";
+import { deviceAllowed, unsupportedVersionCloseCode } from "@opensteer/protocol";
 import type {
   PluginChange,
   PluginResourceCategory,
@@ -4228,11 +4228,14 @@ export class HttpHostClient {
       const existing = snapshot.machines.find(({ id }) => id === command.deviceId);
       const access = existing?.access;
       if (access?.revision === command.expectedRevision) {
-        const previous = deviceAccess(access.policy);
+        // As the Home stores it: a switch the change omits keeps its stored value.
+        const previous = deviceAllowed(access.policy);
         const policy = {
           ...command.policy,
+          use: command.policy.use ?? previous.use,
           browser: command.policy.browser ?? previous.browser,
           apps: command.policy.apps ?? previous.apps,
+          agents: command.policy.agents ?? previous.agents,
         };
         this.#update({
           ...snapshot,

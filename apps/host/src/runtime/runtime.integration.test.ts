@@ -88,6 +88,7 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { fetchWithExplicitHost } from "../access/session-exchange.test-support.js";
+import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 import {
   advanceExecutionClock,
   executionLeaseExpiresAt,
@@ -2051,6 +2052,11 @@ integration("Host vertical slice", () => {
     await initializeOwnerSession(origin);
 
     accountCaller = await attachHostingComputer(runtime, config, ownerSessionHeaders!, true);
+    // Adding a computer needs the person present; the person signs in to add it.
+    await ownerSignedInMomentsAgo({
+      store: runtime.store,
+      ownerId: await administratorId(runtime.store),
+    });
     const enrollment = await testRpcData(
       origin,
       "commands.dispatch",

@@ -50,7 +50,7 @@ import type { DeviceDriverManagementPort } from "./administration/device-driver-
 import { consumeAnonymousRateLimit } from "./identity/anonymous-rate-limit.js";
 import { installClientAddress, installTrustedProxy } from "./identity/anonymous-client-address.js";
 import { registerManagedHomeClaimRoute } from "./identity/managed-home-claim.js";
-import { deviceAccess } from "@opensteer/protocol";
+import { deviceAccess, deviceAllowed, type MachineAccessPolicy } from "@opensteer/protocol";
 import {
   deviceMembershipTurn,
   removeSignedDevice,
@@ -649,6 +649,22 @@ function installSupersededGate(app: FastifyInstance, superseded: (() => boolean)
 }
 
 /** The routes this Host server registered: none if it was not made by `createHostServer`. */
+/**
+ * A device's policy as the person's own client reads it: every switch as stored, an omitted one
+ * as allowed. Not what agents may use now (`deviceAccess`): with "Let agents use" off, a switch
+ * the person turned on still reads on, and the client applies the master switch itself.
+ */
+function personDevicePolicy(policy: MachineAccessPolicy): MachineAccessPolicy {
+  const allowed = deviceAllowed(policy);
+  return {
+    ...policy,
+    use: allowed.use,
+    browser: allowed.browser,
+    apps: allowed.apps,
+    agents: allowed.agents,
+  };
+}
+
 export function registeredHostRoutes(
   app: FastifyInstance,
 ): readonly { readonly method: string; readonly url: string }[] {
@@ -1433,12 +1449,7 @@ export async function createHostServer(
             {
               activeSessions: stored.map((summary) => ({ ...summary, ...live.get(summary.id) })),
               ownerReachAvailable: ownership.get(runner.id)?.effectiveOwner !== null,
-              policy: {
-                ...runner.accessPolicy,
-                browser: deviceAccess(runner.accessPolicy).browser,
-                apps: deviceAccess(runner.accessPolicy).apps,
-                agents: deviceAccess(runner.accessPolicy).agents,
-              },
+              policy: personDevicePolicy(runner.accessPolicy),
               revision: runner.accessPolicyRevision,
             },
           ];
@@ -1592,12 +1603,7 @@ export async function createHostServer(
           access.set(device.id, {
             activeSessions: [],
             ownerReachAvailable: true,
-            policy: {
-              ...device.accessPolicy,
-              browser: deviceAccess(device.accessPolicy).browser,
-              apps: deviceAccess(device.accessPolicy).apps,
-              agents: deviceAccess(device.accessPolicy).agents,
-            },
+            policy: personDevicePolicy(device.accessPolicy),
             revision: device.accessPolicyRevision,
           });
         if (dependencies.computerViews)
