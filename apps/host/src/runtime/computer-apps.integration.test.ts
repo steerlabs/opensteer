@@ -16,6 +16,7 @@ import {
   type ComputerAppProvider,
 } from "@opensteer/runner";
 import { testRpcData } from "../server/test-host-api-request.js";
+import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 import {
   connectComputerAppMachine,
   integrationGateway,
@@ -190,6 +191,7 @@ integration("computer apps", () => {
     const otherOwnerSession = await additionalOwnerSession(host);
     expect(otherOwnerSession.cookie.length).toBeGreaterThan(0);
     expect(otherOwnerSession.cookie === host.ownerHeaders.cookie).toBe(false);
+    await ownerSignedInMomentsAgo(host);
     await respond(setup.id, otherOwnerSession);
     const enabled = {
       connection: await host.store.database
