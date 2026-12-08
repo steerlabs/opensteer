@@ -275,10 +275,12 @@ export async function resetMachineAccessDatabase(databaseUrl: string): Promise<v
     await database.destroy();
   }
 }
+/** The person's side of a Home; with `store` and `ownerId`, helpers can sign them in first. */
 export type MachineAccessOwner = Pick<
   MachineAccessHost,
   "api" | "hostPort" | "origin" | "ownerHeaders"
->;
+> &
+  Partial<Pick<MachineAccessHost, "store" | "ownerId">>;
 export interface PrimaryConnection {
   readonly bootId: RunnerBootId;
   readonly fence: RunnerConnectionFence;
@@ -1727,9 +1729,8 @@ export async function updateAccessPolicy(
     readonly runnerId: RunnerId;
   },
 ) {
-  const owned = host as Partial<Pick<MachineAccessHost, "store" | "ownerId">>;
-  if (owned.store && owned.ownerId)
-    await ownerSignedInMomentsAgo({ store: owned.store, ownerId: owned.ownerId });
+  if (host.store && host.ownerId)
+    await ownerSignedInMomentsAgo({ store: host.store, ownerId: host.ownerId });
   const result = await testRpcData(
     host.origin,
     "commands.dispatch",
