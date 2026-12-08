@@ -898,6 +898,7 @@ export const commandTable: CommandTable = {
     scope: "nameable",
     step: "none",
     faces: one("approve"),
+    presence: "if-the-change-needs-it",
     governsKinds: ["device-data"],
     governs: (c) => resource("device-data", c.input.connectionId),
   },

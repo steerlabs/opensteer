@@ -327,6 +327,7 @@ async function executeDeviceCommand(
         installationId: input.installationId,
         isDefault: input.isDefault,
         ownerUserId: session.user.id,
+        widens,
       });
       return { grant, type: command.type };
     }

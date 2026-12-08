@@ -194,6 +194,9 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // Adding a device asks in person (54 to 52): an agent never proves the person present.
     // Changing what agents may use on a device asks in person too (one fewer in each list): turning
     // something on needs the person present, and its handler decides that.
+    // Letting an agent do more (connecting or widening an agent, an app on a device, a plugin, a
+    // chat others can write in) asks in person as well: each already asked, by rule or for want
+    // of a handler, and now leaves these lists (72 and 51 to 69 and 46).
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

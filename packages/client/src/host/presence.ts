@@ -133,6 +133,7 @@ export function presenceReason(
       return "start a chat others can write in";
     case "integration.computer.setup.respond":
     case "integration.computer.setup.set":
+    case "integration.grant.create":
       return "let agents use an app";
     case "plugins.access.set":
       return "let agents do more with a plugin";

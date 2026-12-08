@@ -1,5 +1,5 @@
 import { assertPersonalOwner } from "./private-resource-owner.js";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { deviceApprovalWidened, OpensteerError, type UserId } from "@opensteer/core";
 import {
   IntegrationConnectionRequirementSchema,
   IntegrationGrantSchema,
@@ -22,6 +22,11 @@ export interface CreateIntegrationGrantInput {
   readonly installationId: IntegrationInstallationId;
   readonly isDefault: boolean;
   readonly ownerUserId: UserId;
+  /**
+   * The person's own edit asks "Confirm it's you" through this, under the grant's lock, only when
+   * the grant is new or its access goes up (`deviceApprovalWidened`).
+   */
+  readonly widens?: () => Promise<void>;
 }
 
 export function integrationGrantFromRow(row: Selectable<IntegrationGrantTable>): IntegrationGrant {
@@ -91,6 +96,8 @@ export async function writeIntegrationGrantInTransaction(
   }
   const now = new Date();
   const existing = await activeIntegrationGrantInTransaction(transaction, input);
+  if (input.widens && deviceApprovalWidened(existing?.access ?? null, input.access))
+    await input.widens();
   const row = existing
     ? await transaction
         .updateTable("integrationGrants")

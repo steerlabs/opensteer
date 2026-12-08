@@ -1362,6 +1362,50 @@ integration.sequential("PostgreSQL computer app connections", () => {
     ).resolves.toEqual({ deviceId: setup.runnerId, status: "revoked" });
   });
 
+  it("asks the person present for a new or raised grant, never for a lowered one", async ({
+    storeFixture,
+  }) => {
+    const { fixture, setApprovedComputerConnection, definition, platform } = storeFixture;
+    const setup = await fixture("grant-widens");
+    const connected = await setApprovedComputerConnection({
+      access: "read-write",
+      actorUserId: setup.ownerUserId,
+      createIfMissing: true,
+      definitionId: definition.id,
+      requestId: "computer-connect",
+      runnerId: setup.runnerId,
+      tools: setup.tools("read-write"),
+    });
+    const widens = vi.fn(async () => undefined);
+    const write = (access: "read" | "read-write", confirm = widens) =>
+      platform.createGrant({
+        access,
+        alias: "Messages",
+        connectionId: connected.connection.id,
+        createdBy: setup.ownerUserId,
+        installationId: setup.installationId,
+        isDefault: true,
+        ownerUserId: setup.ownerUserId,
+        widens: confirm,
+      });
+    await write("read");
+    expect(widens).toHaveBeenCalledTimes(1);
+    await write("read");
+    expect(widens).toHaveBeenCalledTimes(1);
+    await write("read-write");
+    expect(widens).toHaveBeenCalledTimes(2);
+    await write("read");
+    expect(widens).toHaveBeenCalledTimes(2);
+    // A refusal to confirm writes nothing.
+    const refuse = vi.fn(async () => {
+      throw new Error("Confirm it’s you to continue.");
+    });
+    await expect(write("read-write", refuse)).rejects.toThrow("Confirm");
+    expect(
+      (await platform.listGrants({ ownerUserId: setup.ownerUserId })).map(({ access }) => access),
+    ).toEqual(["read"]);
+  });
+
   it("rejects unavailable definitions and runners outside the effective owner", async ({
     storeFixture,
   }) => {
