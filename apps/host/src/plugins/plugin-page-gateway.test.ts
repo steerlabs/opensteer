@@ -7,6 +7,7 @@ import { duplexPair } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, expect, it, vi } from "vitest";
 import { createId, type DeploymentId } from "@opensteer/core";
+import { phoneScreensAppId } from "@opensteer/protocol";
 import { desktopHomeUiOrigin } from "@opensteer/protocol/desktop";
 import { appOriginHeader, appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
@@ -619,6 +620,51 @@ it("opens a networked Home's apps at `https://<appkey>.<suffix>` on its canonica
     } finally {
       await f.close();
     }
+  }
+});
+
+it("opens a networked Home's pages and screens at the port its canonical origin names", async () => {
+  const ported = { canonical: "https://home.example.test:8443", suffix: "apps.example.test" };
+  const f = await fixture(ported);
+  try {
+    const screens = phoneScreensAppId("uib_44444444-4444-4444-8444-444444444444");
+    for (const id of [appId, screens]) {
+      const page = `${appOriginKey(id)}.${ported.suffix}:8443`;
+      const issued = f.gateway.entryUrl(
+        id,
+        session,
+        "light",
+        { host: "home.example.test:8443" },
+        "/x",
+      );
+      expect(issued).toMatch(
+        new RegExp(`^https://${page.replaceAll(".", "\\.")}/x\\?opensteer-ticket=[\\w-]{43}$`, "u"),
+      );
+      // The Home at another port, or at none, is another origin: it is handed no page.
+      for (const host of ["home.example.test", "home.example.test:443", "home.example.test:9443"])
+        expect(f.gateway.entryUrl(id, session, "light", { host }, "/x")).toBeUndefined();
+      const url = new URL(issued!);
+      const entered = await f.inject(url.pathname + url.search, undefined, { host: page });
+      expect(entered.statusCode).toBe(303);
+      expect(entered.headers.location).toBe("/x");
+      expect(entered.headers["content-security-policy"]).toBe(
+        `frame-ancestors ${ported.canonical} app://opensteer ${homeUiOrigin}`,
+      );
+      const cookie = cookieOf(entered);
+      // A request from the page itself names its own origin, port and all.
+      const loaded = await f.inject("/x", cookie, {
+        host: page,
+        origin: `https://${page}`,
+        "sec-fetch-site": "same-origin",
+      });
+      expect(loaded.statusCode).toBe(200);
+      expect(f.seen.at(-1)?.path).toBe("/x");
+      // The same name at HTTPS's default port is not the page: no app answers there.
+      for (const host of [`${appOriginKey(id)}.${ported.suffix}`, `${page.slice(0, -5)}:443`])
+        expect((await f.inject("/x", cookie, { host })).statusCode).toBe(404);
+    }
+  } finally {
+    await f.close();
   }
 });
 

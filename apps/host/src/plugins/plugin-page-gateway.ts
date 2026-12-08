@@ -323,7 +323,7 @@ export class PluginPageGateway {
       // Only on the Home's own canonical surface, the one address a networked Home has.
       // The Home's own name, with HTTPS's default port or without it.
       if (host.toLowerCase().replace(/:443$/u, "") !== canonical.host) return undefined;
-      origin = `https://${appOriginKey(appId)}.${suffix}`;
+      origin = this.#networkedOrigin(appId, suffix);
     } else if (connect)
       origin = `https://${appOriginKey(appId)}-${connect[1]!.replaceAll("-", "")}.${connect[2]}`;
     else if (
@@ -577,11 +577,15 @@ export class PluginPageGateway {
     const suffix = this.#options.appHostSuffix;
     if (suffix !== undefined) {
       // The Host alone names the app; the Connect edge's header means nothing here.
-      const appId = appIdFromAppHost(headers.host ?? "", suffix);
+      const appId = appIdFromAppHost(
+        headers.host ?? "",
+        suffix,
+        new URL(this.#options.canonicalOrigin).port,
+      );
       if (appId === null) throw new NoAppAddress("No app has this address");
       return {
         appId,
-        origin: `https://${appOriginKey(appId)}.${suffix}`,
+        origin: this.#networkedOrigin(appId, suffix),
         parents: [new URL(this.#options.canonicalOrigin).origin, ...this.#desktopParents],
       };
     }
@@ -608,6 +612,14 @@ export class PluginPageGateway {
         parents.push(`http://${host}${url.port ? `:${url.port}` : ""}`);
     } else throw new Error("Invalid app authority");
     return { appId, origin, parents };
+  }
+  /**
+   * A networked Home's page origin: `https://<key>.<suffix>`, at the port the Home's own canonical
+   * origin names (none for 443): whatever puts the Home at that port puts its pages there too.
+   */
+  #networkedOrigin(appId: string, suffix: string): string {
+    const port = new URL(this.#options.canonicalOrigin).port;
+    return `https://${appOriginKey(appId)}.${suffix}${port && `:${port}`}`;
   }
   #safeAuthority(headers: IncomingHttpHeaders): AppOriginMode {
     try {

@@ -50,13 +50,14 @@ export class DesktopAppOriginPolicy {
     const app = parseUrl(value);
     const host = this.#host;
     if (!app || !host || !isAppOriginUrl(value) || app.username || app.password) return false;
-    // A networked Home's apps: exactly `https://<appkey>.<suffix>`, as the Home hands them out.
+    // A networked Home's apps: exactly `https://<appkey>.<suffix>` at the Home's own port, as the
+    // Home hands them out.
     const suffix = this.#appHostSuffix;
     if (suffix !== undefined)
       return (
         host.protocol === "https:" &&
         app.protocol === "https:" &&
-        !app.port &&
+        app.port === host.port &&
         !app.hostname.endsWith(".") &&
         appIdFromAppHost(app.hostname, suffix) !== null
       );
