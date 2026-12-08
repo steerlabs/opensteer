@@ -1455,6 +1455,7 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
     n: number,
     from: { access: "read" | "read-write"; blocked?: boolean; off?: boolean },
     into: "read" | "read-write",
+    phoneOff = false,
   ) => {
     // The iPhone's own row with a screen set up by an older Mac app (no identity) and approved.
     const phone = await iphoneApp(`Phone ${n}`);
@@ -1482,7 +1483,7 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
       .execute();
     // "Let agents use" with its Screen allowed is on for the phone, and for the screen-only row
     // unless the person turned it off there.
-    await switchOn(phone, true);
+    await switchOn(phone, !phoneOff);
     await switchOn(screenOnly.deviceId, !from.off);
     const readGrant = await screenAgent([phoneScreenGrant(fromApproval, screenOnly.deviceId)]);
     expect(await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(n))).toEqual({
@@ -1501,6 +1502,13 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
   // A blocked approval gave nothing; it never becomes a usable one.
   const blocked = await fold(4, { access: "read-write", blocked: true }, "read");
   expect(await blocked.readGrant()).toEqual({
+    grant: { scope: "selected", resources: [] },
+    grantRevision: 2,
+  });
+  // Nor when the phone's switch is off for now: turning it on again must not hand the agent a
+  // screen it was blocked from.
+  const blockedOntoOff = await fold(7, { access: "read-write", blocked: true }, "read", true);
+  expect(await blockedOntoOff.readGrant()).toEqual({
     grant: { scope: "selected", resources: [] },
     grantRevision: 2,
   });

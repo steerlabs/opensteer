@@ -102,6 +102,8 @@ describe("MainComputerLeaseKeeper", () => {
         deploymentId,
         hostInstanceId,
         epoch: 1,
+        // This start's own value, sent while it holds no generation.
+        leaseStart: expect.stringMatching(/^[0-9a-f-]{36}$/u),
         mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
       },
     ]);
@@ -111,6 +113,7 @@ describe("MainComputerLeaseKeeper", () => {
     await vi.advanceTimersByTimeAsync(hostLeaseRenewIntervalMilliseconds);
     // Renewed under the generation the Account issued for this start.
     expect(account.leases.map((request) => request.leaseGeneration)).toEqual([undefined, 1]);
+    expect(account.leases[1]?.leaseStart).toBeUndefined();
     lease.close();
   });
 

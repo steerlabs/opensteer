@@ -2407,22 +2407,10 @@ export class CloudComputerStore {
         transfer.claimerComputerId === id &&
         transfer.claimantHash !== null &&
         equalSecretDigests(digestSecret(transfer.claimantHash), digestSecret(expectedClaimantHash));
-      const confirmed =
-        (input.reason === "cancelled" && transfer.state === "cancelled") ||
-        (input.reason === "completed-elsewhere" &&
-          transfer.state === "completed" &&
-          !holdsCurrentClaim) ||
-        (input.reason === "claim-replaced" &&
-          ((transfer.state === "ready" && !holdsCurrentClaim) ||
-            (transfer.state === "completed" && !holdsCurrentClaim)));
-      if (!confirmed) {
-        throw new ControlPlaneError(
-          "conflict",
-          "This Cloud Computer's transfer state does not match the reported reason",
-        );
-      }
       // A late report for a transfer another has replaced (the source cancelled it and began a new
       // one for this computer, or a restore it could adopt is open): this computer still waits.
+      // Asked before the report itself is judged, so a report whose reason is out of date by now
+      // (the transfer it names was cancelled since) still sends the computer back to waiting.
       const open = await tx
         .selectFrom("deploymentTransfers")
         .select(["kind", "target"])
@@ -2440,13 +2428,25 @@ export class CloudComputerStore {
         })
       )
         return { recorded: true as const, waiting: true as const };
+      // What the transfer is now decides, not the reason the computer recorded when it stopped:
+      // it does not hold a cancelled transfer, nor one that is ready or completed under another
+      // claim. Only a computer that still holds the claim is refused.
+      const notHolding =
+        transfer.state === "cancelled" ||
+        ((transfer.state === "ready" || transfer.state === "completed") && !holdsCurrentClaim);
+      if (!notHolding) {
+        throw new ControlPlaneError(
+          "conflict",
+          "This Cloud Computer's transfer state does not match the reported reason",
+        );
+      }
       const now = this.#now();
       await tx
         .updateTable("cloudComputers")
         .set({
           adoptDeploymentId: null,
           claimError:
-            input.reason === "cancelled"
+            transfer.state === "cancelled"
               ? cloudComputerAdoptionCancelledError
               : cloudComputerAdoptionReplacedError,
           claimNextAt: null,

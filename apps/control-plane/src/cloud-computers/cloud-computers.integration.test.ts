@@ -4758,12 +4758,15 @@ integration("Cloud Computer Account service", () => {
             })
           ).statusCode,
         ).toBe(200);
-      const notHolding = (transferId: string) =>
+      const notHolding = (
+        transferId: string,
+        reason: "cancelled" | "claim-replaced" = "cancelled",
+      ) =>
         http({
           method: "POST",
           url: cloudComputerTransferNotHoldingPath(bought.id),
           headers: { authorization: oidcAuth },
-          payload: { transferId, reason: "cancelled" },
+          payload: { transferId, reason },
         });
 
       // The person took authority away: the source cancelled A and began B for the same computer.
@@ -4784,9 +4787,16 @@ integration("Cloud Computer Account service", () => {
         macHost.deploymentId,
       );
 
-      // Once no newer move is open, a report of the last one ends the wait as before.
+      // A report whose reason is out of date (it recorded "claim-replaced", and the transfer was
+      // cancelled since) is still sent back to waiting while a newer move is open, never refused.
+      const stale = await notHolding(first, "claim-replaced");
+      expect(stale.statusCode).toBe(200);
+      expect(stale.json()).toEqual({ recorded: true, waiting: true });
+
+      // Once no newer move is open, a report of the last one ends the wait as before, whatever
+      // reason it recorded: what the transfer is now decides.
       await cancel(second);
-      const final = await notHolding(second);
+      const final = await notHolding(second, "claim-replaced");
       expect(final.statusCode).toBe(200);
       expect(final.json()).toEqual({ recorded: true });
       expect((await cloud.show(bought.id, account.id)).adoptsDeploymentId).toBeUndefined();

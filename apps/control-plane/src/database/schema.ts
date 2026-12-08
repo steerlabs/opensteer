@@ -297,6 +297,8 @@ export interface DeploymentTable {
   mainComputerSignedOutAt: Generated<Date | null>;
   /** The newest lease generation its Host renewed or released with; null after an epoch flip. */
   mainComputerLeaseGeneration: Generated<number | null>;
+  /** The Host start that took that generation, so the same start asking twice is given it once. */
+  mainComputerLeaseStart: Generated<string | null>;
 }
 
 /** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */

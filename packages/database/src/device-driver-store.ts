@@ -7,6 +7,7 @@ import {
   type AgentGrant,
   type AuthSessionId,
   type DeviceId,
+  type ResourceAccessLevel,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
@@ -24,7 +25,7 @@ import { requestSettlementActor } from "./request-settlement.js";
 import { cancelPending } from "./request-cancellation.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
-import { deviceApprovalStanding } from "./resource-access.js";
+import { deviceApprovalInForce, deviceApprovalStanding } from "./resource-access.js";
 import {
   clearRemovedDeviceStopsInTransaction,
   revokeDeviceBrowserSourcesInTransaction,
@@ -271,15 +272,20 @@ async function foldScreenPhoneInTransaction(
   // phone's row only when that lets it do no more than it could on the folded row (a blocked or
   // paused approval, or a switch turned off, gave nothing); otherwise it is dropped and the agent
   // asks again. Both rows are locked by the caller; their policies were read before the fold.
+  // Two things must not rise: what the approval gives by its own terms (a blocked approval folded
+  // onto an active one would start working when the phone's switch is next turned on), and what
+  // it gives now under each row's switch.
   if (moved) {
-    const before = deviceApprovalStanding(moved, policies.get(input.from));
-    const after = deviceApprovalStanding(kept ?? moved, policies.get(input.into));
-    await moveScreenGrantsInTransaction(
-      transaction,
-      input,
-      moved.id,
-      after !== null && deviceApprovalWidened(before, after) ? null : (kept?.id ?? moved.id),
-    );
+    const target = kept ?? moved;
+    const rises = (before: ResourceAccessLevel | null, after: ResourceAccessLevel | null) =>
+      after !== null && deviceApprovalWidened(before, after);
+    const wider =
+      rises(deviceApprovalInForce(moved), deviceApprovalInForce(target)) ||
+      rises(
+        deviceApprovalStanding(moved, policies.get(input.from)),
+        deviceApprovalStanding(target, policies.get(input.into)),
+      );
+    await moveScreenGrantsInTransaction(transaction, input, moved.id, wider ? null : target.id);
   }
   const revoked = await revokeComputerConnectionsInTransaction(transaction, {
     deviceId: input.from,

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   hostLeaseClockMarginMilliseconds,
   hostLeaseLifetimeMilliseconds,
@@ -120,6 +121,11 @@ export class MainComputerLeaseKeeper {
   #renewing: Promise<void> | undefined;
   /** The generation the Account issued this process; null until its first renewal is granted. */
   #generation: number | null = null;
+  /**
+   * This start of the Host, sent while it holds no generation: the Account gives one start one
+   * generation, however many times its first renewal is asked or however late one arrives.
+   */
+  readonly #start = randomUUID();
   /**
    * Sign out released the lease, or a newer start of this Opensteer took it: this process never
    * renews again; a new start does.
@@ -247,7 +253,7 @@ export class MainComputerLeaseKeeper {
         deploymentId: this.#options.deploymentId,
         hostInstanceId: this.#options.hostInstanceId,
         epoch,
-        ...(generation === null ? {} : { leaseGeneration: generation }),
+        ...(generation === null ? { leaseStart: this.#start } : { leaseGeneration: generation }),
         mainComputer: { kind: this.#options.kind, name: name || "Main computer" },
       });
       if (this.#closed) return;

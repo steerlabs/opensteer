@@ -322,6 +322,45 @@ integration("main computer lease", () => {
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-lease-ended" });
   });
 
+  it("gives one start of the Host one generation, however often or late its first renewal arrives", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const start = "start-aaaaaaaaaaaaaaaa";
+    const fence = {
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      epoch: 1,
+    };
+    // Its first request timed out and was retried; the retry is answered first.
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseStart: start }),
+    ).resolves.toMatchObject({ status: "current", leaseGeneration: 1 });
+    // The first request arrives after it: the same start is given the same generation.
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseStart: start }),
+    ).resolves.toMatchObject({ status: "current", leaseGeneration: 1 });
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 }),
+    ).resolves.toMatchObject({ leaseGeneration: 1 });
+    // Another start of this Opensteer (a restart, or a copy of its disk) takes a new one.
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseStart: "start-bbbbbbbbbbbbbbbb" }),
+    ).resolves.toMatchObject({ leaseGeneration: 2 });
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-lease-ended" });
+    // Released by Sign out, that start's late first request does not undo the release.
+    await expect(
+      lease.release(bearer(credential), { ...fence, leaseGeneration: 2 }),
+    ).resolves.toEqual({ released: true });
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseStart: "start-bbbbbbbbbbbbbbbb" }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-signed-out" });
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseStart: "start-cccccccccccccccc" }),
+    ).resolves.toMatchObject({ leaseGeneration: 3 });
+  });
+
   it("refuses lease release for a stale instance, wrong Deployment, wrong epoch, or unknown credential", async () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);

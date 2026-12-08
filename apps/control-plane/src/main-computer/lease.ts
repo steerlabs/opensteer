@@ -122,6 +122,7 @@ export class MainComputerLeaseStore {
           "lifecycle",
           "mainComputerSignedOutAt",
           "mainComputerLeaseGeneration",
+          "mainComputerLeaseStart",
         ])
         .where("id", "=", current.id)
         .forNoKeyUpdate()
@@ -160,6 +161,19 @@ export class MainComputerLeaseStore {
             reason: "main-computer-signed-out",
           });
       }
+      // The start that already holds the current generation, asking again without one: its first
+      // answer was lost, or its first request arrived after its own retry. It is given that same
+      // generation, so a Host never loses its lease to its own late request; and one released by
+      // Sign out stays released, as a renewal of it does.
+      const sameStart =
+        request.leaseGeneration === undefined &&
+        request.leaseStart !== undefined &&
+        deployment.mainComputerLeaseGeneration !== null &&
+        request.leaseStart === deployment.mainComputerLeaseStart;
+      if (sameStart && deployment.mainComputerSignedOutAt !== null)
+        throw new ControlPlaneError("conflict", "This main computer signed out", {
+          reason: "main-computer-signed-out",
+        });
       const transfer = await this.#openTransfer(transaction, deployment.id, deployment.epoch);
       // An open restore means the lease already ran out and another computer may adopt now.
       if (transfer.restoreOpen)
@@ -175,9 +189,10 @@ export class MainComputerLeaseStore {
           mainComputerName: request.mainComputer.name,
           mainComputerSeenAt: now,
           mainComputerSignedOutAt: null,
-          ...(request.leaseGeneration === undefined
+          ...(request.leaseGeneration === undefined && !sameStart
             ? {
                 mainComputerLeaseGeneration: sql<number>`coalesce(main_computer_lease_generation, 0) + 1`,
+                mainComputerLeaseStart: request.leaseStart ?? null,
               }
             : {}),
         })

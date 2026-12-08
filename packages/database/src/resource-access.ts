@@ -1178,15 +1178,27 @@ export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): b
  * apps not on its Allowed list); otherwise the approval's own level.
  */
 export function deviceApprovalStanding(
-  approval: {
-    readonly status: string;
-    readonly computerBlockedAt: Date | null;
-    readonly computerAccess: ResourceAccessLevel | null;
-  },
+  approval: DeviceApprovalTerms,
   accessPolicy: unknown,
 ): ResourceAccessLevel | null {
+  return deviceSwitchAdmits(accessPolicy, "apps") ? deviceApprovalInForce(approval) : null;
+}
+
+interface DeviceApprovalTerms {
+  readonly status: string;
+  readonly computerBlockedAt: Date | null;
+  readonly computerAccess: ResourceAccessLevel | null;
+}
+
+/**
+ * The level one approval gives by its own terms, whatever its device's switch says now: nothing
+ * while it is paused, blocked or has no level. The switch can be turned back on without asking
+ * about each approval, so a grant must never come to name an approval that gives more by its own
+ * terms than the one it named.
+ */
+export function deviceApprovalInForce(approval: DeviceApprovalTerms): ResourceAccessLevel | null {
   if (approval.status !== "connected" || approval.computerBlockedAt !== null) return null;
-  return deviceSwitchAdmits(accessPolicy, "apps") ? approval.computerAccess : null;
+  return approval.computerAccess;
 }
 
 /**

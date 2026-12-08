@@ -40,6 +40,12 @@ export const HostLeaseRequestSchema = z.strictObject({
    * Account's current generation and not released.
    */
   leaseGeneration: z.number().int().min(1).max(2_147_483_647).optional(),
+  /**
+   * A value this Host process made when it started, sent while it holds no generation. The same
+   * start asking again (its first answer was lost, or its first request arrived after its own
+   * retry) is answered with the one generation that start was given, never a newer one.
+   */
+  leaseStart: z.string().min(16).max(64).optional(),
   /** The computer's own name as its owner sees it ("Tim's MacBook Pro"), for other devices. */
   mainComputer: z.strictObject({
     kind: MainComputerKindSchema,
