@@ -1060,6 +1060,9 @@ export class ComputerAppApprovalService {
     }
     if (!(await this.#computerApps.attached(input.deviceId, computerUseDefinitionId)))
       throw new ComputerUseError("offline", `${machine.name} is offline.`);
+    // The Mac answers whether an app is installed only while agents may use it: the device's own
+    // refusal is read before the app is resolved there (and again in `#decide`).
+    await this.#computerApps.requireAgentAccess(input.deviceId, undefined, computerUseDefinitionId);
     let resolved;
     try {
       resolved = await computerUse.resolveApp({
