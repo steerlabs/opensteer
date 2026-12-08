@@ -19,6 +19,10 @@ function version(source, name, { optional = false } = {}) {
  * are the only exceptions: scoped personal sync (65), removing the team server
  * (66), whose wire left every team declaration at once, and running tasks on
  * every computer (67), released before any app spoke 66.
+ *
+ * Stable 0.1.808 is the fourth: the Stable after it is promoted together with
+ * its phone app and asks people to update once. Until that Stable is tagged,
+ * main may move past 0.1.808; the tag puts this check back in force.
  */
 export function checkStableApi(root = process.cwd()) {
   const git = (...args) =>
@@ -54,9 +58,11 @@ export function checkStableApi(root = process.cwd()) {
   const teamRemovalCutover = personal?.minimum === 66 && version(current, "hostApiVersion") === 66;
   const everyComputerCutover =
     personal?.minimum === 67 && version(current, "hostApiVersion") === 67;
+  const replacedAtNextStable = tag === "desktop-v0.1.808";
   if (
     personal &&
     personal.minimum > personal.published &&
+    !replacedAtNextStable &&
     !scopedPersonalCutover &&
     !teamRemovalCutover &&
     !everyComputerCutover
