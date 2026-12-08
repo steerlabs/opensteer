@@ -42,8 +42,14 @@ import { usePaneGeometry } from "../ui/pane.js";
 import { appear, dim, exit } from "../ui/motion.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import Animated from "react-native-reanimated";
-import { browserFrameContentRect, browserCropCue } from "@opensteer/shared/browserPresentation";
-import { browserPictureFence, framePlacement, mobileBrowserPoint } from "./browser-frame.js";
+import { browserCropCue } from "@opensteer/shared/browserPresentation";
+import {
+  browserPictureFence,
+  framePlacement,
+  isBrowserPictureCropped,
+  mobileBrowserFrameContentRect,
+  mobileBrowserPoint,
+} from "./browser-frame.js";
 import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
 import { browserMediaPicture, mediaPictureStatus } from "./media-picture.js";
 import { MobileMediaSurface } from "./mobile-media-surface.js";
@@ -95,6 +101,8 @@ export interface BrowserStreamProps {
    * screen, so it scrolls the page by that much less at a larger zoom.
    */
   readonly zoom?: { readonly value: number };
+  /** The settled zoom level used to request enough pixels for the magnified picture. */
+  readonly zoomScale?: number;
   /** Bumped when the page refused a control: the stale picture's chip acknowledges it. */
   readonly stalePulse?: number;
 }
@@ -139,6 +147,7 @@ function BrowserStreamView({
   tabId,
   documentId,
   zoom,
+  zoomScale,
 }: BrowserStreamProps) {
   // Asking again takes the feed anew: a fresh subscription on both sockets.
   const [attempt, setAttempt] = useState(0);
@@ -236,6 +245,7 @@ function BrowserStreamView({
 
   // The frame the media surface shows, which input maps onto, and what the view rules make of it.
   const shownFrame = useMemo(() => browserMediaPicture(mediaState, tabId), [mediaState, tabId]);
+  const isCropped = isBrowserPictureCropped(shownFrame?.header);
   const showsStill =
     shownFrame === null && still !== null && ready && mediaState?.phase !== "protected";
   const picture = mediaPictureStatus(mediaState, showsStill);
@@ -416,12 +426,9 @@ function BrowserStreamView({
           if (!point || !source) return;
           current.onPointerDown?.();
           touchOrigin.current = { x, y };
-          const rect = browserFrameContentRect(
+          const rect = mobileBrowserFrameContentRect(
             { ...size.current, left: 0, top: 0 },
-            source.header.rasterWidth,
-            source.header.rasterHeight,
-            source.header.capture,
-            "center",
+            source.header,
           );
           touchGesture.start({
             point,
@@ -565,10 +572,11 @@ function BrowserStreamView({
           onState={onMediaState}
           style={styles.image}
           target={target}
-          upscale={shownFrame?.header.capture === undefined}
+          upscale={!isCropped}
+          zoomScale={zoomScale ?? 1}
         />
       </View>
-      {shownFrame?.header.capture ? (
+      {shownFrame && isCropped ? (
         <View
           pointerEvents="none"
           style={[styles.frame, framePlacement(stageSize, shownFrame.header)]}

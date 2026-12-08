@@ -50,6 +50,7 @@ const native = vi.hoisted(() => ({
     active: boolean;
     preserve?: boolean;
     upscale: boolean;
+    zoomScale: number;
     onMediaState?: ((event: { nativeEvent: NativeMediaStatePayload }) => void) | undefined;
   },
   /** How many native media surfaces have been made: a new one subscribes afresh. */
@@ -80,6 +81,7 @@ vi.mock("../computers/phone-display-native.js", async () => {
     active: boolean;
     preserve?: boolean;
     upscale: boolean;
+    zoomScale: number;
     onMediaState?: (event: { nativeEvent: NativeMediaStatePayload }) => void;
   }) => {
     // One native view per mount: a remount is a new subscription.
@@ -91,6 +93,7 @@ vi.mock("../computers/phone-display-native.js", async () => {
       active: props.active,
       ...(props.preserve !== undefined ? { preserve: props.preserve } : {}),
       upscale: props.upscale,
+      zoomScale: props.zoomScale,
       onMediaState: props.onMediaState,
     };
     return <div data-testid="phone-media-surface" aria-label={props.accessibilityLabel ?? ""} />;
@@ -569,8 +572,21 @@ describe("a browser tab drawn by the media link", () => {
     render("live");
     report();
     expect(native.surface?.upscale).toBe(true);
+    report({ captureRevision: 3 });
+    expect(native.surface?.upscale).toBe(true);
     report({ captureRevision: 3, cropWidth: 640, cropHeight: 480 });
     expect(native.surface?.upscale).toBe(false);
+  });
+
+  it("reports settled zoom to the same native surface and returns to 1×", () => {
+    const { render } = setup();
+    render("live");
+    expect(native.surface?.zoomScale).toBe(1);
+    render("live", true, { zoomScale: 3 });
+    expect(native.surface?.zoomScale).toBe(3);
+    render("live", true, { zoomScale: 1 });
+    expect(native.surface?.zoomScale).toBe(1);
+    expect(native.surfaces).toBe(1);
   });
 });
 
@@ -631,6 +647,42 @@ describe("touches on a media picture", () => {
     });
     expect(send.mock.calls).toEqual([
       [sessionId, { ...tapPoint, deltaX: 10, deltaY: 20, type: "input.wheel" }],
+    ]);
+  });
+
+  it("scales a drag on an uncropped Electron frame by its viewport and retains its capture revision", () => {
+    const { render, report, send } = setup();
+    native.layout = { width: 800, height: 600, x: 0, y: 0 };
+    render("live");
+    report({
+      viewportWidth: 320,
+      viewportHeight: 240,
+      captureWidth: 159,
+      captureHeight: 120,
+      captureRevision: 9,
+    });
+    const first = touch(100, 150);
+    const move = touch(80, 110, -20, -40);
+    act(() => {
+      native.gestures?.onPanResponderGrant?.(first.event, first.gesture);
+      native.gestures?.onPanResponderMove?.(move.event, move.gesture);
+      native.gestures?.onPanResponderRelease?.(move.event, move.gesture);
+    });
+    expect(send.mock.calls).toEqual([
+      [
+        sessionId,
+        {
+          ...tapPoint,
+          x: 0.125,
+          y: 0.25,
+          viewportWidth: 320,
+          viewportHeight: 240,
+          captureRevision: 9,
+          deltaX: 8,
+          deltaY: 16,
+          type: "input.wheel",
+        },
+      ],
     ]);
   });
 

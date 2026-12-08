@@ -300,6 +300,8 @@ export const BrowserSurfaceSchema = z.strictObject({
    * older Browser Runtime.
    */
   sizedByAgent: z.boolean().optional(),
+  /** Runtime → Host only. The viewer or native presentation following this page's size. */
+  sizeHolder: z.string().nullable().optional(),
   /**
    * The page's own document is loading: from its main frame starting a load
    * until it stops, as a browser's tab spinner shows. A frame inside the page
@@ -497,7 +499,7 @@ const BaselineBrowserClientMessageSchema = z
     }),
     /**
      * The person fits one page (tab) to their view: it takes this size and
-     * loses any size an agent set on it. Every other page keeps its size.
+     * loses any size an agent set on it. The viewer takes the page's size hold.
      */
     z.strictObject({
       ...browserBase,
@@ -511,7 +513,8 @@ const BaselineBrowserClientMessageSchema = z
      * takes it unless an agent set its own size there, and returns to it when
      * the agent clears that. A viewer sends it for what the person does on
      * their own screen — opening the page, choosing it, resizing the view —
-     * never because another screen changed something.
+     * never because another screen changed something. It updates the size only
+     * while this viewer holds it or the page has no holder yet.
      */
     z.strictObject({
       ...browserBase,
@@ -619,9 +622,10 @@ const BaselineBrowserClientMessageSchema = z
       ...browserBase,
       type: z.literal("input.cancel"),
       surfaceId: BrowserSurfaceIdSchema.optional(),
+      /** Host-only: the viewer left this surface, releasing its size hold there. */
+      releaseViewport: z.literal(true).optional(),
       /**
-       * The producer's viewer left for good, not just its stream. Sent only to a
-       * runtime with person fill 2, which ends that viewer's save offers.
+       * The producer's viewer left for good, releasing its size holds and save offers.
        */
       ended: z.literal(true).optional(),
     }),

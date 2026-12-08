@@ -63,6 +63,8 @@ export const BrowserTabRecordSchema = z.strictObject({
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),
   sizedByAgent: z.boolean(),
+  /** Runtime → Host only. */
+  sizeHolder: z.string().nullable().optional(),
   /**
    * The last wake opened this tab again at its address (ms since the epoch): its history, scroll
    * and page state are gone, and the person is told so once. Absent for a tab that came back as
@@ -89,5 +91,9 @@ export const BrowserViewerSurfaceSchema = BrowserTabRecordSchema.omit({
   order: true,
   openerId: true,
   creatorAttachmentId: true,
-}).extend({ favicon: BrowserFaviconSchema.nullable() });
+  sizeHolder: true,
+}).extend({
+  favicon: BrowserFaviconSchema.nullable(),
+  sizeOwner: z.enum(["none", "self", "other"]).optional(),
+});
 export type BrowserViewerSurface = z.infer<typeof BrowserViewerSurfaceSchema>;

@@ -6,6 +6,7 @@ export interface PresentedGeometry {
   readonly geometry: PageGeometry;
   /** The ledger's geometry revision: agent pointers and activity name the one they were measured in. */
   readonly geometryRevision: number;
+  readonly sizeHolder: string | null;
 }
 
 export type PresentedSurfaceEvent =
@@ -25,15 +26,22 @@ export interface PresentedSurface {
   readonly sessionId: BrowserSessionId;
   readonly surfaceId: BrowserSurfaceId;
   /** The size of the person's view of the page, with `viewport.follow` semantics. */
-  follow(size: PageSize | (() => PageSize | null)): Promise<void>;
+  follow(size: PageSize | (() => PageSize | null), holder?: string): Promise<void>;
+  /** Hands the native fallback hold to this page's admitted viewer. */
+  adoptViewportHolder(holder: string): void;
   /** The geometry applied now; null until the page's first geometry is applied. */
   geometry(): PresentedGeometry | null;
   onEvent(listener: (event: PresentedSurfaceEvent) => void): () => void;
-  release(): void;
+  release(localHolders?: Iterable<string>): void;
 }
 
 /** A Browser Runtime running in the presenting process. Holding a session proves locality only, never authority. */
 export interface NativePresentationSource {
   hasSession(sessionId: BrowserSessionId): boolean;
-  presentSurface(sessionId: BrowserSessionId, surfaceId: BrowserSurfaceId): PresentedSurface | null;
+  presentSurface(
+    sessionId: BrowserSessionId,
+    surfaceId: BrowserSurfaceId,
+    /** Fallback holder owned by this presentation and released with it. */
+    nativeHolder?: string,
+  ): PresentedSurface | null;
 }

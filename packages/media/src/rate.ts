@@ -2,9 +2,7 @@
  * Producer rate ladder (`MediaRatePlan` + `MediaUplinkRate`) and Host-side
  * BBR-style viewer link estimator (`MediaLinkEstimator`).
  *
- * Adapted directly from Opensteer's production Mac display rate control
- * (`MacVideoRate.swift` & `display-link-rate.ts`) so browser and display
- * streams share one proven congestion & sharpness policy.
+ * Browser and display streams share the same viewer-link congestion policy.
  */
 
 export const MEDIA_MIN_BITRATE_BPS = 150_000;
@@ -14,9 +12,23 @@ export const MEDIA_CEILING_BPP = 0.15;
 export const MEDIA_CADENCE_BPP = 0.05;
 export const MEDIA_CADENCES_FPS = [60, 30, 20, 15, 10] as const;
 
+const CLEAR_MS = 40;
+
 export interface RatePlan {
   readonly bitrateBps: number;
   readonly fps: number;
+}
+
+interface QueueObservation {
+  readonly observedAtMs: number;
+  readonly sinceMs: number;
+}
+
+function observeQueue(previous: QueueObservation | null, nowMs: number, excessMs: number) {
+  return {
+    observedAtMs: previous?.observedAtMs ?? nowMs,
+    sinceMs: Math.min(previous?.sinceMs ?? nowMs, nowMs - excessMs),
+  };
 }
 
 /**
@@ -26,12 +38,13 @@ export interface RatePlan {
 export class MediaUplinkRate {
   static readonly queueingThresholdMs = 250;
   static readonly reduceIntervalMs = 1_000;
-  static readonly recoverAfterMs = 8_000;
+  static readonly recoverAfterMs = 2_000;
   static readonly baselineWindowMs = 10_000;
 
   #estimate: number | null = null;
   #reducedAtMs = -Infinity;
   #healthySinceMs: number | null = null;
+  #queue: QueueObservation | null = null;
   readonly #delays: Array<{ readonly atMs: number; readonly delayMs: number }> = [];
 
   get estimate(): number | null {
@@ -42,15 +55,25 @@ export class MediaUplinkRate {
     while (this.#delays[0] && nowMs - this.#delays[0].atMs > MediaUplinkRate.baselineWindowMs) {
       this.#delays.shift();
     }
+    const previous = this.#delays.at(-1);
     this.#delays.push({ atMs: nowMs, delayMs });
     let baseline = delayMs;
     for (const sample of this.#delays) {
       if (sample.delayMs < baseline) baseline = sample.delayMs;
     }
 
-    if (delayMs - baseline >= MediaUplinkRate.queueingThresholdMs) {
+    const excess = delayMs - baseline;
+    if (excess >= MediaUplinkRate.queueingThresholdMs) {
       this.#healthySinceMs = null;
-      if (nowMs - this.#reducedAtMs < MediaUplinkRate.reduceIntervalMs) return false;
+      if (!previous || nowMs - delayMs - previous.atMs > Math.max(400, 2 * baseline))
+        this.#queue = null;
+      this.#queue = observeQueue(this.#queue, nowMs, excess);
+      if (
+        nowMs - delayMs <= this.#queue.observedAtMs ||
+        nowMs - this.#queue.sinceMs < Math.max(400, 2 * baseline) ||
+        nowMs - this.#reducedAtMs < MediaUplinkRate.reduceIntervalMs
+      )
+        return false;
       this.#reducedAtMs = nowMs;
       const base = Math.min(ceilingBps, this.#estimate ?? Number.MAX_SAFE_INTEGER);
       const next = Math.max(MEDIA_MIN_BITRATE_BPS, Math.floor(base * 0.75));
@@ -59,14 +82,19 @@ export class MediaUplinkRate {
       return true;
     }
 
+    this.#queue = null;
     if (this.#estimate === null) return false;
+    if (excess >= CLEAR_MS) {
+      this.#healthySinceMs = null;
+      return false;
+    }
     if (this.#healthySinceMs === null) {
       this.#healthySinceMs = nowMs;
       return false;
     }
     if (nowMs - this.#healthySinceMs < MediaUplinkRate.recoverAfterMs) return false;
     this.#healthySinceMs = nowMs;
-    const next = Math.floor(this.#estimate * 1.1);
+    const next = Math.floor(this.#estimate * 1.25);
     this.#estimate = next >= ceilingBps ? null : next;
     return true;
   }
@@ -75,6 +103,7 @@ export class MediaUplinkRate {
     this.#estimate = null;
     this.#reducedAtMs = -Infinity;
     this.#healthySinceMs = null;
+    this.#queue = null;
     this.#delays.length = 0;
   }
 }
@@ -157,10 +186,23 @@ export const defaultLinkEstimatorLimits: MediaLinkEstimatorLimits = {
 };
 
 const QUEUED_MS = 120;
-const CLEAR_MS = 40;
-const DRAIN_GAIN = 0.85;
-const BANDWIDTH_WINDOW_MS = 2_000;
+const LAN_INITIAL_BITRATE_BPS = 6_000_000;
+const BANDWIDTH_SAMPLES = 10;
 const BASE_RTT_WINDOW_MS = 10_000;
+const CEILING_RELAX_MS = 30_000;
+
+interface BandwidthSample {
+  readonly number: number;
+  readonly bytesPerMs: number;
+}
+
+function peakBandwidth(samples: readonly BandwidthSample[], after = 0): number | null {
+  let peak = 0;
+  for (const sample of samples) {
+    if (sample.number > after) peak = Math.max(peak, sample.bytesPerMs);
+  }
+  return peak || null;
+}
 
 /**
  * Host-side BBR-style bottleneck estimator shared across all streams carried
@@ -170,7 +212,8 @@ export class MediaLinkEstimator {
   capBps: number | null;
   readonly #limits: MediaLinkEstimatorLimits;
   #delivered = 0;
-  #deliveredAtMs: number | null = null;
+  #deliveredAtMs = 0;
+  #firstSentAtMs = 0;
   readonly #sent = new Map<
     string,
     {
@@ -178,37 +221,39 @@ export class MediaLinkEstimator {
       readonly epoch: number;
       readonly sequence: number;
       readonly delivered: number;
-      readonly deliveredAtMs: number | null;
+      readonly deliveredAtMs: number;
+      readonly firstSentAtMs: number;
       readonly atMs: number;
       readonly bytes: number;
-      readonly sendingBytesPerMs: number;
+      readonly appLimited: boolean;
     }
   >();
-  readonly #samples: Array<{ readonly atMs: number; readonly bytesPerMs: number }> = [];
+  // App-limited samples may add a higher peak without aging out a saturated measurement.
+  readonly #saturated: BandwidthSample[] = [];
+  readonly #appLimited: BandwidthSample[] = [];
+  #sampleNumber = 0;
   #latest: number | null = null;
   readonly #rtts: Array<{ readonly atMs: number; readonly ms: number }> = [];
   readonly #sends: Array<{ readonly atMs: number; readonly bytes: number }> = [];
-  #clearMs = 0;
+  #clearSinceMs: number | null = null;
   #lastAckMs: number | null = null;
-  #lastAckedSentAtMs: number | null = null;
   #decidedAtMs = -Infinity;
-  #beforeCut: number | null | undefined;
-  #backlogBeforeMs = -Infinity;
-  #queuedSinceMs: number | null = null;
+  #sampleCutAtMs = -Infinity;
+  #queue: (QueueObservation & { readonly confirmed: boolean }) | null = null;
+  #provenCeiling: { readonly bitrateBps: number; readonly atMs: number } | null = null;
 
   constructor(limits: MediaLinkEstimatorLimits = defaultLinkEstimatorLimits) {
     this.#limits = limits;
     this.capBps = limits.initialBitrateBps;
   }
 
-  bandwidthBytesPerMs(nowMs: number): number | null {
-    while (this.#samples[0] && nowMs - this.#samples[0].atMs > BANDWIDTH_WINDOW_MS) {
-      this.#samples.shift();
-    }
-    if (this.#samples.length === 0) return null;
-    let max = 0;
-    for (const s of this.#samples) if (s.bytesPerMs > max) max = s.bytesPerMs;
-    return max;
+  bandwidthBytesPerMs(): number | null {
+    return (
+      Math.max(
+        peakBandwidth(this.#saturated) ?? 0,
+        peakBandwidth(this.#appLimited, this.#sampleNumber - BANDWIDTH_SAMPLES) ?? 0,
+      ) || null
+    );
   }
 
   baseRttMs(nowMs: number): number {
@@ -222,13 +267,23 @@ export class MediaLinkEstimator {
   }
 
   creditBytes(nowMs: number, ceilingBytes: number): number {
-    const bw = this.bandwidthBytesPerMs(nowMs);
+    const bw = this.bandwidthBytesPerMs();
     if (bw === null) return Math.min(ceilingBytes, 128 * 1_024);
     const rate = Math.min(bw, 2 * (this.#latest ?? bw));
     return Math.min(ceilingBytes, Math.max(64 * 1_024, rate * (2 * this.baseRttMs(nowMs) + 100)));
   }
 
   sent(stream: number, sequence: number, bytes: number, nowMs: number, epoch = 0): void {
+    if (this.#sent.size === 0) {
+      this.#firstSentAtMs = nowMs;
+      this.#deliveredAtMs = nowMs;
+      if (
+        this.#lastAckMs !== null &&
+        nowMs - this.#lastAckMs > Math.max(400, 2 * this.baseRttMs(nowMs))
+      ) {
+        this.#queue = null;
+      }
+    }
     this.#sends.push({ atMs: nowMs, bytes });
     while (this.#sends[0] && nowMs - this.#sends[0].atMs > 1_000) this.#sends.shift();
     this.#sent.set(`${stream}:${epoch}:${sequence}`, {
@@ -237,15 +292,24 @@ export class MediaLinkEstimator {
       sequence,
       delivered: this.#delivered,
       deliveredAtMs: this.#deliveredAtMs,
+      firstSentAtMs: this.#firstSentAtMs,
       atMs: nowMs,
       bytes,
-      sendingBytesPerMs: this.#sendRateBps(nowMs) / 8_000,
+      appLimited: this.#sendRateBps(nowMs) < (this.capBps ?? this.#limits.maximumBitrateBps) * 0.75,
     });
   }
 
   roundTrip(ms: number, nowMs: number): void {
     if (ms >= 0 && Number.isFinite(ms)) {
       this.#rtts.push({ atMs: nowMs, ms });
+      if (
+        this.#decidedAtMs === -Infinity &&
+        this.#limits.initialBitrateBps === MEDIA_INITIAL_BITRATE_BPS &&
+        this.capBps === MEDIA_INITIAL_BITRATE_BPS &&
+        this.baseRttMs(nowMs) < 20
+      ) {
+        this.capBps = Math.min(LAN_INITIAL_BITRATE_BPS, this.#limits.maximumBitrateBps);
+      }
     }
   }
 
@@ -259,87 +323,133 @@ export class MediaLinkEstimator {
     const key = `${stream}:${epoch}:${sequence}`;
     const frame = this.#sent.get(key);
     if (!frame) return;
-    const delivered = this.#delivered;
     for (const [entryKey, entry] of this.#sent) {
       if (entry.stream !== stream) continue;
       if (entry.epoch > epoch || (entry.epoch === epoch && entry.sequence > sequence)) continue;
       this.#delivered += entry.bytes;
       this.#sent.delete(entryKey);
     }
-    const previous = this.#deliveredAtMs;
     this.#deliveredAtMs = nowMs;
-    const since = frame.deliveredAtMs ?? previous;
-    const base = frame.deliveredAtMs === null ? delivered : frame.delivered;
+    this.#firstSentAtMs = Math.max(this.#firstSentAtMs, frame.atMs);
+    const interval = Math.max(frame.atMs - frame.firstSentAtMs, nowMs - frame.deliveredAtMs);
     let sample: number | null = null;
-    if (since !== null && nowMs > since) {
-      sample = (this.#delivered - base) / (nowMs - since);
-      this.#samples.push({ atMs: nowMs, bytesPerMs: sample });
+    if (interval > 0 && this.#delivered > frame.delivered) {
+      sample = (this.#delivered - frame.delivered) / interval;
+      const samples = frame.appLimited ? this.#appLimited : this.#saturated;
+      samples.push({ number: ++this.#sampleNumber, bytesPerMs: sample });
+      if (samples.length > BANDWIDTH_SAMPLES) samples.shift();
       this.#latest = sample;
     }
     this.#rtts.push({ atMs: nowMs, ms: Math.max(0, nowMs - frame.atMs) });
-    const gap = this.#lastAckMs === null ? 0 : nowMs - this.#lastAckMs;
-    const sentGap = this.#lastAckedSentAtMs === null ? 0 : frame.atMs - this.#lastAckedSentAtMs;
     this.#lastAckMs = nowMs;
-    this.#lastAckedSentAtMs = frame.atMs;
-
-    if (this.#beforeCut !== undefined && gap < Math.min(5, sentGap / 4)) {
-      this.capBps = this.#beforeCut;
-      this.#beforeCut = undefined;
-      this.#backlogBeforeMs = nowMs;
-      return;
-    }
     const baseRtt = this.baseRttMs(nowMs);
     const queue = nowMs - frame.atMs - baseRtt;
-    if (queue > QUEUED_MS && frame.atMs >= this.#backlogBeforeMs) {
-      this.#clearMs = 0;
-      this.#queuedSinceMs ??= nowMs;
-      const persistent = nowMs - this.#queuedSinceMs >= Math.max(500, 3 * baseRtt);
-      if (sample !== null && persistent) this.#cut(nowMs, sample);
-      else if (sample !== null && sample < frame.sendingBytesPerMs * 0.9) {
-        this.#cut(nowMs, Math.max(sample, this.bandwidthBytesPerMs(nowMs) ?? sample));
+    if (queue > QUEUED_MS) {
+      this.#clearSinceMs = null;
+      if (this.#confirmQueue(nowMs, frame.atMs, baseRtt, queue)) {
+        this.#cut(nowMs, baseRtt, sample);
       }
-    } else if (queue < CLEAR_MS) {
-      this.#queuedSinceMs = null;
-      this.#beforeCut = undefined;
-      this.#clear(nowMs, gap);
+    } else {
+      this.#queue = null;
+      if (queue < CLEAR_MS) {
+        if (sample !== null && !frame.appLimited) {
+          const peak = peakBandwidth(this.#saturated) ?? sample;
+          this.#provenCeiling = { bitrateBps: peak * 8_000, atMs: nowMs };
+        }
+        this.#clear(nowMs, baseRtt, frame.appLimited);
+      } else this.#clearSinceMs = null;
     }
   }
 
   stalled(nowMs: number, oldestSentAtMs: number): void {
-    if (nowMs - oldestSentAtMs - this.baseRttMs(nowMs) <= QUEUED_MS) return;
-    this.#clearMs = 0;
-    this.#cut(nowMs, null);
+    const baseRtt = this.baseRttMs(nowMs);
+    const queue = nowMs - oldestSentAtMs - baseRtt;
+    if (queue <= QUEUED_MS) return;
+    this.#clearSinceMs = null;
+    if (queue < Math.max(400, 2 * baseRtt)) return;
+    // Pre-cut backlog draining after a measured cut should not trigger extra blind cuts
+    // while ACKs are still arriving.
+    if (
+      oldestSentAtMs <= this.#sampleCutAtMs &&
+      nowMs - (this.#lastAckMs ?? this.#sampleCutAtMs) < Math.max(2_000, 4 * baseRtt)
+    )
+      return;
+    if (!this.#queue?.confirmed) {
+      this.#queue = { ...observeQueue(this.#queue, nowMs, queue), confirmed: true };
+    }
+    this.#cut(nowMs, baseRtt, null);
+  }
+
+  #confirmQueue(nowMs: number, sentAtMs: number, baseRtt: number, excessMs: number): boolean {
+    if (this.#queue?.confirmed) return true;
+    const observation = observeQueue(this.#queue, nowMs, excessMs);
+    // An ACK burst for frames sent before the first observation cannot confirm a queue.
+    const confirmed =
+      sentAtMs > observation.observedAtMs &&
+      nowMs - observation.sinceMs >= Math.max(400, 2 * baseRtt);
+    this.#queue = { ...observation, confirmed };
+    return confirmed;
   }
 
   #sendRateBps(nowMs: number): number {
     const span = Math.min(1_000, Math.max(250, 4 * this.baseRttMs(nowMs)));
     let bytes = 0;
-    for (const s of this.#sends) if (nowMs - s.atMs <= span) bytes += s.bytes;
-    return (bytes * 8_000) / span;
+    let count = 0;
+    for (const s of this.#sends) {
+      if (nowMs - s.atMs > span) continue;
+      bytes += s.bytes;
+      count += 1;
+    }
+    return count > 1 ? (bytes * 8_000) / span : 0;
   }
 
-  #cut(nowMs: number, deliveringBytesPerMs: number | null): void {
-    if (nowMs - this.#decidedAtMs < Math.max(200, this.baseRttMs(nowMs))) return;
-    const rate = deliveringBytesPerMs ?? this.bandwidthBytesPerMs(nowMs);
-    if (rate === null) return;
-    const target = Math.max(MEDIA_MIN_BITRATE_BPS, Math.floor(rate * 8_000 * DRAIN_GAIN));
-    if (target >= (this.capBps ?? this.#limits.maximumBitrateBps)) return;
-    this.#beforeCut ??= this.capBps;
+  #cut(nowMs: number, baseRtt: number, deliveringBytesPerMs: number | null): void {
+    // An ACK can replace a blind stall cut as soon as it measures delivery.
+    if (
+      deliveringBytesPerMs === null
+        ? nowMs - this.#decidedAtMs < Math.max(500, baseRtt)
+        : nowMs - this.#sampleCutAtMs < Math.max(200, baseRtt)
+    )
+      return;
+    const cap = this.capBps ?? this.#limits.maximumBitrateBps;
+    const target = Math.max(
+      MEDIA_MIN_BITRATE_BPS,
+      Math.floor(deliveringBytesPerMs === null ? cap * 0.7 : deliveringBytesPerMs * 8_000 * 0.85),
+    );
+    if (target >= cap) return;
     this.capBps = target;
+    this.#provenCeiling = { bitrateBps: target, atMs: nowMs };
     this.#decidedAtMs = nowMs;
+    this.#saturated.length = 0;
+    this.#appLimited.length = 0;
+    if (deliveringBytesPerMs !== null) {
+      this.#sampleCutAtMs = nowMs;
+      this.#saturated.push({ number: this.#sampleNumber, bytesPerMs: deliveringBytesPerMs });
+    }
   }
 
-  #clear(nowMs: number, gapMs: number): void {
+  #clear(nowMs: number, baseRtt: number, appLimited: boolean): void {
     if (this.capBps === null) return;
-    if (gapMs > 500 || this.#sendRateBps(nowMs) < this.capBps * 0.75) return;
-    this.#clearMs += gapMs;
-    const baseRtt = this.baseRttMs(nowMs);
+    // Never probe above an unproven starting rate on app-limited (idle/cursor) ACKs.
+    if (this.#provenCeiling === null && appLimited) return;
+    this.#clearSinceMs ??= nowMs;
     const fast = baseRtt < 20;
-    if (this.#clearMs < (fast ? 250 : Math.max(500, 4 * baseRtt))) return;
-    const next = this.capBps * (fast ? 2 : 1.25);
-    this.capBps = next >= this.#limits.maximumBitrateBps ? null : Math.round(next);
-    this.#clearMs = 0;
+    if (
+      nowMs - Math.max(this.#clearSinceMs, this.#decidedAtMs) <
+      (fast ? 250 : Math.max(500, 4 * baseRtt))
+    )
+      return;
+    const probe = this.capBps * (fast ? 2 : 1.25);
+    const proven = this.#provenCeiling;
+    // Sparse ACKs do not erase measured capacity. After 30 s of clear delivery,
+    // the ceiling grows gradually so a static page can recover from a transient cut.
+    const clearForMs = proven ? nowMs - Math.max(proven.atMs, this.#clearSinceMs) : 0;
+    const relaxation = 2 ** (Math.max(0, clearForMs - CEILING_RELAX_MS) / CEILING_RELAX_MS);
+    const next = Math.round(
+      proven ? Math.min(probe, proven.bitrateBps * (fast ? 2 : 1.25) * relaxation) : probe,
+    );
+    if (next <= this.capBps) return;
+    this.capBps = next >= this.#limits.maximumBitrateBps ? null : next;
     this.#decidedAtMs = nowMs;
-    this.#beforeCut = undefined;
   }
 }

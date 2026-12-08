@@ -7,6 +7,7 @@ import {
   encodeAckRecord,
   encodeControlRecord,
   encodeKeyReqRecord,
+  encodeRateRecord,
   type MediaRecord,
 } from "@opensteer/media";
 import type { BrowserSurfaceId } from "@opensteer/protocol/browser";
@@ -17,7 +18,7 @@ import type {
   PageMediaStartRequest,
 } from "../browser/backend.js";
 import type { SurfaceBinding } from "../browser/surface-ledger.js";
-import { TabStream, type TabStreamDiagnostic } from "./tab-stream.js";
+import { TabStream, readPageMediaConfig, type TabStreamDiagnostic } from "./tab-stream.js";
 
 /** A producer that asks nothing of the page, as one that already delivered its picture. */
 const quiet = { nudge: () => undefined, pushStill: () => undefined };
@@ -46,6 +47,35 @@ function jpegOf(width: number, height: number): Buffer {
 }
 
 describe("TabStream", () => {
+  it("preserves capture revisions and emits a crop for any capture size different from the viewport", () => {
+    let capture = { width: 1280, height: 800, rasterScale: 2, revision: 4 };
+    const binding = {
+      page: { capture: { read: () => capture } },
+      surface: { geometryRevision: 3 },
+    } as unknown as SurfaceBinding;
+    const viewport = { width: 1280, height: 800 };
+    const config = readPageMediaConfig(binding, viewport);
+    expect(config).toEqual({
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      geometryRevision: 3,
+      deviceScaleFactor: 2,
+      captureRevision: 4,
+    });
+    capture = { ...capture, height: 640, revision: 5 };
+    expect(readPageMediaConfig(binding, viewport)).toEqual({
+      ...config,
+      captureRevision: 5,
+      crop: { x: 0, y: 0, width: 1280, height: 640 },
+    });
+    capture = { ...capture, width: 1600, height: 800, revision: 6 };
+    expect(readPageMediaConfig(binding, viewport)).toEqual({
+      ...config,
+      captureRevision: 6,
+      crop: { x: 0, y: 0, width: 1600, height: 800 },
+    });
+  });
+
   it("starts native PageMediaPort, pushes synchronous geometry updates, and auto-recovers with bumped epoch", async () => {
     const starts: PageMediaStartRequest[] = [];
     const updates: Array<{ epoch: number; config: PageMediaConfig }> = [];
@@ -836,6 +866,7 @@ describe("TabStream CDP JPEG producer", () => {
   function cdpHarness() {
     const records: MediaRecord[] = [];
     const commands: string[] = [];
+    const settings: Array<Record<string, unknown> | undefined> = [];
     let onFrame: ((p: unknown) => void) | undefined;
     let control: ((raw: Uint8Array) => void) | undefined;
     let ledger: (() => void) | undefined;
@@ -848,8 +879,9 @@ describe("TabStream CDP JPEG producer", () => {
         if (event === "Page.screencastFrame") onFrame = listener;
       },
       off: () => undefined,
-      send: async (method: string) => {
+      send: async (method: string, params?: Record<string, unknown>) => {
         commands.push(method);
+        if (method === "Page.startScreencast") settings.push(params);
         return {};
       },
     } as unknown as CdpSession;
@@ -879,10 +911,22 @@ describe("TabStream CDP JPEG producer", () => {
       stream,
       records,
       commands,
+      settings,
       captureViewport,
       frame: (jpeg: Buffer, sessionId = 1, metadata: Record<string, unknown> = {}) =>
         onFrame?.({ data: jpeg.toString("base64"), sessionId, metadata }),
       keyRequest: (epoch = 0x1_0001) => control?.(encodeKeyReqRecord(21, epoch)),
+      ack: (sequence: number, epoch = 0x1_0001) => control?.(encodeAckRecord(21, epoch, sequence)),
+      rate: (maxBitrateBps: number, maxLongSide = 0) =>
+        control?.(encodeRateRecord({ stream: 21, maxBitrateBps, maxLongSide, maxFps: 0 })),
+      fail: () =>
+        control?.(
+          encodeControlRecord({
+            type: MediaRecordType.CLOSE,
+            stream: 21,
+            body: { reason: "producer-lost" },
+          }),
+        ),
       resize: (width: number, height: number) => {
         viewport = { width, height };
         ledger?.();
@@ -898,10 +942,164 @@ describe("TabStream CDP JPEG producer", () => {
   const frames = (records: MediaRecord[]) =>
     records.flatMap((record) => (record.type === MediaRecordType.FRAME ? [record] : []));
 
+  it("changes cast quality only after crossing each bitrate tier's hysteresis band", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 4_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cdp.settings.at(-1)).toMatchObject({ quality: 88, maxWidth: 800, maxHeight: 600 });
+    cdp.settings.length = 0;
+    for (const bitrate of [
+      3_990_000, 4_010_000, 3_000_000, 1_490_000, 1_510_000, 1_200_000, 590_000, 610_000, 500_000,
+      610_000, 590_000, 700_000, 1_800_000, 4_700_000,
+    ]) {
+      cdp.rate(bitrate);
+    }
+    expect(cdp.settings).toEqual(
+      [80, 68, 55, 68, 80, 88].map((quality) => ({
+        format: "jpeg",
+        quality,
+        maxWidth: 800,
+        maxHeight: 600,
+      })),
+    );
+    cdp.rate(400_000, 640);
+    expect(cdp.settings.at(-1)).toMatchObject({ quality: 55, maxWidth: 640, maxHeight: 600 });
+    cdp.fail();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(cdp.stream.sessionGeneration).toBe(2);
+    expect(cdp.settings.at(-1)).toMatchObject({ quality: 55, maxWidth: 640, maxHeight: 600 });
+    await cdp.stream.close();
+  });
+
+  it("sends one sharp still when a reduced-quality cast settles and its last frame is acknowledged", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    const jpeg = jpegOf(800, 600);
+    const sharp = Buffer.concat([jpeg, Buffer.from([0x99])]);
+    cdp.captureViewport.mockResolvedValue({ data: sharp.toString("base64") });
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 1_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    const castCount = cdp.settings.length;
+    cdp.frame(jpeg);
+    cdp.ack(1);
+    await vi.advanceTimersByTimeAsync(200);
+    cdp.frame(jpeg);
+    cdp.ack(2);
+    await vi.advanceTimersByTimeAsync(349);
+    expect(cdp.captureViewport).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cdp.captureViewport).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ format: "jpeg", quality: 88, maxImageBytes: 125_000 }),
+      expect.any(AbortSignal),
+    );
+    const sent = frames(cdp.records);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]!.header.epoch).toBe(sent[1]!.header.epoch);
+    expect(Buffer.from(sent[2]!.payload)).toEqual(sharp);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    expect(cdp.settings).toHaveLength(castCount);
+    await cdp.stream.close();
+  });
+
+  it("defers sharp stills until a late ACK and the still cooldown have passed", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    const jpeg = jpegOf(800, 600);
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 1_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    cdp.frame(jpeg);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(cdp.captureViewport).not.toHaveBeenCalled();
+
+    cdp.ack(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    expect(frames(cdp.records)).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(100);
+    cdp.frame(jpeg);
+    cdp.ack(3);
+    await vi.advanceTimersByTimeAsync(1_899);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(2);
+    expect(frames(cdp.records)).toHaveLength(4);
+    await cdp.stream.close();
+  });
+
+  it("skips a settle still below 600 kbps even when cast quality stays in the same tier", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    const jpeg = jpegOf(800, 600);
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 650_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    const castCount = cdp.settings.length;
+    cdp.frame(jpeg);
+    await vi.advanceTimersByTimeAsync(500);
+    cdp.rate(590_000);
+    cdp.ack(1);
+    await vi.advanceTimersByTimeAsync(350);
+    cdp.frame(jpeg);
+    cdp.ack(2);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(cdp.settings).toHaveLength(castCount);
+    expect(cdp.captureViewport).not.toHaveBeenCalled();
+    expect(frames(cdp.records)).toHaveLength(2);
+    await cdp.stream.close();
+  });
+
+  it("discards a settle screenshot overtaken by a new cast frame", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    const jpeg = jpegOf(800, 600);
+    const capture = Promise.withResolvers<{ data: string }>();
+    cdp.captureViewport.mockReturnValueOnce(capture.promise);
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 1_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    cdp.frame(jpeg);
+    cdp.ack(1);
+    await vi.advanceTimersByTimeAsync(350);
+    const signal = cdp.captureViewport.mock.calls[0]?.[1];
+    expect(signal?.aborted).toBe(false);
+    cdp.frame(jpeg);
+    cdp.ack(2);
+    expect(signal?.aborted).toBe(true);
+    capture.resolve({ data: Buffer.concat([jpeg, Buffer.from([0x99])]).toString("base64") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(frames(cdp.records)).toHaveLength(2);
+    await cdp.stream.close();
+  });
+
+  it("does not spend the settle cooldown budget when a settle screenshot fails", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    const jpeg = jpegOf(800, 600);
+    const sharp = Buffer.concat([jpeg, Buffer.from([0x99])]);
+    cdp.captureViewport
+      .mockRejectedValueOnce(new Error("transient failure"))
+      .mockResolvedValueOnce({ data: sharp.toString("base64") });
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 1_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    cdp.frame(jpeg);
+    cdp.ack(1);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(1);
+    expect(frames(cdp.records)).toHaveLength(1);
+    // Next paint settles in 350ms without waiting for the 2s cooldown.
+    cdp.frame(jpeg);
+    cdp.ack(2);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(cdp.captureViewport).toHaveBeenCalledTimes(2);
+    expect(frames(cdp.records)).toHaveLength(3);
+    await cdp.stream.close();
+  });
+
   it("re-sends its last JPEG at once as a keyframe when one is asked for", async () => {
     vi.useFakeTimers();
     const cdp = cdpHarness();
-    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 4_000_000, maxFps: 30 });
     await vi.advanceTimersByTimeAsync(0);
     expect(cdp.stream.state).toBe("live");
     cdp.frame(jpegOf(800, 600));

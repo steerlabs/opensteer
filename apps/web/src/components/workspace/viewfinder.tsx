@@ -4,7 +4,7 @@ import { sameBrowserFrameGeometry } from "../browser/browser-viewport.js";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { BrowserCropCue } from "../browser/browser-crop-cue.js";
-import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
+import { browserPictureContentRect } from "@opensteer/shared/browserPresentation";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   displayPictureWords,
@@ -355,12 +355,9 @@ function PlaceFinder({
       if (!frame) return;
       const width = box.clientWidth;
       const height = box.clientHeight;
-      const rect = browserFrameContentRect(
+      const rect = browserPictureContentRect(
         { left: 0, top: 0, width, height: image.clientHeight },
-        frame.header.rasterWidth,
-        frame.header.rasterHeight,
-        frame.header.capture,
-        "top",
+        frame.header,
         true,
       );
       if (!rect) return;

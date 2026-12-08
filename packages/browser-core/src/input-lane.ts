@@ -197,13 +197,7 @@ export class BrowserInputLane {
         },
         entry.message,
       );
-      // Follow is a replaceable sizing hint; dropping it on selection/close
-      // is normal lifecycle behavior, not a refused person action.
-      void (
-        entry.message.type === "viewport.follow"
-          ? Promise.resolve()
-          : this.refuse(entry.message, "browser-input-canceled")
-      )
+      void this.refuse(entry.message, "browser-input-canceled")
         .catch(() => undefined)
         .finally(entry.finish);
     }
@@ -293,17 +287,6 @@ function merge(entry: Entry, next: Message): boolean {
     return true;
   }
   if (before.type !== next.type) return false;
-  if (
-    before.type === "viewport.follow" &&
-    next.type === "viewport.follow" &&
-    before.surfaceId === next.surfaceId
-  ) {
-    entry.message = {
-      ...next,
-      inputSequenceStart: before.inputSequenceStart ?? before.inputSequence,
-    };
-    return true;
-  }
   if (
     (before.type !== "input.wheel" || next.type !== "input.wheel") &&
     (before.type !== "input.pointer" ||

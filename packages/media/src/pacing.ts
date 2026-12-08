@@ -257,7 +257,7 @@ export class ViewerStreamPacer {
     const budgetMs = this.#creditAgeBudgetMs(nowMs);
     if (nowMs - oldest.sentAtMs > budgetMs) return false;
     const creditBytes = this.#link.creditBytes(nowMs, this.#limits.maxCreditBytes);
-    const bandwidth = this.#link.bandwidthBytesPerMs(nowMs);
+    const bandwidth = this.#link.bandwidthBytesPerMs();
     const charged =
       bandwidth !== null && this.#keyBytesInFlight <= bandwidth * budgetMs
         ? this.#bytesInFlight - this.#keyBytesInFlight
