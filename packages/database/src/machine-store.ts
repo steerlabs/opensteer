@@ -31,6 +31,7 @@ import {
   deviceAccess,
   deviceAllowed,
   machineAccessWidens,
+  mainComputerPolicyRefusal,
   isDevicePolicyCapability,
   type MachineAccessPolicy,
   type RunnerShellModule,
@@ -370,30 +371,9 @@ export async function updateDeviceAccessPolicy(
     }
     if (!stored)
       throw new OpensteerError({ code: "not_found", message: "Active computer not found" });
-    if (
-      stored.kind === "home" &&
-      stored.ownerKind === "deployment" &&
-      !deviceAllowed(input.policy).browser
-    )
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Your main computer’s browser is always available to your agents.",
-      });
-    if (
-      stored.kind === "home" &&
-      stored.ownerKind === "deployment" &&
-      !deviceAllowed(input.policy).agents
-    )
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Tasks can always run on your main computer.",
-      });
-    // The main computer has no "Let agents use" switch: it is always in use.
-    if (stored.kind === "home" && input.policy.use === false)
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Agents always use the main computer.",
-      });
+    // A main computer's policy always holds `mainComputerPolicyFixed`.
+    const mainRefusal = stored.kind === "home" ? mainComputerPolicyRefusal(input.policy) : null;
+    if (mainRefusal) throw new OpensteerError({ code: "bad_request", message: mainRefusal });
     const previous = deviceAllowed(stored.accessPolicy);
     const keepAwakeWhilePluggedIn =
       input.policy.keepAwakeWhilePluggedIn ?? stored.accessPolicy.keepAwakeWhilePluggedIn;

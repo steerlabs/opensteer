@@ -370,6 +370,30 @@ export const machineAccessPolicyDefault: MachineAccessPolicy = Object.freeze({
 });
 
 /**
+ * What a main computer's policy always holds: it has no "Let agents use" switch (agents always use
+ * it), and its Browser and Run tasks are fixed on. Screen & apps, Files and the rest stay the
+ * person's to set. Every place that makes a computer main (its first handshake, its promotion when
+ * the main computer changes, each handshake after) writes these, and a save that turns one off is
+ * refused with `mainComputerPolicyRefusal`.
+ */
+export const mainComputerPolicyFixed = Object.freeze({
+  use: true,
+  browser: true,
+  agents: true,
+} as const);
+
+/** Why a policy cannot be a main computer's, in the person's words, or null when it can. */
+export function mainComputerPolicyRefusal(
+  policy: Partial<DeviceAccessPolicyFields> & Pick<MachineAccessPolicy, "reach">,
+): string | null {
+  const allowed = deviceAllowed(policy);
+  if (!allowed.browser) return "Your main computer’s browser is always available to your agents.";
+  if (!allowed.agents) return "Tasks can always run on your main computer.";
+  if (!allowed.use) return "Agents always use the main computer.";
+  return null;
+}
+
+/**
  * A device the Home has just met: agents may not use it until the person turns it on, and then
  * use nothing nobody allowed ("Not yet: agents ask first"). Every capability is written out, since
  * an omitted one reads as allowed.

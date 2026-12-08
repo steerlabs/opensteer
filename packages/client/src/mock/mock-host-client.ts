@@ -288,6 +288,7 @@ import {
   messageRevisionsPageSize,
   machineAccessPolicyDefault,
   deviceAllowed,
+  mainComputerPolicyRefusal,
   isDevicePolicyCapability,
   previousReleaseEligibility,
   rpcSuccess,
@@ -12871,12 +12872,8 @@ class MockHostState {
   ): Promise<number | null> {
     const machine = this.snapshot.machines.find((entry) => entry.id === machineId);
     if (!machine?.access || machine.access.revision !== expectedRevision) return null;
-    if (machine.kind === "home" && !deviceAllowed(policy).browser)
-      throw new Error("Your main computer’s browser is always available to your agents.");
-    if (machine.kind === "home" && !deviceAllowed(policy).agents)
-      throw new Error("Tasks can always run on your main computer.");
-    if (machine.kind === "home" && policy.use === false)
-      throw new Error("Agents always use the main computer.");
+    const mainRefusal = machine.kind === "home" ? mainComputerPolicyRefusal(policy) : null;
+    if (mainRefusal) throw new Error(mainRefusal);
     const revision = machine.access.revision + 1;
     const mergedPolicy: MachineAccessPolicy = {
       ...machine.access.policy,

@@ -698,6 +698,41 @@ describeStore("adopting a Deployment", (test) => {
     ).toEqual([]);
   });
 
+  test("a device made the main computer holds a main computer's policy at once", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-promote-policy");
+    await f.enablePersonalRemoteAccess();
+    const device = await ownersDevice(f, task.userId);
+    // As a new device starts: agents may not use it, its Browser and Run tasks off.
+    const before = await f.database
+      .updateTable("devices")
+      .set({
+        accessPolicy: sql`access_policy || '{"use": false, "browser": false, "agents": false, "apps": false}'::jsonb`,
+      })
+      .where("id", "=", (await selfDevice(f, device.runnerId)).id)
+      .returning(["accessPolicyRevision"])
+      .executeTakeFirstOrThrow();
+
+    await adopt(f, "change", {
+      promote: { runnerId: device.runnerId, environmentId: device.environmentId },
+    });
+
+    const promoted = await f.database
+      .selectFrom("devices")
+      .select(["accessPolicy", "accessPolicyRevision"])
+      .where("id", "=", (await selfDevice(f, device.runnerId)).id)
+      .executeTakeFirstOrThrow();
+    // Use, Browser and Run tasks on, as a main computer's must be; Screen & apps stays the person's.
+    expect(promoted.accessPolicy).toMatchObject({
+      use: true,
+      browser: true,
+      agents: true,
+      apps: false,
+    });
+    expect(promoted.accessPolicyRevision).toBe(before.accessPolicyRevision + 1);
+  });
+
   test("after a restore, a device removed after the backup cannot come back by itself", async ({
     storeFixture: f,
   }) => {

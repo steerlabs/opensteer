@@ -20,6 +20,7 @@ import {
 } from "@opensteer/core";
 import {
   deviceKind,
+  mainComputerPolicyFixed,
   MachineAccessPolicySchema,
   newDeviceAccessPolicy,
   type MachineAccessPolicy,
@@ -416,11 +417,10 @@ export async function upsertSelfDeviceInTransaction(
       ownerKind: runner.ownerKind,
       ownerUserId: runner.ownerUserId,
       ...values,
-      // The main computer has no "Let agents use" switch: it is always in use, and its Browser
-      // and Run tasks are fixed on; Screen & apps starts allowed there.
+      // A main computer's policy holds `mainComputerPolicyFixed`; Screen & apps starts allowed.
       accessPolicy: jsonValue(
         classification.kind === "home"
-          ? { ...initialPolicy, use: true, browser: true, apps: true, agents: true }
+          ? { ...initialPolicy, apps: true, ...mainComputerPolicyFixed }
           : initialPolicy,
       ),
       accessPolicyRevision: 1,
@@ -439,9 +439,12 @@ export async function upsertSelfDeviceInTransaction(
         .column("id")
         .doUpdateSet({
           ...values,
+          // Each handshake of a main computer holds its policy to what a main computer's must.
           ...(classification.kind === "home"
             ? {
-                accessPolicy: sql<MachineAccessPolicy>`devices.access_policy || '{"use":true}'::jsonb`,
+                accessPolicy: sql<MachineAccessPolicy>`devices.access_policy || ${JSON.stringify(mainComputerPolicyFixed)}::jsonb`,
+                accessPolicyRevision: sql<number>`case when devices.access_policy @> ${JSON.stringify(mainComputerPolicyFixed)}::jsonb
+                  then devices.access_policy_revision else devices.access_policy_revision + 1 end`,
               }
             : {}),
           ...(mergedHelloFacts
