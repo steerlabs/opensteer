@@ -39,6 +39,7 @@ import {
   hostKeyFingerprint,
 } from "@opensteer/deployment-authority";
 import { sql } from "kysely";
+import { cloneTestDatabase, type TestDatabase } from "@opensteer/database/test-support/database";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   controlPlaneAuthPath,
@@ -70,25 +71,11 @@ const integration = databaseUrl ? describe : describe.skip;
 const issuer = new URL("https://account.personal.test.invalid");
 
 integration("Personal remote Account PostgreSQL boundary", () => {
-  const database = createControlPlaneDatabase({
-    connectionString: databaseUrl ?? "postgresql://unconfigured",
-    maxConnections: 4,
-  });
-  const other = createControlPlaneDatabase({
-    connectionString: databaseUrl ?? "postgresql://unconfigured",
-  });
-  const auth = createControlPlaneAuth(database, {
-    publicOrigin: issuer,
-    authSecret: "test-auth-secret-for-personal-remote-account",
-  });
-  const service = new PersonalRemoteAccountService({
-    auth,
-    database,
-    issuer,
-    operationCipher: new PersonalAccountLinkOperationCipher(
-      Buffer.alloc(32, 11).toString("base64url"),
-    ),
-  });
+  let clone: TestDatabase | undefined;
+  let database: ReturnType<typeof createControlPlaneDatabase>;
+  let other: ReturnType<typeof createControlPlaneDatabase>;
+  let auth: ReturnType<typeof createControlPlaneAuth>;
+  let service: PersonalRemoteAccountService;
   const ownerA = accountId();
   const ownerB = accountId();
   /** A store wired for the real Host-adoption entry point. */
@@ -116,6 +103,27 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     });
 
   beforeAll(async () => {
+    // This suite signs with its own Account secret, so it needs its own JWKS.
+    clone = await cloneTestDatabase("controlPlane");
+    database = createControlPlaneDatabase({
+      connectionString: clone.url,
+      maxConnections: 4,
+    });
+    other = createControlPlaneDatabase({
+      connectionString: clone.url,
+    });
+    auth = createControlPlaneAuth(database, {
+      publicOrigin: issuer,
+      authSecret: "test-auth-secret-for-personal-remote-account",
+    });
+    service = new PersonalRemoteAccountService({
+      auth,
+      database,
+      issuer,
+      operationCipher: new PersonalAccountLinkOperationCipher(
+        Buffer.alloc(32, 11).toString("base64url"),
+      ),
+    });
     await migrateControlPlaneToLatest(database);
   });
 
@@ -131,7 +139,11 @@ integration("Personal remote Account PostgreSQL boundary", () => {
   });
 
   afterAll(async () => {
-    await Promise.all([database.destroy(), other.destroy()]);
+    try {
+      await Promise.all([database?.destroy(), other?.destroy()]);
+    } finally {
+      await clone?.drop();
+    }
   });
 
   it.each([false, true])(
