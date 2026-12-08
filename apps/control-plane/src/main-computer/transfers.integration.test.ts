@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { generateKeyPairSync } from "node:crypto";
 import type { HostBackupCompleteRequest } from "@opensteer/control-plane-protocol/main-computer";
+import { sha256Base64Url } from "@opensteer/core/crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
@@ -22,7 +23,12 @@ import {
   testIssuer,
   type TestHost,
 } from "./main-computer.test-support.js";
-import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
+import {
+  DeploymentTransferService,
+  leaseTransfer,
+  transferClaimMilliseconds,
+  transferProtectedBackups,
+} from "./transfers.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 // The focused integration launcher supplies a disposable Account database.
@@ -588,6 +594,100 @@ integration("moving an Opensteer to another computer", () => {
     await expect(transfers.restore(stranger, host.deploymentId)).rejects.toMatchObject({
       code: "not_found",
     });
+  });
+
+  it("returns authenticated terminal answers for replaced Restore claims and cancelled transfers", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    await backup(credential, host, false);
+    await endLease(database, host.deploymentId, clock);
+
+    const opened = await transfers.restore(owner, host.deploymentId);
+    expect(opened.status).toBe("opened");
+    const transferId = opened.status === "opened" ? opened.transfer.transferId : "";
+
+    // Cloud Computer 1 claims the Restore first.
+    const computerId = "cc_11111111-1111-4111-8111-111111111111";
+    const computerClaimantKey = claimant();
+    const firstClaim = await transfers.claimForCloudComputer(
+      computerId,
+      owner,
+      host.deploymentId,
+      computerClaimantKey,
+    );
+    expect(firstClaim).not.toBeNull();
+    const firstTokenSha256 = sha256Base64Url(firstClaim!.completionToken);
+
+    // While Cloud Computer 1 holds the claim, transfer status says active.
+    await expect(
+      transfers.cloudComputerTransferStatus({
+        computerId,
+        accountId: owner,
+        deploymentId: host.deploymentId,
+        claimantKey: computerClaimantKey,
+        request: { transferId, completionTokenSha256: firstTokenSha256 },
+      }),
+    ).resolves.toEqual({ status: "active" });
+
+    // Cloud Computer 1's claim expires and a Mac replaces the claim.
+    clock = new Date(clock.getTime() + transferClaimMilliseconds + 1);
+    const macClaim = await transfers.claimForMac(owner, transferId, { claimantKey: claimant() });
+    expect(macClaim.completionToken).not.toBe(firstClaim!.completionToken);
+
+    // Cloud Computer 1's replaced token still authenticates its Host proof and gets an explicit
+    // refusal rather than an unauthenticated 404.
+    const losingHost = testHost(host.deploymentId);
+    await expect(
+      transfers.complete(transferId, completionRequest(firstClaim!, losingHost)),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-not-ready" });
+    // A bad proof with the replaced token is still rejected before revealing transfer state.
+    const badProof = completionRequest(firstClaim!, losingHost);
+    await expect(
+      transfers.complete(transferId, {
+        ...badProof,
+        proof: { ...badProof.proof, signature: "A".repeat(86) },
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    // And the controller's authenticated status check says its claim was replaced.
+    await expect(
+      transfers.cloudComputerTransferStatus({
+        computerId,
+        accountId: owner,
+        deploymentId: host.deploymentId,
+        claimantKey: computerClaimantKey,
+        request: { transferId, completionTokenSha256: firstTokenSha256 },
+      }),
+    ).resolves.toEqual({ status: "claim-replaced" });
+
+    // The Mac completes the Restore; the losing target now gets authenticated epoch-moved and
+    // completed-elsewhere.
+    const winningMac = testHost(host.deploymentId);
+    await transfers.complete(transferId, completionRequest(macClaim, winningMac));
+    await expect(
+      transfers.complete(transferId, completionRequest(firstClaim!, losingHost)),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-epoch-moved" });
+    await expect(
+      transfers.cloudComputerTransferStatus({
+        computerId,
+        accountId: owner,
+        deploymentId: host.deploymentId,
+        claimantKey: computerClaimantKey,
+        request: { transferId, completionTokenSha256: firstTokenSha256 },
+      }),
+    ).resolves.toEqual({ status: "completed-elsewhere" });
+
+    // Cancelled transfer returns explicit cancelled status.
+    const cancelled = await readyChange();
+    await transfers.cancelByOwner(cancelled.owner, cancelled.transferId);
+    await expect(
+      transfers.cloudComputerTransferStatus({
+        computerId,
+        accountId: cancelled.owner,
+        deploymentId: cancelled.host.deploymentId,
+        claimantKey: computerClaimantKey,
+        request: { transferId: cancelled.transferId },
+      }),
+    ).resolves.toEqual({ status: "cancelled" });
   });
 
   function leaseRequest(host: TestHost, epoch = 1) {

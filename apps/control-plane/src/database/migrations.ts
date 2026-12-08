@@ -55,6 +55,10 @@ import {
   mainComputerLeaseGenerationMigration,
   mainComputerLeaseGenerationMigrationName,
 } from "../main-computer/lease-generation-migration.js";
+import {
+  deploymentTransferReplacedTokensMigration,
+  deploymentTransferReplacedTokensMigrationName,
+} from "../main-computer/transfer-replaced-tokens-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -592,6 +596,7 @@ const migrationProvider = {
       [mainComputerSignedOutMigrationName]: mainComputerSignedOutMigration,
       "0056_cloud_computers_routed": cloudComputersRoutedMigration,
       [mainComputerLeaseGenerationMigrationName]: mainComputerLeaseGenerationMigration,
+      [deploymentTransferReplacedTokensMigrationName]: deploymentTransferReplacedTokensMigration,
     };
   },
 };

@@ -37,6 +37,8 @@ import {
   cloudComputerStatusPath,
   cloudComputerStripeWebhookPath,
   cloudComputerTransferClaimPath,
+  cloudComputerTransferNotHoldingPath,
+  cloudComputerTransferStatusPath,
   cloudComputersDesiredPath,
   ControlPlaneAccountIdSchema,
   GoogleComputeServerRefSchema,
@@ -6291,6 +6293,223 @@ integration("Cloud Computer Account service", () => {
     expect(await database.selectFrom("cloudComputerStripeEvents").select("id").execute()).toEqual(
       [],
     );
+  });
+
+  it("lets a waiting Cloud Computer reconcile replaced or cancelled Restore claims and report not-holding", async () => {
+    const setupWaitingComputer = async () => {
+      const account = await createAccount();
+      const { host: macHost, credential: macCredential } = await insertMacDeployment(
+        database,
+        account.id,
+      );
+      const order = purchase(account.id);
+      expect(
+        (
+          await requestAs(account, "POST", accountCloudComputerCheckoutPath, {
+            requestId: order.requestId,
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select(["id", "hostname"])
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      const beforeBoot = (await getDesired(bought.id, "google"))!;
+      const bootResponse = await boot(beforeBoot);
+      expect(bootResponse.statusCode, bootResponse.body).toBe(200);
+      const booted = CloudComputerBootResponseSchema.parse(bootResponse.json());
+      const oidcAuth = `Basic ${Buffer.from(
+        `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
+      ).toString("base64")}`;
+
+      // Complete one backup so Restore can open once the Mac's lease lapses.
+      const archiveId = randomUUID();
+      const backupBegun = await http({
+        method: "POST",
+        url: hostBackupsPath,
+        headers: { authorization: bearer(macCredential) },
+        payload: {
+          deploymentId: macHost.deploymentId,
+          hostInstanceId: macHost.hostInstanceId,
+          epoch: 1,
+          archiveId,
+          quiesced: false,
+        },
+      });
+      expect(backupBegun.statusCode).toBe(200);
+      const { backupId } = backupBegun.json() as { backupId: string };
+      const partResp = await http({
+        method: "POST",
+        url: hostBackupPartsPath(backupId),
+        headers: { authorization: bearer(macCredential) },
+        payload: { partNumber: 1 },
+      });
+      const bytes = randomBytes(32);
+      const etag = backupStorage.put((partResp.json() as { url: string }).url, bytes);
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: hostBackupCompletePath(backupId),
+            headers: { authorization: bearer(macCredential) },
+            payload: {
+              parts: [{ partNumber: 1, etag }],
+              sizeBytes: bytes.byteLength,
+              manifest: {
+                archiveId,
+                createdAt: now.toISOString(),
+                quiesced: false,
+                sourceEpoch: 1,
+                hostVersion: "1.0.0",
+                postgresMajor: 18,
+                latestMigration: "0181_example",
+              },
+            },
+          })
+        ).statusCode,
+      ).toBe(200);
+      // Expire the Mac's lease and open a Restore.
+      await database
+        .updateTable("deployments")
+        .set({ leaseExpiresAt: new Date(now.getTime() - 10 * 60_000) })
+        .where("id", "=", macHost.deploymentId)
+        .execute();
+      const restored = await requestAs(
+        account,
+        "POST",
+        accountDeploymentRestorePath(macHost.deploymentId),
+      );
+      expect(restored.statusCode).toBe(200);
+      const { transfer } = restored.json() as { transfer: { transferId: string } };
+      const claimedResp = await http({
+        method: "POST",
+        url: cloudComputerTransferClaimPath(bought.id),
+        headers: { authorization: oidcAuth },
+      });
+      expect(claimedResp.statusCode).toBe(200);
+      const { claim } = claimedResp.json() as {
+        claim: Parameters<typeof completionRequest>[0];
+      };
+      return { account, macHost, bought, oidcAuth, transferId: transfer.transferId, claim };
+    };
+
+    // 1. Restore claim replaced and won by a Mac -> status reports completed-elsewhere ->
+    //    not-holding moves Cloud Computer to needs_attention with actionable wording.
+    {
+      const { account, macHost, bought, oidcAuth, transferId, claim } =
+        await setupWaitingComputer();
+      const tokenSha256 = createHash("sha256").update(claim.completionToken).digest("base64url");
+      const activeResp = await http({
+        method: "POST",
+        url: cloudComputerTransferStatusPath(bought.id),
+        headers: { authorization: oidcAuth },
+        payload: { transferId, completionTokenSha256: tokenSha256 },
+      });
+      expect(activeResp.statusCode).toBe(200);
+      expect(activeResp.json()).toEqual({ status: "active" });
+
+      // Cannot report not-holding while this computer still holds the active claim.
+      const premature = await http({
+        method: "POST",
+        url: cloudComputerTransferNotHoldingPath(bought.id),
+        headers: { authorization: oidcAuth },
+        payload: { transferId, reason: "claim-replaced" },
+      });
+      expect(premature.statusCode).toBe(409);
+
+      // Claim expires, a Mac replaces the claim and completes the Restore.
+      now = new Date(now.getTime() + 31 * 60_000);
+      const macClaimResp = await requestAs(
+        account,
+        "POST",
+        accountTransferClaimPath(transferId),
+        { claimantKey: randomBytes(32).toString("base64url") },
+      );
+      expect(macClaimResp.statusCode).toBe(200);
+      const macClaim = macClaimResp.json() as Parameters<typeof completionRequest>[0];
+
+      const replacedResp = await http({
+        method: "POST",
+        url: cloudComputerTransferStatusPath(bought.id),
+        headers: { authorization: oidcAuth },
+        payload: { transferId, completionTokenSha256: tokenSha256 },
+      });
+      expect(replacedResp.statusCode).toBe(200);
+      expect(replacedResp.json()).toEqual({ status: "claim-replaced" });
+
+      const winningMac = testHost(macHost.deploymentId);
+      const completeResp = await http({
+        method: "POST",
+        url: hostTransferCompletePath(transferId),
+        payload: completionRequest(macClaim, winningMac),
+      });
+      expect(completeResp.statusCode).toBe(200);
+
+      const elsewhereResp = await http({
+        method: "POST",
+        url: cloudComputerTransferStatusPath(bought.id),
+        headers: { authorization: oidcAuth },
+        payload: { transferId, completionTokenSha256: tokenSha256 },
+      });
+      expect(elsewhereResp.statusCode).toBe(200);
+      expect(elsewhereResp.json()).toEqual({ status: "completed-elsewhere" });
+
+      const notHoldingResp = await http({
+        method: "POST",
+        url: cloudComputerTransferNotHoldingPath(bought.id),
+        headers: { authorization: oidcAuth },
+        payload: { transferId, reason: "completed-elsewhere" },
+      });
+      expect(notHoldingResp.statusCode).toBe(200);
+      expect(notHoldingResp.json()).toEqual({ recorded: true });
+
+      const view = await cloud.show(bought.id, account.id);
+      expect(view).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-claim-failed",
+        reason:
+          "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Delete this Cloud Computer, or contact support.",
+      });
+      expect(view.adoptsDeploymentId).toBeUndefined();
+    }
+
+    // 2. Restore transfer cancelled while Cloud Computer waits -> status reports cancelled ->
+    //    not-holding moves Cloud Computer to needs_attention with cancellation wording.
+    {
+      const { account, bought, oidcAuth, transferId, claim } = await setupWaitingComputer();
+      const tokenSha256 = createHash("sha256").update(claim.completionToken).digest("base64url");
+      const cancelResp = await requestAs(account, "DELETE", `/v1/account/transfers/${transferId}`);
+      expect(cancelResp.statusCode).toBe(200);
+
+      const statusResp = await http({
+        method: "POST",
+        url: cloudComputerTransferStatusPath(bought.id),
+        headers: { authorization: oidcAuth },
+        payload: { transferId, completionTokenSha256: tokenSha256 },
+      });
+      expect(statusResp.statusCode).toBe(200);
+      expect(statusResp.json()).toEqual({ status: "cancelled" });
+
+      const notHoldingResp = await http({
+        method: "POST",
+        url: cloudComputerTransferNotHoldingPath(bought.id),
+        headers: { authorization: oidcAuth },
+        payload: { transferId, reason: "cancelled" },
+      });
+      expect(notHoldingResp.statusCode).toBe(200);
+      expect(notHoldingResp.json()).toEqual({ recorded: true });
+
+      const view = await cloud.show(bought.id, account.id);
+      expect(view).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-claim-failed",
+        reason:
+          "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
+      });
+      expect(view.adoptsDeploymentId).toBeUndefined();
+    }
   });
 });
 

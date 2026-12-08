@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -88,13 +88,25 @@ interface FakeAccountHandlers {
     pathname: string,
     requestCount: number,
   ) => { status: number; body: Buffer; contentLength?: number };
+  readonly onTransferStatus?: (
+    body: Record<string, unknown>,
+    requestCount: number,
+  ) => { status: number; body: unknown; headers?: Record<string, string> };
+  readonly onNotHolding?: (
+    body: Record<string, unknown>,
+    requestCount: number,
+  ) => { status: number; body: unknown };
 }
 
 async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
   const { cert, key } = generateSelfSignedCert(dir);
   let claimRequests = 0;
   let downloadRequests = 0;
+  let statusRequests = 0;
+  let notHoldingRequests = 0;
   const authHeaders: string[] = [];
+  const statusBodies: Record<string, unknown>[] = [];
+  const notHoldingBodies: Record<string, unknown>[] = [];
 
   const server = https.createServer(
     { cert: readFileSync(cert), key: readFileSync(key) },
@@ -139,6 +151,43 @@ async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
           res.end(reply.body);
           return;
         }
+        if (
+          req.method === "POST" &&
+          url.pathname === `/v1/cloud-computers/${computerId}/transfer/status` &&
+          handlers.onTransferStatus
+        ) {
+          statusRequests += 1;
+          authHeaders.push(String(req.headers.authorization ?? ""));
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+            string,
+            unknown
+          >;
+          statusBodies.push(parsed);
+          const reply = handlers.onTransferStatus(parsed, statusRequests);
+          res.writeHead(reply.status, {
+            "content-type": "application/json",
+            ...reply.headers,
+          });
+          res.end(JSON.stringify(reply.body));
+          return;
+        }
+        if (
+          req.method === "POST" &&
+          url.pathname === `/v1/cloud-computers/${computerId}/transfer/not-holding` &&
+          handlers.onNotHolding
+        ) {
+          notHoldingRequests += 1;
+          authHeaders.push(String(req.headers.authorization ?? ""));
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+            string,
+            unknown
+          >;
+          notHoldingBodies.push(parsed);
+          const reply = handlers.onNotHolding(parsed, notHoldingRequests);
+          res.writeHead(reply.status, { "content-type": "application/json" });
+          res.end(JSON.stringify(reply.body));
+          return;
+        }
         res.writeHead(404);
         res.end();
       });
@@ -154,6 +203,10 @@ async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
     cert,
     getClaimRequests: () => claimRequests,
     getDownloadRequests: () => downloadRequests,
+    getStatusRequests: () => statusRequests,
+    getNotHoldingRequests: () => notHoldingRequests,
+    getStatusBodies: () => statusBodies,
+    getNotHoldingBodies: () => notHoldingBodies,
     getAuthHeaders: () => authHeaders,
   };
 }
@@ -776,6 +829,90 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       expect(res.code, res.stderr).toBe(0);
       expect(account.getClaimRequests()).toBe(0);
       expect(existsSync(ops.logPath)).toBe(false);
+    }
+  });
+
+  it("reconciles waiting adopted targets with the Account: keeps volumes on 404, stops and reports not-holding on replaced or cancelled claims", async () => {
+    const archiveBytes = randomBytes(1024);
+
+    // 1. Generic 404 on /transfer/status never erases volumes; once Host confirms ok it completes.
+    {
+      const work = makeTempDir("adopt-status-404-");
+      const home = join(work, "home");
+      const token = `otc_${"N".repeat(43)}`;
+      const account = await startFakeAccount(work, {
+        onClaim: () => {
+          throw new Error("Must not re-claim while adopted Host is waiting");
+        },
+        onTransferStatus: () => ({
+          status: 404,
+          body: { error: { code: "not_found", message: "Transfer not found" } },
+        }),
+        onNotHolding: () => {
+          throw new Error("Must not report not-holding on a 404");
+        },
+      });
+      const adoptDir = join(home, "boot/adopt");
+      mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(adoptDir, "completion.token"), `${token}\n`, { mode: 0o600 });
+      writeFileSync(
+        join(adoptDir, "state.json"),
+        JSON.stringify({ phase: "adopted", transferId: "dtr_404_wait" }),
+        { mode: 0o600 },
+      );
+      const ops = createFakeOpsScript(work, {
+        hostStatuses: ["waiting", "waiting", "waiting", "ok"],
+      });
+      const res = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+      expect(res.code, res.stderr).toBe(0);
+      expect(account.getStatusRequests()).toBeGreaterThanOrEqual(1);
+      expect(account.getNotHoldingRequests()).toBe(0);
+      expect(readFileSync(ops.logPath, "utf8")).not.toContain("reset-attempt");
+      expect(res.stderr).not.toContain(token);
+      expect(account.getStatusBodies()[0]).toEqual({
+        transferId: "dtr_404_wait",
+        completionTokenSha256: createHash("sha256").update(token).digest("base64url"),
+      });
+    }
+
+    // 2. Explicit claim-replaced / completed-elsewhere / cancelled stops waiting, wipes volumes,
+    //    reports not-holding to the Account, and exits 78.
+    for (const reason of ["claim-replaced", "completed-elsewhere", "cancelled"] as const) {
+      const work = makeTempDir(`adopt-status-${reason}-`);
+      const home = join(work, "home");
+      const token = `otc_${"X".repeat(43)}`;
+      const account = await startFakeAccount(work, {
+        onClaim: () => {
+          throw new Error("Must not loop back to claim after explicit terminal transfer status");
+        },
+        onTransferStatus: (_body, n) => ({
+          status: 200,
+          body: { status: n === 1 ? "active" : reason },
+        }),
+        onNotHolding: () => ({ status: 200, body: { recorded: true } }),
+      });
+      const adoptDir = join(home, "boot/adopt");
+      mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(adoptDir, "archive.sealed"), archiveBytes, { mode: 0o600 });
+      writeFileSync(join(adoptDir, "completion.token"), `${token}\n`, { mode: 0o600 });
+      writeFileSync(
+        join(adoptDir, "state.json"),
+        JSON.stringify({ phase: "adopted", transferId: `dtr_${reason}` }),
+        { mode: 0o600 },
+      );
+      const ops = createFakeOpsScript(work, { hostStatuses: ["waiting"] });
+      const res = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+      expect(res.code, res.stderr).toBe(78);
+      expect(account.getStatusRequests()).toBeGreaterThanOrEqual(2);
+      expect(account.getNotHoldingRequests()).toBe(1);
+      expect(account.getNotHoldingBodies()[0]).toEqual({
+        transferId: `dtr_${reason}`,
+        reason,
+      });
+      expect(readFileSync(ops.logPath, "utf8")).toContain("reset-attempt");
+      expect(existsSync(join(adoptDir, "completion.token"))).toBe(false);
+      expect(existsSync(join(adoptDir, "archive.sealed"))).toBe(false);
+      expect(res.stderr).not.toContain(token);
     }
   });
 });

@@ -19,9 +19,12 @@ import { purgeBackupObjects, type BackupPurgeStep } from "./backup-purge.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   hostOidcCallbackPath,
+  cloudComputerAdoptionCancelledError,
+  cloudComputerAdoptionReplacedError,
   cloudComputerOpensteerStaysError,
   cloudComputerSetupIssue,
   cloudWords,
+  type CloudComputerTransferNotHoldingRequest,
   type ManagedHomeClaimReceipt,
   CloudComputerBootReleaseSchema,
   CloudComputerBrowserPoolNetworkSchema,
@@ -2242,6 +2245,44 @@ export class CloudComputerStore {
     return row;
   }
 
+  #verifyHomeOidcCredentials(
+    id: CloudComputerId,
+    row: Computer | undefined,
+    authorization: string | undefined,
+  ): { readonly accountId: ControlPlaneAccountId; readonly claimantKey: string; readonly row: Computer } {
+    const basic = /^Basic ([A-Za-z0-9+/]{1,256}={0,2})$/iu.exec(authorization ?? "");
+    const [clientId, clientSecret, extra] = basic
+      ? Buffer.from(basic[1]!, "base64").toString("utf8").split(":")
+      : [];
+    const credentials =
+      extra === undefined
+        ? CloudComputerManagedHomeSchema.shape.oidc.safeParse({ clientId, clientSecret })
+        : undefined;
+    const unauthorized = () => new ControlPlaneError("unauthorized", "Invalid Home credentials");
+    if (!credentials?.success) throw unauthorized();
+    const expected = row?.sealedOidcClientSecret
+      ? digestSecret(
+          this.#options.cipher.open(`oidc:${id}`, row.generation, row.sealedOidcClientSecret),
+        )
+      : emptyDigest;
+    if (
+      !row ||
+      !equalSecretDigests(digestSecret(credentials.data.clientSecret), expected) ||
+      row.deletionRequestedAt ||
+      row.tombstonedAt ||
+      row.state !== "active" ||
+      row.billingStatus !== "active" ||
+      row.oidcClientId !== credentials.data.clientId ||
+      !row.accountId
+    )
+      throw unauthorized();
+    return {
+      accountId: row.accountId,
+      claimantKey: cloudComputerClaimantKey(row.generation, credentials.data.clientSecret),
+      row,
+    };
+  }
+
   /**
    * The Home on a computer waiting to take over the account's Opensteer, by the same OIDC client
    * credentials its other calls present; it has not finished booting a Home of its own. Its
@@ -2249,43 +2290,149 @@ export class CloudComputerStore {
    */
   async adoptingHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
-      const basic = /^Basic ([A-Za-z0-9+/]{1,256}={0,2})$/iu.exec(authorization ?? "");
-      const [clientId, clientSecret, extra] = basic
-        ? Buffer.from(basic[1]!, "base64").toString("utf8").split(":")
-        : [];
-      const credentials =
-        extra === undefined
-          ? CloudComputerManagedHomeSchema.shape.oidc.safeParse({ clientId, clientSecret })
-          : undefined;
-      const unauthorized = () => new ControlPlaneError("unauthorized", "Invalid Home credentials");
-      if (!credentials?.success) throw unauthorized();
       const row = await tx
         .selectFrom("cloudComputers")
         .selectAll()
         .where("id", "=", id)
         .executeTakeFirst();
-      const expected = row?.sealedOidcClientSecret
-        ? digestSecret(
-            this.#options.cipher.open(`oidc:${id}`, row.generation, row.sealedOidcClientSecret),
-          )
-        : emptyDigest;
-      if (
-        !equalSecretDigests(digestSecret(credentials.data.clientSecret), expected) ||
-        row?.deletionRequestedAt ||
-        row?.tombstonedAt ||
-        row?.state !== "active" ||
-        row.billingStatus !== "active" ||
-        row.oidcClientId !== credentials.data.clientId ||
-        !row.accountId
-      )
-        throw unauthorized();
+      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
       return {
-        accountId: row.accountId,
-        deploymentId: row.adoptDeploymentId
-          ? DeploymentIdSchema.parse(row.adoptDeploymentId)
+        accountId: verified.accountId,
+        deploymentId: verified.row.adoptDeploymentId
+          ? DeploymentIdSchema.parse(verified.row.adoptDeploymentId)
           : null,
-        claimantKey: cloudComputerClaimantKey(row.generation, credentials.data.clientSecret),
+        claimantKey: verified.claimantKey,
       };
+    });
+  }
+
+  /**
+   * Authenticates an adopted Cloud Computer checking its transfer status, including after a flip
+   * has moved `adoptDeploymentId` onto `deploymentId` so a winning target still learns it won.
+   */
+  async transferStatusHome(id: CloudComputerId, authorization: string | undefined) {
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirst();
+      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
+      const targetDeploymentId = verified.row.adoptDeploymentId ?? verified.row.deploymentId;
+      return {
+        accountId: verified.accountId,
+        deploymentId: targetDeploymentId ? DeploymentIdSchema.parse(targetDeploymentId) : null,
+        claimantKey: verified.claimantKey,
+      };
+    });
+  }
+
+  /**
+   * Marks an adopting Cloud Computer as needing attention because its transfer was cancelled or
+   * taken over by another computer, after the controller has stopped waiting and cleared its local
+   * attempt volumes. Re-verifies the transfer state under lock so a computer holding Opensteer can
+   * never mark itself as not holding it.
+   */
+  async recordAdoptionNotHolding(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: CloudComputerTransferNotHoldingRequest,
+  ): Promise<{ readonly recorded: true }> {
+    const candidate = await this.#db
+      .selectFrom("cloudComputers")
+      .select(["adoptDeploymentId", "deploymentId"])
+      .where("id", "=", id)
+      .executeTakeFirst();
+    const lockDeploymentId = candidate?.adoptDeploymentId ?? candidate?.deploymentId ?? null;
+    return this.#db.transaction().execute(async (tx) => {
+      if (lockDeploymentId) {
+        await tx
+          .selectFrom("deployments")
+          .select("id")
+          .where("id", "=", lockDeploymentId as never)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+      }
+      const transfer = lockDeploymentId
+        ? await tx
+            .selectFrom("deploymentTransfers")
+            .select([
+              "id",
+              "deploymentId",
+              "state",
+              "claimerKind",
+              "claimerComputerId",
+              "claimantHash",
+            ])
+            .where("id", "=", input.transferId)
+            .where("deploymentId", "=", lockDeploymentId as never)
+            .forNoKeyUpdate()
+            .executeTakeFirst()
+        : undefined;
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
+      if (
+        verified.row.adoptDeploymentId === null &&
+        verified.row.deploymentId === null &&
+        (verified.row.claimError === cloudComputerAdoptionReplacedError ||
+          verified.row.claimError === cloudComputerAdoptionCancelledError)
+      ) {
+        return { recorded: true as const };
+      }
+      if (verified.row.deploymentId !== null) {
+        throw new ControlPlaneError(
+          "conflict",
+          "This Cloud Computer already holds Opensteer",
+        );
+      }
+      if (!verified.row.adoptDeploymentId || !transfer || transfer.deploymentId !== verified.row.adoptDeploymentId) {
+        throw new ControlPlaneError("not_found", "Transfer not found");
+      }
+      const expectedClaimantHash = createHash("sha256")
+        .update(`cloud-computer\0${verified.claimantKey}`)
+        .digest("base64url");
+      const holdsCurrentClaim =
+        transfer.claimerKind === "cloud-computer" &&
+        transfer.claimerComputerId === id &&
+        transfer.claimantHash !== null &&
+        equalSecretDigests(
+          digestSecret(transfer.claimantHash),
+          digestSecret(expectedClaimantHash),
+        );
+      const confirmed =
+        (input.reason === "cancelled" && transfer.state === "cancelled") ||
+        (input.reason === "completed-elsewhere" &&
+          transfer.state === "completed" &&
+          !holdsCurrentClaim) ||
+        (input.reason === "claim-replaced" &&
+          ((transfer.state === "ready" && !holdsCurrentClaim) ||
+            (transfer.state === "completed" && !holdsCurrentClaim)));
+      if (!confirmed) {
+        throw new ControlPlaneError(
+          "conflict",
+          "This Cloud Computer's transfer state does not match the reported reason",
+        );
+      }
+      const now = this.#now();
+      await tx
+        .updateTable("cloudComputers")
+        .set({
+          adoptDeploymentId: null,
+          claimError:
+            input.reason === "cancelled"
+              ? cloudComputerAdoptionCancelledError
+              : cloudComputerAdoptionReplacedError,
+          claimNextAt: null,
+          updatedAt: now,
+        })
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      return { recorded: true as const };
     });
   }
 

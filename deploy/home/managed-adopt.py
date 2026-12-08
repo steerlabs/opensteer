@@ -23,6 +23,7 @@ import argparse
 import base64
 import datetime as dt
 import errno
+import hashlib
 import http.client
 import json
 import os
@@ -505,11 +506,160 @@ class AdoptionController:
         sync_dir(self.adopt_dir)
         return ("ok", None)
 
-    def _save_state(self, phase: str, transfer_id: str | None = None) -> None:
+    def _completion_token_sha256(self) -> str | None:
+        if not self.token_path.exists():
+            return None
+        try:
+            token = read_regular_text(self.token_path, require_private=True).strip()
+        except Exception:
+            return None
+        if not COMPLETION_TOKEN_RE.match(token):
+            return None
+        digest = hashlib.sha256(token.encode("utf-8")).digest()
+        return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    def _check_transfer_status(self, transfer_id: str) -> tuple[str, Any]:
+        """POST /v1/cloud-computers/:id/transfer/status.
+
+        Returns one of:
+          ("status", "active" | "completed-here" | "claim-replaced" | "completed-elsewhere" | "cancelled")
+          ("retry", retry_after_seconds_or_none)
+
+        A generic 404, 401/403, 5xx, or network error returns ("retry", ...) and never authorizes
+        erasing local volumes.
+        """
+        url = f"{self.account_origin}/v1/cloud-computers/{self.cloud_computer_id}/transfer/status"
+        body_obj: dict[str, Any] = {"transferId": transfer_id}
+        token_sha = self._completion_token_sha256()
+        if token_sha is not None:
+            body_obj["completionTokenSha256"] = token_sha
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(body_obj).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": self._basic_auth_header(),
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with self.claim_opener.open(request, timeout=CLAIM_REQUEST_TIMEOUT_SECONDS) as response:
+                status = response.status
+                raw = response.read(MAX_CLAIM_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_CLAIM_RESPONSE_BYTES or status != 200:
+                    log(f"Account transfer/status returned unexpected HTTP {status}; keeping volumes.")
+                    return ("retry", None)
+                payload = json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            status = error.code
+            retry_after = parse_retry_after(error.headers.get("Retry-After") if error.headers else None)
+            try:
+                error.read()
+            except Exception:
+                pass
+            if status == 429:
+                log("Account rate-limited transfer/status (HTTP 429); waiting.")
+                return ("retry", retry_after or min(60.0, self.max_backoff))
+            log(f"Account transfer/status returned HTTP {status}; keeping volumes and waiting.")
+            return ("retry", retry_after)
+        except (urllib.error.URLError, http.client.HTTPException, OSError, json.JSONDecodeError) as error:
+            log(f"Account transfer/status request failed ({type(error).__name__}); keeping volumes.")
+            return ("retry", None)
+
+        if not isinstance(payload, dict):
+            log("Account transfer/status response was malformed; keeping volumes.")
+            return ("retry", None)
+        transfer_status = payload.get("status")
+        if transfer_status not in (
+            "active",
+            "completed-here",
+            "claim-replaced",
+            "completed-elsewhere",
+            "cancelled",
+        ):
+            log("Account transfer/status returned an unknown status; keeping volumes.")
+            return ("retry", None)
+        return ("status", transfer_status)
+
+    def _report_not_holding(self, transfer_id: str, reason: str) -> None:
+        """POST /v1/cloud-computers/:id/transfer/not-holding with bounded retries."""
+        url = (
+            f"{self.account_origin}/v1/cloud-computers/{self.cloud_computer_id}/transfer/not-holding"
+        )
+        body = json.dumps({"transferId": transfer_id, "reason": reason}).encode("utf-8")
+        for attempt in range(1, 6):
+            check_shutdown()
+            request = urllib.request.Request(
+                url,
+                data=body,
+                method="POST",
+                headers={
+                    "Authorization": self._basic_auth_header(),
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+            )
+            try:
+                with self.claim_opener.open(
+                    request, timeout=CLAIM_REQUEST_TIMEOUT_SECONDS
+                ) as response:
+                    response.read(MAX_CLAIM_RESPONSE_BYTES)
+                    if response.status == 200:
+                        log(f"Reported Cloud Computer as not holding Opensteer ({reason}).")
+                        return
+                    log(f"Account transfer/not-holding returned HTTP {response.status}; retrying.")
+            except urllib.error.HTTPError as error:
+                status = error.code
+                retry_after = parse_retry_after(
+                    error.headers.get("Retry-After") if error.headers else None
+                )
+                try:
+                    error.read()
+                except Exception:
+                    pass
+                if status in (401, 403, 404, 409):
+                    log(f"Account answered transfer/not-holding with HTTP {status}; stopping.")
+                    return
+                if attempt < 5:
+                    delay = retry_after or min(
+                        max(self.poll_interval, 1.0) * (2 ** min(attempt - 1, 3)),
+                        self.max_backoff,
+                    )
+                    log(
+                        f"Account transfer/not-holding returned HTTP {status}; retrying in {delay:.1f}s."
+                    )
+                    sleep_interruptible(delay)
+                    continue
+                log(f"Account transfer/not-holding failed after {attempt} attempts (HTTP {status}).")
+                return
+            except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+                if attempt < 5:
+                    delay = min(
+                        max(self.poll_interval, 1.0) * (2 ** min(attempt - 1, 3)),
+                        self.max_backoff,
+                    )
+                    log(
+                        f"Account transfer/not-holding failed ({type(error).__name__}); "
+                        f"retrying in {delay:.1f}s."
+                    )
+                    sleep_interruptible(delay)
+                    continue
+                log(
+                    f"Account transfer/not-holding failed after {attempt} attempts "
+                    f"({type(error).__name__})."
+                )
+                return
+
+    def _save_state(
+        self, phase: str, transfer_id: str | None = None, reason: str | None = None
+    ) -> None:
         ensure_private_dir(self.adopt_dir)
         payload: dict[str, Any] = {"phase": phase}
         if transfer_id is not None:
             payload["transferId"] = transfer_id
+        if reason is not None:
+            payload["reason"] = reason
         write_private_file(self.state_path, (json.dumps(payload) + "\n").encode("utf-8"), 0o600)
 
     def _load_state(self) -> dict[str, Any] | None:
@@ -734,14 +884,19 @@ class AdoptionController:
             log(f"Claimed transfer {claim['transferId']} ({claim['sizeBytes']} bytes).")
             return ("claimed", metadata)
 
-    def _wait_for_host_completion(self, transfer_id: str | None) -> str:
-        """Waits for an adopted Host to confirm completion or report superseded.
+    def _wait_for_host_completion(self, transfer_id: str | None) -> tuple[str, str | None]:
+        """Waits for an adopted Host to confirm completion or reconcile a terminal Account status.
 
         Returns:
-          "completed"  — Host is healthy and confirmed as main computer; secrets/archive removed.
-          "superseded" — Account definitively refused completion; attempt volumes & files wiped.
+          ("completed", None)        — Host is healthy and confirmed as main computer; secrets/archive removed.
+          ("not_holding", reason)    — Account explicitly answered claim-replaced, completed-elsewhere,
+                                       or cancelled; caller resets volumes, notifies Account, and exits 78.
+          ("superseded", None)       — Host reported superseded and Account gave no terminal status;
+                                       attempt volumes & files wiped and caller returns to wait/claim.
         """
         start_failures = 0
+        status_failures = 0
+        next_status_check = 0.0
         while True:
             check_shutdown()
             status = self._ops_host_status()
@@ -749,15 +904,23 @@ class AdoptionController:
                 log("Adopted Host is healthy and confirmed as the main computer.")
                 self._clear_attempt_secrets_and_archive()
                 self._save_state("completed", transfer_id)
-                return "completed"
+                return ("completed", None)
             if status == "superseded":
                 log(
                     "Adopted Host reported superseded before completion succeeded; "
-                    "cleaning up attempt and checking Account."
+                    "reconciling transfer with Account."
                 )
+                if transfer_id:
+                    check_outcome, check_value = self._check_transfer_status(transfer_id)
+                    if check_outcome == "status" and check_value in (
+                        "claim-replaced",
+                        "completed-elsewhere",
+                        "cancelled",
+                    ):
+                        return ("not_holding", str(check_value))
                 self._ops_reset_attempt()
                 self._clear_attempt_dir()
-                return "superseded"
+                return ("superseded", None)
             if status == "down":
                 if self._ops_start_host():
                     start_failures = 0
@@ -770,7 +933,34 @@ class AdoptionController:
                 log(f"Host start did not succeed; retrying in {delay:.1f}s.")
                 sleep_interruptible(delay)
                 continue
-            # status == "waiting"
+            # status == "waiting": reconcile with the Account so a replaced or cancelled claim
+            # never leaves this Cloud Computer waiting indefinitely.
+            if transfer_id and time.monotonic() >= next_status_check:
+                check_outcome, check_value = self._check_transfer_status(transfer_id)
+                if check_outcome == "status" and check_value in (
+                    "claim-replaced",
+                    "completed-elsewhere",
+                    "cancelled",
+                ):
+                    log(
+                        f"Account confirmed transfer {transfer_id} ended for this Cloud Computer "
+                        f"({check_value}); stopping wait."
+                    )
+                    return ("not_holding", str(check_value))
+                if check_outcome == "status":
+                    status_failures = 0
+                    next_status_check = time.monotonic() + self._poll_interval_with_jitter()
+                else:
+                    status_failures += 1
+                    delay = (
+                        check_value
+                        if isinstance(check_value, (int, float))
+                        else min(
+                            self.poll_interval * (2 ** min(status_failures - 1, 4)),
+                            self.max_backoff,
+                        )
+                    )
+                    next_status_check = time.monotonic() + delay
             sleep_interruptible(self.host_poll_interval)
 
     def run(self) -> int:
@@ -789,10 +979,26 @@ class AdoptionController:
                 self._clear_attempt_secrets_and_archive()
                 return EXIT_OK
 
+            if phase == "not_holding":
+                raw_reason = state.get("reason") if state else None
+                reason = (
+                    raw_reason
+                    if raw_reason in ("claim-replaced", "completed-elsewhere", "cancelled")
+                    else "claim-replaced"
+                )
+                self._ops_reset_attempt()
+                if transfer_id:
+                    self._report_not_holding(transfer_id, reason)
+                self._clear_attempt_dir()
+                return EXIT_CALLED_OFF
+
             if phase == "adopted":
-                outcome = self._wait_for_host_completion(transfer_id)
+                outcome, reason = self._wait_for_host_completion(transfer_id)
                 if outcome == "completed":
                     return EXIT_OK
+                if outcome == "not_holding":
+                    self._save_state("not_holding", transfer_id, reason)
+                    continue
                 # outcome == "superseded": state cleared, loop back to wait/claim.
                 download_failures = 0
                 claim_failures = 0
