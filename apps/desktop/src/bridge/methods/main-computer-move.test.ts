@@ -64,6 +64,8 @@ function service() {
       > => ({ outcome: "started" }),
     ),
     cancelRestoreWait: vi.fn(),
+    retryMoveHere: vi.fn(async () => undefined),
+    cancelMoveHere: vi.fn(async () => undefined),
     dismissNotice: vi.fn(),
   };
 }

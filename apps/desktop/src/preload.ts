@@ -443,6 +443,8 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ),
     ),
   cancelRestoreWait: () => invoke<void>(desktopBridgeChannels.cancelRestoreWait),
+  retryMoveHere: () => invoke<void>(desktopBridgeChannels.retryMoveHere),
+  cancelMoveHere: () => invoke<void>(desktopBridgeChannels.cancelMoveHere),
   dismissMainComputerNotice: () => invoke<void>(desktopBridgeChannels.dismissMainComputerNotice),
   cloudComputerRead: async () =>
     DesktopCloudComputerReadResultSchema.parse(

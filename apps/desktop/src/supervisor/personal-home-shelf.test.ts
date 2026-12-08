@@ -63,10 +63,27 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     await home(moving, "adopted");
     await mkdir(agentHome, { recursive: true });
     await writeFile(path.join(agentHome, "from-archive.md"), "theirs");
-    // ...and stops.
-    await shelf.discardAdopted(moving.hostInstanceId);
+    // ...and stops: what it made is kept aside, whole, and the older Home is back.
+    await shelf.parkAdopted(moving.hostInstanceId);
     expect(await shelf.current()).toEqual(older);
-    expect(await listing(path.join(data, "deployments"))).toEqual([older.deploymentId]);
+    expect(await listing(path.join(data, "deployments"))).toEqual(
+      [older.deploymentId, `${moving.deploymentId}.unfinished-${moving.hostInstanceId}`].sort(),
+    );
+    expect(
+      await readFile(
+        path.join(
+          data,
+          "deployments",
+          `${moving.deploymentId}.unfinished-${moving.hostInstanceId}`,
+          "postgres",
+          "marker",
+        ),
+        "utf8",
+      ),
+    ).toBe("adopted");
+    expect(await listing(data)).toContain(
+      `personal-deployment.v1.json.unfinished-${moving.hostInstanceId}`,
+    );
     expect(await readFile(path.join(agentHome, "notes.md"), "utf8")).toBe("mine");
     expect(await listing(directory)).toContain(`Opensteer.unfinished-${moving.hostInstanceId}`);
   });
@@ -84,10 +101,10 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     );
   });
 
-  it("discards nothing when this Mac's record names another Home", async () => {
+  it("sets nothing aside when this Mac's record names another Home", async () => {
     await home(older, "older");
     const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
-    await shelf.discardAdopted(moving.hostInstanceId);
+    await shelf.parkAdopted(moving.hostInstanceId);
     expect(await shelf.current()).toEqual(older);
     expect(await listing(path.join(data, "deployments"))).toEqual([older.deploymentId]);
   });

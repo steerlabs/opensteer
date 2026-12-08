@@ -54,6 +54,7 @@ import {
 } from "../main-computer/transfers.js";
 import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
 import { abandonDeployment } from "../main-computer/abandon.js";
+import { ownerTransferView } from "../main-computer/owner-transfer.js";
 import { S3BackupStorage } from "../main-computer/backup-storage.js";
 import { GoogleKmsBackupKeyring, LocalBackupKeyring } from "../main-computer/keyring.js";
 
@@ -231,6 +232,8 @@ export async function startControlPlane(
         agentDirectory: new AgentDirectoryStore(database),
         mainComputer: {
           lease: new MainComputerLeaseStore(database, { openTransfer: leaseTransfer }),
+          ownerTransfer: (accountId, transferId) =>
+            ownerTransferView(database, accountId, transferId),
           abandon: (accountId, deploymentId) =>
             abandonDeployment(database, accountId, deploymentId, { connectLifecycle }),
           ...(deploymentBackups

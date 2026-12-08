@@ -1,5 +1,10 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
+import {
+  mainComputerRestoreConsequence,
+  mainComputerWords,
+  moveHereProblemLine,
+} from "@opensteer/client/computers";
 import type {
   DeploymentAccessSnapshot,
   DesktopMainComputerStanding,
@@ -620,7 +625,12 @@ function RestoreHere({
       <p className="place-card__body">
         Work done after its last backup, {howLongAgo(offer.lastBackupAt)}, is lost.
       </p>
-      <p className="place-card__body">Saved passwords and cards stay on the old Mac.</p>
+      <p className="place-card__body">
+        {mainComputerRestoreConsequence({
+          from: offer.computerName,
+          fromCloudComputer: offer.computerKind === "cloud-computer",
+        })}
+      </p>
       <ErrorNotice message={error} />
       <button
         className="btn btn--small btn--ghost"
@@ -715,9 +725,30 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
         <p className="desktop-entry__note" role="status">
           Update Opensteer on this Mac to finish. It continues after the update.
         </p>
-      ) : move.problem === "retrying" ? (
+      ) : move.problem === "download" ? (
+        <div className="place-card place-card--attention" role="status">
+          <p className="place-card__body">{moveHereProblemLine("download")}</p>
+          <ErrorNotice message={error} />
+          <button
+            className="btn btn--small btn--ghost"
+            disabled={pending || !bridge.retryMoveHere}
+            onClick={() => run(() => bridge.retryMoveHere!())}
+            type="button"
+          >
+            {mainComputerWords("moveHere.tryAgain")}
+          </button>
+          <button
+            className="btn btn--small btn--ghost"
+            disabled={pending || !bridge.cancelMoveHere}
+            onClick={() => run(() => bridge.cancelMoveHere!())}
+            type="button"
+          >
+            {mainComputerWords("moveHere.cancel")}
+          </button>
+        </div>
+      ) : move.problem ? (
         <p className="desktop-entry__note" role="status">
-          Can’t reach your account right now. Opensteer keeps trying.
+          {moveHereProblemLine(move.problem, move.neededBytes ?? null)}
         </p>
       ) : null}
     </OnboardingCard>
@@ -735,6 +766,14 @@ export function mainComputerNoticeWords(
       return "Opensteer didn’t move to this Mac. Nothing on this Mac changed.";
     case "restore-stopped":
       return "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.";
+    case "restore-failed":
+      return "Opensteer couldn’t restore here. Try again.";
+    case "start-new-later":
+      return notice.until
+        ? `You can start new on this Mac at ${timeOfDay(notice.until)}.`
+        : "You can start new on this Mac soon.";
+    case "start-new-failed":
+      return "Opensteer couldn’t start new on this Mac. Try again.";
   }
 }
 

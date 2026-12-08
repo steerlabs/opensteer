@@ -12,6 +12,8 @@ import {
   mainComputerCopy,
   mainComputerHold,
   mainComputerMovedLine,
+  mainComputerRestoreConsequence,
+  moveHereProblemLine,
 } from "./main-computer.js";
 
 const now = new Date("2026-12-07T12:00:00.000Z");
@@ -165,7 +167,13 @@ describe("Change main computer", () => {
   });
 
   it("says what happens in four lines", () => {
-    expect(mainComputerChangeConsequences({ from: "Studio Mac", to: "MacBook Air" })).toEqual([
+    expect(
+      mainComputerChangeConsequences({
+        from: "Studio Mac",
+        fromCloudComputer: false,
+        to: "MacBook Air",
+      }),
+    ).toEqual([
       "Agents pause and running tasks stop while Opensteer moves.",
       "Studio Mac becomes one of your devices and keeps its own saved passwords and cards.",
       "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on MacBook Air.",
@@ -182,5 +190,46 @@ describe("the words people see", () => {
       expect(words, id).not.toMatch(banned);
       expect(words, id).not.toContain("!");
     }
+  });
+});
+
+describe("Opensteer held while moving onto this Mac", () => {
+  it("says each reason apart, with what to do next", () => {
+    expect(moveHereProblemLine("download")).toBe(
+      "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
+    );
+    expect(moveHereProblemLine("space", 2_400_000_000)).toBe(
+      "This Mac needs at least 2.4 GB free to finish. Free up space and this continues by itself.",
+    );
+    expect(moveHereProblemLine("space", 350_200_000)).toContain("at least 351 MB free");
+    expect(moveHereProblemLine("space", null)).toBe(
+      "This Mac is out of space. Free up space and this continues by itself.",
+    );
+    expect(moveHereProblemLine("start")).toBe(
+      "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
+    );
+    expect(moveHereProblemLine("account")).toBe(
+      "Can’t reach your account right now. Opensteer keeps trying.",
+    );
+  });
+});
+
+describe("what happens to the computer Opensteer leaves", () => {
+  it("says a Cloud Computer is deleted and its subscription ends, on Change and on Restore", () => {
+    expect(
+      mainComputerChangeConsequences({
+        from: "Cloud Computer",
+        fromCloudComputer: true,
+        to: "Studio Mac",
+      })[1],
+    ).toBe("Your Cloud Computer is deleted and its subscription ends.");
+    expect(
+      mainComputerRestoreConsequence({ from: "Cloud Computer", fromCloudComputer: true }),
+    ).toBe(
+      "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
+    );
+    expect(mainComputerRestoreConsequence({ from: "Studio Mac", fromCloudComputer: false })).toBe(
+      "Saved passwords and cards stay on Studio Mac.",
+    );
   });
 });

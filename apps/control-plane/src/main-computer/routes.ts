@@ -15,11 +15,13 @@ import {
   AccountDeploymentAbandonResponseSchema,
   AccountDeploymentRestoreResponseSchema,
   AccountTransferClaimRequestSchema,
+  AccountTransferViewSchema,
   HostTransferArchiveResponseSchema,
   HostTransferCompleteResponseSchema,
   TransferCancelResponseSchema,
   TransferClaimSchema,
   type AccountDeploymentAbandonResponse,
+  type AccountTransferView,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
@@ -44,6 +46,11 @@ export interface MainComputerRouteDependencies {
     accountId: ControlPlaneAccountId,
     deploymentId: DeploymentId,
   ) => Promise<AccountDeploymentAbandonResponse>;
+  /** One transfer of the owner's, final states included; absent, its route answers `unavailable`. */
+  readonly ownerTransfer?: (
+    accountId: ControlPlaneAccountId,
+    transferId: string,
+  ) => Promise<AccountTransferView>;
   /** Asks the backup erasure sweep to run now after a deletion commits, best effort. */
   readonly kickBackupSweep?: () => void;
 }
@@ -183,6 +190,20 @@ export function registerMainComputerRoutes(
     if (response.status === "abandoned") dependencies.kickBackupSweep?.();
     void reply.header("cache-control", "no-store");
     return AccountDeploymentAbandonResponseSchema.parse(response);
+  });
+  app.get("/v1/account/transfers/:transferId", async (request, reply) => {
+    const principal = await authenticator.authenticate(toWebHeaders(request.headers), {
+      scope: "deployments:read",
+    });
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    if (!dependencies.ownerTransfer)
+      throw new ControlPlaneError(
+        "unavailable",
+        "Moving Opensteer is not available on this Account",
+      );
+    const view = await dependencies.ownerTransfer(principal.accountId, transferId);
+    void reply.header("cache-control", "no-store");
+    return AccountTransferViewSchema.parse(view);
   });
   app.delete("/v1/account/transfers/:transferId", async (request) => {
     const principal = await owner(request, false);

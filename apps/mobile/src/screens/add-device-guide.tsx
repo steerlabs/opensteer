@@ -175,7 +175,7 @@ function macRows(mac: {
     {
       key: "link",
       kind: "button",
-      label: "Send me the Mac link",
+      label: "Send me the Mac download",
       onPress: () => mac.onShareLink(link),
     },
     { key: "sign-in", kind: "text", label: "2. Sign in with the same Opensteer account." },

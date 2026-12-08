@@ -16,7 +16,7 @@ import {
 } from "@opensteer/shared/privateFiles";
 import { MoveRecordSchema, type MoveFilesPort, type MoveRecord } from "./main-computer-move.js";
 
-const recordName = "main-computer-move.v1.json";
+const recordName = "main-computer-move.v2.json";
 const attemptsName = "main-computer-moves";
 
 /**

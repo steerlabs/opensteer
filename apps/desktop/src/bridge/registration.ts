@@ -1,6 +1,8 @@
 import { handleProvePresence } from "./methods/presence.js";
 import {
+  handleCancelMoveHere,
   handleCancelRestoreWait,
+  handleRetryMoveHere,
   handleDismissMainComputerNotice,
   handleRestoreHere,
   handleStartNewHere,
@@ -541,6 +543,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.restoreHere, handleRestoreHere(context));
   register(desktopBridgeChannels.startNewHere, handleStartNewHere(context));
   register(desktopBridgeChannels.cancelRestoreWait, handleCancelRestoreWait(context));
+  register(desktopBridgeChannels.retryMoveHere, handleRetryMoveHere(context));
+  register(desktopBridgeChannels.cancelMoveHere, handleCancelMoveHere(context));
   register(
     desktopBridgeChannels.dismissMainComputerNotice,
     handleDismissMainComputerNotice(context),

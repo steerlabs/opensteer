@@ -554,7 +554,7 @@ function working(
         tone: "working",
       };
     case "trust":
-      return { title: `Pairing with ${names.phoneName}`, tone: "working" };
+      return { title: `Waiting for ${names.phoneName} to trust this Mac`, tone: "working" };
     case "developer-mode":
       return { title: "Checking Developer Mode", tone: "working" };
     case "prepare":

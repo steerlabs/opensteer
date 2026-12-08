@@ -1210,6 +1210,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
     .strictObject({
       deploymentId: DeploymentIdSchema,
       computerName: z.string().trim().min(1).max(120),
+      /** What that main computer is: a Cloud Computer is deleted once the restore completes. */
+      computerKind: z.enum(["mac", "cloud-computer"]).optional(),
       lastSeenAt: z.iso.datetime({ offset: true }),
       /** Its newest backup; null when it has none, and then only Start new is offered. */
       lastBackupAt: z.iso.datetime({ offset: true }).nullable(),
@@ -1223,16 +1225,35 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
       step: z.enum(["waiting", "fetching", "adopting", "starting"]),
       /** While `waiting`: when the old main computer's lease ends and the restore goes on. */
       until: z.iso.datetime({ offset: true }).nullable(),
-      problem: z.enum(["sign-in", "update", "retrying"]).nullable(),
+      /**
+       * What it waits on: a sign-in, an update, the person after downloads that never
+       * authenticated (`download`: Try again or Cancel), space on this Mac, Opensteer starting
+       * here, or reaching the account. The last three go on by themselves.
+       */
+      problem: z.enum(["sign-in", "update", "download", "space", "start", "account"]).nullable(),
+      /** For `space`: the least this Mac needs free, when known. */
+      neededBytes: z.number().int().min(1).nullable().optional(),
     })
     .nullable()
     .optional(),
   /** Said once, after the fact, until the person dismisses it. */
   notice: z
     .strictObject({
-      kind: z.enum(["moved-away", "move-stopped", "restore-stopped"]),
+      kind: z.enum([
+        "moved-away",
+        "move-stopped",
+        "restore-stopped",
+        /** Restore, asked before a sign-in it needed, didn't go through after it. */
+        "restore-failed",
+        /** Start new, asked before a sign-in it needed: the old main computer's lease still runs. */
+        "start-new-later",
+        /** Start new, asked before a sign-in it needed, didn't go through after it. */
+        "start-new-failed",
+      ]),
       /** For `moved-away`: the computer Opensteer runs on now, when known. */
       computerName: z.string().trim().min(1).max(120).nullable(),
+      /** For `start-new-later`: when it can be asked again. */
+      until: z.iso.datetime({ offset: true }).nullable().optional(),
     })
     .nullable()
     .optional(),
@@ -2374,6 +2395,10 @@ export interface OpensteerDesktopBridge {
   startNewHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopStartNewHereResult>;
   /** Stop waiting for a restore the person left the screen of. */
   cancelRestoreWait?(): Promise<void>;
+  /** After downloads that never authenticated: download Opensteer again. */
+  retryMoveHere?(): Promise<void>;
+  /** Stop moving Opensteer to this Mac: the move is cancelled at the account. */
+  cancelMoveHere?(): Promise<void>;
   /** The person read the one sentence about the main computer. */
   dismissMainComputerNotice?(): Promise<void>;
   /** Binds this Mac's own current session to its device; main reads, signs and submits it. */

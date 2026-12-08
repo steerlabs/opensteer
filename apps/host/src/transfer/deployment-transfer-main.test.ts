@@ -1,8 +1,10 @@
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { writeFileWhole } from "./deployment-transfer-main.js";
+import { adoptFailureExitCode, writeFileWhole } from "./deployment-transfer-main.js";
+import { DeploymentArchiveNeedsUpdateError } from "./deployment-transfer.js";
 
 let directory: string;
 beforeEach(async () => {
@@ -42,4 +44,11 @@ it("never replaces an existing file", async () => {
   await writeFile(path, "mine");
   await expect(writeFileWhole(path, writeText("archive"))).rejects.toThrow(/already exists/u);
   expect(await readFile(path, "utf8")).toBe("mine");
+});
+
+it("tells an archive that didn't authenticate apart from one that needs an update", () => {
+  expect(adoptFailureExitCode(new SealedArchiveError("altered"))).toBe(4);
+  expect(adoptFailureExitCode(new ArchiveFormatError("not an archive"))).toBe(4);
+  expect(adoptFailureExitCode(new DeploymentArchiveNeedsUpdateError("newer"))).toBe(3);
+  expect(adoptFailureExitCode(new Error("disk"))).toBeNull();
 });

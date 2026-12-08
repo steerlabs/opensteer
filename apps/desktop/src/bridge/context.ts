@@ -195,6 +195,8 @@ export interface DesktopBridgeOptions {
       deploymentId: string,
     ): Promise<import("@opensteer/protocol/desktop").DesktopStartNewHereResult>;
     cancelRestoreWait(): void;
+    retryMoveHere(): Promise<void>;
+    cancelMoveHere(): Promise<void>;
     dismissNotice(): void;
   };
   readonly hostTransport: Pick<

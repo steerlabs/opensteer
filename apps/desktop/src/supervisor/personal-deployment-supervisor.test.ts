@@ -36,6 +36,7 @@ import {
 } from "../secrets/protected-json-file.js";
 import {
   NativePersonalLoopbackPorts,
+  PersonalAdoptionArchiveRefusedError,
   PersonalAdoptionNeedsUpdateError,
   PersonalDeploymentSupervisor,
   PersonalPrivatePortUnavailableError,
@@ -2973,7 +2974,7 @@ describe("this Mac's own Opensteer moving", () => {
     return {
       current: vi.fn(async () => current),
       clearForAdoption: vi.fn(async () => undefined),
-      discardAdopted: vi.fn(async () => undefined),
+      parkAdopted: vi.fn(async () => undefined),
       setAsideMoved: vi.fn(async () => undefined),
     };
   }
@@ -3111,6 +3112,30 @@ describe("this Mac's own Opensteer moving", () => {
         runner: null,
       }),
     ).rejects.toBeInstanceOf(PersonalAdoptionNeedsUpdateError);
+  });
+
+  it("says so when the archive didn't authenticate", async () => {
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      shelf: fakeShelf() as never,
+    });
+    const run = fixture.processes.run.bind(fixture.processes);
+    fixture.processes.run = async (spec) =>
+      spec.arguments.includes("adopt")
+        ? { code: 4, signal: null, stderr: "The archive was altered", stdout: "" }
+        : run(spec);
+    await expect(
+      fixture.supervisor.adopt({
+        kind: "restore",
+        deploymentId: createId("deployment"),
+        name: "Opensteer",
+        hostInstanceId: createId("hostInstance"),
+        transferId: "dtr_1",
+        archivePath: "/a",
+        dataKeyPath: "/k",
+        completionTokenPath: "/t",
+        runner: null,
+      }),
+    ).rejects.toBeInstanceOf(PersonalAdoptionArchiveRefusedError);
   });
 
   it("hears the running Host say Opensteer moved, then stops it and sets it aside", async () => {

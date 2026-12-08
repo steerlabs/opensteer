@@ -46,6 +46,10 @@ export const mainComputerCopy = {
   "change.pause": "Agents pause and running tasks stop while Opensteer moves.",
   "change.oldDevice":
     "{old} becomes one of your devices and keeps its own saved passwords and cards.",
+  "change.oldCloud": "Your Cloud Computer is deleted and its subscription ends.",
+  "restore.secretsStay": "Saved passwords and cards stay on {old}.",
+  "restore.cloudDeleted":
+    "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
   "change.signIns":
     "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on {new}.",
   "change.history": "Tasks from before the move stay as history.",
@@ -67,6 +71,16 @@ export const mainComputerCopy = {
   "paused.held": "Sends when Opensteer continues",
   "paused.detail":
     "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
+  "moveHere.download":
+    "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
+  "moveHere.space":
+    "This Mac needs at least {size} free to finish. Free up space and this continues by itself.",
+  "moveHere.spaceUnknown": "This Mac is out of space. Free up space and this continues by itself.",
+  "moveHere.start":
+    "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
+  "moveHere.account": "Can’t reach your account right now. Opensteer keeps trying.",
+  "moveHere.tryAgain": "Try again",
+  "moveHere.cancel": "Cancel",
   "target.cloud": "your Cloud Computer",
   "target.unknown": "another computer",
 } as const;
@@ -80,6 +94,28 @@ export function mainComputerWords(
   return mainComputerCopy[id].replace(/\{(\w+)\}/gu, (whole, key: string) =>
     Object.hasOwn(values, key) ? String(values[key]) : whole,
   );
+}
+
+/** "2.4 GB", "350 MB": a size the way this Mac's own windows say it. */
+export function byteSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1).replace(/\.0$/u, "")} GB`;
+  return `${Math.max(1, Math.ceil(bytes / 1e6))} MB`;
+}
+
+/**
+ * Why Opensteer moving onto this Mac is held, in one sentence with what to do next: downloads
+ * that never arrived intact, a full disk (with how much it needs, when known), Opensteer not
+ * starting here, or the account out of reach.
+ */
+export function moveHereProblemLine(
+  problem: "download" | "space" | "start" | "account",
+  neededBytes: number | null = null,
+): string {
+  if (problem === "space")
+    return neededBytes
+      ? mainComputerWords("moveHere.space", { size: byteSize(neededBytes) })
+      : mainComputerWords("moveHere.spaceUnknown");
+  return mainComputerWords(problem === "download" ? "moveHere.download" : `moveHere.${problem}`);
 }
 
 /** "just now", "5 minutes ago", "2 hours ago", "3 days ago", else the day: "on Sep 16". */
@@ -288,17 +324,36 @@ export function mainComputerChoices(input: {
   return [...macs, cloud];
 }
 
-/** What happens when Opensteer moves, in four short lines. */
+/**
+ * What happens when Opensteer moves, in four short lines. A Cloud Computer it moves away from is
+ * deleted and its subscription cancelled once the move completes; a Mac stays a device.
+ */
 export function mainComputerChangeConsequences(input: {
   readonly from: string;
+  readonly fromCloudComputer: boolean;
   readonly to: string;
 }): readonly string[] {
   return [
     mainComputerWords("change.pause"),
-    mainComputerWords("change.oldDevice", { old: input.from }),
+    input.fromCloudComputer
+      ? mainComputerWords("change.oldCloud")
+      : mainComputerWords("change.oldDevice", { old: input.from }),
     mainComputerWords("change.signIns", { new: input.to }),
     mainComputerWords("change.history"),
   ];
+}
+
+/**
+ * What Restore does to the computer Opensteer ran on: a backup carries no saved passwords or
+ * cards, so they stay on a Mac; a Cloud Computer is deleted once the restore completes, with them.
+ */
+export function mainComputerRestoreConsequence(input: {
+  readonly from: string;
+  readonly fromCloudComputer: boolean;
+}): string {
+  return input.fromCloudComputer
+    ? mainComputerWords("restore.cloudDeleted")
+    : mainComputerWords("restore.secretsStay", { old: input.from });
 }
 
 /** The name a choice is moved to, as the consequences say it. */

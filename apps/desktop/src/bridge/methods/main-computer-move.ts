@@ -47,6 +47,24 @@ export const handleCancelRestoreWait =
     return undefined;
   };
 
+/** After downloads that never authenticated: download Opensteer again. */
+export const handleRetryMoveHere =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    await moves(context, event).retryMoveHere();
+    return undefined;
+  };
+
+/** Stop moving Opensteer here: cancelled at the account, then stopped on its word. */
+export const handleCancelMoveHere =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    await moves(context, event).cancelMoveHere();
+    return undefined;
+  };
+
 export const handleDismissMainComputerNotice =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {

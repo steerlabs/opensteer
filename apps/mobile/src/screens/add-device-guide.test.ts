@@ -24,7 +24,7 @@ describe("Add a device › A Mac on the phone", () => {
     const { rows, share } = macRows("https://opensteer.example");
     expect(rows.map((row) => row.label)).toEqual([
       "1. Install Opensteer on the Mac.",
-      "Send me the Mac link",
+      "Send me the Mac download",
       "2. Sign in with the same Opensteer account.",
       "3. Open Mac mini there and choose Connect. You choose what your agent can use on the Mac.",
     ]);

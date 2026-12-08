@@ -423,7 +423,7 @@ describe("the front door", () => {
     const app = await door({ account: { available: false, status: "signed-out" } });
     expect(app.container.textContent).toContain("Your AI agent, working on your computer.");
     expect(app.button("Start Opensteer on this")).toBeTruthy();
-    expect(app.button("Add a Home by address")).toBeTruthy();
+    expect(app.button("Add an Opensteer by address")).toBeTruthy();
     expect(app.container.textContent).not.toContain("pairing code");
     expect(app.container.textContent).not.toContain("Use without an account");
     await app.close();
@@ -1274,6 +1274,8 @@ describe("the main computer's entry screens", () => {
       addThisMac: vi.fn(async () => ({ opened: false })),
       cancel: vi.fn(async () => undefined),
       cancelRestoreWait: vi.fn(async () => undefined),
+      retryMoveHere: vi.fn(async () => undefined),
+      cancelMoveHere: vi.fn(async () => undefined),
       dismissMainComputerNotice: vi.fn(async () => undefined),
       reauthorize: vi.fn(async () => undefined),
       restoreHere: vi.fn(async () => ({ outcome: "started" as const })),
@@ -1474,11 +1476,33 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain("Add this Mac to Opensteer");
     expect(mac.text()).toContain("Studio Mac was last seen December 1. Restore Opensteer here?");
     expect(mac.text()).toContain("Work done after its last backup, 3 hours ago, is lost.");
-    expect(mac.text()).toContain("Saved passwords and cards stay on the old Mac.");
+    expect(mac.text()).toContain("Saved passwords and cards stay on Studio Mac.");
     expect(mac.text()).not.toContain("Start new on this Mac");
     await act(async () => mac.button("Restore here").click());
     expect(mac.bridge.restoreHere).toHaveBeenCalledExactlyOnceWith({ deploymentId: cloud.id });
     expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
+    // Restoring from a Cloud Computer says what happens to it.
+    await mac.emit(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({
+          elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
+          restore: {
+            deploymentId: cloud.id,
+            computerName: "Cloud Computer",
+            computerKind: "cloud-computer",
+            lastSeenAt: "2026-12-01T12:00:00.000Z",
+            lastBackupAt,
+          },
+        }),
+        revision: 6,
+      }),
+    );
+    expect(mac.text()).toContain(
+      "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
+    );
+    expect(mac.text()).not.toContain("old Mac");
     await mac.close();
   });
 
@@ -1541,8 +1565,28 @@ describe("the main computer's entry screens", () => {
     await act(async () => mac.button("Sign in again").click());
     expect(mac.bridge.reauthorize).toHaveBeenCalledTimes(1);
 
-    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "retrying" }));
+    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "account" }));
     expect(mac.text()).toContain("Can’t reach your account right now. Opensteer keeps trying.");
+    await mac.emit(
+      moving({
+        kind: "change",
+        step: "adopting",
+        until: null,
+        problem: "space",
+        neededBytes: 2_400_000_000,
+      }),
+    );
+    expect(mac.text()).toContain("This Mac needs at least 2.4 GB free to finish.");
+    await mac.emit(moving({ kind: "change", step: "starting", until: null, problem: "start" }));
+    expect(mac.text()).toContain("Opensteer couldn’t start on this Mac. It keeps trying.");
+    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "download" }));
+    expect(mac.text()).toContain(
+      "Opensteer didn’t arrive intact, even after downloading it again.",
+    );
+    await act(async () => mac.button("Try again").click());
+    expect(mac.bridge.retryMoveHere).toHaveBeenCalledTimes(1);
+    await act(async () => mac.button("Cancel").click());
+    expect(mac.bridge.cancelMoveHere).toHaveBeenCalledTimes(1);
     await mac.emit(moving({ kind: "change", step: "adopting", until: null, problem: "update" }));
     expect(mac.text()).toContain("Update Opensteer on this Mac to finish.");
     await mac.close();
@@ -1576,6 +1620,17 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain(
       "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.",
     );
+    // Start new, asked before a sign-in it needed, came back after it: what came of it is said.
+    await mac.emit(
+      snapshot({
+        account: ada as never,
+        mainComputer: standing({
+          notice: { kind: "start-new-failed", computerName: null, until: null },
+        }),
+        revision: 11,
+      }),
+    );
+    expect(mac.text()).toContain("Opensteer couldn’t start new on this Mac. Try again.");
     await mac.close();
   });
 

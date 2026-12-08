@@ -865,48 +865,19 @@ export class ControlPlaneStore {
     return { id: input.deploymentId, reachability: input.reachability };
   }
 
+  /**
+   * The account's Opensteers as one snapshot: its active Host, its newest backup and its open
+   * transfer are read together, so a move that completes meanwhile is either wholly in the answer
+   * (the new Host, no transfer) or wholly not (the old Host, the transfer still open).
+   */
   async listDeployments(
     accountId: ControlPlaneAccountId,
   ): Promise<readonly AccountDeploymentDirectoryEntry[]> {
-    const rows = await this.#database
-      .selectFrom("deployments")
-      .innerJoin("deploymentConnect", "deploymentConnect.deploymentId", "deployments.id")
-      .leftJoin(
-        "deploymentConnectResources",
-        "deploymentConnectResources.deploymentId",
-        "deployments.id",
-      )
-      .select(deploymentSelection)
-      .where("deployments.ownerAccountId", "=", accountId)
-      .where(isPersonalHome)
-      .where("deployments.authorityEnvelope", "is not", null)
-      .orderBy("deployments.updatedAt", "desc")
-      .execute();
-    const now = new Date();
-    const backups = rows.length
-      ? await this.#database
-          .selectFrom("deploymentBackups")
-          .select(["deploymentId", (eb) => eb.fn.max("completedAt").as("completedAt")])
-          .where(
-            "deploymentId",
-            "in",
-            rows.map((row) => row.id),
-          )
-          .where("state", "=", "completed")
-          .groupBy("deploymentId")
-          .execute()
-      : [];
-    const lastBackup = new Map(backups.map((row) => [row.deploymentId, row.completedAt]));
-    const transfers = await openTransferViews(
-      this.#database,
-      rows.map((row) => row.id),
-    );
-    return rows.map((row) =>
-      accountDeploymentDirectoryEntry(row, now, {
-        lastBackupAt: lastBackup.get(row.id) ?? null,
-        transfer: transfers.get(row.id) ?? null,
-      }),
-    );
+    return this.#database
+      .transaction()
+      .setIsolationLevel("repeatable read")
+      .setAccessMode("read only")
+      .execute((transaction) => listDeploymentsIn(transaction, accountId));
   }
 
   /** Reads the Account's own current-protocol Deployment. */
@@ -1641,6 +1612,51 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
 interface DirectoryMainComputerFacts {
   readonly lastBackupAt: Date | null;
   readonly transfer: TransferView | null;
+}
+
+async function listDeploymentsIn(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  accountId: ControlPlaneAccountId,
+): Promise<readonly AccountDeploymentDirectoryEntry[]> {
+  const rows = await transaction
+    .selectFrom("deployments")
+    .innerJoin("deploymentConnect", "deploymentConnect.deploymentId", "deployments.id")
+    .leftJoin(
+      "deploymentConnectResources",
+      "deploymentConnectResources.deploymentId",
+      "deployments.id",
+    )
+    .select(deploymentSelection)
+    .where("deployments.ownerAccountId", "=", accountId)
+    .where(isPersonalHome)
+    .where("deployments.authorityEnvelope", "is not", null)
+    .orderBy("deployments.updatedAt", "desc")
+    .execute();
+  const now = new Date();
+  const backups = rows.length
+    ? await transaction
+        .selectFrom("deploymentBackups")
+        .select(["deploymentId", (eb) => eb.fn.max("completedAt").as("completedAt")])
+        .where(
+          "deploymentId",
+          "in",
+          rows.map((row) => row.id),
+        )
+        .where("state", "=", "completed")
+        .groupBy("deploymentId")
+        .execute()
+    : [];
+  const lastBackup = new Map(backups.map((row) => [row.deploymentId, row.completedAt]));
+  const transfers = await openTransferViews(
+    transaction,
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) =>
+    accountDeploymentDirectoryEntry(row, now, {
+      lastBackupAt: lastBackup.get(row.id) ?? null,
+      transfer: transfers.get(row.id) ?? null,
+    }),
+  );
 }
 
 function accountDeploymentDirectoryEntry(

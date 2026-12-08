@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
+import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
 import {
   DeploymentArchiveNeedsUpdateError,
@@ -26,7 +27,9 @@ computer, into its empty database and folders. It takes a sealed archive and the
 data key (32 bytes, base64) from the Opensteer account; nothing proves where a plain archive came
 from, so adopting one takes --unauthenticated-plain-archive. A summary goes to stderr as one JSON
 line.
-Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").`;
+Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").
+Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
+and a fresh download of it may go through.`;
 
 async function readCompletionTokenFile(path: string): Promise<string> {
   const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag());
@@ -99,7 +102,17 @@ async function readDataKey(path: string): Promise<Buffer> {
   return key;
 }
 
-/** Exit status: 0 done, 1 failed, 2 usage, 3 update this computer's Opensteer first. */
+/** Why an adoption failed, as its exit status says it; null for an ordinary failure (exit 1). */
+export function adoptFailureExitCode(error: unknown): 3 | 4 | null {
+  if (error instanceof DeploymentArchiveNeedsUpdateError) return 3;
+  if (error instanceof SealedArchiveError || error instanceof ArchiveFormatError) return 4;
+  return null;
+}
+
+/**
+ * Exit status: 0 done, 1 failed, 2 usage, 3 update this computer's Opensteer first, 4 the archive
+ * did not authenticate.
+ */
 export async function deploymentTransferMain(
   argv: readonly string[],
   environment: NodeJS.ProcessEnv = process.env,
@@ -197,11 +210,10 @@ export async function deploymentTransferMain(
     );
     return 0;
   } catch (error) {
-    if (error instanceof DeploymentArchiveNeedsUpdateError) {
-      process.stderr.write(`${error.message}\n`);
-      return 3;
-    }
-    throw error;
+    const code = adoptFailureExitCode(error);
+    if (code === null) throw error;
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return code;
   }
 }
 

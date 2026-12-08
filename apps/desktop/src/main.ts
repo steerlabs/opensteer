@@ -16,14 +16,17 @@ import { macPresencePrompt } from "./app/presence-prompt.js";
 import {
   AccountDeploymentAbandonResponseSchema,
   AccountDeploymentRestoreResponseSchema,
+  AccountTransferViewSchema,
   TransferClaimSchema,
   accountDeploymentAbandonPath,
   accountDeploymentRestorePath,
   accountTransferClaimPath,
+  accountTransferPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { AccountDeploymentMainComputerFacts } from "@opensteer/client/connections";
 import {
   MainComputerMove,
+  MoveArchiveRefusedError,
   MoveUpdateRequiredError,
   classifyAccountFailure,
   type ListedOpensteer,
@@ -179,6 +182,7 @@ import {
   defaultPersonalDeploymentName,
 } from "./secrets/personal-deployment-store.js";
 import {
+  PersonalAdoptionArchiveRefusedError,
   PersonalAdoptionNeedsUpdateError,
   PersonalDeploymentSupervisor,
 } from "./supervisor/personal-deployment-supervisor.js";
@@ -1542,7 +1546,11 @@ async function runDesktop(
           epoch: facts.epoch,
           activeHostInstanceId: facts.activeHostInstanceId,
           mainComputer: facts.mainComputer
-            ? { name: facts.mainComputer.name, lastSeenAt: facts.mainComputer.lastSeenAt }
+            ? {
+                kind: facts.mainComputer.kind,
+                name: facts.mainComputer.name,
+                lastSeenAt: facts.mainComputer.lastSeenAt,
+              }
             : null,
           leaseExpired: facts.leaseExpired,
           lastBackupAt: facts.lastBackupAt,
@@ -1561,9 +1569,24 @@ async function runDesktop(
    */
   const mainComputerMove = new MainComputerMove({
     account: {
+      identity: () => {
+        const identity = nativeAuth.accountIdentity();
+        return identity ? { issuer: identity.issuer, subject: identity.subject } : null;
+      },
       read: async () => listedOf((await accountDirectory.readMainComputers())[0]),
+      transfer: async (transferId) =>
+        AccountTransferViewSchema.parse(
+          await accountDirectory.accountRequest(accountTransferPath(transferId), {
+            method: "GET",
+          }),
+        ),
       claim: async (transferId, body) =>
         TransferClaimSchema.parse(await accountPost(accountTransferClaimPath(transferId), body)),
+      cancel: async (transferId) => {
+        await accountDirectory.accountRequest(accountTransferPath(transferId), {
+          method: "DELETE",
+        });
+      },
       restore: async (deploymentId) =>
         AccountDeploymentRestoreResponseSchema.parse(
           await accountPost(accountDeploymentRestorePath(deploymentId)),
@@ -1604,6 +1627,8 @@ async function runDesktop(
         } catch (error) {
           if (error instanceof PersonalAdoptionNeedsUpdateError)
             throw new MoveUpdateRequiredError();
+          if (error instanceof PersonalAdoptionArchiveRefusedError)
+            throw new MoveArchiveRefusedError();
           throw error;
         }
       },
@@ -1618,8 +1643,8 @@ async function runDesktop(
         await personal.start();
       },
       hostState: (hostInstanceId) => personal.hostState(hostInstanceId),
-      discard: async (hostInstanceId) => {
-        await personal.discardAdopted(hostInstanceId);
+      park: async (hostInstanceId) => {
+        await personal.parkAdopted(hostInstanceId);
         // Back to a device of that Opensteer, and whatever Home this Mac kept before is back.
         await localRunner.reconcile().catch(() => undefined);
         void personal
@@ -1633,6 +1658,9 @@ async function runDesktop(
     },
     opened: () => {
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
+    },
+    startedNew: () => {
+      void accountDirectoryRefresh.refreshNow("renderer").catch(() => undefined);
     },
     log: reportNonFatal,
   });
@@ -1674,15 +1702,18 @@ async function runDesktop(
       });
     })().catch((error: unknown) => reportNonFatal("desktop.main-computer.retire-failed", error));
   };
-  /** A Restore asked for while the Account wanted a recent sign-in: it goes on after one. */
-  let restoreAfterSignIn: string | null = null;
-  const withRecentSignIn = async <T>(deploymentId: string, operation: () => Promise<T>) => {
+  /** A choice the Account wanted a recent sign-in for goes again, by itself, after one. */
+  const withRecentSignIn = async <T>(
+    choice: "restore" | "start-new",
+    deploymentId: string,
+    operation: () => Promise<T>,
+  ) => {
     try {
       return await operation();
     } catch (error) {
       if (classifyAccountFailure(error) !== "sign-in") throw error;
-      restoreAfterSignIn = deploymentId;
       await nativeAuth.beginAccountReauthorization();
+      mainComputerMove.afterSignIn(choice, deploymentId);
       return null;
     }
   };
@@ -1702,6 +1733,7 @@ async function runDesktop(
               step: view.step,
               until: view.step === "waiting" ? view.until : null,
               problem: view.problem,
+              neededBytes: view.neededBytes,
             }
           : null;
       },
@@ -1711,6 +1743,7 @@ async function runDesktop(
           ? {
               kind: notice.kind,
               computerName: notice.kind === "moved-away" ? notice.computerName : null,
+              until: notice.kind === "start-new-later" ? notice.until : null,
             }
           : null;
       },
@@ -1825,14 +1858,6 @@ async function runDesktop(
   nativeAuth.subscribe((state) => {
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
-    const pending = restoreAfterSignIn;
-    restoreAfterSignIn = null;
-    if (pending)
-      void mainComputerMove
-        .restore(pending)
-        .catch((error: unknown) =>
-          reportNonFatal("desktop.main-computer-move.restore-failed", error),
-        );
   });
   void mainComputerMove
     .resume()
@@ -2113,13 +2138,15 @@ async function runDesktop(
       restoreHere: async (deploymentId) => {
         if ((await presencePrompt("restore Opensteer on this Mac")) === "cancelled")
           return "cancelled";
-        await withRecentSignIn(deploymentId, () => mainComputerMove.restore(deploymentId));
+        await withRecentSignIn("restore", deploymentId, () =>
+          mainComputerMove.restore(deploymentId),
+        );
         return "started";
       },
       startNewHere: async (deploymentId) => {
         if ((await presencePrompt("start a new Opensteer on this Mac")) === "cancelled")
           return { outcome: "cancelled" };
-        const answer = await withRecentSignIn(deploymentId, () =>
+        const answer = await withRecentSignIn("start-new", deploymentId, () =>
           mainComputerMove.startNew(deploymentId),
         );
         if (answer?.status === "lease-active")
@@ -2128,6 +2155,8 @@ async function runDesktop(
         return { outcome: "started" };
       },
       cancelRestoreWait: () => mainComputerMove.cancelWaiting(),
+      retryMoveHere: () => mainComputerMove.retryDownload(),
+      cancelMoveHere: () => mainComputerMove.cancel(),
       dismissNotice: () => mainComputerMove.dismissNotice(),
     },
     integrationAuthorizations,
