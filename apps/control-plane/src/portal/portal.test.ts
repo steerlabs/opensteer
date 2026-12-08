@@ -368,6 +368,7 @@ function selfHostedDeployment(
   deploymentId: ReturnType<typeof createId> = createId("deployment"),
 ): AccountDeployment {
   return AccountDeploymentSchema.parse({
+    access: "owner",
     authorityEnvelope: authorityEnvelope(deploymentId, "server"),
     canonicalOrigin: "https://server.opensteer.test",
     generation: 1,
@@ -413,6 +414,7 @@ function personalDeployment(state: "ready" | "offline" | "off"): AccountDeployme
     signature: "A".repeat(86),
   };
   return AccountDeploymentSchema.parse({
+    access: "owner",
     accountLink: {
       generation: "g".repeat(43),
       issuer: "https://account.opensteer.test",

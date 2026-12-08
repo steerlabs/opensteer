@@ -731,6 +731,7 @@ export class PersonalRemoteAccountService {
         "deployments.activeHostInstanceId as hostInstanceId",
         "deployments.canonicalOrigin as canonicalOrigin",
         "deployments.hostKeyFingerprint as hostKeyFingerprint",
+        "deployments.mainComputerLeaseGeneration as mainComputerLeaseGeneration",
         "deploymentConnect.state as connectState",
         "deploymentConnect.origin as connectOrigin",
         "deploymentConnect.generation as connectGeneration",
@@ -776,7 +777,11 @@ export class PersonalRemoteAccountService {
       jti: `ahs_${crypto.randomUUID()}`,
       personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(expectedRoute),
       ...(request.portalOrigin ? { portalOrigin: request.portalOrigin } : {}),
-      ...(signedInAt && Number.isFinite(signedInAt.getTime())
+      // Only Hosts that have renewed a main-computer lease (`/v1/host/lease`) understand
+      // `signedInAt`; older Stable 0.1.808 Hosts verify grants with a strict schema and reject it.
+      ...(current.mainComputerLeaseGeneration !== null &&
+      signedInAt &&
+      Number.isFinite(signedInAt.getTime())
         ? { signedInAt: Math.min(issuedAt, Math.floor(signedInAt.getTime() / 1_000)) }
         : {}),
       route: expectedRoute.document,

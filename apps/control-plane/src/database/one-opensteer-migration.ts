@@ -2,7 +2,32 @@ import { sql, type Kysely } from "kysely";
 import type { Migration } from "kysely/migration";
 
 export const dropDeploymentDirectoryMigrationName = "0046_drop_deployment_directory";
+export const deploymentConnectOrphansMigrationName = "0047_deployment_connect_orphans";
 export const oneOpensteerPerAccountMigrationName = "0047_one_opensteer_per_account";
+
+/**
+ * Purely additive table for Connect resources orphaned by future Deployment removals.
+ * Held destructive migrations (`0046_drop_deployment_directory`, `0047_one_opensteer_per_account`,
+ * `0056_cloud_computers_routed`) stay unregistered until after the next Stable promotion so live
+ * production data and 0.1.808 apps are untouched on merge.
+ */
+export const deploymentConnectOrphansMigration: Migration = {
+  async up(database: Kysely<unknown>): Promise<void> {
+    await sql`
+      create table if not exists public.deployment_connect_orphans (
+        deployment_id text primary key,
+        hostname text not null,
+        legacy_hostname text,
+        tunnel_name text not null,
+        tunnel_id text,
+        dns_record_id text,
+        created_at timestamptz not null default now(),
+        constraint deployment_connect_orphan_ids_check
+          check ((tunnel_id is null) = (dns_record_id is null))
+      )
+    `.execute(database);
+  },
+};
 
 /**
  * A Home shared by several people is not built: an Account reaches exactly the

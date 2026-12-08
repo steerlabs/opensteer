@@ -889,19 +889,49 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       })
       .where("deploymentId", "=", host.authority.deploymentId)
       .executeTakeFirstOrThrow();
-    const desktop = await service.issueSessionGrant(ownerA, host.authority.deploymentId, {
-      clientSurface: "desktop",
-      expectedAuthority: host.authority,
-      expectedRoute: route,
-      targetKind: "personal-connect",
-    });
+    const desktop = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      new Date("2026-08-21T11:59:00.000Z"),
+    );
     expect(desktop).not.toHaveProperty("schemaVersion");
-    expect(decodeJwt(desktop.grant)).toMatchObject({
+    const desktopClaims = decodeJwt(desktop.grant);
+    expect(desktopClaims).toMatchObject({
       authority: host.authority,
       route: { route: { generation: 9, kind: "connect" } },
       sub: ownerA,
       targetKind: "personal-connect",
       tokenUse: "opensteer-account-host-session",
+    });
+    // Hosts that have not renewed a main-computer lease (e.g. Stable 0.1.808) reject `signedInAt`.
+    expect(desktopClaims).not.toHaveProperty("signedInAt");
+
+    // Once a Host has renewed `/v1/host/lease`, it understands `signedInAt` and receives it.
+    const signedInAt = new Date("2026-08-21T11:59:00.000Z");
+    await database
+      .updateTable("deployments")
+      .set({ mainComputerLeaseGeneration: 1 })
+      .where("id", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const upgradedDesktop = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      signedInAt,
+    );
+    expect(decodeJwt(upgradedDesktop.grant)).toMatchObject({
+      signedInAt: Math.floor(signedInAt.getTime() / 1_000),
     });
 
     // A phone is a separate application, and the surface it is signed for is

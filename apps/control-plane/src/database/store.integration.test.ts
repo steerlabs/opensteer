@@ -754,7 +754,7 @@ integration("control-plane PostgreSQL boundary", () => {
       [historical.deploymentId, current.deploymentId].sort(),
     );
     const historicalEntry = directory.find(({ id }) => id === historical.deploymentId);
-    expect(historicalEntry).toMatchObject({ lifecycle: "active" });
+    expect(historicalEntry).toMatchObject({ access: "owner", lifecycle: "active" });
     if (!historicalEntry || historicalEntry.lifecycle !== "active") {
       throw new Error("Historical directory entry was not returned");
     }

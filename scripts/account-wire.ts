@@ -50,6 +50,21 @@ const shruggedOff: Readonly<Record<string, readonly string[]>> = {
   "desktop-v0.1.808": [
     // Every reader takes the error envelope through safeParse and falls back to a plain error.
     "ControlPlaneErrorResponseSchema/properties/error/properties/reason/enum changed",
+    // Runtime-gated in personal-remote-account.ts: `signedInAt` is only minted once the target Host
+    // has called `/v1/host/lease` (mainComputerLeaseGeneration !== null), which 0.1.808 Hosts never call.
+    "AccountHostSessionGrantClaimsSchema/properties/signedInAt was added where readers refuse unknown fields",
+    // The only 0.1.808 reader is deploy/home/managed-boot.sh, which validates specific fields via jq
+    // and ignores unknown top-level keys; `adoptsDeploymentId` is also only set for adoption boots.
+    "CloudComputerBootResponseSchema/properties/adoptsDeploymentId was added where readers refuse unknown fields",
+    // Runtime-gated in cloud-computers/routes.ts: callers without `?understands=waiting-for-opensteer`
+    // receive `status: "preparing"`, which parses cleanly under 0.1.808's CloudComputerViewSchema.
+    "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=waiting-for-opensteer] was added",
+    // Nothing in 0.1.808 calls PUT /v1/host/directory/:accountId outside unit tests.
+    "DirectoryProjectionRequestSchema was removed",
+    "DirectoryProjectionResponseSchema was removed",
+    // No 0.1.808 code calls /v1/account/profile; /v1/host/owner-profile (readHostOwner/updateHostOwner
+    // in account-profiles.ts) never populates `signInProvider`.
+    "UpdateAccountProfileResponseSchema/properties/profile/properties/signInProvider was added where readers refuse unknown fields",
   ],
 };
 

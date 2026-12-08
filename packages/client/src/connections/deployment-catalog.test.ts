@@ -1352,6 +1352,7 @@ function accountDeployment(connection: DeploymentConnectionInput): AccountDeploy
   const accessRoute =
     connection.reachability === "routed" ? (connection.personalAccessRoute ?? null) : null;
   const common = {
+    access: "owner" as const,
     generation: 1,
     epoch: 1,
     lastBackupAt: null,

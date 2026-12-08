@@ -1,6 +1,7 @@
 import {
   AccountDeploymentDirectoryEntrySchema,
   ControlPlaneAccountIdSchema,
+  maximumAccountDeployments,
   type AccountDeploymentDirectoryEntry,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
@@ -422,9 +423,16 @@ describe("AccountDeploymentDirectoryService", () => {
     }
   });
 
-  it("refuses a listing of more than one Opensteer for one Account", async () => {
+  it("refuses a listing past the maximum Account deployment count", async () => {
     const fetch = vi.fn(async (input: string | URL | Request) =>
-      json({ deployments: [directoryDeployment(), directoryDeployment()] }, String(input)),
+      json(
+        {
+          deployments: Array.from({ length: maximumAccountDeployments + 1 }, () =>
+            directoryDeployment(),
+          ),
+        },
+        String(input),
+      ),
     );
     const service = new AccountDeploymentDirectoryService({
       accountOrigin: accountSource.issuer,
@@ -661,6 +669,7 @@ describe("AccountDeploymentDirectoryService", () => {
 function directoryDeployment(overrides: { hostKeyFingerprint?: string } = {}) {
   const authority = discovery;
   return AccountDeploymentDirectoryEntrySchema.parse({
+    access: "owner",
     authorityEnvelope: signDiscovery(authority),
     authority: {
       canonicalOrigin: authority.canonicalOrigin,
@@ -689,6 +698,7 @@ function personalDirectoryDeployment(
 ): AccountDeploymentDirectoryEntry {
   const reachable = state === "offline" || state === "ready";
   return AccountDeploymentDirectoryEntrySchema.parse({
+    access: "owner",
     accountLink: {
       generation: "a".repeat(43),
       issuer: accountSource.issuer,

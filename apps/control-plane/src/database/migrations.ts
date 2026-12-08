@@ -26,10 +26,8 @@ import {
   hostedAppsMigration,
 } from "../hosted-apps/migration.js";
 import {
-  dropDeploymentDirectoryMigration,
-  dropDeploymentDirectoryMigrationName,
-  oneOpensteerPerAccountMigration,
-  oneOpensteerPerAccountMigrationName,
+  deploymentConnectOrphansMigration,
+  deploymentConnectOrphansMigrationName,
 } from "./one-opensteer-migration.js";
 import {
   mainComputerLeaseMigration,
@@ -589,8 +587,10 @@ const migrationProvider = {
       "0043_hosted_app_operations": hostedAppOperationsMigration,
       "0044_connect_legacy_domains": connectLegacyDomainsMigration,
       "0045_drop_hosted_apps": dropHostedAppsMigration,
-      [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
-      [oneOpensteerPerAccountMigrationName]: oneOpensteerPerAccountMigration,
+      // Held until after the next Stable promotion (would break live 0.1.808 apps or delete
+      // legacy multi-Deployment production rows): 0046_drop_deployment_directory,
+      // 0047_one_opensteer_per_account, and 0056_cloud_computers_routed.
+      [deploymentConnectOrphansMigrationName]: deploymentConnectOrphansMigration,
       "0048_auth_session_sign_in_provider": authSessionSignInProviderMigration,
       [mainComputerLeaseMigrationName]: mainComputerLeaseMigration,
       [deploymentBackupsMigrationName]: deploymentBackupsMigration,
@@ -598,7 +598,6 @@ const migrationProvider = {
       [cloudComputerAdoptionMigrationName]: cloudComputerAdoptionMigration,
       "0053_device_connected_notifications": deviceConnectedNotificationsMigration,
       [mainComputerSignedOutMigrationName]: mainComputerSignedOutMigration,
-      "0056_cloud_computers_routed": cloudComputersRoutedMigration,
       [mainComputerLeaseGenerationMigrationName]: mainComputerLeaseGenerationMigration,
       [deploymentTransferReplacedTokensMigrationName]: deploymentTransferReplacedTokensMigration,
       [mainComputerLeaseStartMigrationName]: mainComputerLeaseStartMigration,

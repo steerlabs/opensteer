@@ -214,24 +214,29 @@ describe("Host-authorized control-plane routes", () => {
 });
 
 describe("Account directory routes", () => {
-  it("has no way to drop an Opensteer from an Account's list: an Account lists only its own", async () => {
-    const authenticate = vi.fn(async () => ({ accountId: `acct_${crypto.randomUUID()}` }));
+  it("keeps DELETE /v1/account/deployments/:id answering for Stable 0.1.808 apps", async () => {
+    const accountId = `acct_${crypto.randomUUID()}`;
+    const deploymentId = createId("deployment");
+    const authenticate = vi.fn(async () => ({ accountId }));
+    const removeDeploymentFromDirectory = vi.fn(async () => undefined);
     const app = Fastify();
     registerControlPlaneRoutes(app, {
       accountDeletion: {} as never,
       authenticator: { authenticate } as never,
       connectLifecycle: {} as never,
-      store: {} as never,
+      store: { removeDeploymentFromDirectory } as never,
     });
 
     const result = await app.inject({
       headers: { authorization: `Bearer ${"a".repeat(32)}` },
       method: "DELETE",
-      url: `/v1/account/deployments/${createId("deployment")}`,
+      url: `/v1/account/deployments/${deploymentId}`,
     });
 
-    expect(result.statusCode).toBe(404);
-    expect(authenticate).not.toHaveBeenCalled();
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({ deploymentId, removed: true });
+    expect(authenticate).toHaveBeenCalledOnce();
+    expect(removeDeploymentFromDirectory).toHaveBeenCalledWith(accountId, deploymentId);
     await app.close();
   });
 });

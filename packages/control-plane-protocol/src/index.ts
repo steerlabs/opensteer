@@ -191,9 +191,13 @@ export const DeploymentConnectSchema = z
     }
   });
 
+export const AccountDeploymentAccessSchema = z.enum(["owner", "member"]);
+
 // Every projection below is an Account answer, never something the Account
 // parses as input, so each tolerates fields a newer Account adds.
 const AccountDeploymentBaseSchema = z.object({
+  // Always emitted as `"owner"` for Stable 0.1.808 apps that require `access`; newer apps ignore it.
+  access: AccountDeploymentAccessSchema,
   generation: PublishedProjectionGenerationSchema,
   id: DeploymentIdSchema,
   lifecycle: z.literal("active"),
@@ -322,10 +326,13 @@ export type AccountDeploymentDirectoryEntry = z.infer<typeof AccountDeploymentDi
  */
 
 /**
- * How many Opensteers (Deployments) one Account may hold: one. The account
- * service refuses a new one past it, so a listing holds at most this many.
+ * How many Opensteers (Deployments) one Account may hold: one. New creations are refused
+ * past it; existing accounts whose legacy Deployments are not yet cleaned up can still list
+ * up to `maximumAccountDeployments`.
  */
 export const accountOpensteerCapacity = 1;
+/** Upper bound on legacy Deployments listed while `0047_one_opensteer_per_account` is held. */
+export const maximumAccountDeployments = 100;
 
 /**
  * What an app declares on `GET /v1/account/deployments` that it understands.
@@ -349,7 +356,7 @@ export function isCanonicalPersonalHome(entry: {
 }
 
 export const ListAccountDeploymentsResponseSchema = z.object({
-  deployments: z.array(AccountDeploymentDirectoryEntrySchema).max(accountOpensteerCapacity),
+  deployments: z.array(AccountDeploymentDirectoryEntrySchema).max(maximumAccountDeployments),
 });
 
 /**
@@ -650,6 +657,11 @@ export const UpdateAccountDeploymentNameRequestSchema = z.strictObject({
 });
 export const UpdateAccountDeploymentNameResponseSchema = z.object({
   deployment: AccountDeploymentSchema,
+});
+
+export const RemoveAccountDeploymentResponseSchema = z.object({
+  deploymentId: DeploymentIdSchema,
+  removed: z.literal(true),
 });
 
 export const AccountHostSessionGrantSchema = z

@@ -45,6 +45,7 @@ import {
   type BrowserPoolSlotCheck,
   type BrowserPoolSlotId,
   type BrowserPoolSlotReport,
+  type CloudComputerBackupReport,
   type CloudComputerBootCompleteRequest,
   type CloudComputerCheck,
   type CloudComputerBootRequest,
@@ -2523,6 +2524,27 @@ export class CloudComputerStore {
         appHostSuffix: this.#appHostSuffix(row),
         recipe: { url: installerUrl, sha256: installerSha256 },
       };
+    });
+  }
+
+  /**
+   * Keeps Stable 0.1.808 Cloud Computer daily backup reports (`POST /v1/cloud-computers/:id/backup`)
+   * answering 204 until older Homes upgrade past restic reports.
+   */
+  async reportBackupForHome(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    report: CloudComputerBackupReport,
+  ) {
+    await this.#db.transaction().execute(async (tx) => {
+      const row = await this.#requireBootedHome(tx, id, authorization, "update");
+      const completedAt = new Date(report.completedAt);
+      if (row.lastBackupAt && completedAt <= row.lastBackupAt) return;
+      await tx
+        .updateTable("cloudComputers")
+        .set({ lastBackupAt: completedAt, lastBackupSnapshotId: report.snapshotId })
+        .where("id", "=", id)
+        .executeTakeFirst();
     });
   }
 

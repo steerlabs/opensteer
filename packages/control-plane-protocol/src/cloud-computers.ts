@@ -393,6 +393,14 @@ export const CloudComputerPoolNetworkResponseSchema = z.strictObject({
 export const cloudComputerPoolNetworkPath = (id: CloudComputerId) =>
   `/v1/cloud-computers/${id}/pool-network`;
 
+export const CloudComputerBackupReportSchema = z.strictObject({
+  completedAt: z.iso.datetime(),
+  snapshotId: CloudComputerSnapshotSchema,
+});
+export type CloudComputerBackupReport = z.infer<typeof CloudComputerBackupReportSchema>;
+export const cloudComputerBackupReportPath = (id: CloudComputerId) =>
+  `/v1/cloud-computers/${id}/backup`;
+
 export const CloudComputerBootRequestSchema = z.strictObject({
   hostname: CloudComputerHostnameSchema,
   bootstrapToken: CloudComputerBootstrapTokenSchema,
@@ -485,9 +493,8 @@ export const CloudComputerOfferResponseSchema = z.strictObject({
 });
 export type CloudComputerOfferResponse = z.infer<typeof CloudComputerOfferResponseSchema>;
 
-export const CloudComputerReasonCodeSchema = z.enum([
+const CloudComputerViewReasonCodeSchema = z.enum([
   "cloud-computer-already-exists",
-  "account-opensteer-exists",
   "cloud-computer-no-capacity",
   "cloud-computer-sales-not-open",
   "cloud-computer-billing-problem",
@@ -505,6 +512,11 @@ export const CloudComputerReasonCodeSchema = z.enum([
   "cloud-computer-claim-failed",
   "cloud-computer-bootstrap-expired",
   "cloud-computer-provisioning-failed",
+]);
+
+export const CloudComputerReasonCodeSchema = z.enum([
+  ...CloudComputerViewReasonCodeSchema.options,
+  "account-opensteer-exists",
 ]);
 export type CloudComputerReasonCode = z.infer<typeof CloudComputerReasonCodeSchema>;
 
@@ -535,7 +547,7 @@ const cloudComputerViewFields = {
 };
 const cloudComputerReasonFields = {
   reason: z.string().min(1).max(1000),
-  reasonCode: CloudComputerReasonCodeSchema.optional(),
+  reasonCode: CloudComputerViewReasonCodeSchema.optional(),
 };
 export const CloudComputerViewSchema = z.discriminatedUnion("status", [
   z.object({
@@ -598,6 +610,14 @@ export const accountCloudComputerSuspendPath = (id: CloudComputerId) =>
   `${accountCloudComputerPath(id)}/suspend`;
 export const accountCloudComputerResumePath = (id: CloudComputerId) =>
   `${accountCloudComputerPath(id)}/resume`;
+
+/**
+ * What an app declares on Cloud Computer routes (`?understands=...`) that it understands.
+ * Callers that do not declare `waiting-for-opensteer` receive `preparing` instead so older
+ * apps parsing the `CloudComputerViewSchema` union do not fail.
+ */
+export const cloudComputerUnderstandsParameter = "understands";
+export const waitingForOpensteerUnderstanding = "waiting-for-opensteer";
 
 /** The Home route the Account claims a ready managed Home on, once. */
 export const managedHomeClaimPath = "/v1/managed-home/claim";

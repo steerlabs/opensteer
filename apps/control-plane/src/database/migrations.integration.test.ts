@@ -21,7 +21,10 @@ import { browserPoolMigration } from "../cloud-computers/pool-migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
 import { organizationsMigrationBeforeRemoval } from "./one-person-account-migration.test-support.js";
-import { oneOpensteerPerAccountMigration } from "./one-opensteer-migration.js";
+import {
+  dropDeploymentDirectoryMigration,
+  oneOpensteerPerAccountMigration,
+} from "./one-opensteer-migration.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
@@ -334,6 +337,22 @@ integration("one Opensteer per Account migration", () => {
     `.execute(database);
 
     await migrateControlPlaneToLatest(database);
+
+    // Held destructive migrations must NOT run during migrateControlPlaneToLatest: existing
+    // multi-Deployment accounts and deployment_directory_* tables stay untouched for 0.1.808.
+    const keptBeforeHeld = await sql<{ id: string }>`
+      select id from public.deployments order by id
+    `.execute(database);
+    expect(keptBeforeHeld.rows).toHaveLength(5);
+    const tablesBeforeHeld = await sql<{ name: string }>`
+      select table_name as name from information_schema.tables
+      where table_schema = 'public' and table_name like 'deployment_directory%'
+    `.execute(database);
+    expect(tablesBeforeHeld.rows).toHaveLength(2);
+
+    // Still verify the held cleanup migrations directly for when they run after Stable promotion.
+    await dropDeploymentDirectoryMigration.up(database);
+    await oneOpensteerPerAccountMigration.up(database);
 
     const deliveries = await sql<{
       readonly notificationId: string;

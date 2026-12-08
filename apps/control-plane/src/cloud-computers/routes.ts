@@ -22,6 +22,7 @@ import {
   BrowserPoolSlotReportSchema,
   browserPoolHostsDesiredPath,
   browserPoolSlotsDesiredPath,
+  CloudComputerBackupReportSchema,
   CloudComputerBillingUrlResponseSchema,
   CloudComputerBootRequestSchema,
   CloudComputerBootCompleteRequestSchema,
@@ -53,7 +54,10 @@ import {
   CloudComputerTransferStatusResponseSchema,
   cloudComputerStripeWebhookPath,
   cloudComputersDesiredPath,
+  cloudComputerUnderstandsParameter,
   CloudComputerViewSchema,
+  type CloudComputerView,
+  waitingForOpensteerUnderstanding,
   ManagedBrowserPoolRegistrationRequestSchema,
   ManagedBrowserPoolTargetResponseSchema,
   managedBrowserPoolRegistrationPath,
@@ -276,6 +280,18 @@ export function registerCloudComputerRoutes(
     return CloudComputerReleaseFeedResponseSchema.parse(
       await store.releaseFeedForHome(id, request.headers.authorization),
     );
+  });
+
+  // Legacy 0.1.808 Cloud Computer Homes still post daily backup reports here via backup.sh.
+  app.post(`${provisionerPath}/backup`, { bodyLimit: 1024 }, async (request, reply) => {
+    privateResponse(reply);
+    const { id } = params.parse(request.params);
+    await store.reportBackupForHome(
+      id,
+      request.headers.authorization,
+      CloudComputerBackupReportSchema.parse(request.body),
+    );
+    return reply.code(204).send();
   });
 
   // A Cloud Computer waiting to adopt this account's Opensteer asks whether a move is ready for it.
@@ -557,7 +573,9 @@ export function registerCloudComputerRoutes(
     privateResponse(reply);
     const { accountId } = await read(request);
     return CloudComputerListResponseSchema.parse({
-      computers: await store.listForAccount(accountId),
+      computers: (await store.listForAccount(accountId)).map((computer) =>
+        cloudComputerViewForCaller(request, computer),
+      ),
       plan: store.plan,
       offer: store.offer,
     });
@@ -566,7 +584,10 @@ export function registerCloudComputerRoutes(
     privateResponse(reply);
     const { accountId } = await read(request);
     return CloudComputerViewSchema.parse(
-      await store.show(params.parse(request.params).id, accountId),
+      cloudComputerViewForCaller(
+        request,
+        await store.show(params.parse(request.params).id, accountId),
+      ),
     );
   });
   app.post(accountCloudComputerCheckoutPath, async (request, reply) => {
@@ -586,7 +607,10 @@ export function registerCloudComputerRoutes(
       privateResponse(reply);
       const { accountId } = await write(request);
       return CloudComputerViewSchema.parse(
-        await store.mutate(params.parse(request.params).id, action, accountId),
+        cloudComputerViewForCaller(
+          request,
+          await store.mutate(params.parse(request.params).id, action, accountId),
+        ),
       );
     });
   }
@@ -600,7 +624,9 @@ export function registerCloudComputerRoutes(
         reason: "cloud-computer-delete-confirmation-required",
       });
     }
-    return CloudComputerViewSchema.parse(await store.mutate(id, "delete", accountId));
+    return CloudComputerViewSchema.parse(
+      cloudComputerViewForCaller(request, await store.mutate(id, "delete", accountId)),
+    );
   });
 
   void app.register((scope, _registrationOptions, done) => {
@@ -624,6 +650,19 @@ export function registerCloudComputerRoutes(
     });
     done();
   });
+}
+
+function cloudComputerViewForCaller(
+  request: FastifyRequest,
+  computer: CloudComputerView,
+): CloudComputerView {
+  if (computer.status !== "waiting-for-opensteer") return computer;
+  const understood = new URL(request.url, "http://account.invalid").searchParams.getAll(
+    cloudComputerUnderstandsParameter,
+  );
+  return understood.includes(waitingForOpensteerUnderstanding)
+    ? computer
+    : { ...computer, status: "preparing" };
 }
 
 function privateResponse(reply: FastifyReply) {
