@@ -46,6 +46,10 @@ export const mainComputerCopy = {
   "change.pause": "Agents pause and running tasks stop while Opensteer moves.",
   "change.oldDevice":
     "{old} becomes one of your devices and keeps its own saved passwords and cards.",
+  "change.oldCloud": "Your Cloud Computer is deleted and its subscription ends.",
+  "restore.secretsStay": "Saved passwords and cards stay on {old}.",
+  "restore.cloudDeleted":
+    "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
   "change.signIns":
     "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on {new}.",
   "change.history": "Tasks from before the move stay as history.",
@@ -320,17 +324,36 @@ export function mainComputerChoices(input: {
   return [...macs, cloud];
 }
 
-/** What happens when Opensteer moves, in four short lines. */
+/**
+ * What happens when Opensteer moves, in four short lines. A Cloud Computer it moves away from is
+ * deleted and its subscription cancelled once the move completes; a Mac stays a device.
+ */
 export function mainComputerChangeConsequences(input: {
   readonly from: string;
+  readonly fromCloudComputer: boolean;
   readonly to: string;
 }): readonly string[] {
   return [
     mainComputerWords("change.pause"),
-    mainComputerWords("change.oldDevice", { old: input.from }),
+    input.fromCloudComputer
+      ? mainComputerWords("change.oldCloud")
+      : mainComputerWords("change.oldDevice", { old: input.from }),
     mainComputerWords("change.signIns", { new: input.to }),
     mainComputerWords("change.history"),
   ];
+}
+
+/**
+ * What Restore does to the computer Opensteer ran on: a backup carries no saved passwords or
+ * cards, so they stay on a Mac; a Cloud Computer is deleted once the restore completes, with them.
+ */
+export function mainComputerRestoreConsequence(input: {
+  readonly from: string;
+  readonly fromCloudComputer: boolean;
+}): string {
+  return input.fromCloudComputer
+    ? mainComputerWords("restore.cloudDeleted")
+    : mainComputerWords("restore.secretsStay", { old: input.from });
 }
 
 /** The name a choice is moved to, as the consequences say it. */

@@ -72,7 +72,11 @@ export interface ListedOpensteer {
   readonly epoch: number;
   /** The Host instance the Account pins as the main computer's. */
   readonly activeHostInstanceId: string;
-  readonly mainComputer: { readonly name: string; readonly lastSeenAt: string } | null;
+  readonly mainComputer: {
+    readonly kind: "mac" | "cloud-computer";
+    readonly name: string;
+    readonly lastSeenAt: string;
+  } | null;
   readonly leaseExpired: boolean;
   readonly lastBackupAt: string | null;
   readonly transfer: TransferView | null;
@@ -355,6 +359,7 @@ export class MainComputerMove {
   restoreOffer(): {
     readonly deploymentId: string;
     readonly computerName: string;
+    readonly computerKind: "mac" | "cloud-computer";
     readonly lastSeenAt: string;
     readonly lastBackupAt: string | null;
   } | null {
@@ -364,6 +369,7 @@ export class MainComputerMove {
     return {
       deploymentId: listed.deploymentId,
       computerName: listed.mainComputer.name,
+      computerKind: listed.mainComputer.kind,
       lastSeenAt: listed.mainComputer.lastSeenAt,
       lastBackupAt: listed.lastBackupAt,
     };

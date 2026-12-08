@@ -1,6 +1,10 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
-import { mainComputerWords, moveHereProblemLine } from "@opensteer/client/computers";
+import {
+  mainComputerRestoreConsequence,
+  mainComputerWords,
+  moveHereProblemLine,
+} from "@opensteer/client/computers";
 import type {
   DeploymentAccessSnapshot,
   DesktopMainComputerStanding,
@@ -621,7 +625,12 @@ function RestoreHere({
       <p className="place-card__body">
         Work done after its last backup, {howLongAgo(offer.lastBackupAt)}, is lost.
       </p>
-      <p className="place-card__body">Saved passwords and cards stay on the old Mac.</p>
+      <p className="place-card__body">
+        {mainComputerRestoreConsequence({
+          from: offer.computerName,
+          fromCloudComputer: offer.computerKind === "cloud-computer",
+        })}
+      </p>
       <ErrorNotice message={error} />
       <button
         className="btn btn--small btn--ghost"

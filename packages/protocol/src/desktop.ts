@@ -1210,6 +1210,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
     .strictObject({
       deploymentId: DeploymentIdSchema,
       computerName: z.string().trim().min(1).max(120),
+      /** What that main computer is: a Cloud Computer is deleted once the restore completes. */
+      computerKind: z.enum(["mac", "cloud-computer"]).optional(),
       lastSeenAt: z.iso.datetime({ offset: true }),
       /** Its newest backup; null when it has none, and then only Start new is offered. */
       lastBackupAt: z.iso.datetime({ offset: true }).nullable(),

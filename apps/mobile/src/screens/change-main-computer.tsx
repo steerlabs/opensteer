@@ -93,6 +93,7 @@ export function ChangeMainComputer(props: {
           <SectionLabel>{mainComputerWords("change.whatHappens")}</SectionLabel>
           {mainComputerChangeConsequences({
             from: props.from,
+            fromCloudComputer: props.onCloudComputer,
             to: mainComputerChoiceName(choice),
           }).map((line) => (
             <AppText key={line} role="secondary" tone="soft">

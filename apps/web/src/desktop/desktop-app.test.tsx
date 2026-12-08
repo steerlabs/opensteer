@@ -1476,11 +1476,33 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain("Add this Mac to Opensteer");
     expect(mac.text()).toContain("Studio Mac was last seen December 1. Restore Opensteer here?");
     expect(mac.text()).toContain("Work done after its last backup, 3 hours ago, is lost.");
-    expect(mac.text()).toContain("Saved passwords and cards stay on the old Mac.");
+    expect(mac.text()).toContain("Saved passwords and cards stay on Studio Mac.");
     expect(mac.text()).not.toContain("Start new on this Mac");
     await act(async () => mac.button("Restore here").click());
     expect(mac.bridge.restoreHere).toHaveBeenCalledExactlyOnceWith({ deploymentId: cloud.id });
     expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
+    // Restoring from a Cloud Computer says what happens to it.
+    await mac.emit(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({
+          elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
+          restore: {
+            deploymentId: cloud.id,
+            computerName: "Cloud Computer",
+            computerKind: "cloud-computer",
+            lastSeenAt: "2026-12-01T12:00:00.000Z",
+            lastBackupAt,
+          },
+        }),
+        revision: 6,
+      }),
+    );
+    expect(mac.text()).toContain(
+      "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
+    );
+    expect(mac.text()).not.toContain("old Mac");
     await mac.close();
   });
 

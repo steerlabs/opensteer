@@ -89,7 +89,7 @@ function world() {
     name: "Tim’s Opensteer",
     epoch: 3,
     activeHostInstanceId: state.listTorn ? "hin_old" : state.activeHostInstanceId,
-    mainComputer: { name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
+    mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
     leaseExpired: state.leaseEndsAt === null,
     lastBackupAt: state.backup ? "2026-12-01T09:00:00.000Z" : null,
     transfer:

@@ -386,11 +386,13 @@ export function ChangeMainComputerDialog({
               {mainComputerWords("change.whatHappens")}
             </h3>
             <ul>
-              {mainComputerChangeConsequences({ from, to: mainComputerChoiceName(choice) }).map(
-                (line) => (
-                  <li key={line}>{line}</li>
-                ),
-              )}
+              {mainComputerChangeConsequences({
+                from,
+                fromCloudComputer: onCloudComputer,
+                to: mainComputerChoiceName(choice),
+              }).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
             </ul>
           </section>
         ) : null}

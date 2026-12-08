@@ -12,6 +12,7 @@ import {
   mainComputerCopy,
   mainComputerHold,
   mainComputerMovedLine,
+  mainComputerRestoreConsequence,
   moveHereProblemLine,
 } from "./main-computer.js";
 
@@ -166,7 +167,13 @@ describe("Change main computer", () => {
   });
 
   it("says what happens in four lines", () => {
-    expect(mainComputerChangeConsequences({ from: "Studio Mac", to: "MacBook Air" })).toEqual([
+    expect(
+      mainComputerChangeConsequences({
+        from: "Studio Mac",
+        fromCloudComputer: false,
+        to: "MacBook Air",
+      }),
+    ).toEqual([
       "Agents pause and running tasks stop while Opensteer moves.",
       "Studio Mac becomes one of your devices and keeps its own saved passwords and cards.",
       "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on MacBook Air.",
@@ -203,6 +210,26 @@ describe("Opensteer held while moving onto this Mac", () => {
     );
     expect(moveHereProblemLine("account")).toBe(
       "Can’t reach your account right now. Opensteer keeps trying.",
+    );
+  });
+});
+
+describe("what happens to the computer Opensteer leaves", () => {
+  it("says a Cloud Computer is deleted and its subscription ends, on Change and on Restore", () => {
+    expect(
+      mainComputerChangeConsequences({
+        from: "Cloud Computer",
+        fromCloudComputer: true,
+        to: "Studio Mac",
+      })[1],
+    ).toBe("Your Cloud Computer is deleted and its subscription ends.");
+    expect(
+      mainComputerRestoreConsequence({ from: "Cloud Computer", fromCloudComputer: true }),
+    ).toBe(
+      "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
+    );
+    expect(mainComputerRestoreConsequence({ from: "Studio Mac", fromCloudComputer: false })).toBe(
+      "Saved passwords and cards stay on Studio Mac.",
     );
   });
 });

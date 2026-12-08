@@ -1546,7 +1546,11 @@ async function runDesktop(
           epoch: facts.epoch,
           activeHostInstanceId: facts.activeHostInstanceId,
           mainComputer: facts.mainComputer
-            ? { name: facts.mainComputer.name, lastSeenAt: facts.mainComputer.lastSeenAt }
+            ? {
+                kind: facts.mainComputer.kind,
+                name: facts.mainComputer.name,
+                lastSeenAt: facts.mainComputer.lastSeenAt,
+              }
             : null,
           leaseExpired: facts.leaseExpired,
           lastBackupAt: facts.lastBackupAt,
