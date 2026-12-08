@@ -1054,6 +1054,23 @@ integration.sequential("Computer use for a connected agent, through its session"
     let closeHost: (() => Promise<unknown>) | undefined;
     try {
       const { world } = s;
+      // The person at their screen, signed in moments ago: turning Apps back on widens what
+      // agents may use, so it needs them present.
+      const sessionId = createId("authSession");
+      const sessionExpiresAt = new Date(Date.now() + 60_000);
+      await database
+        .insertInto("authSessions")
+        .values({
+          id: sessionId,
+          userId: world.owner.userId,
+          token: crypto.randomUUID(),
+          expiresAt: sessionExpiresAt,
+          absoluteExpiresAt: sessionExpiresAt,
+          memberGeneration: "1",
+          deviceLabel: "Owner device",
+          signedInAt: new Date(),
+        })
+        .execute();
       const host = await createHostServer(
         hostServerTestDependencies({
           store: world.store,
@@ -1074,7 +1091,7 @@ integration.sequential("Computer use for a connected agent, through its session"
               credentialKind: "header",
               surface: "canonical",
               session: {
-                id: createId("authSession"),
+                id: sessionId,
                 user: {
                   id: world.owner.userId,
                   disabledAt: null,
@@ -1084,8 +1101,8 @@ integration.sequential("Computer use for a connected agent, through its session"
                   image: null,
                 },
                 createdAt: new Date().toISOString(),
-                expiresAt: new Date(Date.now() + 60_000).toISOString(),
-                absoluteExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+                expiresAt: sessionExpiresAt.toISOString(),
+                absoluteExpiresAt: sessionExpiresAt.toISOString(),
               },
             }),
           } as never,
