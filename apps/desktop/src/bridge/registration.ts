@@ -311,10 +311,10 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
 
   for (const [channel, handler] of passkeyHandlers(context)) register(channel, handler);
   for (const [channel, handler] of dictationHandlers(context)) register(channel, handler);
-  register(desktopBridgeChannels.clipboardWriteText, (event, envelope) => {
+  register(desktopBridgeChannels.clipboardWriteText, async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     const text = z.string().parse(envelope.input);
-    clipboard.writeText(text);
+    await clipboard.writeText(text);
   });
   for (const [channel, handler] of viewerClipboardHandlers(context)) register(channel, handler);
   const iphone = iphoneHandlers(context);
