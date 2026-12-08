@@ -38,16 +38,15 @@ export function mediaPictureGeometry(
   const rasterWidth = state.captureWidth ?? viewportWidth;
   const rasterHeight = state.captureHeight ?? viewportHeight;
   if (!viewportWidth || !viewportHeight || !rasterWidth || !rasterHeight) return null;
-  const cropped =
-    state.captureRevision !== undefined ||
-    (state.cropWidth !== undefined && state.cropHeight !== undefined);
+  // An uncropped Electron frame still carries a capture revision for input and cursor hints.
+  const hasCapture = state.captureRevision !== undefined || state.cropWidth !== undefined;
   return {
     geometryRevision,
     rasterWidth,
     rasterHeight,
     viewportWidth,
     viewportHeight,
-    ...(cropped
+    ...(hasCapture
       ? {
           capture: {
             width: state.cropWidth ?? viewportWidth,

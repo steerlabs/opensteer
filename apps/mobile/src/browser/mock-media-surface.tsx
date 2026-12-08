@@ -3,7 +3,7 @@ import { encodeBase64 } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Image, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import type { NativeMediaStatePayload } from "../computers/phone-display-native.js";
-import { framePlacement } from "./browser-frame.js";
+import { framePlacement, isBrowserPictureCropped } from "./browser-frame.js";
 import type { MobileMockMedia } from "./media-host-registry.js";
 
 /**
@@ -61,8 +61,9 @@ export function MockMediaSurface(props: {
             ...(geometry.capture
               ? {
                   captureRevision: geometry.capture.revision,
-                  cropWidth: geometry.capture.width,
-                  cropHeight: geometry.capture.height,
+                  ...(isBrowserPictureCropped(geometry)
+                    ? { cropWidth: geometry.capture.width, cropHeight: geometry.capture.height }
+                    : {}),
                 }
               : {}),
           }
@@ -83,7 +84,20 @@ export function MockMediaSurface(props: {
       style={props.style}
     >
       {shown && uri ? (
-        <View style={[styles.frame, framePlacement(stage, shown.geometry)]}>
+        <View
+          style={[
+            styles.frame,
+            framePlacement(
+              stage,
+              target?.kind === "display" && !isBrowserPictureCropped(shown.geometry)
+                ? {
+                    rasterWidth: shown.geometry.rasterWidth,
+                    rasterHeight: shown.geometry.rasterHeight,
+                  }
+                : shown.geometry,
+            ),
+          ]}
+        >
           <Image
             accessibilityIgnoresInvertColors
             accessibilityLabel={props.accessibilityLabel}

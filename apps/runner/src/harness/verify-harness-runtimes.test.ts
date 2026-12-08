@@ -45,7 +45,7 @@ describe("harness runtime verification", () => {
       const packages = {
         codex: { name: "@openai/codex", version: `9.8.7-${process.platform}-${process.arch}` },
         opencode: {
-          name: `opencode-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`,
+          name: `@opencode/cli-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`,
           version: "9.8.7",
         },
         pi: { name: "@earendil-works/pi-coding-agent", version: "9.8.7" },
@@ -57,7 +57,12 @@ describe("harness runtime verification", () => {
           kind,
           executable,
           expected: harnessRuntimeExpectedVersion(kind),
-          actual: kind === "codex" ? "codex-cli 9.8.7" : "9.8.7",
+          actual:
+            kind === "codex"
+              ? "codex-cli 9.8.7"
+              : kind === "opencode"
+                ? "opencode v9.8.7"
+                : "9.8.7",
         },
       ]);
     },

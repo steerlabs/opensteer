@@ -50,7 +50,8 @@ import {
   sameDiscoveryDocument,
   verifyHostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
-import type { ControlPlaneAuth } from "../auth/auth.js";
+import { createAccountDocumentSigner, type ControlPlaneAuth } from "../auth/auth.js";
+import type { JWTPayload } from "jose";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type {
@@ -255,6 +256,7 @@ export class PersonalRemoteAccountService {
     const request = CompletePersonalHostAccountLinkRequestSchema.parse(requestInput);
     const challengeId = request.proof.document.challenge.id;
     const requestFingerprint = personalHostAccountLinkProofSha256(request.proof);
+    const sign = await createAccountDocumentSigner(this.#auth);
     return this.#database.transaction().execute(async (transaction) => {
       await lockAccountDeploymentCapacity(transaction, ownerAccountId);
       await requireAccount(transaction, ownerAccountId);
@@ -287,6 +289,7 @@ export class PersonalRemoteAccountService {
         const refreshed = PersonalHostAccountLinkCompletionPayloadSchema.parse({
           ...stored,
           completionGrant: await this.#issueCompletionGrant(
+            sign,
             ownerAccountId,
             challengeId,
             authority,
@@ -342,6 +345,7 @@ export class PersonalRemoteAccountService {
       );
       const resultExpiresAt = new Date(now.getTime() + resultLifetimeMilliseconds);
       const completionGrant = await this.#issueCompletionGrant(
+        sign,
         ownerAccountId,
         challengeId,
         authority,
@@ -844,6 +848,7 @@ export class PersonalRemoteAccountService {
   }
 
   async #issueCompletionGrant(
+    sign: (claims: JWTPayload) => Promise<string>,
     ownerAccountId: ControlPlaneAccountId,
     challengeId: PersonalHostAccountLinkChallengeId,
     authority: ReturnType<typeof PersonalHostAccessAuthoritySchema.parse>,
@@ -864,8 +869,7 @@ export class PersonalRemoteAccountService {
       sub: ownerAccountId,
       tokenUse: "opensteer-personal-host-account-link",
     });
-    const { token } = await this.#auth.api.signJWT({ body: { payload: claims } });
-    return PersonalHostAccountLinkCompletionGrantSchema.parse(token);
+    return PersonalHostAccountLinkCompletionGrantSchema.parse(await sign(claims));
   }
 }
 

@@ -1,10 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync } from "node:fs";
 import {
   lockOrderMode,
   lockOrderModeVariable,
   type LockOrderMode,
 } from "@opensteer/shared/lockOrderMode";
-import { Client, type QueryConfig, type QueryResult, type QueryResultRow } from "pg";
+import {
+  DefaultQueryExecutor,
+  type AbortableOperationOptions,
+  type DatabaseConnection,
+} from "kysely";
+import { Client, Pool, type QueryConfig, type QueryResult, type QueryResultRow } from "pg";
 import {
   findConflictingApplicationLockCycles,
   findConflictingLockCycles,
@@ -388,6 +394,31 @@ if (!Object.hasOwn(Client.prototype, nativeQueryKey))
   Object.defineProperty(Client.prototype, nativeQueryKey, {
     value: nativeQuery,
   });
+const nativeProvideConnectionKey = Symbol.for("opensteer.integration.native-kysely-provide");
+const executorPrototype = DefaultQueryExecutor.prototype;
+const nativeProvideConnection =
+  (Object.getOwnPropertyDescriptor(executorPrototype, nativeProvideConnectionKey)?.value as
+    typeof executorPrototype.provideConnection | undefined) ?? executorPrototype.provideConnection;
+if (!Object.hasOwn(executorPrototype, nativeProvideConnectionKey))
+  Object.defineProperty(executorPrototype, nativeProvideConnectionKey, {
+    value: nativeProvideConnection,
+  });
+const nativePoolConnectKey = Symbol.for("opensteer.integration.native-pg-pool-connect");
+const nativePoolConnect =
+  (Object.getOwnPropertyDescriptor(Pool.prototype, nativePoolConnectKey)?.value as
+    typeof Pool.prototype.connect | undefined) ?? Pool.prototype.connect;
+if (!Object.hasOwn(Pool.prototype, nativePoolConnectKey))
+  Object.defineProperty(Pool.prototype, nativePoolConnectKey, { value: nativePoolConnect });
+
+type Hold = {
+  parent: Hold | undefined;
+  origin: StatementOrigin;
+  pool?: Pool;
+  acquiring: boolean;
+  live: boolean;
+};
+const holds = new AsyncLocalStorage<Hold>();
+
 export const recordedLockOrderViolations: string[] = [];
 export const recordedTransactionConflicts: {
   readonly code: string;
@@ -404,23 +435,30 @@ export function takeTransactionConflicts(): readonly {
 function raw(client: Client, config: string | QueryConfig): Promise<QueryResult<QueryResultRow>> {
   return Reflect.apply(nativeQuery, client, [config]) as Promise<QueryResult<QueryResultRow>>;
 }
-function violation(message: string, prior: Held | undefined, current: Held): void {
+function report(
+  message: string,
+  detail: { prior: { stack: string } | undefined; current: { stack: string } },
+  describe: () => string,
+): Error | undefined {
   recordedLockOrderViolations.push(message);
-  const error = new Error(
-    `Database lock order: ${message}\nPrevious ${prior?.resource}: ${prior?.statement}\n${prior?.stack}\nNext ${current.resource}: ${current.statement}\n${current.stack}`,
-  );
   if (process.env.OPENSTEER_LOCK_ORDER_TRACE) {
     appendFileSync(
       process.env.OPENSTEER_LOCK_ORDER_TRACE,
-      JSON.stringify({
-        type: "violation",
-        message,
-        prior,
-        current,
-      }) + "\n",
+      JSON.stringify({ type: "violation", message, ...detail }) + "\n",
     );
   }
-  if (!lockOrderRecordOnly()) throw error;
+  return lockOrderRecordOnly()
+    ? undefined
+    : new Error(`Database lock order: ${message}\n${describe()}`);
+}
+function violation(message: string, prior: Held | undefined, current: Held): void {
+  const error = report(
+    message,
+    { prior, current },
+    () =>
+      `Previous ${prior?.resource}: ${prior?.statement}\n${prior?.stack}\nNext ${current.resource}: ${current.statement}\n${current.stack}`,
+  );
+  if (error) throw error;
 }
 function acquire(
   state: State,
@@ -1185,8 +1223,68 @@ function unobserved(client: Client, config: QueryConfig): Promise<QueryResult<Qu
   return raw(client, config);
 }
 
-/** Patch the driver rather than a store factory, covering every pool and direct client. */
+/**
+ * Patch the driver and executor before database handles exist. Integration setupFiles must run
+ * first because createDatabase binds the executor method when it installs its operation budget.
+ * The raw authority and startup lock sessions reserve process-singleton pool capacity outside
+ * the Kysely callback scopes used to detect nested checkouts.
+ */
 export function installLockOrderChecker(): void {
+  executorPrototype.provideConnection = function <T>(
+    this: DefaultQueryExecutor,
+    consumer: (connection: DatabaseConnection) => Promise<T>,
+    options?: AbortableOperationOptions,
+  ): Promise<T> {
+    const provide = nativeProvideConnection<T>;
+    if (lockOrderMode() === "off") return provide.call(this, consumer, options);
+    const hold: Hold = {
+      parent: holds.getStore(),
+      origin: new StatementOrigin(),
+      acquiring: true,
+      live: true,
+    };
+    return holds.run(hold, async () => {
+      try {
+        return await provide.call(
+          this,
+          (connection) => {
+            hold.acquiring = false;
+            return consumer(connection);
+          },
+          options,
+        );
+      } finally {
+        hold.live = false;
+      }
+    });
+  };
+
+  Pool.prototype.connect = function (this: Pool, callback?: (error: Error) => void) {
+    if (lockOrderMode() !== "off") {
+      const hold = holds.getStore();
+      for (let holder = hold; holder; holder = holder.parent) {
+        if (!holder.live || holder.pool !== this) continue;
+        const prior = { stack: holder.origin.stack };
+        const current = { stack: new StatementOrigin().stack };
+        const error = report(
+          "nested checkout from a pool this call already holds",
+          { prior, current },
+          () => `Previous checkout:\n${prior.stack}\nNext checkout:\n${current.stack}`,
+        );
+        if (error) {
+          if (callback) {
+            process.nextTick(callback, error);
+            return;
+          }
+          return Promise.reject(error);
+        }
+        break;
+      }
+      if (hold?.acquiring && hold.pool === undefined) hold.pool = this;
+    }
+    return Reflect.apply(nativePoolConnect, this, callback ? [callback] : []);
+  } as typeof Pool.prototype.connect;
+
   Client.prototype.query = function (
     this: Client,
     input: string | QueryConfig,

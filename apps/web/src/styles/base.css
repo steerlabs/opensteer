@@ -1046,7 +1046,7 @@ svg.icon {
     .settings-choice.is-selected,
     .side-task.is-filled,
     .side-tab.is-active,
-    .browser-tab.is-active,
+    .tab-strip__tab.is-active,
     .browser-choice__option:has(input:checked),
     .account-choice__option:has(input:checked),
     .execution-menu__engine[aria-selected="true"],
@@ -1081,9 +1081,7 @@ svg.icon {
   }
 }
 
-:is(.hero__suggestion, .chat-btn, .surface-chip, .computer-now__stop, .dictation-keep):active:not(
-    :disabled
-  ) {
+:is(.hero__suggestion, .surface-chip, .computer-now__stop, .dictation-keep):active:not(:disabled) {
   box-shadow: none;
   transform: scale(0.97);
 }

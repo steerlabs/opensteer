@@ -435,14 +435,14 @@ integration("page tab adapter", () => {
       hostOrigin: new URL("http://127.0.0.1"),
       personal: true,
       repository: new Proxy(baseRepository, {
-        get: (target, property, receiver) => {
+        get: (target, property) => {
           if (property === "authorizedPlaceThreadIds") {
             return async (ownerId: typeof f.userId, threadIds: readonly string[]) => {
               if (faults.failOpenerVisibility) throw new Error("opener visibility failed");
               return (await target.authorizedPlaceThreadIds?.(ownerId, threadIds as never)) ?? [];
             };
           }
-          const value = Reflect.get(target, property, receiver);
+          const value = Reflect.get(target, property);
           return typeof value === "function" ? value.bind(target) : value;
         },
       }),
@@ -588,7 +588,8 @@ integration("page tab adapter", () => {
     );
     const tabId = opened.tab.tabId;
     const record = (await tabsStore.get(f.userId, tabId))!;
-    const holder = async () => (await browser.pageTabs.state!(f.userId, record)).usedBy;
+    const holder = async () =>
+      (await browser.pageTabs.state(f.userId, record, store.database)).usedBy;
     await tabService.bindBrowserScript(agentActor, record.id);
     const running = sessions.run({
       ownerUserId: f.userId,

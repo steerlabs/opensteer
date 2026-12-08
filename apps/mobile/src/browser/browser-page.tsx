@@ -26,7 +26,6 @@ import {
   type HostClient,
 } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type BrowserPageContentPart } from "@opensteer/core";
-import { browserViewportFits } from "@opensteer/protocol";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import {
@@ -87,6 +86,11 @@ import { AppText, Notice } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { AddressCapsule, AddressEditor } from "./address-bar.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
+import {
+  regularWidth,
+  restedBrowserViewport,
+  useBrowserViewportFollow,
+} from "./browser-viewport.js";
 import { ChromeSignInAction } from "./chrome-sign-in-action.js";
 import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
@@ -117,8 +121,6 @@ const localCommandWords = { label: "reach this page" } as const;
 const defaultPageAspect = 16 / 9;
 /** How long a fill that did not happen is said, over a page the person is still using. */
 const fillNoticeMs = 5000;
-/** Where a page's bar moves from under it to over it, as Safari's does on iPad. */
-const regularWidth = 600;
 /** What the page's bar adds while a Thread is beside it. */
 export interface PagePairChrome {
   /** Ask, and whose Thread is beside the page, as More's own sections. */
@@ -152,9 +154,9 @@ export interface PageDevice {
  * person, a banner at the page's foot says so, with Answer.
  *
  * The page is drawn at its own shape, as wide as its place and pinned to the
- * top; a page taller than the room fits by its height. It is never resized by
- * being looked at — only Fit resizes it, to exactly its place — and a page that
- * leaves real room beside or under it offers Fit there.
+ * top; a page taller than the room fits by its height. On a phone, Fit claims
+ * the page's size. At regular widths the page follows its place while this
+ * viewer can size it. A page that leaves room beside or under it offers Fit there.
  *
  * Tapping a field the page reports opens the keyboard at once, and the page
  * slides up so the caret stays in view over it rather than shrinking. The
@@ -222,6 +224,7 @@ export function BrowserPage(props: {
   // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
   // nothing of it.
   const viewer = useBrowserViewerSurface(hostClient, sessionId, tabId);
+  const sizeOwner = viewer?.sizeOwner;
   const sleep = useBrowserSleep(hostClient, tabId, viewer?.reopenedAt);
   const pooledComputer = sleep.browser.kind === "not-pooled" ? null : sleep.browser.computerId;
   const [restarting, setRestarting] = useState(false);
@@ -593,6 +596,20 @@ export function BrowserPage(props: {
     [room.height, room.width, banner.height],
   );
   const picture = pictureBox(rested, aspect);
+  const viewport = restedBrowserViewport(rested);
+  const follow = useCallback(
+    (size: NonNullable<typeof viewport>) =>
+      submitBrowserCommand(hostClient, sessionId, { ...size, surfaceId, type: "viewport.follow" }),
+    [hostClient, sessionId, surfaceId],
+  );
+  useBrowserViewportFollow({
+    enabled: !local && ready && props.presence.shown && !lifted && dialog === null,
+    pageWidth: width,
+    size: viewport,
+    sizeOwner,
+    sizedByAgent: liveTab?.sizedByAgent === true,
+    follow,
+  });
 
   // A control the page refused because its feed went away: the stale picture's
   // chip acknowledges it, rather than any words about the connection.
@@ -641,12 +658,6 @@ export function BrowserPage(props: {
     return taken;
   };
   latestSend.current = send;
-  const viewport = () => {
-    const size = { height: Math.round(rested.height), width: Math.round(rested.width) };
-    return size.width > 0 && size.height > 0 && browserViewportFits(size.width, size.height)
-      ? size
-      : null;
-  };
   const navigate = () => {
     if (!ready) return;
     const address = (addressDraft ?? tab?.url ?? "").trim();
@@ -691,9 +702,8 @@ export function BrowserPage(props: {
   };
   // Fit takes away a size an agent chose for its own work, so it asks first.
   const fit = () => {
-    const size = viewport();
-    if (tab === undefined || size === null) return;
-    const apply = () => send({ type: "viewport.set", surfaceId: tab.id, ...size });
+    if (tab === undefined || viewport === null) return;
+    const apply = () => send({ type: "viewport.set", surfaceId: tab.id, ...viewport });
     if (liveTab?.sizedByAgent === true)
       Alert.alert(
         "Fit this page to your screen?",
@@ -765,6 +775,7 @@ export function BrowserPage(props: {
     picture.height > 0 &&
     Math.abs(picture.width - rested.width) <= 2 &&
     Math.abs(picture.height - rested.height) <= 2;
+  const canClaimFit = regular && (sizeOwner === "other" || liveTab?.sizedByAgent === true);
   const navigationKey = `${inputEpoch}:${catalogTab?.documentId ?? ""}:${tab?.url ?? ""}:${loading}`;
   useEffect(() => {
     editing.dismissMenu();
@@ -937,7 +948,7 @@ export function BrowserPage(props: {
         onPress: openTab,
       },
       // A page on this phone always fills its place: there is nothing to fit.
-      ...(fitted || local
+      ...(local || (fitted && !canClaimFit)
         ? []
         : [
             {
@@ -1232,6 +1243,7 @@ export function BrowserPage(props: {
                     proxy.current?.interrupt();
                   }}
                   zoom={zoom.scale}
+                  zoomScale={zoom.zoomBucket}
                   onScroll={() => {
                     clearTapReopen();
                     setMayType(false);
@@ -1452,9 +1464,11 @@ function usePageZoom(
   readonly y: SharedValue<number>;
   /** Pinched past its own size, so it may reach into the room around its place. */
   readonly zoomed: boolean;
+  readonly zoomBucket: number;
 } {
   const { height, left, width } = picture;
   const [zoomed, setZoomed] = useState(false);
+  const [zoomBucket, setZoomBucket] = useState(1);
   const scale = useSharedValue(1);
   const x = useSharedValue(0);
   const y = useSharedValue(0);
@@ -1469,6 +1483,7 @@ function usePageZoom(
     x.value = withSpring(0, settle);
     y.value = withSpring(0, settle);
     setZoomed(false);
+    setZoomBucket(1);
   }, [height, held, scale, width, x, y]);
   const pinch = usePinchGesture({
     enabled: !held && width > 0,
@@ -1504,6 +1519,10 @@ function usePageZoom(
         x.value = withSpring(0, settle);
         y.value = withSpring(0, settle);
         scheduleOnRN(setZoomed, false);
+        scheduleOnRN(setZoomBucket, 1);
+      } else {
+        // Ask for enough pixels to cover the settled zoom without sending updates during the pinch.
+        scheduleOnRN(setZoomBucket, Math.min(maxZoom, Math.ceil(scale.value)));
       }
     },
   });
@@ -1526,7 +1545,7 @@ function usePageZoom(
     },
   });
   const gesture = useSimultaneousGestures(pinch, pan);
-  return { gesture, scale, x, y, zoomed };
+  return { gesture, scale, x, y, zoomed, zoomBucket };
 }
 
 const settle = { damping: 24, stiffness: 240 } as const;

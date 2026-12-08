@@ -11,9 +11,9 @@ const opencodePlatforms = {
 } as const;
 
 /**
- * Where the Runner's own declared `opencode-ai` dependency put the engine.
+ * Where the Runner's own declared `@opencode/cli` dependency put the engine.
  *
- * `opencode-ai` is a stub whose `bin/opencode.exe` is only filled in by a
+ * `@opencode/cli` is a stub whose `bin/opencode.exe` is only filled in by a
  * postinstall script that hardlinks the matching platform package — and that
  * script reaches for `npm install` when it cannot resolve one. Nothing here
  * runs it: the platform package is an optional dependency pinned to the same
@@ -35,8 +35,8 @@ export function packagedOpencodeExecutable(): string {
   }
 
   const localRequire = createRequire(import.meta.url);
-  const opencodeRequire = createRequire(localRequire.resolve("opencode-ai/package.json"));
-  const base = `opencode-${opencodePlatforms[platform]}-${architecture}`;
+  const opencodeRequire = createRequire(localRequire.resolve("@opencode/cli/package.json"));
+  const base = `@opencode/cli-${opencodePlatforms[platform]}-${architecture}`;
   const binary = platform === "win32" ? "opencode.exe" : "opencode";
   // A musl machine has no glibc build to fall back on, and a glibc machine
   // cannot run the musl one, so the two are tried in the order this machine's
@@ -55,8 +55,11 @@ export function packagedOpencodeExecutable(): string {
   throw resolveError;
 }
 
+let musl: boolean | undefined;
+
 function usesMusl(): boolean {
+  if (musl !== undefined) return musl;
   const report = process.report?.getReport() as
     { header?: { glibcVersionRuntime?: string } } | undefined;
-  return report?.header?.glibcVersionRuntime === undefined;
+  return (musl = report?.header?.glibcVersionRuntime === undefined);
 }

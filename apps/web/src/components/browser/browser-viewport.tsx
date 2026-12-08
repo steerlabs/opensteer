@@ -11,12 +11,13 @@ import { StreamedContextMenu, type StreamedMenuAction } from "./streamed-context
 import { autofillOptionId, useAutofillResultNotice } from "./autofill-chooser.js";
 import { StreamedAutofill, type AutofillFieldBox } from "./streamed-autofill.js";
 import type { DesktopWindowRect } from "@opensteer/protocol/desktop";
+import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import { BrowserCropCue } from "./browser-crop-cue.js";
 import { viewerPictureStatus, type MediaPictureSource } from "./browser-picture.js";
 import { MediaStreamCanvas } from "../../media/media-stream-canvas.js";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import {
-  browserFrameContentRect,
+  browserPictureContentRect,
   type BrowserFrameRect,
 } from "@opensteer/shared/browserPresentation";
 import { observeResize } from "@opensteer/shared/resizeObserver";
@@ -34,6 +35,7 @@ import {
   type PointerEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { browserViewportFits } from "@opensteer/protocol";
 import { useOptionalWorkspace, type LayoutPhase } from "../workspace/workspace-context.js";
@@ -47,6 +49,8 @@ import type {
 export interface BrowserKeyboardHandle {
   readonly focus: () => void;
 }
+
+type BrowserSizeOwner = BrowserViewerSurface["sizeOwner"];
 
 /** The focused view keeps the shared active page at its panel size. */
 export function BrowserViewport({
@@ -71,6 +75,8 @@ export function BrowserViewport({
   onLeave,
   onTouchTap,
   sessionId,
+  sizeOwner,
+  viewportRef: sharedViewportRef,
   visible,
 }: {
   activeSurfaceId: BrowserTabSummary["id"] | null;
@@ -109,14 +115,17 @@ export function BrowserViewport({
   /** A finger tapped the page, which is when a text field there may want the keyboard. */
   onTouchTap?: (() => void) | undefined;
   sessionId: string;
+  sizeOwner?: BrowserSizeOwner;
+  viewportRef?: RefObject<HTMLDivElement | null>;
   visible: boolean;
 }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
+  const ownViewportRef = useRef<HTMLDivElement>(null);
+  const viewportRef = sharedViewportRef ?? ownViewportRef;
   const textInputRef = useRef<RemoteEditingProxyHandle>(null);
   const measureRef = useRef<(() => void) | null>(null);
   const layout = useOptionalWorkspace()?.layout ?? null;
-  const eligibilityRef = useRef({ phoneLayout, live, visible });
-  eligibilityRef.current = { phoneLayout, live, visible };
+  const eligibilityRef = useRef({ phoneLayout, live, sizeOwner, visible });
+  eligibilityRef.current = { phoneLayout, live, sizeOwner, visible };
   const activeSurfaceRef = useRef(activeSurfaceId);
   activeSurfaceRef.current = activeSurfaceId;
   const [stageSize, setStageSize] = useState<BrowserViewportSize | null>(null);
@@ -417,6 +426,8 @@ export function BrowserViewport({
       onDragEnd: () => setDragSelect(false),
     });
   }, [discardMove]);
+  // A sharper raster at the same page geometry preserves the current pinch and gesture.
+  const frameGeometry = frame?.header;
   useLayoutEffect(() => {
     touchGesture.cancel();
     if (!live || !visible || occluded || !canInput) {
@@ -440,8 +451,12 @@ export function BrowserViewport({
     occluded,
     canInput,
     inputEpoch,
-    frame,
-    presentedGeometry,
+    frameGeometry?.geometryRevision,
+    frameGeometry?.capture?.revision,
+    frameGeometry?.capture?.width,
+    frameGeometry?.capture?.height,
+    frameGeometry?.viewportWidth,
+    frameGeometry?.viewportHeight,
     stageSize,
     touchGesture,
     editingTarget,
@@ -456,17 +471,13 @@ export function BrowserViewport({
     const viewport = viewportRef.current;
     if (!viewport) return;
     const phase = (): LayoutPhase => layout?.get() ?? "settled";
+    const canFollow = () => {
+      const { live, visible, phoneLayout, sizeOwner } = eligibilityRef.current;
+      return live && visible && !phoneLayout && sizeOwner !== "other" && browserViewportFocused();
+    };
     const announcer = createBrowserViewportAnnouncer(
       (surfaceId, size) => {
-        const { live, visible, phoneLayout } = eligibilityRef.current;
-        if (
-          !live ||
-          !visible ||
-          phoneLayout ||
-          !browserViewportFocused() ||
-          surfaceId !== activeSurfaceRef.current
-        )
-          return false;
+        if (!canFollow() || surfaceId !== activeSurfaceRef.current) return false;
         flushMove();
         return onCommandRef.current({ ...size, surfaceId, type: "viewport.follow" }) !== false;
       },
@@ -482,19 +493,14 @@ export function BrowserViewport({
         touchGesture.cancel();
         measuredRect = key;
       }
-      const { live, visible, phoneLayout } = eligibilityRef.current;
-      const size = browserTargetViewport(viewport.getBoundingClientRect(), phoneLayout);
+      const { phoneLayout, sizeOwner } = eligibilityRef.current;
+      const size = browserTargetViewport(rect, phoneLayout);
       const now = phase();
       // While the place's size is still moving the picture is only scaled;
       // nothing re-renders for each frame of it.
       if (now === "settled")
         setStageSize((previous) => (sameBrowserViewportSize(size, previous) ? previous : size));
-      announcer.observe(
-        activeSurfaceRef.current,
-        size,
-        live && visible && !phoneLayout && browserViewportFocused() && size !== null,
-        now,
-      );
+      announcer.observe(activeSurfaceRef.current, size, canFollow(), now, sizeOwner);
     };
     measureRef.current = measure;
     const stopResize = observeResize([viewport], measure);
@@ -527,15 +533,19 @@ export function BrowserViewport({
       announcer.dispose();
       measureRef.current = null;
     };
-  }, [layout, sessionId]);
+  }, [layout, sessionId, viewportRef]);
 
   useLayoutEffect(() => {
     measureRef.current?.();
-  }, [activeSurfaceId, phoneLayout, live, visible]);
+  }, [activeSurfaceId, phoneLayout, live, sizeOwner, visible]);
 
   const frameWidth = frame?.header.viewportWidth ?? null;
   const frameHeight = frame?.header.viewportHeight ?? null;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (sizeOwner === "other") {
+      fitAvailableRef.current?.(true);
+      return;
+    }
     const mismatched =
       stageSize !== null &&
       frameWidth !== null &&
@@ -553,7 +563,7 @@ export function BrowserViewport({
     // window's view or a page under a dialog, which Fit takes back.
     const settle = setTimeout(() => fitAvailableRef.current?.(true), followSettleMs);
     return () => clearTimeout(settle);
-  }, [frameHeight, frameWidth, pageFollowsView, phoneLayout, stageSize]);
+  }, [frameHeight, frameWidth, pageFollowsView, phoneLayout, sizeOwner, stageSize]);
 
   // A picture kept through a pause or reconnect stays drawn but is not the current
   // subscription's: pointers wait until one that is has been decoded.
@@ -741,11 +751,9 @@ export function BrowserViewport({
       editingTarget?.dismissAutofill();
       textInputRef.current?.pointerDown();
       fingerId.current = event.pointerId;
-      const rect = browserFrameContentRect(
+      const rect = browserPictureContentRect(
         event.currentTarget.getBoundingClientRect(),
-        frame.header.rasterWidth,
-        frame.header.rasterHeight,
-        frame.header.capture,
+        frame.header,
       );
       if (!rect) return;
       touchGesture.start({
@@ -1047,6 +1055,7 @@ export function BrowserViewport({
             onState={handlePicture}
             role="img"
             target={{ kind: "browser", sessionId, surfaceId: activeSurfaceId }}
+            zoomScale={transform.scale}
           />
         ) : null}
         {cover}
@@ -1126,6 +1135,7 @@ function createBrowserViewportAnnouncer(
   let latest: BrowserViewportSize | null = null;
   let lastSent: BrowserViewportSize | null = null;
   let lastSentAt = Number.NEGATIVE_INFINITY;
+  let sizeOwner: BrowserSizeOwner;
   let phase: LayoutPhase = "settled";
   let timer: ReturnType<typeof setTimeout> | null = null;
   const cancel = () => {
@@ -1139,13 +1149,23 @@ function createBrowserViewportAnnouncer(
       size: BrowserViewportSize | null,
       nextFollows: boolean,
       nextPhase: LayoutPhase,
+      nextSizeOwner: BrowserSizeOwner,
     ) => {
       if (surfaceId !== nextSurfaceId || (nextFollows && !follows)) lastSent = null;
+      if (
+        (sizeOwner === "self" && nextSizeOwner !== "self") ||
+        (sizeOwner === "other" && nextSizeOwner === "none")
+      ) {
+        cancel();
+        lastSent = null;
+        lastSentAt = Number.NEGATIVE_INFINITY;
+      }
       const settledNow = phase !== "settled" && nextPhase === "settled";
       surfaceId = nextSurfaceId;
       follows = nextFollows;
       latest = size;
       phase = nextPhase;
+      sizeOwner = nextSizeOwner;
       if (!follows || !surfaceId || !latest || phase === "settling") {
         cancel();
         return;
@@ -1207,12 +1227,7 @@ export function normalizedBrowserFramePoint(
   clampOutside: boolean,
 ): BrowserFramePoint | null {
   if (!frame) return null;
-  const content = browserFrameContentRect(
-    container,
-    frame.header.rasterWidth,
-    frame.header.rasterHeight,
-    frame.header.capture,
-  );
+  const content = browserPictureContentRect(container, frame.header);
   if (!content) return null;
   const rawX = (clientX - content.left) / content.width;
   const rawY = (clientY - content.top) / content.height;
@@ -1353,12 +1368,7 @@ export function mappedBrowserBox(
   box: PersonFillAnchor,
 ): AutofillFieldBox | null {
   if (!frame) return null;
-  const content = browserFrameContentRect(
-    container,
-    frame.header.rasterWidth,
-    frame.header.rasterHeight,
-    frame.header.capture,
-  );
+  const content = browserPictureContentRect(container, frame.header);
   if (!content) return null;
   const width = frame.header.capture?.width ?? frame.header.viewportWidth;
   const height = frame.header.capture?.height ?? frame.header.viewportHeight;

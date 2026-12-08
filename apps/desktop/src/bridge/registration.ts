@@ -24,7 +24,7 @@ import { isRealtimeFrameMetadata } from "@opensteer/protocol";
 import { admittedDesktopUi, desktopUrlOrigin } from "../app/app-protocol.js";
 import { assertAuthorizedRenderer, bindHomeDeployment, trackRenderer } from "./context.js";
 import { accessSnapshotFor } from "./methods/connections.js";
-import type { WebContents } from "electron";
+import { clipboard, type WebContents } from "electron";
 import {
   DesktopDeviceAskDismissInputSchema,
   DesktopDeviceAskOpenSettingsInputSchema,
@@ -351,6 +351,11 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
 
   for (const [channel, handler] of passkeyHandlers(context)) register(channel, handler);
   for (const [channel, handler] of dictationHandlers(context)) register(channel, handler);
+  register(desktopBridgeChannels.clipboardWriteText, async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    const text = z.string().parse(envelope.input);
+    await clipboard.writeText(text);
+  });
   for (const [channel, handler] of viewerClipboardHandlers(context)) register(channel, handler);
   const iphone = iphoneHandlers(context);
   for (const [channel, handler] of iphone.handlers) register(channel, handler);

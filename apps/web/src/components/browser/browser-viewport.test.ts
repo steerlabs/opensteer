@@ -128,6 +128,33 @@ describe("normalizedBrowserFramePoint", () => {
     });
     expect(normalizedBrowserFramePoint(outside, null, 420, 230, true)).toBeNull();
   });
+
+  it("keeps the capture fence when an uncropped frame fills the stage", () => {
+    const header = {
+      ...frame.header,
+      viewportWidth: 400,
+      viewportHeight: 300,
+      capture: { width: 400, height: 300, revision: 7 },
+    };
+    const stage = { left: 20, top: 50, width: 800, height: 600 };
+    expect(normalizedBrowserFramePoint(stage, { header }, 620, 500, false)).toMatchObject({
+      captureRevision: 7,
+      geometryRevision: 4,
+      viewportWidth: 400,
+      viewportHeight: 300,
+      x: 0.75,
+      y: 0.75,
+    });
+    expect(
+      normalizedBrowserFramePoint(
+        stage,
+        { header: { ...header, viewportWidth: 800 } },
+        620,
+        500,
+        false,
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("remote caret through the presented frame", () => {
@@ -144,20 +171,47 @@ describe("remote caret through the presented frame", () => {
         capture: { width: 400, height: 300, revision: 1 },
       },
     };
-    const rect = { left: 0, top: 0, width: 400, height: 300 };
+    const rect = { left: 0, top: 0, width: 800, height: 600 };
     expect(mappedBrowserCaret(rect, picture, { x: 0.25, y: 0.25, height: 0.02 })).toEqual({
-      left: 200,
+      left: 400,
       top: 150,
       height: 12,
     });
     expect(mappedBrowserCaret(rect, picture, { x: 0.75, y: 0.25, height: 0.02 })).toBeNull();
     // An autofill field's box takes the same path, its size scaled with it.
     expect(mappedBrowserBox(rect, picture, { x: 0.25, y: 0.25, width: 0.2, height: 0.05 })).toEqual(
-      { left: 200, top: 150, width: 160, height: 30 },
+      { left: 400, top: 150, width: 160, height: 30 },
     );
     expect(
       mappedBrowserBox(rect, picture, { x: 0.75, y: 0.25, width: 0.2, height: 0.05 }),
     ).toBeNull();
+  });
+
+  it("maps the caret and field box through the enlarged full-viewport capture", () => {
+    const picture: BrowserFrameView = {
+      header: {
+        geometryRevision: 1,
+        surfaceId: "surface-1" as BrowserFrameView["header"]["surfaceId"],
+        rasterWidth: 800,
+        rasterHeight: 600,
+        viewportWidth: 400,
+        viewportHeight: 300,
+        capture: { width: 400, height: 300, revision: 9 },
+      },
+    };
+    const stage = { left: 20, top: 50, width: 800, height: 600 };
+    const caret = { x: 0.75, y: 0.5, height: 0.05 };
+    expect(mappedBrowserCaret(stage, picture, caret)).toEqual({
+      left: 620,
+      top: 350,
+      height: 30,
+    });
+    expect(mappedBrowserBox(stage, picture, { ...caret, width: 0.125 })).toEqual({
+      left: 620,
+      top: 350,
+      width: 100,
+      height: 30,
+    });
   });
 
   it("places a field's box in a letterboxed picture", () => {

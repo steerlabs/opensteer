@@ -306,7 +306,7 @@ export class CloudComputerStore {
       .where("status", "=", "open")
       .executeTakeFirst();
     if (previous && (previous.requestId !== requestId || previous.lastStripeAttemptAt)) {
-      await this.#recoverCheckout(accountId, previous.requestId);
+      await this.#recoverCheckout(this.#db, accountId, previous.requestId);
     }
     const outcome = await this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
@@ -438,8 +438,8 @@ export class CloudComputerStore {
     (this.#options.onBillingAttention ?? console.error)(message);
   }
 
-  async #recoverCheckout(accountId: ControlPlaneAccountId, requestId: string) {
-    const recovered = await this.#db.transaction().execute(async (tx) => {
+  async #recoverCheckout(db: Database, accountId: ControlPlaneAccountId, requestId: string) {
+    const recovered = await db.transaction().execute(async (tx) => {
       const owner = await tx
         .selectFrom("users")
         .select("deletionFencedUntil")
@@ -541,7 +541,7 @@ export class CloudComputerStore {
       return undefined;
     });
     if (recovered)
-      await this.applyStripeEvent({
+      await this.#applyStripeEvent(db, {
         id: `reconcile_${recovered.id}`,
         type: "checkout.session.completed",
         operation: "completed",
@@ -563,7 +563,11 @@ export class CloudComputerStore {
   }
 
   async applyStripeEvent(event: StripeEvent): Promise<void> {
-    await this.#db.transaction().execute(async (tx) => {
+    return this.#applyStripeEvent(this.#db, event);
+  }
+
+  async #applyStripeEvent(db: Database, event: StripeEvent): Promise<void> {
+    await db.transaction().execute(async (tx) => {
       const recorded = await tx
         .insertInto("cloudComputerStripeEvents")
         .values({ id: event.id, type: event.type, receivedAt: this.#now() })
@@ -944,22 +948,24 @@ export class CloudComputerStore {
         onError(error);
       }
     };
-    return this.#db.connection().execute(async (connection) => {
+    return this.#db.connection().execute(async (db) => {
       const acquired = await sql<{ locked: boolean }>`select pg_try_advisory_lock(
-        hashtextextended('cloud-computer-billing-reconcile',0)) as locked`.execute(connection);
+        hashtextextended('cloud-computer-billing-reconcile',0)) as locked`.execute(db);
       if (!acquired.rows[0]?.locked) return false;
       try {
         await run(() => this.checkOffer());
-        await this.#billingPass(run, onError);
+        // Every transaction in the pass commits on the session that holds the replica lock.
+        await this.#billingPass(db, run, onError);
         // Under the same lock, so one replica reports each finding once a pass.
         if (watch)
           await run(async () => {
-            for (const finding of await this.watch(watch.notReadyAfterMs)) watch.onFinding(finding);
+            for (const finding of await this.#watch(db, watch.notReadyAfterMs))
+              watch.onFinding(finding);
           });
         return true;
       } finally {
         await sql`select pg_advisory_unlock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
-          connection,
+          db,
         );
       }
     });
@@ -972,9 +978,13 @@ export class CloudComputerStore {
    * reported no backup for 36 hours, and a pool with fewer than two free entries.
    */
   async watch(notReadyAfterMs: number): Promise<CloudComputerFinding[]> {
+    return this.#watch(this.#db, notReadyAfterMs);
+  }
+
+  async #watch(db: Database, notReadyAfterMs: number): Promise<CloudComputerFinding[]> {
     const now = this.#now().getTime();
     const findings: CloudComputerFinding[] = [];
-    const rows = await this.#db
+    const rows = await db
       .selectFrom("cloudComputers")
       .leftJoin("cloudComputerHealth", "cloudComputerHealth.computerId", "cloudComputers.id")
       .select([
@@ -1075,18 +1085,16 @@ export class CloudComputerStore {
           minutes: minutesSince(backedUp),
         });
     }
-    const [backup, egress] = await Promise.all([
-      freeBackupTargets(this.#db)
-        .select((eb) => eb.fn.countAll<string>().as("free"))
-        .executeTakeFirstOrThrow(),
-      this.#db
-        .selectFrom("cloudComputerEgressEndpoints")
-        .select((eb) => eb.fn.countAll<string>().as("free"))
-        .where("computerId", "is", null)
-        .where("needsRotation", "=", false)
-        .where("retired", "=", false)
-        .executeTakeFirstOrThrow(),
-    ]);
+    const backup = await freeBackupTargets(db)
+      .select((eb) => eb.fn.countAll<string>().as("free"))
+      .executeTakeFirstOrThrow();
+    const egress = await db
+      .selectFrom("cloudComputerEgressEndpoints")
+      .select((eb) => eb.fn.countAll<string>().as("free"))
+      .where("computerId", "is", null)
+      .where("needsRotation", "=", false)
+      .where("retired", "=", false)
+      .executeTakeFirstOrThrow();
     for (const [pool, { free }] of [
       ["backup", backup],
       ["egress", egress],
@@ -1097,27 +1105,28 @@ export class CloudComputerStore {
   }
 
   async #billingPass(
+    db: Database,
     run: (action: () => Promise<unknown>) => Promise<void>,
     onError: (error: unknown) => void,
   ) {
-    const checkouts = await this.#db
+    const checkouts = await db
       .selectFrom("cloudComputerCheckouts")
       .select(["accountId", "requestId"])
       .where("status", "=", "open")
       .execute();
     for (const attempt of checkouts)
-      await run(() => this.#recoverCheckout(attempt.accountId, attempt.requestId));
-    const deferred = await this.#deferredCheckouts();
+      await run(() => this.#recoverCheckout(db, attempt.accountId, attempt.requestId));
+    const deferred = await this.#deferredCheckouts(db);
     for (const event of deferred)
       await run(async () => {
-        await this.applyStripeEvent({
+        await this.#applyStripeEvent(db, {
           id: event.id,
           type: event.type,
           operation: "completed",
           checkout: StripePaidCheckoutSchema.parse(JSON.parse(event.checkoutJson)),
         });
       });
-    const rows = await this.#db
+    const rows = await db
       .selectFrom("cloudComputers")
       .select("stripeSubscriptionId")
       .where("tombstonedAt", "is", null)
@@ -1126,12 +1135,10 @@ export class CloudComputerStore {
       .execute();
     for (const row of rows)
       await run(() =>
-        this.#db
-          .transaction()
-          .execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
+        db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
     // Deleted, not yet settled with Stripe.
-    const deleted = await this.#db
+    const deleted = await db
       .selectFrom("cloudComputers")
       .select("id")
       .where("deletionRequestedAt", "is not", null)
@@ -1139,7 +1146,7 @@ export class CloudComputerStore {
       .orderBy("id")
       .execute();
     for (const row of deleted)
-      await run(() => this.#settleDeletion(CloudComputerIdSchema.parse(row.id), onError));
+      await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
   }
 
   /**
@@ -1150,9 +1157,9 @@ export class CloudComputerStore {
    * than the first attempt is reported with how long it took, so a person can look for a renewal
    * charged in that time; a row unsettled an hour after its request is reported with the step.
    */
-  async #settleDeletion(id: CloudComputerId, onError: (error: unknown) => void) {
+  async #settleDeletion(db: Database, id: CloudComputerId, onError: (error: unknown) => void) {
     const read = () =>
-      this.#db
+      db
         .selectFrom("cloudComputers")
         .select([
           "state",
@@ -1171,11 +1178,11 @@ export class CloudComputerStore {
     let failure: unknown;
     try {
       if (row.state !== "deleted") {
-        await this.#db
+        await db
           .transaction()
           .execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId))
           .catch(async (error: unknown) => {
-            await this.#cancelFailed(id);
+            await this.#cancelFailed(db, id);
             throw error;
           });
         if ((await read())?.state !== "deleted")
@@ -1189,7 +1196,7 @@ export class CloudComputerStore {
       step = "customer";
       await stripe.deleteIdleCustomer(subscription.customer);
       step = "record";
-      const settled = await this.#db
+      const settled = await db
         .updateTable("cloudComputers")
         .where("id", "=", id)
         .where("billingSettledAt", "is", null)
@@ -1214,8 +1221,8 @@ export class CloudComputerStore {
   }
 
   /** Remembers that cancelling a deleted Cloud Computer's subscription failed at least once. */
-  async #cancelFailed(id: CloudComputerId) {
-    await this.#db
+  async #cancelFailed(db: Database, id: CloudComputerId) {
+    await db
       .updateTable("cloudComputers")
       .where("id", "=", id)
       .where("cancelFailedAt", "is", null)
@@ -1225,9 +1232,9 @@ export class CloudComputerStore {
       .catch(() => undefined);
   }
 
-  #deferredCheckouts() {
+  #deferredCheckouts(db: Database) {
     // Read Stripe's stored JSON as text to preserve its snake-case wire keys.
-    return this.#db
+    return db
       .selectFrom("cloudComputerStripeEvents")
       .select(["id", "type", "receivedAt", sql<string>`deferred_checkout::text`.as("checkoutJson")])
       .where("deferredCheckout", "is not", null)
@@ -1244,7 +1251,7 @@ export class CloudComputerStore {
         .where("paidAt", "is not", null)
         .orderBy("paidAt")
         .execute(),
-      this.#deferredCheckouts(),
+      this.#deferredCheckouts(this.#db),
     ]);
     return {
       paidAttempts,
@@ -2889,9 +2896,9 @@ export class CloudComputerStore {
         await this.#db
           .transaction()
           .execute((tx) => this.#refreshSubscription(tx, subscription))
-          .catch(() => this.#cancelFailed(id));
+          .catch(() => this.#cancelFailed(this.#db, id));
         for (const attempt of attempts)
-          await this.#recoverCheckout(attempt.accountId, attempt.requestId);
+          await this.#recoverCheckout(this.#db, attempt.accountId, attempt.requestId);
       } catch {
         // Keep the durable request for the next billing pass.
       }

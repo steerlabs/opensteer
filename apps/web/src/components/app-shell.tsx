@@ -51,7 +51,7 @@ import {
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
 import { type ExecutionPreferences, type ThreadAccessMode } from "@opensteer/core";
-import { conversationPath, fromLivePage, useMediaQuery } from "../ui-utils.js";
+import { conversationPath, useMediaQuery } from "../ui-utils.js";
 import {
   ConnectionGateScope,
   ShellConnectionPill,
@@ -903,19 +903,6 @@ export function AppShell({
     setSidebarCollapsed,
   ]);
 
-  // ⌘N / Ctrl+N opens Home, where every new task starts.
-  useEffect(() => {
-    function handleShortcut(event: KeyboardEvent) {
-      if (fromLivePage(event)) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "n") {
-        event.preventDefault();
-        openConversation("/");
-      }
-    }
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [openConversation]);
-
   // Away from the window, the app's icon counts the questions waiting on this
   // person, as the collapsed sidebar does. Leaving this Deployment clears it.
   useEffect(() => {
@@ -962,6 +949,10 @@ export function AppShell({
       return !collapsed;
     });
   }, []);
+  const toggleSidebarShortcut = useCallback(() => {
+    if (mobileNavigation) setMobileNavigationOpen((open) => !open);
+    else toggleSidebar();
+  }, [mobileNavigation, toggleSidebar]);
 
   // The one shell for everything AppShell draws, routed or not.
   const shell = useMemo<ShellContext>(
@@ -1073,6 +1064,7 @@ export function AppShell({
           nav={nav}
           openDrawer={openMobileNavigation}
           openWebLink={openWebLink}
+          toggleSidebar={toggleSidebarShortcut}
         >
           <PersonShowNavigation hostClient={hostClient} voice={voice} settingsMode={settingsMode} />
           {webLinkFailure ? (
@@ -1250,13 +1242,13 @@ export function AppShell({
                   />
                 ) : null}
               </div>
+              <WorkspaceKeys
+                desktop={desktopWindowChrome}
+                hostClient={hostClient}
+                onShowShortcuts={openShortcuts}
+              />
               {fullWindow ? null : (
-                <WorkspaceKeys
-                  desktop={desktopWindowChrome}
-                  hostClient={hostClient}
-                  onShowShortcuts={openShortcuts}
-                  restored={placeRestored}
-                />
+                <WorkspacePlaceAddress hostClient={hostClient} restored={placeRestored} />
               )}
             </TabCloserProvider>
           </AppIconProvider>
@@ -1312,30 +1304,55 @@ function signInFailureWords(error: unknown): string {
 function ShellSidebar({
   hostClient,
   ...props
-}: Omit<SidebarProps, "onNewTab"> & { readonly hostClient: HostClient }) {
+}: Omit<SidebarProps, "onNewTab" | "onOpenSearch" | "onCloseSearch" | "search">) {
   const newTab = useNewTab();
-  return <Sidebar {...props} hostClient={hostClient} onNewTab={() => newTab()} />;
+  const { openDrawer, sidebar } = useWorkspace();
+  const [search, setSearch] = useState<SidebarProps["search"]>(null);
+  const { collapsed, mobile, mobileOpen, onToggleCollapsed } = props;
+  const openSearch = useCallback(() => {
+    if (collapsed) onToggleCollapsed();
+    if (mobile && !mobileOpen) openDrawer();
+    const focused = document.activeElement;
+    setSearch({
+      opener: focused instanceof HTMLElement && focused !== document.body ? focused : null,
+    });
+  }, [collapsed, mobile, mobileOpen, onToggleCollapsed, openDrawer]);
+  useEffect(() => sidebar.registerSearch(openSearch), [sidebar, openSearch]);
+  return (
+    <Sidebar
+      {...props}
+      hostClient={hostClient}
+      onNewTab={() => newTab()}
+      onOpenSearch={openSearch}
+      onCloseSearch={() => setSearch(null)}
+      search={search}
+    />
+  );
 }
 
-/**
- * The workspace's keys, and the only rewrites the address gets on its own,
- * each replacing itself once: an old or incomplete place address made
- * canonical, and a place that went away while shown handed to its successor.
- */
 function WorkspaceKeys({
   desktop,
   hostClient,
   onShowShortcuts,
-  restored,
 }: {
   readonly desktop: boolean;
   readonly hostClient: HostClient;
   readonly onShowShortcuts: () => void;
-  /** The viewer whose remembered place has been reopened, kept by the shell. */
-  readonly restored: React.RefObject<string | null>;
 }) {
   const newTab = useNewTab();
   useWorkspaceShortcuts({ desktop, hostClient, onNewTab: () => newTab(), onShowShortcuts });
+  return null;
+}
+
+/** Restores the place and keeps its address current while the workspace is shown. */
+function WorkspacePlaceAddress({
+  hostClient,
+  restored,
+}: {
+  readonly hostClient: HostClient;
+  /** The viewer whose remembered place has been reopened, kept by the shell. */
+  readonly restored: React.RefObject<string | null>;
+}) {
   usePlaceSuccession(hostClient);
   const navigate = useNavigate();
   const { key, pathname, search } = useLocation();

@@ -50,6 +50,7 @@ import {
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import type {
   PluginTabPort,
+  PageTabsPort,
   BrowserBindingTabActor,
   NativeTabTargetsPort,
   DeviceNativeTabTargetsPort,
@@ -63,31 +64,6 @@ import type {
 /** A last admission, run in the transaction that makes the change (an approved proposal's). */
 type TabReadmit = (transaction: TabDatabase) => Promise<void>;
 
-export interface PageTabsPort {
-  open(
-    actor: TabActor,
-    target: Extract<TabTarget, { kind: "page" }>,
-    key: string,
-    typed?: boolean,
-    onRollback?: (rollback: () => void) => void,
-  ): Promise<TabWrite>;
-  admitted?(row: TabWrite): Promise<void>;
-  states?(ownerId: UserId, rows: TabRecord[]): Promise<Map<TabId, NativeTabTargetState>>;
-  state(ownerId: UserId, row: TabRecord): Promise<NativeTabTargetState>;
-  activate(
-    ownerId: UserId,
-    row: TabRecord,
-    key: string,
-  ): Promise<Extract<TabViewer, { kind: "page" }>>;
-  bind(claims: RunToolScope, row: TabRecord): Promise<PageAgentBinding>;
-  bindBrowserScript?(actor: BrowserBindingTabActor, row: TabRecord): Promise<PageAgentBinding>;
-  closeViewers(ownerId: UserId, row: TabRecord, closePage?: boolean): Promise<void>;
-  /**
-   * The person closed this page tab: work using its page learns that cause when the page ends
-   * under it (said, never acted on: the close itself is `closeViewers`).
-   */
-  personClosed?(row: TabRecord): void;
-}
 export interface TabComputerFact {
   readonly name: string;
   readonly connected: boolean;
@@ -96,7 +72,7 @@ export interface TabComputerFact {
 }
 export interface TabServiceOptions {
   store: TabStore;
-  sharedChromeTabs?: (actor: TabActor) => Promise<Tab[]>;
+  sharedChromeTabs?: (actor: TabActor, database: TabDatabase) => Promise<Tab[]>;
   devices: Pick<OpensteerStore, "requireSelfDeviceId" | "requireDeviceSelfRunnerId">;
   nativeTargets: NativeTabTargetsPort;
   deviceNativeTargets?: DeviceNativeTabTargetsPort;
@@ -483,12 +459,15 @@ export class TabService implements TabServicePort {
       await this.options.authorizeMembership(actor, database);
       const { rows, layout } = await this.#catalog(actor.ownerId);
       return {
-        tabs: [...rows.values(), ...((await this.options.sharedChromeTabs?.(actor)) ?? [])],
+        tabs: [
+          ...rows.values(),
+          ...((await this.options.sharedChromeTabs?.(actor, database)) ?? []),
+        ],
         layout,
       };
     }
     const { tabs, layout } = await this.#snapshotProject(actor, database);
-    tabs.push(...((await this.options.sharedChromeTabs?.(actor)) ?? []));
+    tabs.push(...((await this.options.sharedChromeTabs?.(actor, database)) ?? []));
     return { tabs, layout };
   }
   async #snapshotProject(
@@ -625,7 +604,7 @@ export class TabService implements TabServicePort {
       await Promise.all(
         pluginIds.map(
           async (pluginId) =>
-            [pluginId, await this.options.plugins.page(ownerId, pluginId)] as const,
+            [pluginId, await this.options.plugins.page(ownerId, pluginId, database)] as const,
         ),
       ),
     );
@@ -648,7 +627,10 @@ export class TabService implements TabServicePort {
     ];
     await Promise.all(
       needRunnerIds.map(async (deviceId) => {
-        selfRunnerIds.set(deviceId, await this.options.devices.requireDeviceSelfRunnerId(deviceId));
+        selfRunnerIds.set(
+          deviceId,
+          await this.options.devices.requireDeviceSelfRunnerId(deviceId, database),
+        );
       }),
     );
     const activeWindows = shown.flatMap((row) => {
@@ -664,16 +646,17 @@ export class TabService implements TabServicePort {
         ? this.options.pages.states(
             ownerId,
             shown.filter((row) => row.kind === "page"),
+            database,
           )
         : undefined,
       activeWindows.length && this.options.nativeTargets.windowStates
-        ? this.options.nativeTargets.windowStates(ownerId, activeWindows)
+        ? this.options.nativeTargets.windowStates(ownerId, activeWindows, database)
         : undefined,
     ]);
     const groupByTab = catalog ? undefined : layoutGroupMap(projected);
     let tabs = await Promise.all(
       shown.map(async (row) => {
-        const tab = await this.#tab(actor, row, projected, {
+        const tab = await this.#tab(actor, row, projected, database, {
           computer: computers.get(row.computerId)!,
           profile: row.profileId ? profiles.get(row.profileId) : undefined,
           live:
@@ -716,6 +699,7 @@ export class TabService implements TabServicePort {
     actor: TabActor,
     row: TabRecord,
     layout: TabLayout,
+    database: TabDatabase,
     facts: {
       computer: TabComputerFact;
       profile?: string | undefined;
@@ -749,25 +733,27 @@ export class TabService implements TabServicePort {
         (await this.options.nativeTargets.windowState(
           ownerId,
           facts.selfRunnerId ??
-            (await this.options.devices.requireDeviceSelfRunnerId(row.computerId)),
+            (await this.options.devices.requireDeviceSelfRunnerId(row.computerId, database)),
           row.windowId!,
           row.windowApp,
+          database,
         ));
     else if (row.kind === "phone")
       live = this.options.deviceNativeTargets
-        ? await this.options.deviceNativeTargets.phoneState(ownerId, row.computerId)
+        ? await this.options.deviceNativeTargets.phoneState(ownerId, row.computerId, database)
         : await this.options.nativeTargets.phoneState(
             ownerId,
             facts.selfRunnerId ??
-              (await this.options.devices.requireDeviceSelfRunnerId(row.computerId)),
+              (await this.options.devices.requireDeviceSelfRunnerId(row.computerId, database)),
+            database,
           );
     else if (row.kind === "page")
-      live = facts.live ?? (await this.options.pages.state(ownerId, row));
+      live = facts.live ?? (await this.options.pages.state(ownerId, row, database));
     else {
       const page =
         facts.plugin !== undefined
           ? facts.plugin
-          : await this.options.plugins.page(ownerId, row.pluginId!);
+          : await this.options.plugins.page(ownerId, row.pluginId!, database);
       title = page?.name ?? row.title;
       live =
         page?.state === "open"
@@ -1110,9 +1096,9 @@ export class TabService implements TabServicePort {
     }
     const row = await this.options.store.get(ownerId, tabId);
     if (!row) {
-      const shared = (await this.options.sharedChromeTabs?.(actor))?.find(
-        (tab) => tab.tabId === tabId,
-      );
+      const shared = (
+        await this.options.sharedChromeTabs?.(actor, this.options.store.database)
+      )?.find((tab) => tab.tabId === tabId);
       if (shared) return shared;
       notFound();
     }
@@ -1668,7 +1654,8 @@ export class TabService implements TabServicePort {
       catalog,
     );
     const byId = new Map(tabs.map((tab) => [tab.tabId, tab]));
-    const shared = (await this.options.sharedChromeTabs?.({ kind: "person", ownerId })) ?? [];
+    const shared =
+      (await this.options.sharedChromeTabs?.({ kind: "person", ownerId }, database)) ?? [];
     return [
       ...rows.map((row) => {
         const tab = byId.get(row.id);

@@ -14,6 +14,7 @@ export const desktopBridgeChannels = {
   dictationCancel: "opensteer.desktop.dictation.cancel",
   dictationSettings: "opensteer.desktop.dictation.settings",
   dictationEvent: "opensteer.desktop.dictation.event",
+  clipboardWriteText: "opensteer.desktop.clipboard.write-text",
   writeViewerClipboard: "opensteer.desktop.viewer.clipboard.write",
   pasteViewerClipboard: "opensteer.desktop.viewer.clipboard.paste",
   setViewerKeyboardActive: "opensteer.desktop.viewer.keyboard.active",

@@ -79,7 +79,6 @@ import { Popover } from "./popover.js";
 import { AgentsMenu } from "./agents-menu.js";
 import { NeedsYouStrip } from "./needs-you-strip.js";
 import { createPortal } from "react-dom";
-import { fromLivePage } from "../ui-utils.js";
 import { useToast } from "./toast.js";
 import { setAsideStagedFiles } from "./attachments/use-staged-attachments.js";
 import {
@@ -143,8 +142,11 @@ export interface SidebarProps {
   onCloseMobile: () => void;
   onLoadEarlierTasks: () => Promise<void>;
   onNewTab: () => void;
+  onOpenSearch: () => void;
+  onCloseSearch: () => void;
   onSetTaskDone: (threadId: string, done: boolean) => void;
   onToggleCollapsed: () => void;
+  search: { readonly opener: HTMLElement | null } | null;
 }
 
 /**
@@ -163,8 +165,11 @@ export function Sidebar({
   onCloseMobile,
   onLoadEarlierTasks,
   onNewTab,
+  onOpenSearch,
+  onCloseSearch,
   onSetTaskDone,
   onToggleCollapsed,
+  search,
 }: SidebarProps) {
   const workspace = useWorkspace();
   const openSessionTask = useOpenSessionTask();
@@ -227,7 +232,6 @@ export function Sidebar({
   );
   const toast = useToast();
   const tabsList = useRef<HTMLUListElement | null>(null);
-  const newTabRow = useRef<HTMLDivElement | null>(null);
   const motion = useRef<RowMotion | null>(null);
   const announcer = useRef<HTMLParagraphElement | null>(null);
   const sort = useTabSort({
@@ -265,7 +269,7 @@ export function Sidebar({
   const deployment = selectedDeploymentFrom(deploymentAccess, desktopDeployment);
   const connection = useConnectionDot(hostClient.connection);
   const placeName = deploymentNameFrom(deployment, snapshot) ?? "Opensteer";
-  const [searching, setSearching] = useState(false);
+  const searching = search !== null;
   // Search reads every tab's words, so the list is held only while it is open.
   const places = usePlaceList(hostClient, searching);
   const searchDeviceLabels = useMemo(
@@ -279,10 +283,8 @@ export function Sidebar({
   const searchButtonRef = useRef<HTMLButtonElement | null>(null);
   // Where the keyboard was when search opened, to go back to when it closes.
   const searchOpener = useRef<HTMLElement | null>(null);
-  const searchOnOpen = useRef(false);
   const [tabsHeight, commitTabsHeight] = useTabsHeight();
   const shownTabsHeight = tabsHeight ?? heldTabs;
-  const { openDrawer } = workspace;
   const openThreadId = taskAt(pathname);
   const openRowThreadId = openThreadId === null ? null : listedRowThreadId(snapshot, openThreadId);
   const directory = useTaskDirectory(hostClient, openRowThreadId);
@@ -343,52 +345,23 @@ export function Sidebar({
     [allTasks, directory.attentionByThread, origins, snapshot],
   );
 
-  const openSearch = useCallback(() => {
-    const focused = document.activeElement;
-    if (focused !== searchRef.current)
-      searchOpener.current =
-        focused instanceof HTMLElement && focused !== document.body ? focused : null;
-    setSearching(true);
-    queueMicrotask(() => searchRef.current?.focus());
-  }, []);
-  const closeSearch = () => setSearching(false);
-
-  useEffect(() => {
-    function handleShortcut(event: KeyboardEvent) {
-      if (fromLivePage(event)) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
-      const key = event.key.toLocaleLowerCase();
-      if (key === "k") {
-        event.preventDefault();
-        // Search lives in the sidebar, so a hidden sidebar or a closed drawer opens to show it.
-        if (collapsed) onToggleCollapsed();
-        if (mobile && !mobileOpen) {
-          searchOnOpen.current = true;
-          openDrawer();
-        }
-        openSearch();
-      } else if (key === "\\" && !mobile) {
-        event.preventDefault();
-        onToggleCollapsed();
-      }
-    }
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [collapsed, mobile, mobileOpen, onToggleCollapsed, openDrawer, openSearch]);
-
   useEffect(() => {
     if (!mobile || !mobileOpen) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     document.documentElement.classList.add("sidebar-drawer-open");
     // Opened by ⌘K, the drawer hands the keyboard to Search, not its close button.
-    if (searchOnOpen.current) searchRef.current?.focus();
-    else closeRef.current?.focus();
-    searchOnOpen.current = false;
+    if (!searchRef.current) closeRef.current?.focus();
     return () => {
       document.documentElement.classList.remove("sidebar-drawer-open");
       if (opener?.isConnected) opener.focus();
     };
   }, [mobile, mobileOpen]);
+
+  useEffect(() => {
+    if (!search || (mobile && !mobileOpen)) return;
+    if (search.opener !== searchRef.current) searchOpener.current = search.opener;
+    searchRef.current?.focus();
+  }, [mobile, mobileOpen, search]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (!mobile || !mobileOpen) return;
@@ -521,7 +494,7 @@ export function Sidebar({
       .finally(() => setLoadingEarlier(false));
   };
   // Put away, the sidebar is gone entirely; the restore control in the
-  // conversation's or the place's head (with the count) and ⌘\ bring it back.
+  // conversation's or the place's head and ⌘\ bring it back.
   if (collapsed)
     return (
       <nav
@@ -580,16 +553,15 @@ export function Sidebar({
   );
   const startPageOpen = workspace.selection.kind === "launcher";
   // The order the tab list shows; a change slides its rows to their new places.
-  const motionSignature = [
-    ...strip.entries.map((row) =>
+  const motionSignature = strip.entries
+    .map((row) =>
       row.kind === "tab"
         ? row.tabId
         : row.group.collapsed || row.group.groupId === sort.lift?.groupId
           ? row.group.groupId
           : `${row.group.groupId}:${row.tabIds.join(",")}`,
-    ),
-    startPageOpen ? "start" : "",
-  ].join("|");
+    )
+    .join("|");
   const newTab = () => {
     onCloseMobile();
     onNewTab();
@@ -662,27 +634,6 @@ export function Sidebar({
       for (const tabId of tabIds)
         entry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
   }
-  // The open start page is a tab like the rest, last in the list, until it shows a place.
-  if (startPageOpen)
-    entry("start", rowSize, () => (
-      <li className="side-tab side-tab--start is-active" data-motion-key="start" key="start">
-        <button aria-current="true" className="side-tab__main" onClick={newTab} type="button">
-          <span aria-hidden className="place-mark place-mark--glyph">
-            <Icon name="plus" />
-          </span>
-          <span className="side-tab__title">New tab</span>
-        </button>
-        <button
-          aria-label="Close New tab"
-          className="side-row-action side-tab__close"
-          onClick={() => workspace.startPage.leave()}
-          title="Close"
-          type="button"
-        >
-          <Icon name="close" />
-        </button>
-      </li>
-    ));
 
   return (
     <nav
@@ -722,7 +673,7 @@ export function Sidebar({
           aria-expanded={searching}
           aria-label="Search"
           className="icon-btn"
-          onClick={openSearch}
+          onClick={onOpenSearch}
           ref={searchButtonRef}
           title="Search · ⌘K"
           type="button"
@@ -765,7 +716,7 @@ export function Sidebar({
             : ({ "--side-tabs-height": `${shownTabsHeight}px` } as CSSProperties)
         }
         deviceLabels={searchDeviceLabels}
-        onClose={closeSearch}
+        onClose={onCloseSearch}
         onLoadMore={loadMore}
         onOpenPlace={openPlace}
         onOpenTask={openTask}
@@ -910,10 +861,39 @@ export function Sidebar({
               value={filter}
             />
           </div>
+          {/* New tab heads the list and never scrolls away with its rows. While the start page
+              is open, this row is its tab: lit, with its close, never a second "New tab". */}
+          <div className={startPageOpen ? "side-new is-active" : "side-new"}>
+            <button
+              aria-current={startPageOpen ? "true" : undefined}
+              aria-keyshortcuts={desktopWindowChrome ? "Meta+T" : undefined}
+              className="side-new__main"
+              onClick={newTab}
+              type="button"
+            >
+              <Icon name="plus" />
+              <span>New tab</span>
+              {desktopWindowChrome && !startPageOpen ? (
+                <kbd aria-hidden className="side-new__keys">
+                  ⌘T
+                </kbd>
+              ) : null}
+            </button>
+            {startPageOpen ? (
+              <button
+                aria-label="Close New tab"
+                className="side-row-action side-tab__close"
+                onClick={() => workspace.startPage.leave()}
+                title="Close"
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            ) : null}
+          </div>
           <SideList labelledBy="sidebar-tabs" listRef={tabsList}>
             <RowMotion
               lifted={sort.lift !== null}
-              foot={newTabRow}
               list={tabsList}
               ref={motion}
               signature={motionSignature}
@@ -922,33 +902,10 @@ export function Sidebar({
                 all={sort.lift !== null}
                 entries={tabEntries}
                 list={tabsList}
-                pinned={[
-                  shownPlaceKey ?? "",
-                  editingGroup ?? "",
-                  "filter-empty",
-                  "syncing",
-                  "start",
-                ]}
+                pinned={[shownPlaceKey ?? "", editingGroup ?? "", "filter-empty", "syncing"]}
               />
             </RowMotion>
           </SideList>
-          {/* New tab trails the last tab, and stays at Tabs' foot once the list scrolls. */}
-          <div className="side-new" ref={newTabRow}>
-            <button
-              aria-keyshortcuts={desktopWindowChrome ? "Meta+T" : undefined}
-              className="side-new__main"
-              onClick={newTab}
-              type="button"
-            >
-              <Icon name="plus" />
-              <span>New tab</span>
-              {desktopWindowChrome ? (
-                <kbd aria-hidden className="side-new__keys">
-                  ⌘T
-                </kbd>
-              ) : null}
-            </button>
-          </div>
           <p aria-live="polite" className="visually-hidden" ref={announcer} />
           <RowTip root={sidebarRef} />
         </section>
@@ -1651,9 +1608,11 @@ function RowTip({ root }: { readonly root: { readonly current: HTMLElement | nul
     : null;
 }
 
-/** The row of the place in the middle now, the start page's included. */
+/** The row of the place in the middle now, the start page's (New tab, lit) included. */
 function activeRow(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".side-tab.is-active .side-tab__main");
+  return document.querySelector<HTMLElement>(
+    ".side-tab.is-active .side-tab__main, .side-new.is-active .side-new__main",
+  );
 }
 
 /** The row that takes focus when the focused one leaves the list. */

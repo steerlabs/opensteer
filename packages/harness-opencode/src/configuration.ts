@@ -1,312 +1,309 @@
+import { heldToolCallTimeoutMs, type ModelSelection, type ThreadAccessMode } from "@opensteer/core";
 import {
-  imageGenerationToolName,
-  heldToolCallTimeoutMs,
-  type ThreadAccessMode,
-  type ToolIdentity,
-} from "@opensteer/core";
-import { compatibleEndpointHost, opensteerToolIdentity } from "@opensteer/harness";
-import { opencodeCompatibleProviderId, opencodeCompatibleSourceId } from "./sources.js";
+  compatibleEndpointHost,
+  durableHistoryWindowNotice,
+  materializeResource,
+  renderHarnessSkillCatalog,
+  renderNativeHarnessSkill,
+  type HarnessSessionContext,
+  type HarnessSkill,
+} from "@opensteer/harness";
+import { OpensteerError } from "@opensteer/core";
+import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import type { ModelRef } from "./protocol.js";
+import {
+  opencodeCompatibleProviderId,
+  opencodeCompatibleSourceId,
+  opencodeProviderId,
+} from "./sources.js";
 
 export const opencodeAgentToolsServer = "opensteer";
+export const opencodeRunInstructionKey = "opensteer-run";
+export const opencodeIsolatedProfileDetail =
+  "An OpenCode account keeps its own private credential store, so it needs a private profile.";
 
-/** OpenCode's own tool ids, reported under the engine's namespace. */
-const opencodeToolNamespace = "opencode";
-
-/** OpenCode flattens MCP names as <server>_<tool>; tool names can themselves contain underscores. */
-export function opencodeToolIdentity(flatToolId: string): ToolIdentity {
-  const prefix = `${opencodeAgentToolsServer}_`;
-  if (flatToolId.startsWith(prefix) && flatToolId.length > prefix.length)
-    return opensteerToolIdentity(opencodeAgentToolsServer, flatToolId.slice(prefix.length));
-  return {
-    name: flatToolId === "experimental_image_generate" ? imageGenerationToolName : flatToolId,
-    namespace: opencodeToolNamespace,
-  };
+export interface OpencodePermissionRule {
+  readonly action: string;
+  readonly resource: string;
+  readonly effect: "allow" | "ask" | "deny";
 }
 
-export type OpencodePermissionAction = "allow" | "ask" | "deny";
-
-/**
- * OpenCode's `permission` map, in insertion order.
- *
- * Order is the whole mechanism: OpenCode appends the configured rules to the
- * agent's built-in ruleset and evaluates the **last** matching rule, so the
- * broad `"*"` entry comes first and every narrower key after it wins. Verified
- * on 1.18.31 by reading `GET /agent` back and by watching an unlisted tool
- * (`webfetch`) ask while a listed one (`opensteer_opensteer_task_read`) did not.
- */
-export type OpencodePermissionConfiguration = Readonly<
-  Record<string, OpencodePermissionAction | Readonly<Record<string, OpencodePermissionAction>>>
->;
-
-/**
- * OpenCode's built-in tool ids that never touch anything outside the model's
- * own reading of the Workspace. They are allowed in every mode so an approval
- * prompt means something.
- */
-const opencodeReadOnlyTools = [
-  "read",
-  "glob",
-  "grep",
-  "list",
-  "todowrite",
-  "lsp",
-  "skill",
-  "question",
-] as const;
-
-/**
- * OpenCode's built-in tool ids that act: they write, run commands or reach the
- * network. Each mode states an action for every one of them, so a
- * tool OpenCode adds later is caught by the `"*"` entry rather than inheriting
- * an allowance nobody chose.
- */
-const opencodeActingTools = [
-  "edit",
-  "bash",
-  "webfetch",
-  "websearch",
-  "external_directory",
-  "doom_loop",
-] as const;
-
-/**
- * How one `ThreadAccessMode` becomes OpenCode's `permission` configuration.
- *
- * `auto` is deliberately absent from this table and from the driver's declared
- * access modes: it means "approve routine actions and ask about the rest", and
- * OpenCode has no routine/non-routine judgement to make that distinction with
- * — its rules are per tool and per glob only.
- *
- * Opensteer's own tools are approved without a prompt in every mode, which is
- * why their flat ids are passed in and listed explicitly rather than left to
- * the `"*"` entry.
- */
 export function opencodeAccessModeConfiguration(
   accessMode: ThreadAccessMode,
-  openSteerToolIds: readonly string[] = [],
-): OpencodePermissionConfiguration {
-  const fallback: OpencodePermissionAction = accessMode === "full-access" ? "allow" : "ask";
-  const acting: OpencodePermissionAction = accessMode === "full-access" ? "allow" : "ask";
-  const permission: Record<
-    string,
-    OpencodePermissionAction | Readonly<Record<string, OpencodePermissionAction>>
-  > = { "*": fallback };
-  for (const tool of opencodeReadOnlyTools) permission[tool] = "allow";
-  for (const tool of openSteerToolIds) permission[tool] = "allow";
-  for (const tool of opencodeActingTools) permission[tool] = acting;
-  permission.task = "allow";
-  // The one difference between the two gated modes: edits inside the Workspace
-  // are pre-approved, while commands and the network still ask.
-  if (accessMode === "auto-accept-edits") permission.edit = "allow";
-  return Object.freeze(permission);
+  tools: readonly string[] = [],
+): OpencodePermissionRule[] {
+  if (accessMode === "full-access") return [{ action: "*", resource: "*", effect: "allow" }];
+  return [
+    { action: "*", resource: "*", effect: "ask" },
+    ...["question", "read", "glob", "grep", "skill", "subagent", ...tools].map((action) => ({
+      action,
+      resource: "*",
+      effect: "allow" as const,
+    })),
+    ...["edit", "write", "shell", "webfetch", "websearch", "external_directory"].map((action) => ({
+      action,
+      resource: "*",
+      effect:
+        accessMode === "auto-accept-edits" && ["edit", "write"].includes(action)
+          ? ("allow" as const)
+          : ("ask" as const),
+    })),
+  ];
 }
 
-export interface OpencodeMcpServerPlan {
-  readonly token: string;
-  readonly url: string;
+// A resumed child receives the current Run's permissions while keeping its own refusals.
+export function opencodeChildPermissionRules(
+  parent: readonly OpencodePermissionRule[],
+  child: readonly OpencodePermissionRule[],
+  previousParent: readonly OpencodePermissionRule[],
+): OpencodePermissionRule[] {
+  const inherited = [...parent, ...previousParent];
+  return [
+    ...parent,
+    ...child.filter(
+      (rule) =>
+        rule.effect === "deny" &&
+        !inherited.some(
+          (item) =>
+            item.action === rule.action &&
+            item.resource === rule.resource &&
+            item.effect === rule.effect,
+        ),
+    ),
+  ];
 }
 
-export interface OpencodeSessionConfigurationInput {
-  readonly accessMode: ThreadAccessMode;
-  readonly agentTools: OpencodeMcpServerPlan;
+export interface OpencodeProviderConfiguration {
   readonly baseUrl: string | undefined;
-  readonly instructionsFile: string;
-  readonly modelId: string;
+  readonly modelId?: string;
   readonly modelContextWindow?: number;
   readonly modelMaxOutputTokens?: number;
   readonly modelAcceptsImages?: boolean;
-  readonly openSteerToolIds: readonly string[];
   readonly providerId: string;
-  readonly skillsDirectory: string;
   readonly sourceId: string;
 }
 
-/**
- * The whole `opencode.json` one session runs under.
- *
- * It is written per Thread rather than into the account's home because a
- * configuration is not hot-reloaded and two Runs of one account are two
- * servers: the model, the access mode, the instructions and the MCP tokens all
- * belong to the Run, not to the account. `OPENCODE_CONFIG_CONTENT` would carry
- * the same document in the environment, and OpenCode's `bash` tool hands the
- * server's environment to the model, so the file is the only place the MCP
- * bearer tokens can sit at 0600.
- */
+export interface OpencodeSessionConfigurationInput extends OpencodeProviderConfiguration {
+  readonly accessMode: ThreadAccessMode;
+  readonly agentTools: { readonly token: string; readonly url: string };
+  readonly instructionsFile: string;
+  readonly modelId: string;
+  readonly openSteerToolIds: readonly string[];
+  readonly skillsDirectory: string;
+}
+
+export function opencodeInspectionConfiguration(
+  input: OpencodeProviderConfiguration,
+): Record<string, unknown> {
+  const providers =
+    input.sourceId === opencodeCompatibleSourceId && input.baseUrl !== undefined
+      ? {
+          [opencodeCompatibleProviderId]: {
+            name: compatibleEndpointHost(input.baseUrl),
+            package: "@ai-sdk/openai-compatible",
+            settings: { baseURL: input.baseUrl },
+            ...(input.modelId
+              ? {
+                  models: {
+                    [input.modelId]: {
+                      name: input.modelId,
+                      ...(input.modelContextWindow
+                        ? {
+                            limit: {
+                              context: input.modelContextWindow,
+                              output:
+                                input.modelMaxOutputTokens ??
+                                Math.max(1, Math.floor(input.modelContextWindow / 4)),
+                            },
+                          }
+                        : {}),
+                      capabilities: {
+                        input: input.modelAcceptsImages ? ["text", "image"] : ["text"],
+                        output: ["text"],
+                        tools: true,
+                      },
+                    },
+                  },
+                }
+              : {}),
+          },
+        }
+      : undefined;
+  return {
+    update: "disable",
+    share: "disabled",
+    snapshots: false,
+    formatter: false,
+    lsp: false,
+    agents: { title: { disabled: true } },
+    policies: [
+      { action: "provider.use", resource: "*", effect: "deny" },
+      { action: "provider.use", resource: input.providerId, effect: "allow" },
+      { action: "experimental.permission.save", resource: "*", effect: "deny" },
+    ],
+    ...(providers
+      ? {
+          providers,
+          // Small local models can spend their window on the system prompt and
+          // tool schemas before there is any conversation history to summarize.
+          // Their endpoint still enforces the configured request limits.
+          compaction:
+            input.modelContextWindow && input.modelContextWindow <= 16_384
+              ? { auto: false }
+              : { buffer: "15%" },
+        }
+      : {}),
+  };
+}
+
 export function opencodeSessionConfiguration(
   input: OpencodeSessionConfigurationInput,
 ): Record<string, unknown> {
-  const model = `${input.providerId}/${input.modelId}`;
   return {
-    $schema: "https://opencode.ai/config.json",
-    // Opensteer names Threads in a separate process; the native title agent
-    // would duplicate that request inside the Run's warm server.
-    agent: { title: { disable: true } },
-    autoupdate: false,
-    // A denied tool call is reported to the model and the turn carries on, so a
-    // person's "no, do it another way" is answerable rather than fatal.
-    experimental: { continue_loop_on_deny: true },
-    formatter: false,
+    ...opencodeInspectionConfiguration(input),
+    model: `${input.providerId}/${input.modelId}`,
     instructions: [input.instructionsFile],
-    lsp: false,
+    skills: [input.skillsDirectory],
+    permissions: opencodeAccessModeConfiguration(input.accessMode, input.openSteerToolIds),
     mcp: {
-      [opencodeAgentToolsServer]: opencodeMcpServer(input.agentTools),
-    },
-    model,
-    permission: opencodeAccessModeConfiguration(input.accessMode, input.openSteerToolIds),
-    ...opencodeProviderDeclaration(input),
-    share: "disabled",
-    skills: { paths: [input.skillsDirectory] },
-    // Pinned to the same model, because OpenCode reads `small_model` verbatim
-    // and an unpinned one falls back to the provider catalogue's own choice,
-    // which can name another provider entirely (opencode-facts §5).
-    small_model: model,
-    snapshot: false,
-    ...opencodeAccountPin(input.providerId),
-  };
-}
-
-/** The configuration one inspection runs under: the account's pin and nothing else. */
-export function opencodeInspectionConfiguration(input: {
-  readonly baseUrl: string | undefined;
-  readonly modelId?: string;
-  readonly modelContextWindow?: number;
-  readonly modelMaxOutputTokens?: number;
-  readonly modelAcceptsImages?: boolean;
-  readonly providerId: string;
-  readonly sourceId: string;
-}): Record<string, unknown> {
-  return {
-    $schema: "https://opencode.ai/config.json",
-    autoupdate: false,
-    formatter: false,
-    lsp: false,
-    share: "disabled",
-    snapshot: false,
-    ...opencodeProviderDeclaration(input),
-    ...opencodeAccountPin(input.providerId),
-  };
-}
-
-/**
- * `enabled_providers` is what keeps one account's Runs on one account: with it
- * set, `GET /provider` reports that provider alone and every other provider —
- * OpenCode Zen's free tier included — disappears, so a Run cannot bill an
- * account the person did not choose.
- */
-function opencodeAccountPin(providerId: string): Record<string, unknown> {
-  return { enabled_providers: [providerId] };
-}
-
-/**
- * A compatible endpoint is a provider OpenCode does not know, so it is declared
- * in full. The key is deliberately absent: it lives in the account's
- * `auth.json`, which OpenCode resolves for a config-declared provider exactly
- * as for a built-in one (verified live — the endpoint received
- * `Authorization: Bearer <the stored key>`).
- */
-function opencodeProviderDeclaration(input: {
-  readonly baseUrl: string | undefined;
-  readonly modelId?: string;
-  readonly modelContextWindow?: number;
-  readonly modelMaxOutputTokens?: number;
-  readonly modelAcceptsImages?: boolean;
-  readonly providerId: string;
-  readonly sourceId: string;
-}): Record<string, unknown> {
-  if (input.sourceId !== opencodeCompatibleSourceId || input.baseUrl === undefined) return {};
-  return {
-    provider: {
-      [opencodeCompatibleProviderId]: {
-        name: compatibleEndpointHost(input.baseUrl),
-        npm: "@ai-sdk/openai-compatible",
-        options: { baseURL: input.baseUrl },
-        ...(input.modelId
-          ? {
-              models: {
-                [input.modelId]: {
-                  id: input.modelId,
-                  name: input.modelId,
-                  ...(input.modelContextWindow
-                    ? {
-                        limit: {
-                          context: input.modelContextWindow,
-                          output:
-                            input.modelMaxOutputTokens ??
-                            Math.max(1, Math.floor(input.modelContextWindow / 4)),
-                        },
-                      }
-                    : {}),
-                  modalities: {
-                    input: input.modelAcceptsImages ? ["text", "image"] : ["text"],
-                    output: ["text"],
-                  },
-                },
-              },
-            }
-          : {}),
+      servers: {
+        [opencodeAgentToolsServer]: {
+          type: "remote",
+          url: input.agentTools.url,
+          headers: { Authorization: `Bearer ${input.agentTools.token}` },
+          oauth: false,
+          codemode: false,
+          timeout: heldToolCallTimeoutMs,
+        },
       },
     },
   };
 }
 
-function opencodeMcpServer(plan: OpencodeMcpServerPlan): Record<string, unknown> {
+export function opencodeModel(sourceId: string, selection: ModelSelection): ModelRef {
   return {
-    enabled: true,
-    headers: { Authorization: `Bearer ${plan.token}` },
-    // Without this OpenCode may try to negotiate OAuth against the Opensteer
-    // tool endpoint instead of presenting the bearer token it was given.
-    oauth: false,
-    timeout: heldToolCallTimeoutMs,
-    type: "remote",
-    url: plan.url,
+    providerID: opencodeProviderId(sourceId),
+    id: selection.nativeModelId ?? selection.modelId,
+    ...(typeof selection.options.effort === "string" ? { variant: selection.options.effort } : {}),
   };
 }
 
-export interface OpencodePermissionRule {
-  readonly permission: string;
-  readonly pattern: string;
-  readonly action: OpencodePermissionAction;
+export function opencodeRunSystemPrompt(
+  context: Pick<HarnessSessionContext, "machineAccessNotice">,
+): string {
+  return `## This Run's computers\n${context.machineAccessNotice}`;
+}
+export function opencodeSessionConfigHome(context: HarnessSessionContext): string {
+  return join(context.threadStateDirectory, "opencode", "config");
 }
 
-// Adapted from T3 Code (MIT), openCodePermissionRules/openCodeChildPermissionRules.
-export function opencodePermissionRules(
-  accessMode: ThreadAccessMode,
-  toolIds: readonly string[] = [],
-): OpencodePermissionRule[] {
-  return [
-    { permission: "*", pattern: "*", action: "deny" },
-    ...Object.entries(opencodeAccessModeConfiguration(accessMode, toolIds)).flatMap(
-      ([permission, action]) =>
-        typeof action === "string"
-          ? [{ permission, pattern: "*", action }]
-          : Object.entries(action).map(([pattern, action]) => ({ permission, pattern, action })),
-    ),
-  ];
+/** The session's instructions file: written at its start, removed when it stops or closes. */
+export function opencodeInstructionsFile(context: HarnessSessionContext): string {
+  if (context.runInstructionsDirectory) {
+    return join(
+      resolve(context.runInstructionsDirectory),
+      `opencode-${basename(resolve(context.threadStateDirectory))}.md`,
+    );
+  }
+  return join(context.threadStateDirectory, "opencode", "instructions.md");
 }
 
-export function opencodeChildPermissionRules(
-  parentRules: readonly OpencodePermissionRule[],
-  childRules: readonly OpencodePermissionRule[],
-  previousParentRules: readonly OpencodePermissionRule[] = [],
-): OpencodePermissionRule[] {
-  const inheritedRules = [
-    ...parentRules.filter(
-      (rule) => rule.permission === "external_directory" || rule.action === "deny",
-    ),
-    ...previousParentRules,
-  ];
-  // Only a child's own refusals survive: a child is never more permitted than its parent.
+export async function writeOpencodeConfigurationFile(
+  configHome: string,
+  document: Record<string, unknown>,
+): Promise<void> {
+  const directory = join(configHome, "opencode");
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  // The document carries this Run's Opensteer tool bearer tokens, which
+  // `OPENCODE_CONFIG_CONTENT` would instead put in an environment the model's
+  // own shell commands can read. It is replaced whole rather than written in
+  // place: `writeFile`'s mode applies only when it creates the file, so a
+  // profile that already holds a permissive `opencode.json` would keep it.
+  await replacePrivateFileAtomically(
+    join(directory, "opencode.json"),
+    `${JSON.stringify(document, null, 2)}\n`,
+  );
+}
+
+/**
+ * The instructions file every Run is given. Everything in it is stable for the
+ * Thread; the one fact that changes from Run to Run — the machine-access
+ * inventory — travels in a session instruction entry.
+ */
+export async function writeOpencodeInstructionsFile(
+  path: string,
+  context: HarnessSessionContext,
+  openSteerToolIds: readonly string[],
+): Promise<void> {
+  const body = [
+    context.platformGuide,
+    context.instructions,
+    await renderHarnessSkillCatalog(context.skills),
+    durableHistoryWindowNotice(context),
+    opencodeToolsNotice(openSteerToolIds),
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join("\n\n");
+  await mkdir(dirname(path), { mode: 0o700, recursive: true });
+  await replacePrivateFileAtomically(path, `${body}\n`);
+}
+
+/**
+ * What Opensteer's own tools are called once OpenCode has flattened them.
+ *
+ * The model is told the names it must actually type: OpenCode renames an MCP
+ * tool to `<server>_<tool>`, so a notice naming the servers alone would leave
+ * the model guessing at every call.
+ */
+export function opencodeToolsNotice(openSteerToolIds: readonly string[]): string | undefined {
+  if (openSteerToolIds.length === 0) return undefined;
   return [
-    ...parentRules,
-    ...childRules.filter(
-      (child) =>
-        child.action === "deny" &&
-        !inheritedRules.some(
-          (rule) =>
-            rule.permission === child.permission &&
-            rule.pattern === child.pattern &&
-            rule.action === child.action,
-        ),
-    ),
-  ];
+    "## Opensteer tools",
+    "Call Opensteer tools as `<server>_<tool>`; they need no prompt in any access mode.",
+    `From \`${opencodeAgentToolsServer}\`: ${openSteerToolIds.join(", ")}.`,
+  ].join("\n");
+}
+
+/**
+ * OpenCode discovers skills as `<path>/**\/SKILL.md`, so the vendor-neutral
+ * plan becomes one private directory of links inside the Thread's state
+ * directory. It is rebuilt in place each session because the Thread's
+ * directory is deterministic across Runs.
+ */
+export async function materializeOpencodeSkills(context: HarnessSessionContext): Promise<string> {
+  const directory = join(context.threadStateDirectory, "opencode", "skills");
+  await rm(directory, { force: true, recursive: true });
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  assertUniqueSkillNames(context.skills?.skills ?? []);
+  for (const skill of context.skills?.skills ?? []) {
+    const target = join(directory, encodeURIComponent(skill.fullName));
+    await mkdir(target, { mode: 0o700 });
+    for (const entry of await readdir(skill.path)) {
+      if (entry === "SKILL.md") {
+        await writeFile(join(target, entry), await renderNativeHarnessSkill(skill), {
+          mode: 0o600,
+        });
+      } else await materializeResource(join(skill.path, entry), join(target, entry));
+    }
+  }
+  return directory;
+}
+
+function assertUniqueSkillNames(skills: readonly HarnessSkill[]): void {
+  const names = new Set<string>();
+  for (const skill of skills) {
+    if (names.has(skill.fullName)) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: `OpenCode cannot load duplicate Agent Skill name ${skill.fullName}`,
+      });
+    }
+    names.add(skill.fullName);
+  }
+}
+
+export function opencodeOpensteerToolIds(tools: readonly string[]): readonly string[] {
+  return tools.map((name) => `${opencodeAgentToolsServer}_${name}`);
 }

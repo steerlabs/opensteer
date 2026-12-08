@@ -416,6 +416,7 @@ export function desktopPreviewBridge(
   }
 
   const bridge = {
+    clipboard: { writeText: async (text: string) => navigator.clipboard.writeText(text) },
     downloads: desktopPreviewDownloads(),
     onPersonalTabCommand: () => () => undefined,
     getLocalVisibility: async () => true,

@@ -7,7 +7,7 @@ import type { ElectronAppWindow } from "../app/electron-window.js";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import type { DesktopBrowserSocketObservation } from "../connections/host-transport.js";
 import type { DesktopAutofillScene } from "@opensteer/protocol/desktop";
-import type { NativePlacement } from "./electron-browser-launcher.js";
+import type { NativePlacement, NativeStageOptions } from "./electron-browser-launcher.js";
 import { DesktopBrowserPresentationManager } from "./browser-presentation.js";
 
 const powerMonitorMock = vi.hoisted(() => {
@@ -73,10 +73,12 @@ vi.mock("./page-glass.js", () => ({
   },
 }));
 vi.mock("../app/electron-window.js", () => ({ desktopQuitShortcut: () => false }));
-vi.mock("../app/application-menu.js", () => ({
-  desktopBrowserAppShortcut: () => false,
-  workspaceTabCommand: () => null,
+const appMenuMock = vi.hoisted(() => ({
+  desktopBrowserAppFocusShortcut: vi.fn((_input: unknown) => false),
+  desktopBrowserAppShortcut: vi.fn((_input: unknown) => false),
+  workspaceTabCommand: vi.fn((_input: unknown) => null),
 }));
+vi.mock("../app/application-menu.js", () => appMenuMock);
 
 const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001");
 const surfaceId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000001");
@@ -110,7 +112,9 @@ function fixture(
   let input = () => {};
   let humanInput = () => {};
   const passkeyConsumerToken = vi.fn<() => string | null>(() => null);
-  const viewerConsumerToken = vi.fn<() => string | null>(() => null);
+  const viewerConsumerToken = vi.fn<
+    (ownerId: number, connectionId: string, surfaceId: string) => string | null
+  >(() => null);
   const closeSocketsForOwner = vi.fn();
   const manager = new DesktopBrowserPresentationManager({
     transport: {
@@ -145,7 +149,7 @@ function fixture(
     webContents: contents,
     appView,
     isDestroyed: () => false,
-    isFocused: () => true,
+    isFocused: (): boolean => true,
     isVisible: () => true,
     isMinimized: () => false,
     contentView: {
@@ -159,11 +163,12 @@ function fixture(
   manager.attachWindow(window as unknown as ElectronAppWindow);
   const pageContents = Object.assign(new EventEmitter(), {
     isCrashed: () => false,
+    isDestroyed: () => false,
     getURL: () => "https://origin.test/page",
     getZoomFactor: () => 1,
     setIgnoreMenuShortcuts: vi.fn(),
     stopFindInPage: vi.fn(),
-    isFocused: () => true,
+    isFocused: (): boolean => true,
     focus: vi.fn(),
     findInPage: vi.fn(),
   });
@@ -175,9 +180,15 @@ function fixture(
         targetWindow: { contentView: { addChildView(v: unknown): void } },
         _stage: unknown,
         placed: (placement: NativePlacement) => void,
+        _options?: NativeStageOptions & { readonly hidden?: boolean },
       ) => {
         targetWindow.contentView.addChildView(native.view);
-        placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+        placed({
+          bounds: rect,
+          crop: { right: false, bottom: false },
+          emulation: null,
+          parked: false,
+        });
       },
     ),
     unmount: vi.fn(),
@@ -211,8 +222,9 @@ function fixture(
       },
     },
     onEvent: () => () => {},
-    release: vi.fn(),
-    follow: vi.fn(async () => undefined),
+    release: vi.fn<PresentedSurface["release"]>(),
+    follow: vi.fn<PresentedSurface["follow"]>(async () => undefined),
+    adoptViewportHolder: vi.fn<PresentedSurface["adoptViewportHolder"]>(),
     geometry: (): ReturnType<PresentedSurface["geometry"]> => null,
   };
   const source = {
@@ -305,6 +317,8 @@ describe("a hidden window", () => {
       view: {
         webContents: Object.assign(new EventEmitter(), {
           isCrashed: () => false,
+          isDestroyed: () => false,
+          isFocused: () => false,
           stopFindInPage: vi.fn(),
         }),
       },
@@ -332,6 +346,7 @@ describe("a hidden window", () => {
       bounds: rect,
       crop: { right: false, bottom: false },
       emulation: null,
+      parked: true,
     });
     expect(f.window.contentView.children).not.toContain(next.view);
   });
@@ -456,27 +471,40 @@ it("publishes committed native bounds after an origin-only stage move without a 
   const initial = { ...rect, x: 44 };
   let committed = initial;
   f.native.mount.mockImplementation((_window, _stage, placed) =>
-    placed({ bounds: committed, crop: { right: false, bottom: false }, emulation: null }),
+    placed({
+      bounds: committed,
+      crop: { right: false, bottom: false },
+      emulation: null,
+      parked: false,
+    }),
   );
+  let holder: string | null = null;
   f.surface.geometry = () => ({
     geometry: { person: { width: rect.width, height: rect.height }, agent: null },
     geometryRevision: 7,
+    sizeHolder: holder,
   });
   const placements = () =>
     f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed");
   f.socket("admitted");
   const target = await f.manager.present(f.sender, { ...f.request, rect: initial });
+  holder = `native:${target.presentationId}`;
   expect(placements()).toHaveLength(1);
   f.contents.send.mockClear();
 
   const moved = { ...initial, x: 45 };
   await f.manager.update(f.sender, { ...target, rect: moved });
   const beforeCompletion = placements();
-  expect(f.native.setStage).toHaveBeenLastCalledWith(moved, true);
-  expect(f.surface.follow).toHaveBeenCalled();
+  expect(f.native.setStage).toHaveBeenLastCalledWith(moved, { focused: true });
+  expect(f.surface.follow).toHaveBeenCalledOnce();
   committed = moved;
   const placed = f.native.mount.mock.calls[0]![2];
-  placed({ bounds: committed, crop: { right: false, bottom: false }, emulation: null });
+  placed({
+    bounds: committed,
+    crop: { right: false, bottom: false },
+    emulation: null,
+    parked: false,
+  });
 
   expect(placements().at(-1)).toMatchObject({
     type: "placed",
@@ -488,9 +516,40 @@ it("publishes committed native bounds after an origin-only stage move without a 
   expect(beforeCompletion).toEqual([expect.objectContaining({ bounds: initial, stage: moved })]);
   f.manager.release(f.sender, target);
   const published = placements();
-  placed({ bounds: initial, crop: { right: false, bottom: false }, emulation: null });
+  placed({
+    bounds: initial,
+    crop: { right: false, bottom: false },
+    emulation: null,
+    parked: false,
+  });
   expect(placements()).toEqual(published);
 });
+
+it.each([
+  { pageFocused: true, windowFocused: true, handsBack: true },
+  { pageFocused: true, windowFocused: false, handsBack: false },
+  { pageFocused: false, windowFocused: true, handsBack: false },
+])(
+  "hands back focus after unmount only when the page and window held it ($pageFocused, $windowFocused)",
+  async ({ pageFocused, windowFocused, handsBack }) => {
+    const f = fixture();
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+    const page = f.native.view.webContents;
+    vi.spyOn(page, "isFocused").mockReturnValue(pageFocused);
+    vi.spyOn(f.window, "isFocused").mockReturnValue(windowFocused);
+    f.native.unmount.mockImplementation(() => {
+      vi.mocked(page.isFocused).mockReturnValue(false);
+    });
+    f.contents.focus.mockClear();
+
+    f.manager.release(f.sender, target);
+
+    expect(f.native.unmount).toHaveBeenCalledOnce();
+    expect(f.contents.focus).toHaveBeenCalledTimes(handsBack ? 1 : 0);
+    if (handsBack) expect(f.contents.focus).toHaveBeenCalledAfter(f.native.unmount);
+  },
+);
 
 it.each(["socket", "did-start-navigation", "render-process-gone", "destroyed"])(
   "hides glass synchronously and refuses stale native actions after %s revocation",
@@ -591,6 +650,8 @@ it("switches to an unplaced page without exposing it or keeping the old page's g
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
+        isFocused: () => false,
         stopFindInPage: vi.fn(),
       }),
     },
@@ -638,6 +699,7 @@ it("switches to an unplaced page without exposing it or keeping the old page's g
     bounds: rect,
     crop: { right: false, bottom: false },
     emulation: null,
+    parked: false,
   });
   expect(f.native.unmount).toHaveBeenCalledOnce();
   expect(f.window.contentView.children.at(-1)).toBe(next.view);
@@ -653,6 +715,8 @@ it("disposes a closing outgoing page during a switch without ending the incoming
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
+        isFocused: () => false,
         getZoomFactor: () => 1,
         stopFindInPage: vi.fn(),
       }),
@@ -680,6 +744,7 @@ it("disposes a closing outgoing page during a switch without ending the incoming
     bounds: rect,
     crop: { right: false, bottom: false },
     emulation: null,
+    parked: false,
   });
   expect(hostView.children.at(-1)).toBe(next.view);
   expect(next.unmount).not.toHaveBeenCalled();
@@ -745,6 +810,7 @@ it("keeps a visible tab interactive across background control sockets while bloc
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
         isFocused: () => false,
         getZoomFactor: () => 1,
         stopFindInPage: vi.fn(),
@@ -765,6 +831,7 @@ it("keeps a visible tab interactive across background control sockets while bloc
     bounds: rect,
     crop: { right: false, bottom: false },
     emulation: null,
+    parked: false,
   });
   const keyOnStaleB = { preventDefault: vi.fn() };
   bNative.view.webContents.emit("before-input-event", keyOnStaleB, {
@@ -793,6 +860,8 @@ it("promotes a switched native view immediately without waiting on renderer pain
     view: {
       webContents: Object.assign(new EventEmitter(), {
         isCrashed: () => false,
+        isDestroyed: () => false,
+        isFocused: () => false,
         getZoomFactor: () => 1,
         stopFindInPage: vi.fn(),
       }),
@@ -804,7 +873,12 @@ it("promotes a switched native view immediately without waiting on renderer pain
         placed: (placement: NativePlacement) => void,
       ) => {
         targetWindow.contentView.addChildView(next.view);
-        placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+        placed({
+          bounds: rect,
+          crop: { right: false, bottom: false },
+          emulation: null,
+          parked: false,
+        });
       },
     ),
     unmount: vi.fn(),
@@ -844,7 +918,12 @@ it("keeps an unplaced incoming page out of the window until its placement arrive
   expect(waitForPaint).not.toHaveBeenCalled();
   expect(hostView.children).not.toContain(f.native.view);
 
-  deliverPlacement({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+  deliverPlacement({
+    bounds: rect,
+    crop: { right: false, bottom: false },
+    emulation: null,
+    parked: false,
+  });
   expect(onError).not.toHaveBeenCalled();
   expect(hostView.children.at(-1)).toBe(f.native.view);
 });
@@ -1093,6 +1172,58 @@ it("forwards page keys once while the chooser is shown and restores page keys on
   expect(f.contents.send).not.toHaveBeenCalled();
 });
 
+it("marks autofill observations of non-app shortcuts as autofillOnly so menu accelerators do not double-run", async () => {
+  onPlatform("darwin");
+  const f = await autofillFixture();
+  f.contents.send.mockClear();
+  const preventDefault = vi.fn();
+  f.native.view.webContents.emit(
+    "before-input-event",
+    { preventDefault },
+    {
+      type: "keyDown",
+      key: "s",
+      code: "KeyS",
+      alt: false,
+      control: false,
+      meta: true,
+      shift: false,
+    },
+  );
+  expect(preventDefault).not.toHaveBeenCalled();
+  expect(f.contents.send).toHaveBeenCalledWith(
+    desktopBridgeChannels.browserPresentationEvent,
+    expect.objectContaining({
+      type: "key",
+      autofillOnly: true,
+      key: expect.objectContaining({ key: "s", meta: true }),
+    }),
+  );
+
+  f.contents.send.mockClear();
+  appMenuMock.desktopBrowserAppShortcut.mockReturnValueOnce(true);
+  f.native.view.webContents.emit(
+    "before-input-event",
+    { preventDefault },
+    {
+      type: "keyDown",
+      key: "l",
+      code: "KeyL",
+      alt: false,
+      control: false,
+      meta: true,
+      shift: false,
+    },
+  );
+  expect(preventDefault).toHaveBeenCalledOnce();
+  const [forwarded] = f.contents.send.mock.calls.filter((call) => call[1].type === "key");
+  expect(forwarded?.[1]).toMatchObject({
+    type: "key",
+    key: expect.objectContaining({ key: "l", meta: true }),
+  });
+  expect(forwarded?.[1].autofillOnly).toBeUndefined();
+});
+
 it("tears down presentations on window close but waits for webContents destroyed before closing Host WebSockets", async () => {
   const f = fixture();
   f.socket("admitted");
@@ -1116,9 +1247,9 @@ it("waits for matching ledger geometry before emitting placed on focused pane re
   let geometry = {
     geometry: { person: { width: rect.width, height: rect.height }, agent: null },
     geometryRevision: 1,
+    sizeHolder: null,
   };
-  let surfaceListener:
-    ((event: { type: "geometry"; geometry: typeof geometry.geometry }) => void) | null = null;
+  let surfaceListener: Parameters<PresentedSurface["onEvent"]>[0] | null = null;
   f.surface.geometry = () => geometry;
   (f.surface as unknown as { onEvent: (listener: typeof surfaceListener) => () => void }).onEvent =
     (listener) => {
@@ -1130,7 +1261,7 @@ it("waits for matching ledger geometry before emitting placed on focused pane re
   let deliverPlacement: ((placement: NativePlacement) => void) | null = null;
   f.native.mount.mockImplementation((_window, _stage, placed) => {
     deliverPlacement = placed;
-    placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null });
+    placed({ bounds: rect, crop: { right: false, bottom: false }, emulation: null, parked: false });
   });
   f.native.waitForPaint = () => Promise.resolve();
   f.socket("admitted");
@@ -1140,7 +1271,12 @@ it("waits for matching ledger geometry before emitting placed on focused pane re
   const resized = { ...rect, width: rect.width - 120 };
   await f.manager.update(f.sender, { ...target, rect: resized });
   f.contents.send.mockClear();
-  deliverPlacement!({ bounds: resized, crop: { right: false, bottom: false }, emulation: null });
+  deliverPlacement!({
+    bounds: resized,
+    crop: { right: false, bottom: false },
+    emulation: null,
+    parked: false,
+  });
 
   // The renderer "placed" event waits for the matching geometry revision.
   expect(
@@ -1150,8 +1286,9 @@ it("waits for matching ledger geometry before emitting placed on focused pane re
   geometry = {
     geometry: { person: { width: resized.width, height: resized.height }, agent: null },
     geometryRevision: 2,
+    sizeHolder: null,
   };
-  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
+  surfaceListener!({ type: "geometry", ...geometry });
   expect(
     f.contents.send.mock.calls.map(([, event]) => event).filter((event) => event.type === "placed"),
   ).toEqual([expect.objectContaining({ type: "placed", geometryRevision: 2, bounds: resized })]);
@@ -1185,160 +1322,220 @@ it("orders appView above the native page and hides PageGlass while an overlay is
   expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
 });
 
-it("keeps focused Mac window ownership and re-follows on geometry mismatch, but yields and parks when screen locks", async () => {
+it("keeps a remote Fit parked until release, then re-places and follows the focused stage", async () => {
   onPlatform("darwin");
   const f = fixture();
-  let geometry = {
+  const local = "local";
+  const remote = "remote";
+  f.viewerConsumerToken.mockReturnValue(local);
+  let geometry: NonNullable<ReturnType<PresentedSurface["geometry"]>> = {
     geometry: { person: { width: rect.width, height: rect.height }, agent: null },
     geometryRevision: 1,
+    sizeHolder: null,
   };
-  let surfaceListener:
-    ((event: { type: "geometry"; geometry: typeof geometry.geometry }) => void) | null = null;
+  const listeners = new Set<Parameters<PresentedSurface["onEvent"]>[0]>();
   f.surface.geometry = () => geometry;
-  (f.surface as unknown as { onEvent: (listener: typeof surfaceListener) => () => void }).onEvent =
-    (listener) => {
-      surfaceListener = listener;
-      return () => {
-        surfaceListener = null;
-      };
-    };
+  (f.surface as unknown as PresentedSurface).onEvent = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
   f.socket("admitted");
-  await f.manager.present(f.sender, f.request);
-  await Promise.resolve();
+  const target = await f.manager.present(f.sender, f.request);
+  expect(f.surface.follow).toHaveBeenCalledExactlyOnceWith(expect.any(Function), local);
+  const [, , placed, options] = f.native.mount.mock.calls[0]!;
+  expect(options?.holdsSize?.(local)).toBe(true);
+  expect(options?.holdsSize?.(remote)).toBe(false);
+  expect(options?.holdsSize?.(`native:${target.presentationId}`)).toBe(true);
   f.surface.follow.mockClear();
   f.native.setStage.mockClear();
   f.native.setParked.mockClear();
 
-  // While focused and unlocked, the Mac window retains ownership and self-heals via follow.
-  const remoteSize = { width: 1440, height: 900 };
-  geometry = { geometry: { person: remoteSize, agent: null }, geometryRevision: 2 };
-  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
-  expect(f.surface.follow).toHaveBeenCalledTimes(1);
-  await Promise.resolve();
-  await Promise.resolve();
-
-  // When the Mac screen locks, it releases stage-follow and parks into restingHost even if
-  // the window still reports focused.
-  f.surface.follow.mockClear();
-  powerMonitorMock.emit("lock-screen");
-  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
-  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
-  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
+  for (const [index, size] of [
+    { width: 700, height: 500 },
+    { width: 1440, height: 900 },
+  ].entries()) {
+    const parked = size.width > rect.width;
+    const bounds = { x: parked ? 0 : 50, y: 0, ...size };
+    f.contents.send.mockClear();
+    placed({ bounds, crop: { right: false, bottom: false }, emulation: null, parked });
+    geometry = {
+      geometry: { person: size, agent: null },
+      geometryRevision: index + 2,
+      sizeHolder: remote,
+    };
+    for (const listener of listeners) listener({ type: "geometry", ...geometry });
+    expect(f.contents.send.mock.calls.map(([, event]) => event)).toContainEqual(
+      expect.objectContaining({ type: "placed", parked, bounds, geometryRevision: index + 2 }),
+    );
+  }
+  expect(f.native.setStage).toHaveBeenCalledExactlyOnceWith(rect, { focused: true });
+  expect(f.native.setParked).not.toHaveBeenCalled();
   expect(f.surface.follow).not.toHaveBeenCalled();
 
-  // Unlocking restores focus, unparks, and re-follows.
-  powerMonitorMock.emit("unlock-screen");
-  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
-  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, true);
-  expect(f.surface.follow).toHaveBeenCalled();
+  f.window.emit("focus");
+  await f.manager.update(f.sender, { ...target, rect: { ...rect, width: 750 } });
+  expect(f.surface.follow).not.toHaveBeenCalled();
+
+  const stage = { ...rect, width: 750 };
+  f.native.setStage.mockClear();
+  geometry = { ...geometry, sizeHolder: null };
+  for (const listener of listeners) listener({ type: "geometry", ...geometry });
+  expect(f.native.setStage).toHaveBeenCalledExactlyOnceWith(stage, { focused: true });
+  expect(f.surface.follow).toHaveBeenCalledExactlyOnceWith(expect.any(Function), local);
+  const [follow] = f.surface.follow.mock.calls[0]!;
+  expect(typeof follow === "function" && follow()).toEqual({ width: 750, height: 600 });
 });
 
-it("P1-16: parks unfocused native view into restingHost when a connecting device requests a wider viewport, and unparks on focus", async () => {
-  onPlatform("darwin");
+it.each([null, "local", "remote"])(
+  "follows the applied viewport on focus gain and unlock if permitted (%s)",
+  async (sizeHolder) => {
+    onPlatform("darwin");
+    const f = fixture();
+    let focused = false;
+    Object.assign(f.window, { isFocused: () => focused });
+    f.viewerConsumerToken.mockReturnValue("local");
+    let size = { width: 650, height: 550 };
+    f.surface.geometry = () => ({
+      geometry: { person: size, agent: null },
+      geometryRevision: 1,
+      sizeHolder,
+    });
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+    expect(f.native.mount).toHaveBeenLastCalledWith(
+      f.window,
+      rect,
+      expect.any(Function),
+      expect.objectContaining({ focused: false, hidden: false }),
+    );
+    const stage = { ...rect, width: 760 };
+    await f.manager.update(f.sender, { ...target, rect: stage });
+    expect(f.surface.follow).not.toHaveBeenCalled();
+    focused = true;
+    f.window.emit("focus");
+    if (sizeHolder === "remote") expect(f.surface.follow).not.toHaveBeenCalled();
+    else {
+      expect(f.surface.follow).toHaveBeenCalledExactlyOnceWith(expect.any(Function), "local");
+      const [follow] = f.surface.follow.mock.calls[0]!;
+      expect(typeof follow === "function" && follow()).toEqual({ width: 760, height: 600 });
+    }
+    f.surface.follow.mockClear();
+    size = { width: stage.width, height: stage.height };
+    const [, , placed] = f.native.mount.mock.calls[0]!;
+    f.contents.send.mockClear();
+    powerMonitorMock.emit("lock-screen");
+    expect(f.native.setParked).toHaveBeenLastCalledWith(true);
+    expect(f.native.setStage).toHaveBeenLastCalledWith(stage, { focused: false });
+    placed({
+      bounds: stage,
+      crop: { right: false, bottom: false },
+      emulation: null,
+      parked: true,
+      overflowParked: false,
+    });
+    expect(
+      f.contents.send.mock.calls
+        .map(([, event]) => event)
+        .filter((event) => event.type === "placed"),
+    ).toContainEqual(expect.objectContaining({ type: "placed", parked: false }));
+    // Unlocking without changing stage size must not emit a transient parked: true
+    // before the launcher's async reconcile reports parked: false.
+    f.contents.send.mockClear();
+    powerMonitorMock.emit("unlock-screen");
+    expect(
+      f.contents.send.mock.calls
+        .map(([, event]) => event)
+        .filter((event) => event.type === "placed"),
+    ).toContainEqual(expect.objectContaining({ type: "placed", parked: false }));
+    f.surface.follow.mockClear();
+    powerMonitorMock.emit("lock-screen");
+    const unlockedStage = { ...stage, height: 640 };
+    await f.manager.update(f.sender, { ...target, rect: unlockedStage });
+    expect(f.surface.follow).not.toHaveBeenCalled();
+    powerMonitorMock.emit("unlock-screen");
+    expect(f.native.setParked).toHaveBeenLastCalledWith(false);
+    expect(f.native.setStage).toHaveBeenLastCalledWith(unlockedStage, { focused: true });
+    if (sizeHolder === "remote") expect(f.surface.follow).not.toHaveBeenCalled();
+    else expect(f.surface.follow).toHaveBeenCalledExactlyOnceWith(expect.any(Function), "local");
+  },
+);
+
+it("adopts the fallback when the control subscription is confirmed and recognizes both local tokens", async () => {
   const f = fixture();
-  let focused = false;
-  (f.window as unknown as { isFocused: () => boolean }).isFocused = () => focused;
-  let geometry = {
+  const tokens = new Map<string, string>();
+  f.viewerConsumerToken.mockImplementation((_owner, connection) => tokens.get(connection) ?? null);
+  f.socket("admitted", "first");
+  f.socket("admitted", "second");
+  const target = await f.manager.present(f.sender, f.request);
+  const fallback = `native:${target.presentationId}`;
+  expect(f.surface.follow).toHaveBeenCalledExactlyOnceWith(expect.any(Function), fallback);
+  let sizeHolder = fallback;
+  f.surface.geometry = () => ({
     geometry: { person: { width: rect.width, height: rect.height }, agent: null },
     geometryRevision: 1,
-  };
-  let surfaceListener:
-    ((event: { type: "geometry"; geometry: typeof geometry.geometry }) => void) | null = null;
-  f.surface.geometry = () => geometry;
-  (f.surface as unknown as { onEvent: (listener: typeof surfaceListener) => () => void }).onEvent =
-    (listener) => {
-      surfaceListener = listener;
-      return () => {
-        surfaceListener = null;
-      };
-    };
-  f.socket("admitted");
-  await f.manager.present(f.sender, f.request);
-  await Promise.resolve();
-  f.native.setParked.mockClear();
+    sizeHolder,
+  });
+  f.surface.adoptViewportHolder.mockImplementation((holder) => {
+    if (sizeHolder === fallback) sizeHolder = holder;
+  });
 
-  // Connecting Mac requests 1440x900 (wider than this unfocused Mac window's stage) -> parks!
-  geometry = {
-    geometry: { person: { width: 1440, height: 900 }, agent: null },
-    geometryRevision: 2,
-  };
-  surfaceListener!({ type: "geometry", geometry: geometry.geometry });
-  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
-
-  // When the local user focuses this Mac window again -> unparks and re-follows!
-  focused = true;
-  f.window.emit("focus");
-  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
-  expect(f.surface.follow).toHaveBeenCalled();
+  tokens.set("first", "local-first");
+  f.controlPresentation(surfaceId, "first", true);
+  expect(f.surface.adoptViewportHolder).toHaveBeenCalledExactlyOnceWith("local-first");
+  expect(sizeHolder).toBe("local-first");
+  tokens.set("second", "local-second");
+  f.controlPresentation(surfaceId, "second", false);
+  const options = f.native.mount.mock.calls[0]![3]!;
+  expect(options.holdsSize?.("local-first")).toBe(true);
+  expect(options.holdsSize?.("local-second")).toBe(true);
+  expect(options.holdsSize?.("remote")).toBe(false);
+  await f.manager.update(f.sender, { ...target, rect: { ...rect, width: 760 } });
+  expect(f.surface.follow).toHaveBeenLastCalledWith(expect.any(Function), "local-first");
 });
 
-it("P1-3: mounts already parked when initially unfocused with wider remote geometry, and clears followsPerson on hide/minimize", async () => {
-  onPlatform("darwin");
+it("follows a return to the applied size while a different stage size is still in flight", async () => {
   const f = fixture();
-  let focused = false;
-  let visible = true;
-  let minimized = false;
-  Object.assign(f.window, {
-    isFocused: () => focused,
-    isVisible: () => visible,
-    isMinimized: () => minimized,
-  });
+  f.viewerConsumerToken.mockReturnValue("local");
   f.surface.geometry = () => ({
-    geometry: { person: { width: 1440, height: 900 }, agent: null },
-    geometryRevision: 3,
+    geometry: { person: { width: rect.width, height: rect.height }, agent: null },
+    geometryRevision: 1,
+    sizeHolder: "local",
   });
   f.socket("admitted");
-  const presented = await f.manager.present(f.sender, f.request);
-  await Promise.resolve();
+  const target = await f.manager.present(f.sender, f.request);
+  const writing = Promise.withResolvers<void>();
+  f.surface.follow.mockReturnValueOnce(writing.promise);
+  try {
+    await f.manager.update(f.sender, { ...target, rect: { ...rect, width: 750 } });
+    await f.manager.update(f.sender, { ...target, rect });
+    expect(f.surface.follow).toHaveBeenCalledTimes(2);
+    const [follow] = f.surface.follow.mock.calls[1]!;
+    expect(typeof follow === "function" && follow()).toEqual({ width: 800, height: 600 });
+  } finally {
+    writing.resolve();
+  }
+});
 
-  // Initial mount while unfocused with existing 1440x900 > 800x600 stage must mount parked immediately.
-  expect(f.native.mount).toHaveBeenLastCalledWith(f.window, rect, expect.any(Function), true);
-  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
-  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
-
-  // Focus unparks and follows; hiding clears followsPerson and re-parks cleanly.
-  focused = true;
-  f.window.emit("focus");
-  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
-  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, true);
-
-  visible = false;
-  f.window.emit("hide");
-  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
-  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
-
-  // Restoring visibility while unfocused with overflowing stage keeps view parked,
-  // and shrinking stage while unfocused recomputes remoteOverflow inside #stage.
-  visible = true;
-  focused = false;
-  f.window.emit("show");
-  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
-  expect(f.native.setStage).toHaveBeenLastCalledWith(rect, false);
-
-  f.surface.geometry = () => ({
-    geometry: { person: { width: 700, height: 500 }, agent: null },
-    geometryRevision: 4,
-  });
-  await f.manager.update(f.sender, {
-    presentationId: presented.presentationId,
-    rect: { x: 0, y: 0, width: 800, height: 600 },
-  });
-  expect(f.native.setParked).toHaveBeenLastCalledWith(false);
-
-  // Shrinking stage below existing unfocused geometry (700x500 > 600x400) immediately parks.
-  await f.manager.update(f.sender, {
-    presentationId: presented.presentationId,
-    rect: { x: 0, y: 0, width: 600, height: 400 },
-  });
-  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
-
-  minimized = true;
-  f.window.emit("minimize");
-  expect(f.native.setParked).toHaveBeenLastCalledWith(true);
-  expect(f.native.setStage).toHaveBeenLastCalledWith(
-    { x: 0, y: 0, width: 600, height: 400 },
-    false,
+it("releases the outgoing page's local viewport hold when switching tabs", async () => {
+  const f = fixture();
+  const next = fixture();
+  const nextId = BrowserSurfaceIdSchema.parse("page-next");
+  const incoming = { ...next.surface, surfaceId: nextId };
+  f.source.presentSurface.mockReturnValueOnce(f.surface as unknown as PresentedSurface);
+  f.source.presentSurface.mockReturnValueOnce(incoming as unknown as PresentedSurface);
+  f.viewerConsumerToken.mockImplementation((_owner, _socket, surface) =>
+    surface === surfaceId ? "local" : null,
   );
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  f.surface.geometry = () => ({
+    geometry: { person: { width: rect.width, height: rect.height }, agent: null },
+    geometryRevision: 1,
+    sizeHolder: "local",
+  });
+  await f.manager.update(f.sender, { ...target, surfaceId: nextId });
+  expect(f.surface.release).toHaveBeenCalledExactlyOnceWith(new Set(["local"]));
+  expect(incoming.release).not.toHaveBeenCalled();
 });
 
 it.each([

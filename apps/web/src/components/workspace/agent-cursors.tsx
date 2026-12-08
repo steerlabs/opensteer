@@ -1,8 +1,16 @@
 import { threadMark, threadInDirectory, type BrowserFrameView } from "@opensteer/client/host";
 import { observeResize } from "@opensteer/shared/resizeObserver";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { placeActivityPoint, type HostClient, type PlaceActivity } from "@opensteer/client/host";
-import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
+import { browserPictureContentRect } from "@opensteer/shared/browserPresentation";
 import { useMediaQuery } from "../../ui-utils.js";
 import { ownCursor, taskCursorPaint } from "./task-mark.js";
 import { CursorMark, CursorMotion } from "./cursor-motion.js";
@@ -28,6 +36,8 @@ interface AgentCursorsProps {
    * `viewfinder`: the layer is exactly the picture.
    */
   readonly variant: "middle" | "viewfinder";
+  /** The picture can start below controls within the same layer on a touch layout. */
+  readonly viewportRef?: RefObject<HTMLDivElement | null>;
 }
 
 /**
@@ -45,7 +55,14 @@ export const AgentCursors = memo(function AgentCursors(props: AgentCursorsProps)
  * outside any render. Spring state is in fractions of the picture, so a
  * resize redraws a cursor in place instead of gliding it.
  */
-function PictureCursors({ hostClient, picture, placeKey, tabId, variant }: AgentCursorsProps) {
+function PictureCursors({
+  hostClient,
+  picture,
+  placeKey,
+  tabId,
+  variant,
+  viewportRef,
+}: AgentCursorsProps) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const [motion] = useState(() => new CursorMotion());
   const attachLayer = useCallback(
@@ -85,22 +102,42 @@ function PictureCursors({ hostClient, picture, placeKey, tabId, variant }: Agent
   useLayoutEffect(() => {
     const layer = layerRef.current;
     if (!layer) return;
+    const viewport = viewportRef?.current ?? layer;
     // Cursors already here when this layer first draws them do not arrive.
     let drawn = false;
     const place = () => {
       for (const threadId of present.current.leaving)
         motion.leave(threadId, () => setCursors((value) => without(value, threadId)));
       const view = pictureRef.current;
+      const layerRect = layer.getBoundingClientRect();
+      const box =
+        viewport === layer
+          ? {
+              left: 0,
+              top: 0,
+              width: layer.clientWidth || layerRect.width,
+              height: layer.clientHeight || layerRect.height,
+            }
+          : (() => {
+              const rect = viewport.getBoundingClientRect();
+              const scaleX =
+                layer.clientWidth > 0 && layerRect.width > 0
+                  ? layerRect.width / layer.clientWidth
+                  : 1;
+              const scaleY =
+                layer.clientHeight > 0 && layerRect.height > 0
+                  ? layerRect.height / layer.clientHeight
+                  : 1;
+              return {
+                left: (rect.left - layerRect.left) / scaleX,
+                top: (rect.top - layerRect.top) / scaleY,
+                width: viewport.clientWidth || rect.width / scaleX,
+                height: viewport.clientHeight || rect.height / scaleY,
+              };
+            })();
       const drawnRect =
         view?.header.surfaceId === tabId
-          ? browserFrameContentRect(
-              { height: layer.clientHeight, left: 0, top: 0, width: layer.clientWidth },
-              view.header.rasterWidth,
-              view.header.rasterHeight,
-              view.header.capture,
-              "top",
-              variant === "viewfinder",
-            )
+          ? browserPictureContentRect(box, view.header, variant === "viewfinder")
           : null;
       // Without this tab's picture there is nothing to point at, and a cursor
       // placed on a guess would glide from it once the picture came.
@@ -125,12 +162,12 @@ function PictureCursors({ hostClient, picture, placeKey, tabId, variant }: Agent
       drawn = true;
     };
     sync.current = place;
-    const stopResize = observeResize([layer], place);
+    const stopResize = observeResize(viewport === layer ? [layer] : [layer, viewport], place);
     return () => {
       stopResize();
       sync.current = () => undefined;
     };
-  }, [hostClient, motion, placeKey, tabId, variant]);
+  }, [hostClient, motion, placeKey, tabId, variant, viewportRef]);
 
   // A cursor that has just appeared, or a new picture, is placed before it is painted.
   useLayoutEffect(() => {

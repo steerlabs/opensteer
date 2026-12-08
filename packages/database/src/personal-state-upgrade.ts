@@ -1058,6 +1058,7 @@ export async function withPersonalStateStartupLock<Result>(
   database: Kysely<DatabaseSchema>,
   run: (signal: AbortSignal) => Promise<Result>,
 ) {
+  // Startup reserves one pool slot for the process-wide migration lock until the upgrade ends.
   const session = await checkoutSession(database);
   const controller = new AbortController();
   let acquired = false;

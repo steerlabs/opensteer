@@ -7377,6 +7377,160 @@ it.each([
   },
 );
 
+it("reports viewport ownership per outlet without sending the holder token", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+    targetedStreaming: true,
+  });
+  const ownerId = createId("user");
+  const service = freshService({ keys, runtime, repository: new MemoryBrowserRepository(ownerId) });
+  const { session } = await service.start({ ownerId, fresh: true });
+  const attach = async (id: string) => {
+    const peer = new RecordingPeer(id);
+    const socket = await service.attach(ownerId, session.id, peer, {
+      ...consumerOptions(),
+      popups: true,
+    });
+    const snapshot = BrowserServerMessageSchema.parse(peer.text()[0]);
+    if (snapshot.type !== "browser.snapshot" || !snapshot.consumerToken)
+      throw new Error("Missing consumer token");
+    const send = (message: object) => socket.handle(Buffer.from(JSON.stringify(message)), false);
+    await send({ type: "stream.subscribe", surfaceId: "page-1" });
+    return {
+      peer,
+      socket,
+      send,
+      token: snapshot.consumerToken,
+      surface: () => {
+        const message = peer.text().findLast(({ type }) => type === "browser.surface");
+        return message && BrowserServerMessageSchema.parse(message);
+      },
+    };
+  };
+  const local = await attach("viewport-local");
+  const remote = await attach("viewport-remote");
+  try {
+    await vi.waitFor(() => {
+      expect(local.surface()).toMatchObject({ surface: { sizeOwner: "none" } });
+      expect(remote.surface()).toMatchObject({ surface: { sizeOwner: "none" } });
+    });
+    runtime.publishTabs({ surfaces: [{ id: "page-1", active: true, sizeHolder: "native:mac" }] });
+    await vi.waitFor(() =>
+      expect(local.surface()).toMatchObject({ surface: { sizeOwner: "other" } }),
+    );
+    runtime.publishTabs({ surfaces: [{ id: "page-1", active: true, sizeHolder: local.token }] });
+    await vi.waitFor(() => {
+      expect(local.surface()).toMatchObject({ surface: { sizeOwner: "self" } });
+      expect(remote.surface()).toMatchObject({ surface: { sizeOwner: "other" } });
+    });
+    const size = { width: 912, height: 710, surfaceId: "page-1" };
+    await local.send({ ...size, type: "viewport.follow" });
+    await remote.send({ ...size, type: "viewport.set" });
+    await vi.waitFor(() => {
+      expect(runtime.receivedCommands()).toContainEqual(
+        expect.objectContaining({
+          ...size,
+          type: "viewport.follow",
+          producerId: local.token,
+        }),
+      );
+      expect(runtime.receivedCommands()).toContainEqual(
+        expect.objectContaining({
+          ...size,
+          type: "viewport.set",
+          producerId: remote.token,
+        }),
+      );
+    });
+    runtime.publishTabs({ surfaces: [{ id: "page-1", active: true, sizeHolder: remote.token }] });
+    await vi.waitFor(() => {
+      expect(local.surface()).toMatchObject({ surface: { sizeOwner: "other" } });
+      expect(remote.surface()).toMatchObject({ surface: { sizeOwner: "self" } });
+    });
+    expect(local.peer.textFrames.join("")).not.toContain(remote.token);
+    expect(remote.peer.textFrames.join("")).not.toContain("sizeHolder");
+    remote.socket.close();
+    await vi.waitFor(() =>
+      expect(runtime.receivedCommands()).toContainEqual(
+        expect.objectContaining({ type: "input.cancel", producerId: remote.token, ended: true }),
+      ),
+    );
+    runtime.publishTabs({ surfaces: [{ id: "page-1", active: true, sizeHolder: null }] });
+    await vi.waitFor(() =>
+      expect(local.surface()).toMatchObject({ surface: { sizeOwner: "none" } }),
+    );
+  } finally {
+    local.socket.close();
+    remote.socket.close();
+  }
+});
+
+it("authorizes size release only for Host cancellations of departing subscriptions", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+    targetedStreaming: true,
+  });
+  const ownerId = createId("user");
+  const service = freshService({ keys, runtime, repository: new MemoryBrowserRepository(ownerId) });
+  const { session } = await service.start({ ownerId, fresh: true });
+  runtime.publishTabs({
+    surfaces: [
+      { id: "page-1", active: true },
+      { id: "page-2", active: false, title: "Second", url: "about:blank" },
+    ],
+  });
+  await vi.waitFor(() =>
+    expect(service.pageInventory(session.id)?.records.has("page-2")).toBe(true),
+  );
+  const peer = new RecordingPeer("departing-control");
+  const control = await service.attach(ownerId, session.id, peer, {
+    ...consumerOptions(),
+    popups: true,
+  });
+  const snapshot = BrowserServerMessageSchema.parse(peer.text()[0]);
+  if (snapshot.type !== "browser.snapshot" || !snapshot.consumerToken)
+    throw new Error("Missing control consumer token");
+  const send = (command: object) => control.handle(Buffer.from(JSON.stringify(command)), false);
+  try {
+    await send({ type: "stream.subscribe", surfaceId: "page-1", subscriptionRevision: 1 });
+    await send({
+      type: "input.cancel",
+      surfaceId: "page-1",
+      producerId: randomUUID(),
+      releaseViewport: true,
+      ended: true,
+    });
+    await send({ type: "stream.subscribe", surfaceId: "page-2", subscriptionRevision: 2 });
+    await send({ type: "stream.unsubscribe" });
+    await vi.waitFor(() => {
+      const cancels = runtime.receivedCommands().filter(({ type }) => type === "input.cancel");
+      expect(cancels).toEqual([
+        expect.objectContaining({
+          type: "input.cancel",
+          surfaceId: "page-1",
+          producerId: snapshot.consumerToken,
+        }),
+        expect.objectContaining({
+          type: "input.cancel",
+          surfaceId: "page-1",
+          producerId: snapshot.consumerToken,
+          releaseViewport: true,
+        }),
+        expect.objectContaining({
+          type: "input.cancel",
+          surfaceId: "page-2",
+          producerId: snapshot.consumerToken,
+          releaseViewport: true,
+        }),
+      ]);
+      expect(cancels[0]).not.toHaveProperty("releaseViewport");
+      expect(cancels[0]).not.toHaveProperty("ended");
+    });
+  } finally {
+    control.close();
+  }
+});
+
 it("routes ephemeral autofill only to its opted-in controlling consumer and stamps choices", async () => {
   const keys = generateKeyPairSync("ed25519");
   const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {

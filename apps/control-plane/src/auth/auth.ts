@@ -501,15 +501,20 @@ export async function signAccountDocument(
   document: JWTPayload,
   options?: { readonly typ?: string },
 ): Promise<string> {
-  // The library's key resolver only reads the context; there is no HTTP endpoint for this signer.
+  return (await createAccountDocumentSigner(auth))(document, options);
+}
+
+/** Resolves the Account JWKS key before returning a signer that needs no database access. */
+export async function createAccountDocumentSigner(auth: ControlPlaneAuth) {
   const context = { context: await auth.$context } as Parameters<typeof resolveSigningKey>[0];
   const key = await resolveSigningKey(context, { jwks: accountJwks, schema: accountJwksSchema });
   if (!key) throw new ControlPlaneError("unavailable", "The Account signing key is unavailable");
-  return new SignJWT(document)
-    .setProtectedHeader({
-      alg: key.alg,
-      kid: key.kid,
-      ...(options?.typ ? { typ: options.typ } : {}),
-    })
-    .sign(key.privateKey);
+  return (document: JWTPayload, options?: { readonly typ?: string }): Promise<string> =>
+    new SignJWT(document)
+      .setProtectedHeader({
+        alg: key.alg,
+        kid: key.kid,
+        ...(options?.typ ? { typ: options.typ } : {}),
+      })
+      .sign(key.privateKey);
 }

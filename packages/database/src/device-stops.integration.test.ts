@@ -62,7 +62,8 @@ it("keeps independent Device Stops on one Run and clears only the removed Device
 it("a delayed Stop cannot be reinserted after Device removal commits", async () => {
   const deviceId = await phone();
   let writing: Promise<void> | undefined;
-  await db.transaction().execute(async (transaction) => {
+  await using other = createDatabase({ connectionString: clone.url });
+  await other.transaction().execute(async (transaction) => {
     await transaction
       .selectFrom("devices")
       .select("id")

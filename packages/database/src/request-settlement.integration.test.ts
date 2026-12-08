@@ -2,14 +2,15 @@ import { withPersonalTransaction } from "./personal-transaction.js";
 import { createId } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
-import "./connection.js";
+import { createDatabase } from "./connection.js";
 import { readRequestSettlementActor, requestSettlementActor } from "./request-settlement.js";
 import { describeStore } from "./store.integration.test-support.js";
 describeStore("human settlement session fence", (it) => {
   it("rolls back domain writes when the session is revoked after provenance is read", async ({
     storeFixture,
   }) => {
-    const { database, startRunFixture } = storeFixture;
+    const { database, databaseUrl, startRunFixture } = storeFixture;
+    await using other = createDatabase({ connectionString: databaseUrl });
     const fixture = await startRunFixture("settlement-session-fence");
     const sessionId = createId("authSession");
     const now = new Date();
@@ -47,7 +48,7 @@ describeStore("human settlement session fence", (it) => {
           })
           .where("id", "=", fixture.thread.id)
           .executeTakeFirstOrThrow();
-        await database
+        await other
           .deleteFrom("authSessions")
           .where("id", "=", sessionId)
           .executeTakeFirstOrThrow();

@@ -92,11 +92,16 @@ export class BaselineViewerHost {
         surfaceId: BrowserSurfaceIdSchema.parse(this.#heldSurfaceId),
         surface: null,
       };
-    const { icon, order: _order, openerId: _opener, ...surface } = row;
+    const { icon, order: _order, openerId: _opener, sizeHolder, ...surface } = row;
     return {
       type: "browser.surface",
       surfaceId: row.id,
-      surface: { ...surface, favicon: icon ? (this.#icons.get(icon) ?? null) : null },
+      surface: {
+        ...surface,
+        favicon: icon ? (this.#icons.get(icon) ?? null) : null,
+        sizeOwner:
+          sizeHolder == null ? "none" : sizeHolder === this.consumerToken ? "self" : "other",
+      },
     };
   }
 

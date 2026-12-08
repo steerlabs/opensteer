@@ -129,12 +129,15 @@ export class IntegrationPlatformStore {
 
   administer<Result>(
     identity: AdministrationCommandIdentity | undefined,
-    mutate: (store: IntegrationPlatformStore) => Promise<Result>,
+    mutate: (
+      store: IntegrationPlatformStore,
+      transaction: Transaction<DatabaseSchema>,
+    ) => Promise<Result>,
   ) {
     return commitPersonalMutation(this.#database, async (transaction) => {
       let applied = false;
       const result = await administrationCommand(transaction, identity, async () => {
-        const value = await mutate(new IntegrationPlatformStore(transaction));
+        const value = await mutate(new IntegrationPlatformStore(transaction), transaction);
         applied = true;
         return value;
       });

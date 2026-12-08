@@ -7,6 +7,9 @@ import {
   BrowserAttachTicketIdentitySchema,
   BrowserClientMessageSchema,
   BrowserServerMessageSchema,
+  BrowserSurfaceSchema,
+  BrowserTabRecordSchema,
+  BrowserViewerSurfaceSchema,
   DesktopAccountAuthStateSchema,
   HarnessInstanceCatalogSchema,
   HarnessInstanceCatalogViewSchema,
@@ -76,6 +79,41 @@ describe("wire protocol", () => {
         state: "disabled",
       }).success,
     ).toBe(false);
+  });
+
+  it("allows a runtime size holder and limits viewer metadata to relative ownership", () => {
+    const holder = randomUUID();
+    const surface = { id: "page-1", title: "Example", url: "about:blank" };
+    expect(
+      BrowserSurfaceSchema.parse({ ...surface, active: true, sizeHolder: holder }).sizeHolder,
+    ).toBe(holder);
+    const facts = {
+      ...surface,
+      state: "live",
+      documentId: "document",
+      geometryRevision: 0,
+      loading: false,
+      navigationFailed: false,
+      canGoBack: false,
+      canGoForward: false,
+      sizedByAgent: false,
+    };
+    expect(
+      BrowserTabRecordSchema.parse({
+        ...facts,
+        order: 0,
+        openerId: null,
+        icon: null,
+        sizeHolder: holder,
+      }).sizeHolder,
+    ).toBe(holder);
+    for (const sizeOwner of ["none", "self", "other"]) {
+      const viewed = { ...facts, favicon: null, sizeOwner };
+      expect(BrowserViewerSurfaceSchema.parse(viewed).sizeOwner).toBe(sizeOwner);
+      expect(BrowserViewerSurfaceSchema.safeParse({ ...viewed, sizeHolder: holder }).success).toBe(
+        false,
+      );
+    }
   });
 
   it("publishes Desktop Account lifecycle and identity as one atomic snapshot", () => {

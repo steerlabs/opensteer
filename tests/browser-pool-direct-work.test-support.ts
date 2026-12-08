@@ -552,7 +552,7 @@ export async function watchLands(
   const rows = new Map<string, unknown>();
   for (const tab of (await j.tabs.snapshot(j.task.userId)).rows) {
     if (tab.kind !== "page") continue;
-    const state = await home.service.pageTabs.state!(j.task.userId, tab);
+    const state = await home.service.pageTabs.state!(j.task.userId, tab, j.database);
     rows.set(
       tab.id,
       TabSchema.parse({

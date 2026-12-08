@@ -146,6 +146,31 @@ html.electron-shell .place .surface-row {
   padding-left: calc(var(--space-10) + var(--desktop-pane-leading-inset));
 }
 
+/* The tab strip is the titlebar while the sidebar is put away: its gaps move
+   the window; the tabs are one hole that holds still while they scroll, and
+   every control is its own. It clears the window's own controls at both ends,
+   and the place's bar under it no longer has to. */
+html.electron-shell .tab-strip {
+  --tab-strip-height: calc(var(--desktop-titlebar-height) - var(--sheet-gutter));
+  padding-left: var(--desktop-pane-leading-inset);
+  app-region: drag;
+  user-select: none;
+}
+
+html.electron-shell .workspace--dock-closed .tab-strip {
+  padding-right: var(--desktop-titlebar-trailing-inset);
+}
+
+html.electron-shell .tab-strip :is(button, a, input),
+html.electron-shell .tab-strip__tabs {
+  app-region: no-drag;
+}
+
+html.electron-shell .workspace__middle:has(> .tab-strip) .place .surface-row {
+  padding-left: var(--space-10);
+  padding-right: var(--space-8);
+}
+
 /* The pre-shell card is one vocabulary shared with the browser; see
    onboarding.css. The packaged window only adds what a frameless window needs:
    everything outside the card drags the window, the card itself does not. */

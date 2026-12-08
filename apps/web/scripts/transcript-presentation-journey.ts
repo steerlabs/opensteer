@@ -726,11 +726,13 @@ try {
       await header.locator(".conv-header__menu").click();
       await menu.waitFor({ timeout: 3_000 });
       await shot(page, "docked-title-menu");
-      const rows = await menu.locator(".picker__label").allTextContents();
+      const rows = await menu
+        .locator(".conversation-menu__actions .picker__label")
+        .allTextContents();
       expectThat(
         { rows },
         rows[0] === "Expand" && rows[1] === "Find in conversation",
-        "the menu does not lead with Expand and Find",
+        "the conversation actions do not lead with Expand and Find",
       );
       await menu.getByRole("button", { name: /Find in conversation/u }).click();
       const opened = await page.locator(".thread-find input").count();
@@ -825,11 +827,13 @@ try {
     }
 
     await check("the computer's bar puts the conversation away and brings it back", async () => {
-      const toggle = page.locator(".place .chat-toggle");
+      const toggle = page.locator(".place .chat-toggle__main");
       await toggle.click();
-      const chat = page.locator(".place .chat-btn");
-      await chat.waitFor({ timeout: 3_000 });
-      const focused = await chat.evaluate((node) => node === document.activeElement);
+      await page.locator('.place .chat-toggle__main[aria-expanded="false"]').waitFor({
+        timeout: 3_000,
+      });
+      await page.waitForTimeout(100);
+      const focused = await toggle.evaluate((node) => node === document.activeElement);
       // The computer takes the room the conversation gave up.
       await page.waitForFunction(
         () => {
@@ -840,9 +844,11 @@ try {
         { timeout: 3_000 },
       );
       await shot(page, "conversation-put-away");
-      await chat.click();
+      await toggle.click();
       await page.locator(".workspace__conversation:not([inert]) .conv-header").waitFor();
-      await toggle.waitFor({ timeout: 3_000 });
+      await page.locator('.place .chat-toggle__main[aria-expanded="true"]').waitFor({
+        timeout: 3_000,
+      });
       expectThat({ focused }, focused, "focus does not land on the way back");
       return { focused };
     });

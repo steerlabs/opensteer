@@ -1,5 +1,9 @@
 import { cdpProfileRefusal } from "@opensteer/browser-core";
-import { SurfaceLedger, type BrowserLaunchRequest } from "@opensteer/browser-runtime-core";
+import {
+  BrowserPaintTimeoutError,
+  SurfaceLedger,
+  type BrowserLaunchRequest,
+} from "@opensteer/browser-runtime-core";
 import { createId } from "@opensteer/core";
 import type { LocalProfileBinding } from "@opensteer/protocol";
 import { BrowserSessionIdSchema } from "@opensteer/protocol";
@@ -3333,48 +3337,71 @@ describe("native placement", () => {
   const stage = { x: 30, y: 50, width: 700, height: 500 };
   const person = { width: 1000, height: 800 };
 
-  it("keeps focused follows at the stage through lagging ledger writes", () => {
-    expect(nativePlacement({ stage, followsPerson: true }, { person, agent: null })).toEqual({
-      bounds: stage,
+  it("centers a smaller remote viewport in the focused stage", () => {
+    const smaller = { width: 500, height: 350 };
+    expect(
+      nativePlacement(
+        { stage, focused: true },
+        { person: smaller, agent: null },
+        { sizeHolder: "remote" },
+      ),
+    ).toEqual({
+      bounds: { x: 130, y: 50, ...smaller },
       crop: { right: false, bottom: false },
       emulation: null,
+      parked: false,
+      overflowParked: false,
     });
-  });
-
-  it("preserves an unfocused person's full layout while cropping real bounds", () => {
-    expect(nativePlacement({ stage, followsPerson: false }, { person, agent: null })).toEqual({
-      bounds: stage,
-      crop: { right: true, bottom: true },
-      emulation: { ...person, deviceScaleFactor: 0, mobile: false, dontSetVisibleSize: true },
-    });
-  });
-
-  it("ignores stage clamping and CDP emulation when parked for a connecting device", () => {
-    expect(nativePlacement({ stage, followsPerson: false }, { person, agent: null }, true)).toEqual(
-      {
-        bounds: { x: 0, y: 0, width: person.width, height: person.height },
-        crop: { right: false, bottom: false },
-        emulation: null,
-      },
-    );
-    expect(nativePlacement({ stage, followsPerson: true }, { person, agent: null }, true)).toEqual({
-      bounds: { x: 0, y: 0, width: person.width, height: person.height },
+    expect(
+      nativePlacement(
+        { stage, focused: true },
+        { person: smaller, agent: null },
+        { hidden: true, sizeHolder: "local" },
+      ),
+    ).toEqual({
+      bounds: { x: 0, y: 0, ...smaller },
       crop: { right: false, bottom: false },
       emulation: null,
+      parked: true,
+      overflowParked: false,
     });
   });
 
-  it("gives the agent's complete override precedence and centres each smaller width", () => {
+  it.each([
+    { focused: true, sizeHolder: "remote" },
+    { focused: false, sizeHolder: null },
+  ])("parks an overflowing viewport at its full size (%j)", ({ focused, sizeHolder }) => {
+    expect(nativePlacement({ stage, focused }, { person, agent: null }, { sizeHolder })).toEqual({
+      bounds: { x: 0, y: 0, ...person },
+      crop: { right: false, bottom: false },
+      emulation: null,
+      parked: true,
+      overflowParked: true,
+    });
+  });
+
+  it("keeps an agent-oversized page native when the local viewer holds its size", () => {
     const agent = { width: 400, height: 900, deviceScaleFactor: 0, mobile: false, scale: 1.5 };
-    expect(nativePlacement({ stage, followsPerson: true }, { person, agent })).toEqual({
+    const geometry = { person, agent };
+    expect(
+      nativePlacement(
+        { stage, focused: true, holdsSize: (holder) => holder === "local" },
+        geometry,
+        { sizeHolder: "local" },
+      ),
+    ).toEqual({
       bounds: { x: 180, y: 50, width: 400, height: 500 },
       crop: { right: false, bottom: true },
       emulation: { ...agent, dontSetVisibleSize: true },
+      parked: false,
+      overflowParked: false,
     });
-    expect(nativePlacement(null, { person, agent })).toEqual({
+    expect(nativePlacement(null, geometry)).toEqual({
       bounds: { x: 0, y: 0, width: 400, height: 900 },
       crop: { right: false, bottom: false },
       emulation: { ...agent, dontSetVisibleSize: true },
+      parked: true,
+      overflowParked: false,
     });
   });
 });
@@ -3668,7 +3695,7 @@ describe("Electron geometry lifecycle", () => {
 
   it.each([
     ["geometry lock", { x: 280, y: 52, width: 800, height: 600 }],
-    ["resize barrier", { x: 280, y: 52, width: 1000, height: 700 }],
+    ["resize barrier", { x: 280, y: 52, width: 700, height: 500 }],
   ] as const)(
     "keeps a mounted page out of its window until its %s releases placement",
     async (wait, stage) => {
@@ -3697,6 +3724,181 @@ describe("Electron geometry lifecycle", () => {
       }
     },
   );
+
+  it("centers a smaller remote Fit, then parks an overflowing Fit in one capture revision", async () => {
+    const { browser, page, native, view, host } = await launch(false);
+    const ledger = new SurfaceLedger(browser.context, {
+      initialViewport: { devicePixelRatio: 1, height: 600, width: 800 },
+    });
+    const window = new BaseWindow({}) as unknown as typeof host;
+    const stage = { x: 100, y: 40, width: 800, height: 600 };
+    const placed = vi.fn();
+    await ledger.start();
+    const id = ledger.snapshot()[0]!.id;
+    try {
+      await ledger.followViewport(id, "local", { width: 800, height: 600 });
+      native.mount(window as unknown as BaseWindow, stage, placed, {
+        focused: true,
+        holdsSize: (holder) => holder === "local",
+      });
+      await vi.waitFor(() => expect(window.contentView.addChildView).toHaveBeenCalledWith(view));
+
+      await ledger.agentMetrics(await page.targetId(), {
+        width: 1000,
+        height: 700,
+        deviceScaleFactor: 0,
+        mobile: false,
+      });
+      expect(placed).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          parked: false,
+          crop: { right: true, bottom: true },
+        }),
+      );
+      expect(window.contentView.addChildView).toHaveBeenCalledTimes(1);
+
+      await ledger.claimViewport(id, "remote", { width: 700, height: 500 });
+      expect(placed).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          parked: false,
+          bounds: { x: 150, y: 40, width: 700, height: 500 },
+        }),
+      );
+      const before = page.capture!.read()!.revision;
+      const beforeBounds = view.setBounds.mock.calls.length;
+      placed.mockClear();
+      view.webContents.debugger.sendCommand.mockClear();
+      host.contentView.addChildView.mockClear();
+
+      await ledger.claimViewport(id, "remote", { width: 1200, height: 900 });
+      expect(placed).toHaveBeenCalledExactlyOnceWith({
+        parked: true,
+        overflowParked: true,
+        bounds: { x: 0, y: 0, width: 1200, height: 900 },
+        crop: { right: false, bottom: false },
+        emulation: null,
+      });
+      expect(host.contentView.addChildView).toHaveBeenCalledExactlyOnceWith(view);
+      expect(view.setBounds.mock.calls.slice(beforeBounds)).toEqual([
+        [{ x: 0, y: 0, width: 1200, height: 900 }],
+      ]);
+      expect(
+        view.webContents.debugger.sendCommand.mock.calls.map(([method]) => method),
+      ).not.toContain("Emulation.setDeviceMetricsOverride");
+      expect(page.capture!.read()).toMatchObject({
+        width: 1200,
+        height: 900,
+        revision: before + 1,
+      });
+    } finally {
+      native.unmount();
+      await ledger.close();
+      await browser.close();
+    }
+  });
+
+  it("retries a deferred viewport placement at its requested size after a paint timeout", async () => {
+    const { browser, page, view } = await launch();
+    try {
+      view.webContents.executeJavaScriptInIsolatedWorld.mockRejectedValueOnce(
+        new BrowserPaintTimeoutError(),
+      );
+      await page.applyGeometry!({ person: { width: 950, height: 650 }, agent: null }, true);
+      await vi.waitFor(() =>
+        expect(page.capture!.read()).toMatchObject({ width: 950, height: 650 }),
+      );
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it("converges a deferred placement after repeated idle failures and cancels retry on close", async () => {
+    const { browser, page, view } = await launch();
+    vi.useFakeTimers();
+    try {
+      const fence = view.webContents.executeJavaScriptInIsolatedWorld;
+      for (let i = 0; i < 8; i++) fence.mockRejectedValueOnce(new BrowserPaintTimeoutError());
+      await page.applyGeometry!({ person: { width: 950, height: 650 }, agent: null }, true);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(page.capture!.read()).toMatchObject({ width: 950, height: 650 });
+
+      fence.mockRejectedValueOnce(new BrowserPaintTimeoutError());
+      await page.applyGeometry!({ person: { width: 960, height: 650 }, agent: null }, true);
+      const pendingTimers = vi.getTimerCount();
+      expect(pendingTimers).toBeGreaterThan(0);
+      await page.close();
+      expect(vi.getTimerCount()).toBeLessThan(pendingTimers);
+    } finally {
+      vi.useRealTimers();
+      await browser.close();
+    }
+  });
+
+  it("returns an overflowing parked view to the focused window when its holder is released", async () => {
+    const { browser, native, view } = await launch(false);
+    const ledger = new SurfaceLedger(browser.context, {
+      initialViewport: { devicePixelRatio: 1, height: 600, width: 800 },
+    });
+    await ledger.start();
+    const surfaceId = ledger.snapshot()[0]!.id;
+    const window = new BaseWindow({}) as unknown as (typeof electron.hosts)[number];
+    const stage = { x: 100, y: 40, width: 800, height: 600 };
+    const placed = vi.fn();
+    const unsubscribe = ledger.subscribe((event) => {
+      if (event.type === "geometry" && event.surfaceId === surfaceId && event.sizeHolder === null)
+        native.setStage(stage, { focused: true });
+    });
+    try {
+      await ledger.claimViewport(surfaceId, "remote", { width: 1200, height: 900 });
+      native.mount(window as unknown as BaseWindow, stage, placed, { focused: true });
+      expect(placed).toHaveBeenLastCalledWith(expect.objectContaining({ parked: true }));
+
+      ledger.releaseViewportHolder("remote", surfaceId);
+      await vi.waitFor(() =>
+        expect(placed).toHaveBeenLastCalledWith(
+          expect.objectContaining({ parked: false, bounds: stage }),
+        ),
+      );
+      expect(window.contentView.addChildView).toHaveBeenCalledWith(view);
+    } finally {
+      unsubscribe();
+      native.unmount();
+      await ledger.close();
+      await browser.close();
+    }
+  });
+
+  it("reports the first placement of an already parked remote viewport", async () => {
+    const { browser, page } = await launch(false);
+    const ledger = new SurfaceLedger(browser.context, {
+      initialViewport: { devicePixelRatio: 1, height: 600, width: 800 },
+    });
+    await ledger.start();
+    const native = electronPagePresentation(page)!;
+    const window = new BaseWindow({}) as unknown as (typeof electron.hosts)[number];
+    try {
+      await ledger.claimViewport(ledger.snapshot()[0]!.id, "remote", { width: 1200, height: 900 });
+      const capture = page.capture!.read();
+      const placed = vi.fn();
+      native.mount(
+        window as unknown as BaseWindow,
+        { x: 100, y: 40, width: 800, height: 600 },
+        placed,
+      );
+      expect(placed).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          parked: true,
+          bounds: { x: 0, y: 0, width: 1200, height: 900 },
+        }),
+      );
+      expect(window.contentView.addChildView).not.toHaveBeenCalled();
+      expect(page.capture!.read()).toEqual(capture);
+    } finally {
+      native.unmount();
+      await ledger.close();
+      await browser.close();
+    }
+  });
 
   describe("a page in a hidden window", () => {
     const stage = { x: 280, y: 52, width: 800, height: 600 };
@@ -3859,9 +4061,9 @@ describe("Electron geometry lifecycle", () => {
         return barrier.promise;
       });
       const writes = view.setBounds.mock.calls.length;
-      native.setStage({ x: 30, y: 40, width: 820, height: 610 });
+      native.setStage({ x: 30, y: 40, width: 780, height: 580 });
       await entered.promise;
-      native.setStage({ x: 50, y: 60, width: 840, height: 620 });
+      native.setStage({ x: 50, y: 60, width: 760, height: 560 });
       placed.mockClear();
       try {
         if (outcome === "resolve") barrier.resolve();
@@ -3869,19 +4071,19 @@ describe("Electron geometry lifecycle", () => {
         await drain();
         expect(releaseInput).toHaveBeenCalledTimes(2);
         expect(view.setBounds.mock.calls.slice(writes)).toEqual([
-          [{ x: 50, y: 60, width: 840, height: 620 }],
+          [{ x: 50, y: 60, width: 760, height: 560 }],
         ]);
         expect(placed).toHaveBeenCalledTimes(1);
         expect(placed).toHaveBeenLastCalledWith(
-          expect.objectContaining({ bounds: { x: 50, y: 60, width: 840, height: 620 } }),
+          expect.objectContaining({ bounds: { x: 50, y: 60, width: 760, height: 560 } }),
         );
-        const commands = view.webContents.debugger.sendCommand.mock.calls.length;
-        const fences = view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length;
+        const fences = () =>
+          view.webContents.debugger.sendCommand.mock.calls.filter(
+            ([method]) => method === "Page.getLayoutMetrics",
+          ).length;
+        const previous = fences();
         await native.invalidateSurface();
-        expect(view.webContents.executeJavaScriptInIsolatedWorld.mock.calls.length).toBeGreaterThan(
-          fences,
-        );
-        expect(view.webContents.debugger.sendCommand.mock.calls.length).toBe(commands);
+        expect(fences()).toBeGreaterThan(previous);
       } finally {
         await browser.close();
       }
@@ -3896,7 +4098,7 @@ describe("Electron geometry lifecycle", () => {
       entered.resolve();
       return layout.promise;
     });
-    const pending = page.applyGeometry!({ person: { width: 820, height: 610 }, agent: null }).then(
+    const pending = page.applyGeometry!({ person: { width: 780, height: 580 }, agent: null }).then(
       () => null,
       (error: unknown) => error,
     );
@@ -3926,7 +4128,7 @@ describe("Electron geometry lifecycle", () => {
         if (event === "did-navigate") listener({}, "https://example.test");
       native.setStage({ x: 30, y: 40, width: 820, height: 610 });
       await drain();
-      expect(view.getBounds()).toEqual({ x: 30, y: 40, width: 820, height: 610 });
+      expect(view.getBounds()).toEqual({ x: 40, y: 40, width: 800, height: 600 });
     } finally {
       await browser.close();
     }

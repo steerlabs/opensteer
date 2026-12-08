@@ -29,6 +29,7 @@ export function windowId(): WindowId {
 export function fakeNativeMedia(input?: {
   readonly ownerId?: UserId;
   readonly computerId?: DeviceId;
+  readonly now?: () => number;
   readonly tabs?: ConstructorParameters<typeof NativeMediaProvider>[0]["tabs"];
 }) {
   const ownerId = input?.ownerId ?? createId("user");
@@ -97,6 +98,7 @@ export function fakeNativeMedia(input?: {
   };
   const provider = new NativeMediaProvider({
     media,
+    ...(input?.now ? { now: input.now } : {}),
     computerApps: {
       displayStream: () => (routeLive ? { mac: true, fence: liveFence } : null),
       integrationsMediaFence: () => (routeLive ? liveFence : null),

@@ -1,0 +1,203 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { placeList, taskAttention, taskList } from "@opensteer/client/host";
+import {
+  client,
+  click,
+  element,
+  history,
+  isMockPage,
+  mount,
+  tabSearch,
+  until,
+} from "./workspace.interaction.test-support.js";
+
+/*
+ * Ways the window's chrome can fail a person: New tab drifts away from Tabs'
+ * head; the tabs vanish when the sidebar is put away, or show twice when it is
+ * open; "needs you" is said in two places at once; switching task loses the
+ * tab beside it.
+ */
+
+const putAway = () => localStorage.setItem("opensteer.sidebar-collapsed", "true");
+const pages = () => placeList(client.getSnapshot()).filter(isMockPage);
+const stripTab = (key: string) => element<HTMLElement>(`.tab-strip__tab[data-place-key="${key}"]`);
+const shown = () => new URLSearchParams(history.at(-1)!.search).get("tab");
+/** A task of the person's that needs nobody, to open beside a tab. */
+const quietTask = () =>
+  taskList(client.getSnapshot(), { personTasksOnly: true }).working.find(
+    (row) => row.tone !== "needs-you",
+  )!;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("New tab in the sidebar", () => {
+  it("heads Tabs, under its heading and above the rows", async () => {
+    await mount("/");
+    const section = element(".side-section--tabs");
+    const order = [...section.children].map((child) => child.className);
+    expect(order.indexOf("side-new")).toBeGreaterThan(
+      order.findIndex((name) => name.includes("side-head")),
+    );
+    expect(order.indexOf("side-new")).toBeLessThan(
+      order.findIndex((name) => name.includes("side-list")),
+    );
+  });
+});
+
+describe("the tab strip", () => {
+  it("stands across the top only while the sidebar is put away", async () => {
+    const [page] = pages();
+    await mount(`/${tabSearch(page!)}`);
+    expect(document.querySelector(".tab-strip")).toBeNull();
+    // Beside the open sidebar, the bar keeps the way to put the conversation away.
+    expect(document.querySelector(".place .chat-toggle")).not.toBeNull();
+    await click(element('[aria-label="Collapse sidebar"]'));
+    await until("The strip never came", () => expect(element(".tab-strip")).toBeTruthy());
+    // The restore and the conversation's toggle move into the strip, out of the place's bar.
+    expect(element(".tab-strip .sidebar__restore")).toBeTruthy();
+    expect(element(".tab-strip .chat-toggle")).toBeTruthy();
+    expect(document.querySelector(".place .sidebar__restore")).toBeNull();
+    expect(document.querySelector(".place .chat-toggle")).toBeNull();
+    expect(stripTab(page!.key).classList.contains("is-active")).toBe(true);
+    await click(element(".tab-strip .sidebar__restore"));
+    await until("The strip never left", () =>
+      expect(document.querySelector(".tab-strip")).toBeNull(),
+    );
+  });
+
+  it("opens, closes and adds tabs, and lights New tab as its own tab", async () => {
+    putAway();
+    const [first, second] = pages();
+    await mount(`/${tabSearch(first!)}`);
+    await click(element(".tab-strip__main", stripTab(second!.key)));
+    expect(shown()).toBe(second!.key);
+    expect(stripTab(second!.key).classList.contains("is-active")).toBe(true);
+
+    await click(element(".tab-strip__close", stripTab(first!.key)));
+    await until("The closed tab stayed", () =>
+      expect(document.querySelector(`.tab-strip__tab[data-place-key="${first!.key}"]`)).toBeNull(),
+    );
+
+    await click(element(".tab-strip__new"));
+    await until("New tab never opened", () =>
+      expect(element(".tab-strip__tab.is-active").textContent).toContain("New tab"),
+    );
+    await click(element('.tab-strip [aria-label="Close New tab"]'));
+    await until("New tab never closed", () =>
+      expect(document.querySelector('.tab-strip [aria-label="Close New tab"]')).toBeNull(),
+    );
+  });
+
+  it("offers All tabs only while the tabs overflow", async () => {
+    putAway();
+    const [first, second] = pages();
+    await mount(`/${tabSearch(first!)}`);
+    expect(document.querySelector(".tab-strip__all")).toBeNull();
+    const width = (name: "scrollWidth" | "clientWidth", value: number) =>
+      vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains("tab-strip__tabs") ? value : 0;
+      });
+    width("scrollWidth", 2400);
+    width("clientWidth", 600);
+    // A change of tab measures the strip again.
+    await click(element(".tab-strip__new"));
+    await until("All tabs never showed", () => expect(element(".tab-strip__all")).toBeTruthy());
+    await click(element(".tab-strip__all"));
+    const rows = [...document.querySelectorAll<HTMLElement>(".popover--all-tabs .picker__row")];
+    expect(rows.length).toBe(client.getSnapshot().tabs.strip.ordered.length);
+    await click(rows.find((row) => row.title === second!.title)!);
+    expect(shown()).toBe(second!.key);
+    expect(document.querySelector(".popover--all-tabs")).toBeNull();
+  });
+});
+
+describe("needs you, said once", () => {
+  it("leaves the sidebar's restore bare and puts one dot on the conversation's toggle", async () => {
+    putAway();
+    const [page] = pages();
+    const task = quietTask();
+    expect(taskAttention(client.getSnapshot()).length).toBeGreaterThan(0);
+    await mount(`/tasks/${task.threadId}${tabSearch(page!)}`);
+    const restore = element(".tab-strip .sidebar__restore");
+    expect(restore.getAttribute("aria-label")).toBe("Show sidebar");
+    expect(restore.querySelector(".side-needs, .attention-dot")).toBeNull();
+    // Open, the dot stands beside the name's chevron; the toggle carries none.
+    expect(element(".conv-header__menu .attention-dot")).toBeTruthy();
+    expect(document.querySelector(".chat-toggle .attention-dot")).toBeNull();
+    await click(element(".chat-toggle__main"));
+    await until("The conversation never went away", () =>
+      expect(element(".chat-toggle__main").getAttribute("aria-expanded")).toBe("false"),
+    );
+    // The conversation put away is inert and unseen: the toggle's dot is the only one shown.
+    const seen = [...document.querySelectorAll(".attention-dot")].filter(
+      (dot) => !dot.closest("[inert]"),
+    );
+    expect(seen).toHaveLength(1);
+    expect(element(".chat-toggle__main .attention-dot")).toBeTruthy();
+    expect(element(".chat-toggle__main").getAttribute("aria-label")).toBe(
+      "Show the conversation, a task needs you",
+    );
+  });
+});
+
+describe("the task switcher", () => {
+  it.each([
+    ["beside the open sidebar", false],
+    ["under the tab strip", true],
+  ])("switches the conversation %s and leaves the tab in the middle", async (_, collapsed) => {
+    if (collapsed) putAway();
+    const [page] = pages();
+    const task = quietTask();
+    await mount(`/tasks/${task.threadId}${tabSearch(page!)}`);
+    await click(element(".conv-header__menu"));
+    const rows = [...document.querySelectorAll<HTMLElement>(".task-switcher__row")];
+    expect(rows.find((row) => row.getAttribute("aria-current") === "true")).toBeTruthy();
+    const other = rows.find((row) => row.getAttribute("aria-current") !== "true")!;
+    const target = taskList(client.getSnapshot(), { personTasksOnly: true })
+      .working.concat(taskList(client.getSnapshot(), { personTasksOnly: true }).ready)
+      .find((row) => row.title === other.title)!;
+    await click(other);
+    await until("The conversation never changed", () =>
+      expect(history.at(-1)!.path).toBe(`/tasks/${target.threadId}`),
+    );
+    expect(shown()).toBe(page!.key);
+    expect(document.querySelector(".task-switcher")).toBeNull();
+  });
+
+  it("opens the conversation that was put away on the task chosen", async () => {
+    putAway();
+    const [page] = pages();
+    const task = quietTask();
+    await mount(`/tasks/${task.threadId}${tabSearch(page!)}`);
+    await click(element(".chat-toggle__main"));
+    await click(element(".chat-toggle__switch"));
+    const other = [...document.querySelectorAll<HTMLElement>(".task-switcher__row")].find(
+      (row) => row.getAttribute("aria-current") !== "true",
+    )!;
+    await click(other);
+    await until("The conversation never came back", () =>
+      expect(element(".chat-toggle__main").getAttribute("aria-expanded")).toBe("true"),
+    );
+    expect(history.at(-1)!.path).not.toBe(`/tasks/${task.threadId}`);
+    expect(shown()).toBe(page!.key);
+  });
+
+  it("shows the attention dot when the hidden open task is asking, and on Home with the sidebar put away", async () => {
+    putAway();
+    const [page] = pages();
+    const [asking] = taskAttention(client.getSnapshot());
+    expect(asking).toBeDefined();
+    await mount(`/tasks/${asking!.threadId}${tabSearch(page!)}`);
+    // Dock closed: the hidden task is asking, so the closed toggle carries the dot.
+    await click(element(".chat-toggle__main"));
+    expect(document.querySelector(".chat-toggle .attention-dot")).toBeTruthy();
+
+    await mount("/");
+    expect(document.querySelector(".conv-header--area .attention-dot")).toBeTruthy();
+    await click(element(".conv-header--area .conv-header__menu"));
+    expect(document.querySelector(".task-switcher")).toBeTruthy();
+  });
+});

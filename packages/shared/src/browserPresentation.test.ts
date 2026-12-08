@@ -3,8 +3,37 @@ import {
   browserCropCue,
   browserFrameContentRect,
   browserFrameCornerRadii,
+  browserPictureContentRect,
   browserRasterDensity,
 } from "./browserPresentation.js";
+
+it("upscales a full capture and caps a crop unless the display opts in", () => {
+  const stage = { left: 10, top: 20, width: 800, height: 600 };
+  const full = {
+    viewportWidth: 400,
+    viewportHeight: 200,
+    rasterWidth: 800,
+    rasterHeight: 400,
+    capture: { width: 400, height: 200, revision: 4 },
+  };
+  const cropped = { ...full, viewportHeight: 300 };
+
+  expect(browserPictureContentRect(stage, full)).toEqual({
+    left: 10,
+    top: 20,
+    width: 800,
+    height: 400,
+  });
+  expect(browserPictureContentRect(stage, cropped)).toEqual({
+    left: 210,
+    top: 20,
+    width: 400,
+    height: 200,
+  });
+  expect(browserPictureContentRect(stage, cropped, true)).toEqual(
+    browserPictureContentRect(stage, full),
+  );
+});
 
 it("rounds a picture's corners only where it floats free of its stage", () => {
   const stage = { left: 0, top: 0, width: 800, height: 600 };

@@ -954,9 +954,13 @@ export class PluginStore {
     return prior;
   }
 
-  async inventoryPage(owner: UserId, input: PluginInventoryInput): Promise<PluginInventoryPage> {
+  async inventoryPage(
+    owner: UserId,
+    input: PluginInventoryInput,
+    database = this.database,
+  ): Promise<PluginInventoryPage> {
     const limit = Math.max(1, Math.min(pluginListLimit, Math.trunc(input.limit)));
-    let query = this.database
+    let query = database
       .selectFrom("plugins as plugin")
       .leftJoin("pluginVersions as version", (join) =>
         join

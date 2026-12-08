@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ViewerStreamPacer, type PacedFrame, type ViewerPacingLimits } from "./pacing.js";
-import { MediaLinkEstimator } from "./rate.js";
+import { MEDIA_MAX_BITRATE_BPS, MediaLinkEstimator } from "./rate.js";
 
 const limits: ViewerPacingLimits = {
   maxOutstandingFrames: 2,
@@ -93,6 +93,37 @@ describe("ViewerStreamPacer", () => {
     pacer.sweep(40_100, false);
     expect(pacer.isStuck(60_000)).toBe(false);
   });
+
+  it.each([1_500_000, 300_000])(
+    "cuts a 20 Mbps stream to fit a %i bps bottleneck within 2.5 seconds",
+    (bitrateBps) => {
+      const link = new MediaLinkEstimator({
+        initialBitrateBps: MEDIA_MAX_BITRATE_BPS,
+        maximumBitrateBps: MEDIA_MAX_BITRATE_BPS,
+      });
+      const pacer = new ViewerStreamPacer(1, link, limits);
+      const rttMs = 50;
+      link.roundTrip(rttMs, 0);
+      const sentAtMs = 100;
+      const frameBytes = 90_000;
+      expect(pacer.admit(frame(1, 1, true, frameBytes), sentAtMs, false)).toBe(true);
+      expect(pacer.admit(frame(1, 2, false, 50_000), sentAtMs + 40, false)).toBe(false);
+
+      const ackDelayMs = rttMs + (frameBytes * 8_000) / bitrateBps;
+      pacer.sweep(sentAtMs + 500, false);
+      expect(link.capBps).toBe(14_000_000);
+      for (let elapsed = 600; elapsed < ackDelayMs; elapsed += 100) {
+        pacer.sweep(sentAtMs + elapsed, false);
+      }
+      expect(link.capBps).toBeGreaterThan(bitrateBps);
+
+      const ackAtMs = sentAtMs + ackDelayMs;
+      expect(ackDelayMs).toBeLessThan(2_500);
+      expect(pacer.onAck(1, 1, ackAtMs)).toBe(true);
+      expect(link.capBps).toBe(Math.floor((frameBytes * 8_000 * 0.85) / ackDelayMs));
+      expect(pacer.isStuck(ackAtMs)).toBe(false);
+    },
+  );
 
   it("coalesces KEYREQ resets and drains discarded acks safely", () => {
     const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator());

@@ -39,8 +39,20 @@ import {
   hostKeyFingerprint,
 } from "@opensteer/deployment-authority";
 import { sql } from "kysely";
+import { cloneTestDatabase, type TestDatabase } from "@opensteer/database/test-support/database";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { ControlPlaneAuth } from "../auth/auth.js";
+import {
+  controlPlaneAuthPath,
+  createAccountDocumentSigner,
+  createControlPlaneAuth,
+} from "../auth/auth.js";
+import {
+  createLocalJWKSet,
+  decodeJwt,
+  decodeProtectedHeader,
+  jwtVerify,
+  type JSONWebKeySet,
+} from "jose";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { hashCredential } from "../auth/credentials.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
@@ -59,34 +71,18 @@ const integration = databaseUrl ? describe : describe.skip;
 const issuer = new URL("https://account.personal.test.invalid");
 
 integration("Personal remote Account PostgreSQL boundary", () => {
-  const database = createControlPlaneDatabase({
-    connectionString: databaseUrl ?? "postgresql://unconfigured",
-    maxConnections: 4,
-  });
-  const signedClaims: unknown[] = [];
-  const fakeAuth = {
-    api: {
-      signJWT: async ({ body }: { body: { payload: unknown } }) => {
-        signedClaims.push(body.payload);
-        return { token: `${"a".repeat(24)}.${"b".repeat(24)}.${"c".repeat(24)}` };
-      },
-    },
-  } as unknown as ControlPlaneAuth;
-  const service = new PersonalRemoteAccountService({
-    auth: fakeAuth,
-    database,
-    issuer,
-    operationCipher: new PersonalAccountLinkOperationCipher(
-      Buffer.alloc(32, 11).toString("base64url"),
-    ),
-  });
+  let clone: TestDatabase | undefined;
+  let database: ReturnType<typeof createControlPlaneDatabase>;
+  let other: ReturnType<typeof createControlPlaneDatabase>;
+  let auth: ReturnType<typeof createControlPlaneAuth>;
+  let service: PersonalRemoteAccountService;
   const ownerA = accountId();
   const ownerB = accountId();
   /** A store wired for the real Host-adoption entry point. */
   const adoptionStore = (target: typeof database) =>
     new ControlPlaneStore(target, issuer, {
       adoptionCompletionGrantIssuer: new BetterAuthAccountAdoptionCompletionGrantIssuer(
-        fakeAuth,
+        auth,
         issuer,
       ),
       adoptionOperationCipher: new AdoptionOperationCipher("A".repeat(43)),
@@ -107,11 +103,31 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     });
 
   beforeAll(async () => {
+    // This suite signs with its own Account secret, so it needs its own JWKS.
+    clone = await cloneTestDatabase("controlPlane");
+    database = createControlPlaneDatabase({
+      connectionString: clone.url,
+      maxConnections: 4,
+    });
+    other = createControlPlaneDatabase({
+      connectionString: clone.url,
+    });
+    auth = createControlPlaneAuth(database, {
+      publicOrigin: issuer,
+      authSecret: "test-auth-secret-for-personal-remote-account",
+    });
+    service = new PersonalRemoteAccountService({
+      auth,
+      database,
+      issuer,
+      operationCipher: new PersonalAccountLinkOperationCipher(
+        Buffer.alloc(32, 11).toString("base64url"),
+      ),
+    });
     await migrateControlPlaneToLatest(database);
   });
 
   beforeEach(async () => {
-    signedClaims.length = 0;
     await sql`truncate table deployments, personal_host_account_link_challenges, users cascade`.execute(
       database,
     );
@@ -123,7 +139,11 @@ integration("Personal remote Account PostgreSQL boundary", () => {
   });
 
   afterAll(async () => {
-    await database.destroy();
+    try {
+      await Promise.all([database?.destroy(), other?.destroy()]);
+    } finally {
+      await clone?.drop();
+    }
   });
 
   it.each([false, true])(
@@ -153,6 +173,30 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       expect(row).toEqual({ state: "pending", hostCredentialHash: null });
     },
   );
+
+  it("signs completion claims with the same Account key and claims as signJWT", async () => {
+    const host = hostAuthority();
+    const challenge = await issueChallenge(service, ownerA, host);
+    const request = signedLinkRequest(challenge, host.privateKey);
+    const { completionGrant } = openCompletion(await service.completeLink(ownerA, request));
+    const claims = decodeJwt(completionGrant);
+    const sign = await createAccountDocumentSigner(auth);
+    const token = await sign(claims);
+    const { token: pluginToken } = await auth.api.signJWT({ body: { payload: claims } });
+    expect(decodeProtectedHeader(token)).toEqual(decodeProtectedHeader(pluginToken));
+    expect(decodeProtectedHeader(completionGrant)).toEqual(decodeProtectedHeader(pluginToken));
+    const response = await auth.handler(
+      new Request(new URL(`${controlPlaneAuthPath}/jwks`, issuer)),
+    );
+    expect(response.ok).toBe(true);
+    const jwks = createLocalJWKSet((await response.json()) as JSONWebKeySet);
+    const options = {
+      algorithms: ["EdDSA"],
+      issuer: issuer.origin,
+      audience: host.authority.canonicalOrigin,
+    };
+    expect((await jwtVerify(token, jwks, options)).payload).toEqual(decodeJwt(pluginToken));
+  });
 
   it("links an existing loopback Personal Host exactly once without OIDC", async () => {
     await withLockOrderMode("enforce", async () => {
@@ -522,7 +566,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     const host = hostAuthority();
     const linked = await linkedPersonalHost(service, ownerA, host);
     const lockIdentity = `opensteer-connect:${host.authority.deploymentId}`;
-    await database.connection().execute(async (provisioner) => {
+    await other.connection().execute(async (provisioner) => {
       // Exactly what ConnectLifecycleService holds across its provider call.
       await sql`select pg_advisory_lock(hashtextextended(${lockIdentity}, 0))`.execute(provisioner);
       let settled = false;
@@ -779,15 +823,14 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       })
       .where("deploymentId", "=", host.authority.deploymentId)
       .executeTakeFirstOrThrow();
-    await expect(
-      service.issueSessionGrant(ownerA, host.authority.deploymentId, {
-        clientSurface: "desktop",
-        expectedAuthority: host.authority,
-        expectedRoute: route,
-        targetKind: "personal-connect",
-      }),
-    ).resolves.not.toHaveProperty("schemaVersion");
-    expect(signedClaims.at(-1)).toMatchObject({
+    const desktop = await service.issueSessionGrant(ownerA, host.authority.deploymentId, {
+      clientSurface: "desktop",
+      expectedAuthority: host.authority,
+      expectedRoute: route,
+      targetKind: "personal-connect",
+    });
+    expect(desktop).not.toHaveProperty("schemaVersion");
+    expect(decodeJwt(desktop.grant)).toMatchObject({
       authority: host.authority,
       route: { route: { generation: 9, kind: "connect" } },
       sub: ownerA,
@@ -797,16 +840,16 @@ integration("Personal remote Account PostgreSQL boundary", () => {
 
     // A phone is a separate application, and the surface it is signed for is
     // what a Host derives its credential delivery from.
-    await expect(
-      service.issueSessionGrant(ownerA, host.authority.deploymentId, {
-        clientSurface: "native",
-        expectedAuthority: host.authority,
-        expectedRoute: route,
-        targetKind: "personal-connect",
-      }),
-    ).resolves.not.toHaveProperty("schemaVersion");
-    expect(signedClaims.at(-1)).toMatchObject({ clientSurface: "native" });
-    expect(signedClaims.at(-1)).not.toHaveProperty("portalOrigin");
+    const native = await service.issueSessionGrant(ownerA, host.authority.deploymentId, {
+      clientSurface: "native",
+      expectedAuthority: host.authority,
+      expectedRoute: route,
+      targetKind: "personal-connect",
+    });
+    expect(native).not.toHaveProperty("schemaVersion");
+    const nativeClaims = decodeJwt(native.grant);
+    expect(nativeClaims).toMatchObject({ clientSurface: "native" });
+    expect(nativeClaims).not.toHaveProperty("portalOrigin");
 
     const stale = signedRoute(host, 8);
     await expect(

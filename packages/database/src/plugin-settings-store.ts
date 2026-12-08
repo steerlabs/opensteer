@@ -46,14 +46,11 @@ export type { AgentHomeSkillInventory } from "./agent-home-skill-inventory-store
 
 export class PluginSettingsStore {
   private readonly database: Kysely<DatabaseSchema>;
-  private readonly inventory:
-    ((owner: UserId) => Promise<AgentHomeSkillInventory | null>) | undefined;
-  constructor(
-    database: Kysely<DatabaseSchema>,
-    inventory?: (owner: UserId) => Promise<AgentHomeSkillInventory | null>,
-  ) {
+  private readonly inventory: typeof agentHomeSkillInventory;
+
+  constructor(database: Kysely<DatabaseSchema>, inventory = agentHomeSkillInventory) {
     this.database = database;
-    this.inventory = inventory ?? ((owner) => agentHomeSkillInventory(database, owner));
+    this.inventory = inventory;
   }
 
   async affectedViewers(_input: {
@@ -109,7 +106,7 @@ export class PluginSettingsStore {
         .where("version.packageManifest", "is not", null)
         .where("version.server", "is", null)
         .execute(),
-      this.inventory?.(owner) ?? Promise.resolve(null),
+      this.inventory(this.database, owner),
     ]);
     const placement = (target: PluginTarget) => {
       const setting = settings.find((row) => row.targetKey === pluginTargetKey(target));

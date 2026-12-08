@@ -119,11 +119,16 @@ export class PluginCatalogue {
    * A plugin's page as the gateway serves it: which activation, which part, and whether a server
    * behind it runs. Null when the plugin is Off or its active version has no page. One statement.
    */
-  async page(owner: UserId, pluginId: string): Promise<PluginPage | null> {
-    const { items } = await this.#options.plugins.inventoryPage(owner, {
-      pluginIds: [pluginId],
-      limit: 1,
-    });
+  async page(
+    owner: UserId,
+    pluginId: string,
+    database?: PluginStore["database"],
+  ): Promise<PluginPage | null> {
+    const { items } = await this.#options.plugins.inventoryPage(
+      owner,
+      { pluginIds: [pluginId], limit: 1 },
+      database,
+    );
     const item = items[0];
     if (!item || item.access === "off" || item.pageSource === null) return null;
     return {
@@ -137,8 +142,8 @@ export class PluginCatalogue {
   }
 
   /** A plugin's page as its tab shows it: open unless a server serves it and is not running. */
-  async pageState(owner: UserId, pluginId: string) {
-    const page = await this.page(owner, pluginId);
+  async pageState(owner: UserId, pluginId: string, database?: PluginStore["database"]) {
+    const page = await this.page(owner, pluginId, database);
     return (
       page && {
         name: page.name,

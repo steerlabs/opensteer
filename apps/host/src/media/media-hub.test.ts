@@ -1,8 +1,10 @@
 import fastify from "fastify";
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { UserId } from "@opensteer/core";
 import { displayFirstFrameTimeoutMs } from "@opensteer/protocol";
+import { displayMaxMaxLongSide, displayMinMaxLongSide } from "@opensteer/protocol/display-stream";
 import {
   MediaCodec,
   MediaFrameFlags,
@@ -32,6 +34,32 @@ import { mediaRouter } from "./media-service.js";
 import { fakeNativeMedia, windowId } from "./native-media-provider.test-support.js";
 
 const userA = "usr_00000000-0000-4000-8000-000000000001" as UserId;
+const userB = "usr_00000000-0000-4000-8000-000000000002" as UserId;
+
+function controlledViewer(hub: MediaHub, userId = userA) {
+  const received: MediaRecord[] = [];
+  let ping = "";
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: WebSocket.OPEN,
+    readyState: WebSocket.OPEN as number,
+    bufferedAmount: 0,
+    ping: (payload: string) => {
+      ping = payload;
+    },
+    send: (bytes: Uint8Array) => received.push(decodeMediaRecord(bytes)),
+    close: () => {
+      socket.readyState = WebSocket.CLOSED;
+      socket.emit("close");
+    },
+  });
+  hub.attachViewerSocket(socket as unknown as WebSocket, { userId, authSessionId: "auth-test" });
+  return {
+    received,
+    pong: () => socket.emit("pong", Buffer.from(ping)),
+    send: (record: Uint8Array) => socket.emit("message", Buffer.from(record), true),
+    close: socket.close,
+  };
+}
 
 function makeSocketReader(ws: WebSocket) {
   const queue: Uint8Array[] = [];
@@ -190,9 +218,10 @@ describe("MediaHub + registerMediaRoutes", () => {
     warmLingerMs?: number;
     maxWarmPerProducer?: number;
     tabState?: "live" | "asleep" | "starting";
+    clock?: { nowMs: number };
     handlers?: Partial<MediaHubOptions>;
   }) {
-    let nowMs = 1_000;
+    const clock = options?.clock ?? { nowMs: 1_000 };
     const starts: Array<{
       stream: number;
       sessionId: string;
@@ -207,7 +236,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     let tabState: "live" | "asleep" | "starting" = options?.tabState ?? "starting";
 
     const hub = new MediaHub({
-      now: () => nowMs,
+      now: () => clock.nowMs,
       warmLingerMs: options?.warmLingerMs ?? 20_000,
       maxWarmPerProducer: options?.maxWarmPerProducer ?? 4,
       verifyUplinkTicket: (ticket) =>
@@ -309,7 +338,7 @@ describe("MediaHub + registerMediaRoutes", () => {
         tabState = s;
       },
       advance: (ms: number) => {
-        nowMs += ms;
+        clock.nowMs += ms;
       },
       ingest: (raw: Uint8Array) => producer.ingest(raw),
       /** The producer-bound records of `type` since `from`. */
@@ -533,11 +562,13 @@ describe("MediaHub + registerMediaRoutes", () => {
   });
 
   async function nativeCaptureHarness() {
-    const f = fakeNativeMedia({ ownerId: userA });
+    const clock = { nowMs: 1_000 };
+    const f = fakeNativeMedia({ ownerId: userA, now: () => clock.nowMs });
     cleanups.push(() => f.provider.close());
     const tab = f.makeTab(windowId());
     f.current(tab.windowId);
     const h = await createHarness({
+      clock,
       handlers: mediaRouter(
         () => {
           throw new Error("Expected a native display");
@@ -1476,6 +1507,192 @@ describe("MediaHub + registerMediaRoutes", () => {
     await vi.waitFor(() =>
       expect(h.sent(MediaRecordType.RATE, beforeLeave).at(-1)).toMatchObject({ maxLongSide: 2560 }),
     );
+  });
+
+  it("keeps the last driver in charge across their control and watch subscriptions", async () => {
+    const h = await createHarness();
+    const desktop = controlledViewer(h.hub);
+    const driverWatch = controlledViewer(h.hub);
+    desktop.pong();
+    driverWatch.pong();
+    const phone = controlledViewer(h.hub);
+    const spectator = controlledViewer(h.hub, userB);
+    h.advance(100);
+    phone.pong();
+    spectator.pong();
+    const target = { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_driver" } as const;
+    for (const [viewer, mode] of [
+      [desktop, "control"],
+      [phone, "control"],
+      [driverWatch, "watch"],
+      [spectator, "watch"],
+    ] as const) {
+      viewer.send(
+        encodeControlRecord({
+          type: MediaRecordType.SUBSCRIBE,
+          stream: 0,
+          body: { requestId: mode, target, mode, maxLongSide: 2560, viewLongSide: 2560 },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(viewer.received.some((record) => record.type === MediaRecordType.OPEN)).toBe(true),
+      );
+    }
+    const stream = h.starts[0]!.stream;
+    const rate = () => h.sent(MediaRecordType.RATE).at(-1);
+    expect(rate()).toMatchObject({ maxBitrateBps: 2_500_000 });
+    h.ingest(frame(stream, 1, 1, { key: true }));
+    h.advance(5);
+    for (const viewer of [desktop, phone, driverWatch, spectator]) {
+      viewer.send(encodeAckRecord(stream, 1, 1));
+    }
+
+    h.advance(2_000);
+    h.hub.markViewerInput(userA, target.sessionId, target.surfaceId);
+    expect(rate()).toMatchObject({ maxBitrateBps: 2_500_000 });
+    phone.send(
+      encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
+    );
+    expect(rate()).toMatchObject({ maxBitrateBps: 6_000_000 });
+    h.advance(11_000);
+    h.hub.sweep();
+    expect(rate()).toMatchObject({ maxBitrateBps: 6_000_000 });
+
+    desktop.send(
+      encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
+    );
+    expect(rate()).toMatchObject({ maxBitrateBps: 6_000_000 });
+    driverWatch.close();
+    expect(rate()).toMatchObject({ maxBitrateBps: 2_500_000 });
+    desktop.close();
+    phone.close();
+    spectator.close();
+  });
+
+  it("holds browser resolution through a bitrate dip and coalesces small recovery steps", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    h.advance(30);
+    viewer.pong();
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "control",
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_rate" },
+          mode: "control",
+          maxLongSide: 2560,
+          viewLongSide: 2560,
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(h.starts).toHaveLength(1));
+    const stream = h.starts[0]!.stream;
+    h.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.CONFIG,
+        stream,
+        body: {
+          epoch: 1,
+          codec: MediaCodec.H264_ANNEX_B,
+          viewportWidth: 2560,
+          viewportHeight: 1600,
+          captureWidth: 2560,
+          captureHeight: 1600,
+          deviceScaleFactor: 1,
+          geometryRevision: 1,
+        },
+      }),
+    );
+    const deliver = (sequence: number, delay: number, bytes = 6) => {
+      h.ingest(frame(stream, 1, sequence, { key: sequence === 1, bytes }));
+      h.advance(delay);
+      viewer.send(encodeAckRecord(stream, 1, sequence));
+    };
+    const view = (maxLongSide: number) =>
+      viewer.send(encodeRateRecord({ stream, maxBitrateBps: 0, maxFps: 0, maxLongSide }));
+    const rate = () => h.sent(MediaRecordType.RATE).at(-1);
+    deliver(1, 30);
+    // A 450 ms ACK on a 52,942-byte wire frame yields an 800 kbps cap.
+    for (let sequence = 2; sequence <= 3; sequence += 1) {
+      h.advance(10);
+      deliver(sequence, 450, 52_902);
+    }
+    expect(rate()).toMatchObject({ maxBitrateBps: 800_012, maxLongSide: 2560 });
+    h.advance(2_999);
+    h.hub.sweep();
+    expect(rate()).toMatchObject({ maxLongSide: 2560 });
+    h.advance(1);
+    h.hub.sweep();
+    expect(rate()).toMatchObject({ maxLongSide: 1600 });
+
+    deliver(4, 30);
+    h.advance(470);
+    deliver(5, 30);
+    expect(rate()).toMatchObject({ maxBitrateBps: 1_000_015, maxLongSide: 1600 });
+    h.advance(400);
+    h.hub.sweep();
+    expect(rate()).toMatchObject({ maxLongSide: 1600 });
+
+    view(1728);
+    h.advance(399);
+    h.hub.sweep();
+    expect(rate()).toMatchObject({ maxLongSide: 1600 });
+    h.advance(1);
+    h.hub.sweep();
+    expect(rate()).toMatchObject({ maxLongSide: 1728 });
+
+    view(2560);
+    h.advance(2_000);
+    deliver(6, 30, 20_000);
+    h.advance(20);
+    deliver(7, 30, 20_000);
+    h.advance(400);
+    h.hub.sweep();
+    expect(rate()).toMatchObject({ maxLongSide: 2560 });
+    viewer.close();
+  });
+
+  it("keeps display profile bounds and leaves frame cadence to the display producer", async () => {
+    const h = await nativeHarness();
+    const viewer = controlledViewer(h.hub);
+    viewer.pong();
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "display",
+          target: {
+            kind: "display",
+            source: { kind: "owner-view", viewId: "view-1", generation: 1 },
+          },
+          mode: "watch",
+          maxLongSide: 3840,
+          viewLongSide: 3840,
+        },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(h.startProducer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxLongSide: displayMaxMaxLongSide,
+          maxFps: 60,
+        }),
+      ),
+    );
+    const opened = viewer.received.find((record) => record.type === MediaRecordType.OPEN)!;
+    viewer.send(
+      encodeRateRecord({ stream: opened.stream, maxBitrateBps: 0, maxFps: 0, maxLongSide: 256 }),
+    );
+    h.advance(400);
+    h.hub.sweep();
+    expect(h.outbound.findLast((record) => record.type === MediaRecordType.RATE)).toMatchObject({
+      maxLongSide: displayMinMaxLongSide,
+      maxFps: 0,
+    });
+    viewer.close();
   });
 
   it("keeps a sleeping tab asleep, forwards a viewer's KEYREQ once, and restarts cleanly on wake", async () => {
