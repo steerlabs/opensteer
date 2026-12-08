@@ -10,6 +10,7 @@ import {
   passwordSignInAccountList,
   passwordSignInAllowRemembers,
   passwordSignInExpiry,
+  passwordSignInAddLogin,
   passwordSignInNoAccount,
   passwordSignInNoAccountMatch,
   passwordSignInOtherAccounts,
@@ -123,7 +124,12 @@ describe("sign-in consent copy", () => {
     expect(passwordSignInPrivacy("https://github.com")).toBe(
       "Opensteer fills your saved login on github.com, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.",
     );
-    expect(passwordSignInNoAccount("https://github.com")).toBe("No saved password for github.com.");
+    expect(passwordSignInNoAccount("https://github.com", "Studio Mac")).toBe(
+      "Nothing saved for github.com on Studio Mac.",
+    );
+    expect(passwordSignInAddLogin("https://github.com", "this Mac")).toBe(
+      "Add a login for github.com in Passwords on this Mac, then ask the agent again.",
+    );
     expect(passwordSignInAllowRemembers("alex@company.example")).toBe(
       "Allow lets your agents sign in as alex@company.example from now on.",
     );

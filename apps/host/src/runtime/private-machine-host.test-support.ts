@@ -113,6 +113,7 @@ export async function startPrivateMachineHost(
     | "runCapabilityLifetimeSeconds"
     | "runCapabilityNow"
     | "temporaryComputerGraceMs"
+    | "agentOperationHoldMs"
   > & {
     readonly remoteAccess?: boolean;
     readonly deploymentName?: string;

@@ -3,11 +3,16 @@ import { localSession } from "./use-action.js";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockPasswordSignInRequest, MockHostClient } from "@opensteer/client/mock";
+import {
+  mockCardUseRequest,
+  mockPasswordSignInRequest,
+  MockHostClient,
+} from "@opensteer/client/mock";
 import { createId } from "@opensteer/core";
 import type { RequestView } from "@opensteer/client/host";
 import type { PasswordSignInCard } from "@opensteer/protocol";
 import { ShellContext } from "./app-shell.js";
+import { CardUseRequestBody } from "./thread-card-use-action.js";
 import { PasswordSignInRequestBody } from "./thread-password-sign-in-action.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -48,7 +53,12 @@ async function mount(
   document.body.append(page);
   const root = createRoot(page);
   roots.push(root);
-  const body = <PasswordSignInRequestBody client={client} disabled={false} request={request} />;
+  const body =
+    request.payload.kind === "browser.password-sign-in" && request.payload.credential === "card" ? (
+      <CardUseRequestBody client={client} disabled={false} request={request} />
+    ) : (
+      <PasswordSignInRequestBody client={client} disabled={false} request={request} />
+    );
   await act(async () =>
     root.render(
       here === undefined ? (
@@ -76,6 +86,93 @@ describe("Which Mac's saved password a sign-in uses", () => {
     expect(
       (await mount(undefined, request, request.payload.runnerId)).page.textContent,
     ).not.toContain(words);
+  });
+});
+
+/*
+ * A connected agent's sign-in asks the person whether or not the Mac has anything saved, so the
+ * agent cannot tell which. With nothing saved, the card says so plainly and offers only Not now.
+ */
+describe("Nothing saved on the Mac", () => {
+  const forAgent = (request: RequestView): RequestView => ({
+    ...request,
+    reviewedRevision: "12",
+    originatingAgentSessionId: createId("agentSession"),
+  });
+  const buttons = (page: HTMLElement) =>
+    [...page.querySelectorAll("button")].map((found) => found.textContent?.trim());
+
+  it.each([
+    [
+      "login",
+      forAgent(mockPasswordSignInRequest()),
+      { stage: "approval", accounts: [], permissionVersion: 6 } as PasswordSignInCard,
+      (mac: string) => [
+        `Nothing saved for github.com on ${mac}.`,
+        `Add a login for github.com in Passwords on ${mac}, then ask the agent again.`,
+      ],
+    ],
+    [
+      "card",
+      forAgent(mockCardUseRequest()),
+      { stage: "card-approval", cards: [], permissionVersion: 7 } as PasswordSignInCard,
+      (mac: string) => [
+        `No saved card on ${mac}.`,
+        `Add a card in Passwords on ${mac}, then ask the agent again.`,
+      ],
+    ],
+  ] as const)(
+    "says there is no saved %s on that Mac and offers only Not now",
+    async (_kind, request, card, words) => {
+      if (request.payload.kind !== "browser.password-sign-in") throw new Error("Expected sign-in");
+      const { computerName, runnerId } = request.payload;
+      const elsewhere = await mount(card, request);
+      for (const line of words(computerName)) expect(elsewhere.page.textContent).toContain(line);
+      expect(elsewhere.page.textContent).not.toContain(`Saved on ${computerName}`);
+      expect(elsewhere.page.textContent).not.toContain("Opensteer fills your saved");
+      expect(buttons(elsewhere.page)).toEqual(["Not now"]);
+      await act(async () => button(elsewhere.page, "Not now").click());
+      expect(elsewhere.dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "browser.password-sign-in.respond",
+          decision: { kind: "decline" },
+        }),
+      );
+      const here = await mount(card, request, runnerId);
+      for (const line of words("this Mac")) expect(here.page.textContent).toContain(line);
+    },
+  );
+
+  it.each([
+    [
+      "login",
+      mockPasswordSignInRequest(),
+      { stage: "approval", accounts: [account], permissionVersion: 6 } as PasswordSignInCard,
+    ],
+    [
+      "card",
+      mockCardUseRequest(),
+      {
+        stage: "card-approval",
+        permissionVersion: 7,
+        cards: [
+          {
+            id: "00000000-0000-4000-8000-000000000002",
+            revision: 1,
+            brand: "Visa",
+            lastFour: "4242",
+            label: null,
+            expiryMonth: 1,
+            expiryYear: 2030,
+          },
+        ],
+      } as PasswordSignInCard,
+    ],
+  ] as const)("offers Allow beside Not now when a %s is saved", async (_kind, request, card) => {
+    const h = await mount(card, forAgent(request));
+    expect(buttons(h.page)).toEqual(["Not now", "Allow"]);
+    expect(h.page.textContent).not.toContain("Nothing saved");
+    expect(h.page.textContent).not.toContain("No saved card");
   });
 });
 

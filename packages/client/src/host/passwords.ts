@@ -36,8 +36,15 @@ export function passwordSignInConsent(site: string, account: string): string {
   return `Let your agents sign in to ${browserSiteLabel(site)} as ${account}. ${passwordSignInPrivacy(site)}`;
 }
 
-export function passwordSignInNoAccount(site: string): string {
-  return `No saved password for ${browserSiteLabel(site)}.`;
+/**
+ * A connected agent's sign-in asks the person even when the Mac has nothing saved for the site,
+ * so the agent cannot tell which: the card says so, and offers only Not now.
+ */
+export function passwordSignInNoAccount(site: string, mac: string): string {
+  return `Nothing saved for ${browserSiteLabel(site)} on ${mac}.`;
+}
+export function passwordSignInAddLogin(site: string, mac: string): string {
+  return `Add a login for ${browserSiteLabel(site)} in Passwords on ${mac}, then ask the agent again.`;
 }
 
 /** A saved login the card offers for a site, as the broker sends it: never its password. */

@@ -280,3 +280,53 @@ it("ends card references on cancellation", async () => {
   expect(await f.fill()).toBe("expired");
   expect(f.broker.cancel).toHaveBeenCalledWith(f.id);
 });
+
+it("asks the person even with no card saved", async () => {
+  const events: PasswordSignInAuthorityEvent[] = [];
+  const broker = {
+    protocolVersion: 10,
+    probe: vi.fn(),
+    request: vi.fn(),
+    approve: vi.fn(),
+    release: vi.fn(),
+    cancel: vi.fn(async () => {}),
+    commit: vi.fn(async () => ({ committed: true })),
+    cardProbe: vi.fn(async () => ({ cards: "no-card" as const })),
+    cardRequest: vi.fn(async () => ({
+      decision: { decision: "approve" as const, cards: [] },
+      lifetime: new AbortController().signal,
+    })),
+    cardApprove: vi.fn(),
+    cardRelease: vi.fn(),
+  } satisfies PasswordsBrokerSession & PasswordsBrokerCardSession;
+  const authority = new PasswordsLoginAuthority({ broker, ownOrigins: () => [] });
+  cleanups.push(() => authority.close());
+  const operationId = randomUUID();
+  const emit = (event: PasswordSignInAuthorityEvent) => events.push(event);
+  await authority.control(
+    {
+      type: "login.authorize",
+      deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000003"),
+      credential: "card",
+      operationId,
+      cardRef: `crd_${"b".repeat(32)}`,
+      site: "https://merchant.test",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      requester: {
+        deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000003"),
+        deploymentName: "Personal",
+        threadTitle: "Checkout",
+        reason: "Pay",
+      },
+    },
+    emit,
+  );
+  await vi.waitFor(() =>
+    expect(events).toContainEqual({ type: "login.needs", operationId, need: "approval" }),
+  );
+  expect(events.some((event) => event.type === "login.result")).toBe(false);
+  expect(await authority.control({ type: "login.get", operationId }, emit)).toEqual({
+    type: "login.get.result",
+    card: { stage: "card-approval", cards: [], permissionVersion: 7 },
+  });
+});

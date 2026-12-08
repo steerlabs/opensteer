@@ -12,6 +12,10 @@ Each Mac keeps its own saved logins and cards in its own Secure Enclave vault (t
 - **Swift strings:** Swift `String` values cannot be securely zeroed in memory; keep unlocked vault handles and password lifetimes minimal on one actor.
 - **PSL parity:** Swift deliberately refuses hosts where PSL wildcard rules and `tldts` differ; update compiled PSL and `tldts` together ([password-site-parity.test.ts](../packages/browser-profile/src/password-site-parity.test.ts)).
 
+## Asking the person
+
+A connected agent's `saved_login_request` and `card_request` always open a Request and ask the person, whether or not that Mac has a login or card saved for the site, so the agent cannot learn which: it gets the same pending result (with a real `requestId`), waits on the person the same way, and on Not now gets the same `declined_by_person`. With nothing saved, the person's card says so ("Nothing saved for amazon.com on Studio Mac." or "No saved card on Studio Mac.") with where to add one in Passwords on that Mac, and offers only Not now; Allow appears only when there is something to allow. Only the Mac knows the difference: the Home opens the Request before it asks the Mac (`login.authorize` with `alwaysAsk` for logins; every card use asks), and the Mac keeps an empty choice open instead of ending the sign-in. A Run's own sign-in still answers `no-saved-login` or `no-saved-card` at once, so it can offer to add one (see [known limits](known-limits.md)).
+
 ## Filling a field
 
 Browser fills bind the focused element before broker release and never retry an unknown outcome (open shadow roots work; `contenteditable` and closed shadow roots do not). Logins require a committed HTTPS origin on the approved site (including out-of-process frames); cards may fill a cross-origin embedded HTTPS payment frame while the top-level merchant remains approved. Desktop main rechecks authority, focus, and origin before dispatch, and the main-world setter rechecks element identity.

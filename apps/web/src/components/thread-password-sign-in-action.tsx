@@ -14,6 +14,7 @@ import {
   mutationIdempotencyKey,
   passwordSignInAccountFilterLabel,
   passwordSignInAccountList,
+  passwordSignInAddLogin,
   passwordSignInAllowRemembers,
   passwordSignInExpiry,
   passwordSignInNoAccount,
@@ -94,6 +95,15 @@ export function VaultMac({
   );
 }
 
+/** The Mac whose saved passwords a sign-in uses, as the person reads it from where they are. */
+export function useVaultMacName(payload: {
+  readonly computerName: string;
+  readonly runnerId: string;
+}): string {
+  const here = useOptionalShell()?.thisMachineId ?? null;
+  return payload.runnerId === here ? "this Mac" : payload.computerName;
+}
+
 export function PasswordSignInRequestBody({
   client,
   disabled,
@@ -119,6 +129,7 @@ export function PasswordSignInRequestBody({
   const [now, setNow] = useState(() => new Date());
   const { state } = signIn;
   const stage = state?.stage ?? null;
+  const mac = useVaultMacName(payload ?? { computerName: "", runnerId: "" });
 
   useEffect(() => {
     if (!pending) return;
@@ -227,6 +238,8 @@ export function PasswordSignInRequestBody({
   }
 
   const offer = !expired && state?.stage === "approval" && accounts.length > 0;
+  // Asked with nothing saved on the Mac: the card says so and offers only Not now.
+  const nothingSaved = state?.stage === "approval" && accounts.length === 0;
   const forward = offer && chosen !== null ? () => approve(!oneTime) : null;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -256,11 +269,11 @@ export function PasswordSignInRequestBody({
         <span className="eyebrow eyebrow--micro">{reasonLabel}</span>
         <span>{payload.reason}</span>
       </div>
-      <VaultMac payload={payload} />
+      {nothingSaved ? null : <VaultMac payload={payload} />}
       <div aria-live="polite" className="sign-in-card__state">
         {state === null ? null : state.stage === "approval" ? (
           accounts.length === 0 ? (
-            <p className="sign-in-card__lead">{passwordSignInNoAccount(payload.site)}</p>
+            <p className="sign-in-card__lead">{passwordSignInNoAccount(payload.site, mac)}</p>
           ) : accounts.length === 1 && chosen ? (
             <p className="sign-in-card__lead">
               Sign in as <strong className="sign-in-card__account">{chosen.username}</strong>
@@ -293,7 +306,9 @@ export function PasswordSignInRequestBody({
         <p>
           {chosen !== null
             ? passwordSignInConsent(payload.site, chosen.username)
-            : passwordSignInPrivacy(payload.site)}
+            : nothingSaved
+              ? passwordSignInAddLogin(payload.site, mac)
+              : passwordSignInPrivacy(payload.site)}
         </p>
         {!oneTime && offer && chosen !== null ? (
           <p>{passwordSignInAllowRemembers(chosen.username)}</p>
