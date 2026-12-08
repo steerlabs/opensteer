@@ -2348,6 +2348,28 @@ integration("IdentityService", () => {
     );
     expect(restarted.data.session.id).toBe(first.data.session.id);
     expect(restarted.headers.getSetCookie()).toEqual([]);
+    await expect(
+      database
+        .selectFrom("authSessions")
+        .select("signedInAt")
+        .where("id", "=", first.data.session.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ signedInAt: null });
+    // The Mac saw the person sign in to their account again: the session it holds, and only it,
+    // reads as signed in just now ("Confirm it's you" on a Mac without Touch ID).
+    const before = Date.now();
+    const reverified = await identity.claimLocalMachineOwner(
+      token,
+      new Headers({ cookie: cookieHeader(first.headers), origin }),
+      { present: true },
+    );
+    expect(reverified.data.session.id).toBe(first.data.session.id);
+    const { signedInAt } = await database
+      .selectFrom("authSessions")
+      .select("signedInAt")
+      .where("id", "=", first.data.session.id)
+      .executeTakeFirstOrThrow();
+    expect(signedInAt?.getTime()).toBeGreaterThanOrEqual(before - 1_000);
     await expect(database.selectFrom("authSessions").select("id").execute()).resolves.toEqual([
       { id: first.data.session.id },
     ]);

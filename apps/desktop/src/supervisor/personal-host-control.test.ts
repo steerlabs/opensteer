@@ -139,11 +139,20 @@ describe("NativePersonalHostControl bootstrap", () => {
 
     await expect(
       control.claimOwner(hostOrigin, manifest(), token, new AbortController().signal),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatch(/^ses_/u);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(`${hostOrigin}/v1/rpc/auth.setup.claim`);
     expect(requests[0]?.headers.get("origin")).toBe(hostOrigin);
     await expect(requests[0]?.json()).resolves.toEqual({ kind: "local-machine-owner", token });
+    // After the person signed in to their account again, the claim says so, and nothing else.
+    await control.claimOwner(hostOrigin, manifest(), token, new AbortController().signal, {
+      present: true,
+    });
+    await expect(requests[1]?.json()).resolves.toEqual({
+      kind: "local-machine-owner",
+      token,
+      present: true,
+    });
   });
 
   it("names the rejected session instead of hanging when the Host refuses bootstrap", async () => {

@@ -21,6 +21,7 @@ import {
   startFakeDesktop,
 } from "../computer-apps/computer-apps.test-support.js";
 import { failureMessage, pluginCall } from "../runtime/computer-apps.test-support.js";
+import { ownerSignedInMomentsAgo } from "../runtime/personal-machine.test-support.js";
 import {
   connectCallerMachine,
   configurePersonalRemoteAccess,
@@ -570,13 +571,16 @@ integration("MCP servers on a computer", () => {
       expect(await yours()).toEqual([]);
 
       // Allowing needs every secret, and only the ones its launch declares.
-      const answer = (id: string, secrets?: Record<string, string>) =>
-        dispatch("answer", {
+      // Allowing a server lets agents do more: the owner signed in moments before.
+      const answer = async (id: string, secrets?: Record<string, string>) => {
+        await ownerSignedInMomentsAgo(host);
+        return dispatch("answer", {
           decision: "allow",
           setupRequestId: id,
           ...(secrets ? { secrets } : {}),
           type: "integration.computer.setup.respond",
         });
+      };
       await expect(answer(asked.id)).rejects.toThrow("Enter Camera password.");
       await expect(answer(asked.id, { CAMERA_PASSWORD: "x", OTHER: "y" })).rejects.toThrow(
         "This server doesn't ask for OTHER.",

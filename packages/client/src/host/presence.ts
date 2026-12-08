@@ -27,9 +27,11 @@ export interface PresenceAsk {
 
 /**
  * A device's proof; `cancelled` when the person cancelled the prompt; `unavailable` when this
- * device cannot prompt at all (no device identity, no Touch ID and no password prompt).
+ * device cannot prompt at all (no device identity, no Touch ID and no password prompt);
+ * `signed-in-again` when the person signed in again instead (a Mac without Touch ID), so the
+ * Home reads this session as signed in moments ago and the command is sent once more as it was.
  */
-export type PresenceAnswer = PresenceProof | "cancelled" | "unavailable";
+export type PresenceAnswer = PresenceProof | "cancelled" | "unavailable" | "signed-in-again";
 export type PresenceProver = (ask: PresenceAsk) => Promise<PresenceAnswer>;
 
 /** The person cancelled the prompt: nothing happened, and nothing is shown as an error. */
@@ -174,7 +176,7 @@ export async function sendWithPresence<T>(input: {
   if (answer === "cancelled") throw new PresenceCancelledError();
   if (answer === "unavailable") throw signInAgainToContinue();
   try {
-    return await input.send(encodePresenceProof(answer));
+    return await input.send(answer === "signed-in-again" ? undefined : encodePresenceProof(answer));
   } catch (error) {
     if (isPresenceRequired(error)) throw signInAgainToContinue();
     throw error;

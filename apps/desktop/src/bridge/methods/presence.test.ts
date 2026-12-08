@@ -14,7 +14,7 @@ const input = {
 const proof = { issuedAt: "2026-12-07T10:00:00.000Z", signature: "s".repeat(86) };
 
 function setup(options: {
-  readonly answer?: "confirmed" | "cancelled" | "unavailable";
+  readonly answer?: "confirmed" | "cancelled" | "unavailable" | "signed-in-again";
   readonly canSign?: boolean;
 }) {
   const steps: string[] = [];
@@ -55,18 +55,30 @@ it("signs only after Touch ID, for the window's own session and exactly this com
   expect(await prove()).toEqual({ status: "proven", proof });
   expect(steps).toEqual(["signer", "prompt", "sign"]);
   expect(presenceSigner).toHaveBeenCalledWith(input.deploymentId, input.sessionId);
-  expect(presencePrompt).toHaveBeenCalledWith("remove Tim's iMac");
+  expect(presencePrompt).toHaveBeenCalledWith({
+    reason: "remove Tim's iMac",
+    deploymentId: input.deploymentId,
+    sessionId: input.sessionId,
+    canSign: true,
+  });
   expect(sign).toHaveBeenCalledWith({ command: input.command, inputDigest: input.inputDigest });
 });
 
-it("signs nothing when the person cancels, and never prompts a Mac that cannot sign", async () => {
+it("signs nothing when the person cancels, signs in again instead, or no key can sign", async () => {
   const cancelled = setup({ answer: "cancelled" });
   expect(await cancelled.prove()).toEqual({ status: "cancelled" });
   expect(cancelled.sign).not.toHaveBeenCalled();
-  const noTouchId = setup({ answer: "unavailable" });
-  expect(await noTouchId.prove()).toEqual({ status: "unavailable" });
-  expect(noTouchId.sign).not.toHaveBeenCalled();
+  const neither = setup({ answer: "unavailable" });
+  expect(await neither.prove()).toEqual({ status: "unavailable" });
+  expect(neither.sign).not.toHaveBeenCalled();
+  // A Mac without Touch ID: the person signed in again; the Home marked the session, not a key.
+  const signedInAgain = setup({ answer: "signed-in-again" });
+  expect(await signedInAgain.prove()).toEqual({ status: "signed-in-again" });
+  expect(signedInAgain.sign).not.toHaveBeenCalled();
+  // A window session no device key signs for is told so; Touch ID alone proves nothing.
   const notADevice = setup({ canSign: false });
   expect(await notADevice.prove()).toEqual({ status: "unavailable" });
-  expect(notADevice.presencePrompt).not.toHaveBeenCalled();
+  expect(notADevice.presencePrompt).toHaveBeenCalledWith(
+    expect.objectContaining({ canSign: false }),
+  );
 });

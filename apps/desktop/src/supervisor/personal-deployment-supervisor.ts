@@ -570,6 +570,30 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return this.#ownerClaim === capability && this.ownsHostSession(resolved);
   }
 
+  /**
+   * After the person signed in to their Opensteer account again on this Mac: the Home this app
+   * runs reads the window's owner session as signed in moments ago. True only when the session
+   * the Home kept is `sessionId` (the window's own); false when this app runs no ready Home for
+   * `deploymentId` or the Home answered with another session.
+   */
+  async markOwnerSessionPresent(deploymentId: string, sessionId: string): Promise<boolean> {
+    const capability = this.#ownerClaim;
+    if (
+      !capability ||
+      this.#status.state !== "ready" ||
+      capability.manifest.deploymentId !== deploymentId
+    )
+      return false;
+    const kept = await this.#host.claimOwner(
+      capability.origin,
+      capability.manifest,
+      capability.token,
+      AbortSignal.timeout(this.#startupTimeoutMs),
+      { present: true },
+    );
+    return kept === sessionId;
+  }
+
   subscribe(listener: StatusListener): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);

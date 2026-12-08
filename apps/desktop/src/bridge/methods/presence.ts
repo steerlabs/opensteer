@@ -10,8 +10,11 @@ import {
 } from "../context.js";
 
 /**
- * The person present for one command: this Mac's device key must be able to sign for the
- * window's own session first, then Touch ID, then main signs. The window never holds the key.
+ * The person present for one command: where this Mac's device key can sign for the window's own
+ * session, Touch ID, then main signs; on a Mac without Touch ID (or a window session no device
+ * key signs for), the person signs in to their account again and the Home marks that session
+ * present, so the window sends the command once more without a proof. The window never holds
+ * the key.
  */
 export const handleProvePresence =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
@@ -25,9 +28,14 @@ export const handleProvePresence =
     const sign = await context.options.runner
       .presenceSigner(input.deploymentId, input.sessionId)
       .catch(() => null);
-    if (!sign) return { status: "unavailable" };
-    const answer = await prompt(input.reason);
+    const answer = await prompt({
+      reason: input.reason,
+      deploymentId: input.deploymentId,
+      sessionId: input.sessionId,
+      canSign: sign !== null,
+    });
     if (answer !== "confirmed") return { status: answer };
+    if (!sign) return { status: "unavailable" };
     return DesktopPresenceProveResultSchema.parse({
       status: "proven",
       proof: await sign({ command: input.command, inputDigest: input.inputDigest }),

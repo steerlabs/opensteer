@@ -497,6 +497,36 @@ describe("NativeOAuthManager", () => {
     expect(fixture.exchanges).toHaveLength(2);
   });
 
+  it("confirms it's the person by a fresh sign-in to the same account, with ordinary scopes", async () => {
+    const fixture = await managerFixture();
+    await fixture.manager.initialize();
+    // No account signed in here: nothing to sign in to again.
+    await expect(fixture.manager.reverifyAccount()).resolves.toBe(false);
+    await fixture.manager.beginAccountSignIn();
+    const initial = new URL(fixture.opened[0]!);
+    await fixture.manager.handleCallback(
+      callbackUrl("account", initial.searchParams.get("state")!, "account-code"),
+    );
+
+    const confirmed = fixture.manager.reverifyAccount();
+    await vi.waitFor(() => expect(fixture.opened).toHaveLength(2));
+    const fresh = new URL(fixture.opened[1]!);
+    expect(fresh.searchParams.get("prompt")).toBe("login");
+    expect(fresh.searchParams.get("max_age")).toBe("0");
+    // Not the account-deletion scopes a "Verify it's you" for deleting asks for.
+    expect(fresh.searchParams.get("scope")).toBe(initial.searchParams.get("scope"));
+    await fixture.manager.handleCallback(
+      callbackUrl("account", fresh.searchParams.get("state")!, "account-reverify-code"),
+    );
+    await expect(confirmed).resolves.toBe(true);
+
+    // Replaced by another sign-in before it answered: not confirmed.
+    const replaced = fixture.manager.reverifyAccount();
+    await vi.waitFor(() => expect(fixture.opened).toHaveLength(3));
+    await fixture.manager.beginAccountReauthorization();
+    await expect(replaced).resolves.toBe(false);
+  });
+
   it("never publishes Host state while Account credentials authorize or refresh", async () => {
     const fixture = await managerFixture({ tokenLifetimeSeconds: 61 });
     await fixture.manager.initialize();

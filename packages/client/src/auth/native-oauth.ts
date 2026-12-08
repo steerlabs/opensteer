@@ -103,7 +103,11 @@ type NativeOAuthFlow =
        * The pinned subject is what the callback must return; the issuer is
        * already pinned by the flow's own `issuerOrigin`.
        */
-      readonly reauthorization: { readonly subject: ControlPlaneAccountId } | null;
+      readonly reauthorization: {
+        readonly subject: ControlPlaneAccountId;
+        /** For "Confirm it's you" (`reverifyAccount`): the account's ordinary scopes. */
+        readonly presence?: true;
+      } | null;
       readonly state: string;
       readonly verifier: string;
     }
@@ -195,6 +199,8 @@ export class NativeOAuthManager implements HostCredentialProvider {
   readonly #oauth: NativeOAuthIdentity;
   readonly #openExternal: (url: string, callback?: string) => Promise<void>;
   readonly #pending = new Map<string, NativeOAuthFlow>();
+  /** `reverifyAccount` waiters, by flow state: true once that fresh sign-in committed. */
+  readonly #reverifying = new Map<string, (committed: boolean) => void>();
   readonly #randomBytes: (size: number) => Uint8Array;
   readonly #refreshes = new Map<string, Promise<string | null>>();
   readonly #scheduleExpiry: (callback: () => void, delayMilliseconds: number) => () => void;
@@ -414,12 +420,42 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   /**
+   * "Confirm it's you" where this computer cannot prompt (a Mac without Touch ID): the person
+   * signs in to the same Opensteer account again in the system browser (`prompt=login`,
+   * `max_age=0`, its `auth_time` checked), with the account's ordinary scopes. Resolves true once
+   * that fresh sign-in committed; false when it ended any other way (failed, replaced by another
+   * sign-in, expired) or no account is signed in here.
+   */
+  async reverifyAccount(): Promise<boolean> {
+    await this.#ensureStorageReady();
+    const session = this.#accountSession;
+    if (this.#accountOrigin === null || !session) return false;
+    let committed: Promise<boolean> = Promise.resolve(false);
+    await this.#beginAccountAuthorization(
+      { subject: session.credential.subject, presence: true },
+      undefined,
+      (state) => {
+        committed = new Promise((resolve) => this.#reverifying.set(state, resolve));
+      },
+    );
+    return committed;
+  }
+
+  #settleReverify(state: string, committed: boolean): void {
+    const settle = this.#reverifying.get(state);
+    this.#reverifying.delete(state);
+    settle?.(committed);
+  }
+
+  /**
    * Opens a browser flow. Only the flow fence advances here: the live Account
    * session keeps working until a callback actually commits a new identity.
    */
   async #beginAccountAuthorization(
-    reauthorization: { readonly subject: ControlPlaneAccountId } | null,
+    reauthorization: Extract<NativeOAuthFlow, { readonly kind: "account" }>["reauthorization"],
     loginHint?: AccountSignInProvider,
+    /** Told the flow's state before the browser opens, so its answer cannot arrive first. */
+    started?: (state: string) => void,
   ): Promise<DesktopAccountAuthState> {
     await this.#beforeAccountChange();
     await this.#ensureStorageReady();
@@ -440,6 +476,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       state: this.#newState(),
       verifier: this.#randomValue(64),
     };
+    started?.(flow.state);
     await this.#begin(
       flow,
       accountEndpoints(this.#accountOrigin),
@@ -598,6 +635,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     if (!flow || flow.callback !== callback.callback) return true;
     this.#pending.delete(callback.state); // Consume before any network work: codes are single-use.
     this.#clearFlowExpiry(callback.state);
+    let committedAccount = false;
     let uncommittedCredential:
       | {
           readonly endpoints: OAuthEndpoints;
@@ -692,6 +730,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
           uncommittedCredential = undefined;
         } else {
           uncommittedCredential = undefined;
+          committedAccount = true;
           if (
             previousCredential &&
             previousCredential.issuerOrigin === flow.issuerOrigin &&
@@ -769,8 +808,11 @@ export class NativeOAuthManager implements HostCredentialProvider {
         } else this.#hostDetails.set(hostAttachmentKey(flow.connection), detail);
       }
     }
-    if (flow.kind === "account") await this.#emitAccount();
-    else this.#emitHost(flow.connection);
+    if (flow.kind === "account") {
+      // Committed only if this flow's sign-in is now the account's session.
+      this.#settleReverify(callback.state, committedAccount);
+      await this.#emitAccount();
+    } else this.#emitHost(flow.connection);
     return true;
   }
 
@@ -1285,6 +1327,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#hostControllers.clear();
     for (const cancel of this.#flowExpiries.values()) cancel();
     this.#flowExpiries.clear();
+    for (const state of [...this.#reverifying.keys()]) this.#settleReverify(state, false);
     this.#pending.clear();
     this.#refreshes.clear();
     this.#hostCredentials = [];
@@ -1309,6 +1352,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     } catch (error) {
       this.#clearFlowExpiry(flow.state);
       this.#pending.delete(flow.state);
+      this.#settleReverify(flow.state, false);
       const detail = publicError(error, "The system browser could not be opened.");
       if (this.#isFlowCurrent(flow)) {
         if (flow.kind === "account") this.#accountDetail = detail;
@@ -1701,6 +1745,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       if (!predicate(flow)) continue;
       this.#pending.delete(state);
       this.#clearFlowExpiry(state);
+      this.#settleReverify(state, false);
     }
   }
 
@@ -1711,6 +1756,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       if (flow.createdAt >= threshold) continue;
       this.#pending.delete(state);
       this.#clearFlowExpiry(state);
+      this.#settleReverify(state, false);
       if (flow.kind === "host") expired.push(flow);
     }
     for (const flow of expired) this.#expireHostFlow(flow);
@@ -1886,7 +1932,9 @@ function parseOAuthCallback(
 function accountAuthorizationScopes(
   flow: Extract<NativeOAuthFlow, { readonly kind: "account" }>,
 ): readonly string[] {
-  return flow.reauthorization ? opensteerAccountDeleteOAuthScopes : opensteerAccountOAuthScopes;
+  return flow.reauthorization && !flow.reauthorization.presence
+    ? opensteerAccountDeleteOAuthScopes
+    : opensteerAccountOAuthScopes;
 }
 
 function nativeCallbackIdentity(url: URL): string {
