@@ -1145,7 +1145,9 @@ export class ServerPart {
   /**
    * Starts the HTTP server on its placement's port. The computer refuses a port another socket
    * holds before it launches anything, so the generation moves to another port and starts again
-   * under the same attempt, up to `startPorts` ports.
+   * under the same attempt, up to `startPorts` ports. The attempt is checked before each move, so
+   * an attempt that is already over writes nothing; the last refused port is moved too, so the
+   * next start does not try it again.
    */
   async #startHttp(server: ServerGeneration, attempt: ServerAttempt, signal?: AbortSignal) {
     const { tunnels, store } = this.#options;
@@ -1165,12 +1167,12 @@ export class ServerPart {
       } catch (error) {
         if (!(error instanceof PluginTunnelError))
           throw unknown("The computer did not confirm the plugin server started.");
-        if (!error.portInUse || tried === startPorts) throw error;
+        if (!error.portInUse) throw error;
+        await this.#validateHandoff(attempt);
         const port = await store.movePort(server.pluginId, server.generation);
-        if (port === null) throw error;
+        if (port === null || tried === startPorts) throw error;
         server = { ...server, port };
       }
-      await this.#validateHandoff(attempt);
       wire = await this.#spec(server);
     }
   }
