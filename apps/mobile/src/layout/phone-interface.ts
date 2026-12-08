@@ -2,9 +2,9 @@ import { classifyClientFailure } from "@opensteer/client/connections";
 import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import { callPluginTool } from "@opensteer/client/plugins";
 import {
-  PhoneLayoutRowsSchema,
   phoneScreensAppId,
   readPhoneLayout,
+  readPhoneLayoutRows,
   type PhoneLayout,
   type PhoneLayoutRows,
   type PhoneLayoutSection,
@@ -76,7 +76,7 @@ export function usePhoneInterface(hostClient: HostClient | null) {
 }
 
 /** How long a section's tool may take before the section says it could not load. */
-const sectionTimeoutMs = 15_000;
+export const sectionTimeoutMs = 15_000;
 
 /**
  * A section's answer: its rows, or why it has none, in the words its quiet line says. A Home
@@ -95,8 +95,9 @@ export const sectionLines = {
 
 /**
  * A section's rows: its tool, called as a read for the person on this Home each time. Rows are
- * the plugin's data, so anything but rows this phone reads is the section's failure, never a
- * guess at what was meant. An `unknown` answer is shown as one too; the next read asks again. A
+ * the plugin's data: a row this phone does not read is left out, and an answer with no rows list
+ * is the section's failure, never a guess at what was meant. A tool that takes longer than
+ * `sectionTimeoutMs`, and an `unknown` answer, are failures too; the next read asks again. A
  * plugin that is Off or removed is no failure: its line says which.
  */
 export async function readSectionRows(
@@ -105,23 +106,40 @@ export async function readSectionRows(
   signal: AbortSignal,
 ): Promise<SectionRows> {
   let result;
+  // A tool that never answers ends here, whether or not the call heeds its signal.
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () => timeout.abort(new Error("The section's tool timed out")),
+    sectionTimeoutMs,
+  );
+  const timedOut = new Promise<never>((_, reject) =>
+    timeout.signal.addEventListener("abort", () => reject(timeout.signal.reason as Error), {
+      once: true,
+    }),
+  );
   try {
-    ({ result } = await callPluginTool(
-      hostClient,
-      {
-        pluginId: section.rows.plugin,
-        tool: section.rows.tool,
-        input: {},
-        idempotencyKey: mutationIdempotencyKey(`phone-layout-${section.id}`),
-        readOnly: true,
-      },
-      AbortSignal.any([signal, AbortSignal.timeout(sectionTimeoutMs)]),
-    ));
+    ({ result } = await Promise.race([
+      callPluginTool(
+        hostClient,
+        {
+          pluginId: section.rows.plugin,
+          tool: section.rows.tool,
+          input: {},
+          idempotencyKey: mutationIdempotencyKey(`phone-layout-${section.id}`),
+          readOnly: true,
+        },
+        AbortSignal.any([signal, timeout.signal]),
+      ),
+      timedOut,
+    ]));
   } catch (error) {
+    if (timeout.signal.aborted) return { unavailable: sectionLines.failed };
     const failure = classifyClientFailure(error);
     if (failure.kind === "rejection" && failure.code === "not_found")
       return { unavailable: sectionLines.gone };
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
   if (result.status !== "completed")
     return {
@@ -132,6 +150,5 @@ export async function readSectionRows(
             ? sectionLines.notRead
             : sectionLines.failed,
     };
-  const rows = PhoneLayoutRowsSchema.safeParse(result.value);
-  return rows.success ? rows.data : { unavailable: sectionLines.invalid };
+  return readPhoneLayoutRows(result.value) ?? { unavailable: sectionLines.invalid };
 }

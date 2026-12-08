@@ -13,19 +13,26 @@ import { readSectionRows, type SectionRows } from "../layout/phone-interface.js"
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 
-/** How often a shown section reads its tool again while the sidebar is in view. */
-export const sectionRefreshMs = 60_000;
+/** How old a section's last read may be when the sidebar comes into view before it reads again. */
+export const sectionStaleMs = 30_000;
 
 interface SectionRead {
   readonly section: PhoneLayoutSection;
   readonly read: ClientRead<SectionRows>;
+  /** When the section's tool was last called, if it has been on this Home's client. */
+  readonly readAt: () => number | undefined;
 }
+
+/** When each section's tool was last called, by read key, for each Home's client. */
+const readTimes = new WeakMap<HostClient, Map<string, number>>();
 
 /**
  * The active layout's sections, each read through this Home's client. A section reads its tool
  * once, then whenever its plugin says its data changed (and after a reconnect, when a notice may
- * have been missed), on a pull, and every minute while the sidebar is in view. A section keeps
- * its last rows while it reads again. With no layout there is nothing to read or draw.
+ * have been missed), on a pull, and when the sidebar comes into view with rows older than
+ * `sectionStaleMs`. Nothing reads on a timer, so a Home that sleeps when idle stays asleep. A
+ * section keeps its last rows while it reads again. With no layout there is nothing to read or
+ * draw.
  */
 export function useLayoutSections(
   hostClient: HostClient | null,
@@ -37,24 +44,36 @@ export function useLayoutSections(
   const sections = useMemo(() => {
     if (hostClient === null || shape === null) return null;
     const sidebar = JSON.parse(shape) as PhoneLayout["sidebar"];
-    return sidebar.map((section): SectionRead => ({
-      section,
-      read: createClientRead(hostClient, {
-        key: `phone-layout:${section.id}:${section.rows.plugin}:${section.rows.tool}`,
-        label: section.title,
-        remember: "across-mounts",
-        read: (signal) => readSectionRows(hostClient, section, signal),
-        subscribeInvalidation: (invalidate) =>
-          onPluginData(hostClient, section.rows.plugin, invalidate),
-      }),
-    }));
+    let times = readTimes.get(hostClient);
+    if (!times) readTimes.set(hostClient, (times = new Map()));
+    const calls = times;
+    return sidebar.map((section): SectionRead => {
+      const key = `phone-layout:${section.id}:${section.rows.plugin}:${section.rows.tool}`;
+      return {
+        section,
+        read: createClientRead(hostClient, {
+          key,
+          label: section.title,
+          remember: "across-mounts",
+          read: (signal) => {
+            calls.set(key, Date.now());
+            return readSectionRows(hostClient, section, signal);
+          },
+          subscribeInvalidation: (invalidate) =>
+            onPluginData(hostClient, section.rows.plugin, invalidate),
+        }),
+        readAt: () => calls.get(key),
+      };
+    });
   }, [hostClient, shape]);
   useEffect(() => {
     if (!visible || sections === null) return;
-    const timer = setInterval(() => {
-      for (const { read } of sections) read.invalidate();
-    }, sectionRefreshMs);
-    return () => clearInterval(timer);
+    const now = Date.now();
+    for (const { read, readAt } of sections) {
+      const at = readAt();
+      // A section never read is reading now, as it is drawn.
+      if (at !== undefined && now - at >= sectionStaleMs) read.invalidate();
+    }
   }, [sections, visible]);
   const refresh = useCallback(async () => {
     await Promise.all((sections ?? []).map(({ read }) => read.refresh()));

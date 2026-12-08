@@ -116,6 +116,26 @@ export const PhoneLayoutRowsSchema = z.object({
 });
 export type PhoneLayoutRows = z.infer<typeof PhoneLayoutRowsSchema>;
 
+/**
+ * The rows a section draws from its tool's value: each row that reads as one, in order, up to
+ * `phoneLayoutRowsMax`, and the first of rows sharing an id. A row that does not read is left out,
+ * not the section: the section is unreadable (null) only when the value has no `rows` list.
+ */
+export function readPhoneLayoutRows(value: unknown): PhoneLayoutRows | null {
+  const answer = z.object({ rows: z.array(z.unknown()) }).safeParse(value);
+  if (!answer.success) return null;
+  const rows: PhoneLayoutRow[] = [];
+  const ids = new Set<string>();
+  for (const candidate of answer.data.rows) {
+    if (rows.length === phoneLayoutRowsMax) break;
+    const row = PhoneLayoutRowSchema.safeParse(candidate);
+    if (!row.success || ids.has(row.data.id)) continue;
+    ids.add(row.data.id);
+    rows.push(row.data);
+  }
+  return { rows };
+}
+
 /** A layout the phone draws, or why it does not: a version this tree does not read. */
 export function readPhoneLayout(
   envelope: PhoneLayoutEnvelope,

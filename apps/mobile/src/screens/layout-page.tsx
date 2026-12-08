@@ -11,6 +11,7 @@ import { StyleSheet, View } from "react-native";
 import { AppFrame, type AppTabFrame } from "../thread/app-frame.js";
 import { useAppUiActionHandler } from "../thread/app-ui-actions.js";
 import { ConversationLinksProvider } from "../thread/conversation-links.js";
+import { layoutPageTarget } from "../layout/layout-navigation.js";
 import { usePhoneInterface } from "../layout/phone-interface.js";
 import { color } from "../theme.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -50,8 +51,9 @@ function LayoutPage(props: LayoutPageParams & { readonly host: HostClient }): Re
   const navigation = useNavigation();
   const standard = useAppUiActionHandler(deploymentId, host);
   const phone = usePhoneInterface(host);
-  // Only the interface's own screens open its other screens.
-  const screens = phone.data?.kind === "layout" ? phone.data.screens : null;
+  // Only the interface's own screens open its other screens; unread, nothing opens at a page id.
+  const screens =
+    phone.data === null ? undefined : phone.data.kind === "layout" ? phone.data.screens : null;
   const onUiAction = useCallback(
     (action: AppUiAction) => {
       if (!navigation.isFocused()) return;
@@ -71,16 +73,9 @@ function LayoutPage(props: LayoutPageParams & { readonly host: HostClient }): Re
             : StackActions.replace("LayoutPage", params),
         );
       };
-      if (target && "screen" in target) {
-        if (screens !== null && screens === pluginId)
-          open({ pluginId: screens, path: target.screen });
-        return;
-      }
-      if (target && "appId" in target && target.path !== undefined) {
-        open({ pluginId: target.appId, path: target.path });
-        return;
-      }
-      standard(action);
+      const next = target ? layoutPageTarget(target, { pluginId, screens }) : "standard";
+      if (next === "standard") standard(action);
+      else if (next !== null) open(next);
     },
     [deploymentId, navigation, pluginId, screens, standard, title],
   );

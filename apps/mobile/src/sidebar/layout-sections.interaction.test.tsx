@@ -53,8 +53,9 @@ vi.mock("../ui/primitives.js", () => ({
   StatusDot: () => null,
 }));
 
-const { LayoutSections, useLayoutSections } = await import("./layout-sections.js");
-const { sectionLines, usePhoneInterface } = await import("../layout/phone-interface.js");
+const { LayoutSections, sectionStaleMs, useLayoutSections } = await import("./layout-sections.js");
+const { sectionLines, sectionTimeoutMs, usePhoneInterface } =
+  await import("../layout/phone-interface.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -211,17 +212,30 @@ describe("a phone interface's sidebar sections", () => {
               title: "Writes",
               rows: { plugin: mockElsewherePluginId, tool: "archiveThread" },
             },
+            {
+              id: "some",
+              title: "Some",
+              rows: { plugin: mockElsewherePluginId, tool: "someRows" },
+            },
           ],
         }),
     );
     const call = host.rpc["plugins.call"];
+    const values: Record<string, unknown> = {
+      // No rows list at all: the section can't be read.
+      nope: { items: [{ id: "a", title: "A" }] },
+      // One row that reads among ones that don't, and a repeat of its id.
+      someRows: {
+        rows: [{ id: 1 }, { id: "kept", title: "Kept" }, { id: "kept", title: "Again" }, "row"],
+      },
+    };
     Object.defineProperty(host.rpc, "plugins.call", {
       value: async (...args: Parameters<typeof call>) => {
         const [input] = args;
-        if (input.tool !== "nope") return call(...args);
+        if (!(input.tool in values)) return call(...args);
         return {
           ok: true,
-          data: { version: 1, result: { status: "completed", value: { rows: [{ id: 1 }] } } },
+          data: { version: 1, result: { status: "completed", value: values[input.tool] } },
         };
       },
       configurable: true,
@@ -229,7 +243,75 @@ describe("a phone interface's sidebar sections", () => {
     const { container } = await sidebar(host);
     await vi.waitFor(() => expect(container.textContent).toContain(sectionLines.invalid));
     expect(container.textContent).toContain(sectionLines.notRead);
-    expect(titles(container)).toEqual(mockElsewhereRows().rows.map(({ title }) => title));
+    await vi.waitFor(() =>
+      expect(titles(container)).toEqual([
+        ...mockElsewhereRows().rows.map(({ title }) => title),
+        "Kept",
+      ]),
+    );
+    expect(container.textContent?.match(/can’t show/gu)).toHaveLength(1);
+  });
+
+  it("reads a section on show only when its rows are older than half a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const host = await home();
+      const calls = counting(host);
+      const { container, draw } = await sidebar(host);
+      await vi.waitFor(() => expect(titles(container)).toHaveLength(3));
+      await vi.waitFor(() => expect(calls.count).toBe(1));
+      // Shown again soon after: the rows are fresh, so nothing reads.
+      await draw(host, false);
+      vi.setSystemTime(Date.now() + sectionStaleMs - 1_000);
+      await draw(host, true);
+      await act(async () => undefined);
+      expect(calls.count).toBe(1);
+      // Shown once they are stale: one read, keeping the rows meanwhile.
+      await draw(host, false);
+      vi.setSystemTime(Date.now() + 2_000);
+      await draw(host, true);
+      expect(titles(container)).toHaveLength(3);
+      await vi.waitFor(() => expect(calls.count).toBe(2));
+      // Staying in view reads nothing on a timer.
+      vi.setSystemTime(Date.now() + 10 * sectionStaleMs);
+      await act(async () => undefined);
+      expect(calls.count).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says a section failed when its tool never answers, and reads it again on the next notice", async () => {
+    const host = await home();
+    const call = host.rpc["plugins.call"];
+    let hang = true;
+    Object.defineProperty(host.rpc, "plugins.call", {
+      // Never answers, and doesn't heed the signal either.
+      value: (...args: Parameters<typeof call>) =>
+        hang ? new Promise<never>(() => undefined) : call(...args),
+      configurable: true,
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { container } = await sidebar(host);
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(sectionTimeoutMs - 1);
+      });
+      expect(container.textContent).not.toContain(sectionLines.failed);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(container.textContent).toContain(sectionLines.failed);
+      hang = false;
+      act(() => host.pluginsChanged({ dataPluginIds: [mockElsewherePluginId] }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(titles(container)).toHaveLength(3));
+    expect(container.textContent).not.toContain(sectionLines.failed);
   });
 
   it("says a plugin is Off, or gone, rather than that its section failed", async () => {
