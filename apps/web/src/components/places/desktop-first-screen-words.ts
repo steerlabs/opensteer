@@ -12,7 +12,7 @@ export const desktopFirstScreenWords = Object.freeze({
   /** The title when this Mac's keychain refuses Opensteer. */
   keychainTitle: "Opensteer can’t use this Mac’s keychain",
   /** The button only the welcome of a build without an account shows. */
-  addByAddress: "Add a Home by address",
+  addByAddress: "Add an Opensteer by address",
   /** The screen signing in leads to, for an account with no Opensteer: its main computer. */
   whereTitle: "Which computer should run Opensteer?",
   /** Its choice to set Opensteer up on this Mac. */

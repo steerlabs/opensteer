@@ -79,10 +79,7 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
             key: "computer",
             kind: "button" as const,
             label: `Through ${computer.name}`,
-            detail:
-              computer.status === "online"
-                ? "Its server runs there"
-                : `Waiting for ${computer.name}`,
+            detail: computer.status === "online" ? "Online" : `Waiting for ${computer.name}`,
             opens: true,
             onPress: () =>
               navigation.navigate("SettingsDeviceDetail", { deploymentId, machineId: computer.id }),

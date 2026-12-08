@@ -344,7 +344,7 @@ export function assertDeviceSessionAllowed(
   if (membership?.state === "removed" || membership?.state === "leaving")
     throw new Error("This Mac was removed. Choose Connect again to reconnect.");
   if (membership?.sessionState === "confirming")
-    throw new Error("Waiting for the Runner to confirm this Mac is still a device.");
+    throw new Error("Waiting for this Mac to confirm it’s still a device.");
   if (membership?.sessionState === "sign-in-again")
     throw new Error("Sign in again to this Deployment.");
 }

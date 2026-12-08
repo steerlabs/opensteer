@@ -643,13 +643,13 @@ export function DesktopConnect({
   return (
     <OnboardingCard
       bare
-      description="The address of an Opensteer you run on your own server."
+      description="The address of an Opensteer you run on a computer of your own."
       live
-      title="Add a Home by address"
+      title="Add an Opensteer by address"
     >
       <form className="desktop-entry__form" onSubmit={submit}>
         <label className="field" htmlFor="desktop-connect-origin">
-          <span className="field__label">Home address</span>
+          <span className="field__label">Opensteer address</span>
           <input
             autoCapitalize="none"
             autoComplete="url"

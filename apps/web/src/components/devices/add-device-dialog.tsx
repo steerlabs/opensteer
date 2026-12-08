@@ -229,7 +229,7 @@ function AddMac({ homeName }: { readonly homeName: string }) {
               type="button"
             >
               <Icon name="copy" />
-              {copied ? "Copied" : "Copy link"}
+              {copied ? "Copied" : "Copy address"}
             </button>
           </span>
         </li>
@@ -270,7 +270,7 @@ function AddPhone({
             value={link}
           />
           <div className="add-device__qr-text">
-            <span>Scan with the phone’s camera, or send yourself the link.</span>
+            <span>Scan with the phone’s camera, or send yourself the address.</span>
             <button
               className="btn btn--small"
               onClick={() =>
@@ -282,7 +282,7 @@ function AddPhone({
               type="button"
             >
               <Icon name="copy" />
-              {copied ? "Copied" : "Copy link"}
+              {copied ? "Copied" : "Copy address"}
             </button>
           </div>
         </div>

@@ -536,9 +536,9 @@ function DevicePage(props: {
     if (attachedMacs.length <= 1) return null;
     return {
       key: "paired-macs",
-      title: "Paired Macs",
+      title: "Macs it connects through",
       footer: {
-        text: "Automatically connects through whichever paired Mac is plugged in or on the same Wi‑Fi. To add another Mac, open this iPhone’s page in Opensteer on that Mac.",
+        text: "Automatically connects through whichever of these Macs is plugged in or on the same Wi‑Fi. To add another Mac, open this iPhone’s page in Opensteer on that Mac.",
       },
       rows: attachedMacs.map((driver): NativeSettingsRow => {
         const macMachine = machines.find(

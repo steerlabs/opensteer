@@ -844,7 +844,7 @@ export function desktopPreviewBridge(
       if (current.membership?.state === "leaving")
         throw new Error("This Mac’s leave is still unconfirmed.");
       if (current.membership?.sessionState === "confirming")
-        throw new Error("Waiting for the Runner to confirm this Mac is still a device.");
+        throw new Error("Waiting for this Mac to confirm it’s still a device.");
       if (!parsed.enrollmentToken) {
         const removed = current.membership?.state === "removed";
         const resumed = DesktopLocalExecutionStatusSchema.parse({

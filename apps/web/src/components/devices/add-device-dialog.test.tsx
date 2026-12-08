@@ -192,7 +192,7 @@ it("gives the way to the Mac app from the Opensteer account, opening in a new ta
   expect(get!.getAttribute("href")).toBe("https://opensteer.example/mac");
   expect(get!.getAttribute("target")).toBe("_blank");
   expect(get!.getAttribute("rel")).toContain("noopener");
-  await click("Copy link");
+  await click("Copy address");
   expect(writeText).toHaveBeenCalledExactlyOnceWith("https://opensteer.example/mac");
   expect(container.textContent).toContain("Copied");
 });

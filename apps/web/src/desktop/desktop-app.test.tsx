@@ -423,7 +423,7 @@ describe("the front door", () => {
     const app = await door({ account: { available: false, status: "signed-out" } });
     expect(app.container.textContent).toContain("Your AI agent, working on your computer.");
     expect(app.button("Start Opensteer on this")).toBeTruthy();
-    expect(app.button("Add a Home by address")).toBeTruthy();
+    expect(app.button("Add an Opensteer by address")).toBeTruthy();
     expect(app.container.textContent).not.toContain("pairing code");
     expect(app.container.textContent).not.toContain("Use without an account");
     await app.close();
