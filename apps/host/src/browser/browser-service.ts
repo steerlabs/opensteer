@@ -14162,9 +14162,14 @@ export class HostedBrowserBroker {
     // computer takes over from the snapshot. Upkeep the viewer sends on its own is no act and
     // passes. A send admitted before the seal is counted until it is handed to the browser.
     const upkeep = viewerUpkeep.has(message.type);
-    const release = upkeep ? undefined : this.#admitViewerSend?.();
-    if (!upkeep && this.#admitViewerSend && !release)
+    const admitted = upkeep ? undefined : this.#admitViewerSend?.();
+    if (!upkeep && this.#admitViewerSend && !admitted)
       return this.#refuseViewer(outlet, message, viewerHeldWhileMoving());
+    let release = admitted;
+    const handedOff = () => {
+      release?.();
+      release = undefined;
+    };
     // The Host is the one source of a viewer's identity, sequence and generation: a viewer says
     // none of them, and anything it says is replaced. Its generation advances on its cancel and
     // on each re-target, here and nowhere else.
@@ -14220,7 +14225,7 @@ export class HostedBrowserBroker {
       undefined,
       () => {
         submitted = true;
-        release?.();
+        handedOff();
       },
       undefined,
       () => !outlet.closed,
@@ -14236,7 +14241,7 @@ export class HostedBrowserBroker {
           submitted ? browserViewerInputUnknown() : error,
         );
       })
-      .finally(() => release?.());
+      .finally(handedOff);
   }
 
   /**

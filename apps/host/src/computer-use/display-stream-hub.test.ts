@@ -134,6 +134,7 @@ async function fixture(
     mac?: boolean;
     macOwnerInput?: boolean;
     macHelperInput?: boolean;
+    admitInput?: () => (() => void) | undefined;
   } = {},
 ) {
   const { editing = false, displayCut = false, mac = false, macOwnerInput = true } = kind;
@@ -296,6 +297,7 @@ async function fixture(
       logs.push({ event, details });
     },
     now: () => now,
+    ...(kind.admitInput ? { admitInput: kind.admitInput } : {}),
   });
   const serverViewers: WebSocket[] = [];
   const attachViewer = hub.attachViewer.bind(hub);
@@ -612,6 +614,50 @@ describe("phone display Host sockets", () => {
     expect(relayed.at(-1)?.events).toEqual([
       { kind: "pointer", phase: "up", x: 0.5, y: 0.5, t: 130 },
     ]);
+  });
+
+  it("sends no input while this Home is sealed for a move, but still lets go of what is held", async () => {
+    let sealed = false;
+    let running = 0;
+    const f = await fixture(true, {
+      editing: true,
+      admitInput: () => {
+        if (sealed) return undefined;
+        running += 1;
+        return () => {
+          running -= 1;
+        };
+      },
+    });
+    const a = await f.viewer(true);
+    await f.state();
+    const send = (sequence: number, phase: string) =>
+      a.send({
+        type: "display.input",
+        geometry: 1,
+        sequence,
+        events: [{ kind: "pointer", phase, x: 0.5, y: 0.5, t: sequence }],
+      });
+    send(1, "down");
+    await a.roundTrip();
+    await until(() => running === 0);
+    sealed = true;
+    send(2, "move");
+    send(3, "up");
+    await a.roundTrip();
+    expect(a.json()).toContainEqual({
+      type: "display.input.result",
+      sequence: 2,
+      outcome: "refused",
+      reason: "unavailable",
+    });
+    const relayed = f.sent
+      .filter((m) => m.type === "host.integrations.display.input")
+      .map((m) => (m.events as { phase: string }[])[0]?.phase);
+    // The press before the seal went (counted until handed off); the move after it did not; the
+    // release still goes, so nothing stays held on the computer.
+    expect(relayed).toEqual(["down", "up"]);
+    expect(running).toBe(0);
   });
 
   it("gives the release room only to releases, bounded; past it the stream takes no input and lets go once", async () => {
