@@ -510,7 +510,7 @@ it("hands every change to a plugin's parts to the publisher and the server part,
     pluginId,
   });
   // An agent's removal comes through the command door: the publisher admits that command again
-  // where it deletes, never the person's authority.
+  // where it deletes, and reads the agent's own standing there, never the person's authority.
   const authority = {
     caller: { kind: "run", key: "run:remover", userId: ownerId },
     subject: { kind: "mcp", callerKey: "run:remover" },
@@ -518,7 +518,10 @@ it("hands every change to a plugin's parts to the publisher and the server part,
   } as unknown as CommandAuthority;
   const remove = { type: "plugins.remove", idempotencyKey: "agent-remove", pluginId } as const;
   await expect(api.agentCommand(remove, authority)).resolves.toEqual({ type: "plugins.remove" });
-  expect(publisher.remove).toHaveBeenLastCalledWith({ ...person, authority }, remove);
+  expect(publisher.remove).toHaveBeenLastCalledWith(
+    { ...person, authority, readmit: expect.any(Function) },
+    remove,
+  );
 });
 
 /** The owner API behind the Host's RPC routes, as a signed-in owner's client reaches it. */
