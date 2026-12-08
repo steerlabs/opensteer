@@ -833,6 +833,55 @@ describe("PersonalRemoteAccessService", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  // The Mac app's fresh start after a lost reservation is exactly this sequence: the refused
+  // activation leaves the row activating with nothing pending, and the ordinary removal then
+  // cancels at the Account (already cancelled answers success) and drops the row.
+  it("removes an activating link whose reservation the Account cancelled", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const link = accountLink("https://accounts.opensteer.test");
+    link.state = "activating";
+    const fixture = accountMutationDatabase(link);
+    const paths: string[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(input.toString());
+      paths.push(url.pathname);
+      if (url.pathname === "/v1/host/personal-account-link/activate") {
+        return Response.json(
+          {
+            error: {
+              code: "conflict",
+              message: "Account-link reservation was cancelled",
+              reason: "personal-account-link-cancelled",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      return Response.json({ deploymentId: authority.deploymentId, unlinked: true });
+    });
+    const service = new PersonalRemoteAccessService({
+      authority,
+      database: ownerAuthority(fixture.database) as never,
+      fetch,
+      grantVerifier: { issuer: link.issuer } as never,
+      identity: fakeIdentity(),
+      keys,
+    });
+
+    await expect(
+      service.resumeAccountLink(ownerSession(), { schemaVersion: 1 }),
+    ).rejects.toMatchObject({ reason: "personal-account-link-cancelled" });
+    expect(link.accountOperation).toBeNull();
+    expect(fixture.deleteLink).not.toHaveBeenCalled();
+
+    await expect(service.removeAccountLink(ownerSession())).resolves.toBeUndefined();
+    expect(fixture.deleteLink).toHaveBeenCalledOnce();
+    expect(paths).toEqual([
+      "/v1/host/personal-account-link/activate",
+      "/v1/host/personal-account-link",
+    ]);
+  });
+
   it("refuses an out-of-order link removal while the Host route is Connect", async () => {
     const keys = generateKeyPairSync("ed25519");
     const pinnedAuthority = authority;

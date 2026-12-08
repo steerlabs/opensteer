@@ -861,11 +861,13 @@ export class PersonalHostAccountLinkCompletionGrantRejectedError extends Error {
 }
 
 /**
- * The central reservation this link was built on is gone. No Desktop-side
- * refresh can bring it back, and no screen offers removing the half-made link
- * any more, so the message says only what happened: it names no action the
- * person couldn't find. (Clearing the link and linking afresh is the recovery
- * this still lacks; see the main-computer reconciler.)
+ * The central reservation this link was built on is gone, so the Host's
+ * `activating` row can never become active. The link coordinator
+ * (`DesktopPersonalAccountLinkCoordinator.ensureLinkedForMutation`) answers it
+ * by removing that row and adding this Mac again from scratch, once per call;
+ * this error reaches a screen only when that fresh start was lost too, and the
+ * next Try again gets a fresh start of its own. The sentence says only what
+ * happened, so it names nothing the person would have to find.
  */
 export class PersonalAccountLinkReservationLostError extends Error {
   readonly code: "personal-account-link-cancelled" | "personal-account-link-reservation-expired";
@@ -875,8 +877,8 @@ export class PersonalAccountLinkReservationLostError extends Error {
   ) {
     super(
       reason === "personal-account-link-cancelled"
-        ? "Adding Opensteer to your account was cancelled before it finished."
-        : "Adding Opensteer to your account took too long and didn’t finish.",
+        ? "Adding this Mac to your account was cancelled before it finished."
+        : "Adding this Mac to your account took too long and didn’t finish.",
     );
     this.code = reason;
     this.name = "PersonalAccountLinkReservationLostError";
