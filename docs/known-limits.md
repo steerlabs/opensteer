@@ -203,6 +203,12 @@
 - **A paid Cloud Computer waiting for an Opensteer its owner abandoned is rebuilt as a new
   Opensteer.** If that rebuild fails after the old Opensteer is gone, the computer keeps waiting
   until an operator reissues it.
+- **A clock set back while the main computer was off can let it start work once more.** If its
+  lease ran out while it was off, and its clock was then set back into that lease but not before
+  the last time it was running, it starts work until that lease's end comes round again or the
+  Account answers.
+- **After Sign out, Opensteer on that Mac waits until it is started again.** If stopping it fails
+  and it keeps running, it stays paused until the app is quit and reopened.
 - **A Home on your own Linux server keeps no lease,** so the Account never restores, abandons or
   moves it. A Mac counts the same until its first lease renewal right after it links: buying a
   Cloud Computer in those seconds is refused.

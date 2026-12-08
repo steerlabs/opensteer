@@ -77,11 +77,17 @@ export interface LeaseKeeperOptions {
 /**
  * Keeps this main computer's lease on its Opensteer. It renews on the contract's interval,
  * counting the lease from the moment the request was sent less the clock margin, and treats the
- * lease as over when either the wall clock or a monotonic clock says so. A persisted lease end is
- * trusted at boot only up to the wall clock. A Home that is not signed in to an Opensteer account
- * and never was holds no row and is never held. A Home that was told it is superseded records
- * that first, durably, and never renews again; every other failure, a refused credential included,
- * only makes it wait and ask again.
+ * lease as over when either the wall clock or a monotonic clock says so; a wall clock set back
+ * never extends it. A lease that ran out is cleared from the database, so no later clock can
+ * revive it. A persisted lease is trusted across a restart only while the wall clock is neither
+ * past its end nor behind the latest time this Home has seen (`clock_seen_at`, written on every
+ * renewal attempt). Each start counts a new lease generation: Sign out clears the lease here
+ * before the release is sent, and from then on neither an answer to a renewal already in flight
+ * (here) nor that renewal itself (at the Account) can grant one; only a Host started again after
+ * Sign in renews. A Home that is not signed in to an Opensteer account and never was holds no row
+ * and is never held. A Home that was told it is superseded records that first, durably, and never
+ * renews again; every other failure, a refused credential included, only makes it wait and ask
+ * again.
  */
 export class MainComputerLeaseKeeper {
   readonly #options: LeaseKeeperOptions;
@@ -96,6 +102,10 @@ export class MainComputerLeaseKeeper {
   #superseded = false;
   #standing: MainComputerStanding | undefined;
   #renewing: Promise<void> | undefined;
+  /** This start's lease generation, sent with every renewal and the release. */
+  #generation = 0;
+  /** Sign out released the lease: this process never renews again; a new start after Sign in does. */
+  #released = false;
 
   constructor(options: LeaseKeeperOptions) {
     this.#options = options;
@@ -119,7 +129,9 @@ export class MainComputerLeaseKeeper {
       this.#standing = "moved";
       return;
     }
+    this.#generation = await this.#options.state.beginGeneration();
     if (row && !row.pendingCompletionTransferId) await this.#adoptPersistedLease(row);
+    if (row) await this.#options.state.recordClockSeen(new Date(this.#clock.wall()));
     const timeout = this.#options.bootTimeoutMs ?? 20_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -134,7 +146,7 @@ export class MainComputerLeaseKeeper {
 
   /** Renews now (a boot, a wake, a change that needs the Account's latest answer). */
   renewNow(): Promise<void> {
-    if (this.#closed || this.#superseded) return Promise.resolve();
+    if (this.#closed || this.#superseded || this.#released) return Promise.resolve();
     this.#renewing ??= this.#renew().finally(() => {
       this.#renewing = undefined;
     });
@@ -142,47 +154,31 @@ export class MainComputerLeaseKeeper {
   }
 
   /**
-   * Releases this main computer's lease at the Account on Sign out, bounded in time, before the
-   * local Host stops. If the Account cannot be reached, the error surfaces to the caller (which
-   * treats it as best effort) and the lease runs out naturally.
+   * Releases this main computer's lease on Sign out, before the local Host stops. The lease ends
+   * here first, durably, so nothing starts here even if the release's answer is lost; then the
+   * Account is told, bounded in time. If it cannot be reached, the error surfaces to the caller
+   * (which treats it as best effort) and the Account's lease runs out by itself. This process
+   * never renews again: after Sign in, only a fresh grant to a newly started Host lets work start.
    */
   async release(options: { readonly timeoutMs?: number } = {}): Promise<void> {
     if (this.#closed || this.#superseded || !this.#options.account.releaseLease) return;
     if (!(await this.#options.linked())) return;
-    const timeoutMs = options.timeoutMs ?? 4_000;
-    const deadline = this.#clock.monotonic() + timeoutMs;
+    this.#released = true;
     clearTimeout(this.#timer);
-    try {
-      // Wait briefly for any in-flight renewal so it cannot overtake the release at the Account.
-      if (this.#renewing) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          this.#renewing.catch(() => undefined),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, Math.max(0, Math.min(timeoutMs, 1_500)));
-          }),
-        ]);
-        clearTimeout(timer);
-      }
-      if (this.#closed || this.#superseded) return;
-      const remaining = Math.max(250, Math.round(deadline - this.#clock.monotonic()));
-      const epoch = await this.#options.state.epoch();
-      await this.#options.account.releaseLease(
-        {
-          deploymentId: this.#options.deploymentId,
-          hostInstanceId: this.#options.hostInstanceId,
-          epoch,
-        },
-        { timeoutMs: remaining },
-      );
-      this.#monotonicEnd = null;
-      clearTimeout(this.#expiryTimer);
-      await this.#options.state.endLease(new Date(this.#clock.wall()));
-      await this.#refreshStanding();
-    } finally {
-      if (!this.#closed && !this.#superseded)
-        this.#timer = setTimeout(() => void this.renewNow(), hostLeaseRenewIntervalMilliseconds);
-    }
+    this.#monotonicEnd = null;
+    clearTimeout(this.#expiryTimer);
+    await this.#options.state.releaseLocally();
+    await this.#refreshStanding();
+    const epoch = await this.#options.state.epoch();
+    await this.#options.account.releaseLease(
+      {
+        deploymentId: this.#options.deploymentId,
+        hostInstanceId: this.#options.hostInstanceId,
+        epoch,
+        leaseGeneration: this.#generation,
+      },
+      { timeoutMs: options.timeoutMs ?? 4_000 },
+    );
   }
 
   close(): void {
@@ -194,20 +190,24 @@ export class MainComputerLeaseKeeper {
   async #adoptPersistedLease(row: {
     readonly leaseUntil: Date | null;
     readonly leaseRenewedAt: Date | null;
+    readonly clockSeenAt: Date | null;
   }): Promise<void> {
     const now = this.#clock.wall();
     const until = row.leaseUntil?.getTime() ?? null;
     const renewed = row.leaseRenewedAt?.getTime() ?? null;
-    // A lease that ends later than a full lifetime from now, or was renewed "after" now, was
-    // written by a clock that has since gone back: it is not trusted.
+    const seen = row.clockSeenAt?.getTime() ?? null;
+    // A lease that ends later than a full lifetime from now, was renewed "after" now, or is read
+    // by a clock behind a time this Home already saw, is read through a clock that has gone back:
+    // it is not trusted, and is cleared so that no later reading trusts it either.
     const trusted =
       until !== null &&
       until > now &&
       until - now <= hostLeaseLifetimeMilliseconds &&
       renewed !== null &&
-      renewed <= now;
+      renewed <= now &&
+      (seen === null || seen <= now);
     if (trusted) this.#holdUntil(this.#clock.monotonic() + (until - now), until);
-    else if (until !== null) await this.#options.state.endLease(new Date(now));
+    else if (until !== null) await this.#options.state.endLease();
   }
 
   async #renew(): Promise<void> {
@@ -225,6 +225,7 @@ export class MainComputerLeaseKeeper {
       }
       const managed = await this.#managed();
       if (!managed) return;
+      await this.#options.state.recordClockSeen(new Date(this.#clock.wall()));
       const epoch = await this.#options.state.epoch();
       const name = ((await this.#options.state.computerName()) ?? this.#options.fallbackName())
         .trim()
@@ -235,6 +236,7 @@ export class MainComputerLeaseKeeper {
         deploymentId: this.#options.deploymentId,
         hostInstanceId: this.#options.hostInstanceId,
         epoch,
+        leaseGeneration: this.#generation,
         mainComputer: { kind: this.#options.kind, name: name || "Main computer" },
       });
       if (this.#closed) return;
@@ -251,7 +253,7 @@ export class MainComputerLeaseKeeper {
       this.#options.onError?.(error);
       await this.#checkExpiry().catch((cause: unknown) => this.#options.onError?.(cause));
     } finally {
-      if (!this.#closed && !this.#superseded)
+      if (!this.#closed && !this.#superseded && !this.#released)
         this.#timer = setTimeout(() => void this.renewNow(), next);
     }
   }
@@ -287,6 +289,13 @@ export class MainComputerLeaseKeeper {
         await this.#finish(Math.max(epoch + 1, 2));
         return false;
       }
+      // Its proof is right but its time is not: it says so, so the apps ask the person to check
+      // this computer's date and time, and it tries again.
+      if (
+        error instanceof MainComputerAccountError &&
+        error.refusal === "main-computer-clock-wrong"
+      )
+        await this.#options.state.recordClockWrong(new Date(this.#clock.wall()));
       throw error;
     }
     if (this.#closed) return false;
@@ -342,10 +351,13 @@ export class MainComputerLeaseKeeper {
       );
     const lifetime = answer.leaseSeconds * 1_000 - hostLeaseClockMarginMilliseconds;
     const leaseUntil = sentWall + lifetime;
-    await this.#options.state.recordLeaseRenewed({
+    // Not recorded once Sign out released the lease while this renewal was in flight.
+    const recorded = await this.#options.state.recordLeaseRenewed({
       leaseUntil: new Date(leaseUntil),
       renewedAt: new Date(sentWall),
+      generation: this.#generation,
     });
+    if (!recorded || this.#released) return;
     this.#holdUntil(sentMonotonic + lifetime, leaseUntil);
     await this.#refreshStanding();
     this.#options.onTransfer?.(answer.transfer, new Date(sentWall));
@@ -368,19 +380,20 @@ export class MainComputerLeaseKeeper {
   }
 
   /**
-   * The database already compares `lease_until` with the wall clock; a monotonic clock that says
-   * the lease is over first ends it there too.
+   * Whichever clock says the lease is over first ends it, and ending it clears it from the
+   * database: a lease that once ran out never becomes current again, however a clock moves later.
    */
   async #checkExpiry(): Promise<void> {
-    if (this.#monotonicEnd !== null && this.#clock.monotonic() >= this.#monotonicEnd) {
-      this.#monotonicEnd = null;
-      await this.#options.state.endLease(new Date(this.#clock.wall()));
-    } else if (this.#monotonicEnd !== null) {
-      // Woken early (a wall clock moved): wait on for whichever clock still runs.
+    if (this.#monotonicEnd !== null) {
       const row = await this.#options.state.read();
       const wallEnd = row?.leaseUntil?.getTime() ?? 0;
-      if (wallEnd > this.#clock.wall()) this.#holdUntil(this.#monotonicEnd, wallEnd);
-      else this.#monotonicEnd = null;
+      if (this.#clock.monotonic() < this.#monotonicEnd && wallEnd > this.#clock.wall()) {
+        // Woken early (a wall clock moved): wait on for whichever clock still runs.
+        this.#holdUntil(this.#monotonicEnd, wallEnd);
+      } else {
+        this.#monotonicEnd = null;
+        await this.#options.state.endLease();
+      }
     }
     await this.#refreshStanding();
   }

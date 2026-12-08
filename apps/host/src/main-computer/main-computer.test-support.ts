@@ -66,17 +66,52 @@ export class MemoryMainComputerState implements MainComputerState {
       pendingCompletionTransferId: null,
       pendingCompletionToken: null,
       declinedCloudComputerIds: [],
+      leaseGeneration: 0,
+      clockSeenAt: null,
+      clockWrongAt: null,
       updatedAt: new Date(),
     };
   }
-  async recordLeaseRenewed(input: { readonly leaseUntil: Date; readonly renewedAt: Date }) {
+  async recordLeaseRenewed(input: {
+    readonly leaseUntil: Date;
+    readonly renewedAt: Date;
+    readonly generation: number;
+  }) {
     this.writes.push("lease");
-    if (this.row && this.row.supersededEpoch === null)
-      Object.assign(this.row, { leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt });
+    if (
+      !this.row ||
+      this.row.supersededEpoch !== null ||
+      this.row.leaseGeneration !== input.generation
+    )
+      return false;
+    Object.assign(this.row, {
+      leaseUntil: input.leaseUntil,
+      leaseRenewedAt: input.renewedAt,
+      clockSeenAt: input.renewedAt,
+    });
+    return true;
   }
-  async endLease(now: Date) {
+  async endLease() {
     this.writes.push("end-lease");
-    if (this.row?.leaseUntil && this.row.leaseUntil > now) this.row.leaseUntil = now;
+    if (this.row) this.row.leaseUntil = null;
+  }
+  async releaseLocally() {
+    this.writes.push("release-locally");
+    if (!this.row) return;
+    this.row.leaseUntil = null;
+    this.row.leaseGeneration += 1;
+  }
+  async beginGeneration() {
+    if (!this.row) return 0;
+    this.row.leaseGeneration += 1;
+    return this.row.leaseGeneration;
+  }
+  async recordClockSeen(now: Date) {
+    if (this.row && (this.row.clockSeenAt === null || this.row.clockSeenAt < now))
+      this.row.clockSeenAt = now;
+  }
+  async recordClockWrong(at: Date | null) {
+    if (this.row) this.row.clockWrongAt = at;
   }
   async recordSuperseded(input: { readonly epoch: number; readonly at: Date }) {
     this.writes.push("superseded");
@@ -103,6 +138,7 @@ export class MemoryMainComputerState implements MainComputerState {
     this.row.pendingCompletionToken = null;
     this.row.leaseUntil = null;
     this.row.leaseRenewedAt = null;
+    this.row.clockWrongAt = null;
     this.credential = input.deploymentCredential;
     return true;
   }

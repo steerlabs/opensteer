@@ -114,7 +114,15 @@ export class MainComputerLeaseStore {
       if (!current) return this.#superseded(transaction, credentialHash, request);
       const deployment = await transaction
         .selectFrom("deployments")
-        .select(["id", "ownerAccountId", "activeHostInstanceId", "epoch", "lifecycle"])
+        .select([
+          "id",
+          "ownerAccountId",
+          "activeHostInstanceId",
+          "epoch",
+          "lifecycle",
+          "mainComputerSignedOutAt",
+          "mainComputerLeaseGeneration",
+        ])
         .where("id", "=", current.id)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -139,6 +147,16 @@ export class MainComputerLeaseStore {
         throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
           reason: "main-computer-epoch-moved",
         });
+      // Released at Sign out: only a Host started since (a newer generation) takes a lease again,
+      // so a renewal sent before the release, even one still in flight, cannot undo it.
+      const generation = request.leaseGeneration ?? 0;
+      if (
+        deployment.mainComputerSignedOutAt !== null &&
+        generation <= (deployment.mainComputerLeaseGeneration ?? -1)
+      )
+        throw new ControlPlaneError("conflict", "This main computer signed out", {
+          reason: "main-computer-signed-out",
+        });
       const transfer = await this.#openTransfer(transaction, deployment.id, deployment.epoch);
       // An open restore means the lease already ran out and another computer may adopt now.
       if (transfer.restoreOpen)
@@ -154,6 +172,7 @@ export class MainComputerLeaseStore {
           mainComputerName: request.mainComputer.name,
           mainComputerSeenAt: now,
           mainComputerSignedOutAt: null,
+          mainComputerLeaseGeneration: sql<number>`greatest(main_computer_lease_generation, ${generation})`,
         })
         .where("id", "=", deployment.id)
         .executeTakeFirstOrThrow();
@@ -196,7 +215,8 @@ export class MainComputerLeaseStore {
 
   /**
    * Ends the current main computer's lease immediately when the person signs out there, and
-   * records that it signed out so other devices say so and Restore opens at once.
+   * records that it signed out so other devices say so and Restore opens at once. It records the
+   * Host's generation too: from now on only a Host started since (a newer generation) renews.
    */
   async release(
     authorization: string | undefined,
@@ -214,7 +234,7 @@ export class MainComputerLeaseStore {
       if (!current) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
       const deployment = await transaction
         .selectFrom("deployments")
-        .select(["id", "activeHostInstanceId", "epoch", "lifecycle"])
+        .select(["id", "activeHostInstanceId", "epoch", "lifecycle", "mainComputerLeaseGeneration"])
         .where("id", "=", current.id)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -237,12 +257,18 @@ export class MainComputerLeaseStore {
         throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
           reason: "main-computer-epoch-moved",
         });
+      // A release from a generation older than one that renewed since (a Host started again after
+      // it, then the release arrived late) is stale: that newer Host's lease stands.
+      const generation = request.leaseGeneration ?? 0;
+      if (generation < (deployment.mainComputerLeaseGeneration ?? 0))
+        return HostLeaseReleaseResponseSchema.parse({ released: true });
       const now = this.#now();
       await transaction
         .updateTable("deployments")
         .set({
           leaseExpiresAt: sql<Date>`least(lease_expires_at, ${now})`,
           mainComputerSignedOutAt: now,
+          mainComputerLeaseGeneration: generation,
         })
         .where("id", "=", deployment.id)
         .executeTakeFirstOrThrow();
@@ -284,6 +310,7 @@ export function freshLease(now: Date) {
     leaseExpiresAt: new Date(now.getTime() + hostLeaseAccountMilliseconds),
     mainComputerSeenAt: now,
     mainComputerSignedOutAt: null,
+    mainComputerLeaseGeneration: null,
   };
 }
 

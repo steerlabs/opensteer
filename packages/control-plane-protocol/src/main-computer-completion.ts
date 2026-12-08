@@ -42,6 +42,16 @@ export const MainComputerRefusalReasonSchema = z.enum([
   "main-computer-epoch-moved",
   /** The named Cloud Computer is not this account's, or is not waiting to adopt this Opensteer. */
   "main-computer-target-unavailable",
+  /**
+   * This main computer signed out and released its lease; it takes a lease again only after it is
+   * started again (signed in), never from a renewal it sent before the release.
+   */
+  "main-computer-signed-out",
+  /**
+   * A correctly signed completion proof whose times are outside what the Account accepts: this
+   * computer's date and time are wrong. It waits and tries again; nothing is final.
+   */
+  "main-computer-clock-wrong",
 ]);
 export type MainComputerRefusalReason = z.infer<typeof MainComputerRefusalReasonSchema>;
 

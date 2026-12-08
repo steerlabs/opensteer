@@ -358,6 +358,11 @@ const counts = z.object({
  */
 export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
+  /**
+   * Waiting because the account refused this computer's date and time: the person should check
+   * them. Only with `waiting-to-confirm`; absent otherwise and from older Homes.
+   */
+  clockWrong: z.boolean().optional(),
   lastBackupAt: z.iso.datetime().nullable(),
   backingUp: z.boolean(),
   change: z

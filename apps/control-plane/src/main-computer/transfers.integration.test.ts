@@ -279,7 +279,7 @@ integration("moving an Opensteer to another computer", () => {
         transferId,
         completionRequest(claim, target, { issuedAt: new Date(clock.getTime() - 10 * 60_000) }),
       ),
-    ).rejects.toMatchObject({ code: "forbidden" });
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-clock-wrong" });
     await expect(
       transfers.complete(
         transferId,
@@ -429,7 +429,14 @@ integration("moving an Opensteer to another computer", () => {
         transferId,
         completionRequest(second, target, { issuedAt: new Date(Date.now() - 10 * 60_000) }),
       ),
-    ).rejects.toMatchObject({ code: "forbidden" });
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-clock-wrong" });
+    // Signed right, only at the wrong time (this computer's clock is ahead): said so, never final.
+    await expect(
+      transfers.complete(
+        transferId,
+        completionRequest(second, target, { issuedAt: new Date(Date.now() + 10 * 60_000) }),
+      ),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-clock-wrong" });
     await expect(
       transfers.complete(transferId, completionRequest(second, testHost())),
     ).rejects.toMatchObject({ code: "bad_request" });

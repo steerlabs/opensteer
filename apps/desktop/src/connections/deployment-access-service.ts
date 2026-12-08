@@ -1949,6 +1949,8 @@ export class DeploymentAccessService {
     });
     // Best-effort bounded release before stopping the local Host so other devices see it signed out
     // and Restore opens immediately; if the Account cannot be reached, Sign out still completes.
+    // The Host ends its lease durably before it asks the Account, and starts work again after
+    // Sign in only on a fresh grant, so a lost answer here never leaves this Mac holding one.
     await port
       .releaseLease?.()
       .catch((error: unknown) => port.log?.("desktop.main-computer.release-lease-failed", error));
