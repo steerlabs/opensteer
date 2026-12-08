@@ -58,6 +58,12 @@ export interface SetComputerConnectionInput {
   readonly requestId: string;
   readonly deviceId: DeviceId;
   readonly tools: (connectionId: IntegrationConnectionId) => readonly IntegrationToolMaterial[];
+  /**
+   * Called under the app's approval row lock when the change lets agents do more
+   * (`deviceApprovalWidened`, or another app identity on the same approval): the person's door
+   * asks them present there. Lowering access never calls it.
+   */
+  readonly widens?: () => Promise<void>;
 }
 
 export interface SetComputerConnectionResult {

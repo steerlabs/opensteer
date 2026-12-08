@@ -1,5 +1,6 @@
 import type { AgentCommandActivity } from "@opensteer/core";
 import type { CommandActivityOf, CommandActivitySpan } from "../../commands/activity.js";
+import { presenceFor, type PresenceCheck } from "../../commands/presence.js";
 import { agentOperationCursor, listAgentOperations } from "@opensteer/database";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { ConnectionCaller } from "../agent-caller.js";
@@ -589,8 +590,12 @@ export async function handleConnectionCommand(
   command: ConnectionCommand,
   context: HostApiServerContext,
   effects: ConnectionCommandEffects = {},
+  presence?: PresenceCheck,
 ) {
   const session = requireOwner(context);
+  // Letting an agent do more needs the person present for exactly this command (the door's one
+  // check); without a check to ask, it is refused, never let through.
+  const present = presenceFor(presence, session, command, context);
   switch (command.type) {
     case "connection.revoke":
       // Authority ends when this commits; a retry still finishes stopping the lineage.
@@ -604,6 +609,7 @@ export async function handleConnectionCommand(
         ...(command.label !== undefined ? { label: command.label } : {}),
         ...(command.accessMode !== undefined ? { accessMode: command.accessMode } : {}),
         ...(command.grant !== undefined ? { grant: command.grant } : {}),
+        widens: present,
       });
       if (narrowed) await effects.stopLineage?.(session.user.id, command.connectionId, "narrowed");
       // The connection as the list draws it (a chat with its account, who is you, its tasks), so
@@ -621,7 +627,7 @@ export async function handleConnectionCommand(
       await oauth.store.acknowledgeUncertain(session.user.id, command.connectionId);
       return { type: "connection.uncertain.acknowledge" as const };
     case "connection.authorize":
-      return oauth.decide(command, session.user.id, session.id);
+      return oauth.decide(command, session.user.id, session.id, present);
     case "connection.intent.create":
       return {
         type: "connection.intent.create" as const,

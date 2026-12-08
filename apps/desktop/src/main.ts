@@ -12,7 +12,7 @@ import {
 import { forwardMedia } from "./app/media-protocol.js";
 import { forwardHostRoute } from "./app/host-route.js";
 import { PersonalDataReset } from "./supervisor/personal-data-reset.js";
-import { macPresencePrompt } from "./app/presence-prompt.js";
+import { macHomePresencePrompt, macPresencePrompt } from "./app/presence-prompt.js";
 import {
   AccountDeploymentAbandonResponseSchema,
   AccountDeploymentRestoreResponseSchema,
@@ -2113,6 +2113,34 @@ async function runDesktop(
   let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
   /** Touch ID for an action that needs the person present (`presence-prompt.ts`). */
   const presencePrompt = macPresencePrompt(systemPreferences);
+  /**
+   * The Home's "Confirm it's you": Touch ID, or, on a Mac without it, a fresh sign-in to the
+   * person's Opensteer account, after which the Home this Mac runs reads the window's session as
+   * signed in moments ago. A sign-in left unfinished for five minutes is a cancel.
+   */
+  const homePresencePrompt = macHomePresencePrompt(
+    systemPreferences,
+    presencePrompt,
+    async (ask) => {
+      if (
+        personal.status.state !== "ready" ||
+        personal.status.deploymentId !== ask.deploymentId ||
+        (await nativeAuth.state()).account.status !== "signed-in"
+      )
+        return "unavailable";
+      let expire: NodeJS.Timeout | undefined;
+      const signedIn = await Promise.race([
+        nativeAuth.reverifyAccount(),
+        new Promise<false>((resolve) => {
+          expire = setTimeout(() => resolve(false), 5 * 60_000);
+        }),
+      ]).finally(() => clearTimeout(expire));
+      if (!signedIn) return "cancelled";
+      return (await personal.markOwnerSessionPresent(ask.deploymentId, ask.sessionId))
+        ? "signed-in"
+        : "unavailable";
+    },
+  );
   const personalDataReset = desktopPersonalDataReset({
     personal,
     eraseTarget: () => access.eraseTarget(),
@@ -2178,7 +2206,7 @@ async function runDesktop(
       },
     },
     personalDataReset,
-    presencePrompt,
+    presencePrompt: homePresencePrompt,
     mainComputerMoves: {
       restoreHere: async (deploymentId) => {
         if ((await presencePrompt("restore Opensteer on this Mac")) === "cancelled")

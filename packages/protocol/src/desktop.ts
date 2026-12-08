@@ -160,6 +160,11 @@ export const DesktopPresenceProveResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("proven"), proof: PresenceProofSchema }),
   z.strictObject({ status: z.literal("cancelled") }),
   z.strictObject({ status: z.literal("unavailable") }),
+  /**
+   * This Mac cannot prompt with Touch ID; the person signed in to their Opensteer account again
+   * instead, and the Home now reads this window's session as signed in moments ago.
+   */
+  z.strictObject({ status: z.literal("signed-in-again") }),
 ]);
 export type DesktopPresenceProveResult = z.infer<typeof DesktopPresenceProveResultSchema>;
 

@@ -1869,6 +1869,12 @@ const hostApiGroup2 = defineRpc({
       z.strictObject({
         kind: z.literal("local-machine-owner"),
         token: z.string().trim().min(16).max(4_096),
+        /**
+         * The Mac app saw the person sign in to their Opensteer account again just now: the
+         * session this claim keeps or makes reads as signed in moments ago, so "Confirm it's
+         * you" passes on a Mac that cannot prompt with Touch ID.
+         */
+        present: z.literal(true).optional(),
       }),
     ]),
     z.object({ session: AuthenticatedSessionViewSchema }),

@@ -1771,6 +1771,29 @@ export class IdentityService {
   async claimLocalMachineOwner(
     enrollmentToken: string,
     headers: Headers = new Headers(),
+    options: {
+      /**
+       * The Mac app saw the person sign in to their Opensteer account again just now (it holds
+       * the claim token, the Host's trust in that app): the session kept or made records a
+       * sign-in now, which "Confirm it's you" accepts for five minutes. An ordinary start or
+       * recovery claim records none.
+       */
+      readonly present?: boolean;
+    } = {},
+  ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
+    const claimed = await this.#claimLocalMachineOwner(enrollmentToken, headers);
+    if (options.present)
+      await this.#database
+        .updateTable("authSessions")
+        .set({ signedInAt: new Date() })
+        .where("id", "=", claimed.data.session.id)
+        .execute();
+    return claimed;
+  }
+
+  async #claimLocalMachineOwner(
+    enrollmentToken: string,
+    headers: Headers,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
     const owner = this.#options.localMachineOwner;
     if (!owner || this.#options.exposure !== "loopback") {

@@ -29,6 +29,7 @@ describe("a window proving the person present", () => {
       )(ask);
     await expect(answering({ status: "cancelled" })).resolves.toBe("cancelled");
     await expect(answering({ status: "unavailable" })).resolves.toBe("unavailable");
+    await expect(answering({ status: "signed-in-again" })).resolves.toBe("signed-in-again");
     await expect(
       desktopPresenceProver(
         () => ({ provePresence: async () => Promise.reject(new Error("gone")) }),

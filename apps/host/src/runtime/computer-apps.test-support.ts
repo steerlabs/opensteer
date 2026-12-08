@@ -40,6 +40,7 @@ import {
   type HelperDataPort,
 } from "@opensteer/runner";
 import { testRpcData } from "../server/test-host-api-request.js";
+import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 import {
   closed,
   acknowledgeCommands,
@@ -146,6 +147,8 @@ export async function connectComputerAppMachine(
       if (answer.setupRequestId !== setupRequestId)
         return { kind: "refused", message: "This answer names another request." };
       try {
+        // Allowing lets agents do more: the owner is present, signed in moments ago.
+        if (answer.kind === "allow") await ownerSignedInMomentsAgo(host);
         await testRpcData(
           host.origin,
           "commands.dispatch",

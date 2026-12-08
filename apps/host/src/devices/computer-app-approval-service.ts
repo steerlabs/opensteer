@@ -158,6 +158,11 @@ type ComputerConnectionChange =
 /** The session is revalidated inside admission after any queued wait. */
 interface ComputerApprovalAuthorization {
   readonly authorize?: () => Promise<void>;
+  /**
+   * The person's door asking them present, called by the store under the approval's row lock
+   * only when the change lets agents do more (a new or raised approval, "Allow any app" on).
+   */
+  readonly widens?: () => Promise<void>;
 }
 
 export interface ComputerAppApprovalServiceOptions {
@@ -337,6 +342,8 @@ export class ComputerAppApprovalService {
     readonly actorUserId: UserId;
     readonly requestId: string;
     readonly authorize: () => Promise<void>;
+    /** Allowing lets agents do more: the person's door asks them present (`widens`). */
+    readonly widens?: () => Promise<void>;
   }): Promise<void> {
     await this.#store.connections.assertOwner(input.actorUserId);
     const request = await this.#store.getDeviceComputerAppSetupRequest({
@@ -386,6 +393,8 @@ export class ComputerAppApprovalService {
             reason: computerAppApprovalChangedReason,
             message: "This approval is no longer waiting.",
           });
+        // A server allowed here is new authority every time: allowing it always asks.
+        await input.widens?.();
         return this.#store.localMcp.approve({ ...answer, secrets });
       });
       this.#onConnectionsChanged();
@@ -425,6 +434,7 @@ export class ComputerAppApprovalService {
         requestId: input.requestId,
       },
       {
+        ...(input.widens ? { widens: input.widens } : {}),
         authorize: async () => {
           await input.authorize();
           if (
@@ -629,6 +639,7 @@ export class ComputerAppApprovalService {
           appApproval: "automatic",
           setupRequestId: input.setupRequestId,
           definitionDigest: digest,
+          ...(options.widens ? { widens: options.widens } : {}),
         });
       });
       this.#onConnectionsChanged();
@@ -650,6 +661,7 @@ export class ComputerAppApprovalService {
           requestId: input.requestId,
           deviceId: input.deviceId,
           tools: (connectionId) => computerAppTools(definition, input.access, connectionId),
+          ...(options.widens ? { widens: options.widens } : {}),
         });
         if (isPhoneDisplayDefinitionId(input.definitionId) && input.access !== "read-write")
           await this.#onInputAccessWithdrawn(input.deviceId);

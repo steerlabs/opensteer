@@ -206,6 +206,7 @@ describe("dispatchCommand", () => {
       expect(calls).toEqual([type]);
     }
     expect(presenceAsked.map((action) => action.name).sort()).toEqual([
+      "channel.chat.create",
       "connection.token.create",
       "machine.revoke",
       "mainComputer.change.start",
@@ -263,7 +264,7 @@ describe("dispatchCommand", () => {
       );
       expect(calls).toEqual([]);
       if (!(outcome instanceof Error))
-        expect(outcome).toEqual({ status: "ask", reason: "presence" });
+        expect(outcome).toMatchObject({ status: "ask", reason: "presence" });
     }
   });
 

@@ -65,6 +65,7 @@ import {
   waitForCondition,
   type MachineAccessWireHost,
 } from "./machine-access-protocol.test-support.js";
+import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 
 // H1–H16, written before implementation. The phone is scripted, not Swift/EventKit.
 const baseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
@@ -1964,7 +1965,14 @@ integration.sequential("iPhone integrations Host contract", () => {
   }, 120_000);
 });
 
+/** Commands that may let agents do more: the owner sending one signed in moments before. */
+const widening = new Set(["integration.computer.setup.respond", "integration.computer.setup.set"]);
 async function command(host: MachineAccessWireHost, input: unknown, headers = host.ownerHeaders) {
+  if (
+    headers === host.ownerHeaders &&
+    widening.has((input as { readonly type?: string }).type ?? "")
+  )
+    await ownerSignedInMomentsAgo(host);
   return testRpcRequest(
     host.origin,
     "commands.dispatch",

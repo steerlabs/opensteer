@@ -2157,7 +2157,7 @@ function supervisorFixture(
       lifecycle.push("host.bootstrap");
       return { runnerEnrollmentToken: "runner-enrollment-token-12345" };
     }),
-    claimOwner: vi.fn(async () => undefined),
+    claimOwner: vi.fn<PersonalHostControlPort["claimOwner"]>(async () => "ses_owner"),
     ensureAgentHome: vi.fn(async () => {
       lifecycle.push("host.ensureAgentHome");
     }),

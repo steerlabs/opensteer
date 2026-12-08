@@ -969,7 +969,10 @@ export async function createHostServer(
   });
   if (dependencies.pluginOAuth)
     registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
+  /** The one presence check: the command door's, and any route that acts like a command. */
+  const presence = createPresenceCheck(dependencies.store.database);
   const deviceRpcOptions: DeviceRpcOptions = {
+    presence,
     pluginsChanged: (viewers) => {
       if (!viewers.length) return;
       dependencies.resourceRevisions.bump("plugin");
@@ -1043,8 +1046,6 @@ export async function createHostServer(
     dependencies.personalRemoteAccess?.service.desktopUpdates ?? null,
     dependencies.store.database,
   );
-  /** The one presence check: the command door's, and any route that acts like a command. */
-  const presence = createPresenceCheck(dependencies.store.database);
   if (dependencies.exportArchive)
     registerArchiveDownload(
       app,
@@ -2137,6 +2138,7 @@ export async function createHostServer(
         command,
         context,
         dependencies.connectionEffects,
+        presence,
       );
       if (command.type === "connection.authorize" && command.decision.kind !== "deny") {
         dependencies.personalTelemetry?.emit({

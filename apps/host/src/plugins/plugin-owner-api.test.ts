@@ -923,7 +923,7 @@ describe("the person's plugin API", () => {
       access: "read-only",
     });
     expect(result).toEqual({ type: "plugins.access.set", access: "read-only" });
-    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "read-only");
+    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "read-only", undefined);
     await run(api, {
       type: "plugins.schedule.answer",
       pluginId: "p0",

@@ -650,12 +650,15 @@ export class ConnectionOAuth {
   /**
    * The owner's answer. Approving needs the sign-in's code, which only the page that started it
    * can read: that page sends it itself, any other device has the person type it. Five wrong
-   * codes end the sign-in. Denying needs none.
+   * codes end the sign-in. Approving a new connection gives an agent authority, so it also needs
+   * the person present (`present`, the door's one check), asked before the code is read so a
+   * stale session cannot even try codes. Denying needs neither.
    */
   async decide(
     command: Extract<HostApiCommand, { type: "connection.authorize" }>,
     userId: UserId,
     sessionId: AuthSessionId,
+    present: () => Promise<void>,
   ) {
     // Only the Home's owner reads or answers a sign-in, a denial included.
     await this.store.requireOwner(userId);
@@ -679,7 +682,16 @@ export class ConnectionOAuth {
         });
     } else {
       const decision = command.decision;
-      if (decision.kind === "approve") this.#checkCode(key, pending, decision.confirmationCode);
+      if (decision.kind === "approve") {
+        await present();
+        // Answered, or ended, while the person confirmed: that answer stands.
+        if (this.#consent(command.requestId) !== pending || pending.approving || pending.decision)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This connection request has already been answered.",
+          });
+        this.#checkCode(key, pending, decision.confirmationCode);
+      }
       pending.approving = true;
       try {
         let connectionId: string | null = null;

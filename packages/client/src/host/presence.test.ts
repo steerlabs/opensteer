@@ -104,6 +104,18 @@ describe("sending a command that needs the person present", () => {
     }
   });
 
+  it("sends it once more as it was when the person signed in again instead of a proof", async () => {
+    const { send, sent } = sender(["required", "ok"]);
+    await run(send, prover("signed-in-again").prove);
+    expect(sent).toEqual([undefined, undefined]);
+    // Refused again all the same: the one plain sentence, never a loop.
+    const again = sender(["required", "required"]);
+    await expect(run(again.send, prover("signed-in-again").prove)).rejects.toMatchObject({
+      message: "Sign in again to continue.",
+    });
+    expect(again.sent).toHaveLength(2);
+  });
+
   it("passes any other refusal through untouched", async () => {
     const refusal = new HostClientRequestError({ code: "not_found", status: 404, message: "Gone" });
     const { send } = sender([refusal]);

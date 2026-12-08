@@ -168,6 +168,7 @@ export function createHostApiHandlers(
       plugins,
       pluginOAuth,
       secretDigestKey,
+      presence,
     }),
     ...(commandRequests
       ? {

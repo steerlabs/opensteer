@@ -59,12 +59,18 @@ export interface PersonalHostControlPort {
     ownerClaimToken: string,
     signal: AbortSignal,
   ): Promise<PersonalHostBootstrapResult>;
+  /**
+   * Signs this app's owner session back in (the one it already holds, or a new one) and returns
+   * its id. `present`: the person just signed in to their Opensteer account again, so the Home
+   * reads that session as signed in moments ago ("Confirm it's you" without Touch ID).
+   */
   claimOwner(
     origin: string,
     manifest: PersonalDeploymentManifest,
     ownerClaimToken: string,
     signal: AbortSignal,
-  ): Promise<void>;
+    options?: { readonly present?: true },
+  ): Promise<string>;
   ensureAgentHome(origin: string, deploymentId: string, signal: AbortSignal): Promise<void>;
   waitForHost(
     origin: string,
@@ -359,15 +365,21 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     manifest: PersonalDeploymentManifest,
     ownerClaimToken: string,
     signal: AbortSignal,
-  ): Promise<void> {
+    options: { readonly present?: true } = {},
+  ): Promise<string> {
     const claimToken = OwnerClaimTokenSchema.parse(ownerClaimToken);
     const claimed = await this.#withDeadline(signal, (deadline) =>
       this.#hostApi(manifest.deploymentId, origin)["auth.setup.claim"](
-        { kind: "local-machine-owner", token: claimToken },
+        {
+          kind: "local-machine-owner",
+          token: claimToken,
+          ...(options.present ? { present: true as const } : {}),
+        },
         { signal: deadline },
       ),
     );
     if (!claimed.ok) throw new PersonalOwnerClaimRequiredError();
+    return claimed.data.session.id;
   }
 
   async waitForRunner(

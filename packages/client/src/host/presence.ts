@@ -27,9 +27,11 @@ export interface PresenceAsk {
 
 /**
  * A device's proof; `cancelled` when the person cancelled the prompt; `unavailable` when this
- * device cannot prompt at all (no device identity, no Touch ID and no password prompt).
+ * device cannot prompt at all (no device identity, no Touch ID and no password prompt);
+ * `signed-in-again` when the person signed in again instead (a Mac without Touch ID), so the
+ * Home reads this session as signed in moments ago and the command is sent once more as it was.
  */
-export type PresenceAnswer = PresenceProof | "cancelled" | "unavailable";
+export type PresenceAnswer = PresenceProof | "cancelled" | "unavailable" | "signed-in-again";
 export type PresenceProver = (ask: PresenceAsk) => Promise<PresenceAnswer>;
 
 /** The person cancelled the prompt: nothing happened, and nothing is shown as an error. */
@@ -123,6 +125,17 @@ export function presenceReason(
     }
     case "connection.token.create":
       return "show an agent's access token";
+    case "connection.authorize":
+      return "connect an agent";
+    case "connection.update":
+      return "let an agent do more";
+    case "channel.chat.create":
+      return "start a chat others can write in";
+    case "integration.computer.setup.respond":
+    case "integration.computer.setup.set":
+      return "let agents use an app";
+    case "plugins.access.set":
+      return "let agents do more with a plugin";
     case archiveDownloadPresenceAction:
       return "download a copy of your Opensteer";
     case "runner.enrollment.createLocal":
@@ -163,7 +176,7 @@ export async function sendWithPresence<T>(input: {
   if (answer === "cancelled") throw new PresenceCancelledError();
   if (answer === "unavailable") throw signInAgainToContinue();
   try {
-    return await input.send(encodePresenceProof(answer));
+    return await input.send(answer === "signed-in-again" ? undefined : encodePresenceProof(answer));
   } catch (error) {
     if (isPresenceRequired(error)) throw signInAgainToContinue();
     throw error;
