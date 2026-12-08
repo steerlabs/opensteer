@@ -14,7 +14,9 @@ import {
   RemoveAccountDeploymentResponseSchema,
   accountDeletionPath,
   accountDirectoryUnderstandsParameter,
+  accountUnderstandsHeader,
   canonicalPersonalHomeUnderstanding,
+  oneOpensteerUnderstanding,
   isCanonicalPersonalHome,
   RevokeAccountSessionsResponseSchema,
   ProvisionConnectRequestSchema,
@@ -184,6 +186,7 @@ export function registerControlPlaneRoutes(
     const response = await service.issueLinkChallenge(
       principal.accountId,
       IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
+      understandsOneOpensteer(request) ? undefined : { allowLegacyMultiDeployment: true },
     );
     void reply.code(201).header("cache-control", "no-store");
     return IssuePersonalHostAccountLinkChallengeResponseSchema.parse(response);
@@ -203,7 +206,11 @@ export function registerControlPlaneRoutes(
         "Account-link challenge path does not match proof",
       );
     }
-    const response = await service.completeLink(principal.accountId, body);
+    const response = await service.completeLink(
+      principal.accountId,
+      body,
+      understandsOneOpensteer(request) ? undefined : { allowLegacyMultiDeployment: true },
+    );
     void reply.code(201).header("cache-control", "no-store");
     return CompletePersonalHostAccountLinkResponseSchema.parse(response);
   });
@@ -384,7 +391,11 @@ export function registerControlPlaneRoutes(
   app.post("/v1/host/personal-account-link/activate", async (request, reply) => {
     const body = ActivatePersonalHostAccountLinkRequestSchema.parse(request.body);
     const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
-    const response = await service.activateLink(firstHeader(request.headers.authorization), body);
+    const response = await service.activateLink(
+      firstHeader(request.headers.authorization),
+      body,
+      understandsOneOpensteer(request) ? undefined : { allowLegacyMultiDeployment: true },
+    );
     void reply.header("cache-control", "no-store");
     return ActivatePersonalHostAccountLinkResponseSchema.parse(response);
   });
@@ -469,6 +480,28 @@ export function toWebHeaders(input: Readonly<Record<string, unknown>>): Headers 
     }
   }
   return headers;
+}
+
+function understandsOneOpensteer(request: {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+}): boolean {
+  const query = new URL(request.url, "http://account.invalid").searchParams.getAll(
+    accountDirectoryUnderstandsParameter,
+  );
+  if (query.includes(oneOpensteerUnderstanding)) return true;
+  const header = request.headers[accountUnderstandsHeader];
+  const values: readonly string[] = Array.isArray(header)
+    ? header
+    : typeof header === "string"
+      ? [header]
+      : [];
+  return values.some((value) =>
+    value
+      .split(",")
+      .map((part) => part.trim())
+      .includes(oneOpensteerUnderstanding),
+  );
 }
 
 function firstHeader(value: string | readonly string[] | undefined): string | undefined {

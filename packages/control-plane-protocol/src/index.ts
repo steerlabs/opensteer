@@ -340,7 +340,14 @@ export const maximumAccountDeployments = 100;
  * for an app that does not say so: an older one could not open it.
  */
 export const accountDirectoryUnderstandsParameter = "understands";
+export const accountUnderstandsHeader = "x-opensteer-understands";
 export const canonicalPersonalHomeUnderstanding = "canonical-personal";
+/**
+ * Declared by apps/Hosts that support one Opensteer per account + Devices (`understands` query
+ * param or `x-opensteer-understands` header on personal-host-link routes). Callers without it are
+ * Stable 0.1.808 apps that cannot join a second Mac as a device.
+ */
+export const oneOpensteerUnderstanding = "one-opensteer";
 
 /** Whether a directory entry is a personal Home listed at its own address. */
 export function isCanonicalPersonalHome(entry: {

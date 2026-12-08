@@ -540,6 +540,119 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     });
   });
 
+  it("lets a Stable 0.1.808 caller link a second Mac while refusing one-opensteer callers and leased accounts", async () => {
+    const store = adoptionStore(database);
+    const app = Fastify();
+    app.setErrorHandler((error, _request, reply) => {
+      if (error instanceof Error && "code" in error && error.code === "conflict") {
+        const reason = "reason" in error ? error.reason : undefined;
+        return reply.code(409).send({
+          error: { code: "conflict", message: error.message, ...(reason ? { reason } : {}) },
+        });
+      }
+      return reply.code(500).send({ error: { code: "internal", message: String(error) } });
+    });
+    registerControlPlaneRoutes(app, {
+      accountDeletion: {} as never,
+      authenticator: {
+        authenticate: async () => ({
+          accountId: ownerA,
+          email: `${ownerA}@example.test`,
+          kind: "oauth" as const,
+          scopes: ["deployments:read", "deployments:write"],
+        }),
+      } as never,
+      connectLifecycle: {} as never,
+      personalRemoteAccount: service,
+      store,
+    });
+    try {
+      const linkOverHttp = async (
+        host: ReturnType<typeof hostAuthority>,
+        name: string,
+        understandsOneOpensteer: boolean,
+      ) => {
+        const query = understandsOneOpensteer ? "?understands=one-opensteer" : "";
+        const challenged = await app.inject({
+          method: "POST",
+          url: `/v1/account/personal-host-links/challenges${query}`,
+          payload: {
+            authorityEnvelope: signedAuthorityEnvelope(host),
+            name,
+            operationId: `plo_${crypto.randomUUID()}`,
+          },
+        });
+        if (challenged.statusCode !== 201) return challenged;
+        const challenge = challenged.json() as IssuePersonalHostAccountLinkChallengeResponse;
+        const completed = await app.inject({
+          method: "POST",
+          url: `/v1/account/personal-host-links/${encodeURIComponent(challenge.challengeId)}/complete${query}`,
+          payload: signedLinkRequest(challenge, host.privateKey),
+        });
+        if (completed.statusCode !== 201) return completed;
+        const completion = completed.json();
+        return app.inject({
+          method: "POST",
+          url: "/v1/host/personal-account-link/activate",
+          headers: {
+            authorization: `Bearer ${openCompletion(completion).hostCredential}`,
+            ...(understandsOneOpensteer ? { "x-opensteer-understands": "one-opensteer" } : {}),
+          },
+          payload: {
+            challengeId: challenge.challengeId,
+            linkGeneration: completion.linkGeneration,
+          },
+        });
+      };
+
+      // First Mac linked by a Stable 0.1.808 app (no marker, no main-computer lease).
+      const mac1 = hostAuthority();
+      expect((await linkOverHttp(mac1, "Mac 1", false)).statusCode).toBe(200);
+
+      // A new app (declaring `understands=one-opensteer`) is refused at 1.
+      const refusedModern = await linkOverHttp(hostAuthority(), "Modern Mac", true);
+      expect(refusedModern.statusCode).toBe(409);
+      expect(refusedModern.json()).toMatchObject({
+        error: { code: "conflict", reason: "account-deployment-quota-exceeded" },
+      });
+
+      // A Stable 0.1.808 caller (no marker) can still link a second Mac while the account has
+      // not moved onto the main-computer model, and GET /v1/account/deployments lists both.
+      const mac2 = hostAuthority();
+      expect((await linkOverHttp(mac2, "Mac 2", false)).statusCode).toBe(200);
+      const listed = await app.inject({ method: "GET", url: "/v1/account/deployments" });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(listed.json().deployments).toHaveLength(2);
+      expect(listed.json().deployments).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ access: "owner", id: mac1.authority.deploymentId }),
+          expect.objectContaining({ access: "owner", id: mac2.authority.deploymentId }),
+        ]),
+      );
+
+      // Once an Opensteer on the account holds a main-computer lease (`mainComputerKind` set),
+      // even a Stable 0.1.808 caller without the marker is refused so it cannot add a second
+      // Deployment beside a new-model main computer.
+      await database
+        .updateTable("deployments")
+        .set({
+          mainComputerKind: "mac",
+          mainComputerLeaseGeneration: 1,
+          mainComputerName: "Mac 1",
+          mainComputerSeenAt: new Date(),
+        })
+        .where("id", "=", mac1.authority.deploymentId)
+        .executeTakeFirstOrThrow();
+      const refusedAfterLease = await linkOverHttp(hostAuthority(), "Mac 3", false);
+      expect(refusedAfterLease.statusCode).toBe(409);
+      expect(refusedAfterLease.json()).toMatchObject({
+        error: { code: "conflict", reason: "account-deployment-quota-exceeded" },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it("refuses a second Mac but links the same Mac again after it unlinks", async () => {
     const first = await linkedPersonalHost(service, ownerA);
     await expect(issueChallenge(service, ownerA, hostAuthority())).rejects.toMatchObject({

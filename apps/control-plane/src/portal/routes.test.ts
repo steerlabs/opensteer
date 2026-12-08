@@ -135,8 +135,22 @@ describe("Host-authorized control-plane routes", () => {
 
     expect(result.statusCode).toBe(200);
     expect(result.json()).toEqual(response);
-    expect(activateLink).toHaveBeenCalledWith(`Bearer osc_${"a".repeat(43)}`, body);
+    expect(activateLink).toHaveBeenCalledWith(`Bearer osc_${"a".repeat(43)}`, body, {
+      allowLegacyMultiDeployment: true,
+    });
     expect(authenticateHostCredential).not.toHaveBeenCalled();
+
+    const modern = await app.inject({
+      headers: {
+        authorization: `Bearer osc_${"a".repeat(43)}`,
+        "x-opensteer-understands": "one-opensteer",
+      },
+      method: "POST",
+      payload: body,
+      url: "/v1/host/personal-account-link/activate",
+    });
+    expect(modern.statusCode).toBe(200);
+    expect(activateLink).toHaveBeenLastCalledWith(`Bearer osc_${"a".repeat(43)}`, body, undefined);
   });
 
   it("cancels a pre-activation link operation with Account authority", async () => {

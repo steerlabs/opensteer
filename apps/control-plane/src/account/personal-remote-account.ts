@@ -110,6 +110,7 @@ export class PersonalRemoteAccountService {
   async issueLinkChallenge(
     ownerAccountIdInput: ControlPlaneAccountId,
     requestInput: IssuePersonalHostAccountLinkChallengeRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<IssuePersonalHostAccountLinkChallengeResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const request = IssuePersonalHostAccountLinkChallengeRequestSchema.parse(requestInput);
@@ -221,6 +222,7 @@ export class PersonalRemoteAccountService {
         // Counted after the supersede so the slot the stale attempt held is
         // already free for the attempt that replaces it.
         await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+          ...(options?.allowLegacyMultiDeployment ? { allowLegacyMultiDeployment: true } : {}),
           excludingDeploymentId: authority.deploymentId,
           now,
         });
@@ -265,6 +267,7 @@ export class PersonalRemoteAccountService {
   async completeLink(
     ownerAccountIdInput: ControlPlaneAccountId,
     requestInput: CompletePersonalHostAccountLinkRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<CompletePersonalHostAccountLinkResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const request = CompletePersonalHostAccountLinkRequestSchema.parse(requestInput);
@@ -343,6 +346,7 @@ export class PersonalRemoteAccountService {
         proof,
       });
       await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+        ...(options?.allowLegacyMultiDeployment ? { allowLegacyMultiDeployment: true } : {}),
         excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challengeId,
         now,
@@ -443,10 +447,11 @@ export class PersonalRemoteAccountService {
   async activateLink(
     authorization: string | undefined,
     requestInput: ActivatePersonalHostAccountLinkRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<ActivatePersonalHostAccountLinkResponse> {
     const request = ActivatePersonalHostAccountLinkRequestSchema.parse(requestInput);
     try {
-      return await this.#activateLink(authorization, request);
+      return await this.#activateLink(authorization, request, options);
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new ControlPlaneError("conflict", "Personal Host authority is already registered", {
@@ -460,6 +465,7 @@ export class PersonalRemoteAccountService {
   async #activateLink(
     authorization: string | undefined,
     request: ActivatePersonalHostAccountLinkRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<ActivatePersonalHostAccountLinkResponse> {
     return this.#database.transaction().execute(async (transaction) => {
       const credentialHash = requireHostCredentialHash(authorization);
@@ -532,6 +538,7 @@ export class PersonalRemoteAccountService {
       }
       const now = new Date();
       await requireAccountDeploymentCapacity(transaction, challenge.ownerAccountId, {
+        ...(options?.allowLegacyMultiDeployment ? { allowLegacyMultiDeployment: true } : {}),
         excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challenge.challengeId,
         now,

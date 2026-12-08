@@ -24,7 +24,9 @@ import {
   AccountProfileSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
+  accountUnderstandsHeader,
   hostOwnerProfilePath,
+  oneOpensteerUnderstanding,
   type AccountProfile,
   type UpdateAccountProfileRequest,
   type UpdateAccountProfileResponse,
@@ -113,6 +115,9 @@ export class AccountDirectoryClient {
           }
         }
       },
+      undefined,
+      undefined,
+      { [accountUnderstandsHeader]: oneOpensteerUnderstanding },
     );
     const activated = ActivatePersonalHostAccountLinkResponseSchema.parse(
       await readBoundedJson(response, boundedJsonOptions),
@@ -256,6 +261,7 @@ export class AccountDirectoryClient {
     handleFailure?: (status: number, reason: ControlPlaneErrorReason | null) => void,
     timeoutMs = 15_000,
     signal?: AbortSignal,
+    extraHeaders?: Readonly<Record<string, string>>,
   ): Promise<Response> {
     let response: Response;
     try {
@@ -265,6 +271,7 @@ export class AccountDirectoryClient {
           accept: "application/json",
           authorization: `Bearer ${this.#hostCredential}`,
           ...(method === "GET" ? {} : { "content-type": "application/json" }),
+          ...extraHeaders,
         },
         method,
         redirect: "manual",

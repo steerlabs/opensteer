@@ -13,6 +13,7 @@ import {
   accountDirectoryUnderstandsParameter,
   accountProfilePath,
   canonicalPersonalHomeUnderstanding,
+  oneOpensteerUnderstanding,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   type AccountDeployment,
@@ -262,10 +263,13 @@ export class AccountDeploymentDirectoryService {
   async issuePersonalHostAccountLinkChallenge(
     input: IssuePersonalHostAccountLinkChallengeRequest,
   ): Promise<IssuePersonalHostAccountLinkChallengeResponse> {
-    const response = await this.#accountJson("/v1/account/personal-host-links/challenges", {
-      body: JSON.stringify(IssuePersonalHostAccountLinkChallengeRequestSchema.parse(input)),
-      method: "POST",
-    });
+    const response = await this.#accountJson(
+      `/v1/account/personal-host-links/challenges?${accountDirectoryUnderstandsParameter}=${oneOpensteerUnderstanding}`,
+      {
+        body: JSON.stringify(IssuePersonalHostAccountLinkChallengeRequestSchema.parse(input)),
+        method: "POST",
+      },
+    );
     return IssuePersonalHostAccountLinkChallengeResponseSchema.parse(response);
   }
 
@@ -274,7 +278,7 @@ export class AccountDeploymentDirectoryService {
     input: CompletePersonalHostAccountLinkRequest,
   ): Promise<CompletePersonalHostAccountLinkResponse> {
     const response = await this.#accountJson(
-      `/v1/account/personal-host-links/${encodeURIComponent(challengeId)}/complete`,
+      `/v1/account/personal-host-links/${encodeURIComponent(challengeId)}/complete?${accountDirectoryUnderstandsParameter}=${oneOpensteerUnderstanding}`,
       {
         body: JSON.stringify(CompletePersonalHostAccountLinkRequestSchema.parse(input)),
         method: "POST",
