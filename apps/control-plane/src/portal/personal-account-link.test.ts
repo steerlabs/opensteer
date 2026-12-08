@@ -159,7 +159,9 @@ describe("Account linking from a Host browser", () => {
         payload: challenge,
       });
       expect(accepted.statusCode).toBe(200);
-      expect(issueLinkChallenge).toHaveBeenCalledWith(accountId, challenge);
+      expect(issueLinkChallenge).toHaveBeenCalledWith(accountId, challenge, {
+        allowLegacyMultiDeployment: true,
+      });
       const signedOut = await app.inject({
         method: "POST",
         url: "/personal-host-link/challenge",
