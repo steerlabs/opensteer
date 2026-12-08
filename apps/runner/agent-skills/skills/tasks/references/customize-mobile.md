@@ -53,7 +53,8 @@ still show. An Off or removed plugin gets its own line.
 A section reads only: it can't call a write tool. A screen can (below).
 
 The phone reads a section when it is first shown, when its plugin calls
-`ctx.opensteer.changed()`, on pull to refresh, and when the sidebar opens with rows older than
+`ctx.opensteer.changed()`, when the plugin is turned Off or On, removed or updated, on pull to
+refresh, and when the sidebar opens with rows older than
 half a minute. Nothing reads on a timer, so call `changed()` from the plugin whenever its rows
 change.
 
@@ -89,6 +90,10 @@ change. Check `opensteer_state` with `area: "ui"`: `platforms.mobile.active` is 
 `layout` is what the phone draws. Phones apply it at once.
 
 A Home with no separate address for pages refuses screens; publish `layout.json` alone there.
+Screens open at the Home's page address (`https://<key>.<app host suffix>`, at the Home's own
+port), so the phone must reach that address as it reaches the Home: its name must resolve there,
+and its certificate must be one the phone trusts. If it doesn't, screens and plugin pages say
+they couldn't load.
 
 `ui.activate` with an older `buildId` rolls back (its screens come back with it), and
 `buildId: null` is the standard interface; the person can also choose

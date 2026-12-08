@@ -23,6 +23,9 @@ Script and VM options live in `--help`: `pnpm test:vm -- --help` (including `--m
 - Mock mode (`EXPO_PUBLIC_OPENSTEER_MOCK=1`, optional `EXPO_PUBLIC_OPENSTEER_MOCK_SUBAGENTS=<scene>`)
   is refused in non-dev Release builds unless `EXPO_PUBLIC_OPENSTEER_BUILD_PROFILE=development|preview`
   (never set on non-developer builds).
+- The sample phone interface: add `EXPO_PUBLIC_OPENSTEER_MOCK_PHONE_LAYOUT=elsewhere`. On a fresh
+  install, finish first-launch onboarding, open the sidebar and scroll past Tasks to **Threads
+  from elsewhere**; a row opens its screen. Settings → General → Interface shows it active.
 - Android push requires `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE=/abs/google-services.json` from the
   Account's Firebase FCM project at prebuild (never commit).
 - Native H.264 viewing requires a binary declaring `binaryPresentationVersion`; older binaries keep

@@ -212,7 +212,8 @@ shows a quiet line of its own. The phone calls the tool as the person with `plug
 Home refuses before it runs unless the tool is a read of a plugin that is on: a section needs no
 new permission and can change nothing. It reads a section when first shown, again on the plugin's
 own data notice (`ctx.opensteer.changed()`, and after a reconnect, when one may have been missed),
-on pull to refresh, and when the sidebar opens with rows older than 30 seconds, keeping the last
+when the plugin itself changes (turned Off or On, removed, a new version: the Home's notice names
+it in `pluginIds`), on pull to refresh, and when the sidebar opens with rows older than 30 seconds, keeping the last
 rows meanwhile. Nothing reads on a timer, so a Home whose parts sleep when idle stays asleep. With
 the standard interface there is nothing to read or draw. The Home screen stays native: a page in
 its place would have to share it with the composer and the task list, so a phone interface does
@@ -237,7 +238,10 @@ result (`unknown` is never retried), and each plugin's data notices (`plugins.on
 storage, connection or Home tools. A screen can open another screen, a plugin's page at a path,
 a task, a link, or close itself; a plugin's page opened from the layout can't open the screens. No credential is in the web view. A Home with no separate
 address for pages (a networked Home without an app host suffix) refuses screens at publish, and a
-row's page there says it can't open.
+row's page there says it can't open. A networked Home's pages and screens are at
+`https://<key>.<suffix>` at the port `OPENSTEER_CANONICAL_ORIGIN` names (none for 443), so
+whatever puts the Home at that port and name must put `*.<suffix>` there too, reachable from the
+phone with a certificate it trusts.
 
 **Several Homes.** Each Home's interface is read with `ui.get` through that Home's own client and
 again on its settings notice, so a change applies live; its sections show only while that Home
