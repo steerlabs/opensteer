@@ -61,6 +61,17 @@ class FramesTest {
     }
 
     @Test
+    fun readsTheChallengeAHomeIssues() {
+        // Field for field what `RunnerAuthenticator.issueChallenge` (apps/host/src/agents/runner-authenticator.ts)
+        // sends every Runner, a phone included: `runEventsVersion` since #676 and
+        // `usageWindowProviderIds` since #727, both in Stable 0.1.808. A phone reads neither, and
+        // `end()` refuses a field it did not read, so the handshake fails before the proof.
+        val issued = """{"challengeId":"rch_11111111-1111-4111-8111-111111111111","expiresAt":"2026-10-11T12:00:15.000Z","hostSessionId":"${"A".repeat(32)}","nonce":"${"B".repeat(43)}","type":"host.challenge","runEventsVersion":2,"proofFormatVersion":2,"usageWindowProviderIds":true}"""
+        val challenge = RunnerWire.decodeHostMessage(issued) as HostMessage.Challenge
+        assertEquals("rch_11111111-1111-4111-8111-111111111111", challenge.challenge.challengeId)
+    }
+
+    @Test
     fun decodesTheHandshake() {
         val challenge = RunnerWire.decodeHostMessage(
             """{"challengeId":"rch_11111111-1111-4111-8111-111111111111","expiresAt":"2026-10-11T12:00:15.000Z","hostSessionId":"${"A".repeat(32)}","nonce":"${"B".repeat(43)}","proofFormatVersion":2,"type":"host.challenge"}""",
