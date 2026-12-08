@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   OpensteerError,
   runTerminationUnprovenCode,
@@ -269,6 +270,11 @@ export async function completeDeploymentAdoption(
           deploymentShape: jsonValue(input.target.deploymentShape),
           epoch,
           lifecycle: "active",
+          // Restore rotates the derivation salt so replaying a post-backup token-create command
+          // cannot mint the same bearer again; Change preserves it so retries after a move match.
+          ...(input.kind === "restore"
+            ? { tokenDerivationSalt: randomBytes(32).toString("base64url") }
+            : {}),
           updatedAt: now,
         })
         .where("id", "=", deployment.id)
@@ -753,18 +759,18 @@ async function signInAgainAfterRestore(
         .execute();
   });
   await step(async (transaction) => {
+    // Delete every unconsumed browser pairing by state (never by expiry timestamp), so correcting
+    // a fast target clock after Restore can never revive an unused pairing code.
     const pairings = await transaction
       .selectFrom("browserSourcePairings")
       .select("codeHash")
       .where("consumedAt", "is", null)
-      .where("expiresAt", ">", now)
       .orderBy("codeHash")
-      .forNoKeyUpdate()
+      .forUpdate()
       .execute();
     if (pairings.length > 0)
       await transaction
-        .updateTable("browserSourcePairings")
-        .set({ expiresAt: now })
+        .deleteFrom("browserSourcePairings")
         .where(
           "codeHash",
           "in",
@@ -920,34 +926,43 @@ async function rebindMainComputer(
     .executeTakeFirst();
   // The new main computer enrolls as an initial one, and the Host here enrolls its own services
   // under their configured keys: none of the old computer's Deployment-authored enrollments,
-  // spent or not, may answer for them. From a backup, no enrollment issued before it is redeemed.
-  const enrollments = await transaction
+  // spent or not, may answer for them. Unconsumed enrollments (all of them on Restore; deployment-
+  // authored ones on Change) are deleted by state so a clock correction can never revive them.
+  const unconsumedEnrollments = await transaction
     .selectFrom("runnerEnrollments")
     .select("id")
-    .where((eb) =>
-      input.kind === "restore"
-        ? eb.or([eb("createdBy", "is", null), eb("consumedAt", "is", null)])
-        : eb("createdBy", "is", null),
-    )
+    .where("consumedAt", "is", null)
+    .$if(input.kind !== "restore", (query) => query.where("createdBy", "is", null))
     .orderBy("id")
-    .forNoKeyUpdate()
+    .forUpdate()
     .execute();
-  if (enrollments.length > 0)
+  if (unconsumedEnrollments.length > 0)
     await transaction
-      .updateTable("runnerEnrollments")
-      .set((eb) => ({
-        idempotencyKey: eb
-          .case()
-          .when("createdBy", "is", null)
-          .then(sql<string>`idempotency_key || ${`:before-epoch-${input.source.epoch + 1}`}`)
-          .else(eb.ref("idempotencyKey"))
-          .end(),
-        expiresAt: sql<Date>`least(expires_at, ${now})`,
-      }))
+      .deleteFrom("runnerEnrollments")
       .where(
         "id",
         "in",
-        enrollments.map(({ id }) => id),
+        unconsumedEnrollments.map(({ id }) => id),
+      )
+      .execute();
+  const deploymentEnrollments = await transaction
+    .selectFrom("runnerEnrollments")
+    .select("id")
+    .where("createdBy", "is", null)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (deploymentEnrollments.length > 0)
+    await transaction
+      .updateTable("runnerEnrollments")
+      .set({
+        idempotencyKey: sql<string>`idempotency_key || ${`:before-epoch-${input.source.epoch + 1}`}`,
+        expiresAt: sql<Date>`least(expires_at, ${now})`,
+      })
+      .where(
+        "id",
+        "in",
+        deploymentEnrollments.map(({ id }) => id),
       )
       .execute();
 
@@ -1101,4 +1116,16 @@ export async function deploymentPredecessorVerificationKeys(
     .orderBy("epoch")
     .execute();
   return rows.flatMap((row) => row.verificationKeys);
+}
+
+/** Per-restore salt mixed into deterministic MCP token derivation; null until first Restore. */
+export async function deploymentTokenDerivationSalt(
+  database: Kysely<DatabaseSchema>,
+): Promise<string | null> {
+  const row = await database
+    .selectFrom("deployments")
+    .select("tokenDerivationSalt")
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirst();
+  return row?.tokenDerivationSalt ?? null;
 }

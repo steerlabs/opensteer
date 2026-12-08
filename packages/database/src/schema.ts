@@ -161,6 +161,8 @@ export interface DeploymentTable {
   deploymentShape: JsonColumn<DeploymentShape>;
   /** Raised by each adoption on another computer; starts at 1. */
   epoch: Generated<number>;
+  /** Replaced on Restore and carried on Change; mixed into deterministic MCP token derivation. */
+  tokenDerivationSalt: Generated<string | null>;
 }
 
 /** A Host instance that ran this Deployment before an adoption moved it to another computer. */

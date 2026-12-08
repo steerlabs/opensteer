@@ -112,6 +112,7 @@ import {
   assertNoUnfinishedDeploymentAdoption,
   deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
+  deploymentTokenDerivationSalt,
 } from "@opensteer/database";
 import { hostExposurePolicy, localMachineOwnerEmail } from "@opensteer/core";
 import { RequestHold } from "../mcp/request-hold.js";
@@ -900,7 +901,10 @@ export async function createHostRuntime(
       store: connectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
-      refreshKey: refreshSuccessorKey(credentialKey),
+      refreshKey: refreshSuccessorKey(
+        credentialKey,
+        await deploymentTokenDerivationSalt(database),
+      ),
       predecessorVerificationKeys: verificationKeySet(
         await deploymentPredecessorVerificationKeys(database),
       ).map(verificationPublicKey),

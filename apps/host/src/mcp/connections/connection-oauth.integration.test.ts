@@ -16,6 +16,7 @@ import {
   completeDeploymentAdoption,
   deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
+  deploymentTokenDerivationSalt,
 } from "@opensteer/database";
 import { createDatabase } from "@opensteer/database/connection";
 import { verificationKeySet, verificationPublicKey } from "@opensteer/deployment-archive";
@@ -903,6 +904,94 @@ integration("external MCP OAuth over HTTP", () => {
       });
       expect(next.refresh_token).not.toBe(retried.refresh_token);
       expect(revoked).toEqual([]);
+
+      // Restore rotates deploymentTokenDerivationSalt so replaying a post-backup createToken
+      // command cannot mint the same bearer again.
+      const postBackupCommand = {
+        type: "connection.token.create" as const,
+        idempotencyKey: "token-after-backup",
+        label: "Post-backup script",
+        accessMode: "approval-required" as const,
+        grant: { scope: "everything" as const },
+      };
+      const credentialKey = randomBytes(32);
+      const beforeRestoreOAuth = new ConnectionOAuth({
+        deploymentId: f.deploymentId,
+        store: f.connections,
+        signingKey: adoptedKeys.privateKey,
+        verificationKey: adoptedKeys.publicKey,
+        refreshKey: refreshSuccessorKey(
+          credentialKey,
+          await deploymentTokenDerivationSalt(f.database),
+        ),
+        now: () => f.now(),
+      });
+      const mintedBeforeRestore = await beforeRestoreOAuth.createToken(
+        f.owner.user.id,
+        postBackupCommand,
+      );
+      beforeRestoreOAuth.close();
+      await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
+        f.database,
+      );
+      await sql`insert into deployment_adoption_in_progress (archive_id) values (${`arc_${randomUUID()}`})`.execute(
+        f.database,
+      );
+      const beforeRestoreDep = await f.database
+        .selectFrom("deployments")
+        .selectAll()
+        .executeTakeFirstOrThrow();
+      const restoring = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+      try {
+        await completeDeploymentAdoption(restoring, {
+          deploymentId: beforeRestoreDep.id,
+          archiveCreatedAt: new Date(),
+          kind: "restore",
+          source: {
+            hostInstanceId: beforeRestoreDep.activeHostInstanceId,
+            epoch: beforeRestoreDep.epoch,
+            verificationKeys: [
+              {
+                algorithm: "Ed25519",
+                spki: adoptedKeys.publicKey
+                  .export({ format: "der", type: "spki" })
+                  .toString("base64url"),
+              },
+            ],
+          },
+          target: {
+            hostInstanceId: createId("hostInstance"),
+            canonicalOrigin: "http://restored.example.invalid:4310",
+            deploymentShape: { kind: "personal" },
+            environmentId: createId("environment"),
+          },
+          links: { threadUrl: (threadId) => `/tasks/${threadId}` },
+        });
+      } finally {
+        await restoring.destroy();
+      }
+      const restoredKeys = generateKeyPairSync("ed25519");
+      const restoredOAuth = new ConnectionOAuth({
+        deploymentId: f.deploymentId,
+        store: f.connections,
+        signingKey: restoredKeys.privateKey,
+        verificationKey: restoredKeys.publicKey,
+        refreshKey: refreshSuccessorKey(
+          credentialKey,
+          await deploymentTokenDerivationSalt(f.database),
+        ),
+        now: () => f.now(),
+      });
+      try {
+        const replayedAfterRestore = await restoredOAuth.createToken(
+          f.owner.user.id,
+          postBackupCommand,
+        );
+        expect(replayedAfterRestore.token).not.toBe(mintedBeforeRestore.token);
+        expect(replayedAfterRestore.connection.id).not.toBe(mintedBeforeRestore.connection.id);
+      } finally {
+        restoredOAuth.close();
+      }
 
       // The loopback client cannot reach its address any more. Its tokens presented at the stable
       // address get the ordinary refusal that has an agent sign in again, never a revocation.

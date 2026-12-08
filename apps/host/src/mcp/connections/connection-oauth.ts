@@ -267,11 +267,17 @@ interface ConnectionOAuthOptions {
 }
 
 /**
- * The refresh-successor secret, from the credential key: the Opensteer's key that travels in its
- * sealed archive whenever it moves, never a Host's own signing key, which stays on its computer.
+ * The refresh-successor secret, from the credential key and this Deployment's optional per-restore
+ * derivation salt: the credential key travels in its sealed archive whenever it moves, while
+ * Restore rotates the salt so replaying a post-backup token creation cannot mint the same bearer.
  */
-export function refreshSuccessorKey(credentialKey: Buffer): Buffer {
-  return createHmac("sha256", credentialKey).update("opensteer/mcp-refresh-successor/v1").digest();
+export function refreshSuccessorKey(
+  credentialKey: Buffer,
+  derivationSalt?: string | null,
+): Buffer {
+  const mac = createHmac("sha256", credentialKey).update("opensteer/mcp-refresh-successor/v1");
+  if (derivationSalt) mac.update("\0").update(derivationSalt);
+  return mac.digest();
 }
 
 export class ConnectionOAuthRedirectError extends ConnectionOAuthError {
