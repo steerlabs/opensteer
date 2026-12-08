@@ -8,6 +8,7 @@ import {
   type WebContents,
   type WebFrameMain,
 } from "electron";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PageMediaSession, PageMediaStartRequest } from "@opensteer/browser-runtime-core";
@@ -28,10 +29,18 @@ const encoderHtml = `<!doctype html>
 
 const initialRespawnDelayMs = 250;
 const maxRespawnDelayMs = 30_000;
+const defaultStillPumpIntervalMs = 250;
+const stillPumpJpegQuality = 80;
+const swapRetryDelaysMs = [150, 500, 1_500, 3_000] as const;
 let nextCaptureId = 0;
 
 export interface MediaPortAttachSink {
   attachMediaStreamPort(stream: number, port: MessagePortMain): boolean;
+}
+
+export interface TabCaptureLockState {
+  isLocked(): boolean;
+  subscribe(listener: (locked: boolean) => void): () => void;
 }
 
 export type TabCaptureDiagnostic =
@@ -62,6 +71,28 @@ export type TabCaptureDiagnostic =
       readonly owner: string;
       readonly stream: number;
       readonly reason: string;
+    }
+  | {
+      readonly event: "media.capture.encoder-recovered";
+      readonly owner: string;
+      readonly stream: number;
+      readonly reason: string;
+      readonly stalledMs: number;
+      readonly softwarePinned: boolean;
+      readonly recoveriesInWindow: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
+      readonly event: "media.capture.still-mode-entered";
+      readonly owner: string;
+      readonly stream: number;
+      readonly reason: string;
+    }
+  | {
+      readonly event: "media.capture.track-restored";
+      readonly owner: string;
+      readonly stream: number;
     };
 
 export interface TabCaptureHealth {
@@ -88,12 +119,14 @@ export interface TabCaptureLeaseOptions {
 export interface TabCaptureServiceOptions {
   readonly distDir: string;
   readonly preloadPath: string;
+  readonly lockState?: TabCaptureLockState;
   readonly onDiagnostic?: (diagnostic: TabCaptureDiagnostic) => void;
   readonly idleDestroyMs?: number;
   readonly readyTimeoutMs?: number;
   readonly acquireTimeoutMs?: number;
   readonly unresponsiveGraceMs?: number;
   readonly respawnStableMs?: number;
+  readonly stillPumpIntervalMs?: number;
 }
 
 interface LeaseState {
@@ -112,9 +145,20 @@ interface Capture {
   workerPort: MessagePortMain | null;
   started: boolean;
   closed: boolean;
+  sourceMode: "track" | "still";
+  stillTimer: NodeJS.Timeout | null;
+  stillInFlight: boolean;
+  stillConfigSeq: number;
+  lastStillHash: string | null;
+  stillForceNext: boolean;
+  stillBackoffStep: number;
+  swapTimer: NodeJS.Timeout | null;
+  swapQueued: boolean;
+  swapAttempts: number;
 }
 
 interface ActiveAcquire {
+  readonly kind: "start" | "swap";
   readonly capture: Capture;
   readonly frame: WebFrameMain;
   readonly complete: () => void;
@@ -150,6 +194,7 @@ export class TabCaptureService {
   readonly #options: TabCaptureServiceOptions;
   readonly #leases = new Set<LeaseState>();
   readonly #captures = new Map<number, Capture>();
+  #unsubscribeLock: (() => void) | null = null;
   #session: Session | null = null;
   #renderer: EncoderRenderer | null = null;
   #scripts: { page: Buffer; worker: Buffer } | null = null;
@@ -162,6 +207,9 @@ export class TabCaptureService {
 
   constructor(options: TabCaptureServiceOptions) {
     this.#options = options;
+    if (options.lockState) {
+      this.#unsubscribeLock = options.lockState.subscribe((locked) => this.#onLockChanged(locked));
+    }
   }
 
   start(): Promise<void> {
@@ -206,6 +254,8 @@ export class TabCaptureService {
   async close(): Promise<void> {
     if (this.#state === "closed") return;
     this.#state = "closed";
+    this.#unsubscribeLock?.();
+    this.#unsubscribeLock = null;
     this.#clearIdleTimer();
     this.#cancelRespawn("Tab capture service is closed.");
     if (this.#renderer) this.#discardRenderer(this.#renderer, "Tab capture service is closed.");
@@ -234,6 +284,16 @@ export class TabCaptureService {
       workerPort: null,
       started: false,
       closed: false,
+      sourceMode: "track",
+      stillTimer: null,
+      stillInFlight: false,
+      stillConfigSeq: 0,
+      lastStillHash: null,
+      stillForceNext: false,
+      stillBackoffStep: 0,
+      swapTimer: null,
+      swapQueued: false,
+      swapAttempts: 0,
     };
     const previousId = lease.captures.get(request.stream);
     const previous = previousId === undefined ? undefined : this.#captures.get(previousId);
@@ -277,6 +337,9 @@ export class TabCaptureService {
     if (!attached) throw new Error("Runner media uplink is not available.");
     if (capture.closed || this.#renderer !== renderer) return;
 
+    const locked = this.#isLocked();
+    const mediaSourceId = locked ? undefined : this.#mediaSourceIdFor(webContents, renderer);
+
     const settled = Promise.withResolvers<void>();
     const timeout = setTimeout(
       () => this.#handleLoss(renderer, "acquire-timeout"),
@@ -284,6 +347,7 @@ export class TabCaptureService {
     );
     timeout.unref();
     const acquire: ActiveAcquire = {
+      kind: "start",
       capture,
       frame,
       granted: false,
@@ -306,10 +370,244 @@ export class TabCaptureService {
           maxBitrateBps: request.maxBitrateBps,
           maxFps: request.maxFps,
           config: request.config,
+          ...(locked ? { trackless: true } : mediaSourceId !== undefined ? { mediaSourceId } : {}),
         },
         [workerPort],
       );
       capture.workerPort = null; // The renderer owns the port after transfer.
+    } catch (error) {
+      this.#handleLoss(renderer, `encoder-message-failed:${reasonOf(error)}`);
+    }
+    await settled.promise;
+  }
+
+  #isLocked(): boolean {
+    return this.#options.lockState?.isLocked() ?? false;
+  }
+
+  #mediaSourceIdFor(webContents: WebContents, renderer: EncoderRenderer): string | undefined {
+    const getMediaSourceId = (
+      webContents as WebContents & {
+        getMediaSourceId?: (requestWebContents: WebContents) => string;
+      }
+    ).getMediaSourceId;
+    if (typeof getMediaSourceId !== "function") return undefined;
+    try {
+      const id = getMediaSourceId.call(webContents, renderer.window.webContents);
+      return typeof id === "string" && id.length > 0 ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  #onLockChanged(locked: boolean): void {
+    if (locked || this.#state === "closed") return;
+    for (const capture of this.#captures.values()) {
+      if (capture.closed || !capture.started || capture.sourceMode !== "still") continue;
+      capture.swapAttempts = 0;
+      this.#scheduleSwap(capture, 0);
+    }
+  }
+
+  #enterStillMode(capture: Capture, reason: string): void {
+    if (capture.closed) return;
+    capture.sourceMode = "still";
+    capture.lastStillHash = null;
+    capture.stillForceNext = true;
+    capture.stillBackoffStep = 0;
+    this.#diagnostic(
+      {
+        event: "media.capture.still-mode-entered",
+        owner: capture.lease.options.owner,
+        stream: capture.request.stream,
+        reason,
+      },
+      capture.lease,
+    );
+    this.#startStillPump(capture);
+    if (!this.#isLocked()) {
+      this.#scheduleSwap(capture);
+    }
+  }
+
+  #startStillPump(capture: Capture): void {
+    if (capture.closed || capture.sourceMode !== "still") return;
+    this.#stopStillPump(capture);
+    void this.#pumpStillOnce(capture);
+  }
+
+  #scheduleNextStill(capture: Capture): void {
+    if (capture.closed || capture.sourceMode !== "still" || capture.stillTimer) return;
+    const baseMs = this.#options.stillPumpIntervalMs ?? defaultStillPumpIntervalMs;
+    const multiplier = Math.min(4, 1 << Math.min(2, capture.stillBackoffStep));
+    capture.stillTimer = setTimeout(() => {
+      capture.stillTimer = null;
+      void this.#pumpStillOnce(capture);
+    }, baseMs * multiplier);
+    capture.stillTimer.unref();
+  }
+
+  #stopStillPump(capture: Capture): void {
+    if (capture.stillTimer) {
+      clearTimeout(capture.stillTimer);
+      capture.stillTimer = null;
+    }
+  }
+
+  async #pumpStillOnce(capture: Capture): Promise<void> {
+    if (capture.closed || capture.sourceMode !== "still" || capture.stillInFlight) return;
+    if (capture.webContents.isDestroyed()) return;
+    const capturePage = (
+      capture.webContents as WebContents & {
+        capturePage?: (
+          rect?: Electron.Rectangle,
+          opts?: { stayHidden?: boolean; stayAwake?: boolean },
+        ) => Promise<Electron.NativeImage>;
+      }
+    ).capturePage;
+    if (typeof capturePage !== "function") return;
+    capture.stillInFlight = true;
+    const seq = capture.stillConfigSeq;
+    const forced = capture.stillForceNext;
+    let shouldRepump = false;
+    try {
+      const image = await capturePage.call(capture.webContents, undefined, { stayHidden: true });
+      if (capture.closed || capture.sourceMode !== "still") return;
+      if (capture.stillConfigSeq !== seq) {
+        // A config/geometry update landed while capturePage was in flight; discard and re-pump.
+        shouldRepump = true;
+        return;
+      }
+      if (!image || image.isEmpty()) {
+        if (!capture.webContents.isDestroyed()) capture.webContents.invalidate();
+        capture.stillBackoffStep = Math.min(2, capture.stillBackoffStep + 1);
+        return;
+      }
+      const bitmapFn = (image as Electron.NativeImage & { toBitmap?: () => Buffer }).toBitmap;
+      let hash: string;
+      let jpeg: Buffer | null = null;
+      if (typeof bitmapFn === "function") {
+        // Hash raw bitmap before paying JPEG compression CPU on static locked pages.
+        hash = createHash("sha1").update(bitmapFn.call(image)).digest("base64");
+      } else {
+        jpeg = image.toJPEG(stillPumpJpegQuality);
+        if (jpeg.byteLength === 0) return;
+        hash = createHash("sha1").update(jpeg).digest("base64");
+      }
+      if (!forced && capture.lastStillHash === hash) {
+        capture.stillBackoffStep = Math.min(2, capture.stillBackoffStep + 1);
+        return;
+      }
+      jpeg ??= image.toJPEG(stillPumpJpegQuality);
+      if (capture.closed || capture.sourceMode !== "still" || jpeg.byteLength === 0) return;
+      const forceKey = capture.lastStillHash === null || forced;
+      capture.lastStillHash = hash;
+      capture.stillForceNext = false;
+      capture.stillBackoffStep = 0;
+      this.#send(capture, { type: "still", jpeg: new Uint8Array(jpeg), forceKey });
+    } catch {
+      capture.stillBackoffStep = Math.min(2, capture.stillBackoffStep + 1);
+    } finally {
+      capture.stillInFlight = false;
+      if (!capture.closed && capture.sourceMode === "still") {
+        if (shouldRepump) void this.#pumpStillOnce(capture);
+        else this.#scheduleNextStill(capture);
+      }
+    }
+  }
+
+  #clearSwapTimer(capture: Capture): void {
+    if (capture.swapTimer) {
+      clearTimeout(capture.swapTimer);
+      capture.swapTimer = null;
+    }
+  }
+
+  #scheduleSwap(capture: Capture, explicitDelayMs?: number): void {
+    if (
+      capture.closed ||
+      !capture.started ||
+      capture.sourceMode !== "still" ||
+      this.#isLocked() ||
+      capture.swapQueued
+    ) {
+      return;
+    }
+    this.#clearSwapTimer(capture);
+    const delayMs =
+      explicitDelayMs ??
+      swapRetryDelaysMs[Math.min(capture.swapAttempts, swapRetryDelaysMs.length - 1)]!;
+    const enqueue = () => {
+      capture.swapTimer = null;
+      const renderer = capture.renderer;
+      if (
+        capture.closed ||
+        !capture.started ||
+        capture.sourceMode !== "still" ||
+        this.#isLocked() ||
+        !renderer ||
+        this.#renderer !== renderer ||
+        capture.swapQueued
+      ) {
+        return;
+      }
+      capture.swapQueued = true;
+      renderer.acquireTail = renderer.acquireTail
+        .then(() => this.#swapSource(renderer, capture))
+        .catch(() => undefined)
+        .finally(() => {
+          capture.swapQueued = false;
+        });
+    };
+    if (delayMs <= 0) {
+      enqueue();
+    } else {
+      capture.swapTimer = setTimeout(enqueue, delayMs);
+      capture.swapTimer.unref();
+    }
+  }
+
+  async #swapSource(renderer: EncoderRenderer, capture: Capture): Promise<void> {
+    if (
+      capture.closed ||
+      !capture.started ||
+      capture.sourceMode !== "still" ||
+      this.#renderer !== renderer ||
+      this.#isLocked()
+    ) {
+      return;
+    }
+    const { webContents, request } = capture;
+    const frame = webContents.isDestroyed() ? null : webContents.mainFrame;
+    if (!frame || frame.isDestroyed()) return;
+
+    const mediaSourceId = this.#mediaSourceIdFor(webContents, renderer);
+    const settled = Promise.withResolvers<void>();
+    const timeout = setTimeout(
+      () => this.#handleLoss(renderer, "acquire-timeout"),
+      this.#options.acquireTimeoutMs ?? 10_000,
+    );
+    timeout.unref();
+    const acquire: ActiveAcquire = {
+      kind: "swap",
+      capture,
+      frame,
+      granted: false,
+      complete: () => {
+        clearTimeout(timeout);
+        renderer.activeAcquire = null;
+        settled.resolve();
+      },
+    };
+    renderer.activeAcquire = acquire;
+    try {
+      renderer.window.webContents.postMessage(messageChannel, {
+        type: "swap-source",
+        captureId: capture.id,
+        ...(mediaSourceId !== undefined ? { mediaSourceId } : {}),
+        maxFps: request.maxFps,
+        maxLongSide: request.maxLongSide,
+      });
     } catch (error) {
       this.#handleLoss(renderer, `encoder-message-failed:${reasonOf(error)}`);
     }
@@ -332,6 +630,8 @@ export class TabCaptureService {
   #endCapture(capture: Capture, reason: string, unexpected = false): void {
     if (capture.closed) return;
     capture.closed = true;
+    this.#stopStillPump(capture);
+    this.#clearSwapTimer(capture);
     const { id, lease, renderer, request } = capture;
     this.#captures.delete(id);
     if (lease.captures.get(request.stream) === id) lease.captures.delete(request.stream);
@@ -497,6 +797,7 @@ export class TabCaptureService {
     const acquire = renderer.activeAcquire;
     if (
       acquire?.capture.id === payload.captureId &&
+      acquire.kind === "start" &&
       (type === "started" || type === "start-failed")
     ) {
       acquire.complete();
@@ -504,19 +805,42 @@ export class TabCaptureService {
       if (capture.closed) return;
       if (type === "started" && !capture.webContents.isDestroyed()) {
         capture.started = true;
+        capture.sourceMode = payload.sourceMode === "still" ? "still" : "track";
         capture.result.resolve({
           updateConfig: (epoch, config) => {
-            if (!capture.closed) this.#send(capture, { type: "update-config", epoch, config });
+            if (!capture.closed) {
+              capture.stillConfigSeq += 1;
+              this.#send(capture, { type: "update-config", epoch, config });
+              if (capture.sourceMode === "still") {
+                capture.stillForceNext = true;
+                capture.stillBackoffStep = 0;
+                this.#stopStillPump(capture);
+                void this.#pumpStillOnce(capture);
+              }
+            }
           },
           nudge: () => {
-            if (!capture.closed && !capture.webContents.isDestroyed())
+            if (!capture.closed && !capture.webContents.isDestroyed()) {
               capture.webContents.invalidate();
+              if (capture.sourceMode === "still") {
+                capture.stillForceNext = true;
+                capture.stillBackoffStep = 0;
+                this.#stopStillPump(capture);
+                void this.#pumpStillOnce(capture);
+              }
+            }
           },
           pushStill: (jpeg) => {
             if (!capture.closed) this.#send(capture, { type: "still", jpeg });
           },
           close: async () => this.#endCapture(capture, "Capture was stopped."),
         });
+        if (capture.sourceMode === "still") {
+          this.#enterStillMode(
+            capture,
+            typeof payload.reason === "string" ? payload.reason : "screen-locked",
+          );
+        }
       } else {
         if (type === "started") this.#send(capture, { type: "stop" });
         const fallback = type === "started" ? "Target page is closed." : "capture-start-failed";
@@ -529,11 +853,47 @@ export class TabCaptureService {
       return;
     }
 
+    if (
+      acquire?.capture.id === payload.captureId &&
+      acquire.kind === "swap" &&
+      (type === "source-ready" || type === "source-swap-failed")
+    ) {
+      const { capture } = acquire;
+      capture.swapQueued = false;
+      acquire.complete();
+      if (capture.closed) return;
+      if (type === "source-ready") {
+        capture.sourceMode = "track";
+        capture.swapAttempts = 0;
+        capture.lastStillHash = null;
+        capture.stillForceNext = false;
+        capture.stillBackoffStep = 0;
+        this.#stopStillPump(capture);
+        this.#clearSwapTimer(capture);
+        this.#diagnostic(
+          {
+            event: "media.capture.track-restored",
+            owner: capture.lease.options.owner,
+            stream: capture.request.stream,
+          },
+          capture.lease,
+        );
+      } else if (capture.sourceMode === "still" && !this.#isLocked()) {
+        const delayMs =
+          swapRetryDelaysMs[Math.min(capture.swapAttempts, swapRetryDelaysMs.length - 1)]!;
+        capture.swapAttempts += 1;
+        this.#scheduleSwap(capture, delayMs);
+      }
+      return;
+    }
+
     const capture = renderer.live.get(payload.captureId);
     if (!capture) return;
     const reason = typeof payload.reason === "string" ? payload.reason : undefined;
     if (type === "fatal" && capture.started) {
       this.#endCapture(capture, reason ?? "encoder-fatal", true);
+    } else if (type === "source-lost" && capture.started) {
+      this.#enterStillMode(capture, reason ?? "track-ended");
     } else if (type === "picture" && capture.started) {
       if (payload.owed !== true) {
         if (renderer.stableTimer) clearTimeout(renderer.stableTimer);
@@ -548,6 +908,22 @@ export class TabCaptureService {
           owner: capture.lease.options.owner,
           stream: capture.request.stream,
           reason: reason ?? "constraints-failed",
+        },
+        capture.lease,
+      );
+    } else if (type === "diagnostic" && payload.kind === "encoder-recovered") {
+      this.#diagnostic(
+        {
+          event: "media.capture.encoder-recovered",
+          owner: capture.lease.options.owner,
+          stream: capture.request.stream,
+          reason: reason ?? "encoder-queue-stalled",
+          stalledMs: typeof payload.stalledMs === "number" ? payload.stalledMs : 0,
+          softwarePinned: payload.softwarePinned === true,
+          recoveriesInWindow:
+            typeof payload.recoveriesInWindow === "number" ? payload.recoveriesInWindow : 1,
+          width: typeof payload.width === "number" ? payload.width : 0,
+          height: typeof payload.height === "number" ? payload.height : 0,
         },
         capture.lease,
       );
@@ -663,11 +1039,33 @@ export class TabCaptureService {
           ),
         });
       });
-      encoderSession.setPermissionCheckHandler(() => false);
-      encoderSession.setPermissionRequestHandler((webContents, permission, callback) => {
-        callback(
-          this.#renderer?.window.webContents === webContents && permission === "display-capture",
+      encoderSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+        return (
+          this.#renderer?.window.webContents === webContents &&
+          this.#renderer.activeAcquire !== null &&
+          permission === "media" &&
+          details.isMainFrame &&
+          (details.mediaType === "video" || details.mediaType === undefined)
         );
+      });
+      encoderSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+        if (this.#renderer?.window.webContents !== webContents) {
+          callback(false);
+          return;
+        }
+        const acquire = this.#renderer.activeAcquire;
+        if (permission === "display-capture") {
+          callback(acquire !== null && !acquire.capture.closed && details.isMainFrame);
+          return;
+        }
+        if (permission === "media") {
+          const mediaTypes = "mediaTypes" in details ? details.mediaTypes : undefined;
+          const videoOnly =
+            Array.isArray(mediaTypes) && mediaTypes.length === 1 && mediaTypes[0] === "video";
+          callback(acquire !== null && !acquire.capture.closed && details.isMainFrame && videoOnly);
+          return;
+        }
+        callback(false);
       });
       encoderSession.setDisplayMediaRequestHandler((request, callback) => {
         const renderer = this.#renderer;

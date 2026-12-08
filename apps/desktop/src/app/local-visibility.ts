@@ -92,3 +92,50 @@ export class DesktopLocalVisibility {
     this.#listeners.clear();
   }
 }
+
+/**
+ * Tracks OS screen-lock state across macOS and Windows for capture source policy.
+ * Deliberately ignores display sleep / window visibility so unlocked display sleep
+ * keeps using GPU tab capture while real OS screen locks switch to trackless stills.
+ */
+export class DesktopScreenLockState {
+  readonly #listeners = new Set<(locked: boolean) => void>();
+  readonly #dispose: (() => void)[] = [];
+  #locked: boolean;
+
+  constructor(power: PowerMonitor) {
+    this.#locked = power.getSystemIdleState(1) === "locked";
+    const events: NodeJS.EventEmitter = power;
+    const setLocked = (next: boolean) => {
+      if (this.#locked === next) return;
+      this.#locked = next;
+      for (const listener of this.#listeners) listener(this.#locked);
+    };
+    const onLock = () => setLocked(true);
+    const onUnlock = () => setLocked(false);
+    const onResume = () => setLocked(power.getSystemIdleState(1) === "locked");
+
+    events.on("lock-screen", onLock);
+    events.on("unlock-screen", onUnlock);
+    events.on("resume", onResume);
+    this.#dispose.push(
+      () => events.off("lock-screen", onLock),
+      () => events.off("unlock-screen", onUnlock),
+      () => events.off("resume", onResume),
+    );
+  }
+
+  isLocked = (): boolean => this.#locked;
+
+  subscribe = (listener: (locked: boolean) => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  dispose(): void {
+    for (const dispose of this.#dispose.splice(0)) dispose();
+    this.#listeners.clear();
+  }
+}

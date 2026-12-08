@@ -21,7 +21,10 @@ export interface MediaCreditLimits {
 }
 
 export const defaultMediaCreditLimits: MediaCreditLimits = {
-  maxInFlightFrames: 3,
+  // Match ViewerStreamPacer's window: bytes (1 MiB) and ack age (500 ms) bound network
+  // queueing latency, while maxEncoderQueue bounds the local hardware encoder. A small
+  // frame count cap (e.g. 3) would starve 60 fps uplinks whenever RTT > 50 ms.
+  maxInFlightFrames: 60,
   maxInFlightBytes: 1_048_576,
   maxAckAgeMs: 500,
   maxEncoderQueue: 3,

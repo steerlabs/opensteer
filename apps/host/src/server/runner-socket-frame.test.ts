@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
-import { attachRunnerSocket } from "../server.js";
+import { attachRunnerAuxiliarySocket, attachRunnerSocket } from "../server.js";
 
 describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
   it("rejects inbound Runner frames larger than 1 MiB instead of raising Host inbound to 4 MiB", () => {
@@ -70,5 +70,172 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       disconnect.mock.calls.map(([, restarting]) => restarting === true),
       "the failed send ended the Runner as lost before its restart close said it was restarting",
     ).toEqual([true]);
+  });
+
+  it("applies TCP flow control, distinguishes invalid frames from overflow, and logs post-auth auxiliary disconnects", async () => {
+    const makeSocket = () =>
+      Object.assign(new EventEmitter(), {
+        OPEN: 1,
+        bufferedAmount: 0,
+        close: vi.fn(),
+        pause: vi.fn(),
+        readyState: 1,
+        resume: vi.fn(),
+        send: vi.fn((_data: unknown, cb?: (err?: Error) => void) => cb?.()),
+      });
+
+    // 1. Binary frame is rejected as invalid-frame (4002), NOT mislabeled as input-queue-exceeded (1009).
+    const badSocket = makeSocket();
+    const badLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    attachRunnerAuxiliarySocket({
+      authenticator: {
+        issueAuxiliaryChallenge: () => ({
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          module: "browser",
+          nonce: "nonce-1",
+          type: "host.auxiliary.challenge",
+        }),
+      } as never,
+      browserAttachPublicKeys: [{ keyId: "key-1", publicKeyPem: "k".repeat(64) }],
+      browserRelay: {
+        attach: vi.fn(),
+        detach: vi.fn(),
+        renew: vi.fn(),
+        handleMessage: vi.fn(),
+      } as never,
+      channels: {} as never,
+      computerApps: {} as never,
+      log: badLog as never,
+      mediaHub: { notifyProducerAttached: vi.fn(), notifyProducerLost: vi.fn() } as never,
+      messagingRelay: {} as never,
+      module: "browser",
+      releaseChallenge: vi.fn(),
+      runners: { detachAuxiliary: vi.fn() } as never,
+      shellControl: {} as never,
+      socket: badSocket as never,
+    });
+    badSocket.emit("message", Buffer.from([1, 2, 3]), true);
+    expect(badLog.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ module: "browser", outcome: "refused", reason: "invalid-frame" }),
+      "Runner auxiliary upgrade outcome",
+    );
+    expect(badSocket.close).toHaveBeenCalledWith(
+      4002,
+      "Runner module streams carry no binary frames",
+    );
+    badSocket.emit("close", 4002, Buffer.from("bad"));
+
+    // 2. High-water burst pauses socket rather than dropping, and post-auth close logs disconnect details.
+    const liveSocket = makeSocket();
+    const liveLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const gate = Promise.withResolvers<void>();
+    const uuid = "11111111-1111-4111-8111-111111111111";
+    const runnerId = `rnr_${uuid}`;
+    const fakeStream = {
+      auxiliaryStreamId: `rax_${uuid}`,
+      identity: { runnerId, modules: {} },
+      fence: {
+        auxiliaryStreamId: `rax_${uuid}`,
+        bootId: `rbt_${uuid}`,
+        connectionGeneration: 1,
+        connectionId: `rcn_${uuid}`,
+        connectionLeaseId: `rls_${uuid}`,
+        module: "browser",
+        runnerId,
+      },
+      streamLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const verifyAuxiliary = vi.fn(async () => {
+      await gate.promise;
+      return { runnerId };
+    });
+    attachRunnerAuxiliarySocket({
+      authenticator: {
+        issueAuxiliaryChallenge: () => ({
+          challengeId: `rch_${uuid}`,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          hostSessionId: "h".repeat(32),
+          module: "browser",
+          nonce: "n".repeat(32),
+          type: "host.auxiliary.challenge",
+        }),
+        issueMediaUplinkTicket: vi.fn(() => ({ ticket: "aaa.bbb.ccc" })),
+        verifyAuxiliary,
+      } as never,
+      browserAttachPublicKeys: [{ keyId: "key-1", publicKeyPem: "k".repeat(64) }],
+      browserRelay: {
+        attach: vi.fn(),
+        detach: vi.fn(),
+        renew: vi.fn(),
+        handleMessage: vi.fn(),
+      } as never,
+      channels: {} as never,
+      computerApps: {} as never,
+      log: liveLog as never,
+      mediaHub: { notifyProducerAttached: vi.fn(), notifyProducerLost: vi.fn() } as never,
+      messagingRelay: {} as never,
+      module: "browser",
+      releaseChallenge: vi.fn(),
+      runners: {
+        admitAuxiliary: vi.fn(() => fakeStream),
+        assertAuxiliaryFence: vi.fn(() => fakeStream),
+        detachAuxiliary: vi.fn(),
+        heartbeatAuxiliary: vi.fn(() => fakeStream),
+        identityForRunner: vi.fn(() => ({ runnerKind: "device" })),
+      } as never,
+      shellControl: {} as never,
+      socket: liveSocket as never,
+    });
+
+    // Authenticate first; while verifyAuxiliary is gated, queue 20 small frames to trigger flow pause.
+    const authPayload = Buffer.from(
+      JSON.stringify({
+        type: "runner.auxiliary.authenticate",
+        bootId: `rbt_${uuid}`,
+        challengeId: `rch_${uuid}`,
+        module: "browser",
+        runnerId,
+        signature: "s".repeat(86),
+        ticket: "aaa.bbb.ccc",
+      }),
+      "utf8",
+    );
+    liveSocket.emit("message", authPayload, false);
+    const heartbeatPayload = Buffer.from(
+      JSON.stringify({
+        ...fakeStream.fence,
+        type: "runner.auxiliary.heartbeat",
+        sentAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    // Push 100 small frames synchronously (exceeding old 64-item ceiling from a single TCP read!)
+    // -> pauses socket via flow control without overflowing, then resumes and drains cleanly.
+    for (let i = 0; i < 100; i += 1) {
+      liveSocket.emit("message", heartbeatPayload, false);
+    }
+    expect(liveSocket.pause).toHaveBeenCalled();
+    expect(liveSocket.close).not.toHaveBeenCalled();
+
+    gate.resolve();
+    await vi.waitFor(() => expect(liveSocket.resume).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(liveLog.info).toHaveBeenCalledWith(
+        expect.objectContaining({ module: "browser", outcome: "accepted", runnerId }),
+        "Runner auxiliary upgrade outcome",
+      ),
+    );
+
+    liveSocket.emit("close", 1006, Buffer.from("network-drop"));
+    expect(liveLog.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        module: "browser",
+        runnerId,
+        reason: "transport-disconnected",
+        code: 1006,
+        closeReason: "network-drop",
+      }),
+      "Runner auxiliary stream disconnected",
+    );
   });
 });

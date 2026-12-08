@@ -2273,3 +2273,40 @@ it.each([
     }
   },
 );
+
+it("drains queued browser control messages in batches per turn without starving or overflowing", async () => {
+  const f = restartFixture();
+  try {
+    const boot = f.boot();
+    const person = f.person();
+    const received: number[] = [];
+    person.connection.on("message", (raw) => {
+      const parsed = JSON.parse(String(raw)) as { seq: number };
+      received.push(parsed.seq);
+    });
+    const errors: Error[] = [];
+    person.connection.on("error", (err: Error) => errors.push(err));
+    await vi.waitFor(() => expect(person.connection.readyState).toBe(1));
+
+    const attach = f.sent.find((entry) => entry.message.type === "browser.attach")!.message;
+    if (attach.type !== "browser.attach") throw new Error("Expected browser.attach");
+    // Push 200 control frames in a single burst (below 256 limit) -> drains in <=4 setImmediate turns (64/turn).
+    for (let i = 0; i < 200; i += 1) {
+      await f.hub.handleMessage(boot.peer, {
+        ...boot.stream.fence,
+        capability: attach.capability,
+        channelId: attach.channelId,
+        type: "browser.server-message",
+        message: { seq: i },
+      });
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(received.length).toBeGreaterThanOrEqual(64);
+    await vi.waitFor(() => expect(received).toHaveLength(200));
+    expect(received[0]).toBe(0);
+    expect(received[199]).toBe(199);
+    expect(errors).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
