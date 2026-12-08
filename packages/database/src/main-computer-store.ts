@@ -157,35 +157,24 @@ export async function ensureMainComputerRow(database: Kysely<DatabaseSchema>): P
     .execute();
 }
 
-/**
- * A lease the Account granted, counted from when it was asked for. Never after superseded, and,
- * given the generation it was asked under, never once a release or a newer Host start moved past
- * it: an answer that arrives after Sign out released the lease is not recorded. The renewal is also
- * the latest time this Home has seen; the Account just confirmed the present.
- */
+/** A lease the Account granted this Host process, counted from when it was asked for. Never after superseded. */
 export async function recordLeaseRenewed(
   database: Kysely<DatabaseSchema>,
-  input: { readonly leaseUntil: Date; readonly renewedAt: Date; readonly generation?: number },
+  input: { readonly leaseUntil: Date; readonly renewedAt: Date },
 ): Promise<boolean> {
-  let update = database
+  const result = await database
     .updateTable("mainComputer")
-    .set({
-      leaseUntil: input.leaseUntil,
-      leaseRenewedAt: input.renewedAt,
-      clockSeenAt: input.renewedAt,
-      updatedAt: new Date(),
-    })
+    .set({ leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt, updatedAt: new Date() })
     .where("singletonKey", "=", "primary")
-    .where("supersededEpoch", "is", null);
-  if (input.generation !== undefined)
-    update = update.where("leaseGeneration", "=", input.generation);
-  const result = await update.executeTakeFirst();
+    .where("supersededEpoch", "is", null)
+    .executeTakeFirst();
   return result.numUpdatedRows > 0n;
 }
 
 /**
- * The lease is over (a clock said so, or Sign out released it). Cleared, not shortened, so no clock
- * set back later can make it current again; only a new renewal holds one.
+ * The lease is over: a Host start (it never trusts a lease it finds here), its clock ran out, the
+ * Account refused it, or Sign out released it. Cleared, not shortened, so no clock set back later
+ * can make it current again; only a renewal this Host process sends holds one.
  */
 export async function endLease(database: Kysely<DatabaseSchema>): Promise<void> {
   await database
@@ -193,42 +182,6 @@ export async function endLease(database: Kysely<DatabaseSchema>): Promise<void> 
     .set({ leaseUntil: null, updatedAt: new Date() })
     .where("singletonKey", "=", "primary")
     .where("leaseUntil", "is not", null)
-    .execute();
-}
-
-/**
- * Sign out: the lease ends here, durably, before the release leaves for the Account, and the
- * generation moves on so an answer to a renewal already in flight is never recorded.
- */
-export async function releaseLeaseLocally(database: Kysely<DatabaseSchema>): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({
-      leaseUntil: null,
-      leaseGeneration: sql<number>`lease_generation + 1`,
-      updatedAt: new Date(),
-    })
-    .where("singletonKey", "=", "primary")
-    .execute();
-}
-
-/** A Host starts: its renewals count from a new generation. Answers it (0 without a row). */
-export async function beginLeaseGeneration(database: Kysely<DatabaseSchema>): Promise<number> {
-  const row = await database
-    .updateTable("mainComputer")
-    .set({ leaseGeneration: sql<number>`lease_generation + 1` })
-    .where("singletonKey", "=", "primary")
-    .returning("leaseGeneration")
-    .executeTakeFirst();
-  return row?.leaseGeneration ?? 0;
-}
-
-/** The wall clock read `now`: the latest time seen only ever moves forward here. */
-export async function recordClockSeen(database: Kysely<DatabaseSchema>, now: Date): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({ clockSeenAt: sql<Date>`greatest(clock_seen_at, ${now})` })
-    .where("singletonKey", "=", "primary")
     .execute();
 }
 
@@ -382,16 +335,77 @@ export async function recordBackupRunning(
     .execute();
 }
 
+/**
+ * A backup completed at `completedAt`. `clearPendingScope` names the pending backup it was, cleared
+ * in this same statement, so a restart never finds a completion already recorded and replays it.
+ */
 export async function recordBackupCompleted(
   database: Kysely<DatabaseSchema>,
   completedAt: Date,
+  clearPendingScope?: string,
 ): Promise<void> {
   await database
     .updateTable("mainComputer")
     .set({
       lastBackupAt: sql<Date>`greatest(coalesce(last_backup_at, ${completedAt}), ${completedAt})`,
+      ...(clearPendingScope === undefined
+        ? {}
+        : {
+            pendingBackups: sql<
+              Record<string, unknown>
+            >`pending_backups - ${clearPendingScope}::text`,
+          }),
       updatedAt: new Date(),
     })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/** The backup of this database in flight for `scope`, as `writePendingBackup` wrote it. */
+export async function readPendingBackup(
+  database: Kysely<DatabaseSchema>,
+  scope: string,
+): Promise<unknown> {
+  const row = await database
+    .selectFrom("mainComputer")
+    .select(sql<unknown>`pending_backups -> ${scope}::text`.as("record"))
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirst();
+  return row?.record ?? null;
+}
+
+/**
+ * Records the backup in flight for `scope`. A move's scope (`transfer:…`) replaces any other move's,
+ * so at most the current move's stays beside the daily one.
+ */
+export async function writePendingBackup(
+  database: Kysely<DatabaseSchema>,
+  scope: string,
+  record: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const kept = scope.startsWith("transfer:")
+    ? sql<Record<string, unknown>>`(select coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
+        from jsonb_each(pending_backups) where key not like 'transfer:%')`
+    : sql<Record<string, unknown>>`pending_backups`;
+  await database
+    .updateTable("mainComputer")
+    .set({
+      pendingBackups: sql<
+        Record<string, unknown>
+      >`${kept} || jsonb_build_object(${scope}::text, ${JSON.stringify(record)}::jsonb)`,
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+export async function clearPendingBackup(
+  database: Kysely<DatabaseSchema>,
+  scope: string,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ pendingBackups: sql<Record<string, unknown>>`pending_backups - ${scope}::text` })
     .where("singletonKey", "=", "primary")
     .execute();
 }

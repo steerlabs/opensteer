@@ -48,6 +48,11 @@ export const MainComputerRefusalReasonSchema = z.enum([
    */
   "main-computer-signed-out",
   /**
+   * The renewal's lease generation is not the Account's current one (a later start of this Host
+   * took a newer one): it holds no lease, and asks for a new generation.
+   */
+  "main-computer-lease-ended",
+  /**
    * A correctly signed completion proof whose times are outside what the Account accepts: this
    * computer's date and time are wrong. It waits and tries again; nothing is final.
    */

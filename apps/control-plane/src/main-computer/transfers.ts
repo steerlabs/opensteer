@@ -47,7 +47,7 @@ import { lockCurrentMainComputer } from "./authority.js";
 import type { DeploymentBackupService, ProtectedBackups } from "./backups.js";
 import {
   deploymentTakeover,
-  freshLease,
+  flippedLease,
   keepsLease,
   presentedHostCredentialHash,
   type LeaseTransferLookup,
@@ -632,7 +632,7 @@ export class DeploymentTransferService {
               }
             : {}),
           directoryGeneration: sql`directory_generation + 1`,
-          ...freshLease(now),
+          ...flippedLease(now),
           mainComputerKind: onCloudComputer ? "cloud-computer" : "mac",
           mainComputerName: request.mainComputer.name,
           updatedAt: now,

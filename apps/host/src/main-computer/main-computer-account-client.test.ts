@@ -44,7 +44,7 @@ const json = (value: unknown, status = 200) =>
 describe("MainComputerAccountClient", () => {
   it("renews the lease with the Host credential at the contract's path", async () => {
     const { account, requests } = client(() =>
-      json({ status: "current", epoch: 1, leaseSeconds: 3600, transfer: null }),
+      json({ status: "current", epoch: 1, leaseSeconds: 3600, leaseGeneration: 1, transfer: null }),
     );
     const answer = await account.lease({
       deploymentId,
@@ -52,7 +52,13 @@ describe("MainComputerAccountClient", () => {
       epoch: 1,
       mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
     });
-    expect(answer).toEqual({ status: "current", epoch: 1, leaseSeconds: 3600, transfer: null });
+    expect(answer).toEqual({
+      status: "current",
+      epoch: 1,
+      leaseSeconds: 3600,
+      leaseGeneration: 1,
+      transfer: null,
+    });
     expect(requests).toEqual([
       {
         url: "https://account.example/v1/host/lease",

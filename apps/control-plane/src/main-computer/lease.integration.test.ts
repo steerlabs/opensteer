@@ -83,6 +83,7 @@ integration("main computer lease", () => {
       status: "current",
       epoch: 1,
       leaseSeconds: hostLeaseLifetimeMilliseconds / 1_000,
+      leaseGeneration: 1,
       transfer: null,
     });
     const takeover = await deploymentTakeover(database, host.deploymentId, clock);
@@ -199,7 +200,8 @@ integration("main computer lease", () => {
       openTransfer: leaseTransfer,
     });
 
-    await managedLease.renew(bearer(credential), request(host));
+    const granted = await managedLease.renew(bearer(credential), request(host));
+    const leaseGeneration = granted.status === "current" ? granted.leaseGeneration : 0;
     const [beforeRelease] = await store.listDeployments(owner);
     expect(beforeRelease).toMatchObject({
       leaseExpired: false,
@@ -244,6 +246,7 @@ integration("main computer lease", () => {
         deploymentId: host.deploymentId,
         hostInstanceId: host.hostInstanceId,
         epoch: 1,
+        leaseGeneration,
       }),
     ).resolves.toEqual({ released: true });
     expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(true);
@@ -259,8 +262,10 @@ integration("main computer lease", () => {
     // Cancel the restore and sign back in: the next successful lease clears signedOut.
     if (opened.status === "opened")
       await transfers.cancelByOwner(owner, opened.transfer.transferId);
-    // Signed in again, its Host started anew: a newer lease generation.
-    await managedLease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 });
+    // Signed in again, its Host started anew: it asks for a new lease generation.
+    await expect(managedLease.renew(bearer(credential), request(host))).resolves.toMatchObject({
+      leaseGeneration: leaseGeneration + 1,
+    });
     const [afterSignIn] = await store.listDeployments(owner);
     expect(afterSignIn).toMatchObject({
       leaseExpired: false,
@@ -276,32 +281,45 @@ integration("main computer lease", () => {
       hostInstanceId: host.hostInstanceId,
       epoch: 1,
     };
-    await lease.renew(bearer(credential), { ...request(host), leaseGeneration: 3 });
-    await lease.release(bearer(credential), { ...fence, leaseGeneration: 3 });
+    const first = await lease.renew(bearer(credential), request(host));
+    expect(first).toMatchObject({ status: "current", leaseGeneration: 1 });
+    // Renewals carry the generation the Account issued; it is echoed, not counted up.
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 }),
+    ).resolves.toMatchObject({ leaseGeneration: 1 });
+    await expect(
+      lease.release(bearer(credential), { ...fence, leaseGeneration: 1 }),
+    ).resolves.toEqual({ released: true });
 
     // The renewal that was in flight at Sign out arrives late: refused, the release stands.
     await expect(
-      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 3 }),
-    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-signed-out" });
-    await expect(
-      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 2 }),
+      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 }),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-signed-out" });
     expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(true);
     const [signedOut] = await store.listDeployments(owner);
     expect(signedOut).toMatchObject({ mainComputer: { signedOut: true } });
+    // Released already: a second release says so, and changes nothing.
+    await expect(
+      lease.release(bearer(credential), { ...fence, leaseGeneration: 1 }),
+    ).resolves.toEqual({ released: false });
 
-    // Started again after Sign in: renewed.
-    await expect(
-      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 4 }),
-    ).resolves.toMatchObject({ status: "current" });
+    // Started again after Sign in: it asks for a new generation and renews.
+    await expect(lease.renew(bearer(credential), request(host))).resolves.toMatchObject({
+      status: "current",
+      leaseGeneration: 2,
+    });
     expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(false);
-    // A release from before that start, arriving late, does not end the newer Host's lease.
+    // A release from before that start, arriving late, ends nothing and is not reported released.
     await expect(
-      lease.release(bearer(credential), { ...fence, leaseGeneration: 3 }),
-    ).resolves.toEqual({ released: true });
+      lease.release(bearer(credential), { ...fence, leaseGeneration: 1 }),
+    ).resolves.toEqual({ released: false });
     expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(false);
     const [signedIn] = await store.listDeployments(owner);
     expect(signedIn).toMatchObject({ mainComputer: { signedOut: false } });
+    // Nor does the older start's renewal take the lease back: its generation is no longer current.
+    await expect(
+      lease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-lease-ended" });
   });
 
   it("refuses lease release for a stale instance, wrong Deployment, wrong epoch, or unknown credential", async () => {
@@ -312,6 +330,7 @@ integration("main computer lease", () => {
       deploymentId: host.deploymentId,
       hostInstanceId: host.hostInstanceId,
       epoch: 1,
+      leaseGeneration: 1,
     };
 
     await expect(

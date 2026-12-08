@@ -1266,6 +1266,7 @@ it(
               status: "current",
               epoch: 1,
               leaseSeconds: 3600,
+              leaseGeneration: 1,
               transfer: null,
             }),
             { status: 200, headers: { "content-type": "application/json" } },

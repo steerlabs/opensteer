@@ -10,7 +10,7 @@ import { ControlPlaneStore } from "../database/store.js";
 import { MemoryBackupStorage } from "./backup-storage.js";
 import { DeploymentBackupService, keptBackups } from "./backups.js";
 import { LocalBackupKeyring } from "./keyring.js";
-import { MainComputerLeaseStore } from "./lease.js";
+import { flipSettleMilliseconds, MainComputerLeaseStore } from "./lease.js";
 import {
   bearer,
   completionRequest,
@@ -231,6 +231,31 @@ integration("moving an Opensteer to another computer", () => {
     await expect(
       lease.renew(bearer(completed.deploymentCredential), leaseRequest(target, 2)),
     ).rejects.toMatchObject({ reason: "main-computer-restore-open" });
+  });
+
+  it("lets Restore open a few minutes after a flip whose new main computer never renewed, not a full lease later", async () => {
+    const { owner, host, transferId } = await readyChange();
+    const claim = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      deviceId: device.deviceId,
+    });
+    const target = testHost(host.deploymentId);
+    const flippedAt = clock;
+    await transfers.complete(transferId, completionRequest(claim, target));
+    // Right after the move, the new main computer does not look gone before its first renewal.
+    expect((await store.listDeployments(owner))[0]).toMatchObject({
+      epoch: 2,
+      leaseExpired: false,
+    });
+    expect(await transfers.restore(owner, host.deploymentId)).toMatchObject({
+      status: "lease-active",
+      leaseEndsAt: new Date(flippedAt.getTime() + flipSettleMilliseconds).toISOString(),
+    });
+    // It died at once: once the short settle passes, Restore opens.
+    clock = new Date(flippedAt.getTime() + flipSettleMilliseconds);
+    await expect(transfers.restore(owner, host.deploymentId)).resolves.toMatchObject({
+      status: "opened",
+    });
   });
 
   it("keeps the credential recoverable for the pinned Host until its first renewal, however long it was away", async () => {

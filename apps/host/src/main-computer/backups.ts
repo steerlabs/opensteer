@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
-import { join } from "node:path";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -18,11 +16,6 @@ import {
 } from "@opensteer/core";
 import { sealArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
 import { mainComputerStanding } from "@opensteer/database";
-import {
-  readPrivateFileText,
-  replacePrivateFileAtomically,
-} from "@opensteer/shared/atomicPrivateFile";
-import { syncDirectory } from "@opensteer/shared/privateFiles";
 import { z } from "zod";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import type { MainComputerAccount } from "./main-computer-account-client.js";
@@ -53,15 +46,11 @@ const PendingBackupRecordSchema = z.strictObject({
 
 export type PendingBackupRecord = z.infer<typeof PendingBackupRecordSchema>;
 
-const PendingBackupFileSchema = z.strictObject({
-  schemaVersion: z.literal(1),
-  records: z.record(z.string().min(1).max(200), PendingBackupRecordSchema),
-});
-
 /**
- * Durable record of an in-flight backup's `archiveId` and, once uploaded, its `complete` payload.
- * Holds no secrets (never the data key); lets retries and restarts resolve an ambiguous completion
- * or resume the same archive id instead of creating duplicate backups.
+ * Durable record of an in-flight backup's `archiveId` and, once uploaded, its `complete` payload,
+ * kept in the Home database beside the main computer's row. Holds no secrets (never the data key);
+ * lets retries and restarts resolve an ambiguous completion or resume the same archive id instead
+ * of creating duplicate backups.
  */
 export interface PendingBackupStore {
   read(scope: string): Promise<PendingBackupRecord | null>;
@@ -69,87 +58,29 @@ export interface PendingBackupStore {
   clear(scope: string): Promise<void>;
 }
 
-const pendingBackupFileName = "main-computer-pending-backups.json";
-const maximumPendingBackupBytes = 2 * 1024 * 1024;
+/** The file pending backups were kept in before they moved into the Home database. */
+export const legacyPendingBackupFileName = "main-computer-pending-backups.json";
 const scheduledBackupScope = "scheduled";
 
 export function transferBackupScope(transferId: string): string {
   return `transfer:${transferId}`;
 }
 
-export class FilePendingBackupStore implements PendingBackupStore {
-  readonly #path: string;
-  readonly #directory: string;
-  #serial: Promise<unknown> = Promise.resolve();
-
-  constructor(dataDirectory: string) {
-    this.#directory = dataDirectory;
-    this.#path = join(dataDirectory, pendingBackupFileName);
-  }
-
-  async read(scope: string): Promise<PendingBackupRecord | null> {
-    return this.#exclusive(async () => {
-      const records = await this.#load();
-      return records[scope] ?? null;
-    });
-  }
-
-  async write(record: PendingBackupRecord): Promise<void> {
-    const parsed = PendingBackupRecordSchema.parse(record);
-    await this.#exclusive(async () => {
-      const records = await this.#load();
-      // Keep at most the current transfer scope alongside the scheduled scope.
-      if (parsed.scope.startsWith("transfer:")) {
-        for (const key of Object.keys(records)) {
-          if (key.startsWith("transfer:") && key !== parsed.scope) delete records[key];
-        }
-      }
-      records[parsed.scope] = parsed;
-      await this.#save(records);
-    });
-  }
-
-  async clear(scope: string): Promise<void> {
-    await this.#exclusive(async () => {
-      const records = await this.#load();
-      if (!(scope in records)) return;
-      delete records[scope];
-      if (Object.keys(records).length === 0) {
-        await rm(this.#path, { force: true });
-        await syncDirectory(this.#directory).catch(() => undefined);
-      } else {
-        await this.#save(records);
-      }
-    });
-  }
-
-  #exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.#serial.then(work, work);
-    this.#serial = run.catch(() => undefined);
-    return run;
-  }
-
-  async #load(): Promise<Record<string, PendingBackupRecord>> {
-    const invalid = () => new Error("Pending backup record is invalid");
-    const raw = await readPrivateFileText(this.#path, maximumPendingBackupBytes, {
-      invalid,
-      exposed: invalid,
-    }).catch(() => undefined);
-    if (!raw) return {};
-    try {
-      const parsed = PendingBackupFileSchema.parse(JSON.parse(raw));
-      return { ...parsed.records };
-    } catch {
-      return {};
-    }
-  }
-
-  async #save(records: Record<string, PendingBackupRecord>): Promise<void> {
-    await replacePrivateFileAtomically(
-      this.#path,
-      `${JSON.stringify({ schemaVersion: 1, records })}\n`,
-    );
-  }
+/** Pending backups in the Home database (`main_computer.pending_backups`). */
+export function statePendingBackups(
+  state: Pick<MainComputerState, "readPendingBackup" | "writePendingBackup" | "clearPendingBackup">,
+): PendingBackupStore {
+  return {
+    read: async (scope) => {
+      const parsed = PendingBackupRecordSchema.safeParse(await state.readPendingBackup(scope));
+      return parsed.success && parsed.data.scope === scope ? parsed.data : null;
+    },
+    write: (record) => {
+      const parsed = PendingBackupRecordSchema.parse(record);
+      return state.writePendingBackup(parsed.scope, parsed);
+    },
+    clear: (scope) => state.clearPendingBackup(scope),
+  };
 }
 
 export interface BackupWriteInput {
@@ -184,6 +115,8 @@ export interface BackupWritten {
   readonly backupId: string;
   readonly completedAt: Date;
   readonly sizeBytes: number;
+  /** Completed from a pending record an earlier pass left, not from a backup written now. */
+  readonly replayed?: true;
 }
 
 function permanentBackupRefusal(error: unknown): boolean {
@@ -238,6 +171,7 @@ export async function writeBackup(input: BackupWriteInput): Promise<BackupWritte
   const completeWithRetry = async (
     backupId: string,
     request: HostBackupCompleteRequest,
+    replayed = false,
   ): Promise<BackupWritten> => {
     const attempts = input.completeAttempts ?? 5;
     for (let attempt = 1; ; attempt += 1) {
@@ -249,6 +183,7 @@ export async function writeBackup(input: BackupWriteInput): Promise<BackupWritte
           backupId: completed.backupId,
           completedAt: new Date(completed.completedAt),
           sizeBytes: request.sizeBytes,
+          ...(replayed ? { replayed: true as const } : {}),
         };
       } catch (error) {
         if (permanentBackupRefusal(error)) {
@@ -265,7 +200,7 @@ export async function writeBackup(input: BackupWriteInput): Promise<BackupWritte
 
   const existing = input.pending ? await input.pending.read(scope) : null;
   if (matchesPending(existing, input) && existing.completion) {
-    return completeWithRetry(existing.completion.backupId, existing.completion.request);
+    return completeWithRetry(existing.completion.backupId, existing.completion.request, true);
   }
 
   const archiveId = matchesPending(existing, input)
@@ -447,9 +382,10 @@ class PartWriter extends Writable {
 }
 
 export interface BackupSchedulerOptions {
-  readonly state: Pick<MainComputerState, "read" | "recordBackupRunning" | "recordBackupCompleted">;
-  /** Cleared once a scheduled backup is recorded completed, or when a move clears its pending backup. */
-  readonly pending?: Pick<PendingBackupStore, "clear">;
+  readonly state: Pick<
+    MainComputerState,
+    "read" | "recordBackupRunning" | "recordBackupCompleted" | "clearPendingBackup"
+  >;
   /** Writes one backup (`writeBackup` with this Home's identity and export). */
   readonly write: (input: {
     readonly quiesced: boolean;
@@ -547,7 +483,7 @@ export class BackupScheduler {
 
   /** Clears the persisted pending backup for `transferId` once the move recorded or cancelled it. */
   async clearPendingBackup(transferId: string): Promise<void> {
-    await this.#options.pending?.clear(transferBackupScope(transferId));
+    await this.#options.state.clearPendingBackup(transferBackupScope(transferId));
   }
 
   #schedule(ms: number): void {
@@ -570,9 +506,14 @@ export class BackupScheduler {
         next = due - now;
         return;
       }
-      await this.#track(false, scheduledBackupScope);
+      const written = (await this.#track(false, scheduledBackupScope)) as BackupWritten;
       this.#failures = 0;
-      next = backupEveryMs;
+      // A completion an earlier pass left was finished, not this pass's backup: check again now,
+      // so the next one is due from that backup's time (and "Back up now" still writes a new one).
+      if (written.replayed) {
+        this.#forceNow = forced;
+        next = 0;
+      } else next = backupEveryMs;
     } catch (error) {
       this.#failures += 1;
       next = Math.min(
@@ -601,8 +542,12 @@ export class BackupScheduler {
           ...(onProgress ? { onProgress } : {}),
           ...(signal ? { signal } : {}),
         });
-        await this.#options.state.recordBackupCompleted(written.completedAt);
-        if (!quiesced) await this.#options.pending?.clear(scope);
+        // Recorded and cleared in one write: a restart never finds this completion pending. A
+        // move clears its own once it recorded the backup id, so it resolves the same backup.
+        await this.#options.state.recordBackupCompleted(
+          written.completedAt,
+          scope.startsWith("transfer:") ? undefined : scope,
+        );
         return written;
       } finally {
         await this.#options.state.recordBackupRunning(null);
