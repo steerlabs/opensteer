@@ -89,7 +89,14 @@ export function useAppUpdate(
   useEffect(() => {
     if (!active || host.kind !== "desktop" || !updates) return;
     ensureBlockedUpdateChecked(updates);
-  }, [active, activity.state?.status, host.kind, updates]);
+  }, [
+    active,
+    activity.pending,
+    activity.state?.reservedBy,
+    activity.state?.status,
+    host.kind,
+    updates,
+  ]);
 
   if (!active) {
     return { primary: null, fallback: null, detail: null };

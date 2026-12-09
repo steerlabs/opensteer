@@ -6,6 +6,7 @@ import {
 } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema, type NativeOAuthApplication } from "@opensteer/core";
 import {
+  HostApiErrorSchema,
   SessionExchangeRequestSchema,
   SessionExchangeResponseSchema,
   sessionExchangeDeliveryForClientSurface,
@@ -22,6 +23,7 @@ import { apiVersionHeaders, type HostBootstrapMethod } from "@opensteer/deployme
 import type { DesktopAccess, ResolvedConnection } from "../connections/connection-resolver.js";
 import { ClientOperationError, unrefTimer } from "../connections/operation-error.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
+import { isClientTooOldReason } from "../feedback/client-issue.js";
 
 const defaultRequestTimeoutMs = 15_000;
 const unauthenticatedCooldownMs = 5_000;
@@ -181,6 +183,9 @@ export class HostSessionExchange {
         },
         async (response, signal) => {
           if (!response.ok) {
+            if (await isVersionRefusal(response, signal)) {
+              throw this.#fail(key, clientTooOldError());
+            }
             throw this.#fail(key, exchangeFailure(response.status));
           }
           let payload: unknown;
@@ -257,19 +262,31 @@ export class HostSessionExchange {
     resolved: ResolvedConnection,
     key: string,
   ): Promise<"authenticated" | "blocked" | "unauthenticated"> {
-    return this.#request(resolved, "/v1/auth/session", { method: "GET" }, async (response) => {
-      await response.body?.cancel();
-      if (response.status === 401) {
-        this.#unauthenticatedUntil.set(key, this.#now().getTime() + unauthenticatedCooldownMs);
-        return "unauthenticated";
-      }
-      if (response.status === 403 || response.status === 404) return "blocked";
-      if (!response.ok) {
-        throw new HostSessionExchangeError("unavailable", "This Opensteer could not be reached.");
-      }
-      this.#unauthenticatedUntil.delete(key);
-      return "authenticated";
-    });
+    return this.#request(
+      resolved,
+      "/v1/auth/session",
+      { method: "GET" },
+      async (response, signal) => {
+        if (response.status === 401) {
+          await response.body?.cancel();
+          this.#unauthenticatedUntil.set(key, this.#now().getTime() + unauthenticatedCooldownMs);
+          return "unauthenticated";
+        }
+        if (response.status === 403 || response.status === 404) {
+          await response.body?.cancel();
+          return "blocked";
+        }
+        if (!response.ok) {
+          if (await isVersionRefusal(response, signal)) {
+            throw clientTooOldError();
+          }
+          throw new HostSessionExchangeError("unavailable", "This Opensteer could not be reached.");
+        }
+        await response.body?.cancel();
+        this.#unauthenticatedUntil.delete(key);
+        return "authenticated";
+      },
+    );
   }
 
   #leaseGrant(resolved: ResolvedConnection): Promise<AccountHostSessionGrant> {
@@ -372,14 +389,36 @@ function accountFailure(error: unknown): HostSessionExchangeError {
   );
 }
 
-function exchangeFailure(status: number): HostSessionExchangeError {
-  if (status === 426) {
-    return new HostSessionExchangeError(
-      "blocked",
-      "Update Opensteer to connect to this computer.",
-      "client-too-old",
-    );
+function clientTooOldError(): HostSessionExchangeError {
+  return new HostSessionExchangeError(
+    "blocked",
+    "Update Opensteer to connect to this computer.",
+    "client-too-old",
+  );
+}
+
+async function isVersionRefusal(response: Response, signal: AbortSignal): Promise<boolean> {
+  if (response.status === 426) {
+    await response.body?.cancel();
+    return true;
   }
+  if (response.status !== 400) {
+    await response.body?.cancel();
+    return false;
+  }
+  try {
+    const payload = (await readBoundedJson(response, { ...boundedJsonOptions, signal })) as {
+      readonly error?: unknown;
+    } | null;
+    const parsed = HostApiErrorSchema.safeParse(payload?.error);
+    return parsed.success && isClientTooOldReason(parsed.data.reason);
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    return false;
+  }
+}
+
+function exchangeFailure(status: number): HostSessionExchangeError {
   if (status === 401 || status === 403 || status === 404) {
     return new HostSessionExchangeError("blocked", blockedDetail);
   }

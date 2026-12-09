@@ -209,6 +209,54 @@ describe("HostSessionExchange", () => {
         reason: "client-too-old",
       }),
     );
+
+    const unsupportedVersionError = {
+      ok: false,
+      error: {
+        code: "bad_request",
+        message: "Update Opensteer to connect to this Host.",
+        reason: "unsupported-version",
+        retryable: false,
+      },
+    };
+    const exchange400 = exchangeFixture();
+    exchange400.exchangeStatus.current = 400;
+    exchange400.exchangeBody.current = unsupportedVersionError;
+    await expect(
+      exchange400.exchange.establish(resolve(remoteConnection("connect", 7))),
+    ).rejects.toMatchObject(
+      expect.objectContaining<Partial<HostSessionExchangeError>>({
+        outcome: "blocked",
+        reason: "client-too-old",
+      }),
+    );
+
+    const probe400 = exchangeFixture();
+    probe400.probeStatus.current = 400;
+    probe400.probeBody.current = unsupportedVersionError;
+    await expect(
+      probe400.exchange.probe(resolve(remoteConnection("connect", 7))),
+    ).rejects.toMatchObject(
+      expect.objectContaining<Partial<HostSessionExchangeError>>({
+        outcome: "blocked",
+        reason: "client-too-old",
+      }),
+    );
+
+    const plain400 = exchangeFixture();
+    plain400.probeStatus.current = 400;
+    plain400.probeBody.current = {
+      ok: false,
+      error: { code: "bad_request", message: "Bad input" },
+    };
+    await expect(
+      plain400.exchange.probe(resolve(remoteConnection("connect", 7))),
+    ).rejects.toMatchObject(
+      expect.objectContaining<Partial<HostSessionExchangeError>>({
+        outcome: "unavailable",
+        reason: undefined,
+      }),
+    );
   });
 
   it("never spends a grant after its Account authorization is invalidated", async () => {
@@ -245,7 +293,9 @@ function exchangeFixture(application: NativeOAuthApplication = "desktop") {
   const requests: { deploymentId: string; init: RequestInit; url: string }[] = [];
   const probeFailure: { current: Error | null } = { current: null };
   const probeStatus = { current: 204 };
+  const probeBody: { current: unknown } = { current: null };
   const exchangeStatus = { current: 200 };
+  const exchangeBody: { current: unknown } = { current: null };
   const exchangeGate: { current: Promise<void> | null } = { current: null };
   const deliveryOverride: { current: PersonalRemoteSessionDelivery | null } = { current: null };
   const delivery = application === "mobile" ? "header" : "cookie";
@@ -260,11 +310,14 @@ function exchangeFixture(application: NativeOAuthApplication = "desktop") {
         return Response.json({}, { status: 400 });
       if (url.endsWith("/v1/auth/session")) {
         if (probeFailure.current) throw probeFailure.current;
+        if (probeBody.current !== null) {
+          return Response.json(probeBody.current, { status: probeStatus.current });
+        }
         return new Response(null, { status: probeStatus.current });
       }
       await exchangeGate.current;
       if (exchangeStatus.current !== 200) {
-        return Response.json({}, { status: exchangeStatus.current });
+        return Response.json(exchangeBody.current ?? {}, { status: exchangeStatus.current });
       }
       return Response.json(sessionExchangeResponse(deliveryOverride.current ?? delivery));
     }),
@@ -273,8 +326,10 @@ function exchangeFixture(application: NativeOAuthApplication = "desktop") {
     account,
     deliveryOverride,
     exchange,
+    exchangeBody,
     exchangeGate,
     exchangeStatus,
+    probeBody,
     probeFailure,
     probeStatus,
     requests,

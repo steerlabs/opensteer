@@ -400,3 +400,81 @@ it("re-checks stale Stable up-to-date once across co-mounted surfaces and preser
     node.remove();
   }
 });
+
+it("runs the deferred blocked check once a remote reservation clears even if status stays up-to-date", async () => {
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  const makeState = (change: Partial<DesktopUpdateState> = {}): DesktopUpdateState => ({
+    status: "up-to-date",
+    channel: "stable",
+    latestVersion: "0.1.800",
+    currentVersion: "0.1.800",
+    availableVersion: null,
+    downloadPercent: null,
+    failed: null,
+    unavailableReason: null,
+    reservedBy: "remote",
+    ...change,
+  });
+  let current = makeState();
+  let push!: (next: DesktopUpdateState) => void;
+  const update = vi.fn(async (mode: DesktopUpdateMode) => {
+    if (mode === "check") {
+      const next = makeState({
+        reservedBy: null,
+        status: "available",
+        availableVersion: "0.1.831",
+      });
+      push(next);
+      return next;
+    }
+    return current;
+  });
+  const updates: DesktopUpdatesBridge = {
+    get: vi.fn(async () => current),
+    onChanged: (listener) => {
+      push = (next) => {
+        current = next;
+        listener(next);
+      };
+      return () => undefined;
+    },
+    setChannel: vi.fn(async () => current),
+    update,
+  };
+  const updateRequiredState: ClientConnectionState = {
+    ...unreachable,
+    phase: "blocked",
+    trying: false,
+    issue: { code: "update-app" },
+  };
+  const updateRequiredConn = {
+    getSnapshot: () => updateRequiredState,
+    subscribe: () => () => undefined,
+    retry: () => undefined,
+  } as unknown as ClientConnection;
+
+  try {
+    await act(async () =>
+      root.render(
+        <AppUpdateProvider bridge={{ updates, openExternalUrl: vi.fn() }}>
+          <ConnectionGateScope>
+            <ConnectionGateView connection={updateRequiredConn} scope="app" />
+          </ConnectionGateScope>
+        </AppUpdateProvider>,
+      ),
+    );
+    // Skipped while reserved remotely.
+    expect(update).not.toHaveBeenCalled();
+    expect(node.textContent).toContain("Updating…");
+
+    // Reservation clears while status stays "up-to-date" -> effect re-runs and performs the fresh check.
+    await act(async () => push(makeState({ reservedBy: null, status: "up-to-date" })));
+    await vi.waitFor(() => expect(update).toHaveBeenCalledWith("check"));
+    expect(node.textContent).toContain("Update to 0.1.831");
+  } finally {
+    act(() => root.unmount());
+    node.remove();
+  }
+});
