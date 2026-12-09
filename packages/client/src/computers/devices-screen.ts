@@ -232,14 +232,15 @@ export function deviceScreenRow(
 
 function mainMachineStatus(machine: MachineSummary | null, now: Date): string | null {
   if (!machine) return null;
-  const stopped = deviceStoppedLabel(machine, now);
-  if (stopped) return stopped;
   if (
     machine.status === "needs-update" ||
     machine.status === "updating" ||
     machine.status === "update-pending"
   )
     return deviceWords("devices.status.needsUpdate", { device: machine.name });
+  if (machine.signInRequired) return deviceWords("devices.status.signInAgain");
+  const stopped = deviceStoppedLabel(machine, now);
+  if (stopped) return stopped;
   if (isDeviceAsleep(machine)) {
     const seen = machine.lastSeenAt ?? machine.asleepSince;
     return seen
@@ -279,13 +280,14 @@ function mainComputer(
 /** The dot beside the main computer's status: the same tones its row under Computers uses. */
 function mainMachineTone(machine: MachineSummary | null, now: Date): DeviceRowTone {
   if (!machine) return "online";
-  if (deviceStoppedLabel(machine, now)) return "waiting";
   if (
     machine.status === "needs-update" ||
     machine.status === "updating" ||
     machine.status === "update-pending"
   )
     return "attention";
+  if (machine.signInRequired) return "attention";
+  if (deviceStoppedLabel(machine, now)) return "waiting";
   if (isDeviceAsleep(machine)) return "asleep";
   if (machine.status === "offline") return "offline";
   if (machine.status === "online") return "online";

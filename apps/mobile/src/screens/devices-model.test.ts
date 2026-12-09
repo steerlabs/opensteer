@@ -163,6 +163,22 @@ describe("Devices on the phone", () => {
     expect(sections.find(({ key }) => key === "computers")).toBeUndefined();
   });
 
+  it("carries the restored main computer's sign-in warning and attention tone onto its single Main computer row", () => {
+    const sections = deviceListSections({
+      ...common,
+      here: { state: "none" },
+      machines: [{ ...machines[3]!, status: "offline", signInRequired: true }],
+      noun: "iPhone",
+      sessions: [],
+    });
+    expect(sections.find(({ key }) => key === "main")?.rows[0]).toMatchObject({
+      title: "Mac mini",
+      detail: "Needs to sign in again",
+      tone: "attention",
+    });
+    expect(sections.find(({ key }) => key === "computers")).toBeUndefined();
+  });
+
   it("offers an explicit move for a phone set up with another Opensteer, never a second device row", () => {
     const sections = deviceListSections({
       ...common,

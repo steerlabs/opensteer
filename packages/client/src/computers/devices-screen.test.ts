@@ -179,6 +179,16 @@ describe("the Devices screen", () => {
     expect(screen({ kind: "this-mac", from: "this-device" }, [stoppedHome]).main.detail).toMatch(
       /^Stopped on Studio Mac · since /u,
     );
+    const signInHome = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "offline",
+      signInRequired: true,
+    });
+    expect(screen({ kind: "mac", from: "exposure" }, [signInHome]).main).toMatchObject({
+      detail: "Needs to sign in again",
+      tone: "attention",
+    });
   });
 
   it("formats backedUp when the client holds a Cloud Computer backup time, and omits it otherwise", () => {
