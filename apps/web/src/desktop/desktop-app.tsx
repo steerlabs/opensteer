@@ -70,8 +70,6 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import { cloudComputerAccountFor } from "../components/settings/sections/cloud-computer.js";
 import { browserClientLifecycle } from "../host/browser-lifecycle.js";
 import { desktopConnectFailure } from "./desktop-connect-failure.js";
-import { desktopHomeUi } from "./desktop-bridge.js";
-import { StandardUiOffer, StandardUiScreen } from "./standard-ui.js";
 
 const SignedInApp = lazy(async () => {
   const module = await import("../app.js");
@@ -147,38 +145,16 @@ export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge
   return (
     <AppUpdateProvider bridge={bridge}>
       <ToastProvider>
-        {desktopHomeUi ? (
-          <StandardUiOffer bridge={bridge} />
-        ) : (
-          <DesktopUpdateFeedback bridge={bridge.updates} />
-        )}
+        <DesktopUpdateFeedback bridge={bridge.updates} />
         <DesktopAppSurfaces bridge={bridge} />
       </ToastProvider>
     </AppUpdateProvider>
   );
 }
 
-/**
- * What the Home's own UI shows itself: the app and the moments before it opens.
- * Every other screen here is Opensteer's own — places, sign-in, setup, start
- * fresh — and is offered in Standard Opensteer instead.
- */
-const homeUiScreens = new Set<unknown>([
-  Suspense,
-  DesktopLoadingScreen,
-  SetupOpening,
-  ConnectionGateView,
-]);
-
 function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
-  const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(() =>
-    desktopHomeUi ? "notice" : null,
-  );
+  const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(null);
   useEffect(() => {
-    if (desktopHomeUi) {
-      setPasskeyMode("notice");
-      return;
-    }
     let live = true;
     void (bridge.passkeys?.available() ?? Promise.resolve(false)).then(
       (available) => {
@@ -525,11 +501,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   const shown = surface(snapshot, places);
   return (
     <DesktopPlacesProvider value={places}>
-      {desktopHomeUi && !homeUiScreens.has(shown.type) ? (
-        <StandardUiScreen bridge={bridge} />
-      ) : (
-        shown
-      )}
+      {shown}
       <MainComputerNotice places={places} />
     </DesktopPlacesProvider>
   );

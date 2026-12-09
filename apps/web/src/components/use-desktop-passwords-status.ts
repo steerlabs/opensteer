@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopPasswordsStatus, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { desktopHomeUi } from "../desktop/desktop-bridge.js";
 import { runRead } from "./use-action.js";
 
 /** The Mac's own Passwords status, followed while mounted. */
@@ -13,7 +12,6 @@ export function useDesktopPasswordsStatus(
   const pushed = useRef(false);
   const live = useRef(true);
   const read = useCallback(async () => {
-    if (desktopHomeUi) return;
     pushed.current = false;
     const result = await runRead(null, {
       resource: "Passwords",
@@ -30,7 +28,6 @@ export function useDesktopPasswordsStatus(
   }, [bridge]);
 
   useEffect(() => {
-    if (desktopHomeUi) return;
     live.current = true;
     const stop = bridge.onPasswordsStatusChanged((next) => {
       pushed.current = true;

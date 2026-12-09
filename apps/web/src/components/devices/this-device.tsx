@@ -33,7 +33,6 @@ import {
   setDeviceNotifications,
   type DeviceSetupStep,
 } from "./device-preferences.js";
-import { desktopHomeUi } from "../../desktop/desktop-bridge.js";
 
 /** What another computer offers when it joins; the Host fixes the exact ceiling. */
 export const localEnrollmentModules = [
@@ -150,17 +149,16 @@ export function useThisDeviceLifecycle(input: {
   const goTo = useCallback(
     (next: DeviceSetupStep | null) => {
       setStep(next);
-      if (deploymentId && !desktopHomeUi) rememberSetupStep(deploymentId, next);
+      if (deploymentId) rememberSetupStep(deploymentId, next);
     },
     [deploymentId],
   );
 
   // Opens setup once per Deployment: on a Mac that isn't a device yet, or
   // where an unfinished setup was left. A setup that couldn't finish opens
-  // the workspace with its bar instead. Device setup only runs in Standard Opensteer.
+  // the workspace with its bar instead.
   useEffect(() => {
     if (deploymentId !== null) clearLegacyBindDeferredSetup(deploymentId);
-    if (desktopHomeUi) return;
     if (!applicable || hosting || deploymentId === null || opened.current === deploymentId) return;
     if (record === null) return;
     opened.current = deploymentId;

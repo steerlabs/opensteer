@@ -7,9 +7,10 @@ import type {
  * Whether Standard Opensteer (`app://opensteer`) is required for the window
  * right now because the selected Home is behind a blocking system gate
  * (sign-in, move, account standing, device setup, session confirmation, or
- * removal). A Home's own UI (`app://home-ui-<Home>`) cannot complete these
- * flows, so desktop main keeps or switches the window on Standard Opensteer
- * until the blocking state clears.
+ * removal). These are the ways into a Home, and back into one that stopped
+ * answering, so desktop main keeps or switches the window on Standard Opensteer
+ * until the blocking state clears: a build the Home published can never stand
+ * between the person and getting in.
  */
 export function homeUiSystemUiRequired(input: {
   readonly access: DeploymentAccessSnapshot;

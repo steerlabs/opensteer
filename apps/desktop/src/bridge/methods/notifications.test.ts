@@ -42,7 +42,6 @@ describe("notifications bridge methods", () => {
           activate,
         },
       },
-      homeTierCalls: new WeakSet<IpcMainInvokeEvent>(),
     } as unknown as DesktopBridgeContext;
 
     const show = handleShowNotification(context);
@@ -104,17 +103,12 @@ describe("notifications bridge methods", () => {
           badgeCount,
         },
       },
-      homeTierCalls: new WeakSet<IpcMainInvokeEvent>(),
     } as unknown as DesktopBridgeContext;
 
     const handler = handleSetBadgeCount(context);
     const frame = { url: `${originA}/` };
     const sender = { id: 22, mainFrame: frame, isDestroyed: () => false };
-    const makeEvent = () => {
-      const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
-      context.homeTierCalls.add(event);
-      return event;
-    };
+    const makeEvent = () => ({ sender, senderFrame: frame }) as unknown as IpcMainInvokeEvent;
 
     handler(makeEvent(), { bridgeToken: "b".repeat(43), input: { count: 3 } });
     expect(badgeCount).toHaveBeenCalledExactlyOnceWith(3, homeA);

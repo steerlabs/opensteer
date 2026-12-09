@@ -5,8 +5,9 @@ import type { DesktopUsbDeviceAccess } from "./usb-device-access.js";
 /**
  * Window permissions for Opensteer's own UI and the currently admitted Home UI:
  * audio-only microphone (for dictation/voice as the person's hands), sanitized
- * clipboard write, and notifications. Camera, video, display-capture, clipboard
- * read, and any unadmitted Home UI are refused; USB remains stock-only.
+ * clipboard write, notifications, and USB as `DesktopUsbDeviceAccess` decides it.
+ * Camera, video, display-capture, clipboard read, and any unadmitted Home UI are
+ * refused.
  */
 export function configureDesktopPermissions(
   session: Pick<Session, "setPermissionCheckHandler" | "setPermissionRequestHandler">,

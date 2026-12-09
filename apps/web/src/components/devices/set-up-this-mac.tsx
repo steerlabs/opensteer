@@ -17,7 +17,6 @@ import { MacosPermissionRows, missingMacosGrant, useMacosGrants } from "./macos-
 import { deviceRoute } from "./device-routes.js";
 import { finishSetupLine } from "./device-setup.js";
 import type { DeviceSetupChoice, ThisDevice } from "./this-device.js";
-import { desktopBridge, desktopHomeUi, openStandardUi } from "../../desktop/desktop-bridge.js";
 
 const notificationsDetail = "Tell you when your agent needs you or finishes";
 
@@ -336,23 +335,12 @@ function applied(device: ThisDevice): DeviceSetupChoice["access"] | null {
 }
 
 /** Setup that couldn't finish never blocks work: the workspace opens under this bar. */
-export function FinishSetupBar({
-  bridge,
-  device,
-}: {
-  readonly bridge?: Pick<OpensteerDesktopBridge, "openStandardUi"> | null;
-  readonly device: ThisDevice;
-}) {
+export function FinishSetupBar({ device }: { readonly device: ThisDevice }) {
   const [pending, setPending] = useState(false);
   if (!device.cause || device.step !== null) return null;
   const cause = device.cause;
   const line = finishSetupLine(cause);
   const act = () => {
-    if (desktopHomeUi) {
-      setPending(true);
-      void openStandardUi(bridge ?? desktopBridge()).finally(() => setPending(false));
-      return;
-    }
     if (cause.kind === "bind" || cause.kind === "runner-offline") {
       setPending(true);
       void device
@@ -379,7 +367,7 @@ export function FinishSetupBar({
           onClick={act}
           type="button"
         >
-          {pending ? "Trying…" : desktopHomeUi ? "Open in Standard Opensteer" : line.action}
+          {pending ? "Trying…" : line.action}
         </button>
       </span>
     </div>

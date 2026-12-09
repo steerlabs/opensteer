@@ -137,8 +137,6 @@ import {
   migrateStoredDeviceNotificationsToDesktop,
 } from "./devices/device-preferences.js";
 import { FinishSetupBar, SetUpThisMac } from "./devices/set-up-this-mac.js";
-import { desktopHomeUi } from "../desktop/desktop-bridge.js";
-import { StandardUiScreen } from "../desktop/standard-ui.js";
 import { DeviceConnectedNoticeBar } from "./devices/device-connected-notice-bar.js";
 import { ThisDeviceProvider, useThisDeviceLifecycle } from "./devices/this-device.js";
 import {
@@ -1057,45 +1055,33 @@ export function AppShell({
   if (thisDevice && localBridge && thisDevice.membership.state === "removed") {
     return (
       <ShellContext value={shell}>
-        {desktopHomeUi ? (
-          <StandardUiScreen bridge={localBridge} />
-        ) : (
-          <DeviceRemovedScreen
-            bridge={localBridge}
-            deploymentId={thisDevice.deploymentId}
-            name={thisDevice.opensteerName}
-            onConnectAgain={thisDevice.openSetup}
-            unconfirmed={viewedLocalExecutionStatus?.membership?.leaveUnconfirmed === true}
-          />
-        )}
+        <DeviceRemovedScreen
+          bridge={localBridge}
+          deploymentId={thisDevice.deploymentId}
+          name={thisDevice.opensteerName}
+          onConnectAgain={thisDevice.openSetup}
+          unconfirmed={viewedLocalExecutionStatus?.membership?.leaveUnconfirmed === true}
+        />
       </ShellContext>
     );
   }
   if (thisDevice && localBridge && addingThisMac) {
     return (
       <ShellContext value={shell}>
-        {desktopHomeUi ? (
-          <StandardUiScreen bridge={localBridge} />
-        ) : (
-          <OnboardingCard bare live title="Adding this Mac to Opensteer…">
-            <p className="desktop-entry__note" role="status">
-              This takes a moment.
-            </p>
-          </OnboardingCard>
-        )}
+        <OnboardingCard bare live title="Adding this Mac to Opensteer…">
+          <p className="desktop-entry__note" role="status">
+            This takes a moment.
+          </p>
+        </OnboardingCard>
       </ShellContext>
     );
   }
   if (thisDevice && localBridge && thisDevice.step !== null) {
     return (
       <ShellContext value={shell}>
-        {desktopHomeUi ? (
-          <StandardUiScreen bridge={localBridge} />
-        ) : (
-          <ThisDeviceProvider value={thisDevice}>
-            <SetUpThisMac bridge={localBridge} device={thisDevice} />
-          </ThisDeviceProvider>
-        )}
+        <ThisDeviceProvider value={thisDevice}>
+          <SetUpThisMac bridge={localBridge} device={thisDevice} />
+        </ThisDeviceProvider>
       </ShellContext>
     );
   }
@@ -1216,7 +1202,7 @@ export function AppShell({
                       title={accountSignIn.title}
                     />
                   ) : null}
-                  {thisDevice ? <FinishSetupBar bridge={localBridge} device={thisDevice} /> : null}
+                  {thisDevice ? <FinishSetupBar device={thisDevice} /> : null}
                   <DeviceConnectedNoticeBar />
                   <VoiceIsland ask={<VoiceAsk />} />
                   <SidebarChromeProvider

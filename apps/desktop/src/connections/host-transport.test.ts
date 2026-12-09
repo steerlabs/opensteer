@@ -580,7 +580,7 @@ describe("DesktopHostTransport", () => {
     }
   });
 
-  it("enrolls this computer only for Opensteer's own UI, and sends a Home UI's other commands as they are", async () => {
+  it("enrolls this computer for whichever UI the window shows, and sends other commands as they are", async () => {
     const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
     const id = selected.authority.document.deploymentId;
     const request = vi.fn(async () => Response.json({ ok: true, data: {} }));
@@ -624,15 +624,6 @@ describe("DesktopHostTransport", () => {
     };
     try {
       const homeUi = desktopHomeUiOrigin(id);
-      const refused = await dispatch(homeUi, enroll);
-      expect(refused.status).toBe(403);
-      expect(await refused.json()).toMatchObject({
-        ok: false,
-        error: { code: "forbidden", message: expect.stringContaining("system-ui-required") },
-      });
-      expect(prepared).not.toHaveBeenCalled();
-      expect(request).not.toHaveBeenCalled();
-
       const ordinary = await dispatch(homeUi, {
         type: "thread.archive",
         threadId: "thr_1",
@@ -642,8 +633,13 @@ describe("DesktopHostTransport", () => {
       expect(request).toHaveBeenCalledOnce();
       expect(prepared).not.toHaveBeenCalled();
 
-      expect((await dispatch("app://opensteer", enroll)).status).toBe(200);
+      // Main completes the enrollment itself for the Home's own UI as for Opensteer's own.
+      expect((await dispatch(homeUi, enroll)).status).toBe(200);
       expect(prepared).toHaveBeenCalledExactlyOnceWith(id);
+      expect(
+        (await dispatch("app://opensteer", { ...enroll, idempotencyKey: "again" })).status,
+      ).toBe(200);
+      expect(prepared).toHaveBeenCalledTimes(2);
     } finally {
       transport.dispose();
     }

@@ -1440,14 +1440,6 @@ export function desktopPageOrigin(): string {
     ?.origin;
   return isDesktopUiOrigin(origin) ? origin : desktopHostRouteOrigin;
 }
-/**
- * Main refuses a bridge method outside the Home's authority to the Home's own
- * UI with this code in the error's message; the stock UI can do it instead.
- */
-export const desktopSystemUiRequiredCode = "system-ui-required";
-export function isDesktopSystemUiRequired(error: unknown): boolean {
-  return error instanceof Error && error.message.includes(desktopSystemUiRequiredCode);
-}
 const desktopHostRoutePrefix = "/host/";
 /** Main names a transport failure here because a protocol response cannot throw one. */
 export const desktopHostTransportErrorHeader = "x-opensteer-desktop-transport-error";
@@ -2318,8 +2310,9 @@ export interface OpensteerDesktopBridge {
   };
   webLinkDelivery?(input: DesktopWebLinkDelivery): Promise<DesktopWebLink | null>;
   /**
-   * Shows Opensteer's own UI in this window at `path` (default: where this page
-   * is), for what the Home's own UI may not do. Present only in the desktop app.
+   * Shows Opensteer's own UI in this window at `path` (default: where this page is), until the
+   * window attaches again: the way back a published build can offer. Present only in the
+   * desktop app.
    */
   openStandardUi?(path?: string): Promise<void>;
   dismissMcpAuthorization?(requestId: string): Promise<void>;
