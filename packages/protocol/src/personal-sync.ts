@@ -670,12 +670,40 @@ export const ScopedHostMessageSchema = z
 const readable = (schema: z.ZodType, list: unknown) =>
   Array.isArray(list) ? list.filter((entry) => schema.safeParse(entry).success) : list;
 
+const rowAddress = z.object({ ...change, operation: z.string(), entityKind: z.string() });
+
+/**
+ * A commit's rows as this build can read them, or undefined when the commit cannot be trusted.
+ * Every row's sequence and order is checked first, readable or not. A value it cannot read, of a
+ * kind it knows, is that entity's removal: absent here exactly as it would be from the next
+ * snapshot. A kind it does not know is left out. The scope's own task must read.
+ */
+function readableChanges(rows: readonly unknown[], through: unknown): unknown[] | undefined {
+  const kept: unknown[] = [];
+  let last = -1;
+  for (const row of rows) {
+    const at = rowAddress.safeParse(row);
+    if (!at.success || at.data.sequence !== through || at.data.ordinal <= last) return undefined;
+    last = at.data.ordinal;
+    const { operation, entityKind, ...address } = at.data;
+    const known = PersonalEntityKindSchema.safeParse(entityKind);
+    if (PersonalChangeSchema.safeParse(row).success) kept.push(row);
+    else if (known.success && known.data === "thread") return undefined;
+    else if (known.success && operation === "upsert")
+      kept.push({ ...address, operation: "remove", entityKind: known.data });
+  }
+  return kept;
+}
+
 /** `input` without the rows and items this build has no shape for. */
 function withoutUnreadable(input: unknown): unknown {
   if (typeof input !== "object" || input === null) return input;
   const frame = input as Record<string, unknown>;
-  if (frame.type === "host.changes")
-    return { ...frame, changes: readable(PersonalChangeSchema, frame.changes) };
+  if (frame.type === "host.changes") {
+    const changes =
+      Array.isArray(frame.changes) && readableChanges(frame.changes, frame.throughSequence);
+    return changes ? { ...frame, changes } : input;
+  }
   if (
     frame.type === "host.live" &&
     !TranscriptItemSchema.optional().safeParse(frame.item).success
@@ -727,10 +755,10 @@ function withoutUnreadable(input: unknown): unknown {
 /**
  * A frame as an app reads it. A Home newer than the app may send a row, a task or a transcript
  * item whose shape this build does not have: a new kind, or a new value of something it knows.
- * That one thing is left out and the rest of the frame applies, so its sequence is acknowledged
- * and the session stays; what was left out stays as this app last knew it until the app updates.
- * Everything a frame is addressed and ordered by must still read, and so must a detail scope's
- * own task: nothing is guessed. Writers use `ScopedHostMessageSchema`, which leaves nothing out.
+ * That one thing is absent from what the app holds until the app updates, and the rest of the
+ * frame applies, so its sequence is acknowledged and the session stays. Everything a frame and
+ * its rows are addressed and ordered by must still read, and so must a detail scope's own task.
+ * Writers use `ScopedHostMessageSchema`, which leaves nothing out.
  */
 export function readScopedHostMessage(input: unknown) {
   const whole = ScopedHostMessageSchema.safeParse(input);

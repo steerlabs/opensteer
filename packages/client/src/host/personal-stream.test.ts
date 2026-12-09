@@ -319,8 +319,9 @@ test("keeps its session with a Home that sends a task, a row and an item it cann
   );
   expect([...f.detail.transcript.getSnapshot().items.keys()]).toEqual([item.id]);
 
-  // One commit: a row of a kind this app does not know, then one it does. The second still lands
-  // and the whole commit is acknowledged, so the Home keeps sending.
+  // One commit: a row of a kind this app does not know, a value it cannot read of a kind it does,
+  // then a row it reads. The first is left out, the second is that item's removal (as its absence
+  // from the next snapshot would be), the third lands, and the whole commit is acknowledged.
   expect(
     f.stream.receive({
       ...f.address,
@@ -337,9 +338,17 @@ test("keeps its session with a Home that sends a task, a row and an item it cann
           value: { anything: true },
         },
         {
+          entityKind: "item",
+          entityId: item.id,
+          ordinal: 1,
+          sequence: "2",
+          operation: "upsert",
+          value: { ...item, revision: "2", kind: "a-later-kind" },
+        },
+        {
           entityKind: "thread",
           entityId: threadId,
-          ordinal: 1,
+          ordinal: 2,
           sequence: "2",
           operation: "upsert",
           value: { ...detailThread(task), title: "Renamed", revision: "2" },
@@ -350,6 +359,7 @@ test("keeps its session with a Home that sends a task, a row and an item it cann
   const state = f.detail.transcript.getSnapshot();
   expect(state.through).toBe("2");
   expect(state.snapshot?.thread.title).toBe("Renamed");
+  expect(state.items.has(item.id)).toBe(false);
   expect(f.sent.at(-1)).toMatchObject({ type: "client.ack", throughSequence: "2" });
 });
 
@@ -376,6 +386,28 @@ test("still refuses a frame whose own address, order or task it cannot read", ()
   const changes = { ...f.address, type: "host.changes", fromSequence: "1", changes: [row] };
   expect(f.stream.receive({ ...changes, throughSequence: "not-a-sequence" })).toBe(false);
   expect(f.stream.receive({ ...changes, throughSequence: "2", later: true })).toBe(false);
+  // A row it cannot read is still held to the commit's sequence and order before it is left out.
+  const later = { ...row, entityKind: "a-later-entity", entityId: "later:1" };
+  for (const rows of [
+    [
+      { ...later, sequence: "3" },
+      { ...row, ordinal: 1 },
+    ],
+    [row, { ...later, ordinal: 0 }],
+    [
+      { ...later, ordinal: undefined },
+      { ...row, ordinal: 1 },
+    ],
+  ])
+    expect(f.stream.receive({ ...changes, throughSequence: "2", changes: rows })).toBe(false);
+  // The scope's own task, in a status this app has no case for.
+  expect(
+    f.stream.receive({
+      ...changes,
+      throughSequence: "2",
+      changes: [{ ...row, value: { ...row.value, status: "a-later-status" } }],
+    }),
+  ).toBe(false);
   // A row this app can read but that belongs to another scope is a broken Home, not a newer one.
   expect(
     f.stream.receive({
