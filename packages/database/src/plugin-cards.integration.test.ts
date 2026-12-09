@@ -625,3 +625,67 @@ it("stages show-then-hide cleanly within a single Personal mutation and moves a 
     await assertInvariant();
   });
 });
+
+it("hides a newly created card staged earlier in the same Personal mutation", async () => {
+  await withStore(async ({ store, database, publisher, assertInvariant }) => {
+    // Start with a pageless v1 plugin that has NO stored card row at all.
+    const v1 = await publishTestPlugin(database, {
+      ownerId: publisher.userId,
+      threadId: publisher.threadId,
+      runId: publisher.runId,
+      name: "Ephemeral Page",
+      publishKey: "ephemeral-v1",
+      ...pagelessSandbox("dep-ephemeral-1"),
+    });
+    const reservation = await store.reserve({
+      ownerId: publisher.userId,
+      pluginId: v1.pluginId,
+      name: "Ephemeral Page",
+      callerKey: publisher.runId,
+      publishKey: "ephemeral-v2",
+      source: { origin: "files" },
+      threadId: publisher.threadId,
+      runId: publisher.runId,
+    });
+    if (reservation.kind !== "reserved") throw new Error("Expected fresh reservation");
+
+    // In ONE Personal mutation: commit paged v2 (staging a brand-new card insert) then activate pageless v1.
+    await commitPersonalMutation(database, async (tx) => {
+      await store.commitVersion(tx, {
+        ownerId: publisher.userId,
+        pluginId: v1.pluginId,
+        nextVersion: reservation.nextVersion,
+        callerKey: publisher.runId,
+        publishKey: "ephemeral-v2",
+        name: "Ephemeral Page",
+        threadId: publisher.threadId,
+        runId: publisher.runId,
+        ...pagedSandbox("dep-ephemeral-2"),
+      });
+      await store.activateVersion(tx, {
+        ownerId: publisher.userId,
+        pluginId: v1.pluginId,
+        version: 1,
+        expectedVersion: 2,
+      });
+    });
+
+    const cardId = `app:${publisher.threadId}:${v1.pluginId}`;
+    const card = await database
+      .selectFrom("transcriptItems")
+      .select("visible")
+      .where("id", "=", cardId)
+      .executeTakeFirstOrThrow();
+    expect(card).toEqual({ visible: false });
+    expect(
+      await database
+        .selectFrom("clientChanges")
+        .select("operation")
+        .where("entityKind", "=", "item")
+        .where("entityId", "=", cardId)
+        .orderBy("sequence", "desc")
+        .executeTakeFirst(),
+    ).toEqual({ operation: "remove" });
+    await assertInvariant();
+  });
+});

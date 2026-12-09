@@ -8,6 +8,7 @@ import {
   installPersonalMutationHooks,
   type CommitNotice,
   type PersonalCommit,
+  type PersonalCommitReaction,
 } from "@opensteer/database/personal-mutation";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
@@ -24,6 +25,7 @@ let engine: ManagedRuntime.ManagedRuntime<SqlClient.SqlClient, unknown>;
 let seeded: Awaited<ReturnType<typeof seedPersonalFixture>>;
 /** What the Host's own hooks were told. */
 let woken: CommitNotice[];
+let reactions: PersonalCommitReaction[];
 
 beforeEach(async (context) => {
   const clone = await cloneTestDatabase("host");
@@ -41,8 +43,12 @@ beforeEach(async (context) => {
   });
   seeded = await seedPersonalFixture(database, "/tmp/engine-home-transaction");
   woken = [];
+  reactions = [];
   installPersonalMutationHooks(database, {
     wake: (notice) => woken.push(notice),
+    react: (reaction) => {
+      reactions.push(reaction);
+    },
     onFailure: (error) => {
       throw error;
     },
@@ -221,6 +227,7 @@ it("delivers transcript card changes from settlePageDeclaration on commit and no
   // Rollback leaves the card visible and wakes nothing.
   await expect(runSettle(Effect.fail(new Error("abort settle")))).rejects.toThrow("abort settle");
   expect(woken).toEqual([]);
+  expect(reactions).toEqual([]);
   expect(
     await database
       .selectFrom("transcriptItems")
@@ -229,9 +236,14 @@ it("delivers transcript card changes from settlePageDeclaration on commit and no
       .executeTakeFirstOrThrow(),
   ).toEqual({ visible: true });
 
-  // Commit hides the card and delivers the PersonalCommit to the Host.
+  // Commit hides the card, delivers the PersonalCommit, and emits pluginPageChanged so clients refresh.
   await runSettle(Effect.void);
   expect(woken).toHaveLength(1);
+  expect(reactions).toContainEqual({
+    type: "pluginPageChanged",
+    ownerUserId: seeded.userId,
+    pluginId,
+  });
   expect(
     await database
       .selectFrom("transcriptItems")

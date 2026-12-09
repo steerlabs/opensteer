@@ -442,6 +442,21 @@ export async function setPluginAuthor(
     .execute();
 }
 
+interface StagedPluginCard {
+  readonly id: string;
+  readonly threadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly createdAt: Date;
+  readonly visible: boolean;
+  readonly position: string | null;
+}
+
+/** Newly created plugin cards staged by `publishThreadCard` before `mutation.write` flushes them. */
+const stagedPluginCards = new WeakMap<
+  PersonalMutation,
+  Map<string, Map<string, StagedPluginCard>>
+>();
+
 /**
  * Keeps a plugin's transcript cards aligned with its canonical state: a card is visible iff the
  * plugin is not deleting and its active version has a page (`pageSource !== null`). Callers hold
@@ -463,13 +478,17 @@ async function reconcilePluginCards(
     .select(["plugin.name", "plugin.deleting", "plugin.activeVersion", "version.pageSource"])
     .where("plugin.id", "=", pluginId)
     .executeTakeFirst();
-  const cards = await tx
+  const storedCards = await tx
     .selectFrom("transcriptItems")
     .select(["id", "threadId", "runId", "createdAt", "visible", "position"])
     .where("pluginId", "=", pluginId)
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
+  const byId = new Map<string, StagedPluginCard>(storedCards.map((card) => [card.id, card]));
+  const staged = stagedPluginCards.get(mutation)?.get(pluginId);
+  if (staged) for (const [id, card] of staged) if (!byId.has(id)) byId.set(id, card);
+  const cards = [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const hasPage =
     plugin !== undefined &&
     !plugin.deleting &&
@@ -519,14 +538,35 @@ async function reconcilePluginCards(
       );
     }
     if (publishingThreadId && !cards.some((card) => card.threadId === publishingThreadId)) {
+      const id = `app:${publishingThreadId}:${pluginId}`;
+      const runId = publish?.runId ?? null;
+      const createdAt = mutation.state.now;
       await publishThreadCard(tx, mutation, {
-        id: `app:${publishingThreadId}:${pluginId}`,
+        id,
         threadId: publishingThreadId,
-        runId: publish?.runId ?? null,
+        runId,
         kind: "plugin",
         pluginId,
-        createdAt: mutation.state.now,
+        createdAt,
         view,
+      });
+      let byPlugin = stagedPluginCards.get(mutation);
+      if (!byPlugin) {
+        byPlugin = new Map();
+        stagedPluginCards.set(mutation, byPlugin);
+      }
+      let cardsForPlugin = byPlugin.get(pluginId);
+      if (!cardsForPlugin) {
+        cardsForPlugin = new Map();
+        byPlugin.set(pluginId, cardsForPlugin);
+      }
+      cardsForPlugin.set(id, {
+        id,
+        threadId: publishingThreadId,
+        runId,
+        createdAt,
+        visible: true,
+        position: mutation.transcriptPlacement(id)?.position ?? null,
       });
     }
   }
@@ -1277,7 +1317,7 @@ export class PluginStore {
       await lockCardThreads(tx, pluginId);
       const plugin = await tx
         .selectFrom("plugins")
-        .select(["id", "activeVersion"])
+        .select(["id", "ownerId", "activeVersion"])
         .where("id", "=", pluginId)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -1306,8 +1346,10 @@ export class PluginStore {
           lockedVersions.map(({ version }) => version),
         )
         .execute();
-      if (lockedVersions.some(({ version }) => version === plugin.activeVersion))
+      if (lockedVersions.some(({ version }) => version === plugin.activeVersion)) {
         await reconcilePluginCards(tx, mutation, pluginId);
+        mutation.react({ type: "pluginPageChanged", ownerUserId: plugin.ownerId, pluginId });
+      }
       return true;
     });
   }

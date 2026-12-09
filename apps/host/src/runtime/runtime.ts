@@ -2462,6 +2462,12 @@ export async function createHostRuntime(
           realtime.publishConnectionsChanged(reaction.ownerUserId);
           connectionMaintenance?.wake();
           break;
+        case "pluginPageChanged":
+          pluginsChanged(reaction.ownerUserId, {
+            pluginIds: [reaction.pluginId],
+            viewPluginIds: [reaction.pluginId],
+          });
+          break;
         case "runnerRevoked":
           // Whoever removed it, and whether it was connected or not.
           temporaryComputers.forget(reaction.runnerId);
