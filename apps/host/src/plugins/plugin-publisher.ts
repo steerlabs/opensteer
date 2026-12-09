@@ -15,6 +15,7 @@ import {
   type AuthoritySubject,
   type DatabaseSchema,
   type PluginAdmission,
+  type PluginBindingWidening,
   type PluginCommitReceipt,
   type PluginPageSource,
   type PluginPlacedServer,
@@ -160,7 +161,7 @@ export class PluginPublisher {
     const key = publishKey(context, command);
     // Agent home's files are read for a sandbox or pages part; a server admits its own placement.
     const admit = this.#admission(context, command, Boolean(sandbox || pages));
-    const { execution, binding, presenceConfirmed, reservation } = await beforeEffect(
+    const { execution, binding, widening, reservation } = await beforeEffect(
       (async () => {
         const execution = await admit(this.#options.database);
         if (!sandbox && !home && command.pluginId)
@@ -177,14 +178,16 @@ export class PluginPublisher {
           subject: subjectOf(context),
           connection: command.connection,
         });
-        // An agent publisher delegates within its own grant and never needs presence; a person
+        // A connected agent delegates within its own grant (parented to its connection); a
+        // connectionless agent never creates or widens a binding on its own ("none"); a person
         // creating or widening a sandbox plugin's connection confirms before the build starts,
         // and the engine rechecks under the binding's row lock at commit.
-        let presenceConfirmed = context.authority !== undefined;
-        if ((sandbox || home) && binding?.connection && !presenceConfirmed && binding.widens) {
+        let widening: PluginBindingWidening =
+          context.authority && binding?.originConnectionId != null ? "parent-delegation" : "none";
+        if ((sandbox || home) && binding?.connection && !context.authority && binding.widens) {
           if (!context.widens) throw presenceRequired();
           await context.widens();
-          presenceConfirmed = true;
+          widening = "presence-confirmed";
         }
         const reservation = await this.#plugins.reserve({
           ownerId: owner,
@@ -200,7 +203,7 @@ export class PluginPublisher {
             binding?.originConnectionId ?? execution.agentConnection?.agentConnectionId ?? null,
           admit: async (tx) => void (await admit(tx)),
         });
-        return { execution, binding, presenceConfirmed, reservation };
+        return { execution, binding, widening, reservation };
       })(),
     );
     context.authority?.registerReceipt?.(
@@ -248,16 +251,18 @@ export class PluginPublisher {
               },
             }
           : {}),
-        ...(binding
+        binding: binding
           ? {
-              binding: {
-                originConnectionId: binding.originConnectionId,
-                subject: subjectOf(context),
-                connection: binding.connection,
-                presenceConfirmed,
-              },
+              originConnectionId: binding.originConnectionId,
+              subject: subjectOf(context),
+              connection: binding.connection,
+              widening,
             }
-          : {}),
+          : {
+              originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
+              subject: subjectOf(context),
+              widening: "none",
+            },
         pageSource,
         ...(home?.defaultPlugin ? { defaultPlugin: home.defaultPlugin } : {}),
       };
@@ -279,7 +284,7 @@ export class PluginPublisher {
         receipt = await commitPersonalMutation(this.#options.database, (tx) =>
           this.#plugins.commitVersion(tx, {
             ...commit,
-            ...(commit.binding && context.widens
+            ...(commit.binding && context.widens && !context.authority
               ? { binding: { ...commit.binding, widens: context.widens } }
               : {}),
             sandbox: null,
@@ -364,6 +369,11 @@ export class PluginPublisher {
           nextVersion,
           ...key,
           name,
+          binding: {
+            originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
+            subject: subjectOf(context),
+            widening: "none",
+          },
           ...(shipped ? { defaultPlugin: { key: shipped.key, digest: shipped.digest } } : {}),
         },
         readmit: async () => void (await admit(this.#options.database)),
@@ -440,6 +450,7 @@ export class PluginPublisher {
             pluginId,
             version: target.version,
             expectedVersion: current.version!.version,
+            binding: { originConnectionId: null, subject: { kind: "person" }, widening: "none" },
             admit: async (inner) => void (await admit(inner)),
           }),
         );

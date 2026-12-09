@@ -227,8 +227,10 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * in `agent-grants.ts` and `machineAccessWidens`). A change that only narrows never asks.
    * An agent's call is put to the person all the same, and approving it needs presence.
    * `person-if-the-change-needs-it`: like `if-the-change-needs-it` when the person acts or
-   * approves a non-null `connection`, but does not turn an agent's `now` into an ask, because
-   * admission already holds an agent's delegation to its own grant and mode (`canDelegatePlugin`).
+   * approves a non-null `connection`, and when a connectionless agent (Run or automation with no
+   * parent connection) creates or widens a plugin's connection. A connected agent delegating within
+   * its own grant (`canDelegatePlugin`), or any caller narrowing, removing, rebinding unchanged, or
+   * publishing without `connection`, runs `now` without asking.
    */
   readonly presence?:
     | true
@@ -1037,7 +1039,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin", "device"],
     governs: (c) => resource("plugin", c.pluginId),
-    // Creating or widening a plugin's connection asks the person; an agent within its grant runs now.
+    // Creating or widening an unparented plugin connection asks the person; a connected agent within its grant runs now.
     presence: "person-if-the-change-needs-it",
   },
   "plugins.connection.set": {
@@ -1048,7 +1050,7 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin"],
     governs: (command) => resource("plugin", command.pluginId),
     effect: "database",
-    // Creating or widening the plugin's connection asks the person; narrowing, removing, or an agent within its grant never.
+    // Creating or widening an unparented plugin connection asks the person; narrowing, removing, or a connected agent within its grant never.
     presence: "person-if-the-change-needs-it",
   },
   "plugins.install": {

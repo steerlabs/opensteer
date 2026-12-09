@@ -19,6 +19,7 @@ import {
   agentCommandAdmission,
   agentCommandReadmission,
   agentCommandScope,
+  agentPluginBindingWidens,
   type AgentCommandDoor,
   type CommandAuthority,
 } from "./dispatch.js";
@@ -262,6 +263,7 @@ export function agentCommandDoor(input: {
     scope: agentCommandScope(input.database, input.taskId),
     attempts: commandAttempts(input.database),
     readmit: agentCommandReadmission(),
+    pluginBindingWidens: agentPluginBindingWidens(input.database),
     ...(input.propose ? { propose: input.propose } : {}),
     ...(input.counted ? { counted: input.counted } : {}),
     secretDigestKey: input.secretDigestKey,

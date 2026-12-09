@@ -1,6 +1,9 @@
-import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
+import { randomUUID, type KeyObject } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   encodePresenceProof,
   presenceHeader,
@@ -8,14 +11,24 @@ import {
   presenceRequiredReason,
   type AgentGrant,
   type ThreadAccessMode,
+  type ThreadId,
 } from "@opensteer/core";
 import { PluginStore } from "@opensteer/database";
 import { createPresenceSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { agentCommandDoor } from "../commands/agent-door.js";
+import { dispatchCommand } from "../commands/dispatch.js";
+import { firingCallerOf, runCallerOf } from "../commands/door-callers.test-support.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
-import { testRpcRequest } from "../server/test-host-api-request.js";
+import {
+  connectCallerMachine,
+  dispatchCallerRun,
+  waitForValue,
+} from "../runtime/private-machine-host.test-support.js";
+import { hostInternalRoutePaths } from "../server/internal-routes.js";
+import { testRpcData, testRpcRequest } from "../server/test-host-api-request.js";
 import { hostError } from "./parts/sandbox-part.js";
 import {
   pluginFixture,
@@ -55,7 +68,7 @@ async function presenceHome(owner: FixtureOwner) {
   await write("plain", [...base, { path: "index.ts", content: sandboxSource(1) }]);
   await write("site", [{ path: "index.html", content: "<h1>Static page</h1>" }]);
 
-  // Bind the owner's session to this Home's self device with a key this test controls.
+  // Bind the owner's session to this Home's self device, signed by `host.hostingPrivateKey`.
   const { database } = home.host.store;
   const self = await database
     .selectFrom("deviceDrivers")
@@ -63,13 +76,8 @@ async function presenceHome(owner: FixtureOwner) {
     .select(["deviceDrivers.deviceId", "deviceDrivers.runnerId"])
     .where("deviceDrivers.role", "=", "self")
     .where("deviceDrivers.detachedAt", "is", null)
+    .where("runners.id", "=", home.host.agentHome.computerId)
     .executeTakeFirstOrThrow();
-  const keys = generateKeyPairSync("ed25519");
-  await database
-    .updateTable("runners")
-    .set({ publicKeyPem: keys.publicKey.export({ format: "pem", type: "spki" }).toString() })
-    .where("id", "=", self.runnerId)
-    .execute();
   const session = await database
     .selectFrom("authSessions")
     .select("id")
@@ -117,7 +125,8 @@ async function presenceHome(owner: FixtureOwner) {
     } = {},
   ) => {
     const headers: Record<string, string> = { ...home.host.ownerHeaders };
-    if (options.proofFor) headers[presenceHeader] = signProof(keys.privateKey, options.proofFor);
+    if (options.proofFor)
+      headers[presenceHeader] = signProof(home.host.hostingPrivateKey, options.proofFor);
     const response = await testRpcRequest(home.host.origin, "commands.dispatch", command as never, {
       headers,
     });
@@ -553,69 +562,77 @@ it("lets a Full-access agent bind within its grant without ask or presence, refu
 });
 
 it(
-  "refuses a sandbox publish across IPC that widens without presenceConfirmed, and catches a concurrent narrowing during the build",
+  "refuses a sandbox publish across IPC that widens without presence confirmation, and catches a concurrent narrowing during the build",
   { timeout: 240_000 },
   async () => {
     const { host, db } = home;
 
-    // 1. Direct engine install with a widening binding and no `presenceConfirmed` flag: refused, nothing written.
-    const unconfirmedName = "Unconfirmed sandbox commit";
-    const key = randomUUID();
-    const reservation = await new PluginStore(db).reserve({
-      ownerId: host.ownerId,
-      name: unconfirmedName,
-      callerKey: "person",
-      publishKey: key,
-      source: { origin: "files" },
-    });
-    if (reservation.kind !== "reserved") throw new Error("Expected reserved draft");
-    await expect(
-      host.runtime.plugins
-        .install(
-          {
-            kind: "files",
-            files: [...home.base, { path: "index.ts", content: sandboxSource(99) }],
-            name: unconfirmedName,
-            key: JSON.stringify(["person", "plugins.publish", key]),
-            publication: {
-              commit: {
-                ownerId: host.ownerId,
-                pluginId: reservation.pluginId,
-                nextVersion: reservation.nextVersion,
-                callerKey: "person",
-                publishKey: key,
-                name: unconfirmedName,
-                pages: null,
-                server: null,
-                pageSource: null,
-                binding: {
-                  originConnectionId: null,
-                  subject: { kind: "person" },
-                  connection: { grant: everything, accessMode: "full-access" },
+    // 1. Direct engine install with a widening binding and neither `presence-confirmed` nor a
+    // parent connection (`widening` omitted, or `parent-delegation` with `originConnectionId: null`):
+    // refused, nothing written.
+    for (const [label, extraBinding] of [
+      ["omitted widening", {}],
+      ["parent-delegation with no parent", { widening: "parent-delegation" as const }],
+    ] as const) {
+      const unconfirmedName = `Unconfirmed sandbox (${label})`;
+      const key = randomUUID();
+      const reservation = await new PluginStore(db).reserve({
+        ownerId: host.ownerId,
+        name: unconfirmedName,
+        callerKey: "person",
+        publishKey: key,
+        source: { origin: "files" },
+      });
+      if (reservation.kind !== "reserved") throw new Error("Expected reserved draft");
+      await expect(
+        host.runtime.plugins
+          .install(
+            {
+              kind: "files",
+              files: [...home.base, { path: "index.ts", content: sandboxSource(99) }],
+              name: unconfirmedName,
+              key: JSON.stringify(["person", "plugins.publish", key]),
+              publication: {
+                commit: {
+                  ownerId: host.ownerId,
+                  pluginId: reservation.pluginId,
+                  nextVersion: reservation.nextVersion,
+                  callerKey: "person",
+                  publishKey: key,
+                  name: unconfirmedName,
+                  pages: null,
+                  server: null,
+                  pageSource: null,
+                  binding: {
+                    originConnectionId: null,
+                    subject: { kind: "person" },
+                    connection: { grant: everything, accessMode: "full-access" },
+                    ...extraBinding,
+                  },
                 },
+                publisher: { subject: { kind: "person" }, homeSource: true },
               },
-              publisher: { subject: { kind: "person" }, homeSource: true },
             },
-          },
-          { caller: "personal", mode: "automatic" },
-        )
-        .catch(hostError),
-    ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
-    expect(
-      await db
-        .selectFrom("pluginVersions")
-        .select("version")
-        .where("pluginId", "=", reservation.pluginId)
-        .execute(),
-    ).toEqual([]);
-    expect(await home.liveBinding(reservation.pluginId)).toBeUndefined();
-    expect(
-      (
-        await sql<{ name: string }>`select name from plugin_engine.plugin_engine_apps
-          where name = ${unconfirmedName}`.execute(db)
-      ).rows,
-    ).toEqual([]);
-    await new PluginStore(db).remove(host.ownerId, reservation.pluginId, { draft: true });
+            { caller: "personal", mode: "automatic" },
+          )
+          .catch(hostError),
+      ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+      expect(
+        await db
+          .selectFrom("pluginVersions")
+          .select("version")
+          .where("pluginId", "=", reservation.pluginId)
+          .execute(),
+      ).toEqual([]);
+      expect(await home.liveBinding(reservation.pluginId)).toBeUndefined();
+      expect(
+        (
+          await sql<{ name: string }>`select name from plugin_engine.plugin_engine_apps
+            where name = ${unconfirmedName}`.execute(db)
+        ).rows,
+      ).toEqual([]);
+      await new PluginStore(db).remove(host.ownerId, reservation.pluginId, { draft: true });
+    }
 
     // 2. Concurrent narrowing during a sandbox build: the publish initially narrowed (so no
     // presence was asked before the build), then a concurrent narrowing lowered mode to
@@ -688,6 +705,584 @@ it(
       ).toEqual([{ version: 1 }]);
     } finally {
       release.resolve();
+    }
+  },
+);
+
+it("asks presence when the person re-parents a narrowed agent's binding to none, even with unchanged stored values", async () => {
+  const { host, db } = home;
+  const agent = await connectAgent(host, everything, "full-access");
+  try {
+    // 1. Connected agent creates a plugin binding with `{scope:"everything"}` at `full-access`.
+    const published = await agent.call("opensteer_command", {
+      command: {
+        type: "plugins.publish",
+        name: "Reparented plugin",
+        idempotencyKey: randomUUID(),
+        parts: { pages: { path: "site" } },
+        connection: { grant: everything, accessMode: "full-access" },
+      },
+    });
+    expect(published.structuredContent).toMatchObject({
+      status: "done",
+      result: { type: "plugins.publish" },
+    });
+    const row = await db
+      .selectFrom("plugins")
+      .select("id")
+      .where("ownerId", "=", host.ownerId)
+      .where("name", "=", "Reparented plugin")
+      .executeTakeFirstOrThrow();
+    expect(await home.liveBinding(row.id)).toMatchObject({
+      grant: everything,
+      accessMode: "full-access",
+      parentConnectionId: agent.id,
+    });
+
+    // Same parent, unchanged stored values: not asked.
+    const unchanged = await agent.call("opensteer_command", {
+      command: {
+        type: "plugins.connection.set",
+        pluginId: row.id,
+        idempotencyKey: randomUUID(),
+        connection: { grant: everything, accessMode: "full-access" },
+      },
+    });
+    expect(unchanged.structuredContent).toMatchObject({
+      status: "done",
+      result: { type: "plugins.connection.set" },
+    });
+
+    // 2. Narrow the connected agent to `tasksOnly` (no presence needed).
+    expect(
+      await home.dispatch({
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
+        grant: tasksOnly,
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ ok: true });
+
+    // 3. The person re-sets the EXACT same stored `{scope:"everything"}` at `full-access` with no
+    // proof of presence: refused because dropping the parent restores `everything` and survives
+    // the agent's Disconnect.
+    const reparentCommand = {
+      type: "plugins.connection.set",
+      pluginId: row.id,
+      idempotencyKey: randomUUID(),
+      connection: { grant: everything, accessMode: "full-access" as const },
+    };
+    expect(await home.dispatch(reparentCommand)).toMatchObject({
+      ok: false,
+      error: { code: "forbidden", reason: presenceRequiredReason },
+    });
+    expect(await home.liveBinding(row.id)).toMatchObject({
+      grant: everything,
+      accessMode: "full-access",
+      parentConnectionId: agent.id,
+    });
+
+    // Even re-setting to `tasksOnly` (matching the narrowed parent's effective grant) without
+    // presence is refused because it drops the parent (`agent.id` -> `null`).
+    expect(
+      await home.dispatch({
+        type: "plugins.connection.set",
+        pluginId: row.id,
+        idempotencyKey: randomUUID(),
+        connection: { grant: tasksOnly, accessMode: "full-access" },
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "forbidden", reason: presenceRequiredReason },
+    });
+    expect(await home.liveBinding(row.id)).toMatchObject({ parentConnectionId: agent.id });
+
+    // 4. With proof of presence, the person's re-set succeeds, drops the parent, and survives
+    // disconnecting the agent.
+    expect(await home.dispatch(reparentCommand, { proofFor: reparentCommand })).toMatchObject({
+      ok: true,
+    });
+    expect(await home.liveBinding(row.id)).toMatchObject({
+      grant: everything,
+      accessMode: "full-access",
+      parentConnectionId: null,
+    });
+    expect(
+      await home.dispatch({
+        type: "connection.revoke",
+        connectionId: agent.id,
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await home.liveBinding(row.id)).toMatchObject({
+      grant: everything,
+      accessMode: "full-access",
+      parentConnectionId: null,
+    });
+  } finally {
+    await agent.close();
+  }
+});
+
+it(
+  "asks presence when a connectionless Run or automation creates or widens a plugin connection, while allowing narrowing, removal, and connectionless publish",
+  { timeout: 240_000 },
+  async () => {
+    const { host, db } = home;
+    const machine = await connectCallerMachine(host, {
+      name: "Presence caller machine",
+      token: host.hostingRunnerEnrollmentToken,
+      automations: true,
+    });
+    const clients: Client[] = [];
+    const mcp = async (bearer: string) => {
+      const client = new Client({ name: "presence-caller", version: "1" });
+      clients.push(client);
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(hostInternalRoutePaths.mcp, host.origin), {
+          requestInit: { headers: { authorization: `Bearer ${bearer}` } },
+        }) as unknown as Transport,
+      );
+      return client;
+    };
+    const callTool = async (client: Client, name: string, args: Record<string, unknown>) =>
+      (await client.callTool({ name, arguments: args })) as {
+        isError?: boolean;
+        structuredContent?: Record<string, unknown>;
+      };
+
+    try {
+      // Start a Full-access Run of the person's own (`execution.agentConnection` is null).
+      const createdThread = (await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "thread.create",
+          environmentId: machine.environmentId,
+          harnessInstanceId: machine.harnessInstanceId,
+          idempotencyKey: randomUUID(),
+          modelSelection: {
+            modelId: "gpt-5.6-sol",
+            options: { effort: "low" },
+            providerId: "openai",
+          },
+          title: "Person full-access Run",
+          accessMode: "full-access",
+        } as never,
+        { headers: host.ownerHeaders },
+      )) as { thread: { id: ThreadId } };
+      const run = await dispatchCallerRun(host, machine, {
+        key: `presence-run-${randomUUID().slice(0, 8)}`,
+        title: "Person full-access Run",
+        threadId: createdThread.thread.id,
+      });
+      const runClient = await mcp(run.toolsToken);
+
+      // `opensteer_commands` shows both commands as "now or ask", not "ask in person".
+      for (const type of ["plugins.publish", "plugins.connection.set"] as const) {
+        expect(
+          (await callTool(runClient, "opensteer_commands", { type })).structuredContent,
+        ).toMatchObject({
+          type,
+          answer: "now or ask",
+        });
+      }
+
+      // 1. Publishing without `connection` runs now with no ask and no presence.
+      const plainPublish = await callTool(runClient, "opensteer_command", {
+        command: {
+          type: "plugins.publish",
+          name: "Run plain plugin",
+          idempotencyKey: randomUUID(),
+          parts: { pages: { path: "site" } },
+        },
+      });
+      expect(plainPublish.structuredContent).toMatchObject({
+        status: "done",
+        result: { type: "plugins.publish" },
+      });
+      const plainPlugin = await db
+        .selectFrom("plugins")
+        .select("id")
+        .where("ownerId", "=", host.ownerId)
+        .where("name", "=", "Run plain plugin")
+        .executeTakeFirstOrThrow();
+      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // 2. Creating a plugin's connection via `plugins.connection.set` gets ask/presence at the
+      // door and opens a pending Request via MCP without writing anything.
+      const createCmd = {
+        type: "plugins.connection.set" as const,
+        pluginId: plainPlugin.id,
+        idempotencyKey: randomUUID(),
+        connection: { grant: everything, accessMode: "full-access" as const },
+      };
+      const runGrant = await db
+        .selectFrom("grants")
+        .select(["runId", "runnerId", "runnerBootId", "bindingGeneration"])
+        .where("runId", "=", run.runId)
+        .where("status", "=", "active")
+        .executeTakeFirstOrThrow();
+      const runCaller = runCallerOf({
+        userId: host.ownerId,
+        threadId: createdThread.thread.id,
+        runId: runGrant.runId,
+        environmentId: machine.environmentId,
+        runnerId: runGrant.runnerId,
+        runnerBootId: runGrant.runnerBootId,
+        bindingGeneration: runGrant.bindingGeneration,
+      });
+      const door = agentCommandDoor({
+        database: db,
+        registry: {} as never,
+        secretDigestKey: Buffer.alloc(32, 0x44),
+      });
+      expect(await dispatchCommand(runCaller, createCmd, door)).toEqual({
+        status: "ask",
+        reason: "presence",
+      });
+      const pendingRequest = (type: string) =>
+        waitForValue(() =>
+          db
+            .selectFrom("requests")
+            .select(["id", "command"])
+            .where("status", "=", "pending")
+            .where("requestedBy", "=", host.ownerId)
+            .where(sql<boolean>`command->>'type' = ${type}`)
+            .orderBy("createdAt", "desc")
+            .executeTakeFirst(),
+        );
+
+      const askedSet = callTool(runClient, "opensteer_command", { command: createCmd });
+      const setReq = await pendingRequest("plugins.connection.set");
+      const setReqId = setReq.id;
+      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // Approving without presence is refused and the Request stays `pending`.
+      const setRev = (await host.store.requests.revision(setReqId))!;
+      expect(
+        await home.dispatch({
+          type: "request.command.approve",
+          requestId: setReqId,
+          expectedRevision: setRev,
+          idempotencyKey: randomUUID(),
+        }),
+      ).toMatchObject({ ok: false, error: { code: "forbidden", reason: presenceRequiredReason } });
+      expect((await host.store.requests.get(setReqId))?.status).toBe("pending");
+      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // Approving with presence creates the unparented binding.
+      expect(
+        await home.dispatch(
+          {
+            type: "request.command.approve",
+            requestId: setReqId,
+            expectedRevision: setRev,
+            idempotencyKey: randomUUID(),
+          },
+          { proofFor: { ...createCmd, idempotencyKey: `command-request:${setReqId}` } },
+        ),
+      ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
+      expect((await askedSet).structuredContent).toMatchObject({ status: "fulfilled" });
+      expect(await home.liveBinding(plainPlugin.id)).toMatchObject({
+        grant: everything,
+        accessMode: "full-access",
+        parentConnectionId: null,
+      });
+
+      // 3. Narrowing, rebinding unchanged, and removing (`null`) all run with no ask and no presence.
+      expect(
+        (
+          await callTool(runClient, "opensteer_command", {
+            command: {
+              type: "plugins.connection.set",
+              pluginId: plainPlugin.id,
+              idempotencyKey: randomUUID(),
+              connection: { grant: tasksOnly, accessMode: "auto" },
+            },
+          })
+        ).structuredContent,
+      ).toMatchObject({ status: "done", result: { type: "plugins.connection.set" } });
+      expect(
+        (
+          await callTool(runClient, "opensteer_command", {
+            command: {
+              type: "plugins.connection.set",
+              pluginId: plainPlugin.id,
+              idempotencyKey: randomUUID(),
+              connection: { grant: tasksOnly, accessMode: "auto" },
+            },
+          })
+        ).structuredContent,
+      ).toMatchObject({ status: "done", result: { type: "plugins.connection.set" } });
+      expect(
+        (
+          await callTool(runClient, "opensteer_command", {
+            command: {
+              type: "plugins.connection.set",
+              pluginId: plainPlugin.id,
+              idempotencyKey: randomUUID(),
+              connection: null,
+            },
+          })
+        ).structuredContent,
+      ).toMatchObject({ status: "done", result: { type: "plugins.connection.set" } });
+      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // 4. Creating a connection via `plugins.publish` also gets ask/presence and writes nothing.
+      const publishWithConn = {
+        type: "plugins.publish" as const,
+        name: "Run bound publish",
+        idempotencyKey: randomUUID(),
+        parts: { pages: { path: "site" } },
+        connection: { grant: everything, accessMode: "full-access" as const },
+      };
+      expect(await dispatchCommand(runCaller, publishWithConn, door)).toEqual({
+        status: "ask",
+        reason: "presence",
+      });
+      const askedPub = callTool(runClient, "opensteer_command", { command: publishWithConn });
+      const pubReq = await pendingRequest("plugins.publish");
+      expect((await host.store.requests.get(pubReq.id))?.status).toBe("pending");
+      expect(
+        await db
+          .selectFrom("plugins")
+          .select("id")
+          .where("ownerId", "=", host.ownerId)
+          .where("name", "=", "Run bound publish")
+          .executeTakeFirst(),
+      ).toBeUndefined();
+      const pubRev = (await host.store.requests.revision(pubReq.id))!;
+      expect(
+        await home.dispatch({
+          type: "request.respond",
+          requestId: pubReq.id,
+          expectedRevision: pubRev,
+          response: { kind: "external", value: { decision: "declined" } },
+          idempotencyKey: randomUUID(),
+        }),
+      ).toMatchObject({ ok: true });
+      await askedPub;
+
+      // 5. A widening by the Run that slips past the door through a race (initially narrowed at the
+      // door, then concurrently narrowed before the commit lock) is refused under the lock and
+      // writes nothing.
+      const raceSeed = {
+        type: "plugins.publish" as const,
+        name: "Run raced sandbox",
+        idempotencyKey: randomUUID(),
+        parts: { sandbox: { path: "plain" } },
+        connection: { grant: everything, accessMode: "full-access" as const },
+      };
+      const seededRace = await home.dispatch(raceSeed, { proofFor: raceSeed });
+      expect(seededRace).toMatchObject({ ok: true });
+      if (!seededRace.ok) throw new Error(seededRace.error.message);
+      const racePluginId = seededRace.data.pluginId as string;
+
+      const inBuild = Promise.withResolvers<void>();
+      const releaseBuild = Promise.withResolvers<void>();
+      const realInstall = host.runtime.plugins.install.bind(host.runtime.plugins);
+      vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...args) => {
+        inBuild.resolve();
+        await releaseBuild.promise;
+        return realInstall(...args);
+      });
+
+      const racedRunPublish = callTool(runClient, "opensteer_command", {
+        command: {
+          type: "plugins.publish",
+          pluginId: racePluginId,
+          name: "Run raced sandbox",
+          idempotencyKey: randomUUID(),
+          parts: { sandbox: { path: "plain" } },
+          connection: { grant: tasksOnly, accessMode: "full-access" },
+        },
+      });
+      try {
+        await inBuild.promise;
+        const liveBefore = await home.liveBinding(racePluginId);
+        expect(liveBefore).toBeDefined();
+        expect(
+          await home.dispatch({
+            type: "connection.update",
+            connectionId: liveBefore!.id,
+            expectedRevision: 1,
+            grant: tasksOnly,
+            accessMode: "approval-required",
+            idempotencyKey: randomUUID(),
+          }),
+        ).toMatchObject({ ok: true });
+        releaseBuild.resolve();
+        const racedReply = await racedRunPublish;
+        expect(racedReply.isError).toBe(true);
+        expect(await home.liveBinding(racePluginId)).toMatchObject({
+          grant: tasksOnly,
+          accessMode: "approval-required",
+          pluginVersion: 1,
+        });
+        expect(
+          await db
+            .selectFrom("pluginVersions")
+            .select("version")
+            .where("pluginId", "=", racePluginId)
+            .execute(),
+        ).toEqual([{ version: 1 }]);
+      } finally {
+        releaseBuild.resolve();
+      }
+
+      // 6. An automation firing of the person's own behaves the same as a Run.
+      const triggerExecute = new Promise<{
+        readonly mcpToken: string;
+        readonly occurrenceId: string;
+      }>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Timed out waiting for trigger.execute")),
+          15_000,
+        );
+        const onMessage = (raw: unknown) => {
+          const parsed = JSON.parse(String(raw)) as {
+            readonly type?: string;
+            readonly command?: {
+              readonly type?: string;
+              readonly context?: {
+                readonly occurrenceId?: string;
+                readonly mcp?: { readonly token?: string };
+              };
+            };
+          };
+          if (
+            parsed.type === "host.command" &&
+            parsed.command?.type === "trigger.execute" &&
+            parsed.command.context?.mcp?.token &&
+            parsed.command.context.occurrenceId
+          ) {
+            clearTimeout(timer);
+            machine.primary.socket.off("message", onMessage);
+            resolve({
+              mcpToken: parsed.command.context.mcp.token,
+              occurrenceId: parsed.command.context.occurrenceId,
+            });
+          }
+        };
+        machine.primary.socket.on("message", onMessage);
+      });
+      const createdTrigger = (await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "trigger.create",
+          idempotencyKey: randomUUID(),
+          input: {
+            anchorThreadId: createdThread.thread.id,
+            name: "Presence automation",
+            source: {
+              kind: "schedule",
+              schedule: { kind: "cron", expression: "0 0 1 1 *", timezone: "UTC" },
+            },
+            script: { interpreter: null, text: "console.log('presence automation')" },
+          },
+        } as never,
+        { headers: host.ownerHeaders },
+      )) as { trigger: { id: string } };
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "trigger.run",
+          idempotencyKey: randomUUID(),
+          triggerId: createdTrigger.trigger.id,
+        } as never,
+        { headers: host.ownerHeaders },
+      );
+      const { mcpToken, occurrenceId } = await triggerExecute;
+      const firingCaller = await firingCallerOf(db, {
+        userId: host.ownerId,
+        threadId: createdThread.thread.id,
+        occurrenceId: occurrenceId as never,
+      });
+      const firingClient = await mcp(mcpToken);
+
+      // Automation creating a plugin connection gets ask/presence and writes nothing.
+      const autoSetCmd = {
+        type: "plugins.connection.set" as const,
+        pluginId: plainPlugin.id,
+        idempotencyKey: randomUUID(),
+        connection: { grant: everything, accessMode: "full-access" as const },
+      };
+      expect(await dispatchCommand(firingCaller, autoSetCmd, door)).toEqual({
+        status: "ask",
+        reason: "presence",
+      });
+      const askedAuto = callTool(firingClient, "opensteer_command", { command: autoSetCmd });
+      const autoReq = await pendingRequest("plugins.connection.set");
+      const autoReqId = autoReq.id;
+      expect((await host.store.requests.get(autoReqId))?.status).toBe("pending");
+      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // Approving with presence creates it; then the automation narrows and removes with no ask.
+      const autoRev = (await host.store.requests.revision(autoReqId))!;
+      expect(
+        await home.dispatch(
+          {
+            type: "request.command.approve",
+            requestId: autoReqId,
+            expectedRevision: autoRev,
+            idempotencyKey: randomUUID(),
+          },
+          { proofFor: { ...autoSetCmd, idempotencyKey: `command-request:${autoReqId}` } },
+        ),
+      ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
+      await askedAuto;
+      expect(await home.liveBinding(plainPlugin.id)).toMatchObject({
+        grant: everything,
+        accessMode: "full-access",
+        parentConnectionId: null,
+      });
+
+      expect(
+        (
+          await callTool(firingClient, "opensteer_command", {
+            command: {
+              type: "plugins.connection.set",
+              pluginId: plainPlugin.id,
+              idempotencyKey: randomUUID(),
+              connection: { grant: tasksOnly, accessMode: "auto" },
+            },
+          })
+        ).structuredContent,
+      ).toMatchObject({ status: "done", result: { type: "plugins.connection.set" } });
+      expect(
+        (
+          await callTool(firingClient, "opensteer_command", {
+            command: {
+              type: "plugins.connection.set",
+              pluginId: plainPlugin.id,
+              idempotencyKey: randomUUID(),
+              connection: null,
+            },
+          })
+        ).structuredContent,
+      ).toMatchObject({ status: "done", result: { type: "plugins.connection.set" } });
+      expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // Automation publishing without `connection` runs now with no ask.
+      expect(
+        (
+          await callTool(firingClient, "opensteer_command", {
+            command: {
+              type: "plugins.publish",
+              name: "Automation plain plugin",
+              idempotencyKey: randomUUID(),
+              parts: { pages: { path: "site" } },
+            },
+          })
+        ).structuredContent,
+      ).toMatchObject({ status: "done", result: { type: "plugins.publish" } });
+    } finally {
+      for (const client of clients.reverse()) await client.close().catch(() => {});
+      await machine.close();
     }
   },
 );

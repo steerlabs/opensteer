@@ -272,21 +272,27 @@ describe("dispatchCommand", () => {
     }
   });
 
-  it("never runs a command whose presence stops agents; only person-if-the-change-needs-it runs now for an admitted agent", async () => {
+  it("never runs a command whose presence stops agents; person-if-the-change-needs-it lets connected agents delegate and asks connectionless callers on create/widen", async () => {
     const personOnlyPresence: CommandType[] = [];
+    const connectedExecution = {
+      ...standInExecution,
+      agentConnection: { agentConnectionId: "conn_1" },
+    } as unknown as NonNullable<import("@opensteer/database").CommandAdmission["execution"]>;
     for (const type of types) {
       const row = commandRow(type) as CommandRow;
       if (row.presence === undefined) continue;
       const { registry, calls } = spyRegistry();
       const door = {
         registry: { ...registry, [type]: { ...registry[type], accepts: "any" } } as CommandRegistry,
-        admit: async () => ({ answer: "now" as const, face: 0, execution: standInExecution }),
+        admit: async () => ({ answer: "now" as const, face: 0, execution: connectedExecution }),
         scope: signedIn,
         secretDigestKey,
       };
-      const outcome = await dispatchCommand(run("full-access"), sample(type), door).catch(
-        (error: unknown) => error,
-      );
+      const outcome = await dispatchCommand(
+        connection("full-access", everything),
+        sample(type),
+        door,
+      ).catch((error: unknown) => error);
       if (presenceStopsAgent(row.presence)) {
         expect(calls, type).toEqual([]);
         if (!(outcome instanceof Error))
@@ -298,6 +304,42 @@ describe("dispatchCommand", () => {
       }
     }
     expect(personOnlyPresence.sort()).toEqual(["plugins.connection.set", "plugins.publish"]);
+
+    // For a connectionless caller, creating/widening asks presence; narrowing, removing, and
+    // publishing without a connection run now.
+    const binding = { grant: { scope: "everything" as const }, accessMode: "full-access" as const };
+    for (const [command, widens, expected] of [
+      [{ ...sample("plugins.publish"), connection: undefined } as HostApiCommand, true, "done"],
+      [{ ...sample("plugins.publish"), connection: null } as HostApiCommand, true, "done"],
+      [{ ...sample("plugins.connection.set"), connection: null } as HostApiCommand, true, "done"],
+      [{ ...sample("plugins.publish"), connection: binding } as HostApiCommand, false, "done"],
+      [
+        { ...sample("plugins.connection.set"), connection: binding } as HostApiCommand,
+        false,
+        "done",
+      ],
+      [{ ...sample("plugins.publish"), connection: binding } as HostApiCommand, true, "ask"],
+      [{ ...sample("plugins.connection.set"), connection: binding } as HostApiCommand, true, "ask"],
+    ] as const) {
+      const { registry, calls } = spyRegistry();
+      const outcome = await dispatchCommand(run("full-access"), command, {
+        registry: {
+          ...registry,
+          [command.type]: { ...registry[command.type], accepts: "any" },
+        } as CommandRegistry,
+        admit: async () => ({ answer: "now" as const, face: 0, execution: standInExecution }),
+        scope: signedIn,
+        pluginBindingWidens: async () => widens,
+        secretDigestKey,
+      });
+      if (expected === "done") {
+        expect(calls).toEqual([command.type]);
+        expect(outcome).toMatchObject({ status: "done" });
+      } else {
+        expect(calls).toEqual([]);
+        expect(outcome).toMatchObject({ status: "ask", reason: "presence" });
+      }
+    }
   });
 
   it("runs the person's command in the handler registered for its type, once", async () => {
@@ -342,6 +384,12 @@ describe("dispatchCommand", () => {
   });
 
   describe.each(agents)("for %s", (_name, agent) => {
+    const executionFor = (caller: AgentCaller) =>
+      (caller.kind === "connection" || caller.agentConnection
+        ? { ...standInExecution, agentConnection: { agentConnectionId: "conn_1" } }
+        : standInExecution) as unknown as NonNullable<
+        import("@opensteer/database").CommandAdmission["execution"]
+      >;
     /** The rule's own answer for this agent, as `admitCommand` would give it on live facts. */
     const byRule = async (caller: AgentCaller, command: HostApiCommand) => {
       const face = commandFace(command);
@@ -356,10 +404,14 @@ describe("dispatchCommand", () => {
         reach: true,
         ownWork: true,
       });
-      return { ...rule, face, execution: standInExecution };
+      return { ...rule, face, execution: executionFor(caller) };
     };
     /** An admission that lets everything through: the door alone must still hold the line. */
-    const always = async () => ({ answer: "now" as const, face: 0, execution: standInExecution });
+    const always = async (caller: AgentCaller) => ({
+      answer: "now" as const,
+      face: 0,
+      execution: executionFor(caller),
+    });
 
     it.each([
       ["the rule", byRule],
@@ -382,6 +434,13 @@ describe("dispatchCommand", () => {
             scope: signedIn,
             secretDigestKey,
           });
+          const presenceAsks =
+            presenceStopsAgent((commandTable[type] as CommandRow).presence) ||
+            ((commandTable[type] as CommandRow).presence === "person-if-the-change-needs-it" &&
+              agent.kind !== "connection" &&
+              !agent.agentConnection &&
+              "connection" in command &&
+              command.connection != null);
           if (held && !parses(type))
             await expect(outcome, type).rejects.toMatchObject({ code: "bad_request" });
           else if (answer === "not_found")
@@ -389,10 +448,7 @@ describe("dispatchCommand", () => {
               code: "not_found",
               message: "That item is unavailable.",
             });
-          else if (
-            answer === "now" &&
-            !presenceStopsAgent((commandTable[type] as CommandRow).presence)
-          )
+          else if (answer === "now" && !presenceAsks)
             // Every type the rule runs has an agents' handler (`listing-truth.test.ts`); a
             // handler written for the person is never given the command: the door stops instead.
             await expect(outcome, type).rejects.toMatchObject({

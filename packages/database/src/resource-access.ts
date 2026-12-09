@@ -1989,7 +1989,12 @@ export function directOperationsAllowed(connection: AgentConnectionAuthority): b
   return connection.consentVersion >= 2;
 }
 
-/** A plugin binding can only carry authority the publishing execution already holds. */
+/**
+ * A plugin binding can only carry authority the publishing execution already holds. Accepting any
+ * grant when there is no connection is the reach/admission answer (the person's own agents hold
+ * the person's reach); creating or widening an unparented plugin connection is governed by
+ * presence at the door and under the binding's row lock, not by reach.
+ */
 function canDelegatePlugin(
   execution: ExecutionAuthority,
   grant: AgentGrant,

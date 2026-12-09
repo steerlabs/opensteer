@@ -8,6 +8,7 @@ import {
 import { sanitizeCommandRequestWithSecretDigests } from "./secret-digest.js";
 import {
   admitCommand,
+  AgentConnectionStore,
   assertCommandAdmitted,
   assertHomeMayStartWork,
   commandAdmission,
@@ -155,6 +156,18 @@ export interface AgentCommandDoor extends CommandDoor {
     ask: CommandAsk,
     face: number | undefined,
   ) => Promise<CommandProposed>;
+  /**
+   * Advisory check for a connectionless agent on `person-if-the-change-needs-it` commands: whether
+   * the proposed connection creates or widens the plugin's active binding (the binding's row lock
+   * decides authoritatively at commit).
+   */
+  readonly pluginBindingWidens?: (
+    caller: AgentCaller,
+    command: Extract<
+      HostApiCommand,
+      { readonly type: "plugins.publish" | "plugins.connection.set" }
+    >,
+  ) => Promise<boolean>;
 }
 
 /**
@@ -201,6 +214,25 @@ export function agentCommandReadmission(): NonNullable<AgentCommandDoor["readmit
     // lease), as its direct tools do not.
     await assertHomeMayStartWork(transaction);
     await assertCommandAdmitted(transaction, { ownerUserId: caller.userId, subject, command });
+  };
+}
+
+/**
+ * Advisory check for a connectionless agent on `person-if-the-change-needs-it` commands: whether
+ * setting the proposed connection would create or widen the plugin's active binding. The binding's
+ * row lock decides authoritatively at commit.
+ */
+export function agentPluginBindingWidens(
+  database: Kysely<DatabaseSchema>,
+): NonNullable<AgentCommandDoor["pluginBindingWidens"]> {
+  const connections = new AgentConnectionStore(database);
+  return async (caller, command) => {
+    if (!command.connection) return false;
+    return connections.wouldPluginBindingWiden({
+      userId: caller.userId,
+      pluginId: command.pluginId,
+      connection: command.connection,
+    });
   };
 }
 
@@ -347,8 +379,19 @@ async function dispatchAdmittedAgentCommand(
 ): Promise<AgentCommandOutcome> {
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
-  // An agent never proves the person present: a row whose presence stops agents waits for the person.
-  const runsNow = admission.answer === "now" && !presenceStopsAgent(row.presence);
+  // An agent never proves the person present. A row whose presence stops agents waits for the
+  // person; on `person-if-the-change-needs-it`, a connected agent delegates within its own grant
+  // (parented to its connection and ended by its Disconnect), while a connectionless caller whose
+  // command creates or widens a plugin connection asks the person (the lock decides at commit).
+  const needsPresence =
+    admission.answer === "now" &&
+    (presenceStopsAgent(row.presence) ||
+      (row.presence === "person-if-the-change-needs-it" &&
+        !admission.execution?.agentConnection &&
+        (command.type === "plugins.publish" || command.type === "plugins.connection.set") &&
+        command.connection != null &&
+        (door.pluginBindingWidens ? await door.pluginBindingWidens(actor, command) : true)));
+  const runsNow = admission.answer === "now" && !needsPresence;
   assertNoSecretPaths(row, command, runsNow);
   door.signal?.throwIfAborted();
   if (runsNow) {
@@ -429,10 +472,7 @@ async function dispatchAdmittedAgentCommand(
   const ask: CommandAsk = {
     status: "ask",
     // A `now` that needs the person present waits for the person too.
-    reason:
-      admission.answer === "now" && presenceStopsAgent(row.presence)
-        ? "presence"
-        : (admission.reason ?? "mode"),
+    reason: needsPresence ? "presence" : (admission.reason ?? "mode"),
     ...(answers ? { answers } : {}),
   };
   // An ask about an ask is not a new ask: the agent is pointed at the one the person has.

@@ -25,6 +25,7 @@ import type {
   AuthoritySubject,
   CommandIdentity,
   PluginAgentStore,
+  PluginBindingWidening,
   PluginStore,
 } from "@opensteer/database";
 import { requireSession } from "../server/rpc-context.js";
@@ -446,6 +447,7 @@ export class PluginOwnerApi {
     command: ConnectionCommand,
     subject: AuthoritySubject,
     identity: CommandIdentity,
+    widening: PluginBindingWidening,
     widens?: PresenceWidensCheck,
   ) {
     if (!this.#options.connections)
@@ -456,6 +458,7 @@ export class PluginOwnerApi {
       subject,
       connection: command.connection,
       identity,
+      widening,
       ...(widens ? { widens } : {}),
     });
     this.#options.changed(userId);
@@ -533,7 +536,13 @@ export class PluginOwnerApi {
             .catch(() => {});
         return { type: command.type, ...published };
       }
-      case "plugins.connection.set":
+      case "plugins.connection.set": {
+        // A connected agent (or a Run/automation in its lineage) delegates within its own grant
+        // (verified with `parentConnectionId !== null` under the binding's row lock). A
+        // connectionless agent never widens on its own ("none"); the person confirms via `widens`.
+        const hasParentConnection =
+          authority !== undefined &&
+          (authority.caller.kind === "connection" || authority.caller.agentConnection != null);
         return this.#setConnection(
           userId,
           command,
@@ -546,8 +555,10 @@ export class PluginOwnerApi {
             authoritySource: { kind: "person" },
             ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
           },
+          hasParentConnection ? "parent-delegation" : "none",
           widens,
         );
+      }
       case "plugins.install": {
         const result = await publisher.install(context, command).catch(hostError);
         return {

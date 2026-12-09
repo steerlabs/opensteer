@@ -839,6 +839,15 @@ export function commandMark(
   });
   // The one door puts every such command to the person, whose approval proves them present.
   if (presenceStopsAgent(row.presence) && answers.size > 0) return { answer: "ask in person" };
+  // A connectionless caller can still narrow/remove or publish without a connection, but giving or
+  // widening a plugin's connection asks the person; a connected agent delegates within its grant.
+  if (
+    row.presence === "person-if-the-change-needs-it" &&
+    connection === null &&
+    answers.has("now") &&
+    (face === undefined || row.faces[face]?.class !== "narrow")
+  )
+    answers.add("ask");
   return { answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask" };
 }
 

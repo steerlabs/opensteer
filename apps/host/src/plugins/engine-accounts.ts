@@ -3,7 +3,12 @@ import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-s
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
 import { OpensteerError, presenceRequiredReason, UserIdSchema, type UserId } from "@opensteer/core";
-import { admitPluginPublisher, PluginStore, type DatabaseSchema } from "@opensteer/database";
+import {
+  admitPluginPublisher,
+  PluginStore,
+  type DatabaseSchema,
+  type PluginBindingWidening,
+} from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option, Schema } from "effect";
 import type { Transaction } from "kysely";
@@ -787,22 +792,27 @@ export function engineAccounts(options: {
                   pluginId: app.id,
                   version: recorded,
                   expectedVersion: activation.expectedVersion,
+                  binding: {
+                    originConnectionId: null,
+                    subject: { kind: "person" },
+                    widening: "none",
+                  },
                 });
                 return;
               }
               const { commit, publisher } = publication ?? {};
               if (!commit || !publisher || commit.ownerId !== userId || commit.pluginId !== app.id)
                 throw new StorageError();
+              const widening: PluginBindingWidening =
+                commit.binding?.widening === "presence-confirmed" ||
+                commit.binding?.widening === "parent-delegation"
+                  ? commit.binding.widening
+                  : "none";
               await plugins.commitVersion(tx, {
                 ...commit,
-                ...(commit.binding
-                  ? {
-                      binding: {
-                        ...commit.binding,
-                        presenceConfirmed: commit.binding.presenceConfirmed === true,
-                      },
-                    }
-                  : {}),
+                binding: commit.binding
+                  ? { ...commit.binding, widening }
+                  : { originConnectionId: null, subject: { kind: "person" }, widening: "none" },
                 // What the publisher held may have narrowed while the sandbox built.
                 admit: async (inner) => void (await admitPluginPublisher(inner, userId, publisher)),
                 name: app.name,

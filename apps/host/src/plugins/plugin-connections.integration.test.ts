@@ -63,6 +63,7 @@ describeStore("plugin connections", (test) => {
           version: app.version,
           subject,
           connection: { grant, accessMode },
+          widening: "parent-delegation",
         });
 
       await expect(bind(tasksOnly, "full-access")).rejects.toMatchObject({ code: "not_found" });
@@ -180,6 +181,7 @@ describeStore("plugin connections", (test) => {
       version: v1.version,
       subject,
       connection: { grant: tasksOnly, accessMode: requestedMode },
+      widening: "presence-confirmed",
     });
     const first = await connections.pluginBinding(f.userId, v1.appId, v1.version);
     expect(first).toBeDefined();
@@ -195,6 +197,7 @@ describeStore("plugin connections", (test) => {
         originConnectionId: null,
         subject: person,
         connection: { grant: everything, accessMode: "approval-required" },
+        widening: "presence-confirmed",
       },
     });
     await expect(liveAgentConnection(database, f.userId, first!.id)).rejects.toMatchObject({
@@ -307,6 +310,7 @@ describeStore("plugin connections", (test) => {
           subject: { kind: "connection", agentConnectionId: parent.id },
           originConnectionId: parent.id,
           connection: { grant: tasksOnly, accessMode: "approval-required" },
+          widening: "parent-delegation",
         },
       });
       const second = await apps.commit({
@@ -328,6 +332,7 @@ describeStore("plugin connections", (test) => {
           pluginId: first.appId,
           originConnectionId: null,
           subject: person,
+          widening: "none",
         });
         await tx
           .updateTable("plugins")
@@ -435,6 +440,7 @@ describeStore("plugin connections", (test) => {
         subject,
         originConnectionId: parent.id,
         connection: { grant: everything, accessMode: "full-access" },
+        widening: "parent-delegation",
       },
     });
     const original = await connections.pluginBinding(userId, first.appId, first.version);
@@ -451,7 +457,13 @@ describeStore("plugin connections", (test) => {
       name: "Page",
       publishKey: randomUUID(),
       html: { sha256: "b".repeat(64), sizeBytes: 20 },
-      pluginBinding: { userId, pluginId: first.appId, subject, originConnectionId: parent.id },
+      pluginBinding: {
+        userId,
+        pluginId: first.appId,
+        subject,
+        originConnectionId: parent.id,
+        widening: "none",
+      },
     });
     const carried = await connections.pluginBinding(userId, next.appId, next.version);
     expect(carried?.id).toEqual(expect.any(String));
@@ -500,6 +512,7 @@ describeStore("plugin connections", (test) => {
             grant: everything,
             accessMode: ending === "before-send" ? "approval-required" : "full-access",
           },
+          widening: "parent-delegation",
         },
       });
       const child = await connections.pluginBinding(userId, app.appId, app.version);
