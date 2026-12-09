@@ -3,6 +3,7 @@ import {
   AppRuntimeSpecSchema,
   HostAppRequestSchema,
   HostAppsSyncSchema,
+  pluginServersPhoneReason,
   pluginServersUpdateReason,
   RunnerConnectionIdSchema,
   type AppRuntimeSpec,
@@ -49,13 +50,14 @@ const spec: AppRuntimeSpec = {
   snapshotDigest: "a".repeat(64),
 };
 
-function tunnel(withoutPluginServers: boolean) {
+function tunnel(options: { readonly withoutPluginServers?: boolean; readonly phone?: true }) {
   const sent: { readonly type: string; readonly [key: string]: unknown }[] = [];
   const connection: PluginRunnerConnection = {
     connectionId: RunnerConnectionIdSchema.parse("rcn_99999999-9999-4999-8999-999999999999"),
     bootId: "rbt_22222222-2222-4222-8222-222222222222",
     signal: new AbortController().signal,
-    ...(withoutPluginServers ? { withoutPluginServers: pluginServersUpdateReason } : {}),
+    ...(options.phone ? { phone: true as const } : {}),
+    ...(options.withoutPluginServers ? { withoutPluginServers: pluginServersUpdateReason } : {}),
   };
   const runners: PluginRunners = {
     appConnection: () => connection,
@@ -73,7 +75,7 @@ function tunnel(withoutPluginServers: boolean) {
 
 describe("a plugin server on a 0.1.808 Runner (kept for 0.1.808)", () => {
   it("sends it no start or connect, and says to update it", async () => {
-    const { connection, sent, tunnel: plugins } = tunnel(true);
+    const { connection, sent, tunnel: plugins } = tunnel({ withoutPluginServers: true });
     await expect(
       plugins.start(connection, spec, new AbortController().signal),
     ).rejects.toMatchObject({ message: pluginServersUpdateReason });
@@ -84,7 +86,7 @@ describe("a plugin server on a 0.1.808 Runner (kept for 0.1.808)", () => {
   });
 
   it("stops what it runs with an empty list, which it reads", async () => {
-    const { connection, sent, tunnel: plugins } = tunnel(true);
+    const { connection, sent, tunnel: plugins } = tunnel({ withoutPluginServers: true });
     await plugins.sync(secondMac, connection, [{ spec, desiredState: "stopped" }]);
     expect(sent).toHaveLength(1);
     expect(releasedSync.omit({ fence: true }).safeParse(sent[0]).error?.issues ?? []).toEqual([]);
@@ -92,7 +94,7 @@ describe("a plugin server on a 0.1.808 Runner (kept for 0.1.808)", () => {
   });
 
   it("only stops it, and says its data stays until it updates", async () => {
-    const { connection, sent, tunnel: plugins } = tunnel(true);
+    const { connection, sent, tunnel: plugins } = tunnel({ withoutPluginServers: true });
     await plugins.stop(secondMac, connection, appId, 1, { removePrepared: true });
     await expect(
       plugins.stop(secondMac, connection, appId, 1, { removeData: true }),
@@ -106,7 +108,7 @@ describe("a plugin server on a 0.1.808 Runner (kept for 0.1.808)", () => {
   });
 
   it("sends a Runner of this tree the start, sync and cleanup as they are", async () => {
-    const { connection, sent, tunnel: plugins } = tunnel(false);
+    const { connection, sent, tunnel: plugins } = tunnel({});
     await plugins.start(connection, spec, new AbortController().signal);
     await plugins.sync(secondMac, connection, [{ spec, desiredState: "running" }]);
     await plugins.stop(secondMac, connection, appId, 1, { removeData: true });
@@ -117,5 +119,20 @@ describe("a plugin server on a 0.1.808 Runner (kept for 0.1.808)", () => {
     ]);
     expect(sent[0]).toMatchObject({ spec: { targetRunnerId: secondMac, packageSource: {} } });
     expect(sent[2]).toMatchObject({ removeData: true });
+  });
+});
+
+describe("a plugin server on a phone", () => {
+  it("refuses start and connect with the permanent phone refusal and syncs an empty list", async () => {
+    const { connection, sent, tunnel: plugins } = tunnel({ phone: true });
+    await expect(
+      plugins.start(connection, spec, new AbortController().signal),
+    ).rejects.toMatchObject({ message: pluginServersPhoneReason });
+    await expect(plugins.connect(spec, new AbortController().signal)).rejects.toMatchObject({
+      message: pluginServersPhoneReason,
+    });
+    expect(sent).toEqual([]);
+    await plugins.sync(secondMac, connection, [{ spec, desiredState: "running" }]);
+    expect(sent).toEqual([expect.objectContaining({ type: "host.apps.sync", apps: [] })]);
   });
 });

@@ -1007,6 +1007,7 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
 
   let primaryUnsupported: string | undefined = pluginServersUpdateReason;
   let mcpUnsupported: string | undefined = pluginServersUpdateReason;
+  let isPhone = false;
   let syncFails = false;
   const dispatches: string[] = [];
   const snapshotSpy = vi.fn(async () => "sha256:never-called");
@@ -1031,6 +1032,7 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
               bootId: otherBoot,
               connectionId: otherConn,
               signal: otherAbort.signal,
+              ...(isPhone ? { phone: true as const } : {}),
               ...(primaryUnsupported ? { withoutPluginServers: primaryUnsupported } : {}),
             }
           : undefined,
@@ -1073,6 +1075,7 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
               runnerId: otherRunnerId,
               runnerBootId: otherBoot,
               runnerConnectionId: otherAux,
+              ...(isPhone ? { phone: true as const } : {}),
               ...(mcpUnsupported ? { withoutPluginServers: mcpUnsupported } : {}),
             }
           : undefined,
@@ -1153,8 +1156,9 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
   // 2. stage(): refused before #fence and #describe (even when sync failed so #fence would throw
   // outcome_unknown, and for a phone target).
   syncFails = true;
-  primaryUnsupported = pluginServersPhoneReason;
-  mcpUnsupported = pluginServersPhoneReason;
+  isPhone = true;
+  primaryUnsupported = undefined;
+  mcpUnsupported = undefined;
   await server.reconcile(otherRunnerId); // puts computer.ready = Promise.resolve(false)
   dispatches.length = 0;
   await expect(
@@ -1192,6 +1196,7 @@ it("refuses publish, stage, place and activate before reserving, fencing, snapsh
 
   // 3. Stream-specific check: primary HAS capability while integrations LACKS it -> MCP refused;
   // integrations HAS capability while primary LACKS it -> HTTP start refused.
+  isPhone = false;
   primaryUnsupported = undefined;
   mcpUnsupported = pluginServersUpdateReason;
   await expect(

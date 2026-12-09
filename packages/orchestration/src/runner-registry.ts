@@ -27,7 +27,6 @@ import {
   agentHomeFilesCapability,
   hostPluginsSyncMaxVersionsPerChunk,
   pluginServersCapability,
-  pluginServersPhoneReason,
   pluginServersUpdateReason,
   pluginSyncCapability,
   type HostPluginsSync,
@@ -1985,27 +1984,24 @@ export class RunnerRegistry {
         connectionId: RunnerConnectionId;
         bootId: string;
         signal: AbortSignal;
+        phone?: true;
         withoutPluginServers?: string;
       }
     | undefined {
     const connection = this.#byRunner.get(computerId);
-    return connection
-      ? {
-          connectionId: connection.identity.connectionId,
-          bootId: connection.identity.bootId,
-          signal: connection.disconnected.controller.signal,
-          // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
-          ...(connection.identity.capabilities.includes(pluginServersCapability)
-            ? {}
-            : {
-                withoutPluginServers:
-                  connection.identity.modules.integrations?.platform === "android" ||
-                  connection.identity.modules.integrations?.platform === "ios"
-                    ? pluginServersPhoneReason
-                    : pluginServersUpdateReason,
-              }),
-        }
-      : undefined;
+    if (!connection) return undefined;
+    const platform = connection.identity.modules.integrations?.platform;
+    const phone = platform === "android" || platform === "ios";
+    return {
+      connectionId: connection.identity.connectionId,
+      bootId: connection.identity.bootId,
+      signal: connection.disconnected.controller.signal,
+      ...(phone ? { phone: true as const } : {}),
+      // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
+      ...(!phone && !connection.identity.capabilities.includes(pluginServersCapability)
+        ? { withoutPluginServers: pluginServersUpdateReason }
+        : {}),
+    };
   }
   async requestApp(
     computerId: RunnerId,

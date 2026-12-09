@@ -542,8 +542,10 @@ export class ServerPart {
             // Kept for 0.1.808: a stream without `plugin-servers-v1` settled this attempt
             // unconfirmed without sending a close; record it so later reconcile passes on the same
             // stream do not repeat it, and tell the person why the server is held.
-            const unsupported = mcpFence?.withoutPluginServers;
-            if (unsupported) {
+            const unsupported = mcpFence?.phone
+              ? pluginServersPhoneReason
+              : mcpFence?.withoutPluginServers;
+            if (mcpFence && unsupported) {
               this.#unconfirmedMcpStops.set(attempt.id, mcpFence.runnerConnectionId);
               const current = await this.#options.store.get(named.ownerId, named.pluginId);
               if (
@@ -579,8 +581,8 @@ export class ServerPart {
         let lastError = row.lastError;
         const capable =
           row.descriptor?.kind === "start" || !row.descriptor
-            ? Boolean(connection && !connection.withoutPluginServers)
-            : Boolean(mcpFence && !mcpFence.withoutPluginServers);
+            ? Boolean(connection && !connection.phone && !connection.withoutPluginServers)
+            : Boolean(mcpFence && !mcpFence.phone && !mcpFence.withoutPluginServers);
         if (
           lastError === pluginServersUpdateReason &&
           row.computerId === runnerId &&
@@ -1448,6 +1450,9 @@ export class ServerPart {
    * computer is left to the fence.
    */
   async assertServerSupported(runnerId: RunnerId, kind: ServerDescriptor["kind"]): Promise<void> {
+    const primary = this.#options.tunnels.connection(runnerId);
+    const mcp = this.#options.computer.mcpServerFence(runnerId);
+    if (primary?.phone || mcp?.phone) throw refused("conflict", pluginServersPhoneReason);
     const device = await this.#options.store.database
       .selectFrom("deviceDrivers")
       .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
@@ -1459,8 +1464,6 @@ export class ServerPart {
       .executeTakeFirst();
     if (device?.kind === "phone" || device?.kind === "agent-phone")
       throw refused("conflict", pluginServersPhoneReason);
-    const primary = this.#options.tunnels.connection(runnerId);
-    const mcp = this.#options.computer.mcpServerFence(runnerId);
     // Kept for 0.1.808.
     const reason =
       kind === "start"

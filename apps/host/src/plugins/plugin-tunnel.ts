@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWebSocketStream, type WebSocket } from "ws";
-import { appServerPreparedStartTimeoutMs } from "@opensteer/protocol";
+import { appServerPreparedStartTimeoutMs, pluginServersPhoneReason } from "@opensteer/protocol";
 import type {
   AppRuntimeSpec,
   HostAppRequest,
@@ -46,6 +46,8 @@ export interface PluginRunnerConnection {
   readonly bootId?: string;
   /** Aborts when this connection ends. */
   readonly signal: AbortSignal;
+  /** A phone never runs plugin servers. */
+  readonly phone?: true;
   /**
    * Kept for 0.1.808: why a Runner that does not advertise `plugin-servers-v1` runs no plugin
    * server, said to the person. It is sent no plugin server's start and no cleanup on a stop,
@@ -102,6 +104,7 @@ export class PluginTunnel {
     spec: AppRuntimeSpec,
     signal: AbortSignal,
   ): Promise<number> {
+    if (connection.phone) throw new PluginTunnelError(pluginServersPhoneReason);
     // Kept for 0.1.808.
     if (connection.withoutPluginServers)
       throw new PluginTunnelError(connection.withoutPluginServers);
@@ -162,13 +165,14 @@ export class PluginTunnel {
         requestId: randomUUID(),
         // Kept for 0.1.808: no spec such a Runner could refuse. An empty list stops what it runs,
         // as this tree's list of stopped servers does; it is never sent a start to run instead.
-        apps: connection.withoutPluginServers
-          ? []
-          : apps.map((app) =>
-              app.desiredState === "running"
-                ? { ...app, spec: this.#withPackageSource(app.spec) }
-                : app,
-            ),
+        apps:
+          connection.phone || connection.withoutPluginServers
+            ? []
+            : apps.map((app) =>
+                app.desiredState === "running"
+                  ? { ...app, spec: this.#withPackageSource(app.spec) }
+                  : app,
+              ),
       },
       AbortSignal.any([
         AbortSignal.timeout(
@@ -214,6 +218,7 @@ export class PluginTunnel {
     const connection = this.#runners.appConnection(computerId);
     if (!connection || (expectedConnection && connection.connectionId !== expectedConnection))
       throw new PluginTunnelError("The app's computer is not connected");
+    if (connection.phone) throw new PluginTunnelError(pluginServersPhoneReason);
     // Kept for 0.1.808: its strict frames refuse this tree's spec, and it was sent no start.
     if (connection.withoutPluginServers)
       throw new PluginTunnelError(connection.withoutPluginServers);

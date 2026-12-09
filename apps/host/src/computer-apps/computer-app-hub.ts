@@ -1912,20 +1912,17 @@ export class ComputerAppHub {
     const stream = this.#byRunner.get(runnerId)?.stream;
     if (!stream) return undefined;
     const platform = stream.identity.modules?.integrations?.platform;
+    const phone = platform === "android" || platform === "ios";
     return {
       runnerId,
       runnerBootId: stream.fence.bootId,
       runnerConnectionId: stream.fence.auxiliaryStreamId,
+      ...(phone ? { phone: true as const } : {}),
       // Kept for 0.1.808: a Runner without `plugin-servers-v1` runs no plugin server and never
       // confirms an MCP session's close.
-      ...(stream.identity.capabilities.includes(pluginServersCapability)
-        ? {}
-        : {
-            withoutPluginServers:
-              platform === "android" || platform === "ios"
-                ? pluginServersPhoneReason
-                : pluginServersUpdateReason,
-          }),
+      ...(!phone && !stream.identity.capabilities.includes(pluginServersCapability)
+        ? { withoutPluginServers: pluginServersUpdateReason }
+        : {}),
     };
   }
 
@@ -1948,15 +1945,14 @@ export class ComputerAppHub {
     }
     if (input.owner && entry.stream.fence.auxiliaryStreamId !== input.owner.runnerConnectionId)
       throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
-    if (entry.stream.identity.modules?.integrations?.platform === "ios")
-      throw new ComputerMcpSessionError("failed", "Local servers can't run on an iPhone.");
+    const platform = entry.stream.identity.modules?.integrations?.platform;
+    // A phone runs no plugin server: it would only answer the open with a close.
+    if (platform === "ios" || platform === "android")
+      throw new ComputerMcpSessionError("failed", pluginServersPhoneReason);
     const incompatibility = runnerIntegrationsCompatibilityReason(
       entry.stream.identity.modules.integrations,
     );
     if (incompatibility) throw new ComputerMcpSessionError("failed", incompatibility);
-    // A phone runs no MCP server: it would only answer the open with a close.
-    if (entry.stream.identity.modules?.integrations?.platform === "android")
-      throw new ComputerMcpSessionError("failed", "Plugin servers can't run on a phone.");
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
     // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
     // opened there, a server migrated from it included, until it updates.
