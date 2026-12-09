@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import type { WebSocket } from "@fastify/websocket";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ServedApiVersions } from "@opensteer/deployment-authority";
+import { unsupportedVersionCloseCode } from "@opensteer/protocol";
 import type { AuthenticatedHostSession } from "../identity/auth.js";
 import { attachPersonalSocket } from "./personal-socket.js";
 
@@ -15,7 +17,7 @@ class FakeSocket extends EventEmitter {
   readonly ping = vi.fn();
   readonly terminate = vi.fn();
   readonly send = vi.fn();
-  readonly close = vi.fn(() => {
+  readonly close = vi.fn((_code?: number, _reason?: string) => {
     this.readyState = 3;
     this.emit("close");
   });
@@ -27,6 +29,7 @@ function attach(
   expiresInMs: number,
   reauthenticate?: () => Promise<AuthenticatedHostSession["session"] | null>,
   credentialKind: AuthenticatedHostSession["credentialKind"] = "browser-cookie",
+  serves?: ServedApiVersions,
 ) {
   const now = Date.now();
   const session = {
@@ -58,9 +61,32 @@ function attach(
     refreshOwner: () => {},
     probeMachines: () => {},
     ...(reauthenticate ? { reauthenticate } : {}),
+    ...(serves ? { serves } : {}),
   });
   return { session, socket, closeSession };
 }
+
+it("attaches an app a release behind this Host, and tells one outside the window to update", () => {
+  // A Host two releases on that still serves the oldest of them.
+  const refused = (apiVersion: number) => {
+    const { socket } = attach(minute, undefined, undefined, { minimum: 79, current: 81 });
+    socket.emit(
+      "message",
+      Buffer.from(
+        JSON.stringify({
+          type: "client.attach",
+          apiVersion,
+          generation: 1,
+          interests: [],
+          installed: {},
+        }),
+      ),
+      false,
+    );
+    return socket.close.mock.calls.some(([code]) => code === unsupportedVersionCloseCode);
+  };
+  expect([78, 79, 80, 81, 82].map(refused)).toEqual([true, false, false, false, true]);
+});
 
 it("keeps a realtime socket open past its handshake deadline when use renewed the session", async () => {
   vi.useFakeTimers();

@@ -47,10 +47,10 @@ import {
 } from "./transcript.js";
 
 /**
- * The scoped stream speaks the Host API version itself, one number rather than two: a published
- * interface build records the `hostApiVersion` it was built against and the Home serves it only
- * while it still accepts that version, so the stream that build opens must move with the same
- * number. The socket admits exactly this version.
+ * The version an app states when it attaches: the Host API version it was built against. The
+ * socket admits the same window as everywhere else, from `minimumHostApiVersion` to the Home's
+ * own (`personal-socket.ts`), so an app or a published interface build a release behind its Home
+ * still attaches.
  */
 export const scopedPersonalApiVersion = hostApiVersion;
 export const personalClientFrameMaxBytes = 32 * 1024;
@@ -138,7 +138,7 @@ const detailSubscription = z.strictObject({
 export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("client.attach"),
-    apiVersion: z.literal(scopedPersonalApiVersion),
+    apiVersion: z.int().positive(),
     expectedSessionId: AuthSessionIdSchema.optional(),
     generation: address.generation,
     cursor: PersonalResumeCursorSchema.optional(),

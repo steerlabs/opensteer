@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "@fastify/websocket";
 import { OpensteerError } from "@opensteer/core";
+import {
+  apiVersionHeaders,
+  negotiatedHostApiVersion,
+  type ServedApiVersions,
+} from "@opensteer/deployment-authority";
 import { PersonalSyncSocket, type RealtimeHub } from "@opensteer/orchestration";
 import {
   personalClientFrameMaxBytes,
   personalSocketBudget,
   ScopedClientMessageSchema,
-  scopedPersonalApiVersion,
 } from "@opensteer/protocol/personal-sync";
 import { unsupportedVersionCloseCode, type HostToClientMessage } from "@opensteer/protocol";
 import { z } from "zod";
@@ -50,6 +54,8 @@ export function attachPersonalSocket(options: {
    * the handshake is checked before it is enforced.
    */
   reauthenticate?: () => Promise<AuthenticatedHostSession["session"] | null>;
+  /** The app versions this Host serves; its own window unless a test states another. */
+  serves?: ServedApiVersions;
 }) {
   const {
     socket,
@@ -206,15 +212,18 @@ export function attachPersonalSocket(options: {
       if (raw.byteLength > personalClientFrameMaxBytes)
         throw new Error("Maximum client frame exceeded");
       const payload: unknown = JSON.parse(raw.toString("utf8"));
-      const parsed = ScopedClientMessageSchema.safeParse(payload);
-      if (!parsed.success) {
-        const version = attachVersion.safeParse(payload);
-        if (version.success && version.data.apiVersion !== scopedPersonalApiVersion) {
-          socket.close(unsupportedVersionCloseCode, "Update Opensteer to connect to this Host.");
-          return;
-        }
-        throw parsed.error;
+      // An app outside the window is told to update before anything else of its frame is read.
+      const attaching = attachVersion.safeParse(payload);
+      if (
+        attaching.success &&
+        negotiatedHostApiVersion(apiVersionHeaders(attaching.data.apiVersion), options.serves) ===
+          null
+      ) {
+        socket.close(unsupportedVersionCloseCode, "Update Opensteer to connect to this Host.");
+        return;
       }
+      const parsed = ScopedClientMessageSchema.safeParse(payload);
+      if (!parsed.success) throw parsed.error;
       const message = parsed.data;
       if (message.type === "client.ping") {
         void sink
