@@ -28,8 +28,7 @@ import {
 import {
   commandSchemaVariants,
   parseCommandArguments,
-  retiredNameMessage,
-  retiredNames,
+  retiredCommand,
   type HostApiCommand,
   type HostApiCommandOutput,
   type HostApiServerContext,
@@ -289,16 +288,21 @@ export async function dispatchCommand(
     throw new OpensteerError({ code: "internal", message: "This door admits no agent" });
   if (!Object.hasOwn(commandTable, command.type)) {
     // Kept for 0.1.808: a type it retired names what replaced it, only to a caller that holds the
-    // replacement; to any other caller it reads as nothing at all, as any other unknown type does.
-    const retired = retiredNameMessage(command.type);
+    // replacement (or a command on the same subject when replaced by a Request); to any other
+    // caller it reads as nothing at all, as any other unknown type does.
+    const retired = retiredCommand(command.type);
     if (retired) {
-      const { now } = retiredNames[command.type as keyof typeof retiredNames];
       const holder = await door.scope(actor);
-      if (
-        holder !== "gone" &&
-        (!Object.hasOwn(commandTable, now) || commandHolds(now as CommandType, holder))
-      )
-        throw new OpensteerError({ code: "bad_request", message: retired });
+      if (holder !== "gone") {
+        const required = retired.heldWith ?? [retired.now];
+        if (
+          required.some(
+            (type) =>
+              Object.hasOwn(commandTable, type) && commandHolds(type as CommandType, holder),
+          )
+        )
+          throw new OpensteerError({ code: "bad_request", message: retired.message });
+      }
     }
     throw notFound();
   }

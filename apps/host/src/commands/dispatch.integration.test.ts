@@ -12,7 +12,12 @@ import {
   unsealMainComputer,
 } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
-import type { HostApiCommand } from "@opensteer/protocol";
+import {
+  retiredCommand,
+  retiredCommandNames,
+  retiredToolNames,
+  type HostApiCommand,
+} from "@opensteer/protocol";
 import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { expect, vi } from "vitest";
 import type { AgentCaller } from "../mcp/agent-caller.js";
@@ -321,5 +326,184 @@ describeStore("the door with the Home's own admission", (it) => {
       dispatchCommand(run, sample("machine.rename", f.threadId), door),
     ).resolves.toMatchObject({ status: "done" });
     expect(ran).toBe(1);
+  });
+
+  it("answers retired command types only to callers that hold the replacement, and never retired tool names (kept for 0.1.808)", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture(`door-retired-${randomUUID().slice(0, 8)}`);
+    const { database } = storeFixture;
+    const connections = new AgentConnectionStore(database);
+    const connect = async (grant: AgentGrant) => {
+      const connection = await connections.create({
+        userId: f.userId,
+        label: "Agent",
+        clientName: "Agent",
+        accessMode: "full-access",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant,
+      });
+      await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
+      return connection;
+    };
+    await database
+      .updateTable("threads")
+      .set({ accessMode: "full-access" })
+      .where("id", "=", f.threadId)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({ accessMode: "full-access" })
+      .where("id", "=", f.run.id)
+      .execute();
+    const narrow = await connect({ scope: "selected", tasks: true, resources: [] });
+    const pluginId = `plg_${randomUUID()}`;
+    const pluginOnly = await connect({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
+      ],
+    });
+    const lineage = await storeFixture.startRunFixture(
+      `door-retired-lineage-${randomUUID().slice(0, 8)}`,
+    );
+    await database
+      .updateTable("threads")
+      .set({ accessMode: "full-access", originConnectionId: narrow.id } as never)
+      .where("id", "=", lineage.threadId)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({ accessMode: "full-access" })
+      .where("id", "=", lineage.run.id)
+      .execute();
+
+    const { registry } = spyRegistry();
+    const door = {
+      registry,
+      admit: agentCommandAdmission(database),
+      scope: agentCommandScope(database),
+      secretDigestKey: Buffer.alloc(32, 0x33),
+    };
+    const wholeHome = {
+      kind: "run",
+      key: `run:${f.run.id}`,
+      userId: f.userId,
+      accessMode: "full-access",
+    } as unknown as AgentCaller;
+    const narrowConnection = {
+      kind: "connection",
+      key: `connection:${narrow.id}`,
+      connectionId: narrow.id,
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [] },
+    } as unknown as AgentCaller;
+    const narrowLineageRun = {
+      kind: "run",
+      key: `run:${lineage.run.id}`,
+      userId: f.userId,
+      accessMode: "full-access",
+    } as unknown as AgentCaller;
+    const pluginConnection = {
+      kind: "connection",
+      key: `connection:${pluginOnly.id}`,
+      connectionId: pluginOnly.id,
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
+        ],
+      },
+    } as unknown as AgentCaller;
+
+    const send = async (caller: AgentCaller, type: string) => {
+      try {
+        await dispatchCommand(
+          caller,
+          { type, idempotencyKey: randomUUID() } as unknown as HostApiCommand,
+          door,
+        );
+        throw new Error(`Expected ${type} to reject`);
+      } catch (error) {
+        return JSON.stringify(
+          error instanceof Error
+            ? {
+                name: error.name,
+                message: error.message,
+                ...("code" in error ? { code: error.code } : {}),
+                ...("reason" in error ? { reason: error.reason } : {}),
+                ...("next" in error ? { next: error.next } : {}),
+              }
+            : error,
+        );
+      }
+    };
+
+    const retiredCommands = Object.keys(retiredCommandNames);
+    const retiredTools = Object.keys(retiredToolNames);
+
+    // Whole-Home caller: holds every retired command's replacement, never a retired tool name.
+    const wholeHomeUnknown = await send(wholeHome, "never.existed");
+    for (const type of retiredCommands) {
+      await expect(
+        dispatchCommand(
+          wholeHome,
+          { type, idempotencyKey: randomUUID() } as unknown as HostApiCommand,
+          door,
+        ),
+        `wholeHome ${type}`,
+      ).rejects.toMatchObject({ code: "bad_request", message: retiredCommand(type)!.message });
+    }
+    for (const toolName of retiredTools) {
+      expect(await send(wholeHome, toolName), `wholeHome ${toolName}`).toBe(wholeHomeUnknown);
+    }
+
+    // Narrowly granted connection and a Run in its lineage: every retired command type and tool
+    // name must equal, byte for byte, the answer for a name that never existed.
+    for (const [label, caller] of [
+      ["narrowConnection", narrowConnection],
+      ["narrowLineageRun", narrowLineageRun],
+    ] as const) {
+      const unknown = await send(caller, "never.existed");
+      for (const name of [...retiredCommands, ...retiredTools]) {
+        expect(await send(caller, name), `${label} ${name}`).toBe(unknown);
+      }
+    }
+
+    // A narrow connection that holds plugin commands (including schedule commands) gets named for
+    // `plugins.schedule.answer` and `app.rename`, but still gets not_found for `app.start` (needs
+    // a device grant).
+    const pluginUnknown = await send(pluginConnection, "never.existed");
+    await expect(
+      dispatchCommand(
+        pluginConnection,
+        {
+          type: "plugins.schedule.answer",
+          idempotencyKey: randomUUID(),
+        } as unknown as HostApiCommand,
+        door,
+      ),
+    ).rejects.toMatchObject({
+      code: "bad_request",
+      message: retiredCommand("plugins.schedule.answer")!.message,
+    });
+    await expect(
+      dispatchCommand(
+        pluginConnection,
+        { type: "app.rename", idempotencyKey: randomUUID() } as unknown as HostApiCommand,
+        door,
+      ),
+    ).rejects.toMatchObject({
+      code: "bad_request",
+      message: retiredCommand("app.rename")!.message,
+    });
+    expect(await send(pluginConnection, "app.start")).toBe(pluginUnknown);
+    expect(await send(pluginConnection, "app_start")).toBe(pluginUnknown);
   });
 });
