@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWebSocketStream, type WebSocket } from "ws";
-import { appServerPreparedStartTimeoutMs, pluginServersUpdateReason } from "@opensteer/protocol";
+import { appServerPreparedStartTimeoutMs } from "@opensteer/protocol";
 import type {
   AppRuntimeSpec,
   HostAppRequest,
@@ -47,11 +47,11 @@ export interface PluginRunnerConnection {
   /** Aborts when this connection ends. */
   readonly signal: AbortSignal;
   /**
-   * Kept for 0.1.808: present on a Runner that does not advertise `plugin-servers-v1`. It is sent
-   * no plugin server's start and no cleanup on a stop, which its strict frames refuse by ending
-   * its connection.
+   * Kept for 0.1.808: why a Runner that does not advertise `plugin-servers-v1` runs no plugin
+   * server, said to the person. It is sent no plugin server's start and no cleanup on a stop,
+   * which its strict frames refuse by ending its connection.
    */
-  readonly withoutPluginServers?: true;
+  readonly withoutPluginServers?: string;
 }
 
 /**
@@ -103,7 +103,8 @@ export class PluginTunnel {
     signal: AbortSignal,
   ): Promise<number> {
     // Kept for 0.1.808.
-    if (connection.withoutPluginServers) throw new PluginTunnelError(pluginServersUpdateReason);
+    if (connection.withoutPluginServers)
+      throw new PluginTunnelError(connection.withoutPluginServers);
     const result = check(
       await this.#runners.requestApp(
         spec.targetRunnerId ?? spec.folder.computerId,
@@ -214,7 +215,8 @@ export class PluginTunnel {
     if (!connection || (expectedConnection && connection.connectionId !== expectedConnection))
       throw new PluginTunnelError("The app's computer is not connected");
     // Kept for 0.1.808: its strict frames refuse this tree's spec, and it was sent no start.
-    if (connection.withoutPluginServers) throw new PluginTunnelError(pluginServersUpdateReason);
+    if (connection.withoutPluginServers)
+      throw new PluginTunnelError(connection.withoutPluginServers);
     this.#counts.set(spec.appId, count + 1);
     const release = () => {
       const n = this.#counts.get(spec.appId) ?? 1;

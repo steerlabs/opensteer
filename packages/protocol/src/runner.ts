@@ -1345,13 +1345,19 @@ export const threadFoldersCapability = "thread-folders-v1" as const;
 /** A Runner that can warm its plugin cache outside of a Run. */
 export const pluginSyncCapability = "plugin-sync-v1" as const;
 /**
- * Kept for 0.1.808: a Runner that runs the plugin servers this tree places. The Home sends a
- * plugin server's start, or opens an MCP server by its plugin ID, only on a Runner that advertises
- * it, and refuses to place or start one anywhere else with `pluginServersUpdateReason`: a 0.1.808
- * Runner's strict frames refuse both, and a frame it cannot parse ends its connection.
+ * Kept for 0.1.808: a Runner that runs the plugin servers this tree places and confirms an MCP
+ * session's close. The Home starts a plugin server, or opens any MCP session, only on a Runner
+ * that advertises it, and refuses to place or start one anywhere else with
+ * `pluginServersUpdateReason`: a 0.1.808 Runner's strict frames refuse a plugin server's frames,
+ * ending its connection, and it never confirms a close, so a session there could only end unknown.
+ *
+ * Removal order: a Runner keeps advertising this, and `RunnerCapabilitySchema` keeps the value,
+ * until no supported Home gates on it; a Home stops gating only once no supported Runner lacks it.
  */
 export const pluginServersCapability = "plugin-servers-v1" as const;
 export const pluginServersUpdateReason = "Update this computer to run plugin servers.";
+/** Why a plugin server is refused on a phone, which runs none. */
+export const pluginServersPhoneReason = "Plugin servers can't run on a phone.";
 
 export const runExecuteRequiredCapabilities = [
   "execution-plane-v2",

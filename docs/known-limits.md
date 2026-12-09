@@ -56,6 +56,9 @@
   profile to keep accounts apart.
 - **An older runtime refuses a connected agent's `browser_connect`** until Opensteer on that
   device is updated. `browser_use` is not affected.
+- **A computer on an older Opensteer keeps running tasks, but its plugin servers wait.** Placing or
+  starting one there says "Update this computer to run plugin servers."; a server that waited
+  starts once that computer updates. A phone runs no plugin server.
 - **The egress proxy is a browser setting**, not a boundary against an agent that controls the
   browser.
 - **A connection ends after 90 days unused** and then needs a new sign-in. A connection made

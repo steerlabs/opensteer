@@ -1,6 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { AgentGrantSchema, createId } from "@opensteer/core";
+import {
+  AgentGrantSchema,
+  createId,
+  RequestPayloadSchema,
+  RequestPresentationSchema,
+} from "@opensteer/core";
+import { IntegrationServerTransportSchema } from "@opensteer/integration-core";
+import { TriggerSourceSchema } from "@opensteer/triggers/models";
+import { AutomationScriptSchema } from "@opensteer/triggers/script";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { retiredNameMessage } from "@opensteer/protocol";
@@ -21,7 +29,13 @@ import { TriggerStore } from "./trigger-store.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
 /**
- * A Home of Stable 0.1.808 upgraded by this tree. Every plugin migration test here starts from this
+ * A Home of Stable 0.1.808 upgraded by this tree. The schema is 0.1.808's own; the rows each test
+ * seeds are written by hand in the shapes 0.1.808's code wrote them, each citing that code. Where a
+ * payload's schema is the same in this tree as in 0.1.808 (`@opensteer/core` `requests.ts`,
+ * `@opensteer/triggers` `models.ts` and `script.ts`, `@opensteer/integration-core` `models.ts`), the
+ * seed is parsed with it; the rest was read against the 0.1.808 source named beside it.
+ *
+ * Kept for 0.1.808. Every plugin migration test here starts from this
  * tree's own migrations filtered by name (`name < 0149_plugin_registry`), which runs this tree's
  * `0148_ui_builds_contract` first and Stable's 0149–0152 after the plugin registry: no Stable
  * Home has that ledger. This starts from the schema and ledger 0.1.808's own code made
@@ -114,7 +128,12 @@ const readBack = new Map([
   ],
 ]);
 
-/** A shared, cloud-published page with saved data, open in a tab and shown in its task, as 0.1.808 wrote it. */
+/**
+ * A shared, cloud-published page with saved data, open in a tab and shown in its task, as 0.1.808
+ * wrote it: the share's `granted_by` as `app-service.ts` gives a person's (`user-session`), the
+ * tab's `opened_by` as `TabOpenedBySchema` reads a person's, and the card's `view` as
+ * `transcriptPreview` writes it.
+ */
 async function seedStableApp(database: Kysely<DatabaseSchema>) {
   const home = await seedPrivatePublisher(database);
   const app = `app_${randomUUID()}`;
@@ -132,7 +151,8 @@ async function seedStableApp(database: Kysely<DatabaseSchema>) {
   await sql`insert into app_kv (app_id, key, value, size_bytes, updated_at)
     values (${app}, 'rows', '[1,2,3]', 7, ${at})`.execute(database);
   await sql`insert into app_access (id, app_id, kind, granted_by, created_at, external_link)
-    values (${access}, ${app}, 'link', '{"kind":"person"}', ${at},
+    values (${access}, ${app}, 'link',
+      ${JSON.stringify({ kind: "user-session", userId: home.userId })}, ${at},
       'https://budget-1a2b.opensteerapp.com/?k=share')`.execute(database);
   await sql`insert into app_hosted_deployments (app_id, deployment_id, url, kind, status,
       live_version, deployed_at, updated_at)
@@ -140,7 +160,7 @@ async function seedStableApp(database: Kysely<DatabaseSchema>) {
       ${at}, ${at})`.execute(database);
   await sql`insert into personal_tabs (id, owner_id, kind, computer_id, title, app_id, opened_by)
     values (${createId("tab")}, ${home.userId}, 'app', ${home.runnerId}, 'Budget', ${app},
-      '{"kind":"person"}')`.execute(database);
+      '"person"')`.execute(database);
   await sql`insert into transcript_items (id, thread_id, kind, app_id, position, visible,
       is_turn_start, view, created_at)
     values (${`app:${app}`}, ${home.threadId}, 'app', ${app}, 1, true, false,
@@ -248,12 +268,13 @@ async function seedStableEstate(database: Kysely<DatabaseSchema>) {
   await sql`update plugins set current_version_id = ${versionId} where id = ${packageId}`.execute(
     database,
   );
+  // 0.1.808 `local-server-registry.ts` `install`: a plugin package's installation.
   const installationId = createIntegrationId("installation");
   await sql`insert into integration_installations (id, name, title, description, version, plugin_id,
       source_kind, trust, manifest, provenance, status, revision, created_by, updated_by, created_at,
       updated_at)
     values (${installationId}, ${`plugin-${packageId}`}, 'Notes', 'My notes', null, ${packageId},
-      'plugin', 'administrator-approved', '{}', ${JSON.stringify({ snapshotDigest: sha })},
+      'plugin', 'administrator-approved', '{}', ${JSON.stringify({ snapshotDigest: sha, standard: "agent-plugins/1.0.0" })},
       'active', 1, ${home.userId}, ${home.userId}, ${at}, ${at})`.execute(database);
   const serverId = createIntegrationId("server");
   const launch = {
@@ -266,11 +287,17 @@ async function seedStableEstate(database: Kysely<DatabaseSchema>) {
     pluginId: packageId,
     packageDigest: sha,
   };
+  // 0.1.808 `local-server-service.ts` `pendingLocalServer`, approved.
+  const transport = IntegrationServerTransportSchema.parse({
+    type: "runner",
+    launch,
+    runnerId: home.runnerId,
+  });
   await sql`insert into integration_servers (id, installation_id, name, connection_requirement,
       transport, status, status_detail, tool_generation, approved_launch_digest, created_at,
       updated_at)
     values (${serverId}, ${installationId}, 'notes', '{"kind":"none"}',
-      ${JSON.stringify({ type: "runner", launch, runnerId: home.runnerId })}, 'active', null, 2,
+      ${JSON.stringify(transport)}, 'active', null, 2,
       ${localMcpLaunchDigest(launch as never)}, ${at}, ${at})`.execute(database);
   const sealed = Buffer.from("sealed-by-0.1.808");
   await sql`insert into integration_server_secrets (server_id, runner_id, encrypted_payload)
@@ -314,7 +341,8 @@ async function seedStableEstate(database: Kysely<DatabaseSchema>) {
     database,
   );
 
-  // A connected agent the person gave the local server and the engine plugin.
+  // A connected agent the person gave the local server and the engine plugin, in 0.1.808
+  // `agent-grants.ts`'s shape: this tree's `AgentGrantSchema` no longer reads `local-server`.
   const connectionId = `mcn_${randomUUID()}`;
   const grant = {
     scope: "selected",
@@ -334,14 +362,18 @@ async function seedStableEstate(database: Kysely<DatabaseSchema>) {
   // An automation whose saved script calls tools by the names 0.1.808 had.
   const triggerId = createId("trigger");
   const revisionId = createId("triggerRevision");
-  const script = {
+  const source = TriggerSourceSchema.parse({
+    kind: "schedule",
+    schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+  });
+  const script = AutomationScriptSchema.parse({
     interpreter: null,
     text: [
       `opensteer tool app_start '{"appId":"${engine}"}'`,
       "opensteer tool local_server_list '{}'",
       "opensteer tool opensteer_plugin_list '{}'",
     ].join("\n"),
-  };
+  });
   // 0.1.808 writes a trigger and its first revision together: the revision key is deferred.
   await database.transaction().execute(async (tx) => {
     await sql`insert into triggers (id, anchor_thread_id, created_by, idempotency_key,
@@ -351,13 +383,13 @@ async function seedStableEstate(database: Kysely<DatabaseSchema>) {
         'schedule', 'active', ${revisionId}, ${at}, ${at}, ${at})`.execute(tx);
     await sql`insert into trigger_revisions (id, trigger_id, ordinal, source, script, created_by)
       values (${revisionId}, ${triggerId}, 1,
-        '{"kind":"schedule","schedule":{"kind":"cron","expression":"0 9 * * *","timezone":"UTC"}}',
+        ${JSON.stringify(source)},
         ${JSON.stringify(script)}, ${home.userId})`.execute(tx);
   });
 
   // Requests still waiting for the person: a question, and an agent's ask for the local server.
   const question = createId("request");
-  const presentation = {
+  const presentation = RequestPresentationSchema.parse({
     kind: "form",
     title: "Which notebook?",
     fields: [
@@ -373,21 +405,33 @@ async function seedStableEstate(database: Kysely<DatabaseSchema>) {
         secret: false,
       },
     ],
-  };
+  });
+  const asked = RequestPayloadSchema.parse({ kind: "person.question" });
+  const accessPresentation = RequestPresentationSchema.parse({
+    kind: "external",
+    title: "Notes access",
+    subject: { kind: "integration-installation", id: installationId },
+  });
+  const accessPayload = RequestPayloadSchema.parse({
+    kind: "integration.access",
+    access: "read",
+    installationId,
+    manifest: null,
+    reason: "Read my notes",
+    requestedConnectionId: null,
+    requestedServerId: serverId,
+  });
   await sql`insert into requests (id, kind, status, mode, originating_thread_id, originating_run_id,
       call_id, requested_by, required_actor, presentation, payload)
     values (${question}, 'person.question', 'pending', 'durable', ${home.threadId}, ${home.runId},
       ${question}, ${home.userId}, 'requester', ${JSON.stringify(presentation)},
-      '{"kind":"person.question"}')`.execute(database);
+      ${JSON.stringify(asked)})`.execute(database);
   const access = createId("request");
   await sql`insert into requests (id, kind, status, mode, originating_thread_id, originating_run_id,
       call_id, requested_by, required_actor, presentation, payload)
     values (${access}, 'integration.access', 'pending', 'durable', ${home.threadId}, ${home.runId},
       ${access}, ${home.userId}, 'requester',
-      ${JSON.stringify({ kind: "external", title: "Notes access", subject: { kind: "integration-installation", id: installationId } })},
-      ${JSON.stringify({ kind: "integration.access", access: "read", installationId, manifest: null, reason: "Read my notes", requestedConnectionId: null, requestedServerId: serverId })})`.execute(
-    database,
-  );
+      ${JSON.stringify(accessPresentation)}, ${JSON.stringify(accessPayload)})`.execute(database);
   await sql`insert into integration_request_details (request_id, installation_id,
       requested_server_id, access)
     values (${access}, ${installationId}, ${serverId}, 'read')`.execute(database);
@@ -500,5 +544,57 @@ it("keeps a Stable person's local servers, engine plugins, connections, automati
       response,
     }),
   ).resolves.toMatchObject({ request: { status: "fulfilled", response } });
+  expect((await migrateToLatest(database)).results).toEqual([]);
+});
+
+it("keeps a Stable server app's ID, computer, folder, command and data (kept for 0.1.808)", async () => {
+  const stable = await emptyDatabase();
+  await loadStableHome(stable.clone.url);
+  const home = await seedPrivatePublisher(stable.database);
+  const app = `app_${randomUUID()}`;
+  const at = new Date("2026-12-01T00:00:00Z");
+  // As 0.1.808's `app-store.ts` publishes a server app: no page bytes, the server's spec
+  // (`AppServerSpecSchema`: folder, command, persistentData), and its placement in `app_servers`.
+  const spec = {
+    folder: { computerId: home.runnerId, path: "/Users/person/Opensteer/apps/budget" },
+    command: "node server.js",
+    persistentData: true,
+  };
+  await sql`insert into apps (id, owner_id, thread_id, run_id, computer_id, name, creation_key,
+      latest_version, active_version, active_version_base, created_at, updated_at)
+    values (${app}, ${home.userId}, ${home.threadId}, ${home.runId}, ${home.runnerId}, 'Budget',
+      ${`create:${app}`}, 1, 1, 1, ${at}, ${at})`.execute(stable.database);
+  await sql`insert into app_versions (app_id, version, sha256, size_bytes, bundle, server,
+      created_by_run, publish_key, api_access, created_at)
+    values (${app}, 1, null, null, null, ${JSON.stringify(spec)}, ${home.runId},
+      ${`publish:${app}`}, 'read', ${at})`.execute(stable.database);
+  await sql`insert into app_servers (app_id, computer_id, port, desired_state, generation, last_error)
+    values (${app}, ${home.runnerId}, 55001, 'running', 3, null)`.execute(stable.database);
+  await sql`insert into app_kv (app_id, key, value, size_bytes, updated_at)
+    values (${app}, 'rows', '[1,2,3]', 7, ${at})`.execute(stable.database);
+  await migrateToLatest(stable.database);
+  const { database } = stable;
+
+  // The app is a plugin with a server part on the same computer, at the port and generation it
+  // had, still meant to run; its data stays under the same ID.
+  expect(await new PluginServerStore(database).get(home.userId, app)).toMatchObject({
+    pluginId: app,
+    computerId: home.runnerId,
+    port: 55001,
+    generation: 3,
+    desiredState: "running",
+    lastError: null,
+    descriptor: { kind: "start", spec },
+  });
+  expect(
+    await sql`select page_source from plugin_versions where plugin_id = ${app}`
+      .execute(database)
+      .then(({ rows }) => rows),
+  ).toEqual([{ pageSource: "server" }]);
+  expect(
+    await sql`select key, value from plugin_kv where plugin_id = ${app}`
+      .execute(database)
+      .then(({ rows }) => rows),
+  ).toEqual([{ key: "rows", value: [1, 2, 3] }]);
   expect((await migrateToLatest(database)).results).toEqual([]);
 });

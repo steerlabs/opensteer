@@ -28,6 +28,7 @@ import {
   commandSchemaVariants,
   parseCommandArguments,
   retiredNameMessage,
+  retiredNames,
   type HostApiCommand,
   type HostApiCommandOutput,
   type HostApiServerContext,
@@ -259,9 +260,18 @@ export async function dispatchCommand(
   if (!("admit" in door))
     throw new OpensteerError({ code: "internal", message: "This door admits no agent" });
   if (!Object.hasOwn(commandTable, command.type)) {
-    // Kept for 0.1.808: a type it retired names what replaced it. A type reveals no target.
+    // Kept for 0.1.808: a type it retired names what replaced it, only to a caller that holds the
+    // replacement; to any other caller it reads as nothing at all, as any other unknown type does.
     const retired = retiredNameMessage(command.type);
-    if (retired) throw new OpensteerError({ code: "bad_request", message: retired });
+    if (retired) {
+      const { now } = retiredNames[command.type as keyof typeof retiredNames];
+      const holder = await door.scope(actor);
+      if (
+        holder !== "gone" &&
+        (!Object.hasOwn(commandTable, now) || commandHolds(now as CommandType, holder))
+      )
+        throw new OpensteerError({ code: "bad_request", message: retired });
+    }
     throw notFound();
   }
   const row = commandRow(command.type) as CommandRow;

@@ -466,30 +466,50 @@ describe("dispatchCommand", () => {
     ).rejects.toMatchObject({ code: "bad_request" });
   });
 
-  it("names what replaced a type 0.1.808 had, for every agent, touching nothing (kept for 0.1.808)", async () => {
+  it("names what replaced a type 0.1.808 had to an agent that holds it, touching nothing (kept for 0.1.808)", async () => {
     const { registry, calls } = spyRegistry();
     const door = {
       registry,
       admit: async () => {
         throw new Error("A retired type was admitted");
       },
-      scope: async () => {
-        throw new Error("A retired type was looked up in a grant");
-      },
+      scope: signedIn,
       secretDigestKey,
     };
+    const unavailable = { code: "not_found", message: "That item is unavailable." };
+    let told = 0;
+    let notTold = 0;
     for (const [name, agent] of agents) {
       const retired = { type: "app.host.deploy", appId: "app_x" } as unknown as HostApiCommand;
-      await expect(dispatchCommand(agent, retired, door), name).rejects.toMatchObject({
-        code: "bad_request",
-        message:
-          "app.host.deploy is now plugins.hosted.deploy. An app is now a plugin, and its ID is the same: pass it as pluginId.",
-      });
+      // A caller that does not hold the replacement learns nothing of it.
+      const held = holds(agent, "plugins.hosted.deploy");
+      if (held) told++;
+      else notTold++;
+      await expect(dispatchCommand(agent, retired, door), name).rejects.toMatchObject(
+        held
+          ? {
+              code: "bad_request",
+              message:
+                "app.host.deploy is now plugins.hosted.deploy. An app is now a plugin, and its ID is the same: pass it as pluginId.",
+            }
+          : unavailable,
+      );
       // Any other type it does not know still reads as nothing at all.
       await expect(
         dispatchCommand(agent, { type: "app.open" } as unknown as HostApiCommand, door),
-      ).rejects.toMatchObject({ code: "not_found", message: "That item is unavailable." });
+      ).rejects.toMatchObject(unavailable);
     }
+    // Both answers were given: the narrowly granted connection is among those not told.
+    expect({ told: told > 0, notTold: notTold > 0 }).toEqual({ told: true, notTold: true });
+    expect(holds(connection("full-access", selected), "plugins.hosted.deploy")).toBe(false);
+    // A caller that is gone is told nothing.
+    await expect(
+      dispatchCommand(
+        run("full-access"),
+        { type: "app.host.deploy" } as unknown as HostApiCommand,
+        { ...door, scope: async () => "gone" as const },
+      ),
+    ).rejects.toMatchObject(unavailable);
     expect(calls).toEqual([]);
   });
 

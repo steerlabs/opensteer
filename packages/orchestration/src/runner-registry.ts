@@ -27,6 +27,8 @@ import {
   agentHomeFilesCapability,
   hostPluginsSyncMaxVersionsPerChunk,
   pluginServersCapability,
+  pluginServersPhoneReason,
+  pluginServersUpdateReason,
   pluginSyncCapability,
   type HostPluginsSync,
   attemptStopStateCapability,
@@ -1983,7 +1985,7 @@ export class RunnerRegistry {
         connectionId: RunnerConnectionId;
         bootId: string;
         signal: AbortSignal;
-        withoutPluginServers?: true;
+        withoutPluginServers?: string;
       }
     | undefined {
     const connection = this.#byRunner.get(computerId);
@@ -1992,10 +1994,16 @@ export class RunnerRegistry {
           connectionId: connection.identity.connectionId,
           bootId: connection.identity.bootId,
           signal: connection.disconnected.controller.signal,
-          // Kept for 0.1.808: a Runner that cannot read the plugin servers this tree places.
+          // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
           ...(connection.identity.capabilities.includes(pluginServersCapability)
             ? {}
-            : { withoutPluginServers: true as const }),
+            : {
+                withoutPluginServers:
+                  connection.identity.modules.integrations?.platform === "android" ||
+                  connection.identity.modules.integrations?.platform === "ios"
+                    ? pluginServersPhoneReason
+                    : pluginServersUpdateReason,
+              }),
         }
       : undefined;
   }

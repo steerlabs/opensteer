@@ -535,11 +535,23 @@ export class ServerPart {
             return;
           }
         }
+        // Kept for 0.1.808: a server that waited for its computer's update runs once it has it.
+        let lastError = row.lastError;
+        if (
+          lastError === pluginServersUpdateReason &&
+          row.computerId === runnerId &&
+          connection &&
+          !connection.withoutPluginServers &&
+          (await this.#options.store.setLastError(row.pluginId, row.generation, null))
+        ) {
+          lastError = null;
+          this.#notice(row.ownerId, row.pluginId);
+        }
         if (
           row.computerId !== runnerId ||
           row.retired ||
           row.desiredState !== "running" ||
-          row.lastError ||
+          lastError ||
           !row.descriptor ||
           (row.descriptor.kind === "start"
             ? !httpReady
@@ -703,7 +715,8 @@ export class ServerPart {
     let placement: PluginPlacement;
     const backend = descriptor.kind === "start" ? "http" : "mcp";
     try {
-      this.#refuseWithoutPluginServers(runnerId, descriptor);
+      // Kept for 0.1.808.
+      this.#refuseWithoutPluginServers(runnerId);
       const fence = running
         ? await this.#fence(runnerId, descriptor.kind, input.signal)
         : undefined;
@@ -850,13 +863,18 @@ export class ServerPart {
     const { store } = this.#options;
     const before = currentGeneration(row);
     if (!before) throw raisedBeforeEffect(notFound());
-    // A restart of its own (no command) reaches the computer's guard instead, which records why.
-    if (input)
-      try {
-        this.#refuseWithoutPluginServers(before.runnerId, before.descriptor);
-      } catch (error) {
-        throw raisedBeforeEffect(asFailure(error));
-      }
+    // Kept for 0.1.808: refused before anything is written. A restart of its own (no command)
+    // records why, which reconcile clears once the computer can run it.
+    try {
+      this.#refuseWithoutPluginServers(before.runnerId);
+    } catch (error) {
+      if (
+        !input &&
+        (await store.setLastError(before.pluginId, before.generation, asFailure(error).message))
+      )
+        this.#changed(before);
+      throw raisedBeforeEffect(asFailure(error));
+    }
     const connected =
       before.descriptor.kind === "start"
         ? this.#computers.has(before.runnerId)
@@ -1379,14 +1397,14 @@ export class ServerPart {
   }
 
   /**
-   * Kept for 0.1.808: a server this tree made runs only on a Runner that reads its frames. A server
-   * migrated from a 0.1.808 local server keeps its integration server ID, which a 0.1.808 Runner
-   * opens as it always did. An offline computer is left to the fence, which says so.
+   * Kept for 0.1.808: a plugin server runs only on a Runner that advertises `plugin-servers-v1`,
+   * a server migrated from a 0.1.808 local server included. A 0.1.808 Runner refuses a plugin
+   * server's frames by ending its connection, and never confirms an MCP session's close, so what
+   * was opened there could only ever end unknown. An offline computer is left to the fence.
    */
-  #refuseWithoutPluginServers(runnerId: RunnerId, descriptor: ServerDescriptor): void {
-    if (descriptor.kind !== "start" && descriptor.transportId) return;
-    if (this.#options.tunnels.connection(runnerId)?.withoutPluginServers)
-      throw refused("conflict", pluginServersUpdateReason);
+  #refuseWithoutPluginServers(runnerId: RunnerId): void {
+    const reason = this.#options.tunnels.connection(runnerId)?.withoutPluginServers;
+    if (reason) throw refused("conflict", reason);
   }
 
   async #fence(

@@ -25,6 +25,7 @@ import {
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
+  pluginServersUpdateReason,
   type PluginCommand,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -70,7 +71,12 @@ async function fixture(test: TestContext) {
   const store = new PluginServerStore(database);
   const plugins = new PluginStore(database);
   const forgetRunner = new AbortController();
-  const connection = {
+  const connection: {
+    bootId: ReturnType<typeof RunnerBootIdSchema.parse>;
+    connectionId: ReturnType<typeof RunnerConnectionIdSchema.parse>;
+    signal: AbortSignal;
+    withoutPluginServers?: string;
+  } = {
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
     connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
     signal: forgetRunner.signal,
@@ -92,7 +98,8 @@ async function fixture(test: TestContext) {
   const removals: string[] = [];
   const dataStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
   const tunnel = new PluginTunnel({
-    appConnection: () => (connection.signal.aborted ? undefined : connection),
+    // A copy, as the registry gives one: a reconnect is a new connection.
+    appConnection: () => (connection.signal.aborted ? undefined : { ...connection }),
     syncApps: async (_runnerId, _connectionId, request) => ({
       type: "runner.apps.sync.result",
       requestId: request.requestId,
@@ -264,6 +271,12 @@ async function fixture(test: TestContext) {
     removals,
     reconnectData: () => {
       dataOnline = true;
+    },
+    /** Kept for 0.1.808: the computer reconnects, on a Runner that runs plugin servers or not. */
+    reconnectRunner: (withoutPluginServers?: string) => {
+      connection.connectionId = RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`);
+      if (withoutPluginServers) connection.withoutPluginServers = withoutPluginServers;
+      else delete connection.withoutPluginServers;
     },
     failRemoval: () => {
       failRemoval = true;
@@ -734,6 +747,42 @@ it("keeps a Start the computer refused running in intent, so it reads failed and
   const before = starts();
   await f.part.reconcile(f.home.runnerId);
   expect(starts()).toBe(before);
+});
+
+it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  // Every attempt ever written, settled or not.
+  const attempts = async () =>
+    (
+      await f.database
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("resourceId", "=", server.pluginId)
+        .execute()
+    ).length;
+  const frames = () => f.dispatches.length;
+  const before = { attempts: await attempts(), frames: frames() };
+  // The computer comes back on a 0.1.808 Runner: what it ran is settled, and nothing starts.
+  f.reconnectRunner(pluginServersUpdateReason);
+  await f.part.reconcile(f.home.runnerId);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: pluginServersUpdateReason,
+    launchPending: false,
+  });
+  expect({ attempts: await attempts(), frames: frames() }).toEqual(before);
+  // A second pass waits as quietly.
+  await f.part.reconcile(f.home.runnerId);
+  expect({ attempts: await attempts(), frames: frames() }).toEqual(before);
+
+  f.reconnectRunner();
+  await f.part.reconcile(f.home.runnerId);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: null,
+  });
+  expect(f.dispatches.slice(before.frames).map(({ type }) => type)).toEqual(["host.app.start"]);
 });
 
 it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {

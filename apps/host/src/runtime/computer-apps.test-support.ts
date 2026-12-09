@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, type KeyObject } from "node:crypto";
 import { expect, vi } from "vitest";
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
@@ -8,7 +8,12 @@ import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { createId, type EnvironmentId, type RunnerCapability } from "@opensteer/core";
+import {
+  createId,
+  type EnvironmentId,
+  type RunnerCapability,
+  type RunnerId,
+} from "@opensteer/core";
 import type { ComputerAppSetupSummary } from "@opensteer/integration-core/computer-app-setup";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { MessagingModule } from "@opensteer/messaging-module";
@@ -73,11 +78,13 @@ export async function connectComputerAppMachine(
     readonly statusIntervalMs?: number;
     /** What its Runner advertises: by default, what a Runner of this tree does for plugin servers. */
     readonly capabilities?: readonly RunnerCapability[];
+    /** The same computer again, as an updated Runner reconnects: it proves the key it kept. */
+    readonly enrolled?: { readonly runnerId: RunnerId; readonly privateKey: KeyObject };
   } = {},
 ) {
   const providers = Array.isArray(provider) ? provider : [provider];
   const desktop = options.desktop ?? {};
-  const runnerId = createId("runner");
+  const runnerId = options.enrolled?.runnerId ?? createId("runner");
   const mainSocket = options.personalMain
     ? new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`)
     : undefined;
@@ -109,15 +116,17 @@ export async function connectComputerAppMachine(
   const primary = await connectPrimary(
     host.hostPort,
     descriptor,
-    {
-      token:
-        options.personalMain?.enrollmentToken ??
-        (await enrollmentToken(host, {
-          allowedModules: options.allowedModules ?? ["integrations"],
-          idempotencyKey: `computer-app-target:${runnerId}`,
-          name: "Studio Mac",
-        })),
-    },
+    options.enrolled
+      ? { privateKey: options.enrolled.privateKey }
+      : {
+          token:
+            options.personalMain?.enrollmentToken ??
+            (await enrollmentToken(host, {
+              allowedModules: options.allowedModules ?? ["integrations"],
+              idempotencyKey: `computer-app-target:${runnerId}`,
+              name: "Studio Mac",
+            })),
+        },
     mainSocket,
   );
   if (options.personalMain) acknowledgeCommands(primary, () => true);

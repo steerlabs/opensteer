@@ -1026,6 +1026,7 @@ export class OpensteerMcpService {
   /** The Run relay's input check; it has no connected caller, so `discover` is unknown here. */
   validateToolInput(name: string, value: unknown): unknown {
     const tool = toolNamed(name);
+    // Kept for 0.1.808: a name it retired is named with its replacement.
     if (!tool) throw unknownTool(name);
     return tool.input.parse(value);
   }
@@ -1301,6 +1302,7 @@ export class OpensteerMcpService {
     identity: Parameters<OpensteerMcpService["callTool"]>[3],
     pluginHome = false,
   ): Promise<Record<string, unknown> | string> {
+    // Kept for 0.1.808: a name it retired is named with its replacement.
     if (!toolNamed(name) && name !== "discover") throw unknownTool(name);
     let caller = identity.caller ?? (await authenticate());
     const found = toolNamed(name, caller);

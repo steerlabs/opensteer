@@ -203,6 +203,7 @@ describe("ComputerAppHub", () => {
         ...base,
         identity: {
           ...base.identity,
+          capabilities: [pluginServersCapability],
           modules: {
             integrations: {
               platform: "darwin",
@@ -289,19 +290,17 @@ describe("ComputerAppHub", () => {
         signal: new AbortController().signal,
       });
 
-    it("opens no MCP server by a plugin's ID on it, and says to update it", async () => {
+    it("opens no MCP session on it, a migrated server's included, and says to update it", async () => {
       const peer = controlPeer();
       hub.attach(peer, released(releasedRunnerCapabilities));
-      // 0.1.808's `HostIntegrationsMcpOpenSchema.serverId` is an integration server's ID alone,
-      // and a frame it cannot parse ends its connection.
-      await expect(open(pluginId)).rejects.toMatchObject({
-        code: "failed",
-        message: pluginServersUpdateReason,
-      });
+      // It never confirms a session's close (0.1.808 `local-mcp-servers.ts` `close` emits nothing),
+      // so a session opened there could only end unknown; and it ends its connection on a plugin's ID.
+      for (const serverId of [pluginId, createIntegrationId("server")])
+        await expect(open(serverId)).rejects.toMatchObject({
+          code: "failed",
+          message: pluginServersUpdateReason,
+        });
       expect(peer.sent).toEqual([]);
-      // A server migrated from 0.1.808 keeps its integration server ID, which it still opens.
-      void open(createIntegrationId("server")).catch(() => undefined);
-      expect(peer.sent.map(({ type }) => type)).toEqual(["host.integrations.mcp.open"]);
     });
 
     it("opens a plugin's server by its ID on a Runner of this tree", () => {
@@ -311,29 +310,60 @@ describe("ComputerAppHub", () => {
       expect(peer.sent.map(({ type }) => type)).toEqual(["host.integrations.mcp.open"]);
     });
 
-    it("reads its close without `confirmed` as unconfirmed, with the reason it gave", async () => {
+    it("opens nothing on a phone, which runs no MCP server", async () => {
       const peer = controlPeer();
-      const stream = released(releasedRunnerCapabilities);
+      const base = integrationsStream({ runnerId });
+      hub.attach(peer, {
+        ...base,
+        identity: {
+          ...base.identity,
+          capabilities: [],
+          modules: { integrations: { platform: "android", protocolVersion: 4 } },
+        },
+      } as RunnerAuxiliaryStream);
+      await expect(open(pluginId)).rejects.toMatchObject({
+        code: "failed",
+        message: "Plugin servers can't run on a phone.",
+      });
+      expect(peer.sent).toEqual([]);
+    });
+
+    it("reads a close without `confirmed` as unconfirmed, and a stray one as nothing", async () => {
+      const peer = controlPeer();
+      const stream = released([...releasedRunnerCapabilities, pluginServersCapability]);
       hub.attach(peer, stream);
       const serverId = createIntegrationId("server");
       const opening = open(serverId);
       const request = peer.sent.find(({ type }) => type === "host.integrations.mcp.open")!;
       if (request.type !== "host.integrations.mcp.open") throw new Error("Missing MCP open frame");
-      // Verbatim what 0.1.808's `module-handler.ts` `#refuseMcp` sends.
-      await hub.handleMessage(peer, stream, {
+      // The shape 0.1.808's `module-handler.ts` `#refuseMcp` sends.
+      const closed = {
         ...stream.fence,
-        module: "integrations",
-        type: "runner.integrations.mcp.closed",
-        sessionId: request.sessionId,
-        error: { code: "failed", message: "The selected computer does not offer an MCP executor." },
-      });
+        module: "integrations" as const,
+        type: "runner.integrations.mcp.closed" as const,
+        error: {
+          code: "failed" as const,
+          message: "The selected computer does not offer an MCP executor.",
+        },
+      };
+      await hub.handleMessage(peer, stream, { ...closed, sessionId: request.sessionId });
       await expect(opening).rejects.toMatchObject({
         code: "outcome-unknown",
         message: "The selected computer does not offer an MCP executor.",
       });
-      await expect(hub.stopMcpServer(runnerId, serverId)).rejects.toMatchObject({
-        code: "outcome-unknown",
-      });
+      // From an old peer, for no session this Home opened: read, and nothing ends.
+      const stray = released(releasedRunnerCapabilities);
+      const strayPeer = controlPeer();
+      hub.attach(strayPeer, stray);
+      await expect(
+        hub.handleMessage(strayPeer, stray, {
+          ...closed,
+          ...stray.fence,
+          module: "integrations",
+          sessionId: globalThis.crypto.randomUUID(),
+        }),
+      ).resolves.toBeUndefined();
+      expect(strayPeer.closes).toEqual([]);
     });
   });
 

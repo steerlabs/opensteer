@@ -1411,7 +1411,9 @@ export class ComputerAppModuleHandler {
       module: "integrations",
       ...event,
     });
-    // Kept for 0.1.808: a 0.1.808 Home reads the close without `confirmed`.
+    // Kept for 0.1.808: a 0.1.808 Home reads the close without `confirmed`. Removal order: this
+    // gate goes first, once no supported Home is a 0.1.808 one; the Home's `mcpClosedConfirmed`
+    // advert (`runner-authenticator.ts`) goes only after no supported Runner keeps this gate.
     if (message.type === "runner.integrations.mcp.closed" && !this.#hostReadsMcpConfirmed) {
       const { confirmed: _confirmed, ...released } = message;
       await stream.send(JSON.stringify(released), false);

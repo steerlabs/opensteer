@@ -35,10 +35,7 @@ import {
   type LocalMcpLaunch,
 } from "@opensteer/integration-core/local-mcp";
 import { type ComputerAppIdentity } from "@opensteer/integration-core/computer-app";
-import {
-  IntegrationServerIdSchema,
-  type IntegrationServerId,
-} from "@opensteer/integration-core/ids";
+import { type IntegrationServerId } from "@opensteer/integration-core/ids";
 import { type IntegrationToolEffect } from "@opensteer/integration-core/effect";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import type { RunnerAuxiliaryStream, RunnerStreamLossReason } from "@opensteer/orchestration";
@@ -1888,13 +1885,13 @@ export class ComputerAppHub {
       entry.stream.identity.modules.integrations,
     );
     if (incompatibility) throw new ComputerMcpSessionError("failed", incompatibility);
-    // Kept for 0.1.808: a 0.1.808 Runner reads only an integration server's ID here, and ends its
-    // connection on a plugin's. A phone answers any ID itself: it runs no MCP server.
-    if (
-      !IntegrationServerIdSchema.safeParse(input.serverId).success &&
-      entry.stream.identity.modules.integrations?.platform !== "android" &&
-      !entry.stream.identity.capabilities.includes(pluginServersCapability)
-    )
+    // A phone runs no MCP server: it would only answer the open with a close.
+    if (entry.stream.identity.modules?.integrations?.platform === "android")
+      throw new ComputerMcpSessionError("failed", "Plugin servers can't run on a phone.");
+    // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
+    // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
+    // opened there, a server migrated from it included, until it updates.
+    if (!entry.stream.identity.capabilities.includes(pluginServersCapability))
       throw new ComputerMcpSessionError("failed", pluginServersUpdateReason);
     if (input.signal.aborted) throw abandonedMcpSession();
     if (input.beforeHandoff) {

@@ -55,7 +55,7 @@ function tunnel(withoutPluginServers: boolean) {
     connectionId: RunnerConnectionIdSchema.parse("rcn_99999999-9999-4999-8999-999999999999"),
     bootId: "rbt_22222222-2222-4222-8222-222222222222",
     signal: new AbortController().signal,
-    ...(withoutPluginServers ? { withoutPluginServers: true as const } : {}),
+    ...(withoutPluginServers ? { withoutPluginServers: pluginServersUpdateReason } : {}),
   };
   const runners: PluginRunners = {
     appConnection: () => connection,
