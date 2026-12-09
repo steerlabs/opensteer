@@ -105,7 +105,16 @@ class ProjectionCapture(private val context: Context, private val projection: Me
             val chosen = EncoderPolicy.configure { profile, optional ->
                 if (attempts++ > 0) codec.reset()
                 if (profile == null) format.removeKey(MediaFormat.KEY_PROFILE) else format.setInteger(MediaFormat.KEY_PROFILE, profile)
-                if (!optional) listOf(MediaFormat.KEY_LOW_LATENCY, MediaFormat.KEY_LATENCY, MediaFormat.KEY_PRIORITY).forEach(format::removeKey)
+                if (!optional) {
+                    format.removeKey(MediaFormat.KEY_LOW_LATENCY)
+                    // EncoderPolicy.choices tries ConstrainedBaseline(true), ConstrainedBaseline(false),
+                    // Baseline(false), default(false). Keep KEY_LATENCY=1 and KEY_PRIORITY=0 on rung 2;
+                    // strip all three on the last two fallback rungs.
+                    if (attempts > 2) {
+                        format.removeKey(MediaFormat.KEY_LATENCY)
+                        format.removeKey(MediaFormat.KEY_PRIORITY)
+                    }
+                }
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
             android.util.Log.i("OpensteerDisplay", "Encoder ${info.name} profile=${chosen.first ?: "default"} keys=${format.keys.sorted()}")
@@ -166,6 +175,7 @@ class ProjectionCapture(private val context: Context, private val projection: Me
             ?: error("No AVC Surface encoder")
     }
     private fun drain(current: Encoder) {
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND) }
         val bufferInfo = MediaCodec.BufferInfo()
         try {
             while (synchronized(gate.lock) { encoder === current && !stopped }) {

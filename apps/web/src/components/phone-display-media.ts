@@ -1,4 +1,5 @@
 import { computerDisplayTargetKey } from "@opensteer/client/integrations";
+import { normalizeH264ZeroReorder } from "@opensteer/media";
 import { displayViewerCloseCodes, type DisplayViewerFrameHeader } from "@opensteer/protocol";
 import type {
   DisplayFrame,
@@ -128,11 +129,12 @@ export class PhoneDisplayDecoder {
     }
     const chunk = this.#chunks++;
     try {
+      const data = header.key ? normalizeH264ZeroReorder(frame.payload) : frame.payload;
       decoder.decode(
         new EncodedVideoChunk({
           timestamp: chunk,
           type: header.key ? "key" : "delta",
-          data: frame.payload,
+          data,
         }),
       );
       this.#pending.set(chunk, frame);

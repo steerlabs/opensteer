@@ -33,6 +33,8 @@ export const maxDisplayInputEvents = 64;
  * 128 KiB `OwnerInputAdmission.maxBytes` for `MacOwnerInput.InputParams` (`streamId` + `source`).
  */
 export const maxDisplayInputBytes = 128 * 1_024 - 256;
+const utf8Encoder = new TextEncoder();
+
 /** Thrown before sending when a single event or atomic batch exceeds the wire size bound (A4). */
 export class DisplayInputTooLargeError extends Error {}
 /** Viewer JSON is a state or editing line; anything near this is not one. */
@@ -936,17 +938,23 @@ export class DisplayStreams {
     if (timeoutMs <= 0) return false;
     const batches: string[] = [];
     let batch: DisplayInputEvent[] = [];
-    const serialize = (items: DisplayInputEvent[]) =>
+    const envelopeBytes = (sequence: number) =>
+      utf8Encoder.encode(JSON.stringify(displayInputFrame(geometry, sequence, [], timeoutMs)))
+        .byteLength;
+    const serialize = (items: DisplayInputEvent[], sequence: number) =>
       JSON.stringify(
         DisplayViewerClientMessageSchema.parse(
-          displayInputFrame(geometry, entry.inputSequence + batches.length, items, timeoutMs),
+          displayInputFrame(geometry, sequence, items, timeoutMs),
         ),
       );
+    let batchSequence = entry.inputSequence;
+    let batchBytes = envelopeBytes(batchSequence);
     for (const event of parsed) {
-      const candidate = [...batch, event];
+      const eventBytes = utf8Encoder.encode(JSON.stringify(event)).byteLength;
+      const addedBytes = batch.length === 0 ? eventBytes : 1 + eventBytes;
       if (
-        candidate.length > maxDisplayInputEvents ||
-        new TextEncoder().encode(serialize(candidate)).byteLength > maxDisplayInputBytes
+        batch.length + 1 > maxDisplayInputEvents ||
+        batchBytes + addedBytes > maxDisplayInputBytes
       ) {
         if (options?.atomic)
           throw new DisplayInputTooLargeError(
@@ -954,12 +962,20 @@ export class DisplayStreams {
           );
         if (batch.length === 0)
           throw new DisplayInputTooLargeError("Display input event exceeds its byte limit.");
-        batches.push(serialize(batch));
+        batches.push(serialize(batch, batchSequence));
+        batchSequence = entry.inputSequence + batches.length;
+        const nextBytes = envelopeBytes(batchSequence) + eventBytes;
+        if (nextBytes > maxDisplayInputBytes)
+          throw new DisplayInputTooLargeError("Display input event exceeds its byte limit.");
         batch = [event];
-      } else batch = candidate;
+        batchBytes = nextBytes;
+      } else {
+        batch.push(event);
+        batchBytes += addedBytes;
+      }
     }
-    const last = serialize(batch);
-    if (new TextEncoder().encode(last).byteLength > maxDisplayInputBytes)
+    const last = serialize(batch, batchSequence);
+    if (utf8Encoder.encode(last).byteLength > maxDisplayInputBytes)
       throw new DisplayInputTooLargeError("Display input event exceeds its byte limit.");
     batches.push(last);
     const first = entry.inputSequence;

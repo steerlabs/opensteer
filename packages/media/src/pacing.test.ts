@@ -203,6 +203,38 @@ describe("ViewerStreamPacer", () => {
     expect(fits.admit(frame(1, 2, false, 35_000), 1_366, false)).toBe(true);
   });
 
+  it("allows a deliverable keyframe and deltas queued behind it to finish wire serialization before age-expiring", () => {
+    // 400 ms RTT, 100 B/ms -> 650 ms age budget; a 60 KB keyframe takes 600 ms to serialize
+    // (finishing at t = 1,900 ms) so its ACK cannot physically arrive before t = 2,300 ms.
+    const pacer = new ViewerStreamPacer(1, measuredLink(400, 100));
+    expect(pacer.admit(frame(1, 1, true, 60_000), 1_300, false)).toBe(true);
+    expect(pacer.admit(frame(1, 2, false, 6_000), 1_400, false)).toBe(true);
+    // At t = 2,200 ms (900 ms after send, 300 ms after key serialization finishes), still within
+    // the 650 ms budget after departure; no premature skip-to-keyframe.
+    expect(pacer.admit(frame(1, 3, false, 6_000), 2_200, false)).toBe(true);
+    // Once the keyframe is ACKed at t = 2,300 ms, delta #2 (queued behind the key until 1,900 ms)
+    // is still only 450 ms past departure at t = 2,350 ms.
+    expect(pacer.onAck(1, 1, 2_300)).toBe(true);
+    expect(pacer.admit(frame(1, 4, false, 6_000), 2_350, false)).toBe(true);
+    // A true stall past departAtMs (1,900) + budgetMs (650) = 2,550 still trips age credit.
+    expect(pacer.admit(frame(1, 5, false, 6_000), 2_600, false)).toBe(false);
+    expect(pacer.waitingForKey).toBe(true);
+  });
+
+  it("clamps keyframe wire-departure lead on continuous all-keyframe streams", () => {
+    // 200 ms RTT, 200 B/ms -> 450 ms budgetMs. Rapid 20 KB keys never let keyBytesInFlight hit 0,
+    // yet departAtMs is clamped to nowMs + budgetMs so a stalled link still trips within 2*budgetMs.
+    const pacer = new ViewerStreamPacer(1, measuredLink(200, 200));
+    let t = 600;
+    for (let seq = 1; seq <= 6; seq += 1) {
+      expect(pacer.admit(frame(1, seq, true, 20_000), t, false)).toBe(true);
+      t += 33;
+    }
+    // Without clamping, stacking 6 * 100 ms would push departure past t0 + 600 ms; with the
+    // budgetMs clamp, frame 1 (sent at 600, departAtMs <= 1,050) must expire by 1,050 + 451 = 1,501.
+    expect(pacer.withinCreditAge(1_501)).toBe(false);
+  });
+
   it("bounds an all-keyframe stream by its byte credit", () => {
     // Unmeasured: 128 KiB. A JPEG may overdraw it once, never twice.
     const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator());

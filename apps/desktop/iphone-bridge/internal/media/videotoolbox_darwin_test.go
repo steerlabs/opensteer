@@ -54,7 +54,14 @@ func renderAndDecodeTestPicture(t *testing.T) decodedPicture {
 	if err != nil || second.key || second.codec != "" {
 		t.Fatalf("second frame should be a delta: key=%v codec=%q err=%v", second.key, second.codec, err)
 	}
-	forced, err := encoder.encode(decodedPicture{rgba: picture.Pix, width: width, height: height}, width, height, 30, 66666, true)
+	// Verify low-latency encoder does not emit unrequested periodic 2 s IDRs (skip on VM fallback).
+	if encoder.lowLatency() {
+		later, err := encoder.encode(decodedPicture{rgba: picture.Pix, width: width, height: height}, width, height, 30, 3_000_000, false)
+		if err != nil || later.key {
+			t.Fatalf("frame at 3s should stay a delta on low-latency rate control: key=%v err=%v", later.key, err)
+		}
+	}
+	forced, err := encoder.encode(decodedPicture{rgba: picture.Pix, width: width, height: height}, width, height, 30, 3_033_333, true)
 	if err != nil || !forced.key || forced.codec != encoded.codec {
 		t.Fatalf("forced frame was not an IDR: key=%v codec=%q err=%v", forced.key, forced.codec, err)
 	}

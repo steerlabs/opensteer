@@ -15,7 +15,7 @@ typedef struct OSVideoDecoder {
 typedef struct OSVideoEncoder {
     VTCompressionSessionRef session;
     VTPixelTransferSessionRef transfer;
-    int width, height, fps;
+    int width, height, fps, lowLatency;
 } OSVideoEncoder;
 
 typedef struct {
@@ -26,6 +26,7 @@ typedef struct {
 typedef struct {
     CMSampleBufferRef sample;
     OSStatus status;
+    int dropped;
 } EncodeResult;
 
 void os_wipe_free(void *data, size_t size) {
@@ -127,6 +128,7 @@ int os_decoder_configure(OSVideoDecoder **current, int hevc, const uint8_t *para
             os_decoder_close(decoder);
             return status;
         }
+        (void)VTSessionSetProperty(decoder->session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
         *current = decoder;
         return noErr;
     }
@@ -224,9 +226,61 @@ static void receive_sample(void *ref, void *frame, OSStatus status, VTEncodeInfo
                            CMSampleBufferRef sample) {
     EncodeResult *result = frame;
     result->status = status;
+    if (status == noErr && (flags & kVTEncodeInfo_FrameDropped) != 0) {
+        result->dropped = 1;
+        return;
+    }
     if (status == noErr && sample && CMSampleBufferDataIsReady(sample)) {
         result->sample = (CMSampleBufferRef)CFRetain(sample);
     }
+}
+
+static OSStatus configure_encoder_mode(OSVideoEncoder *encoder, int width, int height, int fps, int lowLatency) {
+    NSDictionary *spec = lowLatency
+        ? @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES
+        }
+        : @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES
+        };
+    NSDictionary *attrs = @{
+        (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        (__bridge NSString *)kCVPixelBufferWidthKey: @(width),
+        (__bridge NSString *)kCVPixelBufferHeightKey: @(height),
+        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}
+    };
+    OSStatus status = VTCompressionSessionCreate(NULL, width, height, kCMVideoCodecType_H264,
+                                                 (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)attrs,
+                                                 NULL, receive_sample, NULL, &encoder->session);
+    if (status != noErr) return status;
+
+    int bitrate = MAX(600000, MIN(6000000, width*height*fps/6));
+    // Match MacVideoEncoder: low-latency rate control uses Constrained High with on-demand
+    // keyframes (no periodic 2 s IDR spikes). The fallback keeps a 2 s interval for encoders
+    // without low-latency rate control.
+    NSMutableDictionary *properties = [NSMutableDictionary dictionaryWithDictionary:@{
+        (__bridge NSString *)kVTCompressionPropertyKey_RealTime: @YES,
+        (__bridge NSString *)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
+        (__bridge NSString *)kVTCompressionPropertyKey_ExpectedFrameRate: @(fps),
+        (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @(bitrate),
+        (__bridge NSString *)kVTCompressionPropertyKey_ProfileLevel: (__bridge NSString *)(
+            lowLatency ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
+    }];
+    if (!lowLatency) {
+        properties[(__bridge NSString *)kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration] = @2;
+    }
+    status = VTSessionSetProperties(encoder->session, (__bridge CFDictionaryRef)properties);
+    if (status == noErr) {
+        (void)VTSessionSetProperty(encoder->session, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFTypeRef)@0);
+        status = VTCompressionSessionPrepareToEncodeFrames(encoder->session);
+    }
+    if (status != noErr) {
+        VTCompressionSessionInvalidate(encoder->session);
+        CFRelease(encoder->session);
+        encoder->session = NULL;
+    }
+    return status;
 }
 
 static OSStatus configure_encoder(OSVideoEncoder **current, int width, int height, int fps) {
@@ -237,33 +291,17 @@ static OSStatus configure_encoder(OSVideoEncoder **current, int width, int heigh
     encoder = calloc(1, sizeof(*encoder));
     if (!encoder) return memFullErr;
 
-    NSDictionary *spec = @{(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES};
-    NSDictionary *attrs = @{
-        (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-        (__bridge NSString *)kCVPixelBufferWidthKey: @(width),
-        (__bridge NSString *)kCVPixelBufferHeightKey: @(height),
-        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}
-    };
-    OSStatus status = VTCompressionSessionCreate(NULL, width, height, kCMVideoCodecType_H264,
-                                                 (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)attrs,
-                                                 NULL, receive_sample, NULL, &encoder->session);
-    if (status == noErr) {
-        status = VTPixelTransferSessionCreate(NULL, &encoder->transfer);
-    }
+    OSStatus status = VTPixelTransferSessionCreate(NULL, &encoder->transfer);
     if (status == noErr) {
         VTSessionSetProperty(encoder->transfer, kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Normal);
-        int bitrate = MAX(600000, MIN(6000000, width*height*fps/6));
-        NSDictionary *properties = @{
-            (__bridge NSString *)kVTCompressionPropertyKey_RealTime: @YES,
-            (__bridge NSString *)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
-            (__bridge NSString *)kVTCompressionPropertyKey_ExpectedFrameRate: @(fps),
-            (__bridge NSString *)kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: @2,
-            (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @(bitrate),
-            (__bridge NSString *)kVTCompressionPropertyKey_ProfileLevel: (__bridge NSString *)kVTProfileLevel_H264_High_AutoLevel
-        };
-        status = VTSessionSetProperties(encoder->session, (__bridge CFDictionaryRef)properties);
+        status = configure_encoder_mode(encoder, width, height, fps, 1);
+        if (status == noErr) {
+            encoder->lowLatency = 1;
+        } else {
+            encoder->lowLatency = 0;
+            status = configure_encoder_mode(encoder, width, height, fps, 0);
+        }
     }
-    if (status == noErr) status = VTCompressionSessionPrepareToEncodeFrames(encoder->session);
     if (status != noErr) {
         os_encoder_close(encoder);
         return status;
@@ -322,7 +360,7 @@ static OSStatus copy_h264_sample(CMSampleBufferRef sample, uint8_t **out, size_t
 
 static OSStatus encode_pixel_buffer(OSVideoEncoder *encoder, CVPixelBufferRef input,
                                     int width, int height, int fps, uint64_t pts, int force,
-                                    uint8_t **out, size_t *size, int *key) {
+                                    uint8_t **out, size_t *size, int *key, int *dropped) {
     VTCompressionSessionRef session = encoder->session;
     CVPixelBufferRef toEncode = input;
     CVPixelBufferRef pooled = NULL;
@@ -361,6 +399,7 @@ static OSStatus encode_pixel_buffer(OSVideoEncoder *encoder, CVPixelBufferRef in
     OSStatus waitStatus = VTCompressionSessionCompleteFrames(session, kCMTimeInvalid);
     if (status == noErr) status = waitStatus;
     if (status == noErr) status = result.status;
+    if (dropped) *dropped = result.dropped;
     if (result.sample) {
         if (status == noErr) status = copy_h264_sample(result.sample, out, size, key);
         CFRelease(result.sample);
@@ -368,13 +407,17 @@ static OSStatus encode_pixel_buffer(OSVideoEncoder *encoder, CVPixelBufferRef in
     return status;
 }
 
+int os_encoder_low_latency(OSVideoEncoder *encoder) {
+    return encoder ? encoder->lowLatency : 0;
+}
+
 int os_encode_surface(OSVideoEncoder **current, void *surface, int width, int height, int fps,
-                      uint64_t pts, int force, uint8_t **out, size_t *size, int *key) {
+                      uint64_t pts, int force, uint8_t **out, size_t *size, int *key, int *dropped) {
     @autoreleasepool {
         if (!surface) return paramErr;
         OSStatus status = configure_encoder(current, width, height, fps);
         if (status != noErr) return status;
-        return encode_pixel_buffer(*current, (CVPixelBufferRef)surface, width, height, fps, pts, force, out, size, key);
+        return encode_pixel_buffer(*current, (CVPixelBufferRef)surface, width, height, fps, pts, force, out, size, key, dropped);
     }
 }
 
@@ -383,7 +426,7 @@ static void wipe_pixel_buffer(void *releaseRefCon, const void *baseAddress) {
 }
 
 int os_encode(OSVideoEncoder **current, const uint8_t *rgba, int width, int height, int fps,
-              uint64_t pts, int force, uint8_t **out, size_t *size, int *key) {
+              uint64_t pts, int force, uint8_t **out, size_t *size, int *key, int *dropped) {
     @autoreleasepool {
         OSStatus status = configure_encoder(current, width, height, fps);
         if (status != noErr) return status;
@@ -409,7 +452,7 @@ int os_encode(OSVideoEncoder **current, const uint8_t *rgba, int width, int heig
             os_wipe_free(base, totalSize);
             return status;
         }
-        status = encode_pixel_buffer(*current, pixels, width, height, fps, pts, force, out, size, key);
+        status = encode_pixel_buffer(*current, pixels, width, height, fps, pts, force, out, size, key, dropped);
         CVPixelBufferRelease(pixels);
         return status;
     }

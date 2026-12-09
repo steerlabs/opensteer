@@ -13,11 +13,13 @@ import (
 )
 
 const (
-	socketMedia      byte = 1
-	socketACK        byte = 2
-	maxUnackedFrames      = 4
-	maxUnackedBytes       = 1024 * 1024
-	maxUnackedAge         = 500 * time.Millisecond
+	socketMedia byte = 1
+	socketACK   byte = 2
+	// Match defaultMediaCreditLimits: bytes (1 MiB) and age (500 ms) bound queueing latency,
+	// while a 60-frame cap avoids starving 60 fps uplinks from non-main-host Macs over WAN RTT.
+	maxUnackedFrames = 60
+	maxUnackedBytes  = 1024 * 1024
+	maxUnackedAge    = 500 * time.Millisecond
 )
 
 type pendingACK struct {
@@ -51,8 +53,10 @@ func (s *mediaSocket) credit(now time.Time) bool {
 }
 
 func (s *mediaSocket) reserve(sequence uint64, size int, now time.Time) error {
-	if size > maxEnvelope || size == 0 || s.totalBytes+size > maxUnackedBytes {
-		return errors.New("display media exceeds available credit")
+	// Pre-encode credit() bounds in-flight bytes; once an H.264 frame is encoded,
+	// send it intact (matching MediaCredit) rather than dropping it and tearing down the encoder.
+	if size > maxEnvelope || size == 0 {
+		return errors.New("display media exceeds envelope limit")
 	}
 	s.totalBytes += size
 	s.pending = append(s.pending, pendingACK{sequence, size, now})

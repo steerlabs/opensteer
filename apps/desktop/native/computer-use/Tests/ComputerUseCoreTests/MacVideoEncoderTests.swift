@@ -61,6 +61,33 @@ final class MacVideoEncoderTests: XCTestCase {
     XCTAssertTrue(MacVideoEncoder.retarget(session, .init(bitrate: 1_000_000, fps: 20)))
   }
 
+  func testConvertAvccToAnnexBInPlaceRewritesMultipleNalsAndRejectsMalformedInput() {
+    // Prefix (SPS/PPS already in Annex-B) followed by two AVCC NALs of length 3 and 2.
+    let prefix: [UInt8] = [0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x68, 0xee]
+    var data = Data(prefix + [0, 0, 0, 3, 0x65, 0x88, 0x84, 0, 0, 0, 2, 0x41, 0x9a])
+    XCTAssertTrue(MacWindowVideoProducer.convertAvccToAnnexBInPlace(&data, from: prefix.count))
+    XCTAssertEqual(
+      data,
+      Data(prefix + [0, 0, 0, 1, 0x65, 0x88, 0x84, 0, 0, 0, 1, 0x41, 0x9a]),
+    )
+
+    // Zero-length NAL is rejected.
+    var zeroLen = Data([0, 0, 0, 0])
+    XCTAssertFalse(MacWindowVideoProducer.convertAvccToAnnexBInPlace(&zeroLen))
+
+    // Truncated NAL length exceeding remaining bytes is rejected.
+    var truncated = Data([0, 0, 0, 5, 0x41, 0x42])
+    XCTAssertFalse(MacWindowVideoProducer.convertAvccToAnnexBInPlace(&truncated))
+
+    // Trailing unconsumed bytes (< 4) are rejected.
+    var trailing = Data([0, 0, 0, 1, 0x41, 0xff])
+    XCTAssertFalse(MacWindowVideoProducer.convertAvccToAnnexBInPlace(&trailing))
+
+    // Empty AVCC tail is rejected.
+    var emptyTail = Data(prefix)
+    XCTAssertFalse(MacWindowVideoProducer.convertAvccToAnnexBInPlace(&emptyTail, from: prefix.count))
+  }
+
   private func supportsLowLatencyConstrainedHigh() -> Bool {
     // Probe the required encoder and profile independently of the production hardware check.
     var created: VTCompressionSession?

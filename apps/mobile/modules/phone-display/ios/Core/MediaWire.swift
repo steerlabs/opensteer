@@ -497,7 +497,7 @@ public enum MediaWire {
         width: width,
         height: height
       )
-      let payload = data.subdata(in: (data.startIndex + MediaWireConstants.frameHeaderBytes)..<data.endIndex)
+      let payload = data[(data.startIndex + MediaWireConstants.frameHeaderBytes)..<data.endIndex]
       return .frame(header, payload)
 
     case .ack:
@@ -541,7 +541,7 @@ public enum MediaWire {
         height: height,
         payloadLength: payloadLength
       )
-      let payload = data.subdata(in: (data.startIndex + MediaWireConstants.posterHeaderBytes)..<data.endIndex)
+      let payload = data[(data.startIndex + MediaWireConstants.posterHeaderBytes)..<data.endIndex]
       return .poster(header, payload)
 
     case .open, .config, .state, .subscribe, .unsubscribe, .close:

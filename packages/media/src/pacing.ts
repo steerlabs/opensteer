@@ -42,6 +42,8 @@ interface OutstandingFrame {
   readonly key: boolean;
   readonly bytes: number;
   readonly sentAtMs: number;
+  /** Earliest time this frame can finish/begin leaving the wire behind a deliverable keyframe. */
+  readonly departAtMs: number;
 }
 
 interface DiscardedFrame {
@@ -67,6 +69,7 @@ export class ViewerStreamPacer {
   #discarded: DiscardedFrame[] = [];
   #bytesInFlight = 0;
   #keyBytesInFlight = 0;
+  #keyWireFreeAtMs = -Infinity;
   #waitingForKey = true;
   #stuckSinceMs: number | null = null;
   #keyframeRequestedAtMs = -Infinity;
@@ -129,6 +132,7 @@ export class ViewerStreamPacer {
       this.#discarded = this.#discarded.filter((d) => d.epoch >= epoch);
     }
     if (removed) {
+      this.#keyWireFreeAtMs = -Infinity;
       this.#link.forgetStream(this.#stream);
     }
   }
@@ -140,7 +144,7 @@ export class ViewerStreamPacer {
 
   withinCreditAge(nowMs: number): boolean {
     const oldest = this.#outstanding.values().next().value;
-    return !oldest || nowMs - oldest.sentAtMs <= this.#creditAgeBudgetMs(nowMs);
+    return !oldest || nowMs - oldest.departAtMs <= this.#creditAgeBudgetMs(nowMs);
   }
 
   /**
@@ -160,12 +164,31 @@ export class ViewerStreamPacer {
     this.#waitingForKey = false;
     this.#keyframePending = false;
     this.#stuckSinceMs = null;
+    const budgetMs = this.#creditAgeBudgetMs(nowMs);
+    const bandwidth = this.#link.bandwidthBytesPerMs();
+    let departAtMs = nowMs;
+    if (frame.key) {
+      if (
+        bandwidth !== null &&
+        bandwidth > 0 &&
+        this.#keyBytesInFlight + frame.bytes <= bandwidth * budgetMs
+      ) {
+        departAtMs = Math.min(
+          nowMs + budgetMs,
+          Math.max(nowMs, this.#keyWireFreeAtMs) + Math.ceil(frame.bytes / bandwidth),
+        );
+        this.#keyWireFreeAtMs = departAtMs;
+      }
+    } else if (this.#keyWireFreeAtMs > nowMs) {
+      departAtMs = this.#keyWireFreeAtMs;
+    }
     this.#outstanding.set(frameKey(frame.epoch, frame.sequence), {
       epoch: frame.epoch,
       sequence: frame.sequence,
       key: frame.key,
       bytes: frame.bytes,
       sentAtMs: nowMs,
+      departAtMs,
     });
     this.#bytesInFlight += frame.bytes;
     if (frame.key) this.#keyBytesInFlight += frame.bytes;
@@ -195,6 +218,7 @@ export class ViewerStreamPacer {
     this.#link.forgetStream(this.#stream);
     this.#bytesInFlight = 0;
     this.#keyBytesInFlight = 0;
+    this.#keyWireFreeAtMs = -Infinity;
     this.#waitingForKey = true;
     return { accepted: true, overflowed: false };
   }
@@ -255,7 +279,7 @@ export class ViewerStreamPacer {
     if (!oldest) return true;
     if (this.#outstanding.size >= this.#limits.maxOutstandingFrames) return false;
     const budgetMs = this.#creditAgeBudgetMs(nowMs);
-    if (nowMs - oldest.sentAtMs > budgetMs) return false;
+    if (nowMs - oldest.departAtMs > budgetMs) return false;
     const creditBytes = this.#link.creditBytes(nowMs, this.#limits.maxCreditBytes);
     const bandwidth = this.#link.bandwidthBytesPerMs();
     const charged =
@@ -267,6 +291,9 @@ export class ViewerStreamPacer {
 
   #release(entry: OutstandingFrame): void {
     this.#bytesInFlight = Math.max(0, this.#bytesInFlight - entry.bytes);
-    if (entry.key) this.#keyBytesInFlight = Math.max(0, this.#keyBytesInFlight - entry.bytes);
+    if (entry.key) {
+      this.#keyBytesInFlight = Math.max(0, this.#keyBytesInFlight - entry.bytes);
+      if (this.#keyBytesInFlight === 0) this.#keyWireFreeAtMs = -Infinity;
+    }
   }
 }

@@ -16,6 +16,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -40,15 +41,22 @@ class PhoneMediaSurfaceView(
 ) : ExpoView(context, appContext), TextureView.SurfaceTextureListener {
   val onMediaState by EventDispatcher()
 
+  private val roundedOutlineProvider = object : ViewOutlineProvider() {
+    override fun getOutline(view: View, outline: Outline) {
+      outline.setRoundRect(0, 0, view.width, view.height, stillRadiusPx)
+    }
+  }
   private val textureView = TextureView(context).apply {
     isOpaque = false
     visibility = View.VISIBLE
     alpha = 0.01f
+    outlineProvider = roundedOutlineProvider
     surfaceTextureListener = this@PhoneMediaSurfaceView
   }
   private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
   private val clipPath = Path()
-  private val decodeThread = HandlerThread("opensteer-media-surface").apply { start() }
+  private val decodeThread =
+    HandlerThread("opensteer-media-surface", Process.THREAD_PRIORITY_FOREGROUND).apply { start() }
   private val worker = Handler(decodeThread.looper)
 
   private var endpointUrl: String = ""
@@ -87,6 +95,8 @@ class PhoneMediaSurfaceView(
   private var stillBitmap: Bitmap? = null
   private var stillRect = RectF()
   private var stillRadiusPx = 0f
+  private var laidOutRadiusPx = -1f
+  private var laidOutAlpha = -1f
   private var published: Map<String, Any>? = null
 
   private data class QueuedFrameMeta(
@@ -112,6 +122,10 @@ class PhoneMediaSurfaceView(
   private var nextDecodePtsUs: Long = 0L
   private var drainAttempts: Int = 0
   private var drainRunnable: Runnable? = null
+  private val outputBufferInfo = MediaCodec.BufferInfo()
+  private var workerPresentedGen: Long = -1L
+  private var workerPresentedFence: Long = -1L
+  private var workerPresentedConfig: MediaConfigBody? = null
 
   @Volatile private var attached: Boolean = false
   @Volatile private var visible: Boolean = true
@@ -279,7 +293,9 @@ class PhoneMediaSurfaceView(
     hasFrame = false
     showingVideo = false
     clearStillBitmap()
-    textureView.alpha = if (surface == null) 0.01f else 0f
+    val nextAlpha = if (surface == null) 0.01f else 0f
+    textureView.alpha = nextAlpha
+    laidOutAlpha = nextAlpha
     invalidate()
   }
 
@@ -359,6 +375,7 @@ class PhoneMediaSurfaceView(
   }
 
   private fun handleJpegOnWorker(gen: Long, fence: Long, header: MediaFrameHeader, payload: ByteArray) {
+    workerPresentedGen = -1L
     val frameConfig = workerConfig?.takeIf { it.epoch == header.epoch }
     val bmp = BitmapFactory.decodeByteArray(payload, 0, payload.size)
     if (bmp == null || bmp.width != header.width || bmp.height != header.height) {
@@ -373,7 +390,11 @@ class PhoneMediaSurfaceView(
         return@post
       }
       token?.decoded(header)
-      textureView.alpha = if (surface == null) 0.01f else 0f
+      val nextAlpha = if (surface == null) 0.01f else 0f
+      if (laidOutAlpha != nextAlpha) {
+        textureView.alpha = nextAlpha
+        laidOutAlpha = nextAlpha
+      }
       clearStillBitmap()
       stillBitmap = bmp
       showFrame(frameConfig, video = false)
@@ -391,6 +412,15 @@ class PhoneMediaSurfaceView(
 
   /** A decoded frame is on screen, on the `TextureView` or (JPEG) as the still bitmap. */
   private fun showFrame(frameConfig: MediaConfigBody?, video: Boolean) {
+    if (
+      video &&
+      hasFrame &&
+      showingVideo &&
+      displayedConfig == frameConfig &&
+      stillBitmap == null
+    ) {
+      return
+    }
     hasFrame = true
     displayedConfig = frameConfig
     showingVideo = video
@@ -437,13 +467,13 @@ class PhoneMediaSurfaceView(
   }
 
   private fun drainCodecOutputsOnWorker(decoder: MediaCodec, initialTimeoutUs: Long) {
-    val info = MediaCodec.BufferInfo()
+    val info = outputBufferInfo
     var timeout = initialTimeoutUs
     var rendered: QueuedFrameMeta? = null
     while (true) {
       val outIndex = decoder.dequeueOutputBuffer(info, timeout)
-      timeout = 0L
       if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
+      timeout = 0L
       if (outIndex < 0) break
       val meta = queuedFrames.remove(info.presentationTimeUs)
       val shouldRender = visible && attached
@@ -470,12 +500,23 @@ class PhoneMediaSurfaceView(
     if (shown != null) {
       cancelPendingDrainOnWorker()
       if (!reportsPresentedFrames || shown.config?.displayWindow != true) presentVideo(shown)
-    } else if (pendingOutputs > 0 && !destroyed && codec === decoder && drainAttempts < MAX_DRAIN_ATTEMPTS) {
+    }
+    if (pendingOutputs > 0 && !destroyed && codec === decoder && drainAttempts < MAX_DRAIN_ATTEMPTS) {
       schedulePendingDrainOnWorker()
     }
   }
 
   private fun presentVideo(frame: QueuedFrameMeta) {
+    if (
+      frame.gen == workerPresentedGen &&
+      frame.fence == workerPresentedFence &&
+      frame.config == workerPresentedConfig
+    ) {
+      return
+    }
+    workerPresentedGen = frame.gen
+    workerPresentedFence = frame.fence
+    workerPresentedConfig = frame.config
     post {
       if (destroyed || subscriptionGen != frame.gen || pictureFence != frame.fence) return@post
       showFrame(frame.config, video = true)
@@ -534,6 +575,9 @@ class PhoneMediaSurfaceView(
 
   private fun releaseCodec() {
     cancelPendingDrainOnWorker()
+    workerPresentedGen = -1L
+    workerPresentedFence = -1L
+    workerPresentedConfig = null
     pendingOutputs = 0
     // Frames still inside the decoder never reach its output.
     for (meta in queuedFrames.values) releaseFrame(meta.gen, meta.header)
@@ -593,23 +637,39 @@ class PhoneMediaSurfaceView(
     stillRect.set(left, top, left + fittedW, top + fittedH)
     stillRadiusPx = if (left >= density && top >= density) (cornerRadiusDp * density).toFloat() else 0f
 
+    val leftInt = left.toInt()
+    val topInt = top.toInt()
+    val rightInt = ceil((left + fittedW).toDouble()).toInt().coerceAtLeast(leftInt + 1)
+    val bottomInt = ceil((top + fittedH).toDouble()).toInt().coerceAtLeast(topInt + 1)
+    val boundsChanged =
+      textureView.left != leftInt ||
+        textureView.top != topInt ||
+        textureView.right != rightInt ||
+        textureView.bottom != bottomInt
+    val radiusChanged = stillRadiusPx != laidOutRadiusPx
+
     // Always keep TextureView VISIBLE and laid out with non-zero bounds so Android creates
     // its SurfaceTexture before the first H.264 keyframe arrives.
-    textureView.visibility = View.VISIBLE
-    textureView.layout(
-      left.toInt(),
-      top.toInt(),
-      ceil((left + fittedW).toDouble()).toInt().coerceAtLeast(left.toInt() + 1),
-      ceil((top + fittedH).toDouble()).toInt().coerceAtLeast(top.toInt() + 1),
-    )
-    textureView.clipToOutline = stillRadiusPx > 0f
-    textureView.outlineProvider = object : ViewOutlineProvider() {
-      override fun getOutline(view: View, outline: Outline) {
-        outline.setRoundRect(0, 0, view.width, view.height, stillRadiusPx)
-      }
+    if (textureView.visibility != View.VISIBLE) textureView.visibility = View.VISIBLE
+    if (boundsChanged) {
+      textureView.layout(leftInt, topInt, rightInt, bottomInt)
     }
-    textureView.alpha = if (showingVideo) 1f else if (surface == null) 0.01f else 0f
-    invalidate()
+    if (radiusChanged || boundsChanged) {
+      val nextClip = stillRadiusPx > 0f
+      if (textureView.clipToOutline != nextClip) textureView.clipToOutline = nextClip
+      textureView.invalidateOutline()
+      laidOutRadiusPx = stillRadiusPx
+    }
+    val nextAlpha = if (showingVideo) 1f else if (surface == null) 0.01f else 0f
+    val alphaChanged = nextAlpha != laidOutAlpha
+    if (alphaChanged) {
+      textureView.alpha = nextAlpha
+      laidOutAlpha = nextAlpha
+    }
+    // `onDraw` only paints `stillBitmap` when not showing video; avoid per-frame invalidation.
+    if (!showingVideo || alphaChanged) {
+      invalidate()
+    }
   }
 
   /**

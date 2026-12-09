@@ -668,6 +668,8 @@ export class DesktopHostTransport extends HostTransport {
     let viewerToken: string | null = null;
     const diagnoseTarget = (data: string | Uint8Array) => {
       if (diagnostic.kind !== "browser" || typeof data !== "string") return;
+      // Fast prefilter for our own JSON.stringify'd stream.subscribe / stream.unsubscribe messages.
+      if (!data.includes('"stream.')) return;
       try {
         const message = BrowserClientMessageSchema.safeParse(JSON.parse(data));
         if (
@@ -1055,15 +1057,18 @@ export class DesktopHostTransport extends HostTransport {
         message: (data) => {
           if (closed || typeof data === "string") return;
           try {
-            // Copy WS buffer views into an exact-size Uint8Array so Electron structured
-            // cloning never duplicates Node/ws's pooled receive slab across MessagePort.
+            // Copy WS buffer views into an exact-size Uint8Array only when backed by a larger
+            // pooled slab so Electron structured cloning never duplicates an unused slab across
+            // MessagePort, while exact-sized Chromium net.WebSocket buffers pass without copying.
             const exact =
               data instanceof Uint8Array
-                ? (() => {
-                    const out = new Uint8Array(data.byteLength);
-                    out.set(data);
-                    return out;
-                  })()
+                ? data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
+                  ? data
+                  : (() => {
+                      const out = new Uint8Array(data.byteLength);
+                      out.set(data);
+                      return out;
+                    })()
                 : data;
             port.postMessage(exact);
           } catch {

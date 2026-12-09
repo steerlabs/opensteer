@@ -699,6 +699,9 @@ final class PhoneMediaSurfaceView: ExpoView {
 
   private func showVideoFrame(_ header: MediaFrameHeader, config: MediaConfigBody?) {
     token?.decoded(header)
+    if hasFrame && showingVideo && !showingStill && posterSize == nil && displayedConfig == config {
+      return
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     stillLayer.contents = nil
@@ -846,23 +849,23 @@ final class PhoneMediaSurfaceView: ExpoView {
       cornerRadius: cornerRadius
     )
     guard let rect = layout.rect(in: bounds.size) else {
-      displayLayer.isHidden = true
-      stillLayer.isHidden = true
+      if !displayLayer.isHidden { displayLayer.isHidden = true }
+      if !stillLayer.isHidden { stillLayer.isHidden = true }
       return
     }
     let rad = layout.radius(in: bounds.size)
     if showingVideo {
-      displayLayer.isHidden = false
-      displayLayer.frame = rect
-      displayLayer.cornerRadius = rad
-    } else {
+      if displayLayer.isHidden { displayLayer.isHidden = false }
+      if displayLayer.frame != rect { displayLayer.frame = rect }
+      if displayLayer.cornerRadius != rad { displayLayer.cornerRadius = rad }
+    } else if !displayLayer.isHidden {
       displayLayer.isHidden = true
     }
     if showingStill && !showingVideo {
-      stillLayer.isHidden = false
-      stillLayer.frame = rect
-      stillLayer.cornerRadius = rad
-    } else {
+      if stillLayer.isHidden { stillLayer.isHidden = false }
+      if stillLayer.frame != rect { stillLayer.frame = rect }
+      if stillLayer.cornerRadius != rad { stillLayer.cornerRadius = rad }
+    } else if !stillLayer.isHidden {
       stillLayer.isHidden = true
     }
   }

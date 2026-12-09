@@ -42,6 +42,8 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
   let generation = 0;
   let longPress: ReturnType<typeof setTimeout> | null = null;
   let stopFrame: (() => void) | null = null;
+  let stopWheelFrame: (() => void) | null = null;
+  let pendingWheel: { point: Point; dx: number; dy: number } | null = null;
   const schedule =
     options.schedule ??
     ((callback: () => void) => {
@@ -52,9 +54,29 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
     if (longPress !== null) clearTimeout(longPress);
     longPress = null;
   };
+  const discardWheel = () => {
+    stopWheelFrame?.();
+    stopWheelFrame = null;
+    pendingWheel = null;
+  };
+  const flushWheel = (): boolean => {
+    stopWheelFrame?.();
+    stopWheelFrame = null;
+    const queued = pendingWheel;
+    pendingWheel = null;
+    if (!queued) return true;
+    const ok = options.wheel(
+      queued.point,
+      Math.max(-100000, Math.min(100000, queued.dx)),
+      Math.max(-100000, Math.min(100000, queued.dy)),
+    );
+    if (!ok) cancel();
+    return ok;
+  };
   const cancel = () => {
     generation++;
     stopLongPress();
+    discardWheel();
     stopFrame?.();
     stopFrame = null;
     const previous = held;
@@ -171,16 +193,35 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       current.lastX = next.x;
       current.lastY = next.y;
       if (
-        !options.wheel(
-          current.point,
-          Math.max(-100000, Math.min(100000, dx)),
-          Math.max(-100000, Math.min(100000, dy)),
-        )
-      )
-        cancel();
+        pendingWheel &&
+        ((pendingWheel.dx !== 0 && dx !== 0 && Math.sign(pendingWheel.dx) !== Math.sign(dx)) ||
+          (pendingWheel.dy !== 0 && dy !== 0 && Math.sign(pendingWheel.dy) !== Math.sign(dy)))
+      ) {
+        if (!flushWheel()) return;
+      }
+      if (pendingWheel) {
+        pendingWheel.dx += dx;
+        pendingWheel.dy += dy;
+      } else {
+        pendingWheel = { point: current.point, dx, dy };
+        const epoch = generation;
+        stopWheelFrame = schedule(() => {
+          if (epoch !== generation) return;
+          if (!options.usable()) {
+            cancel();
+            return;
+          }
+          flushWheel();
+        });
+      }
     },
     release() {
       const current = held;
+      if (current?.mode === "scroll") {
+        if (!flushWheel()) return;
+      } else {
+        discardWheel();
+      }
       held = null;
       stopLongPress();
       options.contact(null);

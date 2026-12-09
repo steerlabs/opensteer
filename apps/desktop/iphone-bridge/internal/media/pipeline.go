@@ -907,6 +907,29 @@ func (p *Pipeline) tryEncode(now time.Time) time.Duration {
 	width, height := scaledDimensions(pic.width, pic.height, cfg.MaxLongSide, true)
 	encoded, err := p.encoder.encode(pic, width, height, cfg.MaxFPS, pts, forceKey)
 	pic.release()
+	if err == nil && encoded.dropped && !forceKey {
+		p.codecMu.Unlock()
+		p.mu.Lock()
+		pendingRefresh := false
+		var wait time.Duration
+		if p.epoch == epoch && !p.hidden && !p.demandPaused && !p.stopping && p.socket == sock &&
+			p.generation == generation {
+			// Do not advance lastEncodedAt on a rate-control drop so a static resting picture
+			// is retried after one frame interval instead of staying stale.
+			interval := time.Second / time.Duration(cfg.MaxFPS)
+			p.nextEncode = now.Add(interval)
+			pendingRefresh = p.keyframeSeq != keyframeSeq
+			if !pendingRefresh {
+				wait = interval
+			}
+		}
+		p.mu.Unlock()
+		if pendingRefresh {
+			p.signalEncode()
+			return 0
+		}
+		return wait
+	}
 	if err != nil || (forceKey && !encoded.key) {
 		clear(encoded.annexB)
 		p.encoder.close()
@@ -995,6 +1018,10 @@ func (p *Pipeline) acceptSockets(listener *net.UnixListener) {
 			_ = conn.Close()
 			continue
 		}
+		// macOS defaults AF_UNIX send buffers to 8 KiB; 256 KiB writes typical frames in
+		// one syscall without hiding excessive queue from the 1 MiB credit budget.
+		_ = conn.SetWriteBuffer(256 * 1024)
+		_ = conn.SetReadBuffer(64 * 1024)
 		socket := &mediaSocket{conn: conn}
 		p.socket = socket
 		p.forceKey = true

@@ -9,7 +9,8 @@
     "./wire": "./src/wire.ts",
     "./credit": "./src/credit.ts",
     "./rate": "./src/rate.ts",
-    "./pacing": "./src/pacing.ts"
+    "./pacing": "./src/pacing.ts",
+    "./h264-sps": "./src/h264-sps.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -93,9 +93,10 @@ func (p decodedPicture) materializeRGBA(width, height int) ([]byte, error) {
 }
 
 type encodedPicture struct {
-	annexB []byte
-	key    bool
-	codec  string
+	annexB  []byte
+	key     bool
+	dropped bool
+	codec   string
 }
 
 // Individual decoder and encoder instances can run concurrently. The pipeline

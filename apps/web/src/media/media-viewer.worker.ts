@@ -18,6 +18,7 @@ import {
   MediaCodec,
   MediaPosterMime,
   isKeyFrame,
+  normalizeH264ZeroReorder,
   type MediaConfigBody,
   type MediaFrameHeader,
   type MediaPosterHeader,
@@ -321,7 +322,11 @@ export class StreamCanvasDecoder {
     if (this.#closed || this.#picture === "frame" || this.#protected() || !this.#ctx) return;
     const mime = header.mime === MediaPosterMime.WEBP ? "image/webp" : "image/jpeg";
     const revision = this.#pictureRevision;
-    void createImageBitmap(new Blob([payload.slice()], { type: mime }))
+    const blobBytes =
+      payload.buffer instanceof ArrayBuffer
+        ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+        : payload.slice();
+    void createImageBitmap(new Blob([blobBytes], { type: mime }))
       .then((bitmap) => {
         if (this.#closed || this.#picture === "frame" || revision !== this.#pictureRevision) {
           bitmap.close();
@@ -364,10 +369,11 @@ export class StreamCanvasDecoder {
     this.#decodedMeta.set(timestamp, { header, config: this.#config });
     this.#queued.push(header);
     try {
+      const normalized = key ? normalizeH264ZeroReorder(payload) : payload;
       const chunkBytes =
-        payload.buffer instanceof ArrayBuffer
-          ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
-          : payload.slice();
+        normalized.buffer instanceof ArrayBuffer
+          ? new Uint8Array(normalized.buffer, normalized.byteOffset, normalized.byteLength)
+          : normalized.slice();
       decoder.decode(
         new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: chunkBytes }),
       );
@@ -463,6 +469,10 @@ export class StreamCanvasDecoder {
       ) {
         return;
       }
+      if (decoder.decodeQueueSize > 0) {
+        this.#scheduleSettleFlush(decoder);
+        return;
+      }
       // Static captures may stop before the decoder emits a held picture. Flush drains the
       // buffer and makes WebCodecs require a key chunk again as soon as it is called.
       this.#waitingForKey = true;
@@ -535,7 +545,11 @@ export class StreamCanvasDecoder {
     this.#pendingJpegs.add(header);
     const revision = this.#pictureRevision;
     const frameConfig = this.#config;
-    void createImageBitmap(new Blob([payload.slice()], { type: "image/jpeg" }))
+    const blobBytes =
+      payload.buffer instanceof ArrayBuffer
+        ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+        : payload.slice();
+    void createImageBitmap(new Blob([blobBytes], { type: "image/jpeg" }))
       .then((bitmap) => {
         try {
           if (revision !== this.#pictureRevision) return;

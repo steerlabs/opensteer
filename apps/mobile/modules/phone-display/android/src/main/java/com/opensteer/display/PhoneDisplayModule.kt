@@ -229,8 +229,8 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
     val info = MediaCodec.BufferInfo()
     while (true) {
       val index = decoder.dequeueOutputBuffer(info, timeout)
-      timeout = 0
       if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
+      timeout = 0
       if (index < 0) return
       val pictures = output[info.presentationTimeUs]
       val render = pictures?.pollFirst() == true && available && visible && attached

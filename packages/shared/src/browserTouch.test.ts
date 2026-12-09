@@ -190,4 +190,38 @@ describe("streamed finger input", () => {
     expect(cancelPointer).toHaveBeenCalledExactlyOnceWith("end");
     expect(onDragEnd).toHaveBeenCalledOnce();
   });
+  it("coalesces rapid same-direction scroll moves to one wheel per frame and flushes on reversal or release", () => {
+    const { gesture, start, wheel } = setup();
+    start();
+    // Three rapid 120 Hz touch moves inside a single 16 ms animation frame.
+    vi.advanceTimersByTime(4);
+    gesture.move({ point: "page", x: 50, y: 140 }); // dy = +20 (crosses 8 px slop)
+    vi.advanceTimersByTime(4);
+    gesture.move({ point: "page", x: 50, y: 130 }); // dy = +20
+    vi.advanceTimersByTime(4);
+    gesture.move({ point: "page", x: 50, y: 120 }); // dy = +20
+    expect(wheel).not.toHaveBeenCalled();
+
+    // Animation frame fires once with the summed delta (+60).
+    vi.advanceTimersByTime(8);
+    expect(wheel.mock.calls).toEqual([["page", 0, 60]]);
+
+    // Direction reversal flushes the queued downward scroll before queueing upward scroll.
+    vi.advanceTimersByTime(4);
+    gesture.move({ point: "page", x: 50, y: 115 }); // dy = +10
+    vi.advanceTimersByTime(4);
+    gesture.move({ point: "page", x: 50, y: 125 }); // dy = -20
+    expect(wheel.mock.calls).toEqual([
+      ["page", 0, 60],
+      ["page", 0, 10],
+    ]);
+
+    // Release synchronously flushes the pending upward scroll delta before fling.
+    gesture.release();
+    expect(wheel.mock.calls).toEqual([
+      ["page", 0, 60],
+      ["page", 0, 10],
+      ["page", 0, -20],
+    ]);
+  });
 });

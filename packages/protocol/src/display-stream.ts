@@ -572,12 +572,15 @@ function validatePayload(payload: Uint8Array): void {
   if (payload.byteLength < 1 || payload.byteLength > displayMaxFramePayloadBytes)
     throw new Error("Invalid display frame payload size.");
 }
+const displayUtf8Encoder = new TextEncoder();
+const displayUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
 function encodeEnvelope(
   header: DisplayViewerFrameHeader | DisplayMediaFrameHeader | MacVideoPosterHeader,
   payload: Uint8Array,
 ): Uint8Array {
   validatePayload(payload);
-  const bytes = new TextEncoder().encode(JSON.stringify(header));
+  const bytes = displayUtf8Encoder.encode(JSON.stringify(header));
   if (bytes.byteLength > displayMaxHeaderBytes)
     throw new Error("Invalid display frame header size.");
   const result = new Uint8Array(4 + bytes.byteLength + payload.byteLength);
@@ -604,9 +607,7 @@ function decodeEnvelope(value: Uint8Array): {
     throw new Error("Invalid display frame header size.");
   let header: unknown;
   try {
-    header = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(value.subarray(4, 4 + headerLength)),
-    );
+    header = JSON.parse(displayUtf8Decoder.decode(value.subarray(4, 4 + headerLength)));
   } catch (cause) {
     throw new Error("Invalid display frame JSON header.", { cause });
   }

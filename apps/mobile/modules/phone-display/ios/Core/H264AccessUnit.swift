@@ -12,25 +12,46 @@ struct H264AccessUnit {
   var sampleLength: Int { units.reduce(0) { $0 + 4 + $1.count } }
 
   init(_ bytes: UnsafeRawBufferPointer) {
-    var starts: [(code: Int, unit: Int)] = []
+    let count = bytes.count
+    var sps: Range<Int>?
+    var pps: Range<Int>?
+    var units: [Range<Int>] = []
+    var currentUnitStart: Int?
+
+    func emit(end: Int) {
+      guard let unitStart = currentUnitStart, unitStart < end else { return }
+      switch bytes[unitStart] & 31 {
+      case 7: if sps == nil { sps = unitStart..<end }
+      case 8: if pps == nil { pps = unitStart..<end }
+      default: units.append(unitStart..<end)
+      }
+    }
+
     var i = 0
-    while i + 2 < bytes.count {
+    while i + 2 < count {
+      let b2 = bytes[i + 2]
+      if b2 > 1 {
+        // Neither 00 00 01 nor 00 00 00 01 can begin at i, i + 1, or i + 2 when bytes[i + 2] > 1.
+        i += 3
+        continue
+      }
       if bytes[i] == 0 && bytes[i + 1] == 0 {
-        if bytes[i + 2] == 1 { starts.append((i, i + 3)); i += 3; continue }
-        if i + 3 < bytes.count && bytes[i + 2] == 0 && bytes[i + 3] == 1 { starts.append((i, i + 4)); i += 4; continue }
+        if b2 == 1 {
+          emit(end: i)
+          i += 3
+          currentUnitStart = i
+          continue
+        }
+        if b2 == 0 && i + 3 < count && bytes[i + 3] == 1 {
+          emit(end: i)
+          i += 4
+          currentUnitStart = i
+          continue
+        }
       }
       i += 1
     }
-    var sps: Range<Int>?, pps: Range<Int>?, units: [Range<Int>] = []
-    for (index, start) in starts.enumerated() {
-      let end = index + 1 < starts.count ? starts[index + 1].code : bytes.count
-      guard start.unit < end else { continue }
-      switch bytes[start.unit] & 31 {
-      case 7: if sps == nil { sps = start.unit..<end }
-      case 8: if pps == nil { pps = start.unit..<end }
-      default: units.append(start.unit..<end)
-      }
-    }
+    emit(end: count)
     self.sps = sps
     self.pps = pps
     self.units = units
