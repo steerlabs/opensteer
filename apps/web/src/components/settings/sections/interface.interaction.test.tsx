@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { ThreadIdSchema } from "@opensteer/core";
-import type { UiBuild, UiState } from "@opensteer/protocol";
+import { uiSafeModeCookie, type UiBuild, type UiState } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -15,14 +15,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  */
 
 const dispatch = vi.fn(async () => ({ type: "ui.update" }));
+const hostClient = { dispatch };
 const reload = vi.fn();
 let state: UiState;
-vi.mock("../../app-shell.js", () => ({ useShell: () => ({ hostClient: { dispatch } }) }));
+vi.mock("../../app-shell.js", () => ({ useShell: () => ({ hostClient }) }));
 vi.mock("../use-settings-read.js", () => ({
   useSettingsRead: () => ({ data: state, error: null, reload }),
 }));
 
-const { InterfaceGroup } = await import("./interface.js");
+const { InterfaceGroup, WebInterfaceRefresh } = await import("./interface.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -102,5 +103,87 @@ describe("Settings → Interface on the web", () => {
       (anchor) => anchor.textContent === "Update task",
     );
     expect(link?.getAttribute("href")).toBe(`/tasks/${taskId}`);
+  });
+});
+
+describe("WebInterfaceRefresh automatic browser refresh", () => {
+  const otherBuild: UiBuild = { ...build, buildId: "c".repeat(64) };
+
+  async function mountRefresh(web: UiState["platforms"]["web"], onReload: () => void) {
+    state = {
+      sourceRevision: null,
+      hostApiVersion: 78,
+      platforms: { web, mobile: { active: null, builds: [] } },
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const update = async (nextWeb: UiState["platforms"]["web"]) => {
+      state = {
+        sourceRevision: null,
+        hostApiVersion: 78,
+        platforms: { web: nextWeb, mobile: { active: null, builds: [] } },
+      };
+      await act(async () =>
+        root.render(
+          <MemoryRouter>
+            <WebInterfaceRefresh onReload={onReload} />
+          </MemoryRouter>,
+        ),
+      );
+    };
+    await update(web);
+    return { update };
+  }
+
+  it("reloads immediately when the Home's served web build changes, and stays put on unrelated reads", async () => {
+    const onReload = vi.fn();
+    const { update } = await mountRefresh({ active: null, builds: [] }, onReload);
+    expect(onReload).not.toHaveBeenCalled();
+
+    // Unrelated settings refresh with the same served build (standard) does not reload.
+    await update({ active: null, builds: [] });
+    expect(onReload).not.toHaveBeenCalled();
+
+    // Publishing and activating a compatible build reloads immediately.
+    await update({ active: build, builds: [build] });
+    expect(onReload).toHaveBeenCalledOnce();
+  });
+
+  it("reloads when switching between two published builds or reverting to standard", async () => {
+    const onReloadSwitch = vi.fn();
+    const switchNotice = await mountRefresh({ active: build, builds: [build] }, onReloadSwitch);
+    expect(onReloadSwitch).not.toHaveBeenCalled();
+    await switchNotice.update({ active: otherBuild, builds: [otherBuild, build] });
+    expect(onReloadSwitch).toHaveBeenCalledOnce();
+
+    const onReloadRevert = vi.fn();
+    const revertNotice = await mountRefresh({ active: build, builds: [build] }, onReloadRevert);
+    expect(onReloadRevert).not.toHaveBeenCalled();
+    await revertNotice.update({ active: null, builds: [build] });
+    expect(onReloadRevert).toHaveBeenCalledOnce();
+  });
+
+  it("does not reload when desktopBridge is present or in safe mode", async () => {
+    Object.assign(window, { opensteerDesktop: {} });
+    try {
+      const onReload = vi.fn();
+      const { update } = await mountRefresh({ active: null, builds: [] }, onReload);
+      await update({ active: build, builds: [build] });
+      expect(onReload).not.toHaveBeenCalled();
+    } finally {
+      delete (window as { opensteerDesktop?: unknown }).opensteerDesktop;
+    }
+
+    document.cookie = `${uiSafeModeCookie}=1`;
+    try {
+      const onReload = vi.fn();
+      const { update } = await mountRefresh({ active: null, builds: [] }, onReload);
+      await update({ active: build, builds: [build] });
+      expect(onReload).not.toHaveBeenCalled();
+    } finally {
+      document.cookie = `${uiSafeModeCookie}=; max-age=0`;
+    }
   });
 });
