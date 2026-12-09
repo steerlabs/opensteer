@@ -24,8 +24,9 @@ changes to the Home still go through the command door (`apps/host/src/commands/d
    its own); the interface on each device calls them as the person and draws them. An interface
    change is done when web and mobile are both published.
 5. **The UI is the person's hands.** It holds the person's session, so publishing one needs
-   authority equal to the person's on the Home. It never gets powers the Home does not have
-   (the Opensteer account, the desktop's device setup, passwords, data reset).
+   authority equal to the person's on the Home. On the desktop it is the app: it is given what
+   Opensteer's own UI is given there, including Settings, updates, the account and device
+   setup. That holds because every Home a desktop attaches is the person's own.
 6. **The UI gets outside data through plugins.** It is served with the Home's CSP
    (`connect-src 'self' ws: wss:`, `frame-src 'self' https: http://*.localhost:*`), which does not
    keep it from reaching other hosts over WebSockets, frames or navigation. Plugins are the way
@@ -187,14 +188,35 @@ Linux Home's Caddy), it forwards the UI to the Host so the same rule applies eve
 ### Desktop
 
 The desktop main process fetches the active compatible web build of the attached Home over its
-host transport, caches files by sha256, and loads it at its own origin (`app://home-ui`). The
-desktop bridge marks each method as **Home** (host transport, browser views, notifications,
-downloads, dictation, opening links, clipboard, folder pick) or **system** (account identity,
-deployment access, device setup and enrollment, passwords and passkeys, data reset, OS grants,
-USB and phones, Cloud Computer, updates, Tailscale). `assertAuthorizedRenderer` admits the custom
-origin for Home methods only. The stock UI stays one menu item away (View → Standard Opensteer),
-and the custom UI can open it at a path for system screens. Desktop panels (device ask, Full Disk
-Access, computer use) are always stock.
+host transport, caches files by sha256, and loads it at its own origin (`app://home-ui-<Home>`).
+That build is given the whole desktop bridge, as the stock UI is: the same source runs at either
+origin and never asks which it is, so Settings, this app's updates, the account, places, device
+setup, phones over USB and Passwords work in a published build as they do in the stock one. A
+build's Host traffic reaches only its own Home, it joins or removes this computer as a device
+only there, and it loses the bridge the moment it stops being the build served for the attached
+Home.
+
+What does not depend on the build:
+
+- **The way in.** While the selected Home is behind sign-in, a move, device setup or removal,
+  the window shows the stock UI (`homeUiSystemUiRequired`), so a build can never stand between
+  the person and their Home.
+- **The way back.** View → Standard Opensteer shows the stock UI for that Home on that computer,
+  and View → Reload Opensteer loads what is current. A build can offer the stock UI itself
+  (`openStandardUi`), which holds until the window attaches again.
+- **What the app itself guards.** Erasing another account's Opensteer from this Mac is planned
+  and carried out in main: it is possible only while this Mac holds another account's Opensteer,
+  a state in which the window shows the stock UI, and it asks for Touch ID where the Mac can
+  prompt (see [known limits](known-limits.md)).
+- **What no UI holds.** Saved logins and cards stay in the Passwords helper, which has its own
+  window; a UI opens it and reads its status, never a saved value. Desktop panels (device ask,
+  Full Disk Access, computer use) are always stock, and the page autofill panel's channels are
+  its own.
+
+This rests on one fact: every Home a desktop attaches is the person's own. The account lists
+only its own Homes, each proved by its own key; a place is never attached by address where an
+account service exists. A Home someone else runs would bring a build they published, so
+attaching one needs a decision first about whether its build is shown.
 
 ### Mobile
 

@@ -154,7 +154,7 @@ import {
   showDesktopHomeUiMenu,
   showDesktopUpdateMenuItem,
 } from "./app/application-menu.js";
-import { DesktopHomeUi, isHomeUiUrl } from "./home-ui/desktop-home-ui.js";
+import { DesktopHomeUi } from "./home-ui/desktop-home-ui.js";
 import { homeUiSystemUiRequired } from "./home-ui/home-ui-gate.js";
 import { HomeUiBuildCache } from "./home-ui/home-ui-cache.js";
 import { HomeUiPreferencesFile } from "./home-ui/home-ui-preferences.js";
@@ -551,7 +551,7 @@ async function runDesktop(
     timeoutMs: 3_000,
     stop: () => downloads.close(),
   });
-  const usbDevices = new DesktopUsbDeviceAccess();
+  const usbDevices = new DesktopUsbDeviceAccess(admitsHomeUi);
   const phoneAdb = new AgentPhoneAdbServer({ isGranted: (device) => usbDevices.isGranted(device) });
   const detachPhoneAdb = usbDevices.onRevoked((device) => phoneAdb.revoke(device));
   const appOriginPolicy = new DesktopAppOriginPolicy();
@@ -2507,15 +2507,9 @@ async function runDesktop(
         detachMcpAuthorization();
         detachMcpAuthorization = mcpAuthorizationLinks.attach((target) => {
           if (contents.isDestroyed()) return;
-          // Consent to an agent connection is Opensteer's own screen: the Home's own UI gives
-          // way, and the stock page receives the target when it has loaded.
-          if (isHomeUiUrl(contents.getURL())) {
-            void desktopHomeUi
-              .openStandard(undefined)
-              .catch((error: unknown) => reportNonFatal("desktop.home-ui.consent-failed", error));
-            return;
-          }
-          if (admittedDesktopUi(contents.getURL(), admitsHomeUi)?.kind === "stock")
+          // Whichever UI the window shows asks the person. One that is no longer the window's
+          // UI is passed over: the page that replaces it attaches when it has loaded.
+          if (admittedDesktopUi(contents.getURL(), admitsHomeUi) !== null)
             contents.send(desktopBridgeChannels.mcpAuthorization, target);
         });
       });

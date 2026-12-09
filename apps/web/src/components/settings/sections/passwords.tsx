@@ -33,7 +33,6 @@ import { useShell } from "../../app-shell.js";
 import { Icon, type IconName } from "../../icon.js";
 import { LoadingRows } from "../../loading-rows.js";
 import { useDesktopPasswordsStatus } from "../../use-desktop-passwords-status.js";
-import { desktopHomeUi, openStandardUi } from "../../../desktop/desktop-bridge.js";
 import { SettingsError, SettingsRow } from "../primitives.js";
 
 type PasswordsBridge = Pick<
@@ -52,29 +51,11 @@ export function PasswordsSection() {
     <>
       <h2 className="settings-group__title">Passwords</h2>
       {desktopBridge !== null ? (
-        desktopHomeUi ? (
-          <div className="card">
-            <SettingsRow
-              action={
-                <button
-                  className="btn btn--small btn--primary"
-                  onClick={() => void openStandardUi(desktopBridge).catch(() => undefined)}
-                  type="button"
-                >
-                  Open in Standard Opensteer
-                </button>
-              }
-              detail="Passwords on this Mac are managed in Standard Opensteer."
-              title={passwordsSettingsSubtitle}
-            />
-          </div>
-        ) : (
-          <PasswordsOnThisMac
-            bridge={desktopBridge}
-            client={hostClient}
-            waiting={snapshot.waitingRequests}
-          />
-        )
+        <PasswordsOnThisMac
+          bridge={desktopBridge}
+          client={hostClient}
+          waiting={snapshot.waitingRequests}
+        />
       ) : (
         <div className="card">
           <SettingsRow detail={passwordsElsewhere} title={passwordsSettingsSubtitle} />

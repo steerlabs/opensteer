@@ -7,7 +7,6 @@ import {
   desktopHomeUiOrigin,
   desktopHostStreamErrorRouteUrl,
   desktopPageOrigin,
-  isDesktopSystemUiRequired,
   isDesktopUiOrigin,
   parseDesktopHostRoute,
   parseDesktopHostStreamErrorRoute,
@@ -80,14 +79,4 @@ it("gives each Home's own UI an origin of its own", () => {
   expect(desktopHomeUiDeploymentId(desktopHomeUiOrigin(first))).toBe(first);
   expect(desktopHomeUiDeploymentId("app://opensteer")).toBeNull();
   expect(desktopHomeUiDeploymentId(`${desktopHomeUiOrigin(first)}/`)).toBeNull();
-});
-
-it("recognizes main's refusal of a system method to the Home's own UI", () => {
-  expect(
-    isDesktopSystemUiRequired(
-      new Error("Error invoking remote method 'x': Error: system-ui-required: …"),
-    ),
-  ).toBe(true);
-  expect(isDesktopSystemUiRequired(new Error("unreachable"))).toBe(false);
-  expect(isDesktopSystemUiRequired("system-ui-required")).toBe(false);
 });

@@ -62,12 +62,21 @@ export function isHomeUiUrl(url: string): boolean {
  * compatible web build that is fully on this computer and the person has not
  * chosen Opensteer's own UI; otherwise Opensteer's own (`app://opensteer`).
  *
+ * A Home's own UI is this app to the person at this computer: it is given the
+ * whole desktop bridge, as Opensteer's own UI is. That is sound only because
+ * every Home this app attaches is the person's own, so the build is one they or
+ * their own agents published. A place this app's account does not list is never
+ * attached by address where an account service exists (`connectPrivate`), and a
+ * route added by hand must prove the listed Home's own key (`DirectHostRouteService`).
+ * Attaching a Home someone else runs needs a decision here first: whether its
+ * build is shown at all.
+ *
  * A Home's own UI holds authority only while it is the build served for the
  * attached Home: the moment it stops being that, its origin reaches no Host,
  * bridge or file, and the window is replaced. Whenever a check finds a new
  * active compatible build (or finds none), it applies right away while keeping
- * the window's place and respecting View → Standard Opensteer and system
- * screens. A build that does not load, or does not start within
+ * the window's place and respecting View → Standard Opensteer and a blocking
+ * system state. A build that does not load, or does not start within
  * `bootTimeoutMs`, is not shown again this session, and anything that fails
  * leaves Opensteer's own UI.
  */
@@ -103,7 +112,7 @@ export class DesktopHomeUi {
     committedDocumentId: number | null;
     readonly timer: ReturnType<typeof setTimeout>;
   } | null = null;
-  /** Opensteer's own UI was opened for a system screen; holds until the next attachment. */
+  /** The Home's own UI asked for Opensteer's own; holds until the next attachment. */
   #standardForNow = false;
   /** Main requires Opensteer's own UI while a blocking system state (setup, sign-in, removal) holds. */
   #systemRequired = false;
@@ -382,7 +391,7 @@ export class DesktopHomeUi {
     this.#emit();
   }
 
-  /** Opensteer's own UI at `path`, for something the Home's UI may not do. */
+  /** Opensteer's own UI at `path`, when the Home's own UI asks for it. */
   async openStandard(pathname: string | undefined): Promise<void> {
     const generation = ++this.#loadGeneration;
     this.#standardForNow = true;

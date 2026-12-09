@@ -1,13 +1,12 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
   DesktopUpdateStateSchema,
-  isDesktopSystemUiRequired,
   type DesktopUpdateChannel,
   type DesktopUpdateMode,
   type DesktopUpdateState,
   type DesktopUpdatesBridge,
 } from "@opensteer/protocol/desktop";
-import { desktopBridge, desktopHomeUi } from "./desktop-bridge.js";
+import { desktopBridge } from "./desktop-bridge.js";
 import {
   opensteerDownloadUrl,
   type DesktopUpdateActivity,
@@ -22,7 +21,6 @@ let activity: DesktopUpdateActivity = emptyActivity;
 let activeBridge: DesktopUpdatesBridge | null = null;
 let unsubscribeBridge: (() => void) | null = null;
 let readInFlight = false;
-let readSystemUiBlocked = false;
 let inFlightOperation: {
   readonly action: DesktopUpdatePendingAction;
   readonly bridge: DesktopUpdatesBridge;
@@ -68,18 +66,16 @@ function detach(): void {
   unsubscribeBridge = null;
   activeBridge = null;
   readInFlight = false;
-  readSystemUiBlocked = false;
   inFlightOperation = null;
   checkedInBlockedEpisode = false;
 }
 
 function ensureStarted(explicitBridge?: DesktopUpdatesBridge | null): DesktopUpdatesBridge | null {
-  if (desktopHomeUi) return null;
   const bridge = explicitBridge !== undefined ? explicitBridge : (desktopBridge()?.updates ?? null);
   if (bridge === null) return null;
   if (bridge === activeBridge) {
     // If an earlier initial read failed before any push arrived, retry on demand.
-    if (activity.state === null && !readInFlight && !readSystemUiBlocked) {
+    if (activity.state === null && !readInFlight) {
       readInitial(bridge);
     }
     return bridge;
@@ -114,10 +110,7 @@ function readInitial(bridge: DesktopUpdatesBridge, hasChanged?: () => boolean): 
       (value) => {
         if (activeBridge === bridge && !hasChanged?.()) receive(value, bridge);
       },
-      (error: unknown) => {
-        if (activeBridge === bridge && isDesktopSystemUiRequired(error)) {
-          readSystemUiBlocked = true;
-        }
+      () => {
         // Leave state null and clear readInFlight so a later mount or click retries cleanly.
       },
     )

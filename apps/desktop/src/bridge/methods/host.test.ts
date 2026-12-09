@@ -34,7 +34,6 @@ describe("host bridge methods", () => {
         },
       },
       trackedHostSenders: new Set<number>(),
-      homeTierCalls: new WeakSet<IpcMainInvokeEvent>(),
     } as unknown as DesktopBridgeContext;
 
     const handler = handleOpenHostMediaPort(context);
@@ -45,11 +44,7 @@ describe("host bridge methods", () => {
       isDestroyed: () => false,
       postMessage: vi.fn(),
     });
-    const makeEvent = () => {
-      const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
-      context.homeTierCalls.add(event);
-      return event;
-    };
+    const makeEvent = () => ({ sender, senderFrame: frame }) as unknown as IpcMainInvokeEvent;
 
     // Omitting expectedDeploymentId still pins the media port to Home A.
     const result = await handler(makeEvent(), {
