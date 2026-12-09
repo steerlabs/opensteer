@@ -10,7 +10,7 @@ import { useCallback, useMemo, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { AppFrame, type AppTabFrame } from "../thread/app-frame.js";
 import { useAppUiActionHandler } from "../thread/app-ui-actions.js";
-import { ConversationLinksProvider } from "../thread/conversation-links.js";
+import { ConversationLinksContext } from "../thread/link-context.js";
 import { layoutPageTarget } from "../layout/layout-navigation.js";
 import { usePhoneInterface } from "../layout/phone-interface.js";
 import { color } from "../theme.js";
@@ -34,7 +34,8 @@ const deepest = 6;
  * A page at a path, opened from a row of the Home's phone layout: one of the interface's own
  * screens, or a plugin's page. A native screen with its own header and back swipe, and the page
  * inside the same sealed frame as any app. A screen may open another screen, a plugin's page at a
- * path, a task, or a link, and may close itself; anything else is the standard app handling.
+ * path, a task, or a link (in the system's browser), and may close itself; anything else is the
+ * standard app handling.
  */
 export function LayoutPageScreen({ route }: StaticScreenProps<LayoutPageParams>): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
@@ -91,7 +92,9 @@ function LayoutPage(props: LayoutPageParams & { readonly host: HostClient }): Re
   );
   return (
     <View style={styles.fill}>
-      <ConversationLinksProvider deploymentId={deploymentId} hostClient={host}>
+      {/* No conversation stands around a layout's page, whatever was on screen before it: a link
+          it opens goes to the system's browser, as a row's own link does. */}
+      <ConversationLinksContext.Provider value={null}>
         <AppFrame
           client={host}
           onUiAction={onUiAction}
@@ -100,7 +103,7 @@ function LayoutPage(props: LayoutPageParams & { readonly host: HostClient }): Re
           tab={tab}
           uiActionsEnabled={focused}
         />
-      </ConversationLinksProvider>
+      </ConversationLinksContext.Provider>
     </View>
   );
 }
