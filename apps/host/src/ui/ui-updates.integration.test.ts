@@ -12,11 +12,18 @@ import {
 } from "@opensteer/deployment-authority";
 import { uiBuildStampPath } from "@opensteer/protocol";
 import { sql } from "kysely";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
 import { UiBuildService } from "./ui-build-service.js";
-import { page, publish, withHome } from "./ui-builds.test-support.js";
+import {
+  activate,
+  page,
+  publish,
+  startHome,
+  withHome,
+  type StartedUiHome,
+} from "./ui-builds.test-support.js";
 import { uiUpdateCause, type UiRelease } from "./ui-updates.js";
 
 /**
@@ -49,12 +56,13 @@ async function ownerOf(host: PersonalRuntime) {
   ).ownerId;
 }
 
-function updates(host: PersonalRuntime) {
-  return host.host.store.database
+function updates(host: PersonalRuntime, buildId?: string) {
+  let query = host.host.store.database
     .selectFrom("uiUpdates")
     .select(["platform", "cause", "threadId"])
-    .orderBy("createdAt")
-    .execute();
+    .orderBy("createdAt");
+  if (buildId !== undefined) query = query.where("buildId", "=", buildId);
+  return query.execute();
 }
 
 /** Every task the Home started to update the web interface. */
@@ -70,13 +78,14 @@ async function updateTasks(host: PersonalRuntime) {
 }
 
 /** The task the Home started for this cause, once it has one. */
-function startedTask(host: PersonalRuntime, cause: UiUpdateCause | null) {
+function startedTask(host: PersonalRuntime, cause: UiUpdateCause | null, buildId?: string) {
   return host.observe(
     async () => {
       let query = host.host.store.database
         .selectFrom("uiUpdates")
         .select("threadId")
         .where("threadId", "is not", null);
+      if (buildId !== undefined) query = query.where("buildId", "=", buildId);
       query =
         cause === null
           ? query.where("cause", "is", null)
@@ -227,64 +236,88 @@ function activeBuild(host: PersonalRuntime) {
     .executeTakeFirst();
 }
 
-it("starts no update after an ordinary Home update, nor while the standard interface is active, and offers one", async () => {
-  const release = shipped();
-  await withHome(
-    async (host, home) => {
-      // A release with a new interface epoch, while the standard interface is active.
-      release.interfaceEpoch += 1;
-      await host.restartHost();
-      expect(await updates(host)).toEqual([]);
-      expect(await update(host)).toMatchObject({ ok: false, error: { code: "bad_request" } });
-      expect(await updateTasks(host)).toEqual([]);
+// One Home for the cases that neither mutate the release nor restart the Host: starting a Home,
+// its Runner and engine costs ~0.85 s wall (~0.3 CPU-s) per case, which non-restarting cases do
+// not need to spend again. Cases that change the release or restart the Host start their own.
+let shared: StartedUiHome;
+beforeAll(async () => {
+  shared = await startHome({ uiRelease: shipped(), engineArguments: engine });
+});
+afterAll(() => shared?.close());
 
-      // A custom interface, made from the Home's own source: nothing to offer.
-      await writeWeb(home, "mine", "Mine", release);
-      const mine = await publish(host, "mine");
-      const before = { ...release };
-      expect((await uiState(host)).web.active).toMatchObject({ compatible: true, behind: false });
+async function withSharedHome(run: (host: PersonalRuntime, home: string) => Promise<void>) {
+  await activate(shared.host, null);
+  await run(shared.host, shared.home);
+}
 
-      // An ordinary release: another source revision and a wire change, the same epoch.
-      release.sourceRevision = revision(2);
-      release.hostApiVersion += 1;
-      await host.restartHost();
-      expect(await updates(host)).toEqual([]);
-      expect(await updateTasks(host)).toEqual([]);
-      expect(await (await page(host)).text()).toContain("Mine");
-      // Settings offers the update: the build is served, made from an earlier source.
-      const web = (await uiState(host)).web;
-      expect(web.active).toMatchObject({ buildId: mine.buildId, compatible: true, behind: true });
-      expect(web.updateTaskId).toBeUndefined();
-      // An agent reads the same in its state.
-      const agent = await connectAgent(
-        { origin: host.hostOrigin, ownerId: await ownerOf(host), store: host.host.store },
-        { scope: "everything" },
-      );
-      try {
-        const state = await agent.call("opensteer_state", { area: "ui" });
-        expect(state.structuredContent, JSON.stringify(state)).toMatchObject({
-          area: "ui",
-          view: {
-            sourceRevision: revision(2),
-            hostApiVersion: release.hostApiVersion,
-            platforms: { web: { active: { buildId: mine.buildId, behind: true } } },
-          },
-        });
-      } finally {
-        await agent.close();
-      }
+describe("starts no update after an ordinary Home update, nor while the standard interface is active, and offers one", () => {
+  it("starts no update while the standard interface is active", async () => {
+    const release = shipped();
+    await withHome(
+      async (host) => {
+        // A release with a new interface epoch, while the standard interface is active.
+        release.interfaceEpoch += 1;
+        await host.restartHost();
+        expect(await updates(host)).toEqual([]);
+        expect(await update(host)).toMatchObject({ ok: false, error: { code: "bad_request" } });
+        expect(await updateTasks(host)).toEqual([]);
+      },
+      { uiRelease: release, engineArguments: engine },
+    );
+  });
 
-      // A build from that earlier source, published after the Home moved on, is behind as well;
-      // one that does not say what it was made from is refused.
-      await writeWeb(home, "older", "Older", before);
-      expect(await publish(host, "older")).toMatchObject({ compatible: true, behind: true });
-      await writeWeb(home, "unstamped", "Unstamped", null);
-      await expect(publish(host, "unstamped", false)).rejects.toThrow(
-        /opensteer-interface\.json at its root: build it with the repository's own build/u,
-      );
-    },
-    { uiRelease: release, engineArguments: engine },
-  );
+  it("starts no update after an ordinary Home update, and offers one", async () => {
+    const release = shipped();
+    await withHome(
+      async (host, home) => {
+        // A custom interface, made from the Home's own source: nothing to offer.
+        await writeWeb(home, "mine", "Mine", release);
+        const mine = await publish(host, "mine");
+        const before = { ...release };
+        expect((await uiState(host)).web.active).toMatchObject({ compatible: true, behind: false });
+
+        // An ordinary release: another source revision and a wire change, the same epoch.
+        release.sourceRevision = revision(2);
+        release.hostApiVersion += 1;
+        await host.restartHost();
+        expect(await updates(host)).toEqual([]);
+        expect(await updateTasks(host)).toEqual([]);
+        expect(await (await page(host)).text()).toContain("Mine");
+        // Settings offers the update: the build is served, made from an earlier source.
+        const web = (await uiState(host)).web;
+        expect(web.active).toMatchObject({ buildId: mine.buildId, compatible: true, behind: true });
+        expect(web.updateTaskId).toBeUndefined();
+        // An agent reads the same in its state.
+        const agent = await connectAgent(
+          { origin: host.hostOrigin, ownerId: await ownerOf(host), store: host.host.store },
+          { scope: "everything" },
+        );
+        try {
+          const state = await agent.call("opensteer_state", { area: "ui" });
+          expect(state.structuredContent, JSON.stringify(state)).toMatchObject({
+            area: "ui",
+            view: {
+              sourceRevision: revision(2),
+              hostApiVersion: release.hostApiVersion,
+              platforms: { web: { active: { buildId: mine.buildId, behind: true } } },
+            },
+          });
+        } finally {
+          await agent.close();
+        }
+
+        // A build from that earlier source, published after the Home moved on, is behind as well;
+        // one that does not say what it was made from is refused.
+        await writeWeb(home, "older", "Older", before);
+        expect(await publish(host, "older")).toMatchObject({ compatible: true, behind: true });
+        await writeWeb(home, "unstamped", "Unstamped", null);
+        await expect(publish(host, "unstamped", false)).rejects.toThrow(
+          /opensteer-interface\.json at its root: build it with the repository's own build/u,
+        );
+      },
+      { uiRelease: release, engineArguments: engine },
+    );
+  });
 });
 
 describe("starts one update task when the interface epoch moves past the active build, and never again for that cause", () => {
@@ -431,79 +464,99 @@ describe("starts one update task when the interface epoch moves past the active 
   });
 });
 
-it("starts an update when the Host API minimum rises past the active build, and a new one for each new cause", async () => {
-  const release = shipped();
-  await withHome(
-    async (host, home) => {
-      await writeWeb(home, "mine", "Mine");
-      await publish(host, "mine");
-      // The oldest Host API a Home accepts rises.
-      release.hostApiVersion += 1;
-      release.minimumHostApiVersion = release.hostApiVersion;
-      await host.restartHost();
-      const first = await startedTask(host, {
-        kind: "minimum",
-        minimumHostApiVersion: release.minimumHostApiVersion,
-      });
-      expect((await firstTurn(host, first)).turn.status).toBe("completed");
-      // The same dist published again is still made for the older Host API.
-      const again = await say(
-        host,
-        first,
-        toolCall("opensteer_command", {
-          command: { type: "ui.publish", platform: "web", path: "mine" },
-        }),
-      );
-      expect(again.assistantText).toContain(`Opensteer API ${hostApiVersion}, which`);
+describe("starts an update when the Host API minimum rises past the active build, and a new one for each new cause", () => {
+  it("starts an update task when the Host API minimum rises and refuses republishing the outdated build", async () => {
+    const release = shipped();
+    await withHome(
+      async (host, home) => {
+        await writeWeb(home, "mine", "Mine");
+        await publish(host, "mine");
+        // The oldest Host API a Home accepts rises.
+        release.hostApiVersion += 1;
+        release.minimumHostApiVersion = release.hostApiVersion;
+        await host.restartHost();
+        const first = await startedTask(host, {
+          kind: "minimum",
+          minimumHostApiVersion: release.minimumHostApiVersion,
+        });
+        expect((await firstTurn(host, first)).turn.status).toBe("completed");
+        // The same dist published again is still made for the older Host API.
+        const again = await say(
+          host,
+          first,
+          toolCall("opensteer_command", {
+            command: { type: "ui.publish", platform: "web", path: "mine" },
+          }),
+        );
+        expect(again.assistantText).toContain(`Opensteer API ${hostApiVersion}, which`);
+      },
+      { uiRelease: release, engineArguments: engine },
+    );
+  });
 
-      // A later release raises it again before the build was updated: a new cause, a new task.
-      release.hostApiVersion += 1;
-      release.minimumHostApiVersion = release.hostApiVersion;
-      await host.restartHost();
-      const second = await startedTask(host, {
-        kind: "minimum",
-        minimumHostApiVersion: release.minimumHostApiVersion,
-      });
-      expect(second).not.toBe(first);
-      expect(await updateTasks(host)).toEqual([first, second]);
-      expect((await uiState(host)).web.updateTaskId).toBe(second);
-    },
-    { uiRelease: release, engineArguments: engine },
-  );
+  it("starts a new update task when a later release raises the Host API minimum again", async () => {
+    const release = shipped();
+    await withHome(
+      async (host, home) => {
+        await writeWeb(home, "mine", "Mine");
+        await publish(host, "mine");
+        // The oldest Host API a Home accepts rises.
+        release.hostApiVersion += 1;
+        release.minimumHostApiVersion = release.hostApiVersion;
+        await host.restartHost();
+        const first = await startedTask(host, {
+          kind: "minimum",
+          minimumHostApiVersion: release.minimumHostApiVersion,
+        });
+
+        // A later release raises it again before the build was updated: a new cause, a new task.
+        release.hostApiVersion += 1;
+        release.minimumHostApiVersion = release.hostApiVersion;
+        await host.restartHost();
+        const second = await startedTask(host, {
+          kind: "minimum",
+          minimumHostApiVersion: release.minimumHostApiVersion,
+        });
+        expect(second).not.toBe(first);
+        expect(await updateTasks(host)).toEqual([first, second]);
+        expect((await uiState(host)).web.updateTaskId).toBe(second);
+      },
+      { uiRelease: release, engineArguments: engine },
+    );
+  });
 });
 
 it("starts the same update task from Settings and through the command door", async () => {
-  await withHome(
-    async (host, home) => {
-      const database = () => host.host.store.database;
-      const ownerId = await ownerOf(host);
-      await writeWeb(home, "mine", "Mine");
-      const mine = await publish(host, "mine");
-      const agentOf = (
-        grant: Parameters<typeof connectAgent>[1],
-        accessMode?: Parameters<typeof connectAgent>[2],
-      ) =>
-        connectAgent(
-          { origin: host.hostOrigin, ownerId, store: host.host.store },
-          grant,
-          accessMode,
-        );
-      const ledger = async () =>
-        (
-          await database()
-            .selectFrom("commands")
-            .select("id")
-            .where("type", "=", "ui.update")
-            .execute()
-        ).length;
+  await withSharedHome(async (host, home) => {
+    const database = () => host.host.store.database;
+    const ownerId = await ownerOf(host);
+    await writeWeb(home, "door-mine", "Mine");
+    const mine = await publish(host, "door-mine");
+    const agentOf = (
+      grant: Parameters<typeof connectAgent>[1],
+      accessMode?: Parameters<typeof connectAgent>[2],
+    ) =>
+      connectAgent({ origin: host.hostOrigin, ownerId, store: host.host.store }, grant, accessMode);
+    const ledger = async () =>
+      (
+        await database()
+          .selectFrom("commands")
+          .select("id")
+          .where("type", "=", "ui.update")
+          .execute()
+      ).length;
+    const ledgerBefore = await ledger();
+    const tasksBefore = await updateTasks(host);
 
-      // The person's Update in Settings.
-      const started = unwrapRpcResult(await update(host));
-      if (started.type !== "ui.update") throw new Error("Expected an update receipt");
+    // The person's Update in Settings.
+    const started = unwrapRpcResult(await update(host));
+    if (started.type !== "ui.update") throw new Error("Expected an update receipt");
+    let nextTaskId: ThreadId | undefined;
+    try {
       expect(started.platform).toBe("web");
-      expect(await startedTask(host, null)).toBe(started.taskId);
+      expect(await startedTask(host, null, mine.buildId)).toBe(started.taskId);
       expect((await firstTurn(host, started.taskId)).turn.status).toBe("completed");
-      expect(await ledger()).toBe(1);
+      expect((await ledger()) - ledgerBefore).toBe(1);
 
       // The person's own Run, at Full access, is admitted at once; its task is the one at work.
       const fromRun = await say(
@@ -512,8 +565,8 @@ it("starts the same update task from Settings and through the command door", asy
         toolCall("opensteer_command", { command: { type: "ui.update", platform: "web" } }),
       );
       expect(fromRun.assistantText).not.toContain("failed");
-      expect(await ledger()).toBe(2);
-      expect(await updateTasks(host)).toEqual([started.taskId]);
+      expect((await ledger()) - ledgerBefore).toBe(2);
+      expect(await updateTasks(host)).toEqual([...tasksBefore, started.taskId]);
 
       // While it is at work, the person's Update again is answered with the same task.
       await send(host, started.taskId, "[[hold]]");
@@ -566,10 +619,10 @@ it("starts the same update task from Settings and through the command door", asy
           }),
         ),
       ).toMatchObject({ outcome: { status: "done", result: { type: "ui.update" } } });
-      expect(await updates(host)).toEqual([
+      expect(await updates(host, mine.buildId)).toEqual([
         { platform: "web", cause: null, threadId: started.taskId },
       ]);
-      expect(await updateTasks(host)).toEqual([started.taskId]);
+      expect(await updateTasks(host)).toEqual([...tasksBefore, started.taskId]);
       // Outside its grant, the interface does not exist.
       const selected = await agentOf({ scope: "selected", tasks: true, resources: [] });
       try {
@@ -596,15 +649,22 @@ it("starts the same update task from Settings and through the command door", asy
       );
       const next = unwrapRpcResult(await update(host));
       if (next.type !== "ui.update") throw new Error("Expected an update receipt");
+      nextTaskId = next.taskId;
       expect(next.taskId).not.toBe(started.taskId);
-      expect(await updateTasks(host)).toEqual([started.taskId, next.taskId]);
+      expect(await updateTasks(host)).toEqual([...tasksBefore, started.taskId, next.taskId]);
       expect((await uiState(host)).web).toMatchObject({
         active: { buildId: mine.buildId },
         updateTaskId: next.taskId,
       });
-    },
-    { engineArguments: engine },
-  );
+    } finally {
+      if (nextTaskId)
+        await host.api["commands.dispatch"]({
+          type: "thread.stop",
+          threadId: nextTaskId,
+          idempotencyKey: randomUUID(),
+        });
+    }
+  });
 });
 
 describe("keeps every connection behind the replaced build, so each Disconnect still reverts it", () => {
@@ -654,165 +714,151 @@ describe("keeps every connection behind the replaced build, so each Disconnect s
 
   it("keeps the agent that made the person's interface active behind each build, not the one that asked", async () => {
     const release = shipped();
-    await withHome(
-      async (host, home) => {
-        // The person's own interface, which an agent made active: that agent stands behind each
-        // build the update publishes, the second too. An agent that only asks for the update does
-        // not: the update is the Home's work.
-        await writeWeb(home, "again", "Again", release);
-        const again = await publish(host, "again", false);
-        const activator = await agentOf(host);
-        const asker = await agentOf(host);
-        let asked: ThreadId;
-        try {
-          const activated = await activator.call("opensteer_command", {
-            command: { type: "ui.activate", platform: "web", buildId: again.buildId },
-          });
-          expect(activated.structuredContent, JSON.stringify(activated)).toMatchObject({
-            status: "done",
-          });
-          const result = await asker.call("opensteer_command", {
-            command: { type: "ui.update", platform: "web" },
-          });
-          expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
-            status: "done",
-          });
-          asked = (result.structuredContent as { result: { taskId: ThreadId } }).result.taskId;
-        } finally {
-          await activator.close();
-          await asker.close();
-        }
-        expect((await firstTurn(host, asked)).turn.status).toBe("completed");
-        for (const folder of ["asked", "asked-again"]) {
-          await writeWeb(home, folder, folder, release);
-          expect((await publishFromTask(host, asked, folder)).assistantText).not.toContain(
-            "failed",
-          );
-          expect(await activeBuild(host)).toMatchObject({
-            publisherConnectionId: null,
-            activatorConnectionId: null,
-            carriedConnectionIds: [activator.id],
-          });
-        }
-        await disconnect(host, asker.id);
-        expect(await (await page(host)).text()).toContain("asked-again");
-        await disconnect(host, activator.id);
-        expect((await uiState(host)).web.active).toBeNull();
-      },
-      { uiRelease: release, engineArguments: engine },
-    );
+    await withSharedHome(async (host, home) => {
+      // The person's own interface, which an agent made active: that agent stands behind each
+      // build the update publishes, the second too. An agent that only asks for the update does
+      // not: the update is the Home's work.
+      await writeWeb(home, "again", "Again", release);
+      const again = await publish(host, "again", false);
+      const activator = await agentOf(host);
+      const asker = await agentOf(host);
+      let asked: ThreadId;
+      try {
+        const activated = await activator.call("opensteer_command", {
+          command: { type: "ui.activate", platform: "web", buildId: again.buildId },
+        });
+        expect(activated.structuredContent, JSON.stringify(activated)).toMatchObject({
+          status: "done",
+        });
+        const result = await asker.call("opensteer_command", {
+          command: { type: "ui.update", platform: "web" },
+        });
+        expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
+          status: "done",
+        });
+        asked = (result.structuredContent as { result: { taskId: ThreadId } }).result.taskId;
+      } finally {
+        await activator.close();
+        await asker.close();
+      }
+      expect((await firstTurn(host, asked)).turn.status).toBe("completed");
+      for (const folder of ["asked", "asked-again"]) {
+        await writeWeb(home, folder, folder, release);
+        expect((await publishFromTask(host, asked, folder)).assistantText).not.toContain("failed");
+        expect(await activeBuild(host)).toMatchObject({
+          publisherConnectionId: null,
+          activatorConnectionId: null,
+          carriedConnectionIds: [activator.id],
+        });
+      }
+      await disconnect(host, asker.id);
+      expect(await (await page(host)).text()).toContain("asked-again");
+      await disconnect(host, activator.id);
+      expect((await uiState(host)).web.active).toBeNull();
+    });
   });
 
   it("publishes nothing for an update of an interface whose agent was disconnected", async () => {
     const release = shipped();
-    await withHome(
-      async (host, home) => {
-        const third = await publishAs(host, home, "third", "Third", release);
-        const started = unwrapRpcResult(await update(host));
-        if (started.type !== "ui.update") throw new Error("Expected an update receipt");
-        expect((await firstTurn(host, started.taskId)).turn.status).toBe("completed");
-        const before = (await uiState(host)).web;
-        await disconnect(host, third.id);
-        await writeWeb(home, "updated", "Third, updated", release);
-        const refused = await publishFromTask(host, started.taskId, "updated");
-        expect(refused.assistantText).toContain("disconnected");
-        const after = (await uiState(host)).web;
-        expect(after.active).toBeNull();
-        expect(after.builds.map((build) => build.buildId)).toEqual(
-          before.builds.map((build) => build.buildId),
-        );
-      },
-      { uiRelease: release, engineArguments: engine },
-    );
+    await withSharedHome(async (host, home) => {
+      const third = await publishAs(host, home, "third", "Third", release);
+      const started = unwrapRpcResult(await update(host));
+      if (started.type !== "ui.update") throw new Error("Expected an update receipt");
+      expect((await firstTurn(host, started.taskId)).turn.status).toBe("completed");
+      const before = (await uiState(host)).web;
+      await disconnect(host, third.id);
+      await writeWeb(home, "third-updated", "Third, updated", release);
+      const refused = await publishFromTask(host, started.taskId, "third-updated");
+      expect(refused.assistantText).toContain("disconnected");
+      const after = (await uiState(host)).web;
+      expect(after.active).toBeNull();
+      expect(after.builds.map((build) => build.buildId)).toEqual(
+        before.builds.map((build) => build.buildId),
+      );
+    });
   });
 });
 
 it("leaves the person on the interface they had when an update fails", async () => {
-  await withHome(
-    async (host, home) => {
-      await writeWeb(home, "mine", "Mine");
-      const mine = await publish(host, "mine");
-      const started = unwrapRpcResult(await update(host));
-      if (started.type !== "ui.update") throw new Error("Expected an update receipt");
-      expect((await firstTurn(host, started.taskId)).turn.status).toBe("completed");
-      // The rebuild publishes nothing it could not build.
-      const missing = await say(
-        host,
-        started.taskId,
-        toolCall("opensteer_command", {
-          command: { type: "ui.publish", platform: "web", path: "no-such-build" },
-        }),
-      );
-      expect(missing.assistantText).toContain("failed");
-      // And the engine fails outright.
-      const failed = await say(host, started.taskId, "[[fail]]");
-      expect(failed.status).toBe("failed");
-      const web = (await uiState(host)).web;
-      expect(web.active).toMatchObject({ buildId: mine.buildId, compatible: true });
-      expect(web.builds.map((build) => build.buildId)).toEqual([mine.buildId]);
-      expect(web.updateTaskId).toBe(started.taskId);
-      expect(await (await page(host)).text()).toContain("Mine");
-    },
-    { engineArguments: engine },
-  );
+  await withSharedHome(async (host, home) => {
+    await writeWeb(home, "fail-mine", "Mine");
+    const mine = await publish(host, "fail-mine");
+    const beforeBuilds = (await uiState(host)).web.builds.map((build) => build.buildId);
+    const started = unwrapRpcResult(await update(host));
+    if (started.type !== "ui.update") throw new Error("Expected an update receipt");
+    expect((await firstTurn(host, started.taskId)).turn.status).toBe("completed");
+    // The rebuild publishes nothing it could not build.
+    const missing = await say(
+      host,
+      started.taskId,
+      toolCall("opensteer_command", {
+        command: { type: "ui.publish", platform: "web", path: "no-such-build" },
+      }),
+    );
+    expect(missing.assistantText).toContain("failed");
+    // And the engine fails outright.
+    const failed = await say(host, started.taskId, "[[fail]]");
+    expect(failed.status).toBe("failed");
+    const web = (await uiState(host)).web;
+    expect(web.active).toMatchObject({ buildId: mine.buildId, compatible: true });
+    expect(web.builds.map((build) => build.buildId)).toEqual(beforeBuilds);
+    expect(web.updateTaskId).toBe(started.taskId);
+    expect(await (await page(host)).text()).toContain("Mine");
+  });
 });
 
 it("asks the person when an update cannot finish", async () => {
-  await withHome(
-    async (host, home) => {
-      const ownerId = await ownerOf(host);
-      await writeWeb(home, "mine", "Mine");
-      const mine = await publish(host, "mine");
-      const started = unwrapRpcResult(await update(host));
-      if (started.type !== "ui.update") throw new Error("Expected an update receipt");
-      const { message, turn } = await firstTurn(host, started.taskId);
-      expect(turn.status).toBe("completed");
-      // The task is told to ask when it is stuck or the choice is the person's.
-      const text = JSON.stringify(message.content);
-      expect(text).toContain("When you cannot finish (you cannot find the source");
-      expect(text).toContain("ask them with ask_person");
+  await withSharedHome(async (host, home) => {
+    const ownerId = await ownerOf(host);
+    await writeWeb(home, "ask-mine", "Mine");
+    const mine = await publish(host, "ask-mine");
+    const started = unwrapRpcResult(await update(host));
+    if (started.type !== "ui.update") throw new Error("Expected an update receipt");
+    const { message, turn } = await firstTurn(host, started.taskId);
+    expect(turn.status).toBe("completed");
+    // The task is told to ask when it is stuck or the choice is the person's.
+    const text = JSON.stringify(message.content);
+    expect(text).toContain("When you cannot finish (you cannot find the source");
+    expect(text).toContain("ask them with ask_person");
 
-      // The agent cannot find the source: it asks, and the person sees it in Needs you.
-      const asking = await send(
-        host,
-        started.taskId,
-        toolCall("ask_person", {
-          title: "Where is your interface's source?",
-          detail: "It is not at ui/opensteer in Agent home.",
-          questions: [
-            {
-              question: "Where is it?",
-              options: [{ label: "In ui/mine" }, { label: "Start again from the standard one" }],
-            },
-          ],
-        }),
-      );
-      const entry = await host.observe(
-        async () =>
-          (await needsYouPage(host.host.store.database, { userId: ownerId })).entries.find(
-            ({ request }) => request.kind === "person.question",
-          ),
-        AbortSignal.timeout(60_000),
-        "The update task's question never reached the person",
-      );
-      expect(entry.originThreadId).toBe(started.taskId);
-      // Meanwhile the person keeps their interface.
-      expect((await uiState(host)).web.active).toMatchObject({ buildId: mine.buildId });
-      unwrapRpcResult(
-        await host.api["commands.dispatch"]({
-          type: "request.respond",
-          idempotencyKey: randomUUID(),
-          requestId: entry.request.id,
-          expectedRevision: (await host.host.store.requests.revision(entry.request.id))!,
-          response: { kind: "form", answers: { question_1: ["In ui/mine"] } },
-        }),
-      );
-      expect((await host.waitForInput(asking, AbortSignal.timeout(60_000))).status).toBe(
-        "completed",
-      );
-    },
-    { engineArguments: engine },
-  );
+    // The agent cannot find the source: it asks, and the person sees it in Needs you.
+    const asking = await send(
+      host,
+      started.taskId,
+      toolCall("ask_person", {
+        title: "Where is your interface's source?",
+        detail: "It is not at ui/opensteer in Agent home.",
+        questions: [
+          {
+            question: "Where is it?",
+            options: [{ label: "In ui/mine" }, { label: "Start again from the standard one" }],
+          },
+        ],
+      }),
+    );
+    const entry = await host.observe(
+      async () =>
+        (await needsYouPage(host.host.store.database, { userId: ownerId })).entries.find(
+          ({ request, originThreadId }) =>
+            request.kind === "person.question" && originThreadId === started.taskId,
+        ),
+      AbortSignal.timeout(60_000),
+      "The update task's question never reached the person",
+    );
+    expect(entry.originThreadId).toBe(started.taskId);
+    // Meanwhile the person keeps their interface.
+    expect((await uiState(host)).web.active).toMatchObject({ buildId: mine.buildId });
+    unwrapRpcResult(
+      await host.api["commands.dispatch"]({
+        type: "request.respond",
+        idempotencyKey: randomUUID(),
+        requestId: entry.request.id,
+        expectedRevision: (await host.host.store.requests.revision(entry.request.id))!,
+        response: { kind: "form", answers: { question_1: ["In ui/mine"] } },
+      }),
+    );
+    expect((await host.waitForInput(asking, AbortSignal.timeout(60_000))).status).toBe("completed");
+  });
 });
 
 it("settles an update that cannot start yet as itself, and starts it once it can", async () => {
@@ -869,45 +915,43 @@ it("settles an update that cannot start yet as itself, and starts it once it can
 });
 
 it("records a refusal that will not clear on the update and does not try it again", async () => {
-  await withHome(
-    async (host, home) => {
-      await writeWeb(home, "mine", "Mine");
-      await publish(host, "mine");
-      // The same Home's builds judged by a release one interface epoch later, starting tasks
-      // nowhere: a refusal that will not clear, then one that will.
-      const directory = await mkdtemp(join(tmpdir(), "opensteer-ui-refusal-"));
-      const startTask = vi.fn(async () => {
-        throw new OpensteerError({ code: "not_found", message: "No such computer." });
-      });
-      const onError = vi.fn();
-      const service = new UiBuildService({
-        database: host.host.store.database,
-        dataDirectory: directory,
-        files: { list: vi.fn(), download: vi.fn() } as never,
-        pages: { prepare: vi.fn() } as never,
-        startTask,
-        onError,
-        release: { ...shipped(), interfaceEpoch: interfaceEpoch + 1 },
-      });
-      try {
-        service.wakeUpdates();
-        await service.updatesIdle();
-        expect(startTask).toHaveBeenCalledTimes(1);
-        expect(onError).toHaveBeenCalledTimes(1);
-        expect(
-          await host.host.store.database
-            .selectFrom("uiUpdates")
-            .select(["threadId", "refusal"])
-            .execute(),
-        ).toEqual([{ threadId: null, refusal: "No such computer." }]);
-        service.wakeUpdates();
-        await service.updatesIdle();
-        expect(startTask).toHaveBeenCalledTimes(1);
-      } finally {
-        await service.close();
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
-    { engineArguments: engine },
-  );
+  await withSharedHome(async (host, home) => {
+    await writeWeb(home, "refusal-mine", "Mine");
+    const mine = await publish(host, "refusal-mine");
+    // The same Home's builds judged by a release one interface epoch later, starting tasks
+    // nowhere: a refusal that will not clear, then one that will.
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-ui-refusal-"));
+    const startTask = vi.fn(async () => {
+      throw new OpensteerError({ code: "not_found", message: "No such computer." });
+    });
+    const onError = vi.fn();
+    const service = new UiBuildService({
+      database: host.host.store.database,
+      dataDirectory: directory,
+      files: { list: vi.fn(), download: vi.fn() } as never,
+      pages: { prepare: vi.fn() } as never,
+      startTask,
+      onError,
+      release: { ...shipped(), interfaceEpoch: interfaceEpoch + 1 },
+    });
+    try {
+      service.wakeUpdates();
+      await service.updatesIdle();
+      expect(startTask).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(
+        await host.host.store.database
+          .selectFrom("uiUpdates")
+          .select(["threadId", "refusal"])
+          .where("buildId", "=", mine.buildId)
+          .execute(),
+      ).toEqual([{ threadId: null, refusal: "No such computer." }]);
+      service.wakeUpdates();
+      await service.updatesIdle();
+      expect(startTask).toHaveBeenCalledTimes(1);
+    } finally {
+      await service.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

@@ -1075,4 +1075,71 @@ describeStore("PostgreSQL store", (it) => {
     });
     await expect(store.getExecutionPreferences(userId)).resolves.toEqual(both);
   });
+
+  it("allows a starting Run with an active grant to open a Request before run.started commits", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, database, store } = storeFixture;
+    const fixture = await startRunFixture("request-starting-run");
+    await database
+      .updateTable("runs")
+      .set({ status: "starting" })
+      .where("id", "=", fixture.run.id)
+      .execute();
+    const opened = await store.requests.create({
+      callId: "request-starting-run",
+      kind: "person.question",
+      mode: "durable",
+      originatingRunId: fixture.run.id,
+      originatingThreadId: fixture.thread.id,
+      requestedBy: fixture.userId,
+      requiredActor: "requester",
+      payload: { kind: "person.question" },
+      presentation: {
+        kind: "form",
+        title: "Need input",
+        fields: [
+          {
+            id: "question_1",
+            prompt: "Which one?",
+            custom: true,
+            multiSelect: false,
+            secret: false,
+          },
+        ],
+      },
+    });
+    expect(opened.request.status).toBe("pending");
+
+    await database
+      .updateTable("runs")
+      .set({ status: "completed" })
+      .where("id", "=", fixture.run.id)
+      .execute();
+    await expect(
+      store.requests.create({
+        callId: "request-completed-run",
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: fixture.run.id,
+        originatingThreadId: fixture.thread.id,
+        requestedBy: fixture.userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Too late",
+          fields: [
+            {
+              id: "question_1",
+              prompt: "Which one?",
+              custom: true,
+              multiSelect: false,
+              secret: false,
+            },
+          ],
+        },
+      }),
+    ).rejects.toThrow("Request origin does not match its signed Run authority");
+  });
 });
