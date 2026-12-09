@@ -122,8 +122,8 @@ it("respects presenter retry authority on the mobile route gate and connection s
     expect(host.querySelectorAll("button").length).toBe(0);
     expect(shellAction({ code: "connection", reason: "offline" }, session)).toBeNull();
 
-    // Asleep says so with nothing to press: Opensteer continues when it wakes. Update-server keeps Try again.
-    const unreachableConn = fakeConnection(
+    // Network outage (not known asleep): says Can't reach with Try again, and omits the asleep footer.
+    const outageConn = fakeConnection(
       {
         ...baseState,
         phase: "recovering",
@@ -132,15 +132,39 @@ it("respects presenter retry authority on the mobile route gate and connection s
       },
       retry,
     );
-    act(() => root.render(<ConnectionRouteGate connection={unreachableConn} />));
+    act(() =>
+      root.render(
+        <ConnectionRouteGate connection={outageConn} unreachable={<p>Asleep footer</p>} />,
+      ),
+    );
+    expect(host.textContent).toContain("Can't reach Mac mini");
+    expect(host.textContent).not.toContain("asleep");
+    expect(host.textContent).not.toContain("Asleep footer");
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Try again"]);
+    expect(shellAction({ code: "connection", reason: "unreachable" }, session)?.kind).toBe("retry");
+
+    // Asleep says so with nothing to press: Opensteer continues when it wakes. Update-server keeps Try again.
+    const asleepConn = fakeConnection(
+      {
+        ...baseState,
+        asleep: true,
+        phase: "recovering",
+        trying: false,
+        issue: { asleep: true, code: "connection", reason: "unreachable", route: "connect" },
+      },
+      retry,
+    );
+    act(() => root.render(<ConnectionRouteGate connection={asleepConn} />));
     expect(host.textContent).toContain("Mac mini is asleep");
     expect(host.textContent).toContain("Opensteer continues when it wakes.");
     expect(host.querySelectorAll("button").length).toBe(0);
-    expect(shellAction({ code: "connection", reason: "unreachable" }, session)).toBeNull();
+    expect(
+      shellAction({ asleep: true, code: "connection", reason: "unreachable" }, session),
+    ).toBeNull();
 
     act(() =>
       root.render(
-        <ConnectionRouteGate connection={unreachableConn} issue={{ code: "update-server" }} />,
+        <ConnectionRouteGate connection={asleepConn} issue={{ code: "update-server" }} />,
       ),
     );
     expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Try again"]);

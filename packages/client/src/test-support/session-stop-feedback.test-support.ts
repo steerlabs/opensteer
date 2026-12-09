@@ -10,13 +10,17 @@ const unavailable = [
   {
     reason: "recovering",
     connection: { phase: "recovering" },
-    // The one sentence every app says while the main computer is away.
-    words: "Studio Mac is asleep",
+    words: "Not stopped. Can't reach Studio Mac.",
   },
   {
     reason: "no session scope",
     connection: { scope: null },
-    // The one sentence every app says while the main computer is away.
+    words: "Not stopped. Can't reach Studio Mac.",
+  },
+  {
+    reason: "asleep",
+    connection: { asleep: true, phase: "recovering" },
+    // The one sentence every app says while the main computer is asleep.
     words: "Studio Mac is asleep",
   },
 ] as const;

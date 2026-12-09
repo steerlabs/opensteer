@@ -66,10 +66,15 @@ export function ConnectionRouteGate(props: {
   const words = presentConnectionGate({ ...state, issue, name, showInterruption: issue !== null });
   if (issue === null)
     return <ConnectionGate detail={words.title} stateKey="connecting" symbol={null} title={null} />;
-  const unreachable = issue.code === "connection" && issue.reason === "unreachable";
+  const asleep =
+    issue.code === "connection" &&
+    issue.reason === "unreachable" &&
+    (issue.asleep === true || state.asleep === true) &&
+    issue.signedOut !== true &&
+    state.signedOut !== true;
   return (
     <ConnectionGate
-      below={unreachable ? (props.unreachable ?? null) : null}
+      below={asleep ? (props.unreachable ?? null) : null}
       detail={props.line ?? words.detail ?? ""}
       primary={primaryButton(issue, words.action, connection, state.trying, props.signIn ?? null)}
       secondary={props.secondary ?? null}

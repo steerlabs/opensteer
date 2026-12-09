@@ -291,7 +291,7 @@ describe("ComputerUseBlock on the phone", () => {
     expect(button("Block Notes").disabled).toBe(false);
     await click(radio("Ask for each app"));
     expect(dispatch).not.toHaveBeenCalled();
-    expect(text()).toContain("Your computer is asleep");
+    expect(text()).toContain("Not changed. Can't reach your computer.");
   });
 });
 

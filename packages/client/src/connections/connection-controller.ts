@@ -39,6 +39,8 @@ export interface ConnectionPresentation {
   readonly name: string | null;
   readonly target: "computer";
   readonly route: "same-computer" | "private-network" | "connect" | null;
+  /** True when the Account listing observed the main computer asleep. */
+  readonly asleep?: boolean;
   /** True when the Account listing says the main computer signed out. */
   readonly signedOut?: boolean;
 }
@@ -157,6 +159,9 @@ class SessionConnectionController implements ConnectionController {
       name: options.presentation?.name ?? null,
       target: options.presentation?.target ?? "computer",
       route: options.presentation?.route ?? null,
+      ...(options.presentation?.asleep !== undefined
+        ? { asleep: options.presentation.asleep }
+        : {}),
       ...(options.presentation?.signedOut !== undefined
         ? { signedOut: options.presentation.signedOut }
         : {}),
@@ -345,6 +350,7 @@ class SessionConnectionController implements ConnectionController {
         trying: false,
         issue: null,
         showInterruption: false,
+        ...(this.#state.asleep ? { asleep: false } : {}),
         readyRevision: this.#state.readyRevision + 1,
         lastConnectedAt: Date.now(),
       });
@@ -428,6 +434,8 @@ class SessionConnectionController implements ConnectionController {
             : "reconnecting",
       ...(this.#state.name ? { name: this.#state.name } : {}),
       ...(this.#state.route ? { route: this.#state.route } : {}),
+      ...(this.#state.asleep ? { asleep: true } : {}),
+      ...(this.#state.signedOut ? { signedOut: true } : {}),
       target: this.#state.target,
     };
   }

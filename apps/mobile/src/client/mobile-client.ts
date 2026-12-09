@@ -1554,6 +1554,7 @@ export class MobileClient {
         name: this.#state.rows.find((row) => row.deploymentId === id)?.name ?? null,
         target: "computer",
         route: selected?.source.kind === "manual" ? "private-network" : "connect",
+        asleep: selected?.mainComputerAsleep === true,
         signedOut: selected?.mainComputerSignedOut === true,
       },
       driver: {
@@ -2815,6 +2816,7 @@ export class MobileClient {
             : attached
               ? (this.#sessionFailures.get(deploymentId) ?? null)
               : null,
+        signedOut: this.#signedOut.has(deploymentId) || (this.#attachmentRefused && attached),
         verification: this.#verification.get(deploymentId) ?? null,
       });
     });
@@ -2835,12 +2837,14 @@ export class MobileClient {
           ) ?? null);
     if (this.#connection && connection) {
       const current = this.#connection.getSnapshot();
+      const asleep = connection.mainComputerAsleep === true;
       const signedOut = connection.mainComputerSignedOut === true;
-      if (current.signedOut !== signedOut) {
+      if (current.signedOut !== signedOut || current.asleep !== asleep) {
         this.#connection.setPresentation({
           name: current.name,
           target: current.target,
           route: current.route,
+          asleep,
           signedOut,
         });
       }

@@ -117,6 +117,7 @@ export function deviceListSections(input: {
         : homeSymbols[screen.main.symbol],
     opens:
       screen.main.machineId === null ? null : { kind: "device", machineId: screen.main.machineId },
+    ...(attention(screen.main.tone) ? { tone: "attention" as const } : {}),
   };
   const row = (device: DeviceScreenRow): DeviceListRow => {
     const tags = [
@@ -133,7 +134,7 @@ export function deviceListSections(input: {
       ...(attention(device.tone) ? { tone: "attention" as const } : {}),
     };
   };
-  const computerRows = screen.computers.map(row);
+  const computerRows = screen.computers.filter((device) => !device.main).map(row);
   const thisPhoneInList = screen.phones.some((device) => device.thisDevice);
   const syntheticHere: DeviceListRow[] = thisPhoneInList
     ? []

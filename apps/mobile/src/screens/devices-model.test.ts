@@ -85,7 +85,7 @@ const session = (overrides: Partial<Omit<AuthSessionSummary, "id">> & { readonly
   }) as AuthSessionSummary;
 
 describe("Devices on the phone", () => {
-  it("lists Main computer, Computers (with Main first), Phones (with This device first), then Also signed in", () => {
+  it("lists Main computer once, other Computers, Phones (with This device first), then Also signed in", () => {
     const sections = deviceListSections({
       ...common,
       here: { state: "member", runnerId: phone },
@@ -123,7 +123,7 @@ describe("Devices on the phone", () => {
       { title: "Main computer", rows: ["Mac mini — Online"] },
       {
         title: "Computers",
-        rows: ["Mac mini — Main · Online", "Studio Mac — Online", "MacBook Pro (2) — Online"],
+        rows: ["Studio Mac — Online", "MacBook Pro (2) — Online"],
       },
       {
         title: "Phones",
@@ -147,6 +147,20 @@ describe("Devices on the phone", () => {
     );
     expect(sections[0]?.rows.map(({ symbol }) => symbol)).toEqual(["macmini"]);
     expect(sections[2]?.rows[0]?.symbol).toBe("smartphone");
+  });
+
+  it("omits the Computers section when the main computer is the only computer", () => {
+    const sections = deviceListSections({
+      ...common,
+      here: { state: "none" },
+      machines: [machines[3]!],
+      noun: "iPhone",
+      sessions: [],
+    });
+    expect(sections.find(({ key }) => key === "main")?.rows.map(({ title }) => title)).toEqual([
+      "Mac mini",
+    ]);
+    expect(sections.find(({ key }) => key === "computers")).toBeUndefined();
   });
 
   it("offers an explicit move for a phone set up with another Opensteer, never a second device row", () => {
@@ -251,7 +265,6 @@ describe("Devices on the phone", () => {
       sections.flatMap(({ rows }) => rows.map(({ title, detail }) => `${title} — ${detail}`)),
     ).toEqual([
       `Studio Mac — Stopped on Studio Mac · since ${time}`,
-      `Studio Mac — Main · Stopped on Studio Mac · since ${time}`,
       "Work iPhone — Stopped on Alex’s MacBook Pro",
     ]);
   });
@@ -302,7 +315,6 @@ describe("Devices on the phone", () => {
     });
     const computers = sections.find(({ key }) => key === "computers");
     expect(computers?.rows.map(({ detail, tone }) => [detail, tone])).toEqual([
-      ["Main · Online", undefined],
       ["Update Opensteer on Air", "attention"],
       ["Offline", undefined],
     ]);
@@ -334,7 +346,6 @@ describe("Devices on the phone", () => {
     });
     const computers = sections.find(({ key }) => key === "computers");
     expect(computers?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
-      "Mac mini — Main · Online",
       "Cloud GPU — Temporary · Online",
       "Build box — Temporary · Online",
     ]);

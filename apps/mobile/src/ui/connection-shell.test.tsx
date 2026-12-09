@@ -89,6 +89,15 @@ it("says only a connection's own trying in a bar, with Retry only where asking a
       reason: "unreachable",
       target: "computer",
     }),
+  ).toMatchObject({ label: "Can't reach Mac mini", offline: false, retry: true });
+  expect(
+    barConnectionStatus({
+      asleep: true,
+      code: "connection",
+      name: "Mac mini",
+      reason: "unreachable",
+      target: "computer",
+    }),
   ).toMatchObject({ label: "Mac mini is asleep", offline: false, retry: false });
   expect(barConnectionStatus({ code: "connection", reason: "offline" })).toMatchObject({
     label: "Offline",
@@ -102,7 +111,10 @@ it("says only a connection's own trying in a bar, with Retry only where asking a
 });
 
 it("leaves the connection's own trying to a focused bar that says it, and still floats the rest", () => {
-  const trying = connectionWith({ code: "connection", reason: "unreachable" }, "recovering");
+  const trying = connectionWith(
+    { asleep: true, code: "connection", reason: "unreachable" },
+    "recovering",
+  );
   harness.session = { connection: trying };
   // No bar can say it: the pill floats it.
   act(() => root.render(<ConnectionPill />));
@@ -125,8 +137,21 @@ it("leaves the connection's own trying to a focused bar that says it, and still 
     notice: { label: "Mac mini is asleep" },
   });
 
+  // A network outage without an asleep lease says Can't reach, not asleep.
+  const outage = connectionWith({ code: "connection", reason: "unreachable" }, "recovering");
+  harness.session = { connection: outage };
+  act(() => root.render(<ConnectionPill />));
+  expect(harness.pill.at(-1)).toMatchObject({
+    inBar: false,
+    notice: { label: "Can't reach Mac mini" },
+  });
+
   // A bar saying another connection leaves this one's to the pill.
-  const other = connectionWith({ code: "connection", reason: "unreachable" }, "recovering");
+  harness.session = { connection: trying };
+  const other = connectionWith(
+    { asleep: true, code: "connection", reason: "unreachable" },
+    "recovering",
+  );
   act(() =>
     root.render(
       <>

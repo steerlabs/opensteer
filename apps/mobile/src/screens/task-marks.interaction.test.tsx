@@ -363,7 +363,8 @@ describe("mobile task mark review journeys", () => {
     const retry = vi.fn();
     const state = {
       ...host.connection.getSnapshot(),
-      issue: { code: "connection" as const, reason: "unreachable" },
+      asleep: true,
+      issue: { asleep: true, code: "connection" as const, reason: "unreachable" },
       name: "Studio Mac",
       phase: "recovering" as const,
       showInterruption: true,
@@ -392,21 +393,78 @@ describe("mobile task mark review journeys", () => {
       });
       return null;
     }
-    render(<Header />);
-    const options = harness.setOptions.mock.calls.at(-1)?.[0] as {
-      headerTitle: () => ReactNode;
+    try {
+      render(<Header />);
+      const options = harness.setOptions.mock.calls.at(-1)?.[0] as {
+        headerTitle: () => ReactNode;
+      };
+      const container = render(options.headerTitle());
+      expect(container.textContent).toContain("Studio Mac is asleep");
+      expect(container.textContent).not.toContain("Studio Mac offline");
+      expect(container.querySelector('[aria-label$="Actions"]')?.getAttribute("aria-label")).toBe(
+        "Tokyo flights, Studio Mac is asleep. Actions",
+      );
+      // Asleep has nothing to press: Opensteer continues when it wakes.
+      expect(container.querySelector('[aria-label="Try connecting now"]')).toBeNull();
+      expect(retry).not.toHaveBeenCalled();
+    } finally {
+      // The client's own connection again, for its disposal.
+      Reflect.deleteProperty(host, "connection");
+    }
+  });
+
+  it("says can't reach under the title during a network outage, with Retry", async () => {
+    const host = await client();
+    const thread = host.getSnapshot().threads.find(({ purpose }) => purpose === "task")!;
+    const retry = vi.fn();
+    const state = {
+      ...host.connection.getSnapshot(),
+      asleep: false,
+      issue: { code: "connection" as const, reason: "unreachable" },
+      name: "Studio Mac",
+      phase: "recovering" as const,
+      showInterruption: true,
+      trying: false,
     };
-    const container = render(options.headerTitle());
-    expect(container.textContent).toContain("Studio Mac is asleep");
-    expect(container.textContent).not.toContain("Studio Mac offline");
-    expect(container.querySelector('[aria-label$="Actions"]')?.getAttribute("aria-label")).toBe(
-      "Tokyo flights, Studio Mac is asleep. Actions",
-    );
-    // Asleep has nothing to press: Opensteer continues when it wakes.
-    expect(container.querySelector('[aria-label="Try connecting now"]')).toBeNull();
-    expect(retry).not.toHaveBeenCalled();
-    // The client's own connection again, for its disposal.
-    Reflect.deleteProperty(host, "connection");
+    Object.defineProperty(host, "connection", {
+      configurable: true,
+      value: { getSnapshot: () => state, retry, subscribe: () => () => undefined },
+    });
+    const header: ThreadHeaderState = {
+      connectionLabel: null,
+      task: null,
+      title: "Tokyo flights",
+      icon: "plane",
+      color: "teal",
+      isVoice: false,
+    };
+    function Header() {
+      useThreadHeader({
+        deploymentId: "deployment",
+        fallbackTitle: "Task",
+        header,
+        hostClient: host,
+        threadId: thread.id,
+      });
+      return null;
+    }
+    try {
+      render(<Header />);
+      const options = harness.setOptions.mock.calls.at(-1)?.[0] as {
+        headerTitle: () => ReactNode;
+      };
+      const container = render(options.headerTitle());
+      expect(container.textContent).toContain("Can't reach Studio Mac");
+      expect(container.textContent).not.toContain("is asleep");
+      const retryButton = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Try connecting now",
+      );
+      expect(retryButton).toBeDefined();
+      act(() => retryButton!.click());
+      expect(retry).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(host, "connection");
+    }
   });
 
   // Ways the header hierarchy can fail: a finished task with a menu still spends

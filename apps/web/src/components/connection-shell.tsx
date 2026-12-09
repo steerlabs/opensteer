@@ -457,18 +457,21 @@ function GateFor({
         : said.action === "update" && options.onUpdate
           ? { label: clientIssueActions.update, onPress: options.onUpdate }
           : null;
-  const unreachable =
+  const asleep =
     state.issue?.code === "connection" &&
     state.issue.reason === "unreachable" &&
-    (state.route ?? state.issue.route) !== "same-computer";
+    (state.route ?? state.issue.route) !== "same-computer" &&
+    (state.asleep === true || state.issue.asleep === true) &&
+    state.signedOut !== true &&
+    state.issue.signedOut !== true;
   return (
     <ConnectionGate
-      aside={unreachable ? options.unreachableAside : null}
+      aside={asleep ? options.unreachableAside : null}
       detail={said.detail ?? ""}
       primary={primary ?? back}
       scope={options.scope}
       secondary={options.secondary ?? (primary === null ? null : back)}
-      stateKey={`${state.phase}:${state.issue?.code ?? ""}:${state.issue?.reason ?? ""}`}
+      stateKey={`${state.phase}:${state.issue?.code ?? ""}:${state.issue?.reason ?? ""}:${state.signedOut ? "signed-out" : state.asleep ? "asleep" : ""}`}
       title={said.title}
     />
   );

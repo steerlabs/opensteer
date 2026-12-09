@@ -677,7 +677,7 @@ export class AccountDeploymentDirectoryService {
                 }),
               ],
               kind: "personal",
-              ...(signedOut ? { mainComputerSignedOut: true } : {}),
+              ...(signedOut ? { mainComputerSignedOut: true } : { mainComputerAsleep: true }),
               name: deployment.name,
               personalAccessRoute: accessRoute,
               preferredEndpointOrigin: null,

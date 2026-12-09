@@ -449,10 +449,14 @@ describe("the asleep moment on the gate", () => {
     return container;
   };
 
-  it("says the Mac Home is asleep with the offer under it, and nothing for this computer or offline", async () => {
+  it("says the Mac Home is asleep with the offer under it, and nothing for a network outage, this computer, or offline", async () => {
     const gate = await mountPlain(
       <ConnectionGateView
-        connection={connection(unreachable)}
+        connection={connection({
+          ...unreachable,
+          asleep: true,
+          issue: { asleep: true, code: "connection", reason: "unreachable" },
+        })}
         scope="app"
         unreachableAside={line("mac")}
       />,
@@ -461,6 +465,19 @@ describe("the asleep moment on the gate", () => {
     expect(gate.textContent).toContain("Opensteer continues when it wakes.");
     expect(gate.textContent).not.toContain("Try again");
     expect(gate.textContent).toContain("Keep agents working while your Mac sleeps");
+    act(() => root?.unmount());
+    localStorage.clear();
+    const outage = await mountPlain(
+      <ConnectionGateView
+        connection={connection(unreachable)}
+        scope="app"
+        unreachableAside={line("mac")}
+      />,
+    );
+    expect(outage.textContent).toContain("Can't reach Studio Mac");
+    expect(outage.textContent).toContain("Try again");
+    expect(outage.textContent).not.toContain("asleep");
+    expect(outage.textContent).not.toContain("Keep agents working");
     act(() => root?.unmount());
     localStorage.clear();
     const same = await mountPlain(

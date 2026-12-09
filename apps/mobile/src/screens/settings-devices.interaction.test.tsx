@@ -93,7 +93,7 @@ const section = (key: string) => state.page!.sections.find((candidate) => candid
 const label = (row: NativeSettingsRow) =>
   row.kind === "button" ? `${row.label} — ${row.detail ?? ""}` : row.label;
 
-it("leads with Main computer, then lists Computers (with Main first) and Phones", async () => {
+it("leads with Main computer once, then lists other Computers and Phones", async () => {
   await render({ kind: "mac", from: "exposure" }, async () => {
     const main = section("main");
     expect(main?.title).toBe("Main computer");
@@ -104,7 +104,7 @@ it("leads with Main computer, then lists Computers (with Main first) and Phones"
     const computers = section("computers");
     expect(computers?.title).toBe("Computers");
     const lines = computers!.rows.map(label);
-    expect(lines[0]).toMatch(/^Mac mini — Main · Online/u);
+    expect(lines.some((line) => line.startsWith("Mac mini"))).toBe(false);
     expect(lines.some((line) => line.startsWith("Alex's MacBook Pro — Online"))).toBe(true);
     expect(lines.some((line) => line.startsWith("Studio iMac — Offline"))).toBe(true);
 

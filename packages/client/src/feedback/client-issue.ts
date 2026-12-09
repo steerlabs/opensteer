@@ -36,6 +36,7 @@ export interface ClientIssue {
   readonly name?: string;
   readonly target?: "computer";
   readonly route?: "same-computer" | "private-network" | "connect";
+  readonly asleep?: boolean;
   readonly signedOut?: boolean;
   readonly resource?: string;
   /** The whole verb phrase, as "Couldn't {action}." says it: "close this tab". */
@@ -262,12 +263,12 @@ export function mainComputerAwayWords(
 
 type AwayState = Pick<
   import("../connections/connection-controller.js").ClientConnectionState,
-  "issue" | "name" | "phase" | "route" | "showInterruption" | "signedOut"
+  "asleep" | "issue" | "name" | "phase" | "route" | "showInterruption" | "signedOut"
 >;
 
 /**
- * The words for this connection while its main computer is away (it can't be reached, past the
- * quiet moment, and it is not Opensteer on this very computer failing to answer); null otherwise.
+ * The words for this connection while its main computer is known to be asleep or signed out (past
+ * the quiet moment, and not Opensteer on this very computer failing to answer); null otherwise.
  */
 export function mainComputerAwayFor(state: AwayState): MainComputerAwayWords | null {
   const issue = state.issue;
@@ -276,7 +277,8 @@ export function mainComputerAwayFor(state: AwayState): MainComputerAwayWords | n
     state.phase !== "ready" &&
     issue?.code === "connection" &&
     issue.reason === "unreachable" &&
-    (state.route ?? issue.route) !== "same-computer";
+    (state.route ?? issue.route) !== "same-computer" &&
+    (state.signedOut === true || state.asleep === true);
   return away ? mainComputerAwayWords(state.name, state.signedOut === true) : null;
 }
 
@@ -286,6 +288,25 @@ function awayPresentation(
 ): ClientIssuePresentation {
   const { title, detail } = mainComputerAwayWords(name, signedOut);
   return { title, detail, action: null };
+}
+
+function unreachablePresentation(
+  name: string | null | undefined,
+  target: "computer" | undefined,
+  options: {
+    readonly asleep?: boolean;
+    readonly signedOut?: boolean;
+    readonly detail?: string | null;
+  },
+): ClientIssuePresentation {
+  if (options.signedOut) return awayPresentation(name, true);
+  if (options.asleep) return awayPresentation(name, false);
+  const display = clientDisplayName(name, target);
+  return {
+    title: `Can't reach ${display}`,
+    detail: options.detail ?? null,
+    action: "retry",
+  };
 }
 
 export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation {
@@ -303,10 +324,15 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
         : issue.reason === "unreachable"
           ? issue.route === "same-computer"
             ? result("Opensteer isn't responding", "retry")
-            : awayPresentation(issue.name, issue.signedOut === true)
+            : unreachablePresentation(issue.name, issue.target, {
+                asleep: issue.asleep === true,
+                signedOut: issue.signedOut === true,
+              })
           : result("Reconnecting…");
     case "sign-in":
-      return result("Signed out", "sign-in");
+      return issue.reason === "first-sign-in"
+        ? result("Sign in", "sign-in")
+        : result("Signed out", "sign-in");
     case "update-app":
       return result("Update Opensteer", "update");
     case "update-server":
@@ -339,7 +365,9 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
         : result(
             issue.reason === "offline"
               ? `Not ${issue.done ?? "changed"}. You're offline.`
-              : mainComputerAwayWords(issue.name, issue.signedOut === true).title,
+              : issue.signedOut === true || issue.asleep === true
+                ? mainComputerAwayWords(issue.name, issue.signedOut === true).title
+                : `Not ${issue.done ?? "changed"}. Can't reach ${name}.`,
           );
     case "message-removed-locally":
       return result(`Removed here. If it already reached ${name}, it may still appear.`);
@@ -500,7 +528,11 @@ export function presentConnectionGate(
             detail: "Opensteer on this computer isn't responding right now.",
             action: "retry",
           }
-        : awayPresentation(state.name, state.signedOut === true);
+        : unreachablePresentation(state.name, state.target, {
+            asleep: state.asleep === true || issue.asleep === true,
+            signedOut: state.signedOut === true || issue.signedOut === true,
+            detail: `Can't reach ${name} right now. Opensteer keeps trying.`,
+          });
     if (state.phase === "connecting")
       return {
         title: presentConnectionStarting(state.name, state.target),
@@ -524,7 +556,13 @@ export function presentConnectionGate(
           detail: `Use the account ${name} belongs to.`,
           action: "sign-in",
         }
-      : { title: `Sign in to ${name}`, detail: "You were signed out.", action: "sign-in" };
+      : issue.reason === "first-sign-in"
+        ? {
+            title: `Sign in to ${name}`,
+            detail: "Sign in to Opensteer to see your work.",
+            action: "sign-in",
+          }
+        : { title: `Sign in to ${name}`, detail: "You were signed out.", action: "sign-in" };
   if (issue.code === "update-app")
     return {
       title: "Update Opensteer",
@@ -561,7 +599,11 @@ export function presentConnectionDetail(
                   "Opensteer on this computer isn't responding right now. Opensteer keeps trying.",
                 action: "retry",
               }
-            : awayPresentation(issue.name, issue.signedOut === true)
+            : unreachablePresentation(issue.name, issue.target, {
+                asleep: issue.asleep === true,
+                signedOut: issue.signedOut === true,
+                detail: `This ${device} can't reach ${name} right now. Opensteer keeps trying.`,
+              })
           : {
               title: "Reconnecting…",
               detail:
@@ -571,11 +613,17 @@ export function presentConnectionDetail(
               action: null,
             };
     case "sign-in":
-      return {
-        title: "Signed out",
-        detail: `Sign in again to keep using ${name}.`,
-        action: "sign-in",
-      };
+      return issue.reason === "first-sign-in"
+        ? {
+            title: `Sign in to ${name}`,
+            detail: "Sign in to Opensteer to see your work.",
+            action: "sign-in",
+          }
+        : {
+            title: "Signed out",
+            detail: `Sign in again to keep using ${name}.`,
+            action: "sign-in",
+          };
     case "update-app":
       return {
         title: "This app needs an update",

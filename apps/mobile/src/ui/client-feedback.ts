@@ -145,6 +145,8 @@ export function unreadyIssue(session: ClientSession, done: string): ClientIssue 
     done,
     reason: state.network === "offline" ? "offline" : "unreachable",
     target: state.target,
+    ...(state.asleep ? { asleep: true } : {}),
+    ...(state.signedOut ? { signedOut: true } : {}),
     ...(state.name ? { name: state.name } : {}),
   };
 }
