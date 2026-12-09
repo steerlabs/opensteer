@@ -1855,3 +1855,88 @@ describe("which entry screen stands in front", () => {
     expect(entryGate(snapshot({ account: { available: true, status: "signed-out" } }))).toBeNull();
   });
 });
+
+it("offers an Update button on pre-shell client-too-old blocks instead of a dead-end screen", async () => {
+  const newerMac: DeploymentAccessDeployment = {
+    ...accessDeployment("offline"),
+    name: "Studio Mac",
+    onThisComputer: false,
+    source: "account",
+    failure: {
+      code: "client-too-old",
+      detail: "Update Opensteer to connect to this computer.",
+      retryable: false,
+    },
+  };
+  const access = snapshot({
+    account: { available: true, status: "signed-in", email: "alex@example.com" },
+    deployments: [newerMac],
+    selectedDeploymentId: newerMac.id,
+  });
+  let current = {
+    status: "idle" as const,
+    channel: "stable" as const,
+    latestVersion: null,
+    currentVersion: "0.1.800",
+    availableVersion: null as string | null,
+    downloadPercent: null,
+    failed: null,
+    unavailableReason: null,
+  };
+  let push!: (next: typeof current) => void;
+  const update = vi.fn(async (mode: "check" | "stage" | "install") => {
+    if (mode === "check") {
+      current = { ...current, status: "available" as never, availableVersion: "0.1.825" };
+      push(current);
+    }
+    return current;
+  });
+  const bridge = {
+    cancel: async () => undefined,
+    checkDeployments: async () => undefined,
+    getDeploymentAccessSnapshot: async () => access,
+    getLocalExecutionStatus: async () => ({
+      deploymentId: newerMac.id,
+      membership: null,
+      runner: { detail: null, status: "stopped" },
+    }),
+    onDeploymentAccessSnapshotChanged: () => () => undefined,
+    onHostWebSocketEvent: () => () => undefined,
+    onLocalExecutionStatusChanged: () => () => undefined,
+    onNotificationActivated: () => () => undefined,
+    openExternalUrl: vi.fn(async () => ({ opened: true as const })),
+    passkeys: { available: async () => false, present: async () => undefined },
+    signOut: async () => undefined,
+    updates: {
+      get: vi.fn(async () => current),
+      onChanged: (listener: (state: typeof current) => void) => {
+        push = listener;
+        return () => undefined;
+      },
+      setChannel: vi.fn(async () => current),
+      update,
+    },
+  } as unknown as OpensteerDesktopBridge;
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<DesktopApp bridge={bridge} />));
+    await vi.waitFor(() => expect(update).toHaveBeenCalledWith("check"));
+    expect(container.textContent).toContain("Update Opensteer");
+    expect(container.textContent).toContain("Studio Mac needs a newer version of this app.");
+    const labels = () => [...container.querySelectorAll("button")].map((b) => b.textContent);
+    await vi.waitFor(() => expect(labels()).toContain("Update to 0.1.825"));
+    expect(labels()).toContain("Sign out…");
+
+    const updateButton = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Update to 0.1.825",
+    );
+    await act(async () => updateButton?.click());
+    expect(update).toHaveBeenLastCalledWith("install");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

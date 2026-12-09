@@ -3,6 +3,7 @@ import { deploymentStatusInfoLabel } from "@opensteer/protocol/deployment-status
 import type { DeploymentStatusInfo } from "@opensteer/protocol/desktop";
 import type { ComputerFacts } from "../../desktop/computer-facts.js";
 import type { PlaceRow } from "../../desktop/places.js";
+import { AppUpdateAction } from "../app-update.js";
 import { PlaceUpdate } from "./place-update.js";
 import { Icon } from "../icon.js";
 
@@ -77,6 +78,7 @@ export function PlaceList({
             {open ? (
               <div className="place-row__explain">
                 {row.status.reason ? <p>{row.status.reason}</p> : null}
+                {row.appNeedsUpdate ? <AppUpdateAction compact /> : null}
                 {row.updatable ? <PlaceUpdate row={row} /> : null}
                 <div className="place-row__actions">
                   {row.opens && !row.current ? (

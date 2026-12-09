@@ -56,7 +56,10 @@ import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
+import { AppUpdateGate, AppUpdateProvider } from "../components/app-update.js";
+import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
 import { ConnectionGateView } from "../components/connection-shell.js";
+import { clientDisplayName, isClientTooOldReason } from "@opensteer/client/feedback";
 import {
   cloudComputerStore,
   useClientConnectionEverReady,
@@ -140,9 +143,12 @@ export function desktopHostTransportIdentity(
 
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   return (
-    <ToastProvider>
-      <DesktopAppSurfaces bridge={bridge} />
-    </ToastProvider>
+    <AppUpdateProvider bridge={bridge}>
+      <ToastProvider>
+        <DesktopUpdateFeedback bridge={bridge.updates} />
+        <DesktopAppSurfaces bridge={bridge} />
+      </ToastProvider>
+    </AppUpdateProvider>
   );
 }
 
@@ -686,6 +692,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         <>
           <ConnectionGateView
             connection={hostClient.connection}
+            onSignIn={() => void hostClient.refresh().catch(() => undefined)}
             scope="app"
             secondary={wayOut}
             unreachableAside={unreachableHome}
@@ -694,6 +701,18 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         </>
       );
     if (presentation === "blocked" && selectedConnection?.failure) {
+      if (isClientTooOldReason(selectedConnection.failure.code)) {
+        const subject = clientDisplayName(selected?.name, "computer", true);
+        return (
+          <>
+            <AppUpdateGate
+              detail={`${subject} needs a newer version of this app.`}
+              secondary={wayOut}
+            />
+            {signOutDialog}
+          </>
+        );
+      }
       const recovery = blockedConnectionRecovery(selectedConnection);
       return (
         <StartupFailure
@@ -775,6 +794,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           <>
             <ConnectionGateView
               connection={hostClient.connection}
+              onSignIn={() => void hostClient.refresh().catch(() => undefined)}
               scope="app"
               secondary={wayOut}
               unreachableAside={unreachableHome}

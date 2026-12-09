@@ -5,6 +5,7 @@ import type {
   DesktopPersonalDeploymentStep,
 } from "@opensteer/protocol/desktop";
 import { thisComputerLabel } from "../desktop/places.js";
+import { AppUpdateAction, useAppUpdate } from "./app-update.js";
 import { Icon } from "./icon.js";
 import { SetupFooter, SetupFrame } from "./first-run/setup-frame.js";
 import { SetupList, SetupRow, SetupStatus } from "./first-run/setup-list.js";
@@ -177,6 +178,8 @@ export function DesktopPersonalSetup({
   const stepIndex = personalStepIndex(status.step);
   const stopped = status.state === "stopped" && !requestPending;
   const canRetry = status.canStart;
+  const needsUpdate = status.state === "update-required";
+  const appUpdate = useAppUpdate({ active: needsUpdate, desktopOnly: true });
   const title =
     status.state === "update-required"
       ? "Opensteer needs an update"
@@ -198,7 +201,9 @@ export function DesktopPersonalSetup({
         failed ? (
           <SetupFooter
             action={
-              canRetry ? (
+              status.state === "update-required" ? (
+                <AppUpdateAction showDetail={false} />
+              ) : canRetry ? (
                 <button className="btn btn--primary" onClick={onRetry} type="button">
                   Try again
                 </button>
@@ -241,7 +246,9 @@ export function DesktopPersonalSetup({
       </SetupList>
       {failed && !canRetry ? (
         <p className="setup-frame__note">
-          Update or repair Opensteer, then reopen the app to continue this setup safely.
+          {needsUpdate && appUpdate.detail
+            ? appUpdate.detail
+            : "Update or repair Opensteer, then reopen the app to continue this setup safely."}
         </p>
       ) : null}
     </SetupFrame>

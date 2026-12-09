@@ -46,6 +46,7 @@ import {
   DesktopTelemetryStateSchema,
   DesktopUpdateStateSchema,
   DesktopUpdateChannelSchema,
+  DesktopUpdateModeSchema,
   RendererTelemetryPayloadSchema,
   DesktopDeploymentUpdateRequestInputSchema,
   DesktopDeploymentUpdateRequestResultSchema,
@@ -718,8 +719,10 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ipcRenderer.on(desktopBridgeChannels.updateChanged, receive);
       return () => ipcRenderer.removeListener(desktopBridgeChannels.updateChanged, receive);
     },
-    download: () => invoke<void>(desktopBridgeChannels.downloadUpdate),
-    restart: () => invoke<void>(desktopBridgeChannels.restartToUpdate),
+    update: async (mode) =>
+      DesktopUpdateStateSchema.parse(
+        await invoke(desktopBridgeChannels.runUpdate, DesktopUpdateModeSchema.parse(mode)),
+      ),
   } satisfies DesktopUpdatesBridge,
   telemetry: {
     get: async () =>

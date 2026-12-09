@@ -1,24 +1,38 @@
 import { useEffect, type CSSProperties } from "react";
-import type { DesktopUpdateState } from "@opensteer/protocol/desktop";
+import type { DesktopUpdateState, DesktopUpdatesBridge } from "@opensteer/protocol/desktop";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
-import { subscribeUpdateDownloaded, useDesktopUpdate } from "../desktop/update-store.js";
+import {
+  runDesktopUpdate,
+  subscribeUpdateDownloaded,
+  useDesktopUpdateActivity,
+} from "../desktop/update-store.js";
+import { useDesktopUpdatesBridge } from "./app-update.js";
 import { Icon } from "./icon.js";
 import { useToast } from "./toast.js";
 
 /** What the place row offers for an update, or null while there is nothing to do. */
 export function desktopUpdateButton(state: DesktopUpdateState): {
   readonly label: string;
-  readonly action: "download" | "restart" | null;
+  readonly action: "stage" | "install" | null;
   readonly tone: "quiet" | "ready" | "danger";
   readonly icon: "download" | "arrow-up" | "alert-circle";
   readonly progress: number | null;
 } | null {
+  if (state.reservedBy === "remote") {
+    return {
+      label: "Updating…",
+      action: null,
+      tone: "quiet",
+      icon: "download",
+      progress: state.status === "downloading" ? (state.downloadPercent ?? 0) : null,
+    };
+  }
   const version = state.availableVersion ? ` ${state.availableVersion}` : "";
   switch (state.status) {
     case "available":
       return {
         label: `Download update${version}`,
-        action: "download",
+        action: "stage",
         tone: "quiet",
         icon: "download",
         progress: null,
@@ -36,7 +50,7 @@ export function desktopUpdateButton(state: DesktopUpdateState): {
     case "downloaded":
       return {
         label: `Restart to update${version}`,
-        action: "restart",
+        action: "install",
         tone: "ready",
         icon: "arrow-up",
         progress: null,
@@ -45,7 +59,7 @@ export function desktopUpdateButton(state: DesktopUpdateState): {
       return state.failed === "download"
         ? {
             label: "Update failed. Try again",
-            action: "download",
+            action: "stage",
             tone: "danger",
             icon: "alert-circle",
             progress: null,
@@ -57,16 +71,22 @@ export function desktopUpdateButton(state: DesktopUpdateState): {
 }
 
 /** Mounted for the app's life, so a sidebar hidden mid-download still confirms it. */
-export function DesktopUpdateFeedback() {
+export function DesktopUpdateFeedback({
+  bridge,
+}: {
+  readonly bridge?: DesktopUpdatesBridge | null | undefined;
+} = {}) {
   const toast = useToast();
+  const resolved = bridge !== undefined ? bridge : (desktopBridge()?.updates ?? null);
   useEffect(
     () =>
-      desktopBridge()?.updates
-        ? subscribeUpdateDownloaded(() =>
-            toast.success("Update downloaded. Restart to install it."),
+      resolved
+        ? subscribeUpdateDownloaded(
+            () => toast.success("Update downloaded. Restart to install it."),
+            resolved,
           )
         : undefined,
-    [toast],
+    [resolved, toast],
   );
   return null;
 }
@@ -77,18 +97,21 @@ export function DesktopUpdateFeedback() {
  * name shows beside it on hover and focus instead of taking a row of its own.
  */
 export function DesktopUpdateButton() {
-  const update = useDesktopUpdate();
-  const bridge = desktopBridge()?.updates;
+  const bridge = useDesktopUpdatesBridge();
+  const activity = useDesktopUpdateActivity(bridge);
+  const update = activity.state;
   const button = update && bridge ? desktopUpdateButton(update) : null;
   if (!button || !bridge) return null;
+  const busy = button.action === null || activity.pending !== null;
   const { action, progress } = button;
   return (
     <button
-      aria-disabled={action ? undefined : true}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
       aria-label={button.label}
       className={`sidebar__update sidebar__update--${button.tone}`}
       onClick={() => {
-        if (action) void (action === "restart" ? bridge.restart() : bridge.download());
+        if (!busy && action) void runDesktopUpdate(action, bridge).catch(() => undefined);
       }}
       type="button"
     >
