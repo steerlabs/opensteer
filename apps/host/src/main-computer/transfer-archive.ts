@@ -158,15 +158,17 @@ export async function removeTransferArchive(
 /** Removes every move's archive but `keep`'s (the move still open here, if any). */
 export async function removeTransferArchivesExcept(
   dataDirectory: string,
-  keep: string | null,
+  keep: string | null | (() => Promise<string | null>),
 ): Promise<void> {
   const root = join(dataDirectory, transferArchivesFolder);
   const names = await readdir(root).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
+  if (names.length === 0) return;
+  const keepId = typeof keep === "function" ? await keep() : keep;
   for (const name of names)
-    if (name !== keep) await rm(join(root, name), { recursive: true, force: true });
+    if (name !== keepId) await rm(join(root, name), { recursive: true, force: true });
 }
 
 /** Errors writing the archive that trying again will not fix: the move ends instead. */

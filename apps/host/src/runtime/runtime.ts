@@ -5279,8 +5279,9 @@ export async function createHostRuntime(
       dataDirectory,
       leaseKeeper?.superseded
         ? null
-        : (((await mainComputerState.read())?.change as { transferId?: string | null } | null)
-            ?.transferId ?? null),
+        : async () =>
+            ((await mainComputerState.read())?.change as { transferId?: string | null } | null)
+              ?.transferId ?? null,
     ).catch(reportMainComputerError("Removing an old move's archive failed"));
     if (!leaseKeeper?.superseded) {
       await mainComputerChange?.resume();
