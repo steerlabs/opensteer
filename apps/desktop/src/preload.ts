@@ -192,7 +192,6 @@ import {
   DesktopAddThisMacInputSchema,
   DesktopAddThisMacResultSchema,
   DesktopMainComputerChoiceInputSchema,
-  DesktopRestoreHereResultSchema,
   DesktopStartNewHereResultSchema,
   DesktopBadgeCountInputSchema,
   DesktopNotificationPreferenceInputSchema,
@@ -428,13 +427,6 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     settleDesktopAccessAnswer(answer);
     return DesktopAddThisMacResultSchema.parse(answer);
   },
-  restoreHere: async (input: DesktopMainComputerChoiceInput) =>
-    DesktopRestoreHereResultSchema.parse(
-      await invoke(
-        desktopBridgeChannels.restoreHere,
-        DesktopMainComputerChoiceInputSchema.parse(input),
-      ),
-    ),
   startNewHere: async (input: DesktopMainComputerChoiceInput) =>
     DesktopStartNewHereResultSchema.parse(
       await invoke(
@@ -442,7 +434,6 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         DesktopMainComputerChoiceInputSchema.parse(input),
       ),
     ),
-  cancelRestoreWait: () => invoke<void>(desktopBridgeChannels.cancelRestoreWait),
   retryMoveHere: () => invoke<void>(desktopBridgeChannels.retryMoveHere),
   cancelMoveHere: () => invoke<void>(desktopBridgeChannels.cancelMoveHere),
   dismissMainComputerNotice: () => invoke<void>(desktopBridgeChannels.dismissMainComputerNotice),

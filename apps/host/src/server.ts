@@ -60,6 +60,7 @@ import {
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
+import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import {
   findPersonalSettings,
@@ -415,16 +416,19 @@ const machinePageLimit = 100;
 export interface HostServerDependencies {
   /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
   readonly superseded?: () => boolean;
-  /**
-   * The main computer's backups and moving Opensteer to another computer: the person's alone.
-   * Absent on a Home without an Opensteer account's main computer (development, `deploy/home`).
-   */
   /** Writes this Opensteer's plain archive, live (`exportDeployment`), for the owner's download. */
   readonly exportArchive?: (output: import("node:stream").Writable) => Promise<unknown>;
+  /** The sealed archive of the move this Home is sealed for, once written. */
+  readonly transferArchive?: (
+    transferId: string,
+  ) => Promise<import("./main-computer/transfer-archive.js").ServedTransferArchive | null>;
   /** The one rule for changes while this Home is sealed for a move (`sealed-edge.ts`). */
   readonly sealedHome?: import("./main-computer/sealed-home.js").SealedHome;
+  /**
+   * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
+   * Opensteer account's main computer (development, `deploy/home`).
+   */
   readonly mainComputer?: {
-    readonly backupNow: () => Promise<void>;
     readonly startChange: (
       target: Extract<Command, { type: "mainComputer.change.start" }>["target"],
     ) => Promise<MainComputerStatus>;
@@ -1093,7 +1097,7 @@ export async function createHostServer(
         if (dependencies.superseded?.()) return false;
         const row = await readMainComputer(dependencies.store.database);
         const standing = mainComputerStanding(row, new Date());
-        // Moved, or sealed with its move's last backup written: the copy that counts is elsewhere.
+        // Moved, or sealed with its move's archive written: the copy that counts is elsewhere.
         return (
           standing !== "moved" &&
           !(standing === "moving" && (row?.change as { step?: string } | null)?.step === "waiting")
@@ -1102,6 +1106,8 @@ export async function createHostServer(
       presence,
       dependencies.exportArchive,
     );
+  if (dependencies.transferArchive)
+    registerTransferArchiveDownload(app, dependencies.transferArchive);
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one
    * door, `commands.dispatch`, with the same context a Host API call has (AD10).
@@ -3067,6 +3073,13 @@ export async function createHostServer(
         return { type: command.type, operation };
       }
       case "backup.run":
+        // Known to apps of every version; nothing here backs up to the account any more.
+        throw new OpensteerError({
+          code: "conflict",
+          message:
+            "Backups to your Opensteer account were removed. To keep a copy, download one with Export.",
+          retryable: false,
+        });
       case "mainComputer.change.start":
       case "mainComputer.change.cancel": {
         const mainComputer = dependencies.mainComputer;
@@ -3074,12 +3087,8 @@ export async function createHostServer(
         if (!mainComputer || readmit)
           throw new OpensteerError({
             code: "not_found",
-            message: "This Opensteer has no main computer to back up or move.",
+            message: "This Opensteer has no main computer to move.",
           });
-        if (command.type === "backup.run") {
-          await mainComputer.backupNow();
-          return { type: command.type };
-        }
         return {
           type: command.type,
           mainComputer:

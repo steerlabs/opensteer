@@ -16,7 +16,6 @@ import {
   accountCloudComputerCheckoutPath,
   accountCloudComputerPath,
   accountCloudComputersPath,
-  accountDeploymentRestorePath,
   accountPathWithUnderstanding,
   accountTransferClaimPath,
   CloudComputerBootResponseSchema,
@@ -43,9 +42,6 @@ import {
   cloudComputersDesiredPath,
   ControlPlaneAccountIdSchema,
   GoogleComputeServerRefSchema,
-  hostBackupCompletePath,
-  hostBackupPartsPath,
-  hostBackupsPath,
   hostLeasePath,
   hostTransferArchivePath,
   hostTransferCompletePath,
@@ -106,23 +102,17 @@ import {
   CloudComputerStore,
   type CloudComputerFinding,
 } from "./store.js";
-import { hashCredential } from "../auth/credentials.js";
-import { MemoryBackupStorage } from "../main-computer/backup-storage.js";
-import { DeploymentBackupService } from "../main-computer/backups.js";
 import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
-import { LocalBackupKeyring } from "../main-computer/keyring.js";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
 import {
   bearer,
   completionRequest,
   insertMacDeployment,
+  publishConnectRoute,
+  sourceArchive,
   testHost,
 } from "../main-computer/main-computer.test-support.js";
-import {
-  DeploymentTransferService,
-  leaseTransfer,
-  transferProtectedBackups,
-} from "../main-computer/transfers.js";
+import { DeploymentTransferService, leaseTransfer } from "../main-computer/transfers.js";
 import { billingErrorDetails } from "./billing-error.js";
 import { cloudComputerBillingSettledMigration } from "./migration.js";
 import { cloudComputerOperatorUsage, runCloudComputerOperator } from "./operator.js";
@@ -237,7 +227,6 @@ integration("Cloud Computer Account service", () => {
     portalOrigin,
     cipher,
     stripe,
-    transfersAvailable: true,
     now: () => now,
     connectDomain: "connect.test.invalid",
   };
@@ -250,14 +239,6 @@ integration("Cloud Computer Account service", () => {
   const kickBilling = vi.fn();
   const claimErrors: unknown[] = [];
   const directory = new ControlPlaneStore(database, publicOrigin, { portalOrigin });
-  const backupStorage = new MemoryBackupStorage();
-  const deploymentBackups = new DeploymentBackupService(database, {
-    keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
-    storage: backupStorage,
-    prefix: "deployment-backups",
-    now: () => now,
-    protectedBackups: transferProtectedBackups,
-  });
   const claimer = (
     fetch: typeof globalThis.fetch,
     store: ConstructorParameters<typeof CloudComputerClaimer>[0]["store"] = cloud,
@@ -427,7 +408,6 @@ integration("Cloud Computer Account service", () => {
       keys: [{ ...(await exportJWK(google.publicKey)), kid: "gke", alg: "RS256" }],
     });
     const deploymentTransfers = new DeploymentTransferService(database, {
-      backups: deploymentBackups,
       operationKey: Buffer.alloc(32, 9).toString("base64url"),
       issuer: publicOrigin,
       now: () => now,
@@ -447,7 +427,6 @@ integration("Cloud Computer Account service", () => {
             now: () => now,
             openTransfer: leaseTransfer,
           }),
-          backups: deploymentBackups,
           transfers: deploymentTransfers,
         },
         cloudComputers: {
@@ -477,9 +456,6 @@ integration("Cloud Computer Account service", () => {
       .deleteFrom("deployments")
       .where("id", "=", DeploymentIdSchema.parse(identity.deploymentId))
       .execute();
-    await database.deleteFrom("deploymentBackupPurges").execute();
-    backupStorage.objects.clear();
-    backupStorage.uploads.clear();
     claimErrors.length = 0;
     checkout.mockClear();
     eraseKey.mockReset().mockImplementation(vault.destroy);
@@ -1391,7 +1367,7 @@ integration("Cloud Computer Account service", () => {
   });
 
   it("starts boot expiry on server creation, fences revisions, and pins only boot-complete", async () => {
-    const { account, id } = await buy();
+    const { id } = await buy();
     expect(
       (
         await http({
@@ -1467,84 +1443,7 @@ integration("Cloud Computer Account service", () => {
     ).toEqual({ downAt: now, unstableSince: reissuedAt });
     expect((await getDesired(id))?.observedIdentity).toEqual(identity);
 
-    await expect(cloud.mutate(id, "reissue")).rejects.toThrow("still working can only be replaced");
-    await expect(cloud.mutate(id, "replace")).rejects.toThrow("no active Opensteer");
-    // Record the claimed deployment and a completed backup so replace restores from it without
-    // deleting the Deployment or its recovery backups.
-    const depId = DeploymentIdSchema.parse(identity.deploymentId);
-    await database
-      .insertInto("deployments")
-      .values({
-        activeHostInstanceId: createId("hostInstance"),
-        accountLink: null,
-        authorityEnvelope: null,
-        canonicalOrigin: `https://${pinned.hostname}`,
-        createdAt: now,
-        directoryGeneration: 1,
-        hostKeyFingerprint: identity.hostKeyFingerprint,
-        id: depId,
-        lifecycle: "active",
-        name: "Cloud Computer",
-        oidcClientId: config.managedHome!.oidc.clientId,
-        ownerAccountId: account.id,
-        reachability: "canonical",
-        updatedAt: now,
-      })
-      .execute();
-    const backupId = `dbk_${randomUUID()}`;
-    await database
-      .insertInto("deploymentBackups")
-      .values({
-        id: backupId,
-        deploymentId: depId,
-        accountId: account.id,
-        epoch: 1,
-        archiveId: randomUUID(),
-        quiesced: false,
-        state: "completed",
-        objectKey: `backups/${backupId}`,
-        uploadId: null,
-        wrappedKey: "wrapped-test-key",
-        manifest: JSON.stringify({
-          archiveId: randomUUID(),
-          createdAt: now.toISOString(),
-          quiesced: false,
-          sourceEpoch: 1,
-          hostVersion: "1.0.0",
-          postgresMajor: 17,
-          latestMigration: "0001_baseline",
-        }),
-        sizeBytes: 64,
-        createdAt: now,
-        completedAt: now,
-      })
-      .execute();
-    await runCloudComputerOperator(cloud, ["replace", id]);
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("id", "=", backupId)
-        .executeTakeFirst(),
-    ).toEqual({ id: backupId });
-    expect(await database.selectFrom("deploymentBackupPurges").selectAll().execute()).toEqual([]);
-    const replacement = (await getDesired(id))!;
-    expect(replacement).toMatchObject({
-      generation: pinned.generation + 1,
-      previousProviderServerId: 7,
-    });
-    expect(replacement.restoreSnapshot).toBeUndefined();
-    expect((await boot(replacement, first.bootstrapToken)).statusCode).toBe(401);
-    const newConfig = await bootable(replacement);
-    expect(newConfig.adoptsDeploymentId).toBe(depId);
-    expect(newConfig.restoreSnapshot).toBeUndefined();
-    now = new Date(now.getTime() + 21 * 60_000);
-    expect((await boot(replacement)).statusCode).toBe(401);
-    expect((await complete(replacement)).statusCode).toBe(401);
-    expect((await requestAs(account, "GET", accountCloudComputerPath(id))).json()).toMatchObject({
-      status: "waiting-for-opensteer",
-      adoptsDeploymentId: depId,
-    });
+    await expect(cloud.mutate(id, "reissue")).rejects.toThrow("still working cannot be reissued");
   });
 
   it("recovers a claim the Home committed from the Home's own receipt", async () => {
@@ -1683,9 +1582,8 @@ integration("Cloud Computer Account service", () => {
       booted.backup.secretAccessKey,
     ])
       expect(output).not.toContain(secret!);
-    expect(cloudComputerOperatorUsage).toContain(
-      "replace restores the newest completed Deployment backup",
-    );
+    // Disk snapshots, not stored archives, rebuild a lost Cloud Computer: no `replace` command.
+    expect(cloudComputerOperatorUsage).not.toContain("replace <computer-id>");
     stripe.cancel.mockRejectedValueOnce(new Error("Stripe is unreachable"));
     await run("delete", id);
     expect(await run("show", id)).toMatchObject({ deletionRequestedAt: expect.any(Date) });
@@ -1756,7 +1654,7 @@ integration("Cloud Computer Account service", () => {
     ).rejects.toThrow();
   });
 
-  it("reads Cloud Computer lastBackupAt and watch backup_overdue from completed deploymentBackups", async () => {
+  it("sends no lastBackupAt and watches no backups of a Cloud Computer", async () => {
     const { account, id } = await buy();
     const current = (await getDesired(id))!;
     const booted = await bootable(current);
@@ -1780,112 +1678,24 @@ integration("Cloud Computer Account service", () => {
     );
     expect((await read()).json()).not.toHaveProperty("lastBackupAt");
 
-    // An uploading backup is not yet completed, so lastBackupAt stays absent.
-    const uploadingId = `dbk_${randomUUID()}`;
-    await database
-      .insertInto("deploymentBackups")
-      .values({
-        id: uploadingId,
-        deploymentId: depId,
-        accountId: account.id,
-        epoch: 1,
-        archiveId: randomUUID(),
-        quiesced: false,
-        state: "uploading",
-        objectKey: `backups/${uploadingId}`,
-        uploadId: "upload-1",
-        wrappedKey: "wrapped-test-key",
-        manifest: null,
-        sizeBytes: null,
-        createdAt: now,
-        completedAt: null,
-      })
-      .execute();
+    // A backup an earlier release kept for this Opensteer is never read: no view says when it was
+    // made, and no watch counts how long ago.
+    const backupId = `dbk_${randomUUID()}`;
+    await sql`
+      insert into deployment_backups (
+        id, deployment_id, account_id, epoch, archive_id, quiesced, state, object_key, upload_id,
+        wrapped_key, manifest, size_bytes, created_at, completed_at
+      ) values (
+        ${backupId}, ${depId}, ${account.id}, 1, ${randomUUID()}, false, 'completed',
+        ${`backups/${backupId}`}, null, 'wrapped-test-key', '{}'::jsonb, 64, ${now}, ${now}
+      )
+    `.execute(database);
     expect((await read()).json()).not.toHaveProperty("lastBackupAt");
-
-    // Once a Deployment backup completes, show, listForAccount, and watch read its timestamp.
-    const firstCompletedAt = new Date(now.getTime() + 1_000);
-    const firstBackupId = `dbk_${randomUUID()}`;
-    await database
-      .insertInto("deploymentBackups")
-      .values({
-        id: firstBackupId,
-        deploymentId: depId,
-        accountId: account.id,
-        epoch: 1,
-        archiveId: randomUUID(),
-        quiesced: false,
-        state: "completed",
-        objectKey: `backups/${firstBackupId}`,
-        uploadId: null,
-        wrappedKey: "wrapped-test-key",
-        manifest: JSON.stringify({
-          archiveId: randomUUID(),
-          createdAt: firstCompletedAt.toISOString(),
-          quiesced: false,
-          sourceEpoch: 1,
-          hostVersion: "1.0.0",
-          postgresMajor: 17,
-          latestMigration: "0001_baseline",
-        }),
-        sizeBytes: 64,
-        createdAt: firstCompletedAt,
-        completedAt: firstCompletedAt,
-      })
-      .execute();
-    expect((await read()).json()).toHaveProperty("lastBackupAt", firstCompletedAt.toISOString());
     expect(
-      (await requestAs(account, "GET", accountCloudComputersPath)).json().computers,
-    ).toContainEqual(expect.objectContaining({ id, lastBackupAt: firstCompletedAt.toISOString() }));
-
-    // A healthy computer booted 40 hours ago with a completed deployment backup 2 hours ago is NOT overdue.
-    const bootTime = now;
-    now = new Date(bootTime.getTime() + 40 * 60 * 60_000);
-    const recentCompletedAt = new Date(now.getTime() - 2 * 60 * 60_000);
-    const recentBackupId = `dbk_${randomUUID()}`;
-    await database
-      .insertInto("deploymentBackups")
-      .values({
-        id: recentBackupId,
-        deploymentId: depId,
-        accountId: account.id,
-        epoch: 1,
-        archiveId: randomUUID(),
-        quiesced: false,
-        state: "completed",
-        objectKey: `backups/${recentBackupId}`,
-        uploadId: null,
-        wrappedKey: "wrapped-test-key",
-        manifest: JSON.stringify({
-          archiveId: randomUUID(),
-          createdAt: recentCompletedAt.toISOString(),
-          quiesced: false,
-          sourceEpoch: 1,
-          hostVersion: "1.0.0",
-          postgresMajor: 17,
-          latestMigration: "0001_baseline",
-        }),
-        sizeBytes: 64,
-        createdAt: recentCompletedAt,
-        completedAt: recentCompletedAt,
-      })
-      .execute();
-    expect((await read()).json()).toHaveProperty("lastBackupAt", recentCompletedAt.toISOString());
-    expect(
-      (await cloud.watch(30 * 60_000)).filter(
-        ({ event }) => event === "account.cloud_computer.backup_overdue",
-      ),
-    ).toEqual([]);
-
-    // 37 hours after that newest completed backup, watch reports backup_overdue.
-    now = new Date(recentCompletedAt.getTime() + 37 * 60 * 60_000);
-    expect(
-      (await cloud.watch(30 * 60_000)).filter(
-        ({ event }) => event === "account.cloud_computer.backup_overdue",
-      ),
-    ).toEqual([
-      { event: "account.cloud_computer.backup_overdue", computerId: id, minutes: 37 * 60 },
-    ]);
+      JSON.stringify((await requestAs(account, "GET", accountCloudComputersPath)).json()),
+    ).not.toContain("lastBackupAt");
+    now = new Date(now.getTime() + 37 * 60 * 60_000);
+    expect(JSON.stringify(await cloud.watch(30 * 60_000))).not.toContain("backup_overdue");
   });
 
   it("tells a booted Home the feed it updates from now, and nobody else", async () => {
@@ -2191,7 +2001,7 @@ integration("Cloud Computer Account service", () => {
     );
   });
 
-  it("tells the operator of a person who paid and has no working Cloud Computer, an overdue backup and a low pool", async () => {
+  it("tells the operator of a person who paid and has no working Cloud Computer, and a low pool", async () => {
     const { id, account } = await buy();
     const findings = async (event: string) =>
       (await cloud.watch(30 * 60_000)).filter((finding) => finding.event === event);
@@ -2231,37 +2041,8 @@ integration("Cloud Computer Account service", () => {
     expect(await findings("account.cloud_computer.not_ready")).toEqual([
       expect.objectContaining({ computerId: id, phase: "failed", code: "provider-failed" }),
     ]);
-    // Ready and claimed, with its last completed deployment backup 37 hours ago.
+    // Ready and claimed.
     const watchedDep = await insertMacDeployment(database, account.id);
-    const oldBackupAt = new Date(now.getTime() - 37 * 60 * 60_000);
-    const oldBackupId = `dbk_${randomUUID()}`;
-    await database
-      .insertInto("deploymentBackups")
-      .values({
-        id: oldBackupId,
-        deploymentId: watchedDep.host.deploymentId,
-        accountId: account.id,
-        epoch: 1,
-        archiveId: randomUUID(),
-        quiesced: false,
-        state: "completed",
-        objectKey: `backups/${oldBackupId}`,
-        uploadId: null,
-        wrappedKey: "wrapped-test-key",
-        manifest: JSON.stringify({
-          archiveId: randomUUID(),
-          createdAt: oldBackupAt.toISOString(),
-          quiesced: false,
-          sourceEpoch: 1,
-          hostVersion: "1.0.0",
-          postgresMajor: 17,
-          latestMigration: "0001_baseline",
-        }),
-        sizeBytes: 64,
-        createdAt: oldBackupAt,
-        completedAt: oldBackupAt,
-      })
-      .execute();
     await database
       .updateTable("cloudComputers")
       .set({
@@ -2274,9 +2055,6 @@ integration("Cloud Computer Account service", () => {
       .where("id", "=", id)
       .execute();
     expect(await findings("account.cloud_computer.not_ready")).toEqual([]);
-    expect(await findings("account.cloud_computer.backup_overdue")).toEqual([
-      { event: "account.cloud_computer.backup_overdue", computerId: id, minutes: 37 * 60 },
-    ]);
     // Two backup targets, one held by this computer; no egress endpoint at all.
     expect(await findings("account.pool.low")).toEqual([
       { event: "account.pool.low", pool: "backup", free: 1 },
@@ -2367,7 +2145,7 @@ integration("Cloud Computer Account service", () => {
     ]);
   });
 
-  it("pages a computer that was ready, then resumed or replaced, with no report from the provisioner after", async () => {
+  it("pages a computer that was ready, then resumed, with no report from the provisioner after", async () => {
     const takeLease = () =>
       http({
         method: "POST",
@@ -2394,58 +2172,17 @@ integration("Cloud Computer Account service", () => {
       return bought;
     };
     const resumed = await working();
-    const replaced = await working();
-    const replacedDep = await insertMacDeployment(database, replaced.account.id);
-    await database
-      .updateTable("cloudComputers")
-      .set({ deploymentId: replacedDep.host.deploymentId })
-      .where("id", "=", replaced.id)
-      .execute();
-    const replacedBackupId = `dbk_${randomUUID()}`;
-    await database
-      .insertInto("deploymentBackups")
-      .values({
-        id: replacedBackupId,
-        deploymentId: replacedDep.host.deploymentId,
-        accountId: replaced.account.id,
-        epoch: 1,
-        archiveId: randomUUID(),
-        quiesced: false,
-        state: "completed",
-        objectKey: `backups/${replacedBackupId}`,
-        uploadId: null,
-        wrappedKey: "wrapped-test-key",
-        manifest: JSON.stringify({
-          archiveId: randomUUID(),
-          createdAt: now.toISOString(),
-          quiesced: false,
-          sourceEpoch: 1,
-          hostVersion: "1.0.0",
-          postgresMajor: 17,
-          latestMigration: "0001_baseline",
-        }),
-        sizeBytes: 64,
-        createdAt: now,
-        completedAt: now,
-      })
-      .execute();
     now = new Date(now.getTime() + 60 * 60_000);
     expect(await notReady()).toEqual([]);
-    // A Resume and a replacement put each back to provisioning; the provisioner never reports
-    // either of them again (it is down, or it lost them).
+    // A Resume puts it back to provisioning; the provisioner never reports it again (it is down,
+    // or it lost it).
     await cloud.mutate(resumed.id, "suspend", resumed.account.id);
     await cloud.mutate(resumed.id, "resume", resumed.account.id);
-    await cloud.mutate(replaced.id, "replace");
     expect(await notReady()).toEqual([]);
     now = new Date(now.getTime() + 31 * 60_000);
-    const paged = await notReady();
-    expect(paged).toHaveLength(2);
-    expect(paged).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ computerId: resumed.id, phase: "provisioning" }),
-        expect.objectContaining({ computerId: replaced.id, phase: "provisioning" }),
-      ]),
-    );
+    expect(await notReady()).toEqual([
+      expect.objectContaining({ computerId: resumed.id, phase: "provisioning" }),
+    ]);
   });
 
   it("pages a computer that keeps going down faster than the limit, though each outage is short (U2)", async () => {
@@ -3623,60 +3360,6 @@ integration("Cloud Computer Account service", () => {
     expect((await getDesired(id, "google"))?.bootstrapReceiptRecorded).toBe(true);
   });
 
-  async function uploadCloudBackup(
-    deploymentId: ReturnType<typeof DeploymentIdSchema.parse>,
-    hostInstanceId: string,
-    credential: string,
-    epoch = 1,
-  ) {
-    const archiveId = randomUUID();
-    const start = await http({
-      method: "POST",
-      url: hostBackupsPath,
-      headers: { authorization: bearer(credential) },
-      payload: {
-        deploymentId,
-        hostInstanceId,
-        epoch,
-        archiveId,
-        quiesced: false,
-      },
-    });
-    expect(start.statusCode).toBe(200);
-    const { backupId } = start.json() as { backupId: string };
-    const part = await http({
-      method: "POST",
-      url: hostBackupPartsPath(backupId),
-      headers: { authorization: bearer(credential) },
-      payload: { partNumber: 1 },
-    });
-    const bytes = randomBytes(64);
-    const etag = backupStorage.put((part.json() as { url: string }).url, bytes);
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: hostBackupCompletePath(backupId),
-          headers: { authorization: bearer(credential) },
-          payload: {
-            parts: [{ partNumber: 1, etag }],
-            sizeBytes: bytes.byteLength,
-            manifest: {
-              archiveId,
-              createdAt: now.toISOString(),
-              quiesced: false,
-              sourceEpoch: epoch,
-              hostVersion: "1.0.0",
-              postgresMajor: 17,
-              latestMigration: "0001_baseline",
-            },
-          },
-        })
-      ).statusCode,
-    ).toBe(200);
-    return { backupId, bytes };
-  }
-
   it("resets signing keys left by a fixture that used another Account secret", async () => {
     const other = createControlPlaneAuth(database, {
       publicOrigin,
@@ -3689,214 +3372,6 @@ integration("Cloud Computer Account service", () => {
     await expect(jwtVerify(token, jwks, { issuer: publicOrigin.origin })).resolves.toMatchObject({
       payload: { sub: "current-fixture" },
     });
-  });
-
-  it("replaces a Cloud Computer via Restore without deleting its Deployment or backups, waiting for lease expiry before flipping", async () => {
-    const { id, account } = await buy();
-    const first = (await getDesired(id))!;
-    const firstBoot = await bootable(first);
-    expect((await complete(first)).statusCode).toBe(200);
-    expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
-    expect(
-      await claimer(fakeHome({ hostname: first.hostname, boot: firstBoot }).fetch).runOnce(),
-    ).toBe(1);
-    const depId = DeploymentIdSchema.parse(identity.deploymentId);
-
-    // Replacing without a completed Deployment backup is refused and touches nothing.
-    await expect(runCloudComputerOperator(cloud, ["replace", id])).rejects.toThrow("no backup");
-    expect(
-      await database
-        .selectFrom("cloudComputers")
-        .select(["generation", "deploymentId", "adoptDeploymentId"])
-        .where("id", "=", id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ generation: first.generation, deploymentId: depId, adoptDeploymentId: null });
-
-    // Upload a completed Deployment backup via the main-computer backup API.
-    const hostCredential = `osc_${randomBytes(32).toString("base64url")}`;
-    const depRow = await database
-      .selectFrom("deployments")
-      .select(["activeHostInstanceId", "leaseExpiresAt"])
-      .where("id", "=", depId)
-      .executeTakeFirstOrThrow();
-    await database
-      .updateTable("deploymentCredentials")
-      .set({ tokenHash: hashCredential(hostCredential) })
-      .where("deploymentId", "=", depId)
-      .execute();
-    const { backupId, bytes } = await uploadCloudBackup(
-      depId,
-      depRow.activeHostInstanceId,
-      hostCredential,
-    );
-
-    // Operator replace keeps the Deployment and all its recovery backups, opens a restore transfer,
-    // revokes the old OIDC client, and bumps to a fresh VM generation in adoption mode.
-    await runCloudComputerOperator(cloud, ["replace", id]);
-    expect(
-      await database
-        .selectFrom("deployments")
-        .select(["id", "oidcClientId"])
-        .where("id", "=", depId)
-        .executeTakeFirst(),
-    ).toEqual({ id: depId, oidcClientId: null });
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("id", "=", backupId)
-        .executeTakeFirst(),
-    ).toEqual({ id: backupId });
-    expect(await database.selectFrom("deploymentBackupPurges").selectAll().execute()).toEqual([]);
-
-    const restored = (await getDesired(id))!;
-    expect(restored.generation).toBe(first.generation + 1);
-    expect(restored.restoreSnapshot).toBeUndefined();
-    expect(restored.waitingToAdopt).toBeUndefined();
-    const current = vm(restored.generation, "running");
-    expect(
-      (
-        await report(restored, {
-          phase: "provisioning",
-          providerServerId: current.id,
-          observedIdentity: null,
-        })
-      ).json(),
-    ).toEqual({ recorded: true });
-    const install = await bootable(restored);
-    expect(install.adoptsDeploymentId).toBe(depId);
-    expect(install.restoreSnapshot).toBeUndefined();
-
-    // Provisioner powers off the old VM but keeps it until the replacement completes restore.
-    const harness = await liveReconciler({ id, server: current });
-    harness.machine.previous = vm(first.generation, "running");
-    await harness.pass();
-    expect(harness.machine.previous?.status).toBe("off");
-    expect(harness.provider.delete).not.toHaveBeenCalled();
-
-    // While the old VM's lease is active, transfer/claim waits (returns claim: null).
-    const oidcAuth = `Basic ${Buffer.from(
-      `${install.managedHome!.oidc.clientId}:${install.managedHome!.oidc.clientSecret}`,
-    ).toString("base64")}`;
-    await database
-      .updateTable("deployments")
-      .set({ leaseExpiresAt: new Date(now.getTime() + 60_000) })
-      .where("id", "=", depId)
-      .execute();
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: cloudComputerTransferClaimPath(id),
-          headers: { authorization: oidcAuth },
-        })
-      ).json(),
-    ).toEqual({ claim: null });
-
-    // Once the old VM's lease expires, the fresh VM claims the restore transfer and completes it.
-    now = new Date(now.getTime() + 61_000);
-    const claimResp = await http({
-      method: "POST",
-      url: cloudComputerTransferClaimPath(id),
-      headers: { authorization: oidcAuth },
-    });
-    expect(claimResp.statusCode).toBe(200);
-    const { claim: claimed } = claimResp.json() as {
-      claim: Parameters<typeof completionRequest>[0];
-    };
-    expect(claimed).toMatchObject({ deploymentId: depId, kind: "restore", fromEpoch: 1 });
-    expect(backupStorage.get(claimed.archive.url)).toEqual(bytes);
-
-    const newHost = testHost(depId, `https://${restored.hostname}`);
-    const completeResp = await http({
-      method: "POST",
-      url: hostTransferCompletePath(claimed.transferId),
-      payload: {
-        ...completionRequest(claimed, newHost, { issuedAt: now }),
-        mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
-      },
-    });
-    expect(completeResp.statusCode).toBe(200);
-    expect(completeResp.json()).toMatchObject({ epoch: 2 });
-
-    // Deployment and its backup remain intact; replacement is ready and old VM can now be deleted.
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("id", "=", backupId)
-        .executeTakeFirst(),
-    ).toEqual({ id: backupId });
-    expect(await cloud.show(id, account.id)).toMatchObject({
-      status: "ready",
-      deploymentId: depId,
-    });
-    await expect(cloud.mutate(id, "reissue")).rejects.toThrow("still working can only be replaced");
-  });
-
-  it("reissues an unready replacement generation while keeping the Deployment, backups, and restore transfer", async () => {
-    const { id, account } = await buy();
-    const first = (await getDesired(id))!;
-    const firstBoot = await bootable(first);
-    expect((await complete(first)).statusCode).toBe(200);
-    expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
-    expect(
-      await claimer(fakeHome({ hostname: first.hostname, boot: firstBoot }).fetch).runOnce(),
-    ).toBe(1);
-    const depId = DeploymentIdSchema.parse(identity.deploymentId);
-    const backupId = `dbk_${randomUUID()}`;
-    await database
-      .insertInto("deploymentBackups")
-      .values({
-        id: backupId,
-        deploymentId: depId,
-        accountId: account.id,
-        epoch: 1,
-        archiveId: randomUUID(),
-        quiesced: false,
-        state: "completed",
-        objectKey: `backups/${backupId}`,
-        uploadId: null,
-        wrappedKey: "wrapped-test-key",
-        manifest: JSON.stringify({
-          archiveId: randomUUID(),
-          createdAt: now.toISOString(),
-          quiesced: false,
-          sourceEpoch: 1,
-          hostVersion: "1.0.0",
-          postgresMajor: 17,
-          latestMigration: "0001_baseline",
-        }),
-        sizeBytes: 64,
-        createdAt: now,
-        completedAt: now,
-      })
-      .execute();
-
-    await cloud.mutate(id, "replace");
-    const gen2 = (await getDesired(id))!;
-    await bootable(gen2);
-    // Gen 2 failed before completing adoption; operator reissues bootstrap for gen 3.
-    await cloud.mutate(id, "reissue");
-    const gen3 = (await getDesired(id))!;
-    expect(gen3.generation).toBe(gen2.generation + 1);
-    expect(gen3.waitingToAdopt).toBeUndefined();
-    const gen3Boot = await bootable(gen3);
-    expect(gen3Boot.adoptsDeploymentId).toBe(depId);
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("id", "=", backupId)
-        .executeTakeFirst(),
-    ).toEqual({ id: backupId });
-    expect(
-      await database
-        .selectFrom("deploymentTransfers")
-        .select(["kind", "state", "backupId"])
-        .where("deploymentId", "=", depId)
-        .execute(),
-    ).toEqual([{ kind: "restore", state: "ready", backupId }]);
   });
 
   it("renews an unused token in place when only the create fence was checked", async () => {
@@ -4157,68 +3632,6 @@ integration("Cloud Computer Account service", () => {
       ).resolves.toEqual([]);
     });
 
-    it("keeps the account's existing Deployment and backups intact when a Cloud Computer is replaced", async () => {
-      const account = await createAccount();
-      const order = purchase(account.id);
-      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
-      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
-      const { id } = await database
-        .selectFrom("cloudComputers")
-        .select("id")
-        .where("accountId", "=", account.id)
-        .executeTakeFirstOrThrow();
-      await claim(id);
-      const depId = DeploymentIdSchema.parse(identity.deploymentId);
-      const backupId = `dbk_${randomUUID()}`;
-      await database
-        .insertInto("deploymentBackups")
-        .values({
-          id: backupId,
-          deploymentId: depId,
-          accountId: account.id,
-          epoch: 1,
-          archiveId: randomUUID(),
-          quiesced: false,
-          state: "completed",
-          objectKey: `backups/${backupId}`,
-          uploadId: null,
-          wrappedKey: "wrapped-test-key",
-          manifest: JSON.stringify({
-            archiveId: randomUUID(),
-            createdAt: now.toISOString(),
-            quiesced: false,
-            sourceEpoch: 1,
-            hostVersion: "1.0.0",
-            postgresMajor: 17,
-            latestMigration: "0001_baseline",
-          }),
-          sizeBytes: 64,
-          createdAt: now,
-          completedAt: now,
-        })
-        .execute();
-      const first = (await getDesired(id))!;
-      await cloud.mutate(id, "replace");
-      await expect(
-        database
-          .selectFrom("deployments")
-          .select("id")
-          .where("ownerAccountId", "=", account.id)
-          .execute(),
-      ).resolves.toEqual([{ id: depId }]);
-      expect(await slots(account.id)).toBe(1);
-      const nextDesired = (await getDesired(id))!;
-      expect(nextDesired.generation).toBe(first.generation + 1);
-      expect(nextDesired.waitingToAdopt).toBeUndefined();
-      const nextBoot = await bootable(nextDesired);
-      expect(nextBoot.adoptsDeploymentId).toBe(depId);
-      expect(await cloud.show(id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: depId,
-      });
-      await expect(cloud.claimDue()).resolves.toBeUndefined();
-    });
-
     it("refuses a checkout before Stripe while a Mac is linking the Account's Opensteer", async () => {
       const linking = await createAccount();
       await linkMac(linking.id);
@@ -4294,7 +3707,7 @@ integration("Cloud Computer Account service", () => {
       const waiting = (await getDesired(bought.id))!;
       expect((await bootable(waiting)).adoptsDeploymentId).toBe(mac);
 
-      // The Mac is lost with no backup; its owner chooses "Start new".
+      // The Mac is lost; its owner chooses "Start new".
       await database
         .updateTable("deployments")
         .set({ leaseExpiresAt: new Date(now.getTime() - 1_000) })
@@ -4362,7 +3775,9 @@ integration("Cloud Computer Account service", () => {
       expect(emptyClaim.statusCode).toBe(200);
       expect(emptyClaim.json()).toEqual({ claim: null });
 
-      // The Mac starts a change to this Cloud Computer, writes a quiesced backup, and attaches it.
+      // The Mac starts a change to this Cloud Computer, writes its sealed archive on its own disk,
+      // and tells the Account it is ready.
+      await publishConnectRoute(database, macHost.deploymentId, stableAddress);
       const begun = await http({
         method: "POST",
         url: hostTransfersPath,
@@ -4372,58 +3787,17 @@ integration("Cloud Computer Account service", () => {
           hostInstanceId: macHost.hostInstanceId,
           epoch: 1,
           target: { kind: "cloud-computer", computerId: bought.id },
+          archive: "source",
         },
       });
       expect(begun.statusCode).toBe(200);
       const { transferId } = begun.json() as { transferId: string };
-      now = new Date(now.getTime() + 1_000);
-      const archiveId = randomUUID();
-      const backupBegun = await http({
-        method: "POST",
-        url: hostBackupsPath,
-        headers: { authorization: bearer(macCredential) },
-        payload: {
-          deploymentId: macHost.deploymentId,
-          hostInstanceId: macHost.hostInstanceId,
-          epoch: 1,
-          archiveId,
-          quiesced: true,
-        },
-      });
-      expect(backupBegun.statusCode).toBe(200);
-      const { backupId } = backupBegun.json() as { backupId: string };
-      const partResp = await http({
-        method: "POST",
-        url: hostBackupPartsPath(backupId),
-        headers: { authorization: bearer(macCredential) },
-        payload: { partNumber: 1 },
-      });
-      const bytes = randomBytes(48);
-      const etag = backupStorage.put((partResp.json() as { url: string }).url, bytes);
-      const completedBackup = await http({
-        method: "POST",
-        url: hostBackupCompletePath(backupId),
-        headers: { authorization: bearer(macCredential) },
-        payload: {
-          parts: [{ partNumber: 1, etag }],
-          sizeBytes: bytes.byteLength,
-          manifest: {
-            archiveId,
-            createdAt: now.toISOString(),
-            quiesced: true,
-            sourceEpoch: 1,
-            hostVersion: "1.0.0",
-            postgresMajor: 17,
-            latestMigration: "0001_baseline",
-          },
-        },
-      });
-      expect(completedBackup.statusCode).toBe(200);
+      const archive = sourceArchive();
       const attached = await http({
         method: "POST",
         url: hostTransferArchivePath(transferId),
         headers: { authorization: bearer(macCredential) },
-        payload: { backupId },
+        payload: archive,
       });
       expect(attached.statusCode).toBe(200);
 
@@ -4437,12 +3811,17 @@ integration("Cloud Computer Account service", () => {
       const { claim: claimed } = claimedResp.json() as {
         claim: Parameters<typeof completionRequest>[0];
       };
+      // It fetches the archive from the Mac itself, at the Opensteer's one Connect address.
       expect(claimed).toMatchObject({
         transferId,
         deploymentId: macHost.deploymentId,
         fromEpoch: 1,
+        archive: {
+          dataKey: archive.dataKey,
+          downloadToken: archive.downloadToken,
+          url: `${stableAddress}/maintenance/v1/transfers/${transferId}/archive`,
+        },
       });
-      expect(backupStorage.get(claimed.archive.url)).toEqual(bytes);
       const cloudHost = testHost(macHost.deploymentId, `https://${bought.hostname}`);
       const completeResp = await http({
         method: "POST",
@@ -4513,8 +3892,10 @@ integration("Cloud Computer Account service", () => {
       expect(superseded.statusCode).toBe(200);
       expect(superseded.json()).toEqual({ status: "superseded", epoch: 2 });
 
-      // Now move Opensteer away from the Cloud Computer back onto a Mac.
+      // Now move Opensteer away from the Cloud Computer back onto a Mac. The Cloud Computer's Host
+      // serves its archive at the same address once its tunnel is up.
       kickBilling.mockClear();
+      await publishConnectRoute(database, macHost.deploymentId, stableAddress);
       const toMacBegun = await http({
         method: "POST",
         url: hostTransfersPath,
@@ -4524,68 +3905,25 @@ integration("Cloud Computer Account service", () => {
           hostInstanceId: cloudHost.hostInstanceId,
           epoch: 2,
           target: { kind: "device", deviceId: "dev_new_mac", name: "New Mac" },
+          archive: "source",
         },
       });
       expect(toMacBegun.statusCode).toBe(200);
       const toMacId = (toMacBegun.json() as { transferId: string }).transferId;
-      now = new Date(now.getTime() + 1_000);
-      const secondArchiveId = randomUUID();
-      const secondBackup = await http({
-        method: "POST",
-        url: hostBackupsPath,
-        headers: { authorization: bearer(completed.deploymentCredential) },
-        payload: {
-          deploymentId: macHost.deploymentId,
-          hostInstanceId: cloudHost.hostInstanceId,
-          epoch: 2,
-          archiveId: secondArchiveId,
-          quiesced: true,
-        },
-      });
-      const secondBackupId = (secondBackup.json() as { backupId: string }).backupId;
-      const secondPart = await http({
-        method: "POST",
-        url: hostBackupPartsPath(secondBackupId),
-        headers: { authorization: bearer(completed.deploymentCredential) },
-        payload: { partNumber: 1 },
-      });
-      const secondBytes = randomBytes(48);
-      const secondEtag = backupStorage.put((secondPart.json() as { url: string }).url, secondBytes);
-      expect(
-        (
-          await http({
-            method: "POST",
-            url: hostBackupCompletePath(secondBackupId),
-            headers: { authorization: bearer(completed.deploymentCredential) },
-            payload: {
-              parts: [{ partNumber: 1, etag: secondEtag }],
-              sizeBytes: secondBytes.byteLength,
-              manifest: {
-                archiveId: secondArchiveId,
-                createdAt: now.toISOString(),
-                quiesced: true,
-                sourceEpoch: 2,
-                hostVersion: "1.0.0",
-                postgresMajor: 17,
-                latestMigration: "0001_baseline",
-              },
-            },
-          })
-        ).statusCode,
-      ).toBe(200);
       expect(
         (
           await http({
             method: "POST",
             url: hostTransferArchivePath(toMacId),
             headers: { authorization: bearer(completed.deploymentCredential) },
-            payload: { backupId: secondBackupId },
+            payload: sourceArchive(2),
           })
         ).statusCode,
       ).toBe(200);
       const macClaimResp = await requestAs(account, "POST", accountTransferClaimPath(toMacId), {
         claimantKey: randomBytes(32).toString("base64url"),
         deviceId: "dev_new_mac",
+        archive: "source",
       });
       expect(macClaimResp.statusCode).toBe(200);
       const nextMacHost = testHost(macHost.deploymentId);
@@ -4700,6 +4038,7 @@ integration("Cloud Computer Account service", () => {
       });
 
       // Once a transfer is open, the hint disappears while the transfer is reported.
+      await publishConnectRoute(database, macHost.deploymentId);
       const begun = await http({
         method: "POST",
         url: hostTransfersPath,
@@ -4709,6 +4048,7 @@ integration("Cloud Computer Account service", () => {
           hostInstanceId: macHost.hostInstanceId,
           epoch: 1,
           target: { kind: "cloud-computer", computerId: bought.id },
+          archive: "source",
         },
       });
       expect(begun.statusCode).toBe(200);
@@ -4716,19 +4056,32 @@ integration("Cloud Computer Account service", () => {
       const whileMoving = await renew();
       expect(whileMoving.transfer).toMatchObject({ transferId, state: "preparing" });
       expect(whileMoving.waitingCloudComputer).toBeUndefined();
+      // The Mac wrote its sealed archive and handed over its key and download token.
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: hostTransferArchivePath(transferId),
+            headers: { authorization: bearer(macCredential) },
+            payload: sourceArchive(),
+          })
+        ).statusCode,
+      ).toBe(200);
 
-      // Cancelling the Cloud Computer purchase cancels the open transfer and removes the hint.
+      // Cancelling the Cloud Computer purchase cancels the open transfer, drops the key and token
+      // with it, and removes the hint.
       const deleted = await requestAs(account, "DELETE", accountCloudComputerPath(bought.id), {
         confirmation: cloudComputerDeleteConfirmation(bought.id),
       });
       expect(deleted.statusCode).toBe(200);
       const transferRow = await database
         .selectFrom("deploymentTransfers")
-        .select(["state", "cancelledAt"])
+        .select(["state", "cancelledAt", "sealedArchive"])
         .where("id", "=", transferId)
         .executeTakeFirstOrThrow();
       expect(transferRow.state).toBe("cancelled");
       expect(transferRow.cancelledAt).not.toBeNull();
+      expect(transferRow.sealedArchive).toBeNull();
       const afterCancel = await renew();
       expect(afterCancel.transfer).toMatchObject({ transferId, state: "cancelled" });
       expect(afterCancel.waitingCloudComputer).toBeUndefined();
@@ -4752,6 +4105,7 @@ integration("Cloud Computer Account service", () => {
       const oidcAuth = `Basic ${Buffer.from(
         `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
       ).toString("base64")}`;
+      await publishConnectRoute(database, macHost.deploymentId);
       const begin = async () => {
         const begun = await http({
           method: "POST",
@@ -4762,6 +4116,7 @@ integration("Cloud Computer Account service", () => {
             hostInstanceId: macHost.hostInstanceId,
             epoch: 1,
             target: { kind: "cloud-computer", computerId: bought.id },
+            archive: "source",
           },
         });
         expect(begun.statusCode).toBe(200);
@@ -4841,7 +4196,8 @@ integration("Cloud Computer Account service", () => {
         `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
       ).toString("base64")}`;
 
-      // Mac opens a move, uploads a quiesced backup, attaches it, and the VM claims it.
+      // Mac opens a move, writes its sealed archive, says so, and the VM claims it.
+      await publishConnectRoute(database, macHost.deploymentId);
       const beginReadyMove = async () => {
         const begun = await http({
           method: "POST",
@@ -4852,63 +4208,18 @@ integration("Cloud Computer Account service", () => {
             hostInstanceId: macHost.hostInstanceId,
             epoch: 1,
             target: { kind: "cloud-computer", computerId: bought.id },
+            archive: "source",
           },
         });
         expect(begun.statusCode).toBe(200);
         const { transferId } = begun.json() as { transferId: string };
-        now = new Date(now.getTime() + 1_000);
-        const archiveId = randomUUID();
-        const backupBegun = await http({
-          method: "POST",
-          url: hostBackupsPath,
-          headers: { authorization: bearer(macCredential) },
-          payload: {
-            deploymentId: macHost.deploymentId,
-            hostInstanceId: macHost.hostInstanceId,
-            epoch: 1,
-            archiveId,
-            quiesced: true,
-          },
-        });
-        expect(backupBegun.statusCode).toBe(200);
-        const { backupId } = backupBegun.json() as { backupId: string };
-        const partResp = await http({
-          method: "POST",
-          url: hostBackupPartsPath(backupId),
-          headers: { authorization: bearer(macCredential) },
-          payload: { partNumber: 1 },
-        });
-        const bytes = randomBytes(48);
-        const etag = backupStorage.put((partResp.json() as { url: string }).url, bytes);
-        expect(
-          (
-            await http({
-              method: "POST",
-              url: hostBackupCompletePath(backupId),
-              headers: { authorization: bearer(macCredential) },
-              payload: {
-                parts: [{ partNumber: 1, etag }],
-                sizeBytes: bytes.byteLength,
-                manifest: {
-                  archiveId,
-                  createdAt: now.toISOString(),
-                  quiesced: true,
-                  sourceEpoch: 1,
-                  hostVersion: "1.0.0",
-                  postgresMajor: 17,
-                  latestMigration: "0001_baseline",
-                },
-              },
-            })
-          ).statusCode,
-        ).toBe(200);
         expect(
           (
             await http({
               method: "POST",
               url: hostTransferArchivePath(transferId),
               headers: { authorization: bearer(macCredential) },
-              payload: { backupId },
+              payload: sourceArchive(),
             })
           ).statusCode,
         ).toBe(200);
@@ -5013,7 +4324,7 @@ integration("Cloud Computer Account service", () => {
       expect(lease.json()).toMatchObject({ status: "current", epoch: 1 });
     });
 
-    it("keeps a billing-lapsed Cloud Computer for 30 days, then deletes it while preserving Deployment backups for restore", async () => {
+    it("keeps a billing-lapsed Cloud Computer for 30 days, then deletes it and lets its Opensteer go for Start new", async () => {
       const account = await createAccount();
       const order = purchase(account.id);
       expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
@@ -5030,62 +4341,6 @@ integration("Cloud Computer Account service", () => {
         .where("id", "=", id)
         .executeTakeFirstOrThrow();
       const deploymentId = DeploymentIdSchema.parse(computerRow.deploymentId);
-      const hostCredential = `osc_${randomBytes(32).toString("base64url")}`;
-      const depRow = await database
-        .selectFrom("deployments")
-        .select(["activeHostInstanceId"])
-        .where("id", "=", deploymentId)
-        .executeTakeFirstOrThrow();
-      await database
-        .updateTable("deploymentCredentials")
-        .set({ tokenHash: hashCredential(hostCredential) })
-        .where("deploymentId", "=", deploymentId)
-        .execute();
-      const archiveId = randomUUID();
-      const bStart = await http({
-        method: "POST",
-        url: hostBackupsPath,
-        headers: { authorization: bearer(hostCredential) },
-        payload: {
-          deploymentId,
-          hostInstanceId: depRow.activeHostInstanceId,
-          epoch: 1,
-          archiveId,
-          quiesced: false,
-        },
-      });
-      expect(bStart.statusCode).toBe(200);
-      const { backupId } = bStart.json() as { backupId: string };
-      const bPart = await http({
-        method: "POST",
-        url: hostBackupPartsPath(backupId),
-        headers: { authorization: bearer(hostCredential) },
-        payload: { partNumber: 1 },
-      });
-      const bytes = randomBytes(64);
-      const etag = backupStorage.put((bPart.json() as { url: string }).url, bytes);
-      expect(
-        (
-          await http({
-            method: "POST",
-            url: hostBackupCompletePath(backupId),
-            headers: { authorization: bearer(hostCredential) },
-            payload: {
-              parts: [{ partNumber: 1, etag }],
-              sizeBytes: bytes.byteLength,
-              manifest: {
-                archiveId,
-                createdAt: now.toISOString(),
-                quiesced: false,
-                sourceEpoch: 1,
-                hostVersion: "1.0.0",
-                postgresMajor: 17,
-                latestMigration: "0001_baseline",
-              },
-            },
-          })
-        ).statusCode,
-      ).toBe(200);
 
       // Billing lapses: computer is suspended and exposes its 30-day keep-until date.
       const lapsedAt = now;
@@ -5121,7 +4376,7 @@ integration("Cloud Computer Account service", () => {
         ).deletionRequestedAt,
       ).toBeNull();
 
-      // Day 30: enters deletion flow and cancels Stripe, while Deployment + Deployment backup stay intact.
+      // Day 30: enters deletion flow and cancels Stripe; the Opensteer it ran is let go, not deleted.
       now = expectedDelete;
       await cloud.reconcileBilling((error) => {
         throw error;
@@ -5137,45 +4392,16 @@ integration("Cloud Computer Account service", () => {
       expect(afterLapse.deletionRequestedAt).not.toBeNull();
       expect(
         await database
-          .selectFrom("deploymentBackups")
-          .select("id")
-          .where("id", "=", backupId)
+          .selectFrom("deployments")
+          .select(["id", "oidcClientId"])
+          .where("id", "=", deploymentId)
           .executeTakeFirst(),
-      ).toEqual({ id: backupId });
+      ).toEqual({ id: deploymentId, oidcClientId: null });
 
-      // Owner can restore the Deployment onto a Mac from the preserved backup.
-      const restoreResp = await requestAs(
-        account,
-        "POST",
-        accountDeploymentRestorePath(deploymentId),
-      );
-      expect(restoreResp.statusCode).toBe(200);
-      expect(restoreResp.json()).toMatchObject({
-        status: "opened",
-        backup: { backupId },
-        transfer: { kind: "restore", state: "ready" },
-      });
-      const restoreTransferId = (restoreResp.json() as { transfer: { transferId: string } })
-        .transfer.transferId;
-      const claimResp = await requestAs(
-        account,
-        "POST",
-        accountTransferClaimPath(restoreTransferId),
-        { claimantKey: randomBytes(32).toString("base64url") },
-      );
-      expect(claimResp.statusCode).toBe(200);
-      const macTarget = testHost(deploymentId as never);
-      const restoreComplete = await http({
-        method: "POST",
-        url: hostTransferCompletePath(restoreTransferId),
-        payload: completionRequest(
-          claimResp.json() as Parameters<typeof completionRequest>[0],
-          macTarget,
-          { issuedAt: now },
-        ),
-      });
-      expect(restoreComplete.statusCode).toBe(200);
-      expect(restoreComplete.json()).toMatchObject({ epoch: 2 });
+      // Its lease long over, the owner starts a new Opensteer.
+      const startNew = await requestAs(account, "POST", accountDeploymentAbandonPath(deploymentId));
+      expect(startNew.statusCode).toBe(200);
+      expect(startNew.json()).toEqual({ status: "abandoned" });
       // `claim(id)` uses the shared fixture `identity.deploymentId` and `#endLapse` cleared its
       // `oidcClientId`, so remove it here before `resetManagedCloudTables` runs for the next test.
       await database.deleteFrom("deployments").where("id", "=", deploymentId).execute();
@@ -5588,47 +4814,6 @@ integration("Cloud Computer Account service", () => {
       await expect(cloud.claimDue()).resolves.toBeUndefined();
     });
 
-    it("refuses a Mac owner's checkout before Stripe when transfers are not configured", async () => {
-      const noTransferStripe = {
-        ...stripe,
-        checkout: vi.fn(stripe.checkout),
-      };
-      const noTransfers = new CloudComputerStore(database, {
-        backupKeyVault: { ...vault, destroy: eraseKey },
-        purgeBackupStep: purge,
-        onBillingAttention: billingAttention,
-        config,
-        accountOrigin: publicOrigin,
-        portalOrigin,
-        cipher,
-        stripe: noTransferStripe,
-        now: () => now,
-      });
-      await noTransfers.checkOffer();
-      const account = await createAccount();
-      await insertMacDeployment(database, account.id);
-
-      await expect(noTransfers.checkout(account.id, randomUUID())).rejects.toMatchObject({
-        code: "unavailable",
-        reason: "cloud-computer-sales-not-open",
-      });
-      expect(noTransferStripe.checkout).not.toHaveBeenCalled();
-      expect(
-        await database
-          .selectFrom("cloudComputerCheckouts")
-          .select("requestId")
-          .where("accountId", "=", account.id)
-          .execute(),
-      ).toEqual([]);
-      expect(
-        await database
-          .selectFrom("cloudComputerBackupTargets")
-          .select("checkoutKey")
-          .where("checkoutKey", "is not", null)
-          .execute(),
-      ).toEqual([]);
-    });
-
     it("never creates two Cloud Computers or two Opensteers when two purchases race", async () => {
       const account = await createAccount();
       const first = purchase(account.id);
@@ -5898,6 +5083,7 @@ integration("Cloud Computer Account service", () => {
       const oidcAuth = `Basic ${Buffer.from(
         `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
       ).toString("base64")}`;
+      await publishConnectRoute(database, macHost.deploymentId);
       const begun = await http({
         method: "POST",
         url: hostTransfersPath,
@@ -5907,61 +5093,18 @@ integration("Cloud Computer Account service", () => {
           hostInstanceId: macHost.hostInstanceId,
           epoch: 1,
           target: { kind: "cloud-computer", computerId: bought.id },
+          archive: "source",
         },
       });
       expect(begun.statusCode).toBe(200);
       const { transferId } = begun.json() as { transferId: string };
-      const archiveId = randomUUID();
-      const backupBegun = await http({
-        method: "POST",
-        url: hostBackupsPath,
-        headers: { authorization: bearer(macCredential) },
-        payload: {
-          deploymentId: macHost.deploymentId,
-          hostInstanceId: macHost.hostInstanceId,
-          epoch: 1,
-          archiveId,
-          quiesced: true,
-        },
-      });
-      const { backupId } = backupBegun.json() as { backupId: string };
-      const partResp = await http({
-        method: "POST",
-        url: hostBackupPartsPath(backupId),
-        headers: { authorization: bearer(macCredential) },
-        payload: { partNumber: 1 },
-      });
-      const bytes = randomBytes(32);
-      const etag = backupStorage.put((partResp.json() as { url: string }).url, bytes);
-      expect(
-        (
-          await http({
-            method: "POST",
-            url: hostBackupCompletePath(backupId),
-            headers: { authorization: bearer(macCredential) },
-            payload: {
-              parts: [{ partNumber: 1, etag }],
-              sizeBytes: bytes.byteLength,
-              manifest: {
-                archiveId,
-                createdAt: now.toISOString(),
-                quiesced: true,
-                sourceEpoch: 1,
-                hostVersion: "1.0.0",
-                postgresMajor: 17,
-                latestMigration: "0001_baseline",
-              },
-            },
-          })
-        ).statusCode,
-      ).toBe(200);
       expect(
         (
           await http({
             method: "POST",
             url: hostTransferArchivePath(transferId),
             headers: { authorization: bearer(macCredential) },
-            payload: { backupId },
+            payload: sourceArchive(),
           })
         ).statusCode,
       ).toBe(200);
@@ -6403,7 +5546,7 @@ integration("Cloud Computer Account service", () => {
     );
   });
 
-  it("lets a waiting Cloud Computer reconcile replaced or cancelled Restore claims and report not-holding", async () => {
+  it("lets a waiting Cloud Computer reconcile replaced or cancelled claims and report not-holding", async () => {
     const setupWaitingComputer = async () => {
       const account = await createAccount();
       const { host: macHost, credential: macCredential } = await insertMacDeployment(
@@ -6440,65 +5583,32 @@ integration("Cloud Computer Account service", () => {
         `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
       ).toString("base64")}`;
 
-      // Complete one backup so Restore can open once the Mac's lease lapses.
-      const archiveId = randomUUID();
-      const backupBegun = await http({
+      // The Mac moves Opensteer onto it: it seals, writes its archive and says so.
+      await publishConnectRoute(database, macHost.deploymentId);
+      const begun = await http({
         method: "POST",
-        url: hostBackupsPath,
+        url: hostTransfersPath,
         headers: { authorization: bearer(macCredential) },
         payload: {
           deploymentId: macHost.deploymentId,
           hostInstanceId: macHost.hostInstanceId,
           epoch: 1,
-          archiveId,
-          quiesced: false,
+          target: { kind: "cloud-computer", computerId: bought.id },
+          archive: "source",
         },
       });
-      expect(backupBegun.statusCode).toBe(200);
-      const { backupId } = backupBegun.json() as { backupId: string };
-      const partResp = await http({
-        method: "POST",
-        url: hostBackupPartsPath(backupId),
-        headers: { authorization: bearer(macCredential) },
-        payload: { partNumber: 1 },
-      });
-      const bytes = randomBytes(32);
-      const etag = backupStorage.put((partResp.json() as { url: string }).url, bytes);
+      expect(begun.statusCode).toBe(200);
+      const { transferId } = begun.json() as { transferId: string };
       expect(
         (
           await http({
             method: "POST",
-            url: hostBackupCompletePath(backupId),
+            url: hostTransferArchivePath(transferId),
             headers: { authorization: bearer(macCredential) },
-            payload: {
-              parts: [{ partNumber: 1, etag }],
-              sizeBytes: bytes.byteLength,
-              manifest: {
-                archiveId,
-                createdAt: now.toISOString(),
-                quiesced: false,
-                sourceEpoch: 1,
-                hostVersion: "1.0.0",
-                postgresMajor: 18,
-                latestMigration: "0181_example",
-              },
-            },
+            payload: sourceArchive(),
           })
         ).statusCode,
       ).toBe(200);
-      // Expire the Mac's lease and open a Restore.
-      await database
-        .updateTable("deployments")
-        .set({ leaseExpiresAt: new Date(now.getTime() - 10 * 60_000) })
-        .where("id", "=", macHost.deploymentId)
-        .execute();
-      const restored = await requestAs(
-        account,
-        "POST",
-        accountDeploymentRestorePath(macHost.deploymentId),
-      );
-      expect(restored.statusCode).toBe(200);
-      const { transfer } = restored.json() as { transfer: { transferId: string } };
       const claimedResp = await http({
         method: "POST",
         url: cloudComputerTransferClaimPath(bought.id),
@@ -6508,11 +5618,12 @@ integration("Cloud Computer Account service", () => {
       const { claim } = claimedResp.json() as {
         claim: Parameters<typeof completionRequest>[0];
       };
-      return { account, macHost, bought, oidcAuth, transferId: transfer.transferId, claim };
+      return { account, macHost, bought, oidcAuth, transferId, claim };
     };
 
-    // 1. Restore claim replaced and won by a Mac -> status reports completed-elsewhere ->
-    //    not-holding moves Cloud Computer to needs_attention with actionable wording.
+    // 1. Claim replaced, and the move completed under the other claim -> status reports
+    //    completed-elsewhere -> not-holding moves Cloud Computer to needs_attention with actionable
+    //    wording.
     {
       const { account, macHost, bought, oidcAuth, transferId, claim } =
         await setupWaitingComputer();
@@ -6526,7 +5637,7 @@ integration("Cloud Computer Account service", () => {
       expect(activeResp.statusCode).toBe(200);
       expect(activeResp.json()).toEqual({ status: "active" });
 
-      // A report while this computer still holds the claim of the open Restore (it kept an
+      // A report while this computer still holds the claim of the open move (it kept an
       // out-of-date token, or reported too soon) ends nothing: it is told to wait and claim again.
       const premature = await http({
         method: "POST",
@@ -6540,14 +5651,17 @@ integration("Cloud Computer Account service", () => {
         macHost.deploymentId,
       );
 
-      // Claim expires, a Mac replaces the claim and completes the Restore.
-      now = new Date(now.getTime() + 31 * 60_000);
-      const macClaimResp = await requestAs(account, "POST", accountTransferClaimPath(transferId), {
-        claimantKey: randomBytes(32).toString("base64url"),
-      });
-      expect(macClaimResp.statusCode).toBe(200);
-      const macClaim = macClaimResp.json() as Parameters<typeof completionRequest>[0];
-
+      // Another claimer (this computer's next generation, with its own credentials) replaces the
+      // claim, and later completes the move.
+      await database
+        .updateTable("deploymentTransfers")
+        .set({
+          claimantHash: createHash("sha256").update("another claimer").digest("base64url"),
+          completionTokenHash: createHash("sha256").update("another token").digest("base64url"),
+          replacedCompletionTokenHashes: [tokenSha256],
+        })
+        .where("id", "=", transferId)
+        .execute();
       const replacedResp = await http({
         method: "POST",
         url: cloudComputerTransferStatusPath(bought.id),
@@ -6556,14 +5670,16 @@ integration("Cloud Computer Account service", () => {
       });
       expect(replacedResp.statusCode).toBe(200);
       expect(replacedResp.json()).toEqual({ status: "claim-replaced" });
-
-      const winningMac = testHost(macHost.deploymentId);
-      const completeResp = await http({
-        method: "POST",
-        url: hostTransferCompletePath(transferId),
-        payload: completionRequest(macClaim, winningMac, { issuedAt: now }),
-      });
-      expect(completeResp.statusCode).toBe(200);
+      await database
+        .updateTable("deploymentTransfers")
+        .set({
+          state: "completed",
+          completedAt: now,
+          completedHostInstanceId: testHost(macHost.deploymentId).hostInstanceId,
+          sealedArchive: null,
+        })
+        .where("id", "=", transferId)
+        .execute();
 
       const elsewhereResp = await http({
         method: "POST",
@@ -6593,7 +5709,7 @@ integration("Cloud Computer Account service", () => {
       expect(view.adoptsDeploymentId).toBeUndefined();
     }
 
-    // 2. Restore transfer cancelled while Cloud Computer waits -> status reports cancelled ->
+    // 2. Move cancelled while Cloud Computer waits -> status reports cancelled ->
     //    not-holding moves Cloud Computer to needs_attention with cancellation wording.
     {
       const { account, bought, oidcAuth, transferId, claim } = await setupWaitingComputer();

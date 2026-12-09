@@ -18,6 +18,7 @@ const google = {
   OPENSTEER_HOME_GCP_ZONE: "us-central1-a",
   OPENSTEER_HOME_GCP_NETWORK: "home-net",
   OPENSTEER_HOME_GCP_SUBNET: "home-subnet",
+  OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE: "home-snapshots",
 };
 const pool = {
   OPENSTEER_POOL_PROVISIONER_KEY: provisionerKey,
@@ -57,6 +58,12 @@ it("gives a Cloud Computer a 4 GB e2-medium by default, its browser being in the
   const { OPENSTEER_HOME_CLOUD_COMPUTER_DOMAIN: _required, ...withoutDomain } = google;
   expect(() => loadConfig({ ...withoutDomain, ...pool })).toThrow(
     "OPENSTEER_HOME_CLOUD_COMPUTER_DOMAIN",
+  );
+  // A Home's disk is its only copy: no Home is created without its snapshot schedule.
+  expect(loadConfig({ ...google, ...pool }).snapshotSchedule).toBe("home-snapshots");
+  const { OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE: _schedule, ...withoutSchedule } = google;
+  expect(() => loadConfig({ ...withoutSchedule, ...pool })).toThrow(
+    "OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE",
   );
 });
 

@@ -63,6 +63,10 @@ import {
   mainComputerLeaseStartMigration,
   mainComputerLeaseStartMigrationName,
 } from "../main-computer/lease-start-migration.js";
+import {
+  deploymentTransferArchiveMigration,
+  deploymentTransferArchiveMigrationName,
+} from "../main-computer/transfer-archive-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -604,6 +608,7 @@ const migrationProvider = {
       [mainComputerLeaseGenerationMigrationName]: mainComputerLeaseGenerationMigration,
       [deploymentTransferReplacedTokensMigrationName]: deploymentTransferReplacedTokensMigration,
       [mainComputerLeaseStartMigrationName]: mainComputerLeaseStartMigration,
+      [deploymentTransferArchiveMigrationName]: deploymentTransferArchiveMigration,
     };
   },
 };

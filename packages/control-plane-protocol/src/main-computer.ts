@@ -17,7 +17,7 @@ export const hostLeasePath = "/v1/host/lease";
  * How long a granted lease lasts, and how often its holder renews it.
  *
  * The lifetime is the longest a main computer keeps starting work while it cannot reach the
- * Account, and also the longest a Restore onto another computer waits after the old one was last
+ * Account, and also how long "Start new" on another computer waits after the old one was last
  * heard from. The Account adds `hostLeaseClockMargin` on its side before it treats a lease as
  * over, and the Host subtracts it, so neither clock's error can make two computers current.
  */
@@ -85,11 +85,15 @@ export const WaitingCloudComputerSchema = z.strictObject({
 export type WaitingCloudComputer = z.infer<typeof WaitingCloudComputerSchema>;
 
 export const TransferIdSchema = z.string().min(1).max(128);
+/**
+ * Every transfer opened now is a `change`. `restore` names transfers earlier releases opened from
+ * a stored backup; none is opened any more, and it stays so their rows still read.
+ */
 export const TransferKindSchema = z.enum(["change", "restore"]);
 export const TransferStateSchema = z.enum([
-  /** The source is sealing and writing the archive. */
+  /** The source is sealing and writing the archive on its own disk. */
   "preparing",
-  /** The archive is attached; the target may adopt it. */
+  /** The archive is written; the target may fetch it from the source and adopt it. */
   "ready",
   /** The target adopted it and the Account flipped the epoch. Final. */
   "completed",
@@ -159,58 +163,10 @@ export const HostLeaseResponseSchema = z.discriminatedUnion("status", [
 ]);
 export type HostLeaseResponse = z.infer<typeof HostLeaseResponseSchema>;
 
-/**
- * Backups of Opensteer, written by its Host wherever it runs (a Mac or a Cloud Computer).
- *
- * A backup is one sealed deployment archive (`@opensteer/deployment-archive`). The Account makes
- * the data key, hands it to the Host once to seal with, and keeps only the wrapped key beside the
- * backup's row, so deleting that row makes the stored bytes unreadable. The bytes go straight to
- * storage in parts through URLs the Account signs; the Account never sees them.
- */
-export const hostBackupsPath = "/v1/host/backups";
-export const hostBackupPartsPath = (backupId: string) =>
-  `${hostBackupsPath}/${encodeURIComponent(backupId)}/parts`;
-export const hostBackupCompletePath = (backupId: string) =>
-  `${hostBackupsPath}/${encodeURIComponent(backupId)}/complete`;
-export const hostBackupPath = (backupId: string) =>
-  `${hostBackupsPath}/${encodeURIComponent(backupId)}`;
-
-export const BackupIdSchema = z.string().min(1).max(128);
 const Base64KeySchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "A 32-byte key in base64");
 
-export const HostBackupBeginRequestSchema = z.strictObject({
-  deploymentId: DeploymentIdSchema,
-  hostInstanceId: HostInstanceIdSchema,
-  epoch: z.number().int().min(1),
-  archiveId: z.string().min(1).max(128),
-  /** True when the Home was sealed first, so the archive holds everything it will ever do here. */
-  quiesced: z.boolean(),
-});
-export type HostBackupBeginRequest = z.infer<typeof HostBackupBeginRequestSchema>;
-
-export const HostBackupBeginResponseSchema = z.strictObject({
-  backupId: BackupIdSchema,
-  /** The key to seal this one archive with. Never stored by the Host. */
-  dataKey: Base64KeySchema,
-  /** Every part but the last is exactly this many bytes. */
-  partSizeBytes: z
-    .number()
-    .int()
-    .min(5 * 1024 * 1024),
-});
-export type HostBackupBeginResponse = z.infer<typeof HostBackupBeginResponseSchema>;
-
-export const HostBackupPartRequestSchema = z.strictObject({
-  partNumber: z.number().int().min(1).max(10_000),
-});
-/** Where to `PUT` one part. The storage's `ETag` response header is the part's receipt. */
-export const HostBackupPartResponseSchema = z.strictObject({
-  url: z.url(),
-  headers: z.record(z.string(), z.string()),
-});
-export type HostBackupPartResponse = z.infer<typeof HostBackupPartResponseSchema>;
-
-export const BackupManifestSummarySchema = z.strictObject({
+/** What the source says about the archive it wrote, so the target can refuse one it cannot adopt. */
+export const ArchiveManifestSummarySchema = z.strictObject({
   archiveId: z.string().min(1).max(128),
   createdAt: z.iso.datetime({ offset: true }),
   quiesced: z.boolean(),
@@ -219,36 +175,20 @@ export const BackupManifestSummarySchema = z.strictObject({
   postgresMajor: z.number().int().min(1),
   latestMigration: z.string().min(1).max(255),
 });
-export type BackupManifestSummary = z.infer<typeof BackupManifestSummarySchema>;
-
-export const HostBackupCompleteRequestSchema = z.strictObject({
-  parts: z
-    .array(
-      z.strictObject({
-        partNumber: z.number().int().min(1).max(10_000),
-        etag: z.string().min(1).max(256),
-      }),
-    )
-    .min(1)
-    .max(10_000),
-  sizeBytes: z.number().int().min(1),
-  manifest: BackupManifestSummarySchema,
-});
-export type HostBackupCompleteRequest = z.infer<typeof HostBackupCompleteRequestSchema>;
-export const HostBackupCompleteResponseSchema = z.strictObject({
-  backupId: BackupIdSchema,
-  completedAt: z.iso.datetime({ offset: true }),
-});
+export type ArchiveManifestSummary = z.infer<typeof ArchiveManifestSummarySchema>;
 
 /**
  * Moving Opensteer to another computer.
  *
  * A change is started by the main computer itself after its owner asks for it there: the Home
- * seals (starts no more work, settles what is running), writes one quiesced backup, and attaches
- * it. The target computer then adopts that archive and the Account flips the epoch to it in one
- * step; until that flip the source is still the main computer, and if the transfer is cancelled
- * it unseals and carries on. A restore has no source: the Account allows it only once the old
- * main computer's lease has run out, and it adopts the newest backup.
+ * seals (starts no more work, settles what is running), writes one quiesced archive
+ * (`@opensteer/deployment-archive`) to its own disk, sealed with a key it makes, and tells the
+ * Account it is ready. The target computer then fetches that archive straight from the source,
+ * over the Deployment's own address, adopts it, and the Account flips the epoch to it in one step.
+ * Until that flip the source is still the main computer, and if the transfer is cancelled it
+ * unseals and carries on. The archive never rests with the Account: it holds only the key and the
+ * download token, sealed, for as long as the transfer is open, to hand to the computer that claims
+ * it.
  */
 export const hostTransfersPath = "/v1/host/transfers";
 export const hostTransferArchivePath = (transferId: string) =>
@@ -256,11 +196,27 @@ export const hostTransferArchivePath = (transferId: string) =>
 export const hostTransferPath = (transferId: string) =>
   `${hostTransfersPath}/${encodeURIComponent(transferId)}`;
 
+/**
+ * Where the source's own Host serves a ready transfer's sealed archive (not an Account route): a
+ * `GET` with `Authorization: Bearer <downloadToken>`, answering `Range: bytes=N-` so a dropped
+ * download goes on where it stopped. Served while the Home is sealed for that transfer.
+ */
+export const transferArchiveDownloadPath = (transferId: string) =>
+  `/maintenance/v1/transfers/${encodeURIComponent(transferId)}/archive`;
+
+/** Lets its holder download one transfer's sealed archive from the source; useless without the key. */
+export const TransferDownloadTokenSchema = z.string().regex(/^otd_[A-Za-z0-9_-]{43}$/u);
+
 export const HostTransferBeginRequestSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   hostInstanceId: HostInstanceIdSchema,
   epoch: z.number().int().min(1),
   target: TransferTargetSchema,
+  /**
+   * Sent by every Host that serves its own archive. A Host from before that kept its archive with
+   * the Account, which no longer takes one, so a begin without this is refused before it seals.
+   */
+  archive: z.literal("source").optional(),
 });
 export type HostTransferBeginRequest = z.infer<typeof HostTransferBeginRequestSchema>;
 /** Starting the same change again returns the transfer already open for it. */
@@ -269,5 +225,16 @@ export const HostTransferBeginResponseSchema = z.strictObject({
   state: TransferStateSchema,
 });
 
-/** Attaches the quiesced backup this Host just completed; the transfer becomes `ready`. */
-export const HostTransferArchiveRequestSchema = z.strictObject({ backupId: BackupIdSchema });
+/**
+ * The sealed source wrote its quiesced archive and serves it at `transferArchiveDownloadPath`; the
+ * transfer becomes `ready`. Saying so again with the same key is a no-op.
+ */
+export const HostTransferArchiveRequestSchema = z.strictObject({
+  /** The key the source sealed the archive with, made by the source for this one transfer. */
+  dataKey: Base64KeySchema,
+  downloadToken: TransferDownloadTokenSchema,
+  /** The sealed archive's exact size. */
+  sizeBytes: z.number().int().min(1),
+  manifest: ArchiveManifestSummarySchema,
+});
+export type HostTransferArchiveRequest = z.infer<typeof HostTransferArchiveRequestSchema>;

@@ -163,10 +163,10 @@ function sealedFile(path: string) {
   return { sealed: createReadStream(path), dataKey };
 }
 
-async function seedSource(bin: string, kind: "change" | "restore") {
+async function seedSource(bin: string, name: string) {
   const fixture = await createStoreFixture();
-  const run = await fixture.startRunFixture(kind);
-  const occurrence = await fixture.startTriggerOccurrence(run, kind);
+  const run = await fixture.startRunFixture(name);
+  const occurrence = await fixture.startTriggerOccurrence(run, name);
   const source = await computer("source", fixture.databaseUrl, bin);
   await mkdir(source.config.dataDirectory, { recursive: true });
   await writeFile(
@@ -230,9 +230,7 @@ it(
 
       const target = await emptyDatabase();
       const destination = await computer("destination", target.url, bin);
-      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
-        kind: "change",
-      });
+      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {});
       expect(adopted.adoption).toMatchObject({
         epoch: 2,
         formerMainRunnerIds: [run.runnerId],
@@ -360,9 +358,9 @@ it(
 
       // A second adoption into what is now a Home is refused before anything is written.
       const again = await computer("again", target.url, bin);
-      await expect(
-        adoptDeployment(again.config, sealedFile(archivePath), { kind: "change" }),
-      ).rejects.toThrow(/database is not empty/u);
+      await expect(adoptDeployment(again.config, sealedFile(archivePath), {})).rejects.toThrow(
+        /database is not empty/u,
+      );
       await again.close();
       await destination.close();
       await source.close();
@@ -374,12 +372,12 @@ it(
 );
 
 it(
-  "restores a Home from its backup onto a computer already one of its devices: schedules do not catch up",
+  "moves a Home onto a computer already one of its devices: schedules due before do not catch up",
   async () => {
-    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-restore-")));
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-onto-device-")));
     try {
       const bin = await postgresTools(scratch);
-      const { fixture, run, occurrence, source } = await seedSource(bin, "restore");
+      const { fixture, run, occurrence, source } = await seedSource(bin, "onto-device");
       const overdue = new Date(Date.now() - 3 * 86_400_000);
       await fixture.database
         .updateTable("triggers")
@@ -408,9 +406,9 @@ it(
         runnerKind: "local",
         tokenSuffix: `device-${deviceRunnerId}`,
       });
-      const archivePath = join(scratch, "backup.osarchive");
+      const archivePath = join(scratch, "home.osarchive");
       await exportSealed(source.config, archivePath, run.deploymentId, {
-        quiesced: false,
+        quiesced: true,
         agentHome: source.config.personal!.agentHome,
       });
 
@@ -418,7 +416,6 @@ it(
       const destination = await computer("studio", target.url, bin, deviceEnvironmentId);
       const now = new Date();
       const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
-        kind: "restore",
         promoteRunnerId: deviceRunnerId,
         now: () => now,
       });
@@ -440,7 +437,7 @@ it(
           .selectFrom("automationFailureNotices")
           .select("reason")
           .where("triggerId", "=", occurrence.triggerId)
-          .where("reason", "=", "skipped-after-restore")
+          .where("reason", "=", "skipped-after-move")
           .execute(),
       ).toHaveLength(1);
       expect(
@@ -506,7 +503,7 @@ it(
         adoptDeployment(
           destination.config,
           { unauthenticatedPlain: createReadStream(altered) },
-          { kind: "change" },
+          {},
         ),
       ).rejects.toThrow(/does not open this Home's secrets/u);
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
@@ -546,7 +543,7 @@ it(
       const target = await emptyDatabase();
       const destination = await computer("bad-keys", target.url, bin);
       await expect(
-        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+        adoptDeployment(destination.config, sealedFile(archivePath), {}),
       ).rejects.toThrow(/not an Ed25519 public key/u);
       // The marker stays: no Host starts on what this adoption left.
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
@@ -586,33 +583,28 @@ it(
       const keyPath = join(destination.config.dataDirectory, "keys", "credential-v1.key");
 
       // Interrupted before anything was restored.
-      await expect(
-        adoptDeployment(destination.config, sealedFile(cut), { kind: "change" }),
-      ).rejects.toThrow();
+      await expect(adoptDeployment(destination.config, sealedFile(cut), {})).rejects.toThrow();
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
       // Another archive over it is refused, saying what to do.
-      await expect(
-        adoptDeployment(destination.config, sealedFile(second), { kind: "change" }),
-      ).rejects.toThrow(/Adopt that archive again, or move this computer's database/u);
+      await expect(adoptDeployment(destination.config, sealedFile(second), {})).rejects.toThrow(
+        /Adopt that archive again, or move this computer's database/u,
+      );
 
       // Interrupted after the database, the trees and the key were all in place.
       await expect(
         adoptDeployment(destination.config, sealedFile(first), {
-          kind: "change",
           promoteRunnerId: createId("runner"),
         }),
       ).rejects.toThrow(/not one of the owner's computers/u);
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
       expect(await readFile(memory, "utf8")).toBe("remember\n");
       await expect(readFile(keyPath)).resolves.toBeDefined();
-      await expect(
-        adoptDeployment(destination.config, sealedFile(second), { kind: "change" }),
-      ).rejects.toThrow(/did not finish/u);
+      await expect(adoptDeployment(destination.config, sealedFile(second), {})).rejects.toThrow(
+        /did not finish/u,
+      );
 
       // The same archive again discards all of that and completes.
-      const adopted = await adoptDeployment(destination.config, sealedFile(first), {
-        kind: "change",
-      });
+      const adopted = await adoptDeployment(destination.config, sealedFile(first), {});
       expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);
       expect(await readFile(memory, "utf8")).toBe("remember\n");
@@ -659,21 +651,19 @@ it(
       const target = await emptyDatabase();
       const destination = await computer("mounted", target.url, bin);
       await expect(
-        adoptDeployment(destination.config, sealedFile(cut), { kind: "change", agentHome }),
+        adoptDeployment(destination.config, sealedFile(cut), { agentHome }),
       ).rejects.toThrow();
       expect(await readdir(agentHome)).toEqual([]);
 
       // Interrupted after everything was placed: a retry empties the folder and starts over.
       await expect(
         adoptDeployment(destination.config, sealedFile(archivePath), {
-          kind: "change",
           agentHome,
           promoteRunnerId: createId("runner"),
         }),
       ).rejects.toThrow(/not one of the owner's computers/u);
       expect(await readdir(agentHome)).toEqual(["MEMORY.md"]);
       await adoptDeployment(destination.config, sealedFile(archivePath), {
-        kind: "change",
         agentHome,
       });
       expect(await readdir(agentHome)).toEqual(["MEMORY.md"]);
@@ -738,14 +728,13 @@ it(
       };
       await expect(
         adoptDeployment(destination.config, whileDownloading, {
-          kind: "change",
           promoteRunnerId: createId("runner"),
         }),
       ).rejects.toThrow(ownFile);
       expect(await readFile(theirs, "utf8")).toBe("mine\n");
       // A retry takes back only what it placed, and the person's file still stops it.
       await expect(
-        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+        adoptDeployment(destination.config, sealedFile(archivePath), {}),
       ).rejects.toThrow(ownFile);
       expect(await readFile(theirs, "utf8")).toBe("mine\n");
       await rm(theirs);
@@ -754,7 +743,6 @@ it(
       // the adoption placed: the retry removes neither, nor anything else.
       await expect(
         adoptDeployment(destination.config, sealedFile(archivePath), {
-          kind: "change",
           promoteRunnerId: createId("runner"),
         }),
       ).rejects.toThrow(/not one of the owner's computers/u);
@@ -763,19 +751,19 @@ it(
       await writeFile(`${memory}.new`, "my own memory\n");
       await rename(`${memory}.new`, memory);
       await expect(
-        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+        adoptDeployment(destination.config, sealedFile(archivePath), {}),
       ).rejects.toThrow(ownFile);
       expect(await readFile(theirs, "utf8")).toBe("mine\n");
       expect(await readFile(memory, "utf8")).toBe("my own memory\n");
       await rm(memory);
       await expect(
-        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+        adoptDeployment(destination.config, sealedFile(archivePath), {}),
       ).rejects.toThrow(ownFile);
       expect(await readFile(theirs, "utf8")).toBe("mine\n");
 
       // Once the person moved their file away, the same archive completes.
       await rm(theirs);
-      await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+      await adoptDeployment(destination.config, sealedFile(archivePath), {});
       expect(await readFile(memory, "utf8")).toBe("remember\n");
       await destination.close();
       await source.close();
@@ -812,21 +800,20 @@ it(
         const agentHome = destination.config.personal!.agentHome;
         await expect(
           adoptDeployment(destination.config, sealedFile(archivePath), {
-            kind: "change",
             promoteRunnerId: createId("runner"),
           }),
         ).rejects.toThrow(/not one of the owner's computers/u);
         const addedInside = join(agentHome, "projects", "my-draft.md");
         await writeFile(addedInside, "keep-me\n");
         await expect(
-          adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+          adoptDeployment(destination.config, sealedFile(archivePath), {}),
         ).rejects.toThrow(ownFile);
         expect(await readFile(addedInside, "utf8")).toBe("keep-me\n");
         expect(await readFile(join(agentHome, "projects", "plan.md"), "utf8")).toBe(
           "archived-plan\n",
         );
         await rm(addedInside);
-        await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+        await adoptDeployment(destination.config, sealedFile(archivePath), {});
         expect((await readdir(join(agentHome, "projects"))).sort()).toEqual(["plan.md"]);
         expect(await readFile(join(agentHome, "projects", "plan.md"), "utf8")).toBe(
           "archived-plan\n",
@@ -865,14 +852,12 @@ it(
         };
         await expect(
           adoptDeployment(destination.config, cutWithSibling, {
-            kind: "change",
             agentHome: nestedAgentHome,
           }),
         ).rejects.toThrow();
         expect(await readFile(sibling, "utf8")).toBe("sibling-must-survive\n");
         // Retry with the complete archive succeeds while the sibling outside agent-home stays put.
         await adoptDeployment(destination.config, sealedFile(archivePath), {
-          kind: "change",
           agentHome: nestedAgentHome,
         });
         expect(await readFile(sibling, "utf8")).toBe("sibling-must-survive\n");
@@ -907,17 +892,17 @@ it(
           { mode: 0o700 },
         );
         await expect(
-          adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+          adoptDeployment(destination.config, sealedFile(archivePath), {}),
         ).rejects.toThrow(ownFile);
         expect(await readFile(racedMemory, "utf8")).toBe("concurrent-user-file\n");
         // Retrying before the person moves the file still refuses without touching it.
         await expect(
-          adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+          adoptDeployment(destination.config, sealedFile(archivePath), {}),
         ).rejects.toThrow(ownFile);
         expect(await readFile(racedMemory, "utf8")).toBe("concurrent-user-file\n");
         // Once moved away, retry completes with every archived file present once.
         await rm(racedMemory);
-        await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+        await adoptDeployment(destination.config, sealedFile(archivePath), {});
         expect(await readFile(racedMemory, "utf8")).toBe("remember\n");
         expect((await readdir(agentHome)).sort()).toEqual(["MEMORY.md", "noise.bin", "projects"]);
         expect((await readdir(join(agentHome, "projects"))).sort()).toEqual(["plan.md"]);
@@ -966,9 +951,7 @@ it(
         join(targetAgentHome, "readonly", "nested"),
       );
 
-      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
-        kind: "change",
-      });
+      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {});
       expect(adopted.adoption.epoch).toBe(2);
       expect(await readFile(join(targetAgentHome, "MEMORY.md"), "utf8")).toBe("remember\n");
       expect(await readFile(join(targetAgentHome, "readonly", "top.txt"), "utf8")).toBe("top\n");
@@ -1081,7 +1064,7 @@ it(
         const path = join(scratch, `${name.replaceAll(" ", "-")}.osarchive`);
         await writeFile(path, bytes);
         await expect(
-          adoptDeployment(destination.config, sealedFile(path), { kind: "change" }),
+          adoptDeployment(destination.config, sealedFile(path), {}),
           name,
         ).rejects.toThrow();
         expect(await tools.ran(), name).toBe(false);
@@ -1098,7 +1081,7 @@ it(
       // The same archive, untouched, goes through.
       const target = await emptyDatabase();
       const destination = await computer("intact", target.url, tools.bin);
-      await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+      await adoptDeployment(destination.config, sealedFile(archivePath), {});
       expect(await tools.ran()).toBe(true);
       await destination.close();
       await source.close();
@@ -1165,7 +1148,7 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
     const error = await adoptDeployment(
       destination.config,
       { unauthenticatedPlain: createReadStream(archivePath) },
-      { kind: "change" },
+      {},
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DeploymentArchiveNeedsUpdateError);
     expect((error as Error).message).toMatch(/^Update Opensteer on this computer\./u);
@@ -1176,7 +1159,7 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
   }
 });
 
-it("refuses a live backup as a move, writing nothing", async () => {
+it("refuses an archive made while Opensteer was running, writing nothing", async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-live-")));
   try {
     const target = await emptyDatabase();
@@ -1192,9 +1175,9 @@ it("refuses a live backup as a move, writing nothing", async () => {
       adoptDeployment(
         destination.config,
         { unauthenticatedPlain: createReadStream(archivePath) },
-        { kind: "change" },
+        {},
       ),
-    ).rejects.toThrow(/can be restored but not used to move/u);
+    ).rejects.toThrow(/can't be used to move Opensteer/u);
     expect(await databaseIsEmpty(target.database)).toBe(true);
     await destination.close();
   } finally {
@@ -1230,7 +1213,7 @@ it("refuses a work folder it did not make on a fresh attempt, and deletes nothin
       const error = await adoptDeployment(
         destination.config,
         { unauthenticatedPlain: createReadStream(archivePath) },
-        { kind: "change" },
+        {},
       ).catch((caught: unknown) => caught);
       expect((error as Error).message).toBe(
         `Opensteer didn't put ${work} there. Move it to another folder, then try again.`,
@@ -1255,11 +1238,7 @@ it("holds the lock a Host takes to start, from its first check until it ends", a
     // A Host already owns this database: adoption refuses before it checks anything.
     const host = await acquireDeploymentAuthorityLease(target.database);
     await expect(
-      adoptDeployment(
-        destination.config,
-        { unauthenticatedPlain: Readable.from([]) },
-        { kind: "restore" },
-      ),
+      adoptDeployment(destination.config, { unauthenticatedPlain: Readable.from([]) }, {}),
     ).rejects.toThrow(/Another Host process already owns/u);
     await host.close();
 
@@ -1270,7 +1249,7 @@ it("holds the lock a Host takes to start, from its first check until it ends", a
     const adopting = adoptDeployment(
       destination.config,
       { unauthenticatedPlain: archive },
-      { kind: "restore" },
+      {},
     ).catch((error: unknown) => error);
     // Wait, without taking it, until the adoption holds the lock; then a Host start is refused.
     await vi.waitFor(
@@ -1375,8 +1354,6 @@ it(
             "--input",
             archivePath,
             "--unauthenticated-plain-archive",
-            "--kind",
-            "change",
             "--transfer-id",
             "trf_source",
             "--completion-token-file",
@@ -1402,8 +1379,6 @@ it(
             "--input",
             archivePath,
             "--unauthenticated-plain-archive",
-            "--kind",
-            "change",
             "--transfer-id",
             "trf_source",
             "--completion-token-file",
@@ -1449,7 +1424,7 @@ it(
 );
 
 it(
-  "exports backups and owner downloads from a running Mac Host whose credential key came on a one-use descriptor",
+  "writes a move's archive and the owner's download on a running Mac Host whose credential key came on a one-use descriptor",
   async () => {
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-mac-key-export-")));
     const previousSecretsFd = process.env.OPENSTEER_SECRETS_FD;
@@ -1483,7 +1458,7 @@ it(
         personal: { ...base.personal!, agentHome },
       };
 
-      // Seed an active Account link so the runtime's lease keeper and BackupScheduler run.
+      // Seed an active Account link so the runtime's lease keeper runs and a move can begin.
       const setupDb = createDatabase({
         connectionString: clone.url,
         applicationName: "opensteer-mac-key-export-setup",
@@ -1510,62 +1485,48 @@ it(
         await setupDb.destroy();
       }
 
-      const backupDataKey = randomBytes(32);
-      const uploadedParts = new Map<number, Buffer>();
-      let completedBackupId: string | null = null;
+      const transferId = "dtr_mac_1";
+      let begun: unknown = null;
+      let ready: {
+        readonly dataKey: string;
+        readonly downloadToken: string;
+        readonly sizeBytes: number;
+        readonly manifest: { readonly archiveId: string; readonly quiesced: boolean };
+      } | null = null;
       const accountControlFetch: typeof globalThis.fetch = async (input, init) => {
         const url = new URL(
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
         );
+        const answer = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
         if (url.pathname === "/v1/host/lease") {
-          return new Response(
-            JSON.stringify({
-              status: "current",
-              epoch: 1,
-              leaseSeconds: 3600,
-              leaseGeneration: 1,
-              transfer: null,
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
+          return answer({
+            status: "current",
+            epoch: 1,
+            leaseSeconds: 3600,
+            leaseGeneration: 1,
+            transfer: begun
+              ? {
+                  transferId,
+                  kind: "change",
+                  state: ready ? "ready" : "preparing",
+                  target: { kind: "cloud-computer", computerId: "cc_1" },
+                }
+              : null,
+          });
         }
-        if (url.pathname === "/v1/host/backups" && init?.method === "POST") {
-          return new Response(
-            JSON.stringify({
-              backupId: "dbk_mac_1",
-              dataKey: backupDataKey.toString("base64"),
-              partSizeBytes: 5 * 1024 * 1024,
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
+        if (url.pathname === "/v1/host/transfers" && init?.method === "POST") {
+          begun = JSON.parse(String(init.body));
+          return answer({ transferId, state: "preparing" });
         }
-        if (url.pathname === "/v1/host/backups/dbk_mac_1/parts" && init?.method === "POST") {
-          const body = JSON.parse(String(init.body)) as { partNumber: number };
-          return new Response(
-            JSON.stringify({
-              url: `https://storage.example/dbk_mac_1/${body.partNumber}`,
-              headers: { "x-part": String(body.partNumber) },
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
-        }
-        if (url.hostname === "storage.example" && init?.method === "PUT") {
-          const partNumber = Number(url.pathname.split("/").at(-1));
-          const bytes = Buffer.from(init.body as Uint8Array);
-          uploadedParts.set(partNumber, bytes);
-          return new Response(null, { status: 200, headers: { etag: `"etag-${partNumber}"` } });
-        }
-        if (url.pathname === "/v1/host/backups/dbk_mac_1/complete" && init?.method === "POST") {
-          completedBackupId = "dbk_mac_1";
-          return new Response(
-            JSON.stringify({
-              backupId: "dbk_mac_1",
-              completedAt: new Date().toISOString(),
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
-        }
-        if (url.pathname === "/v1/host/backups/dbk_mac_1" && init?.method === "DELETE") {
+        if (
+          url.pathname === `/v1/host/transfers/${transferId}/archive` &&
+          init?.method === "POST"
+        ) {
+          ready = JSON.parse(String(init.body)) as NonNullable<typeof ready>;
           return new Response(null, { status: 204 });
         }
         return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
@@ -1576,30 +1537,7 @@ it(
         // Startup already consumed the one-use secrets descriptor.
         expect(process.env.OPENSTEER_SECRETS_FD).toBeUndefined();
 
-        // 1. Scheduled backup completes through the runtime's BackupScheduler -> writeBackup -> exportDeployment.
-        await vi.waitFor(() => expect(completedBackupId).toBe("dbk_mac_1"), { timeout: 60_000 });
-        const sealed = Buffer.concat(
-          [...uploadedParts.entries()].sort(([a], [b]) => a - b).map(([, buf]) => buf),
-        );
-        const backupStage = join(scratch, "backup-stage");
-        await mkdir(backupStage, { recursive: true });
-        const unpackedBackup = await unpackArchive(
-          { sealed: Readable.from([sealed]), dataKey: backupDataKey },
-          async () => ({
-            databaseDumpPath: join(backupStage, "database.dump"),
-            trees: {
-              "host/plugins": join(backupStage, "plugins"),
-              "host/attachments": join(backupStage, "attachments"),
-              "host/apps": join(backupStage, "apps"),
-              "host/media-blobs": join(backupStage, "media-blobs"),
-              "host/output-images": join(backupStage, "output-images"),
-              "agent-home": join(backupStage, "agent-home"),
-            },
-          }),
-        );
-        expect(unpackedBackup.credentialKey.equals(credentialKey)).toBe(true);
-
-        // 2. Owner archive download (POST /maintenance/v1/archive) also exports with the in-memory key.
+        // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
         // A copy of everything is the person's to take, moments after they signed in: this
         // Mac's own unattended claim is nobody being present.
@@ -1636,6 +1574,69 @@ it(
           }),
         );
         expect(unpackedDownload.credentialKey.equals(credentialKey)).toBe(true);
+
+        // 2. A move writes its sealed archive here, with the same key, and serves it to the
+        // computer it moves to: only with the download token it told the Account.
+        const started = await runtime.app.inject({
+          method: "POST",
+          url: "/v1/rpc/commands.dispatch",
+          headers: { ...ownerHeaders, "content-type": "application/json" },
+          payload: {
+            type: "mainComputer.change.start",
+            idempotencyKey: "move-to-cloud",
+            target: { kind: "cloud-computer", computerId: "cc_1" },
+          },
+        });
+        expect(started.statusCode, started.body).toBe(200);
+        await vi.waitFor(() => expect(ready).not.toBeNull(), { timeout: 60_000 });
+        expect(begun).toMatchObject({ archive: "source" });
+        const moved = ready!;
+        expect(moved.manifest.quiesced).toBe(true);
+        const file = join(dataDirectory, "main-computer-transfers", transferId, "archive");
+        expect((await stat(file)).mode & 0o777).toBe(0o600);
+        expect((await stat(join(file, ".."))).mode & 0o777).toBe(0o700);
+        const path = `/maintenance/v1/transfers/${transferId}/archive`;
+        const fetched = await runtime.app.inject({
+          method: "GET",
+          url: path,
+          headers: { authorization: `Bearer ${moved.downloadToken}` },
+        });
+        expect(fetched.statusCode).toBe(200);
+        expect(fetched.rawPayload.byteLength).toBe(moved.sizeBytes);
+        const resumed = await runtime.app.inject({
+          method: "GET",
+          url: path,
+          headers: { authorization: `Bearer ${moved.downloadToken}`, range: "bytes=100-" },
+        });
+        expect(resumed.statusCode).toBe(206);
+        expect(resumed.rawPayload.equals(fetched.rawPayload.subarray(100))).toBe(true);
+        const refused = await runtime.app.inject({
+          method: "GET",
+          url: path,
+          headers: { authorization: `Bearer otd_${"x".repeat(43)}` },
+        });
+        expect(refused.statusCode).toBe(404);
+        const moveStage = join(scratch, "move-stage");
+        await mkdir(moveStage, { recursive: true });
+        const unpackedMove = await unpackArchive(
+          {
+            sealed: Readable.from([fetched.rawPayload]),
+            dataKey: Buffer.from(moved.dataKey, "base64"),
+          },
+          async () => ({
+            databaseDumpPath: join(moveStage, "database.dump"),
+            trees: {
+              "host/plugins": join(moveStage, "plugins"),
+              "host/attachments": join(moveStage, "attachments"),
+              "host/apps": join(moveStage, "apps"),
+              "host/media-blobs": join(moveStage, "media-blobs"),
+              "host/output-images": join(moveStage, "output-images"),
+              "agent-home": join(moveStage, "agent-home"),
+            },
+          }),
+        );
+        expect(unpackedMove.manifest.archiveId).toBe(moved.manifest.archiveId);
+        expect(unpackedMove.credentialKey.equals(credentialKey)).toBe(true);
       } finally {
         await runtime.close();
       }

@@ -210,8 +210,7 @@ import {
 } from "@opensteer/protocol";
 import type { FastifyInstance } from "fastify";
 import { sign, verify } from "node:crypto";
-import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { HostAuthorityPublisher } from "../access/host-authority-publisher.js";
 import { HostedOAuthBrokerClient } from "../access/hosted-oauth-broker-client.js";
@@ -306,13 +305,13 @@ import { MainComputerAccountClient } from "../main-computer/main-computer-accoun
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
 import { MainComputerSeal } from "../main-computer/seal.js";
 import { SealedHome } from "../main-computer/sealed-home.js";
-import {
-  BackupScheduler,
-  legacyPendingBackupFileName,
-  statePendingBackups,
-  writeBackup,
-} from "../main-computer/backups.js";
 import { MainComputerChange } from "../main-computer/main-computer-change.js";
+import {
+  removeTransferArchive,
+  removeTransferArchivesExcept,
+  servedTransferArchive,
+  writeTransferArchive,
+} from "../main-computer/transfer-archive.js";
 import { exportDeployment } from "../transfer/deployment-transfer.js";
 import { CommandRequestService } from "../commands/requests.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
@@ -648,7 +647,6 @@ export async function createHostRuntime(
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
   let leaseKeeper: MainComputerLeaseKeeper | undefined;
   let managedConnector: ManagedConnector | undefined;
-  let mainComputerBackups: BackupScheduler | undefined;
   let mainComputerChange: MainComputerChange | undefined;
   let exportCredentialKey: Buffer | undefined;
   try {
@@ -4550,10 +4548,11 @@ export async function createHostRuntime(
             quiesced: false,
             credentialKey: readExportCredentialKey,
           }),
+        transferArchive: async (transferId) =>
+          servedTransferArchive(await readMainComputer(database), dataDirectory, transferId),
         ...(config.mainComputer
           ? {
               mainComputer: {
-                backupNow: () => mainComputerReady(mainComputerBackups).runNow(),
                 startChange: (target) => mainComputerReady(mainComputerChange).start(target),
                 cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
                 releaseLease: () => mainComputerReady(leaseKeeper).release(),
@@ -4846,7 +4845,6 @@ export async function createHostRuntime(
       coordinator.wake();
       wakeTriggerSchedules?.();
       channels.wake();
-      mainComputerBackups?.wake();
       void watchService?.deploymentChanged().catch((error: unknown) => {
         app.log.warn({ err: error }, "Watch reconciliation failed after main computer wake");
       });
@@ -4890,45 +4888,28 @@ export async function createHostRuntime(
       },
       wakeWork: wakeMainComputerWork,
     });
-    // Backups to the Opensteer account, and moving Opensteer to another computer.
+    // Moving Opensteer to another computer.
     const reportMainComputerError = (message: string) => (error: unknown) =>
       app.log.warn({ err: error }, message);
-    const pendingBackups = statePendingBackups(mainComputerState);
-    // Pending backups once lived in this file; they live in the Home database now.
-    await rm(join(dataDirectory, legacyPendingBackupFileName), { force: true }).catch(
-      reportMainComputerError("Removing the old pending-backup file failed"),
-    );
-    mainComputerBackups = mainComputerKind
-      ? new BackupScheduler({
-          state: mainComputerState,
-          write: async ({ quiesced, scope, onProgress, signal }) =>
-            writeBackup({
-              account: mainComputerAccount,
-              deploymentId: deployment.id,
-              hostInstanceId: deployment.activeHostInstanceId,
-              epoch: await mainComputerState.epoch(),
-              quiesced,
-              pending: pendingBackups,
-              scope,
-              clearPendingOnComplete: false,
-              exportArchive: (output, exportOptions) =>
-                exportDeployment(config, output, {
-                  ...exportOptions,
-                  credentialKey: readExportCredentialKey,
-                }),
-              ...(onProgress ? { onProgress } : {}),
-              ...(signal ? { signal } : {}),
-            }),
-          onError: reportMainComputerError("The main computer's backup failed"),
-        })
-      : undefined;
-    const backups = mainComputerBackups;
-    mainComputerChange = backups
+    mainComputerChange = mainComputerKind
       ? new MainComputerChange({
           state: mainComputerState,
           account: mainComputerAccount,
           seal: mainComputerSeal,
-          backups,
+          archive: {
+            write: (input) =>
+              writeTransferArchive({
+                ...input,
+                dataDirectory,
+                deploymentId: deployment.id,
+                exportArchive: (output, exportOptions) =>
+                  exportDeployment(config, output, {
+                    ...exportOptions,
+                    credentialKey: readExportCredentialKey,
+                  }),
+              }),
+            remove: (transferId) => removeTransferArchive(dataDirectory, transferId),
+          },
           deploymentId: deployment.id,
           hostInstanceId: deployment.activeHostInstanceId,
           resolveTarget: (target) =>
@@ -4963,7 +4944,6 @@ export async function createHostRuntime(
           completionIssuer: mainComputerAccountIssuer,
           onTransferCompleted: () => {
             void ownerProfile.refresh().catch(reportOwnerProfileError);
-            mainComputerBackups?.wake();
           },
           linked: async () =>
             (await database
@@ -4978,9 +4958,11 @@ export async function createHostRuntime(
               { epoch },
               "Opensteer moved to another computer; this Host starts no work",
             );
-            // The move is done: no more backups from here, nothing more for it to do.
+            // The move is done: nothing more for it to do, and its archive was adopted.
             mainComputerChange?.close();
-            mainComputerBackups?.close();
+            void removeTransferArchivesExcept(dataDirectory, null).catch(
+              reportMainComputerError("Removing the move's archive failed"),
+            );
             // Nobody reaches this computer at Opensteer's address any more.
             void managedConnector?.close();
             stopWorkConnections();
@@ -5002,7 +4984,7 @@ export async function createHostRuntime(
         ? new ManagedConnector({
             remoteAccess: personalRemoteAccess,
             // Never in the Home's data: the token is this computer's alone and must not travel
-            // with a backup or a move.
+            // with a move.
             directory: resolve(tmpdir(), `opensteer-connect-${deployment.id}`),
             localOrigin: `http://127.0.0.1:${config.port}`,
             ...(options.managedConnectorBinary
@@ -5012,8 +4994,15 @@ export async function createHostRuntime(
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
         : undefined;
+    // A move's archive stays only while that move is open here.
+    await removeTransferArchivesExcept(
+      dataDirectory,
+      leaseKeeper?.superseded
+        ? null
+        : (((await mainComputerState.read())?.change as { transferId?: string | null } | null)
+            ?.transferId ?? null),
+    ).catch(reportMainComputerError("Removing an old move's archive failed"));
     if (!leaseKeeper?.superseded) {
-      await mainComputerBackups?.start();
       await mainComputerChange?.resume();
       managedConnector?.start();
     }
@@ -5166,7 +5155,6 @@ export async function createHostRuntime(
         leaseKeeper?.close();
         await step("connector", () => managedConnector?.close());
         mainComputerChange?.close();
-        mainComputerBackups?.close();
         await step("temporary computers", () => temporaryComputers.close());
         await step("execution lease loop", () => executionLeases.close());
         await step("problem reports", () => homeProblems.close());
@@ -5246,7 +5234,6 @@ export async function createHostRuntime(
     leaseKeeper?.close();
     await managedConnector?.close();
     mainComputerChange?.close();
-    mainComputerBackups?.close();
     await closeTemporaryComputers?.();
     await managedBrowserPool?.close();
     await pluginService?.close();

@@ -184,9 +184,9 @@ describe("MainComputerLeaseKeeper", () => {
     await restored.keeper.start();
     expect(state.row.leaseUntil).toBeNull();
     expect(await restored.standing()).toBe("waiting-to-confirm");
-    // A restore was opened meanwhile: the Account refuses, and nothing starts here.
+    // Signed out still: the Account refuses, and nothing starts here.
     account.reachable = true;
-    account.refusal = "main-computer-restore-open";
+    account.refusal = "main-computer-signed-out";
     await restored.keeper.renewNow();
     expect(await restored.standing()).toBe("waiting-to-confirm");
     restored.keeper.close();
@@ -235,7 +235,7 @@ describe("MainComputerLeaseKeeper", () => {
   });
 
   it("clears its lease at once on an authenticated refusal that says it may not work", async () => {
-    for (const refusal of ["main-computer-signed-out", "main-computer-restore-open"] as const) {
+    for (const refusal of ["main-computer-signed-out", "main-computer-epoch-moved"] as const) {
       const { state, account, clock, keeper: lease, standing } = keeper();
       await lease.start();
       expect(await standing()).toBe("ok");
@@ -590,14 +590,14 @@ describe("MainComputerLeaseKeeper", () => {
     expect(account.calls).toHaveLength(calls);
     lease.close();
 
-    // Signed in again while the Account refuses a lease (a Restore is open): it waits; no
+    // Signed in again while the Account refuses a lease (Opensteer moved on): it waits; no
     // remembered expiry lets work start.
     const refusing = new FakeMainComputerAccount();
     vi.spyOn(refusing, "lease").mockRejectedValue(
       new MainComputerAccountError({
         request: "Lease API returned HTTP 409",
         status: 409,
-        refusal: "main-computer-restore-open",
+        refusal: "main-computer-epoch-moved",
       }),
     );
     const again = keeper({ state, account: refusing, clock });

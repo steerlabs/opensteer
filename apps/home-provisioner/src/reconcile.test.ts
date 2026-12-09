@@ -862,6 +862,167 @@ describe("Cloud Computer reconciliation", () => {
     );
   });
 
+  it("reports a deleted Google computer deleted only once every snapshot of its disks is gone", async () => {
+    const compute = new ComputeFake();
+    const h = harness({ compute });
+    h.status.desired = [{ ...home }];
+    await h.pass();
+    h.pin();
+    await h.pass();
+    const disk = `os-${home.id.replace("_", "-")}-1`;
+    const own = [compute.addSnapshot(disk), compute.addSnapshot(`${disk}-r202612091530`)];
+    const taking = compute.addSnapshot(disk, "CREATING");
+    const others = compute.addSnapshot(`os-${second.id.replace("_", "-")}-1`);
+    h.status.desired = [{ ...h.status.desired[0]!, revision: 9, state: "deleted" }];
+    await h.pass();
+    expect(compute.instances.size).toBe(0);
+    expect(compute.addresses.size).toBe(0);
+    expect(h.last()?.phase).toBe("deleting");
+    expect([...compute.snapshots.keys()]).toEqual([taking, others]);
+    compute.snapshots.get(taking)!.status = "READY";
+    await h.pass();
+    expect(h.last()?.phase).toBe("deleted");
+    expect([...compute.snapshots.keys()]).toEqual([others]);
+    expect(
+      compute.requests
+        .filter(({ method, path }) => method === "DELETE" && path.includes("/snapshots/"))
+        .map(({ path }) => path.split("/").at(-1)),
+    ).toEqual([...own, taking]);
+  });
+
+  it("sweeps an orphan's snapshots after the grace period, once no machine of it is left", async () => {
+    const compute = new ComputeFake();
+    const h = harness({ compute });
+    h.status.desired = [{ ...home }];
+    await h.pass();
+    h.pin();
+    await h.pass();
+    const snapshot = compute.addSnapshot(`os-${home.id.replace("_", "-")}-1`);
+    h.status.desired = [];
+    h.status.now += 60_000;
+    await h.pass();
+    h.status.now += 60_000;
+    await h.pass();
+    // The machine went in this sweep; its snapshots wait for one that finds it gone.
+    expect(compute.instances.size).toBe(0);
+    expect(compute.snapshots.has(snapshot)).toBe(true);
+    h.status.now += 60_000;
+    await h.pass();
+    expect(compute.snapshots.size).toBe(0);
+    expect(h.onError).not.toHaveBeenCalled();
+  });
+
+  it("deletes a deleted Google computer's other disks before its snapshots, and only those no instance uses", async () => {
+    const compute = new ComputeFake();
+    const h = harness({ compute });
+    h.status.desired = [{ ...home }];
+    await h.pass();
+    h.pin();
+    await h.pass();
+    const disk = `os-${home.id.replace("_", "-")}-1`;
+    // The boot disk a restore swapped out, one made from a snapshot and attached to a machine
+    // that is not a Home, and another computer's restored disk.
+    const swappedOut = `${disk}-r202612091530`;
+    const attached = `${disk}-r202612091600`;
+    const othersDisk = `os-${second.id.replace("_", "-")}-1-r202612091530`;
+    compute.addDisk(swappedOut);
+    compute.addDisk(attached, { attachedTo: "debug-vm" });
+    compute.addDisk(othersDisk);
+    const snapshot = compute.addSnapshot(swappedOut);
+    h.status.desired = [{ ...h.status.desired[0]!, revision: 9, state: "deleted" }];
+    await h.pass();
+    expect(h.last()?.phase).toBe("deleting");
+    expect(compute.disks.has(swappedOut)).toBe(false);
+    expect(compute.disks.has(attached)).toBe(true);
+    expect(compute.disks.has(othersDisk)).toBe(true);
+    expect(compute.instances.has("debug-vm")).toBe(true);
+    // Its snapshots wait while a disk of it is left.
+    expect(compute.snapshots.has(snapshot)).toBe(true);
+    compute.instances.delete("debug-vm");
+    await h.pass();
+    expect(h.last()?.phase).toBe("deleted");
+    expect(compute.disks.has(attached)).toBe(false);
+    expect(compute.snapshots.size).toBe(0);
+    expect(compute.disks.has(othersDisk)).toBe(true);
+  });
+
+  it("sweeps an orphan's detached disks after the grace period, and its snapshots after them", async () => {
+    const compute = new ComputeFake();
+    const h = harness({ compute });
+    h.status.desired = [{ ...home }];
+    await h.pass();
+    h.pin();
+    await h.pass();
+    const disk = `os-${home.id.replace("_", "-")}-1-r202612091530`;
+    compute.addDisk(disk);
+    const snapshot = compute.addSnapshot(disk);
+    h.status.desired = [];
+    h.status.now += 60_000;
+    await h.pass();
+    h.status.now += 60_000;
+    await h.pass();
+    // The machine went in this sweep; its disk waits for one that finds it gone.
+    expect(compute.instances.size).toBe(0);
+    expect(compute.disks.has(disk)).toBe(true);
+    h.status.now += 60_000;
+    await h.pass();
+    expect(compute.disks.has(disk)).toBe(false);
+    expect(compute.snapshots.has(snapshot)).toBe(true);
+    h.status.now += 60_000;
+    await h.pass();
+    expect(compute.snapshots.size).toBe(0);
+    expect(h.onError).not.toHaveBeenCalled();
+  });
+
+  it("keeps sweeping orphan machines when snapshots or disks cannot be listed", async () => {
+    const compute = new ComputeFake();
+    const h = harness({ compute });
+    h.status.desired = [{ ...home }];
+    await h.pass();
+    h.pin();
+    await h.pass();
+    compute.refuseMatch = (method, path) =>
+      method === "GET" && (path.endsWith("/global/snapshots") || path.endsWith("/disks"));
+    h.status.desired = [];
+    h.status.now += 60_000;
+    await h.pass();
+    h.status.now += 60_000;
+    await h.pass();
+    expect(compute.instances.size).toBe(0);
+    expect(compute.addresses.size).toBe(0);
+    expect(h.dns.removeRecords).toHaveBeenCalled();
+    expect(h.onError).toHaveBeenCalledWith(
+      expect.objectContaining({ cause: expect.objectContaining({ status: 403 }) }),
+    );
+  });
+
+  it("gives a Google Home made before the snapshot schedule the schedule once, without holding it back", async () => {
+    const compute = new ComputeFake();
+    const h = harness({ compute });
+    h.status.desired = [{ ...home }];
+    await h.pass();
+    const [instance] = compute.instances.values();
+    const bootDisk = compute.disks.get(instance!.name)!;
+    bootDisk.resourcePolicies = [];
+    compute.refuseMatch = (method, path) =>
+      method === "POST" && path.endsWith("/addResourcePolicies");
+    h.pin();
+    await h.pass();
+    expect(h.last()?.phase).toBe("ready");
+    expect(h.onError).toHaveBeenCalledWith(
+      expect.objectContaining({ original: expect.objectContaining({ status: 403 }) }),
+    );
+    compute.refuseMatch = undefined;
+    await h.pass();
+    expect(h.last()?.phase).toBe("ready");
+    expect(bootDisk.resourcePolicies).toHaveLength(1);
+    const start = compute.requests.length;
+    await h.pass();
+    expect(compute.requests.slice(start).filter(({ path }) => path.includes("/disks/"))).toEqual(
+      [],
+    );
+  });
+
   it("reserves a Google replacement's address before stopping the running Home", async () => {
     const compute = new ComputeFake();
     const h = harness({ compute });

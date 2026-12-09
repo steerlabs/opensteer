@@ -19,6 +19,16 @@ export interface VmAddress {
   readonly generation: number;
 }
 
+export interface VmSnapshot {
+  readonly id: CloudComputerId;
+  readonly name: string;
+}
+
+export interface VmDisk {
+  readonly id: CloudComputerId;
+  readonly name: string;
+}
+
 export interface VmServer<Id extends VmServerId = VmServerId> extends Addresses {
   readonly id: Id;
   readonly generation: number;
@@ -86,6 +96,24 @@ export interface VmProvider {
   listManagedAddresses?(signal: AbortSignal): Promise<readonly VmAddress[]>;
   releaseAddress?(
     address: VmAddress,
+    signal: AbortSignal,
+    check?: () => Promise<void>,
+  ): Promise<boolean>;
+  /** Attaches the snapshot schedule to a machine's boot disk that does not have it yet. */
+  ensureSnapshotSchedule?(
+    id: VmServerId,
+    signal: AbortSignal,
+    check?: () => Promise<void>,
+  ): Promise<void>;
+  /** The disks of every Cloud Computer, of every generation, attached or not. */
+  listManagedDisks?(signal: AbortSignal): Promise<readonly VmDisk[]>;
+  /** True once the disk is gone; false while an instance still uses it. */
+  deleteDisk?(disk: VmDisk, signal: AbortSignal, check?: () => Promise<void>): Promise<boolean>;
+  /** The snapshots of every Cloud Computer's disks, of every generation. */
+  listManagedSnapshots?(signal: AbortSignal): Promise<readonly VmSnapshot[]>;
+  /** True once the snapshot is gone; false while it is still being created or deleted. */
+  deleteSnapshot?(
+    snapshot: VmSnapshot,
     signal: AbortSignal,
     check?: () => Promise<void>,
   ): Promise<boolean>;

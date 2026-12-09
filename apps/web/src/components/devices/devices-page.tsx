@@ -32,7 +32,7 @@ import { useToast } from "../toast.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import { MainComputerCard, MainComputerMovedNotice } from "./main-computer-card.js";
-import { useHomeKind, useMainComputerBackupAt } from "./home-facts.js";
+import { useHomeKind } from "./home-facts.js";
 import { deviceRoute, otherDeviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 
@@ -49,7 +49,6 @@ const deviceKinds = ["machine"] as const;
 export function DevicesSection() {
   const { desktopBridge, hostClient, snapshot } = useShell();
   const home = useHomeKind();
-  const lastBackupAt = useMainComputerBackupAt();
   const toast = useToast();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
@@ -87,8 +86,6 @@ export function DevicesSection() {
     home,
     deploymentName: homeName,
     devicesAvailable: snapshot.devicesAvailable === true,
-    lastBackupAt,
-    mainComputer: snapshot.mainComputer,
   });
   const otherDevices = overview.data?.otherDevices ?? [];
   const machinesRead = useUnreadableResources(hostClient, deviceKinds);

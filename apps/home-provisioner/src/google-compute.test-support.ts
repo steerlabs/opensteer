@@ -10,6 +10,8 @@ export const addressName = `${computeInstanceName}-ip`;
 export const regionPath = "projects/test-project/regions/us-central1";
 export const zonePath = "projects/test-project/zones/us-central1-a";
 export const globalPath = "projects/test-project/global";
+export const snapshotSchedulePath = `${regionPath}/resourcePolicies/home-snapshots`;
+const googleApis = "https://www.googleapis.com/compute/v1/";
 export const computeInstanceId = "18446744073709551615";
 export const computeIpv4 = "192.0.2.21";
 export const computeIpv6 = "2001:db8::21";
@@ -38,7 +40,9 @@ type Disk = {
   sizeGb: string;
   type: string;
   labels: Labels;
+  resourcePolicies?: string[];
 };
+type Snapshot = { id: string; name: string; sourceDisk: string; status: string };
 type AttachedDisk = {
   boot?: boolean;
   autoDelete?: boolean;
@@ -91,6 +95,11 @@ export class ComputeFake {
   readonly disks = new Map<string, Disk>();
   readonly addresses = new Map<string, Address>();
   readonly firewalls = new Map<string, unknown>();
+  /** Resource policies by path; the adapter's snapshot schedule exists unless a test removes it. */
+  readonly resourcePolicies = new Map<string, unknown>([
+    [snapshotSchedulePath, { name: "home-snapshots", snapshotSchedulePolicy: {} }],
+  ]);
+  readonly snapshots = new Map<string, Snapshot>();
   readonly operations = new Map<
     string,
     {
@@ -129,6 +138,7 @@ export class ComputeFake {
   refuseMatch: ((method: string, path: string) => boolean) | undefined;
   #nextId = BigInt(computeInstanceId);
   #nextDiskId = 9000n;
+  #nextSnapshot = 0;
   #nextAddress = 21;
   #nextFingerprint = 1;
   #nextInternalIp = 10;
@@ -144,6 +154,7 @@ export class ComputeFake {
       subnet: "home-subnet",
       diskType: "pd-balanced",
       diskSizeGb: 30,
+      snapshotSchedule: "home-snapshots",
       timeoutMs: 2000,
       actionTimeoutMs: 5000,
       baseUrl: new URL("https://compute.test/compute/v1/"),
@@ -226,6 +237,11 @@ export class ComputeFake {
       });
     }
     if (path.startsWith(`${globalPath}/firewalls`)) return this.#firewallRequest(req);
+    if (path.startsWith(`${globalPath}/snapshots`)) return this.#snapshotRequest(req);
+    if (path.startsWith(`${regionPath}/resourcePolicies/`) && method === "GET") {
+      const policy = this.resourcePolicies.get(path);
+      return policy ? json(policy) : json({}, 404);
+    }
     if (path.startsWith(`${regionPath}/addresses`)) return this.#addressRequest(req);
     if (path.startsWith(`${zonePath}/disks`)) return this.#diskRequest(req);
     if (path.startsWith(`${zonePath}/instances`)) return this.#instanceRequest(req);
@@ -311,6 +327,59 @@ export class ComputeFake {
     this.#replays.set(clientOperationId, { request: requestKey(req), operation });
     this.operations.set(`${scope}/operations/${operation.name}`, { operation, advance, finish });
     return operation;
+  }
+
+  /** A snapshot taken of a disk, as a schedule takes it; the disk need not exist any more. */
+  addSnapshot(diskName: string, status = "READY", diskPath = zonePath) {
+    const name = `snapshot-${++this.#nextSnapshot}`;
+    this.snapshots.set(name, {
+      id: String(7000 + this.#nextSnapshot),
+      name,
+      sourceDisk: `${googleApis}${diskPath}/disks/${diskName}`,
+      status,
+    });
+    return name;
+  }
+
+  /**
+   * A disk made outside the provisioner (from a snapshot, as an operator restoring a Home does),
+   * attached to an instance of that name if `attachedTo` is given.
+   */
+  addDisk(name: string, options: { labels?: Labels; attachedTo?: string } = {}) {
+    this.disks.set(name, {
+      id: String(++this.#nextDiskId),
+      name,
+      sizeGb: "30",
+      type: "pd-balanced",
+      labels: options.labels ?? {},
+      resourcePolicies: [`${googleApis}${snapshotSchedulePath}`],
+    });
+    if (options.attachedTo)
+      this.instances.set(options.attachedTo, {
+        name: options.attachedTo,
+        id: String(this.#nextId--),
+        labels: {},
+        status: "RUNNING",
+        tags: { fingerprint: "tags-test", items: [] },
+        metadata: { fingerprint: "metadata-test", items: [] },
+        disks: [{ source: `${googleApis}${zonePath}/disks/${name}` }],
+        networkInterfaces: [],
+      });
+  }
+
+  #snapshotRequest(req: RecordedRequest) {
+    const name = req.path.slice(`${globalPath}/snapshots`.length).split("/")[1];
+    if (req.method === "GET" && !name) return this.#page([...this.snapshots.values()], req.query);
+    const current = name ? this.snapshots.get(name) : undefined;
+    if (!current) return json({}, 404);
+    if (req.method === "GET") return json(current);
+    if (req.method !== "DELETE") throw new Error(`Unexpected snapshot request ${req.method}`);
+    return json(
+      this.#start(req, globalPath, () => this.snapshots.delete(current.name), {
+        targetId: current.id,
+        operationType: "delete",
+      }),
+    );
   }
 
   #firewallRequest(req: RecordedRequest) {
@@ -412,7 +481,20 @@ export class ComputeFake {
   }
 
   #diskRequest(req: RecordedRequest) {
-    const name = req.path.slice(`${zonePath}/disks`.length).split("/")[1];
+    const [name, action] = req.path.slice(`${zonePath}/disks`.length).split("/").slice(1);
+    if (req.method === "POST" && action === "addResourcePolicies") {
+      const current = this.disks.get(name!);
+      if (!current) return json({}, 404);
+      const { resourcePolicies } = req.body as { resourcePolicies: string[] };
+      return json(
+        this.#start(req, zonePath, () => {
+          current.resourcePolicies = [
+            ...(current.resourcePolicies ?? []),
+            ...resourcePolicies.map((policy) => `${googleApis}${policy}`),
+          ];
+        }),
+      );
+    }
     const usersOf = (diskName: string) =>
       [...this.instances.values()]
         .filter(({ disks }) =>
@@ -422,7 +504,11 @@ export class ComputeFake {
           ({ name: instanceName }) =>
             `https://compute.googleapis.com/compute/v1/${zonePath}/instances/${instanceName}`,
         );
-    const response = (disk: Disk) => ({ ...disk, users: usersOf(disk.name) });
+    const response = (disk: Disk) => ({
+      ...disk,
+      resourcePolicies: disk.resourcePolicies ?? [],
+      users: usersOf(disk.name),
+    });
     if (req.method === "GET" && !name)
       return this.#page([...this.disks.values()].map(response), req.query);
     if (req.method === "GET") {
@@ -476,8 +562,11 @@ export class ComputeFake {
         req,
         zonePath,
         () => {
-          if (req.method === "DELETE") this.instances.delete(current.name);
-          else if (action === "start") {
+          if (req.method === "DELETE") {
+            this.instances.delete(current.name);
+            for (const { autoDelete, source } of current.disks ?? [])
+              if (autoDelete && source) this.disks.delete(source.split("/").at(-1)!);
+          } else if (action === "start") {
             current.lastStartTimestamp = this.#timestamp();
             this.#setStatus(current, "RUNNING");
           } else if (action === "stop") this.#setStatus(current, "TERMINATED");
@@ -505,8 +594,37 @@ export class ComputeFake {
     if (behavior === "quota") return json({ message: "quota exceeded" }, 403);
     const id = String(this.#nextId--);
     const internalIp = `10.40.0.${this.#nextInternalIp++}`;
+    // A Home's boot disk is created with the instance and named after it; a pool host's is not
+    // modelled (the pool tests count only its profile disks).
+    const disks = body.disks?.map((attached) => {
+      const init = (
+        attached as {
+          initializeParams?: {
+            diskSizeGb?: string;
+            diskType?: string;
+            resourcePolicies?: string[];
+          };
+        }
+      ).initializeParams;
+      if (!attached.boot || !init || !body.labels["opensteer-cloud-computer"]) return attached;
+      if (behavior !== "failure")
+        this.disks.set(body.name, {
+          id: String(++this.#nextDiskId),
+          name: body.name,
+          sizeGb: init.diskSizeGb ?? "10",
+          type: init.diskType ?? "pd-balanced",
+          labels: {},
+          resourcePolicies: (init.resourcePolicies ?? []).map((policy) => `${googleApis}${policy}`),
+        });
+      return {
+        boot: true,
+        autoDelete: attached.autoDelete ?? true,
+        source: `${googleApis}${zonePath}/disks/${body.name}`,
+      };
+    });
     const vm: Instance = {
       ...body,
+      ...(disks ? { disks } : {}),
       id,
       status: "PROVISIONING",
       tags: { ...body.tags, fingerprint: "tags-test" },

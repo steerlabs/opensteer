@@ -363,16 +363,6 @@ export function cloudComputerSections(props: {
             },
           ]
         : []),
-      ...(computer.lastBackup
-        ? [
-            {
-              key: "last-backup",
-              kind: "text" as const,
-              label: cloudWords("cloud.backup.reported"),
-              detail: computer.lastBackup,
-            },
-          ]
-        : []),
       ...(computer.region
         ? [
             {
@@ -384,7 +374,13 @@ export function cloudComputerSections(props: {
           ]
         : []),
     ],
-    ...(computer.status.reason ? { footer: { text: computer.status.reason } } : {}),
+    ...(computer.status.reason || computer.lapse
+      ? {
+          footer: {
+            text: [computer.status.reason, computer.lapse].filter(Boolean).join(" "),
+          },
+        }
+      : {}),
   });
   sections.push({
     key: "plan",

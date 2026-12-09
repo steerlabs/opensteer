@@ -303,24 +303,6 @@ export interface DeploymentTable {
   mainComputerLeaseStartsEnded: Generated<string[]>;
 }
 
-/** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */
-export interface DeploymentBackupTable {
-  id: string;
-  deploymentId: DeploymentId;
-  accountId: ControlPlaneAccountId;
-  epoch: number;
-  archiveId: string;
-  quiesced: boolean;
-  state: "uploading" | "completed";
-  objectKey: string;
-  uploadId: string | null;
-  wrappedKey: string;
-  manifest: JsonValue | null;
-  sizeBytes: ColumnType<string | null, number | null, number | null>;
-  createdAt: ColumnType<Date, Date | string, Date | string>;
-  completedAt: ColumnType<Date | null, Date | string | null, Date | string | null>;
-}
-
 export interface DeploymentTransferTable {
   id: string;
   deploymentId: DeploymentId;
@@ -328,7 +310,6 @@ export interface DeploymentTransferTable {
   fromEpoch: number;
   state: "preparing" | "ready" | "completed" | "cancelled";
   target: JsonValue | null;
-  backupId: string | null;
   claimantHash: string | null;
   claimerKind: "mac" | "cloud-computer" | null;
   claimerComputerId: string | null;
@@ -337,19 +318,17 @@ export interface DeploymentTransferTable {
   replacedCompletionTokenHashes: Generated<readonly string[]>;
   completedHostInstanceId: string | null;
   sealedResult: string | null;
+  /** The key and download token the source sealed its archive with, held only while open. */
+  sealedArchive: Generated<string | null>;
+  archiveSizeBytes: ColumnType<string | null, number | null | undefined, number | null>;
+  archiveManifest: JsonValue;
   createdAt: ColumnType<Date, Date | string, Date | string>;
   readyAt: NullableTimestamp;
   completedAt: NullableTimestamp;
   cancelledAt: NullableTimestamp;
 }
 
-export interface DeploymentBackupPurgeTable {
-  objectKey: string;
-  uploadId: string | null;
-  queuedAt: ColumnType<Date, Date | string, Date | string>;
-  attemptedAt: ColumnType<Date | null, Date | string | null, Date | string | null>;
-}
-
+/** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */
 export interface DeploymentFormerInstanceTable {
   deploymentId: DeploymentId;
   epoch: number;
@@ -648,8 +627,6 @@ export interface ControlPlaneDatabaseSchema {
   deployments: DeploymentTable;
   deploymentCredentials: DeploymentCredentialTable;
   deploymentFormerInstances: DeploymentFormerInstanceTable;
-  deploymentBackups: DeploymentBackupTable;
-  deploymentBackupPurges: DeploymentBackupPurgeTable;
   deploymentTransfers: DeploymentTransferTable;
   hostedOAuthBrokerAttempts: HostedOAuthBrokerAttemptTable;
   hostedOAuthBrokerRefreshes: HostedOAuthBrokerRefreshTable;

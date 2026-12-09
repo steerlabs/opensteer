@@ -15,11 +15,9 @@ import { PersonalDataReset } from "./supervisor/personal-data-reset.js";
 import { macHomePresencePrompt, macPresencePrompt } from "./app/presence-prompt.js";
 import {
   AccountDeploymentAbandonResponseSchema,
-  AccountDeploymentRestoreResponseSchema,
   AccountTransferViewSchema,
   TransferClaimSchema,
   accountDeploymentAbandonPath,
-  accountDeploymentRestorePath,
   accountTransferClaimPath,
   accountTransferPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
@@ -1570,7 +1568,6 @@ async function runDesktop(
               }
             : null,
           leaseExpired: facts.leaseExpired,
-          lastBackupAt: facts.lastBackupAt,
           transfer: facts.transfer,
         }
       : null;
@@ -1580,7 +1577,7 @@ async function runDesktop(
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   /**
-   * Opensteer moving onto this Mac: a Change aimed here, or Restore. Its Home is adopted by the
+   * Opensteer moving onto this Mac: a Change aimed here. Its Home is adopted by the
    * supervisor, and this Mac's device Runner of that Opensteer becomes its main one: once this Mac
    * keeps that Opensteer, the device Runner's target resolver refuses it and it stops by itself.
    */
@@ -1604,10 +1601,6 @@ async function runDesktop(
           method: "DELETE",
         });
       },
-      restore: async (deploymentId) =>
-        AccountDeploymentRestoreResponseSchema.parse(
-          await accountPost(accountDeploymentRestorePath(deploymentId)),
-        ),
       abandon: async (deploymentId) =>
         AccountDeploymentAbandonResponseSchema.parse(
           await accountPost(accountDeploymentAbandonPath(deploymentId)),
@@ -1744,25 +1737,21 @@ async function runDesktop(
       });
     })().catch((error: unknown) => reportNonFatal("desktop.main-computer.retire-failed", error));
   };
-  /** A choice the Account wanted a recent sign-in for goes again, by itself, after one. */
-  const withRecentSignIn = async <T>(
-    choice: "restore" | "start-new",
-    deploymentId: string,
-    operation: () => Promise<T>,
-  ) => {
+  /** A Start new the Account wanted a recent sign-in for goes again, by itself, after one. */
+  const withRecentSignIn = async <T>(deploymentId: string, operation: () => Promise<T>) => {
     try {
       return await operation();
     } catch (error) {
       if (classifyAccountFailure(error) !== "sign-in") throw error;
       await nativeAuth.beginAccountReauthorization();
-      mainComputerMove.afterSignIn(choice, deploymentId);
+      mainComputerMove.afterSignIn(deploymentId);
       return null;
     }
   };
   const access = new DeploymentAccessService({
     moves: {
-      restoreOffer: () => {
-        const offer = mainComputerMove.restoreOffer();
+      startNewOffer: () => {
+        const offer = mainComputerMove.startNewOffer();
         return offer
           ? { ...offer, deploymentId: DeploymentIdSchema.parse(offer.deploymentId) }
           : null;
@@ -1771,9 +1760,9 @@ async function runDesktop(
         const view = mainComputerMove.view();
         return view
           ? {
-              kind: view.kind,
+              kind: "change",
               step: view.step,
-              until: view.step === "waiting" ? view.until : null,
+              until: null,
               problem: view.problem,
               neededBytes: view.neededBytes,
             }
@@ -2213,18 +2202,10 @@ async function runDesktop(
     personalDataReset,
     presencePrompt: homePresencePrompt,
     mainComputerMoves: {
-      restoreHere: async (deploymentId) => {
-        if ((await presencePrompt("restore Opensteer on this Mac")) === "cancelled")
-          return "cancelled";
-        await withRecentSignIn("restore", deploymentId, () =>
-          mainComputerMove.restore(deploymentId),
-        );
-        return "started";
-      },
       startNewHere: async (deploymentId) => {
         if ((await presencePrompt("start a new Opensteer on this Mac")) === "cancelled")
           return { outcome: "cancelled" };
-        const answer = await withRecentSignIn("start-new", deploymentId, () =>
+        const answer = await withRecentSignIn(deploymentId, () =>
           mainComputerMove.startNew(deploymentId),
         );
         if (answer?.status === "lease-active")
@@ -2232,7 +2213,6 @@ async function runDesktop(
         if (answer?.status === "abandoned") await accountDirectoryRefresh.refreshNow("renderer");
         return { outcome: "started" };
       },
-      cancelRestoreWait: () => mainComputerMove.cancelWaiting(),
       retryMoveHere: () => mainComputerMove.retryDownload(),
       cancelMoveHere: () => mainComputerMove.cancel(),
       dismissNotice: () => mainComputerMove.dismissNotice(),

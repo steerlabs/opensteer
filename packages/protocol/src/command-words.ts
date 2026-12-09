@@ -89,7 +89,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "personal.accountLink.complete": "Finish adding Opensteer to an Opensteer account",
   "personal.accountLink.resume": "Resume adding Opensteer to an Opensteer account",
   "personal.accountLink.unlink": "Remove Opensteer from its Opensteer account",
-  "backup.run": "Back up Opensteer now",
+  "backup.run": "Back up Opensteer (not available: use Export)",
   "mainComputer.change.start": "Move Opensteer to another main computer",
   "mainComputer.change.cancel": "Stop moving Opensteer",
   "session.revoke": "Sign out another device",

@@ -3585,9 +3585,16 @@ async function executeMockCommand(
       for (const listener of client.remoteAdministrationListeners) listener();
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
+    // Kept for older apps; a Home refuses it the same way.
     case "backup.run":
-      client.mainComputerCommand(command);
-      return rpcSuccess({ type: command.type });
+      return {
+        ok: false as const,
+        error: {
+          code: "conflict" as const,
+          message: "Opensteer no longer backs up to your account. Use Export to download a copy.",
+          retryable: false,
+        },
+      };
     case "mainComputer.change.start":
     case "mainComputer.change.cancel": {
       const mainComputer = client.mainComputerCommand(command);
@@ -4186,10 +4193,8 @@ type MockHistoryWindow = {
 /** Main computer states the preview opens on (`?mock-main=` on web). */
 export const mockMainComputerScenes = [
   "ok",
-  "never",
-  "backing-up",
   "moving",
-  "moving-backup",
+  "moving-packing",
   "moving-waiting",
   "stopping",
   "paused",
@@ -4199,21 +4204,21 @@ export type MockMainComputerScene = (typeof mockMainComputerScenes)[number];
 
 export function mockMainComputerStatus(
   scene: MockMainComputerScene,
-  now = Date.now(),
 ): import("@opensteer/protocol/personal-sync").MainComputerStatus {
-  const lastBackupAt = new Date(now - 2 * 60 * 60_000).toISOString();
-  const ok = { state: "ok" as const, lastBackupAt, backingUp: false, change: null, target: null };
+  const ok = {
+    state: "ok" as const,
+    lastBackupAt: null,
+    backingUp: false,
+    change: null,
+    target: null,
+  };
   const to = { kind: "mac" as const, name: "Alex's MacBook Pro" };
   switch (scene) {
     case "ok":
       return ok;
-    case "never":
-      return { ...ok, lastBackupAt: null };
-    case "backing-up":
-      return { ...ok, backingUp: true };
     case "moving":
       return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
-    case "moving-backup":
+    case "moving-packing":
       return {
         ...ok,
         state: "moving",
@@ -9386,10 +9391,9 @@ class MockHostState {
     });
   }
 
-  /** `mainComputer.change.start`, `.cancel` and `backup.run`, as the Home answers them. */
+  /** `mainComputer.change.start` and `.cancel`, as the Home answers them. */
   mainComputerCommand(
     command:
-      | { readonly type: "backup.run" }
       | {
           readonly type: "mainComputer.change.start";
           readonly target:
@@ -9400,18 +9404,6 @@ class MockHostState {
   ): import("@opensteer/protocol/personal-sync").MainComputerStatus | null {
     const status = this.snapshot.mainComputer;
     if (!status) return null;
-    if (command.type === "backup.run") {
-      this.update({ ...this.snapshot, mainComputer: { ...status, backingUp: true } });
-      setTimeout(() => {
-        const now = this.snapshot.mainComputer;
-        if (now)
-          this.update({
-            ...this.snapshot,
-            mainComputer: { ...now, backingUp: false, lastBackupAt: new Date().toISOString() },
-          });
-      }, 1_500);
-      return this.snapshot.mainComputer ?? null;
-    }
     if (command.type === "mainComputer.change.cancel") {
       const next = { ...status, state: "ok" as const, change: null, target: null };
       this.update({ ...this.snapshot, mainComputer: next });

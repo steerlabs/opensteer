@@ -802,62 +802,6 @@ integration("Browser pool Account service", () => {
     }
   });
 
-  it("keeps the browser slot, Deployment, and backups of a Home replaced via Restore", async () => {
-    const h = await buildHarness("2");
-    try {
-      const { accountId, computer, claimed, slot } = await h.setupPooledHomeAndHost();
-      const backupId = `dbk_${randomUUID()}`;
-      await database
-        .insertInto("deploymentBackups")
-        .values({
-          id: backupId,
-          deploymentId: claimed.deploymentId as never,
-          accountId,
-          epoch: 1,
-          archiveId: randomUUID(),
-          quiesced: false,
-          state: "completed",
-          objectKey: `backups/${backupId}`,
-          uploadId: null,
-          wrappedKey: "wrapped-test-key",
-          manifest: JSON.stringify({
-            archiveId: randomUUID(),
-            createdAt: new Date().toISOString(),
-            quiesced: false,
-            sourceEpoch: 1,
-            hostVersion: "1.0.0",
-            postgresMajor: 17,
-            latestMigration: "0001_baseline",
-          }),
-          sizeBytes: 64,
-          createdAt: new Date(),
-          completedAt: new Date(),
-        })
-        .execute();
-      await database
-        .updateTable("cloudComputers")
-        .set({ everReady: true })
-        .where("id", "=", computer.id)
-        .execute();
-      await h.cloudStore.mutate(computer.id, "replace");
-      const slots = await database
-        .selectFrom("browserPoolSlots")
-        .select(["slotId", "state", "tombstonedAt"])
-        .where("computerId", "=", computer.id)
-        .execute();
-      expect(slots).toEqual([{ slotId: slot.slotId, state: "active", tombstonedAt: null }]);
-      expect(
-        await database
-          .selectFrom("deploymentBackups")
-          .select("id")
-          .where("id", "=", backupId)
-          .executeTakeFirst(),
-      ).toEqual({ id: backupId });
-    } finally {
-      await h.app.close();
-    }
-  });
-
   it("refuses a Cloud Computer's boot, which its installer retries, until the lease has a pool network", async () => {
     // Review C1: this used to boot a pooled Home with no pool network, which then had no path to
     // its browser for good (the network is saved only at install). It is now refused, retryably,

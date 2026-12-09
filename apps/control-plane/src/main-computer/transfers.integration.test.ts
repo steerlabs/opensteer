@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { generateKeyPairSync } from "node:crypto";
-import type { HostBackupCompleteRequest } from "@opensteer/control-plane-protocol/main-computer";
+import { transferArchiveDownloadPath } from "@opensteer/control-plane-protocol/main-computer";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
@@ -8,17 +8,15 @@ import { MemoryConnectProvider } from "../account/memory-connect-provider.test-s
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
-import { MemoryBackupStorage } from "./backup-storage.js";
-import { DeploymentBackupService, keptBackups } from "./backups.js";
-import { LocalBackupKeyring } from "./keyring.js";
 import { flipSettleMilliseconds, MainComputerLeaseStore } from "./lease.js";
 import {
   bearer,
   completionRequest,
-  endLease,
   insertAccount,
   insertMacDeployment,
+  publishConnectRoute,
   resetDatabase,
+  sourceArchive,
   testHost,
   testIssuer,
   type TestHost,
@@ -27,7 +25,6 @@ import {
   DeploymentTransferService,
   leaseTransfer,
   transferClaimMilliseconds,
-  transferProtectedBackups,
 } from "./transfers.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
@@ -41,7 +38,6 @@ integration("moving an Opensteer to another computer", () => {
   });
   let clock = new Date();
   const now = () => clock;
-  const storage = new MemoryBackupStorage();
   const provider = new MemoryConnectProvider();
   /** Fails the next tunnel deletions, as a crash or an outage between the flip and its cut-off. */
   let failDeletes = 0;
@@ -56,19 +52,18 @@ integration("moving an Opensteer to another computer", () => {
   const connect = new ConnectLifecycleService(database, provider, {
     managedConnectDomain: "connect.main-computer.test.invalid",
   });
-  const backups = new DeploymentBackupService(database, {
-    keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
-    storage,
-    prefix: "deployment-backups",
-    now,
-    protectedBackups: transferProtectedBackups,
-  });
   const transfers = new DeploymentTransferService(database, {
-    backups,
     operationKey: randomBytes(32).toString("base64url"),
     issuer: testIssuer,
     now,
     settleConnectHandoff: (deploymentId) => connect.settleHandoff(deploymentId),
+    // Every Cloud Computer named is waiting for this Opensteer; none is ever flipped onto here.
+    cloudComputers: {
+      isAdoptingTarget: async () => true,
+      placement: async () => undefined,
+      flip: async () => false,
+      afterFlip: () => undefined,
+    },
   });
   const lease = new MainComputerLeaseStore(database, { now, openTransfer: leaseTransfer });
   const store = new ControlPlaneStore(database, testIssuer, {
@@ -95,47 +90,33 @@ integration("moving an Opensteer to another computer", () => {
   const device = { kind: "device" as const, deviceId: "device-studio-mac", name: "Studio Mac" };
   const claimant = () => randomBytes(32).toString("base64url");
 
-  async function backup(credential: string, host: TestHost, quiesced: boolean, epoch = 1) {
-    const archiveId = crypto.randomUUID();
-    const started = await backups.begin(bearer(credential), {
-      ...fence(host, epoch),
-      archiveId,
-      quiesced,
-    });
-    const part = await backups.signPart(bearer(credential), started.backupId, { partNumber: 1 });
-    const bytes = randomBytes(32);
-    const etag = storage.put(part.url, bytes);
-    const manifest: HostBackupCompleteRequest["manifest"] = {
-      archiveId,
-      createdAt: clock.toISOString(),
-      quiesced,
-      sourceEpoch: epoch,
-      hostVersion: "1.0.0",
-      postgresMajor: 17,
-      latestMigration: "0001_baseline",
-    };
-    await backups.complete(bearer(credential), started.backupId, {
-      parts: [{ partNumber: 1, etag }],
-      sizeBytes: bytes.byteLength,
-      manifest,
-    });
-    return { ...started, bytes };
-  }
+  const sealedArchive = (transferId: string) =>
+    database
+      .selectFrom("deploymentTransfers")
+      .select("sealedArchive")
+      .where("id", "=", transferId)
+      .executeTakeFirstOrThrow()
+      .then((row) => row.sealedArchive);
 
-  /** A Mac main computer that sealed, backed up and attached a change to another Mac. */
-  async function readyChange() {
+  /** A Mac main computer that sealed, wrote its archive and said so, for a change to another Mac. */
+  async function readyChange(
+    target: typeof device | { kind: "cloud-computer"; computerId: string } = device,
+  ) {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);
-    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
-    const archive = await backup(credential, host, true);
-    await transfers.attachArchive(bearer(credential), begun.transferId, {
-      backupId: archive.backupId,
+    const origin = await publishConnectRoute(database, host.deploymentId);
+    const begun = await transfers.begin(bearer(credential), {
+      ...fence(host),
+      target,
+      archive: "source",
     });
-    return { owner, host, credential, transferId: begun.transferId, archive };
+    const archive = sourceArchive();
+    await transfers.attachArchive(bearer(credential), begun.transferId, archive);
+    return { owner, host, credential, origin, transferId: begun.transferId, archive };
   }
 
   it("flips a change onto another Mac in one step, and the former Mac keeps only `superseded`", async () => {
-    const { owner, host, credential, transferId, archive } = await readyChange();
+    const { owner, host, credential, origin, transferId, archive } = await readyChange();
     // The source learns of its own change through the lease.
     await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toMatchObject({
       status: "current",
@@ -151,6 +132,7 @@ integration("moving an Opensteer to another computer", () => {
     const key = claimant();
     const claim = await transfers.claimForMac(owner, transferId, {
       claimantKey: key,
+      archive: "source",
       deviceId: device.deviceId,
     });
     expect(claim).toMatchObject({
@@ -158,14 +140,22 @@ integration("moving an Opensteer to another computer", () => {
       deploymentId: host.deploymentId,
       kind: "change",
       fromEpoch: 1,
-      archive: { backupId: archive.backupId, sizeBytes: 32, dataKey: archive.dataKey },
+      // Fetched from the source itself, at the Deployment's Connect address.
+      archive: {
+        sizeBytes: archive.sizeBytes,
+        manifest: archive.manifest,
+        dataKey: archive.dataKey,
+        url: `${origin}${transferArchiveDownloadPath(transferId)}`,
+        downloadToken: archive.downloadToken,
+      },
     });
-    expect(storage.get(claim.archive.url)).toEqual(archive.bytes);
 
     const target = testHost(host.deploymentId);
     const completed = await transfers.complete(transferId, completionRequest(claim, target));
     expect(completed).toMatchObject({ epoch: 2 });
     expect(completed.deploymentCredential).toMatch(/^osc_/u);
+    // The key and download token are gone with the open transfer.
+    await expect(sealedArchive(transferId)).resolves.toBeNull();
     // The same token and instance get the same answer.
     await expect(transfers.complete(transferId, completionRequest(claim, target))).resolves.toEqual(
       completed,
@@ -177,10 +167,7 @@ integration("moving an Opensteer to another computer", () => {
       epoch: 2,
     });
     await expect(
-      backups.begin(bearer(credential), { ...fence(host), archiveId: "x", quiesced: false }),
-    ).rejects.toMatchObject({ code: "unauthorized" });
-    await expect(
-      transfers.begin(bearer(credential), { ...fence(host), target: device }),
+      transfers.begin(bearer(credential), { ...fence(host), target: device, archive: "source" }),
     ).rejects.toMatchObject({ code: "unauthorized" });
     await expect(store.authenticateHostCredential(bearer(credential))).rejects.toMatchObject({
       code: "unauthorized",
@@ -203,17 +190,16 @@ integration("moving an Opensteer to another computer", () => {
     const { owner, host, transferId } = await readyChange();
     const claim = await transfers.claimForMac(owner, transferId, {
       claimantKey: claimant(),
+      archive: "source",
       deviceId: device.deviceId,
     });
     const target = testHost(host.deploymentId);
     const completed = await transfers.complete(transferId, completionRequest(claim, target));
     expect(completed).toEqual({ deploymentCredential: expect.any(String), epoch: 2 });
 
-    // The answer was lost; the target retries after the Account's lease ran out and a restore
-    // opened. The replay hands back the credential, and no lease.
+    // The answer was lost; the target retries after the Account's lease ran out. The replay hands
+    // back the credential, and no lease.
     clock = new Date(clock.getTime() + 2 * 60 * 60 * 1_000);
-    const restore = await transfers.restore(owner, host.deploymentId);
-    expect(restore).toMatchObject({ status: "opened" });
     const leaseEndsAt = (
       await database
         .selectFrom("deployments")
@@ -233,16 +219,17 @@ integration("moving an Opensteer to another computer", () => {
           .executeTakeFirstOrThrow()
       ).leaseExpiresAt,
     ).toEqual(leaseEndsAt);
-    // The one lease decision refuses it while the restore is open.
+    // Its lease comes from renewing.
     await expect(
       lease.renew(bearer(completed.deploymentCredential), leaseRequest(target, 2)),
-    ).rejects.toMatchObject({ reason: "main-computer-restore-open" });
+    ).resolves.toMatchObject({ status: "current", epoch: 2 });
   });
 
-  it("lets Restore open a few minutes after a flip whose new main computer never renewed, not a full lease later", async () => {
+  it("offers Start new a few minutes after a flip whose new main computer never renewed, not a full lease later", async () => {
     const { owner, host, transferId } = await readyChange();
     const claim = await transfers.claimForMac(owner, transferId, {
       claimantKey: claimant(),
+      archive: "source",
       deviceId: device.deviceId,
     });
     const target = testHost(host.deploymentId);
@@ -253,14 +240,14 @@ integration("moving an Opensteer to another computer", () => {
       epoch: 2,
       leaseExpired: false,
     });
-    expect(await transfers.restore(owner, host.deploymentId)).toMatchObject({
+    expect(await transfers.abandon(owner, host.deploymentId, connect)).toMatchObject({
       status: "lease-active",
       leaseEndsAt: new Date(flippedAt.getTime() + flipSettleMilliseconds).toISOString(),
     });
-    // It died at once: once the short settle passes, Restore opens.
+    // It died at once: once the short settle passes, Start new goes ahead.
     clock = new Date(flippedAt.getTime() + flipSettleMilliseconds);
-    await expect(transfers.restore(owner, host.deploymentId)).resolves.toMatchObject({
-      status: "opened",
+    await expect(transfers.abandon(owner, host.deploymentId, connect)).resolves.toEqual({
+      status: "abandoned",
     });
   });
 
@@ -268,6 +255,7 @@ integration("moving an Opensteer to another computer", () => {
     const { owner, host, transferId } = await readyChange();
     const claim = await transfers.claimForMac(owner, transferId, {
       claimantKey: claimant(),
+      archive: "source",
       deviceId: device.deviceId,
     });
     const target = testHost(host.deploymentId);
@@ -294,6 +282,7 @@ integration("moving an Opensteer to another computer", () => {
     const { owner, host, transferId } = await readyChange();
     const claim = await transfers.claimForMac(owner, transferId, {
       claimantKey: claimant(),
+      archive: "source",
       deviceId: device.deviceId,
     });
     const target = testHost(host.deploymentId);
@@ -328,13 +317,16 @@ integration("moving an Opensteer to another computer", () => {
       localOrigin: "http://127.0.0.1:4310",
       operationId: `cop_${crypto.randomUUID()}` as never,
     });
-    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
-    const archive = await backup(credential, host, true);
-    await transfers.attachArchive(bearer(credential), begun.transferId, {
-      backupId: archive.backupId,
+    await publishConnectRoute(database, host.deploymentId);
+    const begun = await transfers.begin(bearer(credential), {
+      ...fence(host),
+      target: device,
+      archive: "source",
     });
+    await transfers.attachArchive(bearer(credential), begun.transferId, sourceArchive());
     const claim = await transfers.claimForMac(owner, begun.transferId, {
       claimantKey: claimant(),
+      archive: "source",
       deviceId: device.deviceId,
     });
     const target = testHost(host.deploymentId);
@@ -373,13 +365,16 @@ integration("moving an Opensteer to another computer", () => {
       localOrigin: "http://127.0.0.1:4310",
       operationId: `cop_${crypto.randomUUID()}` as never,
     });
-    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
-    const archive = await backup(credential, host, true);
-    await transfers.attachArchive(bearer(credential), begun.transferId, {
-      backupId: archive.backupId,
+    await publishConnectRoute(database, host.deploymentId);
+    const begun = await transfers.begin(bearer(credential), {
+      ...fence(host),
+      target: device,
+      archive: "source",
     });
+    await transfers.attachArchive(bearer(credential), begun.transferId, sourceArchive());
     const claim = await transfers.claimForMac(owner, begun.transferId, {
       claimantKey: claimant(),
+      archive: "source",
       deviceId: device.deviceId,
     });
     const target = testHost(host.deploymentId);
@@ -428,21 +423,28 @@ integration("moving an Opensteer to another computer", () => {
     const key = claimant();
     const first = await transfers.claimForMac(owner, transferId, {
       claimantKey: key,
+      archive: "source",
       deviceId: device.deviceId,
     });
     await expect(
       transfers.claimForMac(owner, transferId, {
         claimantKey: claimant(),
+        archive: "source",
         deviceId: device.deviceId,
       }),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-claimed" });
     await expect(
-      transfers.claimForMac(owner, transferId, { claimantKey: key, deviceId: "another-mac" }),
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: key,
+        archive: "source",
+        deviceId: "another-mac",
+      }),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-target-unavailable" });
     // Claiming again replaces the token; the first stops working (and with a valid proof returns
     // an authenticated refusal rather than an unauthenticated 404).
     const second = await transfers.claimForMac(owner, transferId, {
       claimantKey: key,
+      archive: "source",
       deviceId: device.deviceId,
     });
     expect(second.completionToken).not.toBe(first.completionToken);
@@ -483,65 +485,145 @@ integration("moving an Opensteer to another computer", () => {
     await expect(
       transfers.claimForMac(owner, transferId, {
         claimantKey: claimant(),
+        archive: "source",
         deviceId: device.deviceId,
       }),
     ).resolves.toMatchObject({ transferId });
   });
 
-  it("keeps one open change, sealed by a quiesced backup made after it began", async () => {
+  it("refuses a Host that would put its archive with the Account, before it seals", async () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);
-    const early = await backup(credential, host, true);
-    clock = new Date(clock.getTime() + 1_000);
-    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
     await expect(
       transfers.begin(bearer(credential), { ...fence(host), target: device }),
-    ).resolves.toEqual(begun);
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reason: "main-computer-update-needed",
+      message: "Update Opensteer on this computer to move it.",
+    });
+    expect(
+      await database
+        .selectFrom("deploymentTransfers")
+        .select("id")
+        .where("deploymentId", "=", host.deploymentId)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("asks a source no target could reach yet to try again later, before it seals", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const begin = () =>
+      transfers.begin(bearer(credential), { ...fence(host), target: device, archive: "source" });
+    // Not a refusal: the Host retries an unavailable Account, and its tunnel comes up on its own.
+    await expect(begin()).rejects.toMatchObject({
+      code: "unavailable",
+      status: 503,
+      message:
+        "This computer cannot be reached from your other computers yet. Opensteer will try again.",
+    });
+    expect(
+      await database
+        .selectFrom("deploymentTransfers")
+        .select("id")
+        .where("deploymentId", "=", host.deploymentId)
+        .execute(),
+    ).toEqual([]);
+
+    await publishConnectRoute(database, host.deploymentId);
+    const begun = await begin();
+    expect(begun.state).toBe("preparing");
+    // A move already open is returned as before, whatever its route does meanwhile.
+    await takeDownConnectRoute(host.deploymentId);
+    await expect(begin()).resolves.toEqual(begun);
+  });
+
+  it("keeps one open change, ready once its sealed source says its archive is written", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const origin = await publishConnectRoute(database, host.deploymentId);
+    const begin = (target: Parameters<typeof transfers.begin>[1]["target"]) =>
+      transfers.begin(bearer(credential), { ...fence(host), target, archive: "source" });
+    const begun = await begin(device);
+    expect(begun.state).toBe("preparing");
+    await expect(begin(device)).resolves.toEqual(begun);
+    await expect(begin({ ...device, deviceId: "b" })).rejects.toMatchObject({
+      reason: "main-computer-transfer-open",
+    });
+    await expect(begin({ kind: "cloud-computer", computerId: "cc_unknown" })).rejects.toMatchObject(
+      { reason: "main-computer-transfer-open" },
+    );
+    // Only an archive written while sealed, at this epoch.
     await expect(
-      transfers.begin(bearer(credential), { ...fence(host), target: { ...device, deviceId: "b" } }),
-    ).rejects.toMatchObject({ reason: "main-computer-transfer-open" });
-    await expect(
-      transfers.begin(bearer(credential), {
-        ...fence(host),
-        target: { kind: "cloud-computer", computerId: "cc_unknown" },
-      }),
-    ).rejects.toMatchObject({ reason: "main-computer-transfer-open" });
-    await expect(
-      transfers.attachArchive(bearer(credential), begun.transferId, { backupId: early.backupId }),
+      transfers.attachArchive(bearer(credential), begun.transferId, sourceArchive(1, false)),
     ).rejects.toMatchObject({ code: "bad_request" });
-    const live = await backup(credential, host, false);
     await expect(
-      transfers.attachArchive(bearer(credential), begun.transferId, { backupId: live.backupId }),
+      transfers.attachArchive(bearer(credential), begun.transferId, sourceArchive(2)),
     ).rejects.toMatchObject({ code: "bad_request" });
     await expect(
       transfers.claimForMac(owner, begun.transferId, {
         claimantKey: claimant(),
+        archive: "source",
         deviceId: device.deviceId,
       }),
     ).rejects.toMatchObject({ reason: "main-computer-transfer-not-ready" });
 
-    const sealed = await backup(credential, host, true);
-    await transfers.attachArchive(bearer(credential), begun.transferId, {
-      backupId: sealed.backupId,
-    });
-    // Retention keeps the attached backup however many come after it.
-    for (let index = 0; index < keptBackups + 1; index += 1) {
-      clock = new Date(clock.getTime() + 1_000);
-      await backup(credential, host, false);
-    }
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("id", "=", sealed.backupId)
-        .executeTakeFirst(),
-    ).toBeDefined();
+    const archive = sourceArchive();
+    await expect(
+      transfers.attachArchive(bearer(credential), begun.transferId, archive),
+    ).resolves.toEqual({ transferId: begun.transferId, state: "ready" });
+    // The key and token rest sealed, never as sent.
+    const sealed = await sealedArchive(begun.transferId);
+    expect(sealed).toMatch(/^hts1\./u);
+    expect(sealed).not.toContain(archive.dataKey);
+    expect(sealed).not.toContain(archive.downloadToken.slice(4));
+    // Saying so again with the same key changes nothing; another key is refused.
+    await expect(
+      transfers.attachArchive(bearer(credential), begun.transferId, {
+        ...archive,
+        manifest: { ...archive.manifest, archiveId: crypto.randomUUID() },
+      }),
+    ).resolves.toEqual({ transferId: begun.transferId, state: "ready" });
+    await expect(sealedArchive(begun.transferId)).resolves.toBe(sealed);
+    await expect(
+      transfers.attachArchive(bearer(credential), begun.transferId, sourceArchive()),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-not-ready" });
 
-    // The source cancels and carries on; the lease tells it so.
+    // A target can fetch the archive only through the Deployment's Connect address.
+    await takeDownConnectRoute(host.deploymentId);
+    await expect(
+      transfers.claimForMac(owner, begun.transferId, {
+        claimantKey: claimant(),
+        archive: "source",
+        deviceId: device.deviceId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-not-ready" });
+    await publishConnectRoute(database, host.deploymentId, origin);
+    // Every claim hands over what the source sent, at the same address.
+    const key = claimant();
+    for (let index = 0; index < 2; index += 1)
+      await expect(
+        transfers.claimForMac(owner, begun.transferId, {
+          claimantKey: key,
+          archive: "source",
+          deviceId: device.deviceId,
+        }),
+      ).resolves.toMatchObject({
+        archive: {
+          sizeBytes: archive.sizeBytes,
+          manifest: archive.manifest,
+          dataKey: archive.dataKey,
+          url: `${origin}/maintenance/v1/transfers/${begun.transferId}/archive`,
+          downloadToken: archive.downloadToken,
+        },
+      });
+
+    // The source cancels and carries on; the lease tells it so, and the key is gone.
     await expect(transfers.cancelBySource(bearer(credential), begun.transferId)).resolves.toEqual({
       transferId: begun.transferId,
       state: "cancelled",
     });
+    await expect(sealedArchive(begun.transferId)).resolves.toBeNull();
     await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toMatchObject({
       status: "current",
       epoch: 1,
@@ -549,49 +631,52 @@ integration("moving an Opensteer to another computer", () => {
     });
   });
 
-  it("restores only after the lease ran out, from the newest backup, and the old Mac cannot return", async () => {
-    const owner = await insertAccount(database);
-    const { host, credential } = await insertMacDeployment(database, owner);
-    await expect(transfers.restore(owner, host.deploymentId)).resolves.toMatchObject({
-      status: "lease-active",
+  it("cancels a move an app from before claims, so its sealed source carries on, and asks to update it", async () => {
+    const { owner, host, credential, transferId } = await readyChange();
+    // An app from before sends no `archive` and could not read the answer.
+    await expect(
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: claimant(),
+        deviceId: device.deviceId,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      status: 409,
+      reason: "main-computer-update-needed",
+      message: "Update Opensteer on this Mac to move it here.",
     });
-    await endLease(database, host.deploymentId, clock);
-    await expect(transfers.restore(owner, host.deploymentId)).rejects.toMatchObject({
-      reason: "main-computer-no-backup",
+    const row = await database
+      .selectFrom("deploymentTransfers")
+      .select(["state", "cancelledAt", "sealedArchive"])
+      .where("id", "=", transferId)
+      .executeTakeFirstOrThrow();
+    expect(row).toMatchObject({ state: "cancelled", sealedArchive: null });
+    expect(row.cancelledAt).not.toBeNull();
+    // The source learns it from its next renewal, as from its owner's cancel.
+    await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toMatchObject({
+      status: "current",
+      epoch: 1,
+      transfer: { transferId, state: "cancelled" },
     });
-    // Written while the Mac still held its lease, before it went silent.
-    await database
-      .updateTable("deployments")
-      .set({ leaseExpiresAt: new Date(Date.now() + 60_000) })
-      .where("id", "=", host.deploymentId)
-      .execute();
-    await backup(credential, host, false);
-    clock = new Date(clock.getTime() + 1_000);
-    const newest = await backup(credential, host, false);
-    await endLease(database, host.deploymentId, clock);
+    // An updated app finds nothing left to claim.
+    await expect(
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: claimant(),
+        archive: "source",
+        deviceId: device.deviceId,
+      }),
+    ).rejects.toMatchObject({ reason: "main-computer-transfer-not-ready" });
+  });
 
-    const opened = await transfers.restore(owner, host.deploymentId);
-    expect(opened).toMatchObject({
-      status: "opened",
-      transfer: { kind: "restore", state: "ready", target: null },
-      backup: { backupId: newest.backupId },
-    });
-    await expect(transfers.restore(owner, host.deploymentId)).resolves.toEqual(opened);
-    // The old Mac comes back: it is refused rather than made current again.
-    await expect(lease.renew(bearer(credential), leaseRequest(host))).rejects.toMatchObject({
-      reason: "main-computer-restore-open",
-    });
-
-    const transferId = opened.status === "opened" ? opened.transfer.transferId : "";
-    const claim = await transfers.claimForMac(owner, transferId, { claimantKey: claimant() });
-    expect(claim.archive.backupId).toBe(newest.backupId);
-    const target = testHost(host.deploymentId);
-    const completed = await transfers.complete(transferId, completionRequest(claim, target));
-    expect(completed.epoch).toBe(2);
-    await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toEqual({
-      status: "superseded",
-      epoch: 2,
-    });
+  it("refuses an app from before a move aimed at another computer without cancelling it", async () => {
+    const { owner, transferId } = await readyChange();
+    await expect(
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: claimant(),
+        deviceId: "another-mac",
+      }),
+    ).rejects.toMatchObject({ reason: "main-computer-target-unavailable" });
+    await expect(sealedArchive(transferId)).resolves.not.toBeNull();
   });
 
   it("lets the owner cancel, and a ready transfer nobody completed lapses after a day", async () => {
@@ -600,6 +685,7 @@ integration("moving an Opensteer to another computer", () => {
       transferId: first.transferId,
       state: "cancelled",
     });
+    await expect(sealedArchive(first.transferId)).resolves.toBeNull();
     const second = await readyChange();
     clock = new Date(clock.getTime() + 24 * 60 * 60 * 1_000 + 1);
     await transfers.sweep();
@@ -612,6 +698,7 @@ integration("moving an Opensteer to another computer", () => {
           .executeTakeFirstOrThrow()
       ).state,
     ).toBe("cancelled");
+    await expect(sealedArchive(second.transferId)).resolves.toBeNull();
   });
 
   it("answers another account as if the transfer or Deployment did not exist", async () => {
@@ -621,115 +708,135 @@ integration("moving an Opensteer to another computer", () => {
       code: "not_found",
     });
     await expect(
-      transfers.claimForMac(stranger, transferId, { claimantKey: claimant(), deviceId: "d" }),
+      transfers.claimForMac(stranger, transferId, {
+        claimantKey: claimant(),
+        archive: "source",
+        deviceId: "d",
+      }),
     ).rejects.toMatchObject({ code: "not_found" });
-    await expect(transfers.restore(stranger, host.deploymentId)).rejects.toMatchObject({
+    await expect(transfers.abandon(stranger, host.deploymentId, connect)).rejects.toMatchObject({
       code: "not_found",
     });
   });
 
-  it("returns authenticated terminal answers for replaced Restore claims and cancelled transfers", async () => {
-    const owner = await insertAccount(database);
-    const { host, credential } = await insertMacDeployment(database, owner);
-    await backup(credential, host, false);
-    await endLease(database, host.deploymentId, clock);
+  it("returns authenticated terminal answers for replaced claims", async () => {
+    const { owner, host, transferId } = await readyChange();
 
-    const opened = await transfers.restore(owner, host.deploymentId);
-    expect(opened.status).toBe("opened");
-    const transferId = opened.status === "opened" ? opened.transfer.transferId : "";
-
-    // Cloud Computer 1 claims the Restore first.
-    const computerId = "cc_11111111-1111-4111-8111-111111111111";
-    const computerClaimantKey = claimant();
-    const firstClaim = await transfers.claimForCloudComputer(
-      computerId,
-      owner,
-      host.deploymentId,
-      computerClaimantKey,
-    );
-    expect(firstClaim).not.toBeNull();
-    const firstTokenSha256 = sha256Base64Url(firstClaim!.completionToken);
-
-    // While Cloud Computer 1 holds the claim, transfer status says active.
-    await expect(
-      transfers.cloudComputerTransferStatus({
-        computerId,
-        accountId: owner,
-        deploymentId: host.deploymentId,
-        claimantKey: computerClaimantKey,
-        request: { transferId, completionTokenSha256: firstTokenSha256 },
-      }),
-    ).resolves.toEqual({ status: "active" });
-
-    // Cloud Computer 1's claim expires and a Mac replaces the claim.
+    // One Mac claims first; its claim expires and another Mac replaces it.
+    const firstClaim = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      archive: "source",
+      deviceId: device.deviceId,
+    });
     clock = new Date(clock.getTime() + transferClaimMilliseconds + 1);
-    const macClaim = await transfers.claimForMac(owner, transferId, { claimantKey: claimant() });
-    expect(macClaim.completionToken).not.toBe(firstClaim!.completionToken);
+    const secondClaim = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      archive: "source",
+      deviceId: device.deviceId,
+    });
+    expect(secondClaim.completionToken).not.toBe(firstClaim.completionToken);
 
-    // Cloud Computer 1's replaced token still authenticates its Host proof and gets an explicit
-    // refusal rather than an unauthenticated 404.
+    // The replaced token still authenticates its Host proof and gets an explicit refusal rather
+    // than an unauthenticated 404.
     const losingHost = testHost(host.deploymentId);
     await expect(
       transfers.complete(
         transferId,
-        completionRequest(firstClaim!, losingHost, { issuedAt: clock }),
+        completionRequest(firstClaim, losingHost, { issuedAt: clock }),
       ),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-not-ready" });
     // A bad proof with the replaced token is still rejected before revealing transfer state.
-    const badProof = completionRequest(firstClaim!, losingHost, { issuedAt: clock });
+    const badProof = completionRequest(firstClaim, losingHost, { issuedAt: clock });
     await expect(
       transfers.complete(transferId, {
         ...badProof,
         proof: { ...badProof.proof, signature: "A".repeat(86) },
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
-    // And the controller's authenticated status check says its claim was replaced.
-    await expect(
-      transfers.cloudComputerTransferStatus({
-        computerId,
-        accountId: owner,
-        deploymentId: host.deploymentId,
-        claimantKey: computerClaimantKey,
-        request: { transferId, completionTokenSha256: firstTokenSha256 },
-      }),
-    ).resolves.toEqual({ status: "claim-replaced" });
 
-    // The Mac completes the Restore; the losing target now gets authenticated epoch-moved and
-    // completed-elsewhere.
-    const winningMac = testHost(host.deploymentId);
+    // The second Mac completes; the losing target now gets an authenticated epoch-moved, and a
+    // Cloud Computer asking about the move learns it completed elsewhere.
     await transfers.complete(
       transferId,
-      completionRequest(macClaim, winningMac, { issuedAt: clock }),
+      completionRequest(secondClaim, testHost(host.deploymentId), { issuedAt: clock }),
     );
     await expect(
       transfers.complete(
         transferId,
-        completionRequest(firstClaim!, losingHost, { issuedAt: clock }),
+        completionRequest(firstClaim, losingHost, { issuedAt: clock }),
       ),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-epoch-moved" });
     await expect(
       transfers.cloudComputerTransferStatus({
+        computerId: "cc_11111111-1111-4111-8111-111111111111",
+        accountId: owner,
+        deploymentId: host.deploymentId,
+        claimantKey: claimant(),
+        request: { transferId },
+      }),
+    ).resolves.toEqual({ status: "completed-elsewhere" });
+  });
+
+  it("tells a Cloud Computer when its claim on a move onto it was replaced, or the move cancelled", async () => {
+    const computerId = "cc_11111111-1111-4111-8111-111111111111";
+    const { owner, host, transferId } = await readyChange({ kind: "cloud-computer", computerId });
+    const status = (claimantKey: string, completionTokenSha256?: string) =>
+      transfers.cloudComputerTransferStatus({
         computerId,
         accountId: owner,
         deploymentId: host.deploymentId,
-        claimantKey: computerClaimantKey,
-        request: { transferId, completionTokenSha256: firstTokenSha256 },
-      }),
-    ).resolves.toEqual({ status: "completed-elsewhere" });
-
-    // Cancelled transfer returns explicit cancelled status.
-    const cancelled = await readyChange();
-    await transfers.cancelByOwner(cancelled.owner, cancelled.transferId);
+        claimantKey,
+        request: { transferId, ...(completionTokenSha256 ? { completionTokenSha256 } : {}) },
+      });
+    // Only the computer it is aimed at may claim it.
     await expect(
-      transfers.cloudComputerTransferStatus({
-        computerId,
-        accountId: cancelled.owner,
-        deploymentId: cancelled.host.deploymentId,
-        claimantKey: computerClaimantKey,
-        request: { transferId: cancelled.transferId },
+      transfers.claimForCloudComputer(
+        "cc_22222222-2222-4222-8222-222222222222",
+        owner,
+        host.deploymentId,
+        claimant(),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: claimant(),
+        archive: "source",
+        deviceId: "d",
       }),
-    ).resolves.toEqual({ status: "cancelled" });
+    ).rejects.toMatchObject({ reason: "main-computer-target-unavailable" });
+
+    const firstKey = claimant();
+    const firstClaim = await transfers.claimForCloudComputer(
+      computerId,
+      owner,
+      host.deploymentId,
+      firstKey,
+    );
+    expect(firstClaim).not.toBeNull();
+    const firstTokenSha256 = sha256Base64Url(firstClaim!.completionToken);
+    await expect(status(firstKey, firstTokenSha256)).resolves.toEqual({ status: "active" });
+
+    // Its claim expires and the computer, rebuilt with new credentials, claims again.
+    clock = new Date(clock.getTime() + transferClaimMilliseconds + 1);
+    await expect(
+      transfers.claimForCloudComputer(computerId, owner, host.deploymentId, claimant()),
+    ).resolves.not.toBeNull();
+    await expect(status(firstKey, firstTokenSha256)).resolves.toEqual({
+      status: "claim-replaced",
+    });
+
+    await transfers.cancelByOwner(owner, transferId);
+    await expect(status(firstKey)).resolves.toEqual({ status: "cancelled" });
   });
+
+  /** The main computer's tunnel went down: nothing can reach it through Connect. */
+  async function takeDownConnectRoute(deploymentId: TestHost["deploymentId"]) {
+    await database
+      .updateTable("deploymentConnect")
+      .set({ state: "disabled", origin: null, updatedAt: new Date() })
+      .where("deploymentId", "=", deploymentId)
+      .execute();
+  }
 
   function leaseRequest(host: TestHost, epoch = 1) {
     return {

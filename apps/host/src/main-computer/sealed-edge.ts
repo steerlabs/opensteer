@@ -136,6 +136,10 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
     reads("the owner's own download of their whole Opensteer; reads only"),
   ],
   [
+    "GET /maintenance/v1/transfers/:transferId/archive",
+    reads("the move's own sealed archive, for the computer it moves to; reads a file only"),
+  ],
+  [
     "DELETE /v1/personal-remote-access/executor/main-computer-lease",
     reads("the move's own: releasing the main computer's lease at sign-out, held by the Account"),
   ],

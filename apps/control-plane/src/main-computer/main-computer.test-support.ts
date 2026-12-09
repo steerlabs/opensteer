@@ -4,6 +4,7 @@ import {
   PersonalHostAccountAuthoritySchema,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
+import type { HostTransferArchiveRequest } from "@opensteer/control-plane-protocol/main-computer";
 import {
   mainComputerTransferProofSigningBytes,
   type HostTransferCompleteRequest,
@@ -153,6 +154,41 @@ export async function insertMacDeployment(
     })
     .execute();
   return { host, credential };
+}
+
+/**
+ * The Deployment's Connect route as its main computer publishes it once its tunnel is up: the
+ * address a target fetches the archive from. Returns that origin.
+ */
+export async function publishConnectRoute(
+  database: Kysely<ControlPlaneDatabaseSchema>,
+  deploymentId: DeploymentId,
+  origin = `https://${deploymentId.toLowerCase().replace(/[^a-z0-9]/gu, "-")}.connect.main-computer.test.invalid`,
+): Promise<string> {
+  await database
+    .updateTable("deploymentConnect")
+    .set({ state: "ready", origin, generation: 1, observedAt: new Date(), updatedAt: new Date() })
+    .where("deploymentId", "=", deploymentId)
+    .execute();
+  return origin;
+}
+
+/** What a sealed source tells the Account once it wrote its archive for a change. */
+export function sourceArchive(epoch = 1, quiesced = true): HostTransferArchiveRequest {
+  return {
+    dataKey: randomBytes(32).toString("base64"),
+    downloadToken: `otd_${randomBytes(32).toString("base64url")}`,
+    sizeBytes: 4_096,
+    manifest: {
+      archiveId: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      quiesced,
+      sourceEpoch: epoch,
+      hostVersion: "1.0.0",
+      postgresMajor: 17,
+      latestMigration: "0001_baseline",
+    },
+  };
 }
 
 /** Ends a Deployment's lease as if its main computer went silent long ago. */

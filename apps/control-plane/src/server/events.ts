@@ -19,8 +19,6 @@ export const accountEvents = {
   "account.cloud_computer.claim_failed": "error",
   /** A Cloud Computer's run of outages has lasted the limit, and none of them is paged now. */
   "account.cloud_computer.unstable": "warn",
-  /** A ready Cloud Computer has not reported a backup for 36 hours. */
-  "account.cloud_computer.backup_overdue": "warn",
   /** A ready Cloud Computer has not sent its health report for an hour. */
   "account.cloud_computer.report_missing": "warn",
   /** A Cloud Computer's health report names a problem that needs someone. */

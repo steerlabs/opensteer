@@ -959,7 +959,7 @@ export interface HostSnapshot {
   pendingRequestCount?: number;
   needsYouCount?: number;
   /**
-   * The main computer as the Home publishes it: backups, a move, or paused. Absent until the shell
+   * The main computer as the Home publishes it: a move, or paused. Absent until the shell
    * arrives, and from a Home the Opensteer account does not manage.
    */
   mainComputer?: import("@opensteer/protocol/personal-sync").MainComputerStatus | undefined;

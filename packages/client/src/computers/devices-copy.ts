@@ -38,7 +38,6 @@ export const devicesCopy = {
   "devices.main.mac": "Online",
   "devices.main.server": "Online",
   "devices.main.cloud": "Always on",
-  "devices.main.backedUp": "Backed up {time}",
   "devices.status.online": "Online",
   "devices.status.asleep": "Asleep · seen {time}",
   "devices.status.asleepNow": "Asleep",

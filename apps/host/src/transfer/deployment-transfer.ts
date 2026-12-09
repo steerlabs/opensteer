@@ -236,7 +236,6 @@ export async function exportDeployment(
 }
 
 export interface DeploymentAdoptOptions {
-  readonly kind: "change" | "restore";
   readonly promoteRunnerId?: RunnerId;
   /** Where this computer's Agent home goes; the Host's configured one by default. */
   readonly agentHome?: string;
@@ -246,7 +245,7 @@ export interface DeploymentAdoptOptions {
    */
   readonly credentialKeyOut?: string;
   /**
-   * Pending transfer completion for an account-managed move/restore: stored durably so the target
+   * Pending transfer completion for an account-managed move: stored durably so the target
    * Host completes the transfer at the Account before starting any work. Never logged.
    */
   readonly completion?: {
@@ -377,12 +376,12 @@ export async function adoptDeployment(
           throw new DeploymentArchiveNeedsUpdateError(
             `It was made with PostgreSQL ${manifest.database.postgresMajor}; this computer has ${localMajor}.`,
           );
-        // A move hands over a Home that was sealed and stopped first; a live backup is a restore.
-        if (options.kind === "change" && !manifest.quiesced)
+        // A move hands over a Home that was sealed and stopped first.
+        if (!manifest.quiesced)
           throw new OpensteerError({
             code: "conflict",
             message:
-              "This backup was made while Opensteer was running, so it can be restored but not used to move Opensteer",
+              "This copy was made while Opensteer was running, so it can't be used to move Opensteer",
           });
         const missing = archiveTreeRoots.filter((root) => !manifest.trees.includes(root));
         if (missing.length > 0)
@@ -396,7 +395,7 @@ export async function adoptDeployment(
         )
           throw new OpensteerError({
             code: "conflict",
-            message: "This computer is set up for a different Opensteer than this backup",
+            message: "This computer is set up for a different Opensteer than this archive",
           });
         const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
         const trees = Object.fromEntries(
@@ -504,7 +503,6 @@ export async function adoptDeployment(
       {
         deploymentId: manifest.deploymentId,
         archiveCreatedAt: new Date(manifest.createdAt),
-        kind: options.kind,
         source: {
           hostInstanceId: manifest.source.hostInstanceId,
           epoch: manifest.source.epoch,

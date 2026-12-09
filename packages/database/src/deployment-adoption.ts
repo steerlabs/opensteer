@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import {
   OpensteerError,
   runTerminationUnprovenCode,
@@ -20,8 +19,6 @@ import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions } from "./machine-store.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
-import { requestExpiredCleanups } from "./connection-disconnect.js";
-import { cancelPending } from "./request-cancellation.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -176,7 +173,6 @@ async function discardAdoptedObjects(transaction: Transaction<DatabaseSchema>): 
 export interface DeploymentAdoptionInput {
   readonly deploymentId: DeploymentId;
   readonly archiveCreatedAt: Date;
-  readonly kind: "change" | "restore";
   readonly source: {
     readonly hostInstanceId: HostInstanceId;
     readonly epoch: number;
@@ -192,7 +188,7 @@ export interface DeploymentAdoptionInput {
   /** This computer is already a device of this Opensteer: its Runner becomes the main one. */
   readonly promoteRunnerId?: RunnerId;
   /**
-   * Present when moving or restoring an account-managed Opensteer: the adopted Home starts with
+   * Present when moving an account-managed Opensteer: the adopted Home starts with
    * no active Account credential and holds all work until it completes this transfer at the Account.
    */
   readonly completion?: {
@@ -200,8 +196,7 @@ export interface DeploymentAdoptionInput {
     readonly completionToken: string;
     /**
      * The epoch the Account moves this Opensteer from, as the claim said: the adopted Home takes
-     * the next one. Required for every Account-backed adoption so a restore from an older backup
-     * never derives the wrong epoch from the archive.
+     * the next one.
      */
     readonly fromEpoch: number;
   };
@@ -243,7 +238,6 @@ export async function completeDeploymentAdoption(
     database,
     settlementStep(database),
     {
-      kind: input.kind,
       links: input.links,
       message: movedMessage,
       liveOperationIds: new Set(),
@@ -271,11 +265,7 @@ export async function completeDeploymentAdoption(
           deploymentShape: jsonValue(input.target.deploymentShape),
           epoch,
           lifecycle: "active",
-          // Restore rotates the derivation salt so replaying a post-backup token-create command
-          // cannot mint the same bearer again; Change preserves it so retries after a move match.
-          ...(input.kind === "restore"
-            ? { tokenDerivationSalt: randomBytes(32).toString("base64url") }
-            : {}),
+          // The token derivation salt is kept, so a token-create retried after the move matches.
           updatedAt: now,
         })
         .where("id", "=", deployment.id)
@@ -314,8 +304,8 @@ export async function completeDeploymentAdoption(
 }
 
 /**
- * Clears the source computer's lease, seal, supersession, in-flight backup and move state from an
- * adopted database, preserving `last_backup_at`. When `completion` is given, records the durable
+ * Clears the source computer's lease, seal, supersession, backup marks and move state from an
+ * adopted database. When `completion` is given, records the durable
  * pending completion so the target Host holds all work until the Account confirms it.
  */
 async function resetAdoptedMainComputer(
@@ -331,7 +321,7 @@ async function resetAdoptedMainComputer(
     supersededEpoch: null,
     supersededAt: null,
     backupStartedAt: null,
-    // The source's backup in flight was of the source's database, never this one's.
+    // Left by earlier releases, which kept backups: they were of the source's database.
     pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
     change: null,
     pendingCompletionTransferId: completion?.transferId ?? null,
@@ -417,7 +407,7 @@ const sealedMessage =
   "Opensteer was moving to another computer while this was in progress, and stopping it could not be confirmed. Whether it finished is unknown; something it started may still be running.";
 
 /**
- * A sealed Home's last step before its quiesced backup: whatever is still in flight after the
+ * A sealed Home's last step before its quiesced archive: whatever is still in flight after the
  * seal's grace and Stop settles as unknown, by the same settlement an adoption (and a Host restart)
  * uses. Agent operations this process is still running are left to settle themselves.
  */
@@ -430,7 +420,6 @@ export async function settleSealedHomeWork(
     database,
     liveSettlementStep(database),
     {
-      kind: "change",
       links: input.links,
       message: sealedMessage,
       liveOperationIds: input.liveOperationIds,
@@ -443,7 +432,6 @@ async function settleInFlightWork(
   database: Kysely<DatabaseSchema>,
   step: ReturnType<typeof settlementStep>,
   input: {
-    readonly kind: "change" | "restore";
     readonly links: ChannelLinks;
     readonly message: string;
     readonly liveOperationIds: ReadonlySet<string>;
@@ -459,29 +447,19 @@ async function settleInFlightWork(
   const movedMessage = input.message;
   const adoption = input.adoption;
   const unknown = { code: "outcome_unknown", message: movedMessage };
-  // From a backup, anything the old Home could still send or start may have happened since:
-  // the waiting ones too. A change's source was sealed and sent nothing after its archive.
-  const restored = input.kind === "restore";
-
-  // First, from a backup, everything that signs in to this Opensteer from outside signs in
-  // again: what was ended after the backup is not in it.
-  if (restored && adoption) await signInAgainAfterRestore(database, step, adoption, now);
 
   // Messages to chats, before anything below writes new ones. At a seal too: a send whose runtime
   // never answered the seal's drain may have left, and none is sent again by the next computer.
-  await step((transaction) => settleChatDeliveries(transaction, input.kind, now));
-  // Messages from chats the old Home may have taken in after the backup.
-  if (restored) await step((transaction) => settleChatIngress(transaction, now));
+  await step((transaction) => settleChatDeliveries(transaction, now));
 
-  // Commands the old Home sent and never heard back about, and, from a backup, those it could
-  // still send: before the Runs below, so ending a Run never turns one into a failure. A steer
-  // is settled the way a Host restart settles one; the rest stay unknown and are never sent
-  // again.
-  const sendable = restored ? (["pending", "dispatched"] as const) : (["dispatched"] as const);
+  // Commands the old Home sent and never heard back about: before the Runs below, so ending a Run
+  // never turns one into a failure. A steer is settled the way a Host restart settles one; the
+  // rest stay unknown and are never sent again. The source was sealed and sent nothing after its
+  // archive, so one still waiting to be sent is sent here.
   const commands = await database
     .selectFrom("commands")
     .select(["id", "type"])
-    .where("status", "in", sendable)
+    .where("status", "=", "dispatched")
     .orderBy("id")
     .execute();
   for (const command of commands)
@@ -493,21 +471,17 @@ async function settleInFlightWork(
           .updateTable("commands")
           .set({ lastError: jsonValue(unknown), status: "unknown", updatedAt: now })
           .where("id", "=", command.id)
-          .where("status", "in", sendable)
+          .where("status", "=", "dispatched")
           .execute();
     });
 
-  // A Run the old computer was running, or (from a backup) may have started since: its end is
-  // unknown. It ends with an unproven stop, as a Host restart ends one it cannot recover, which
-  // holds its task until its computer proves the stop.
+  // A Run the old computer was running: its end is unknown. It ends with an unproven stop, as a
+  // Host restart ends one it cannot recover, which holds its task until its computer proves the
+  // stop.
   const runs = await database
     .selectFrom("runs")
     .select("id")
-    .where(
-      "status",
-      "in",
-      restored ? ["queued", "starting", "running", "waiting"] : ["starting", "running", "waiting"],
-    )
+    .where("status", "in", ["starting", "running", "waiting"])
     .orderBy("id")
     .execute();
   for (const run of runs)
@@ -529,12 +503,11 @@ async function settleInFlightWork(
       }),
     );
 
-  // An automation's firing the old computer was running, or (from a backup) may have started
-  // since. None runs again.
+  // An automation's firing the old computer was running. None runs again.
   const firings = await database
     .selectFrom("triggerOccurrences")
-    .select(["id", "commandId", "triggerId", "status"])
-    .where("status", "in", restored ? ["pending", "running"] : ["running"])
+    .select(["id", "commandId", "triggerId"])
+    .where("status", "=", "running")
     .orderBy("id")
     .execute();
   for (const occurrence of firings)
@@ -543,7 +516,7 @@ async function settleInFlightWork(
         .updateTable("triggerOccurrences")
         .set({
           completedAt: now,
-          ...(occurrence.status === "running" ? { contactLostAt: now } : {}),
+          contactLostAt: now,
           error: jsonValue(unknown),
           status: "unknown",
           updatedAt: now,
@@ -568,38 +541,8 @@ async function settleInFlightWork(
     settleOrphanedAgentOperations(transaction, input.liveOperationIds),
   );
 
-  // From a backup, a question whose answer acts (an approval, an input, a command to run, a
-  // person's answer to a task) may have been answered on the old computer since: answered again
-  // here, it would act twice. It closes; one that only grants access stays open.
-  if (restored)
-    await step(async (transaction) => {
-      const acting = await transaction
-        .selectFrom("requests")
-        .select("id")
-        .where("status", "=", "pending")
-        .where((eb) =>
-          eb.or([
-            // A live one (an engine's) closed with its Run above.
-            eb("kind", "in", ["plugin.approval", "plugin.input", "person.question"]),
-            eb("command", "is not", null),
-          ]),
-        )
-        .orderBy("id")
-        .execute();
-      if (acting.length > 0)
-        await cancelPending(transaction, {
-          reason: "process-lost",
-          requestIds: acting.map(({ id }) => id),
-          resolvedAt: now,
-          cancelHandedOffPlugins: true,
-        });
-    });
-
-  // A schedule does not fire here what was due before it moved: from a backup, nothing due
-  // until now; on a change, nothing due before the archive.
-  const automationsSkipped = adoption
-    ? await skipMissedSchedules(step, adoption, restored ? now : adoption.archiveCreatedAt, now)
-    : [];
+  // A schedule does not fire here what was due before the archive was written.
+  const automationsSkipped = adoption ? await skipMissedSchedules(step, adoption, now) : [];
   const commandAttemptsSettledUnknown = (await step(recoverCommandAttempts)).recovered;
   const shellSessionsEnded = await step((transaction) =>
     endAllOpenShellSessions(transaction, "host-shutdown"),
@@ -619,23 +562,14 @@ async function settleInFlightWork(
 
 /**
  * A chat's outgoing message the old Home may have sent settles as unknown and is never sent
- * again. From a backup that is every one still to be sent. On a change it is one whose attempt
- * had started; one only leased was never started (the lease comes first) and goes back to be
- * sent here.
+ * again: one whose attempt had started. One only leased was never started (the lease comes
+ * first) and goes back to be sent here.
  */
-async function settleChatDeliveries(
-  transaction: Transaction<DatabaseSchema>,
-  kind: DeploymentAdoptionInput["kind"],
-  now: Date,
-) {
-  const unknownStatuses =
-    kind === "restore"
-      ? (["pending", "leased", "attempt-started", "retryable-failed"] as const)
-      : (["attempt-started"] as const);
+async function settleChatDeliveries(transaction: Transaction<DatabaseSchema>, now: Date) {
   const rows = await transaction
     .selectFrom("bridgeDeliveries")
     .select("id")
-    .where("status", "in", [...unknownStatuses, "leased"])
+    .where("status", "in", ["attempt-started", "leased"])
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
@@ -644,184 +578,13 @@ async function settleChatDeliveries(
   await transaction
     .updateTable("bridgeDeliveries")
     .set({ ...unclaimed, lastError: movedMessage, status: "unknown", updatedAt: now })
-    .where("status", "in", unknownStatuses)
+    .where("status", "=", "attempt-started")
     .execute();
-  if (kind === "change")
-    await transaction
-      .updateTable("bridgeDeliveries")
-      .set({ ...unclaimed, nextAttemptAt: now, status: "pending", updatedAt: now })
-      .where("status", "=", "leased")
-      .execute();
-}
-
-/**
- * A chat message the old Home may have taken in after the backup, starting work for it: it is
- * not taken in again here.
- */
-async function settleChatIngress(transaction: Transaction<DatabaseSchema>, now: Date) {
-  const rows = await transaction
-    .selectFrom("channelIngressEvents")
-    .select("id")
-    .where("status", "in", ["pending", "leased"])
-    .orderBy("id")
-    .forNoKeyUpdate()
-    .execute();
-  if (rows.length === 0) return;
   await transaction
-    .updateTable("channelIngressEvents")
-    .set({
-      claimExpiresAt: null,
-      claimOwner: null,
-      claimTokenHash: null,
-      lastError: movedMessage,
-      processedAt: now,
-      status: "ignored",
-      updatedAt: now,
-    })
-    .where(
-      "id",
-      "in",
-      rows.map(({ id }) => id),
-    )
+    .updateTable("bridgeDeliveries")
+    .set({ ...unclaimed, nextAttemptAt: now, status: "pending", updatedAt: now })
+    .where("status", "=", "leased")
     .execute();
-}
-
-/**
- * After a restore, everything that authenticates to this Opensteer from outside signs in again,
- * because whatever ended it after the backup is not in the backup:
- *
- * - each connected agent's tokens end as its idle expiry ends them (the connection, its name and
- *   grant stay, shown as needing a new sign-in), its Disconnect set recorded first;
- * - every person's session ends;
- * - every device's Runner is refused until its owner, signed in again, binds a new session to it
- *   with the device's own key (`machine.session.bind`); a device nobody signs in on has to be
- *   added again. Its row, name, switches and allowed capabilities stay;
- * - every Chrome extension pairs again, and no setup code or enrollment issued before the backup
- *   is redeemed.
- */
-async function signInAgainAfterRestore(
-  database: Kysely<DatabaseSchema>,
-  step: ReturnType<typeof settlementStep>,
-  input: DeploymentAdoptionInput,
-  now: Date,
-) {
-  const connections = await database
-    .selectFrom("agentConnections")
-    .select("id")
-    .where("bridgeAccountId", "is", null)
-    .where("revokedAt", "is", null)
-    .where("expiresAt", ">", now)
-    .orderBy("id")
-    .execute();
-  // Expiry is the end a token is checked against, so each connection stops signing in here.
-  for (const { id } of connections)
-    await step(async (transaction) => {
-      await transaction
-        .selectFrom("agentConnections")
-        .select("id")
-        .where("id", "=", id)
-        .forNoKeyUpdate()
-        .execute();
-      await transaction
-        .updateTable("agentConnections")
-        .set({ expiresAt: now })
-        .where("id", "=", id)
-        .where("expiresAt", ">", now)
-        .execute();
-    });
-  // Then each one's Disconnect set and the end of its tokens, as an expiry records them.
-  await requestExpiredCleanups(database, now);
-
-  await step(async (transaction) => {
-    const runners = await transaction
-      .selectFrom("runners")
-      .select("id")
-      .where("revokedAt", "is", null)
-      .$if(input.promoteRunnerId !== undefined, (query) =>
-        query.where("id", "!=", input.promoteRunnerId!),
-      )
-      .orderBy("id")
-      .forNoKeyUpdate()
-      .execute();
-    if (runners.length > 0)
-      await transaction
-        .updateTable("runners")
-        .set({
-          // What a connection was handed under the old generation is stale. A device may have
-          // connected many times since the backup and keeps the last generation it saw, which it
-          // refuses to go back from: the restore jumps past any it could have seen, to the time.
-          connectionGeneration: sql`greatest(connection_generation + 1, ${now.getTime()}::bigint)`,
-          signInRequiredAt: now,
-          updatedAt: now,
-        })
-        .where(
-          "id",
-          "in",
-          runners.map(({ id }) => id),
-        )
-        .execute();
-  });
-  await step(async (transaction) => {
-    // Delete every unconsumed browser pairing by state (never by expiry timestamp), so correcting
-    // a fast target clock after Restore can never revive an unused pairing code.
-    const pairings = await transaction
-      .selectFrom("browserSourcePairings")
-      .select("codeHash")
-      .where("consumedAt", "is", null)
-      .orderBy("codeHash")
-      // FOR UPDATE: Deletes these rows.
-      .forUpdate()
-      .execute();
-    if (pairings.length > 0)
-      await transaction
-        .deleteFrom("browserSourcePairings")
-        .where(
-          "codeHash",
-          "in",
-          pairings.map(({ codeHash }) => codeHash),
-        )
-        .execute();
-    const sources = await transaction
-      .selectFrom("browserSources")
-      .select("id")
-      .where("revokedAt", "is", null)
-      .where("tokenHash", "not like", "signed-out:%")
-      .orderBy("id")
-      .forNoKeyUpdate()
-      .execute();
-    if (sources.length > 0)
-      await transaction
-        .updateTable("browserSources")
-        .set({
-          generation: sql`generation + 1`,
-          tokenHash: sql`'signed-out:' || token_hash`,
-          updatedAt: now,
-        })
-        .where(
-          "id",
-          "in",
-          sources.map(({ id }) => id),
-        )
-        .execute();
-  });
-  await step(async (transaction) => {
-    const sessions = await transaction
-      .selectFrom("authSessions")
-      .select("id")
-      .orderBy("id")
-      // FOR UPDATE: every session is deleted below.
-      .forUpdate()
-      .execute();
-    if (sessions.length > 0)
-      await transaction
-        .deleteFrom("authSessions")
-        .where(
-          "id",
-          "in",
-          sessions.map(({ id }) => id),
-        )
-        .execute();
-  });
 }
 
 /**
@@ -862,13 +625,12 @@ async function retireDeploymentServices(
 }
 
 /**
- * A moved schedule does not catch up: each one due before `dueBefore` continues from its next
- * occurrence, and says once that it skipped what it missed.
+ * A moved schedule does not catch up: each one due before the archive was written continues from
+ * its next occurrence, and says once that it skipped what it missed.
  */
 async function skipMissedSchedules(
   step: ReturnType<typeof settlementStep>,
   input: DeploymentAdoptionInput,
-  dueBefore: Date,
   now: Date,
 ): Promise<TriggerId[]> {
   const skipped: TriggerId[] = [];
@@ -880,7 +642,7 @@ async function skipMissedSchedules(
       .select(["triggers.id", "triggers.nextFireAt", "triggerRevisions.source"])
       .where("triggers.kind", "=", "schedule")
       .where("triggers.status", "=", "active")
-      .where("triggers.nextFireAt", input.kind === "restore" ? "<=" : "<", dueBefore)
+      .where("triggers.nextFireAt", "<", since)
       .orderBy("triggers.id")
       .execute(),
   );
@@ -896,11 +658,8 @@ async function skipMissedSchedules(
         .execute();
       const then = next ? `it runs next at ${next.toISOString()}` : "it has no later run";
       await recordAutomationFailure(transaction, {
-        detail:
-          input.kind === "restore"
-            ? `Opensteer was restored from a backup made ${since.toISOString()}. Runs due from ${trigger.nextFireAt!.toISOString()} until ${now.toISOString()} were skipped, not caught up; ${then}.`
-            : `Opensteer moved to another computer from a copy made ${since.toISOString()}. The run due at ${trigger.nextFireAt!.toISOString()}, before the move, was skipped, not caught up; ${then}.`,
-        reason: input.kind === "restore" ? "skipped-after-restore" : "skipped-after-move",
+        detail: `Opensteer moved to another computer from a copy made ${since.toISOString()}. The run due at ${trigger.nextFireAt!.toISOString()}, before the move, was skipped, not caught up; ${then}.`,
+        reason: "skipped-after-move",
         triggerId: trigger.id,
       });
     });
@@ -930,13 +689,13 @@ async function rebindMainComputer(
     .executeTakeFirst();
   // The new main computer enrolls as an initial one, and the Host here enrolls its own services
   // under their configured keys: none of the old computer's Deployment-authored enrollments,
-  // spent or not, may answer for them. Unconsumed enrollments (all of them on Restore; deployment-
-  // authored ones on Change) are deleted by state so a clock correction can never revive them.
+  // spent or not, may answer for them. Unconsumed deployment-authored enrollments
+  // are deleted by state so a clock correction can never revive them.
   const unconsumedEnrollments = await transaction
     .selectFrom("runnerEnrollments")
     .select("id")
     .where("consumedAt", "is", null)
-    .$if(input.kind !== "restore", (query) => query.where("createdBy", "is", null))
+    .where("createdBy", "is", null)
     .orderBy("id")
     // FOR UPDATE: Deletes these rows.
     .forUpdate()
@@ -1131,7 +890,7 @@ export async function deploymentPredecessorVerificationKeys(
   return rows.flatMap((row) => row.verificationKeys);
 }
 
-/** Per-restore salt mixed into deterministic MCP token derivation; null until first Restore. */
+/** Salt mixed into deterministic MCP token derivation; only an earlier release's restore set it. */
 export async function deploymentTokenDerivationSalt(
   database: Kysely<DatabaseSchema>,
 ): Promise<string | null> {

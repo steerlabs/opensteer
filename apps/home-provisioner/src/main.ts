@@ -200,6 +200,7 @@ async function main(): Promise<void> {
     subnet: config.subnet,
     diskType: config.diskType,
     diskSizeGb: config.diskSizeGb,
+    snapshotSchedule: config.snapshotSchedule,
     actionTimeoutMs: config.actionTimeoutMs,
     log: (entry) => console.error(JSON.stringify(entry)),
   });
@@ -248,6 +249,7 @@ async function main(): Promise<void> {
   process.on("SIGINT", stop);
   try {
     await checkPoolNetwork(googleProvider, config.pool.homeCidr, shutdown.signal);
+    await googleProvider.verifySnapshotSchedule(shutdown.signal);
     await whileLeased(
       {
         account,

@@ -96,21 +96,6 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       files.OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL + "\n",
       { mode: 0o600 },
     );
-    // Cloud Computer moves and restores depend on Account deployment backup storage: without it,
-    // the Account service refuses to start rather than sell moves it cannot perform.
-    expect(() => loadControlPlaneConfig(environment)).toThrow(
-      "Cloud Computers need deployment backups: set OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY (or _LOCAL_KEY) and OPENSTEER_DEPLOYMENT_BACKUP_S3_*",
-    );
-    environment = {
-      ...environment,
-      OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY:
-        "projects/test-proj/locations/us/keyRings/backups/cryptoKeys/opensteer",
-      OPENSTEER_DEPLOYMENT_BACKUP_S3_ENDPOINT: "https://backups.example.test",
-      OPENSTEER_DEPLOYMENT_BACKUP_S3_REGION: "us-east-1",
-      OPENSTEER_DEPLOYMENT_BACKUP_S3_BUCKET: "opensteer-backups",
-      OPENSTEER_DEPLOYMENT_BACKUP_S3_ACCESS_KEY_ID: "backup-key",
-      OPENSTEER_DEPLOYMENT_BACKUP_S3_SECRET_ACCESS_KEY: "backup-secret",
-    };
     const config = loadControlPlaneConfig({
       ...environment,
       OPENSTEER_CLOUD_COMPUTER_REGION: "europe-west3-a",

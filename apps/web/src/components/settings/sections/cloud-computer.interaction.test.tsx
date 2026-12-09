@@ -314,6 +314,17 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(attention.textContent).not.toContain("Cloud Computer is ready");
   });
 
+  it("says the day a computer whose payment failed is deleted", async () => {
+    const lapsed = await mount(bridgeFor(scene("lapsed")));
+    expect(lapsed.textContent).toContain("Your subscription needs attention.");
+    expect(lapsed.textContent).toMatch(
+      /Unless the payment is fixed, it’s deleted on .*2027 with its disk and snapshots, and nothing on it can be brought back\./u,
+    );
+    act(() => root?.unmount());
+    const suspended = await mount(bridgeFor(scene("suspended")));
+    expect(suspended.textContent).not.toContain("Unless the payment is fixed");
+  });
+
   it("says signed out with the way to sign in, and unreachable with Try again", async () => {
     const signedOut = await mount(bridgeFor(scene("signed-out")));
     expect(signedOut.querySelector('[role="alert"]')?.textContent).toContain(

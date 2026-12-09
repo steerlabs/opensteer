@@ -256,21 +256,7 @@ function deletionNotes(deletion?: CloudComputerDeletion): string {
 }
 
 function details(computer: CloudComputerView): string {
-  const backup = computer.lastBackupAt;
   return `${
-    backup
-      ? row({
-          icon: "clock",
-          title: cloudWords("cloud.backup.reported"),
-          detail:
-            new Intl.DateTimeFormat("en-US", {
-              dateStyle: "medium",
-              timeStyle: "short",
-              timeZone: "UTC",
-            }).format(new Date(backup)) + " UTC",
-        })
-      : ""
-  }${
     computer.region
       ? row({ icon: "clock", title: cloudWords("cloud.region"), detail: computer.region.label })
       : ""

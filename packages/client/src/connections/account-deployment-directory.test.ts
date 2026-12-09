@@ -117,7 +117,6 @@ describe("AccountDeploymentDirectoryService", () => {
           activeHostInstanceId: hostInstanceId,
           mainComputer: null,
           leaseExpired: false,
-          lastBackupAt: null,
           transfer: null,
         },
       ],

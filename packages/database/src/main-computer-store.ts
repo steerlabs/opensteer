@@ -70,8 +70,9 @@ export function mainComputerStatus(
     ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
       ? { startedElsewhere: true }
       : {}),
-    lastBackupAt: row.lastBackupAt?.toISOString() ?? null,
-    backingUp: row.backupStartedAt !== null,
+    // Kept for the apps that still read them: nothing here backs up to the account any more.
+    lastBackupAt: null,
+    backingUp: false,
     change: !change?.step
       ? null
       : change.step === "waiting"
@@ -215,7 +216,11 @@ export async function recordLeaseTaken(
     .execute();
 }
 
-/** The Account moved Opensteer elsewhere. Durable and final; the first epoch recorded stays. */
+/**
+ * The Account moved Opensteer elsewhere. Durable and final; the first epoch recorded stays. The
+ * move's archive key and download token go with it: the archive was adopted, and nothing may
+ * download or open it again. The rest of the move stays, so the apps still read where it went.
+ */
 export async function recordSuperseded(
   database: Kysely<DatabaseSchema>,
   input: { readonly epoch: number; readonly at: Date },
@@ -225,6 +230,7 @@ export async function recordSuperseded(
     .set({
       supersededEpoch: sql<number>`coalesce(superseded_epoch, ${input.epoch})`,
       supersededAt: sql<Date>`coalesce(superseded_at, ${input.at})`,
+      change: sql<Record<string, unknown> | null>`change - 'dataKey' - 'downloadToken'`,
       leaseUntil: null,
       pendingCompletionTransferId: null,
       pendingCompletionToken: null,
@@ -341,93 +347,6 @@ export async function unsealMainComputer(
   return result.numUpdatedRows > 0n;
 }
 
-/** A backup started (`at`) or ended (null). */
-export async function recordBackupRunning(
-  database: Kysely<DatabaseSchema>,
-  at: Date | null,
-): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({ backupStartedAt: at, updatedAt: new Date() })
-    .where("singletonKey", "=", "primary")
-    .execute();
-}
-
-/**
- * A backup completed at `completedAt`. `clearPendingScope` names the pending backup it was, cleared
- * in this same statement, so a restart never finds a completion already recorded and replays it.
- */
-export async function recordBackupCompleted(
-  database: Kysely<DatabaseSchema>,
-  completedAt: Date,
-  clearPendingScope?: string,
-): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({
-      lastBackupAt: sql<Date>`greatest(coalesce(last_backup_at, ${completedAt}), ${completedAt})`,
-      ...(clearPendingScope === undefined
-        ? {}
-        : {
-            pendingBackups: sql<
-              Record<string, unknown>
-            >`pending_backups - ${clearPendingScope}::text`,
-          }),
-      updatedAt: new Date(),
-    })
-    .where("singletonKey", "=", "primary")
-    .execute();
-}
-
-/** The backup of this database in flight for `scope`, as `writePendingBackup` wrote it. */
-export async function readPendingBackup(
-  database: Kysely<DatabaseSchema>,
-  scope: string,
-): Promise<unknown> {
-  const row = await database
-    .selectFrom("mainComputer")
-    .select(sql<unknown>`pending_backups -> ${scope}::text`.as("record"))
-    .where("singletonKey", "=", "primary")
-    .executeTakeFirst();
-  return row?.record ?? null;
-}
-
-/**
- * Records the backup in flight for `scope`. A move's scope (`transfer:…`) replaces any other move's,
- * so at most the current move's stays beside the daily one.
- */
-export async function writePendingBackup(
-  database: Kysely<DatabaseSchema>,
-  scope: string,
-  record: Readonly<Record<string, unknown>>,
-): Promise<void> {
-  const kept = scope.startsWith("transfer:")
-    ? sql<Record<string, unknown>>`(select coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
-        from jsonb_each(pending_backups) where key not like 'transfer:%')`
-    : sql<Record<string, unknown>>`pending_backups`;
-  await database
-    .updateTable("mainComputer")
-    .set({
-      pendingBackups: sql<
-        Record<string, unknown>
-      >`${kept} || jsonb_build_object(${scope}::text, ${JSON.stringify(record)}::jsonb)`,
-      updatedAt: new Date(),
-    })
-    .where("singletonKey", "=", "primary")
-    .execute();
-}
-
-export async function clearPendingBackup(
-  database: Kysely<DatabaseSchema>,
-  scope: string,
-): Promise<void> {
-  await database
-    .updateTable("mainComputer")
-    .set({ pendingBackups: sql<Record<string, unknown>>`pending_backups - ${scope}::text` })
-    .where("singletonKey", "=", "primary")
-    .execute();
-}
-
 /** The move this Home started, as one JSON record, or null once it ended. */
 export async function writeMainComputerChange(
   database: Kysely<DatabaseSchema>,
@@ -532,7 +451,7 @@ export interface HomeWorkInFlight {
   readonly activeDeliveries: number;
 }
 
-/** What a sealed Home still has in flight; a quiesced backup waits until it is all settled. */
+/** What a sealed Home still has in flight; a quiesced archive waits until it is all settled. */
 export async function readHomeWorkInFlight(
   database: Kysely<DatabaseSchema>,
 ): Promise<HomeWorkInFlight> {
@@ -637,7 +556,7 @@ export async function resolveMainComputerTarget(
   return { kind: "device", deviceId: device.id, name: device.name.trim().slice(0, 120) || "Mac" };
 }
 
-/** Roughly how large this Home's backup is, for a move's progress: its database's size. */
+/** Roughly how large this Home's archive is, for a move's progress: its database's size. */
 export async function readHomeDatabaseBytes(database: Kysely<DatabaseSchema>): Promise<number> {
   const result = await sql<{
     bytes: string;

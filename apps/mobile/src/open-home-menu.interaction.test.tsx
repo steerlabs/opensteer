@@ -713,7 +713,6 @@ describe("opening a Home from Your Opensteers", () => {
         deploymentId: mockDeploymentId,
         host: "cloud.opensteer.example",
         id: "cc_1",
-        lastBackup: null,
         region: null,
         status: { label: "Running", reason: null, tone: "positive" },
       },

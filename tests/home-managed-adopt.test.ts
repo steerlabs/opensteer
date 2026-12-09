@@ -216,12 +216,10 @@ function makeClaim(
   archiveBytes: Buffer,
   overrides: Partial<{
     transferId: string;
-    backupId: string;
     archiveId: string;
     dataKey: string;
     completionToken: string;
     claimExpiresAt: string;
-    urlExpiresAt: string;
     urlPath: string;
   }> = {},
 ): TransferClaim {
@@ -232,7 +230,6 @@ function makeClaim(
     kind: "change",
     fromEpoch: 1,
     archive: {
-      backupId: overrides.backupId ?? "bkp_1",
       sizeBytes: archiveBytes.byteLength,
       manifest: {
         archiveId: overrides.archiveId ?? "arc_1",
@@ -244,8 +241,8 @@ function makeClaim(
         latestMigration: "0167_example",
       },
       dataKey: overrides.dataKey ?? randomBytes(32).toString("base64"),
-      url: `${origin}${overrides.urlPath ?? "/archives/bkp_1"}`,
-      urlExpiresAt: overrides.urlExpiresAt ?? new Date(now + 10 * 60_000).toISOString(),
+      url: `${origin}${overrides.urlPath ?? "/archives/arc_1"}`,
+      downloadToken: `otd_${"D".repeat(43)}`,
     },
     completionToken: overrides.completionToken ?? `otc_${"T".repeat(43)}`,
     claimExpiresAt: overrides.claimExpiresAt ?? new Date(now + 30 * 60_000).toISOString(),
@@ -429,11 +426,18 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
     const combinedOutput = result.stdout + result.stderr;
     expect(combinedOutput).not.toContain(completionToken);
     expect(combinedOutput).not.toContain(dataKey);
+    expect(combinedOutput).not.toContain(claim.archive.downloadToken);
     expect(combinedOutput).not.toContain(oidcClientSecret);
 
-    // After Host confirms completion, token, data key, archive, and claim metadata are removed.
+    // After Host confirms completion, tokens, data key, archive, and claim metadata are removed.
     const adoptDir = join(home, "boot/adopt");
-    for (const removed of ["completion.token", "data.key", "archive.sealed", "claim.json"]) {
+    for (const removed of [
+      "completion.token",
+      "data.key",
+      "download.token",
+      "archive.sealed",
+      "claim.json",
+    ]) {
       expect(existsSync(join(adoptDir, removed)), removed).toBe(false);
     }
     expect(JSON.parse(readFileSync(join(adoptDir, "state.json"), "utf8"))).toMatchObject({
@@ -443,7 +447,7 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
 
     const opsLog = readFileSync(ops.logPath, "utf8");
     expect(opsLog).toContain(
-      `adopt ${join(adoptDir, "archive.sealed")} ${join(adoptDir, "data.key")} ${join(adoptDir, "completion.token")} ${claim.transferId} ${claim.kind} ${claim.fromEpoch}`,
+      `adopt ${join(adoptDir, "archive.sealed")} ${join(adoptDir, "data.key")} ${join(adoptDir, "completion.token")} ${claim.transferId} ${claim.fromEpoch}`,
     );
     expect(opsLog).toContain("start");
     expect(opsLog).not.toContain("reset-attempt");
@@ -462,7 +466,6 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
     });
     freshClaim = makeClaim(account.origin, archiveBytes, {
       transferId: "dtr_reuse",
-      backupId: "bkp_reuse",
       archiveId: "arc_reuse",
       completionToken: freshToken,
     });
@@ -478,13 +481,10 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       JSON.stringify({
         transferId: "dtr_reuse",
         deploymentId,
-        kind: "change",
         fromEpoch: 1,
-        backupId: "bkp_reuse",
         archiveId: "arc_reuse",
         sizeBytes: archiveBytes.byteLength,
         url: freshClaim.archive.url,
-        urlExpiresAt: new Date(Date.now() - 60_000).toISOString(),
         claimExpiresAt: new Date(Date.now() - 10_000).toISOString(),
       }),
       { mode: 0o600 },
@@ -503,7 +503,7 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
     expect(account.getDownloadRequests()).toBe(0);
     expect(existsSync(join(adoptDir, "archive.sealed"))).toBe(false);
 
-    // Second scenario: download returns 403 (expired signed URL), then fresh claim's URL succeeds.
+    // Second scenario: the source refuses the download (403), then the fresh claim's URL succeeds.
     const work2 = makeTempDir("adopt-url-403-");
     const home2 = join(work2, "home");
     const archive2 = randomBytes(1024);
@@ -512,13 +512,13 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
         status: 200,
         body: {
           claim: makeClaim(account2.origin, archive2, {
-            urlPath: n === 1 ? "/archives/expired" : "/archives/fresh",
+            urlPath: n === 1 ? "/archives/refused" : "/archives/fresh",
             completionToken: `otc_${(n === 1 ? "1" : "2").repeat(43)}`,
           }),
         },
       }),
       onDownload: (pathname) => {
-        if (pathname === "/archives/expired") return { status: 403, body: Buffer.from("expired") };
+        if (pathname === "/archives/refused") return { status: 403, body: Buffer.from("refused") };
         return { status: 200, body: archive2 };
       },
     });
@@ -576,7 +576,6 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
           body: {
             claim: makeClaim(account.origin, archive2, {
               transferId: "dtr_second",
-              backupId: "bkp_2",
               archiveId: "arc_2",
               urlPath: "/archives/2",
             }),
@@ -642,18 +641,18 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
         mode: 0o600,
       });
       writeFileSync(join(adoptDir, "data.key"), `${claim.archive.dataKey}\n`, { mode: 0o600 });
+      writeFileSync(join(adoptDir, "download.token"), `${claim.archive.downloadToken}\n`, {
+        mode: 0o600,
+      });
       writeFileSync(
         join(adoptDir, "claim.json"),
         JSON.stringify({
           transferId: claim.transferId,
           deploymentId,
-          kind: claim.kind,
           fromEpoch: claim.fromEpoch,
-          backupId: claim.archive.backupId,
           archiveId: claim.archive.manifest.archiveId,
           sizeBytes: archiveBytes.byteLength,
           url: claim.archive.url,
-          urlExpiresAt: claim.archive.urlExpiresAt,
           claimExpiresAt: claim.claimExpiresAt,
         }),
         { mode: 0o600 },
@@ -692,18 +691,18 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
         mode: 0o600,
       });
       writeFileSync(join(adoptDir, "data.key"), `${claim.archive.dataKey}\n`, { mode: 0o600 });
+      writeFileSync(join(adoptDir, "download.token"), `${claim.archive.downloadToken}\n`, {
+        mode: 0o600,
+      });
       writeFileSync(
         join(adoptDir, "claim.json"),
         JSON.stringify({
           transferId: claim.transferId,
           deploymentId,
-          kind: claim.kind,
           fromEpoch: claim.fromEpoch,
-          backupId: claim.archive.backupId,
           archiveId: claim.archive.manifest.archiveId,
           sizeBytes: archiveBytes.byteLength,
           url: claim.archive.url,
-          urlExpiresAt: claim.archive.urlExpiresAt,
           claimExpiresAt: claim.claimExpiresAt,
         }),
         { mode: 0o600 },
@@ -737,18 +736,18 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
         mode: 0o600,
       });
       writeFileSync(join(adoptDir, "data.key"), `${claim.archive.dataKey}\n`, { mode: 0o600 });
+      writeFileSync(join(adoptDir, "download.token"), `${claim.archive.downloadToken}\n`, {
+        mode: 0o600,
+      });
       writeFileSync(
         join(adoptDir, "claim.json"),
         JSON.stringify({
           transferId: claim.transferId,
           deploymentId,
-          kind: claim.kind,
           fromEpoch: claim.fromEpoch,
-          backupId: claim.archive.backupId,
           archiveId: claim.archive.manifest.archiveId,
           sizeBytes: archiveBytes.byteLength,
           url: claim.archive.url,
-          urlExpiresAt: claim.archive.urlExpiresAt,
           claimExpiresAt: claim.claimExpiresAt,
         }),
         { mode: 0o600 },
@@ -1038,7 +1037,6 @@ export -f env install`;
         join(adoptDir, "data.key"),
         join(adoptDir, "completion.token"),
         "dtr_1",
-        "change",
         "5",
       ],
       { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
@@ -1403,5 +1401,178 @@ printf '0:%s\\n' "$mode"
         env,
       }),
     ).rejects.toThrow(/invalid Home boot configuration/u);
+  });
+});
+
+describe("managed-adopt.py download from the computer Opensteer moves from", () => {
+  it("sends the download token, never follows a redirect, and continues a dropped download", async () => {
+    const work = makeTempDir("adopt-source-");
+    const home = join(work, "home");
+    const archiveBytes = randomBytes(300_000);
+    let claim!: TransferClaim;
+    const account = await startFakeAccount(work, {
+      onClaim: () => ({ status: 200, body: { claim } }),
+    });
+    const seen: { auth?: string; range?: string; path: string }[] = [];
+    const source = https.createServer(
+      { cert: readFileSync(join(work, "cert.pem")), key: readFileSync(join(work, "key.pem")) },
+      (req, res) => {
+        seen.push({
+          path: req.url ?? "",
+          ...(req.headers.authorization ? { auth: req.headers.authorization } : {}),
+          ...(req.headers.range ? { range: req.headers.range } : {}),
+        });
+        if (req.url === "/elsewhere") {
+          res.writeHead(200);
+          res.end(archiveBytes);
+          return;
+        }
+        if (seen.length === 1) {
+          res.writeHead(302, { location: "/elsewhere" });
+          res.end();
+          return;
+        }
+        if (seen.length === 2) {
+          res.writeHead(200, { "content-length": String(archiveBytes.byteLength) });
+          res.write(archiveBytes.subarray(0, 100_000), () => res.destroy());
+          return;
+        }
+        const start = Number(/^bytes=(\d+)-$/u.exec(req.headers.range ?? "")?.[1] ?? 0);
+        res.writeHead(206, {
+          "content-length": String(archiveBytes.byteLength - start),
+          "content-range": `bytes ${start}-${archiveBytes.byteLength - 1}/${archiveBytes.byteLength}`,
+        });
+        res.end(archiveBytes.subarray(start));
+      },
+    );
+    await new Promise<void>((done) => source.listen(0, "127.0.0.1", done));
+    activeServers.push(source);
+    const port = (source.address() as { port: number }).port;
+    claim = makeClaim(`https://127.0.0.1:${port}`, archiveBytes, {
+      urlPath: "/maintenance/v1/transfers/dtr_transfer_1/archive",
+    });
+    const ops = createFakeOpsScript(work, { hostStatuses: ["ok"] });
+    const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(result.code, result.stderr).toBe(0);
+    expect(seen.some(({ path }) => path === "/elsewhere")).toBe(false);
+    expect(seen.every(({ auth }) => auth === `Bearer ${claim.archive.downloadToken}`)).toBe(true);
+    expect(seen.at(-1)?.range).toMatch(/^bytes=\d+-$/u);
+    expect(result.stderr).not.toContain(claim.archive.downloadToken);
+    expect(readFileSync(ops.logPath, "utf8")).toContain("adopt ");
+  });
+});
+
+describe("managed-adopt.py keeps a dropped download across a fresh claim", () => {
+  /** The source's Host: answers `plan(n)` for the n-th request, else the rest of the archive. */
+  async function startSource(
+    work: string,
+    archive: Buffer,
+    plan: (n: number, res: import("node:http").ServerResponse) => boolean = () => false,
+  ) {
+    const ranges: (string | undefined)[] = [];
+    const server = https.createServer(
+      { cert: readFileSync(join(work, "cert.pem")), key: readFileSync(join(work, "key.pem")) },
+      (req, res) => {
+        ranges.push(req.headers.range);
+        if (plan(ranges.length, res)) return;
+        const start = Number(/^bytes=(\d+)-$/u.exec(req.headers.range ?? "")?.[1] ?? 0);
+        res.writeHead(start > 0 ? 206 : 200, {
+          "content-length": String(archive.byteLength - start),
+          ...(start > 0
+            ? { "content-range": `bytes ${start}-${archive.byteLength - 1}/${archive.byteLength}` }
+            : {}),
+        });
+        res.end(archive.subarray(start));
+      },
+    );
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    activeServers.push(server);
+    return { origin: `https://127.0.0.1:${(server.address() as { port: number }).port}`, ranges };
+  }
+
+  it("continues the part after the source answers 404 and the same archive is claimed again", async () => {
+    const work = makeTempDir("adopt-keep-part-404-");
+    const home = join(work, "home");
+    const archive = randomBytes(300_000);
+    let claim!: TransferClaim;
+    const account = await startFakeAccount(work, {
+      onClaim: () => ({ status: 200, body: { claim } }),
+    });
+    const source = await startSource(work, archive, (n, res) => {
+      if (n === 1) {
+        res.writeHead(200, { "content-length": String(archive.byteLength) });
+        res.write(archive.subarray(0, 100_000), () => res.destroy());
+        return true;
+      }
+      if (n === 2) {
+        res.writeHead(404);
+        res.end();
+        return true;
+      }
+      return false;
+    });
+    claim = makeClaim(source.origin, archive, {
+      urlPath: "/maintenance/v1/transfers/dtr_transfer_1/archive",
+    });
+    const ops = createFakeOpsScript(work, { hostStatuses: ["ok"] });
+    const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(result.code, result.stderr).toBe(0);
+    expect(account.getClaimRequests()).toBe(2);
+    expect(source.ranges).toHaveLength(3);
+    expect(source.ranges[1]).toMatch(/^bytes=[1-9]\d*-$/u);
+    // The 404 kept the part: the download after the fresh claim continues from the same byte.
+    expect(source.ranges[2]).toBe(source.ranges[1]);
+    expect(readFileSync(ops.logPath, "utf8")).toContain("adopt ");
+  });
+
+  it.each([
+    ["the same archive continues the part", "arc_1", "bytes=1000-"],
+    ["another archive starts over", "arc_other", undefined],
+  ])("re-claims a lapsed claim with a part on disk: %s", async (_name, archiveId, range) => {
+    const work = makeTempDir("adopt-lapsed-part-");
+    const home = join(work, "home");
+    const archive = randomBytes(4096);
+    let origin = "";
+    const account = await startFakeAccount(work, {
+      onClaim: () => ({ status: 200, body: { claim: makeClaim(origin, archive, { archiveId }) } }),
+    });
+    const source = await startSource(work, archive);
+    origin = source.origin;
+    const lapsed = makeClaim(source.origin, archive);
+    const adoptDir = join(home, "boot/adopt");
+    mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(adoptDir, "archive.sealed.part"), archive.subarray(0, 1000), {
+      mode: 0o600,
+    });
+    writeFileSync(join(adoptDir, "completion.token"), `${lapsed.completionToken}\n`, {
+      mode: 0o600,
+    });
+    writeFileSync(join(adoptDir, "data.key"), `${lapsed.archive.dataKey}\n`, { mode: 0o600 });
+    writeFileSync(join(adoptDir, "download.token"), `${lapsed.archive.downloadToken}\n`, {
+      mode: 0o600,
+    });
+    writeFileSync(
+      join(adoptDir, "claim.json"),
+      JSON.stringify({
+        transferId: lapsed.transferId,
+        deploymentId,
+        fromEpoch: 1,
+        archiveId: "arc_1",
+        sizeBytes: archive.byteLength,
+        url: lapsed.archive.url,
+        claimExpiresAt: new Date(Date.now() - 10_000).toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(adoptDir, "state.json"),
+      JSON.stringify({ phase: "claimed", transferId: lapsed.transferId }),
+      { mode: 0o600 },
+    );
+    const ops = createFakeOpsScript(work, { hostStatuses: ["ok"] });
+    const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+    expect(result.code, result.stderr).toBe(0);
+    expect(account.getClaimRequests()).toBe(1);
+    expect(source.ranges).toEqual([range]);
   });
 });

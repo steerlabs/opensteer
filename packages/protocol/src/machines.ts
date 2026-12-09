@@ -194,8 +194,8 @@ export const MachineSummarySchema = z.object({
    */
   lifecycle: z.literal("temporary").optional(),
   /**
-   * Opensteer was restored from a backup, and this device is refused until its owner signs in on
-   * it again. Absent otherwise, and while it is connected.
+   * This device is refused until its owner signs in on it again. Absent otherwise, and while it
+   * is connected.
    */
   signInRequired: z.literal(true).optional(),
 });

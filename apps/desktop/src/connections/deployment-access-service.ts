@@ -152,12 +152,12 @@ export interface MainComputerPort {
 }
 
 /**
- * Opensteer moving onto this Mac (`main-computer-move.ts`), and the Restore it can offer: what the
- * entry screens read beside where this Mac stands.
+ * Opensteer moving onto this Mac (`main-computer-move.ts`), and the Start new it can offer: what
+ * the entry screens read beside where this Mac stands.
  */
 export interface MainComputerMoveStandingPort {
   /** The account's Opensteer whose main computer's lease ran out, as last listed; else null. */
-  restoreOffer(): NonNullable<DesktopMainComputerStanding["restore"]> | null;
+  startNewOffer(): NonNullable<DesktopMainComputerStanding["startNew"]> | null;
   move(): DesktopMainComputerStanding["move"];
   notice(): DesktopMainComputerStanding["notice"];
   subscribe(listener: () => void): () => void;
@@ -552,7 +552,7 @@ export class DeploymentAccessService {
   }
 
   /**
-   * Where this Mac stands, with Opensteer moving onto it. Restore is offered only to a Mac that
+   * Where this Mac stands, with Opensteer moving onto it. Start new is offered only to a Mac that
    * isn't the main computer, signed in, with the account's list read.
    */
   #standing(): MainComputerStanding {
@@ -567,9 +567,9 @@ export class DeploymentAccessService {
       this.#account.status === "signed-in" &&
       standing.accountKnown &&
       (standing.here === "none" || standing.here === "unlinked")
-        ? moves.restoreOffer()
+        ? moves.startNewOffer()
         : null;
-    return { ...standing, move, notice: moves.notice() ?? null, restore: move ? null : offer };
+    return { ...standing, move, notice: moves.notice() ?? null, startNew: move ? null : offer };
   }
 
   subscribe(listener: (snapshot: DeploymentAccessSnapshot) => void): () => void {
@@ -1968,7 +1968,7 @@ export class DeploymentAccessService {
       parked: { issuer: who.issuer, signingOut: true, subject: who.subject },
     });
     // Best-effort bounded release before stopping the local Host so other devices see it signed out
-    // and Restore opens immediately; if the Account cannot be reached, Sign out still completes.
+    // and Start new opens immediately; if the Account cannot be reached, Sign out still completes.
     // The Host ends its lease durably before it asks the Account, and starts work again after
     // Sign in only on a fresh grant, so a lost answer here never leaves this Mac holding one.
     await port

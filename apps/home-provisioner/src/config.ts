@@ -55,6 +55,9 @@ const googleSchema = z.object({
     .enum(["pd-balanced", "pd-standard", "pd-ssd"])
     .default("pd-balanced"),
   OPENSTEER_HOME_GCP_DISK_SIZE_GB: integer(10, 65_536).default(30),
+  // The snapshot schedule (a resource policy in the zone's region) on every Home's boot disk:
+  // a Home's only copy is its disk (deploy/home-provisioner/google-compute.md).
+  OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE: googleName,
 });
 
 const ipv4Cidr = z.string().regex(/^(?:\d{1,3}\.){3}\d{1,3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u);
@@ -112,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     subnet: google.OPENSTEER_HOME_GCP_SUBNET,
     diskType: google.OPENSTEER_HOME_GCP_DISK_TYPE,
     diskSizeGb: google.OPENSTEER_HOME_GCP_DISK_SIZE_GB,
+    snapshotSchedule: google.OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE,
     region: google.OPENSTEER_HOME_GCP_ZONE,
     serverType: google.OPENSTEER_HOME_GCP_MACHINE_TYPE,
     image: google.OPENSTEER_HOME_GCP_IMAGE,

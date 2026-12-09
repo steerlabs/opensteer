@@ -39,8 +39,10 @@ import type {
   PoolHostVm,
   PoolProfileDisk,
   VmAddress,
+  VmDisk,
   VmProvider,
   VmServer,
+  VmSnapshot,
 } from "./provider.js";
 
 const homeLabel = "opensteer-cloud-computer";
@@ -92,6 +94,9 @@ const instance = z.object({
     })
     .optional(),
   metadata: metadata.optional(),
+  disks: z
+    .array(z.object({ boot: z.boolean().default(false), source: z.string().optional() }))
+    .default([]),
   networkInterfaces: z
     .array(
       z.object({
@@ -111,8 +116,20 @@ const disk = z.object({
   name: resourceName,
   labels: labels.default({}),
   users: z.array(z.string()).default([]),
+  resourcePolicies: z.array(z.string()).default([]),
 });
 type Disk = z.infer<typeof disk>;
+const snapshot = z.object({
+  id: numericId,
+  name: resourceName,
+  sourceDisk: z.string().optional(),
+  status: z.string(),
+});
+type Snapshot = z.infer<typeof snapshot>;
+const resourcePolicy = z.object({
+  name: resourceName,
+  snapshotSchedulePolicy: z.unknown().optional(),
+});
 const address = z.object({
   name: resourceName,
   address: z.union([z.ipv4(), z.ipv6()]).optional(),
@@ -151,9 +168,10 @@ const firewall = z.object({
 // Partial responses keep each inventory page to the fields the adapter reads.
 // https://cloud.google.com/compute/docs/api/how-tos/performance
 const instanceFields =
-  "items(id,name,labels,status,lastStartTimestamp,tags,metadata(fingerprint,items/key)," +
+  "items(id,name,labels,status,lastStartTimestamp,tags,metadata(fingerprint,items/key),disks(boot,source)," +
   "networkInterfaces(name,networkIP,accessConfigs(name,natIP),ipv6AccessConfigs(externalIpv6))),nextPageToken";
-const diskFields = "items(id,name,labels,users),nextPageToken";
+const diskFields = "items(id,name,labels,users,resourcePolicies),nextPageToken";
+const snapshotFields = "items(id,name,sourceDisk,status),nextPageToken";
 const addressFields =
   "items(name,address,addressType,networkTier,status,labels,labelFingerprint,users),nextPageToken";
 const operationFields =
@@ -172,6 +190,8 @@ interface GoogleComputeOptions extends HttpOptions {
   readonly subnet: string;
   readonly diskType: string;
   readonly diskSizeGb: number;
+  /** The name of the snapshot schedule every Home's boot disk carries, in the zone's region. */
+  readonly snapshotSchedule: string;
   readonly actionTimeoutMs: number;
   readonly baseUrl?: URL;
   readonly accessToken?: ComputeAccessToken;
@@ -195,6 +215,7 @@ interface Inventory {
   readonly instances: Map<string, Instance>;
   readonly addresses: Map<string, Address>;
   disks?: Map<string, Disk>;
+  snapshots?: Map<string, Snapshot>;
   /** Managed instances found in another zone, by the Cloud Computer their labels name. */
   readonly strays: Map<CloudComputerId, { name: string; scope: string }>;
   /** Managed pool host instances found in another zone, by the pool host ID their labels name. */
@@ -212,6 +233,9 @@ export class GoogleCompute implements VmProvider, PoolHostProvider {
   readonly #network: string;
   readonly #subnet: string;
   readonly #zone: string;
+  readonly #snapshotSchedule: string;
+  /** Boot disks seen with the snapshot schedule, so each is read once and not on every pass. */
+  readonly #scheduledDisks = new Set<string>();
   readonly #pendingOperations = new Map<string, PendingOperation>();
   #inventory: Inventory | undefined;
   #retryAt = 0;
@@ -226,6 +250,7 @@ export class GoogleCompute implements VmProvider, PoolHostProvider {
     this.#network = `${this.#project}/global/networks/${options.network}`;
     this.#subnet = `${this.#project}/regions/${this.#region}/subnetworks/${options.subnet}`;
     this.#zone = `${this.#project}/zones/${options.zone}`;
+    this.#snapshotSchedule = `${this.#project}/regions/${this.#region}/resourcePolicies/${options.snapshotSchedule}`;
   }
 
   /**
@@ -343,6 +368,39 @@ export class GoogleCompute implements VmProvider, PoolHostProvider {
   /** The subnet's primary IPv4 range, where Homes and pool hosts are created (review S3). */
   async subnetRange(signal: AbortSignal): Promise<string | undefined> {
     return (await this.#request(this.#subnet, subnetwork, signal)).ipCidrRange;
+  }
+
+  /**
+   * The snapshot schedule is created once by an operator, like the firewall rules: this process
+   * only attaches it, and creates no Home whose disk would have no snapshots.
+   */
+  async verifySnapshotSchedule(signal: AbortSignal) {
+    const policy = await this.#get(this.#snapshotSchedule, resourcePolicy, signal);
+    if (policy?.snapshotSchedulePolicy === undefined)
+      throw refused(
+        "bad_request",
+        `The snapshot schedule ${this.#snapshotSchedule} does not exist: create it with ` +
+          "`gcloud compute resource-policies create snapshot-schedule` as " +
+          "deploy/home-provisioner/google-compute.md describes, or set " +
+          "OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE to the one that exists",
+      );
+    // Deleting a computer's snapshots starts with listing them; a role without that permission
+    // would fail every pass, so it fails here, once, by name.
+    try {
+      await this.#request(
+        `${this.#project}/global/snapshots?maxResults=1&fields=nextPageToken`,
+        z.object({}),
+        signal,
+      );
+    } catch (error) {
+      // A rate-limited answer is not a 403 here: #request has already turned it into its own error.
+      if (!hasStatus(error, 403)) throw error;
+      throw refused(
+        "bad_request",
+        "The provisioner's role cannot list snapshots: add compute.snapshots.list (and every " +
+          "other permission deploy/home-provisioner/google-compute.md lists) to it",
+      );
+    }
   }
 
   async #dualStack(signal: AbortSignal) {
@@ -582,6 +640,7 @@ export class GoogleCompute implements VmProvider, PoolHostProvider {
                 sourceImage: input.image,
                 diskType: `${this.#zone}/diskTypes/${this.#options.diskType}`,
                 diskSizeGb: String(this.#options.diskSizeGb),
+                resourcePolicies: [this.#snapshotSchedule],
               },
             },
           ],
@@ -721,6 +780,151 @@ export class GoogleCompute implements VmProvider, PoolHostProvider {
 
   #addressesPath() {
     return `${this.#project}/regions/${this.#region}/addresses`;
+  }
+
+  /**
+   * Gives a Home's boot disk the snapshot schedule: a disk created before the schedule existed,
+   * or one an operator restored from a snapshot. "You can only add one policy" per call.
+   * https://cloud.google.com/compute/docs/reference/rest/v1/disks/addResourcePolicies
+   * A disk that has any snapshot schedule already keeps it: when the setting moves to a new
+   * schedule (one serves at most 1,000 disks), only new Homes take the new one.
+   */
+  async ensureSnapshotSchedule(id: GoogleComputeServerRef, signal: AbortSignal, check?: Check) {
+    const source = (await this.#readRef(id, signal))?.disks.find(({ boot }) => boot)?.source;
+    if (!source || this.#scheduledDisks.has(source)) return;
+    const name = source.slice(source.lastIndexOf("/") + 1);
+    const scheduled = (entry: Disk | undefined) =>
+      entry?.resourcePolicies.some((policy) => matchesResource(policy, this.#snapshotSchedule));
+    const current = await this.#refreshDisk(name, signal);
+    if (!current) return;
+    if (!scheduled(current) && !(await this.#hasSnapshotSchedule(current, signal))) {
+      await this.#write(`${this.#zone}/disks/${name}/addResourcePolicies`, "zone", signal, {
+        method: "POST",
+        check,
+        requestId: childRequestId(`${name}/${current.id}`, "snapshot-schedule", ""),
+        body: { resourcePolicies: [this.#snapshotSchedule] },
+      });
+      if (!scheduled(await this.#refreshDisk(name, signal))) throw new ProviderOutcomeUnknown();
+    }
+    this.#scheduledDisks.add(source);
+  }
+
+  /**
+   * A disk's resource policies are snapshot schedules or consistency groups (asynchronous
+   * replication), and only the policy itself says which.
+   * https://cloud.google.com/compute/docs/disks/async-pd/manage-consistency-groups
+   */
+  async #hasSnapshotSchedule(entry: Disk, signal: AbortSignal) {
+    for (const policy of entry.resourcePolicies) {
+      const path = policy.slice(policy.indexOf("projects/"));
+      if ((await this.#get(path, resourcePolicy, signal))?.snapshotSchedulePolicy !== undefined)
+        return true;
+    }
+    return false;
+  }
+
+  /**
+   * Every disk named after a Cloud Computer's instance, attached or not: the boot disk an
+   * operator swapped out in a restore, or one made from a snapshot and never attached, is the
+   * owner's data too, and keeps its snapshot schedule while it exists.
+   */
+  async listManagedDisks(signal: AbortSignal) {
+    const cache = await this.#ensureDiskInventory(signal);
+    const listed = cache
+      ? [...cache.values()]
+      : await this.#list(`${this.#zone}/disks`, disk, signal, { fields: diskFields });
+    const found: VmDisk[] = [];
+    for (const entry of listed) {
+      const id = homeDiskOwner(entry.name);
+      if (id && !managedPoolDiskHostId(entry.labels)) found.push({ id, name: entry.name });
+    }
+    return found;
+  }
+
+  /** Deletes a computer's disk that no instance uses; one still attached is left alone. */
+  async deleteDisk(target: VmDisk, signal: AbortSignal, check?: Check) {
+    const current = await this.#refreshDisk(target.name, signal);
+    if (!current) return true;
+    if (homeDiskOwner(current.name) !== target.id || managedPoolDiskHostId(current.labels))
+      throw refused("conflict", "The Google disk belongs to a different Cloud Computer");
+    if (current.users.length > 0) return false;
+    try {
+      await this.#write(`${this.#zone}/disks/${current.name}`, "zone", signal, {
+        method: "DELETE",
+        check,
+        requestId: childRequestId(`${current.name}/${current.id}`, "disk-delete", ""),
+      });
+    } catch (error) {
+      if (!hasStatus(error, 404)) throw error;
+    }
+    return (await this.#refreshDisk(target.name, signal)) === undefined;
+  }
+
+  /**
+   * Snapshots outlive their disk ("retained permanently" by default once the source disk is
+   * deleted), so each is traced to its Cloud Computer by the disk it was taken of. The disk's
+   * name is all that is left of it: a Home's disks are named after its instance, and an operator
+   * restoring one names the new disk after it too (docs/cloud-computer-operations.md).
+   * https://cloud.google.com/compute/docs/disks/about-snapshot-schedules
+   */
+  async listManagedSnapshots(signal: AbortSignal) {
+    const found: VmSnapshot[] = [];
+    for (const entry of (await this.#snapshotInventory(signal)).values()) {
+      const id = this.#snapshotOwner(entry);
+      if (id) found.push({ id, name: entry.name });
+    }
+    return found;
+  }
+
+  async deleteSnapshot(target: VmSnapshot, signal: AbortSignal, check?: Check) {
+    const current = this.#inventory?.snapshots
+      ? this.#inventory.snapshots.get(target.name)
+      : await this.#refreshSnapshot(target.name, signal);
+    if (!current) return true;
+    if (this.#snapshotOwner(current) !== target.id)
+      throw refused("conflict", "The Google snapshot belongs to a different Cloud Computer");
+    // One still being taken, uploaded or deleted is left for a later pass.
+    if (current.status !== "READY" && current.status !== "FAILED") return false;
+    try {
+      await this.#write(`${this.#project}/global/snapshots/${current.name}`, "global", signal, {
+        method: "DELETE",
+        check,
+        requestId: childRequestId(`${current.name}/${current.id}`, "snapshot-delete", ""),
+      });
+    } catch (error) {
+      if (!hasStatus(error, 404)) throw error;
+    }
+    return (await this.#refreshSnapshot(target.name, signal)) === undefined;
+  }
+
+  #snapshotOwner(entry: Snapshot) {
+    const disk = entry.sourceDisk?.match(
+      /\/projects\/([a-z][a-z0-9-]*)\/zones\/[a-z0-9-]+\/disks\/([a-z][a-z0-9-]*)$/u,
+    );
+    if (!disk || disk[1] !== this.#options.project) return undefined;
+    return homeDiskOwner(disk[2]!);
+  }
+
+  async #snapshotInventory(signal: AbortSignal) {
+    if (this.#inventory?.snapshots) return this.#inventory.snapshots;
+    const listed = await this.#list(`${this.#project}/global/snapshots`, snapshot, signal, {
+      fields: snapshotFields,
+      maxResults: "500",
+    });
+    const snapshots = new Map(listed.map((entry) => [entry.name, entry]));
+    if (this.#inventory) this.#inventory.snapshots = snapshots;
+    return snapshots;
+  }
+
+  async #refreshSnapshot(name: string, signal: AbortSignal) {
+    const entry = await this.#get(`${this.#project}/global/snapshots/${name}`, snapshot, signal);
+    if (entry && entry.name !== name)
+      throw refused("conflict", "Google returned a different snapshot name");
+    if (this.#inventory?.snapshots) {
+      if (entry) this.#inventory.snapshots.set(name, entry);
+      else this.#inventory.snapshots.delete(name);
+    }
+    return entry;
   }
 
   async describe(id: GoogleComputeServerRef, signal: AbortSignal, knownGeneration?: number) {
@@ -1558,6 +1762,18 @@ function namedIdentity(name: string) {
   return id.success && generation.success
     ? { id: id.data, generation: generation.data }
     : undefined;
+}
+
+/**
+ * The Cloud Computer a Home disk's name belongs to: its instance's name (the boot disk Compute
+ * creates with the instance), or that name with one more part (a disk restored from a snapshot).
+ * The full Cloud Computer ID is in the name, so no other computer's disk matches.
+ */
+function homeDiskOwner(name: string) {
+  const match = /^os-cc-([a-f0-9-]{36})-[1-9][0-9]{0,15}(?:-[a-z0-9]+)?$/u.exec(name);
+  if (!match) return undefined;
+  const id = CloudComputerIdSchema.safeParse(`cc_${match[1]}`);
+  return id.success ? id.data : undefined;
 }
 
 function managedInstance(vm: Instance) {

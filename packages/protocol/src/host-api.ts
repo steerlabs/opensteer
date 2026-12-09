@@ -936,7 +936,10 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     step: z.enum(["revoke-sessions", "remove-link"]).optional(),
     type: z.literal("personal.accountLink.unlink"),
   }),
-  /** Backs this Opensteer up to the Opensteer account now. The person's own: agents never run it. */
+  /**
+   * Kept so older apps still parse: a Home refuses it with `conflict`, since Opensteer keeps no
+   * copy in the account; Export is the person's copy. The person's own: agents never run it.
+   */
   z.strictObject({ idempotencyKey: idempotencyKeySchema, type: z.literal("backup.run") }),
   /**
    * Starts moving Opensteer to another main computer: one of this Opensteer's Macs, or a Cloud

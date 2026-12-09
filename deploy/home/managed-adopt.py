@@ -2,7 +2,8 @@
 """Managed Cloud Computer adopting-boot controller.
 
 Waits for an Opensteer Account transfer aimed at this Cloud Computer, downloads
-the sealed archive to private root-only storage, invokes the local Docker/Host
+the sealed archive from the computer Opensteer moves from (over the Deployment's
+own address, with the claim's download token) to private root-only storage, invokes the local Docker/Host
 ops wrapper to run `deployment-transfer adopt` and start the Host, waits until
 the Host confirms completion at the Account, and then removes the downloaded
 archive and secrets.
@@ -54,6 +55,8 @@ DEPLOYMENT_ID_RE = re.compile(
 OIDC_CLIENT_ID_RE = re.compile(r"^occ_[0-9a-f-]{36}$")
 OIDC_CLIENT_SECRET_RE = re.compile(r"^ocs_[A-Za-z0-9_-]{43}$")
 COMPLETION_TOKEN_RE = re.compile(r"^otc_[A-Za-z0-9_-]{43}$")
+DOWNLOAD_TOKEN_RE = re.compile(r"^otd_[A-Za-z0-9_-]{43}$")
+CONTENT_RANGE_RE = re.compile(r"^bytes ([0-9]+)-([0-9]+)/([0-9]+)$")
 DATA_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
 ACCOUNT_ORIGIN_RE = re.compile(r"^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -81,14 +84,6 @@ class AdoptValidationError(Exception):
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         return None
-
-
-class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
-        parsed = urllib.parse.urlsplit(newurl)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-            raise urllib.error.URLError("Refused non-HTTPS or invalid redirect for archive download")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def log(message: str) -> None:
@@ -229,9 +224,6 @@ def validate_claim(raw: Any, expected_deployment_id: str) -> dict[str, Any]:
         raise AdoptValidationError(
             f"Claim deploymentId {deployment_id} does not match expected {expected_deployment_id}"
         )
-    kind = raw.get("kind")
-    if kind not in ("change", "restore"):
-        raise AdoptValidationError("Invalid claim kind")
     from_epoch = raw.get("fromEpoch")
     if isinstance(from_epoch, bool) or not isinstance(from_epoch, int) or from_epoch < 1:
         raise AdoptValidationError("Invalid claim fromEpoch")
@@ -244,13 +236,6 @@ def validate_claim(raw: Any, expected_deployment_id: str) -> dict[str, Any]:
     archive = raw.get("archive")
     if not isinstance(archive, dict):
         raise AdoptValidationError("Claim archive must be an object")
-    backup_id = archive.get("backupId")
-    if (
-        not isinstance(backup_id, str)
-        or not (1 <= len(backup_id) <= 128)
-        or CONTROL_CHARS_RE.search(backup_id)
-    ):
-        raise AdoptValidationError("Invalid claim archive.backupId")
     size_bytes = archive.get("sizeBytes")
     if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 1:
         raise AdoptValidationError("Invalid claim archive.sizeBytes")
@@ -274,22 +259,21 @@ def validate_claim(raw: Any, expected_deployment_id: str) -> dict[str, Any]:
     if len(decoded_key) != 32:
         raise AdoptValidationError("archive.dataKey must decode to 32 bytes")
     url = validate_https_url(archive.get("url"), "archive.url")
-    url_expires_at = archive.get("urlExpiresAt")
-    parse_iso_timestamp(url_expires_at, "archive.urlExpiresAt")
+    download_token = archive.get("downloadToken")
+    if not isinstance(download_token, str) or not DOWNLOAD_TOKEN_RE.match(download_token):
+        raise AdoptValidationError("Invalid claim archive.downloadToken")
 
     return {
         "transferId": transfer_id,
         "deploymentId": deployment_id,
-        "kind": kind,
         "fromEpoch": from_epoch,
-        "backupId": backup_id,
         "archiveId": archive_id,
         "sizeBytes": size_bytes,
         "url": url,
-        "urlExpiresAt": url_expires_at,
         "claimExpiresAt": claim_expires_at,
         "completionToken": completion_token,
         "dataKey": data_key,
+        "downloadToken": download_token,
     }
 
 
@@ -318,6 +302,7 @@ class AdoptionController:
         self.claim_path = self.adopt_dir / "claim.json"
         self.token_path = self.adopt_dir / "completion.token"
         self.data_key_path = self.adopt_dir / "data.key"
+        self.download_token_path = self.adopt_dir / "download.token"
         self.archive_path = self.adopt_dir / "archive.sealed"
         self.archive_part_path = self.adopt_dir / "archive.sealed.part"
         # Where managed-adopt.sh puts the Host user's copies of the data key and completion token
@@ -349,13 +334,11 @@ class AdoptionController:
         self.expiry_margin = float(args.expiry_margin_seconds)
         self.max_backoff = float(args.max_backoff_seconds)
         self.ssl_context = make_ssl_context()
+        # Neither the Account's answers nor the archive download follow a redirect: the download
+        # token must never leave the address the claim named.
         self.claim_opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=self.ssl_context),
             _NoRedirectHandler(),
-        )
-        self.download_opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=self.ssl_context),
-            _HttpsOnlyRedirectHandler(),
         )
 
     def _basic_auth_header(self) -> str:
@@ -427,19 +410,53 @@ class AdoptionController:
     def _download_archive(self, url: str, expected_size: int) -> tuple[str, str | None]:
         """Streams `url` to `archive.sealed.part`, checks exact `expected_size`, and renames.
 
+        The source's Host answers it with the claim's download token and never by a redirect. A
+        part left by a dropped connection is continued with `Range`; an answer that does not
+        continue it starts the file over.
+
         Returns:
           ("ok", None)
-          ("reclaim", reason)  — URL expired/gone (401/403/404)
+          ("reclaim", reason)  — refused (401/403/404/410): the claim is asked for again
           ("retry", reason)    — transient error or size mismatch
         """
         validate_https_url(url, "archive.url")
-        self._unlink_quiet(self.archive_part_path)
+        try:
+            token = read_regular_text(self.download_token_path, require_private=True).strip()
+        except Exception:
+            return ("reclaim", "the download token is missing")
+        if not DOWNLOAD_TOKEN_RE.match(token):
+            return ("reclaim", "the download token is invalid")
         nofollow = getattr(os, "O_NOFOLLOW", 0)
-        request = urllib.request.Request(url, method="GET")
+        try:
+            part = os.lstat(self.archive_part_path)
+            have = part.st_size if stat.S_ISREG(part.st_mode) and part.st_size < expected_size else 0
+            if have == 0:
+                self._unlink_quiet(self.archive_part_path)
+        except FileNotFoundError:
+            have = 0
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/octet-stream"}
+        if have > 0:
+            headers["Range"] = f"bytes={have}-"
+        request = urllib.request.Request(url, method="GET", headers=headers)
         bytes_written = 0
         try:
-            with self.download_opener.open(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
-                if response.status != 200:
+            with self.claim_opener.open(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+                if response.status == 206 and have > 0:
+                    content_range = CONTENT_RANGE_RE.match(
+                        (response.headers.get("Content-Range") or "").strip()
+                    )
+                    if (
+                        content_range is None
+                        or int(content_range.group(1)) != have
+                        or int(content_range.group(2)) != expected_size - 1
+                        or int(content_range.group(3)) != expected_size
+                    ):
+                        self._unlink_quiet(self.archive_part_path)
+                        return ("retry", "the source answered another part of the archive")
+                    start = have
+                elif response.status == 200:
+                    start = 0
+                else:
                     return ("retry", f"HTTP {response.status}")
                 content_length = response.headers.get("Content-Length")
                 if content_length is not None:
@@ -447,16 +464,16 @@ class AdoptionController:
                         declared = int(content_length)
                     except ValueError:
                         declared = -1
-                    if declared >= 0 and declared != expected_size:
+                    if declared >= 0 and declared != expected_size - start:
+                        self._unlink_quiet(self.archive_part_path)
                         return (
                             "retry",
-                            f"Content-Length {declared} does not match expected {expected_size}",
+                            f"Content-Length {declared} does not match expected {expected_size - start}",
                         )
-                fd = os.open(
-                    self.archive_part_path,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow,
-                    0o600,
-                )
+                flags = os.O_WRONLY | nofollow
+                flags |= os.O_APPEND if start > 0 else os.O_CREAT | os.O_TRUNC
+                fd = os.open(self.archive_part_path, flags, 0o600)
+                bytes_written = start
                 try:
                     os.fchmod(fd, 0o600)
                     while True:
@@ -466,6 +483,9 @@ class AdoptionController:
                             break
                         bytes_written += len(chunk)
                         if bytes_written > expected_size:
+                            os.close(fd)
+                            fd = -1
+                            self._unlink_quiet(self.archive_part_path)
                             return (
                                 "retry",
                                 f"Archive stream exceeded expected size {expected_size} bytes",
@@ -476,25 +496,28 @@ class AdoptionController:
                             offset += os.write(fd, view[offset:])
                     os.fsync(fd)
                 finally:
-                    os.close(fd)
+                    if fd >= 0:
+                        os.close(fd)
         except ShutdownRequested:
-            self._unlink_quiet(self.archive_part_path)
             raise
         except urllib.error.HTTPError as error:
-            self._unlink_quiet(self.archive_part_path)
             status = error.code
+            if status == 416:
+                self._unlink_quiet(self.archive_part_path)
+                return ("retry", "the source could not continue the download")
             if status in (401, 403, 404, 410):
+                # The part stays: the fresh claim decides whether it is still this archive.
                 return ("reclaim", f"archive download returned HTTP {status}")
+            # A redirect is never followed; what was downloaded so far stays to be continued.
             return ("retry", f"archive download returned HTTP {status}")
         except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
-            self._unlink_quiet(self.archive_part_path)
+            # A dropped connection: the part stays, and the next attempt continues it.
             return ("retry", f"archive download failed ({type(error).__name__})")
 
         if bytes_written != expected_size:
-            self._unlink_quiet(self.archive_part_path)
             return (
                 "retry",
-                f"Downloaded {bytes_written} bytes, expected {expected_size}",
+                f"Downloaded {bytes_written} of {expected_size} bytes; continuing",
             )
         try:
             st = os.stat(self.archive_part_path)
@@ -700,16 +723,16 @@ class AdoptionController:
             self.token_path, (claim["completionToken"] + "\n").encode("utf-8"), 0o600
         )
         write_private_file(self.data_key_path, (claim["dataKey"] + "\n").encode("utf-8"), 0o600)
+        write_private_file(
+            self.download_token_path, (claim["downloadToken"] + "\n").encode("utf-8"), 0o600
+        )
         metadata = {
             "transferId": claim["transferId"],
             "deploymentId": claim["deploymentId"],
-            "kind": claim["kind"],
             "fromEpoch": claim["fromEpoch"],
-            "backupId": claim["backupId"],
             "archiveId": claim["archiveId"],
             "sizeBytes": claim["sizeBytes"],
             "url": claim["url"],
-            "urlExpiresAt": claim["urlExpiresAt"],
             "claimExpiresAt": claim["claimExpiresAt"],
         }
         write_private_file(self.claim_path, (json.dumps(metadata) + "\n").encode("utf-8"), 0o600)
@@ -726,13 +749,10 @@ class AdoptionController:
         required = (
             "transferId",
             "deploymentId",
-            "kind",
             "fromEpoch",
-            "backupId",
             "archiveId",
             "sizeBytes",
             "url",
-            "urlExpiresAt",
             "claimExpiresAt",
         )
         if not all(key in data for key in required):
@@ -747,6 +767,8 @@ class AdoptionController:
         return stat.S_ISREG(st.st_mode) and (st.st_mode & 0o077) == 0 and st.st_size == expected_size
 
     def _has_secret_files(self) -> bool:
+        # The download token is not among them: once the archive is here it is not needed, and
+        # without it a download asks for the claim again.
         for path in (self.token_path, self.data_key_path):
             try:
                 st = os.lstat(path)
@@ -775,11 +797,13 @@ class AdoptionController:
         for path in (
             self.token_path,
             self.data_key_path,
+            self.download_token_path,
             self.archive_path,
             self.archive_part_path,
             self.claim_path,
             self.token_path.with_name(self.token_path.name + ".new"),
             self.data_key_path.with_name(self.data_key_path.name + ".new"),
+            self.download_token_path.with_name(self.download_token_path.name + ".new"),
             self.claim_path.with_name(self.claim_path.name + ".new"),
         ):
             self._unlink_quiet(path)
@@ -842,7 +866,6 @@ class AdoptionController:
                 str(self.data_key_path),
                 str(self.token_path),
                 str(claim["transferId"]),
-                str(claim["kind"]),
                 str(claim["fromEpoch"]),
             )
         finally:
@@ -854,7 +877,7 @@ class AdoptionController:
         return self.poll_interval + jitter
 
     def _reclaim_for_current_attempt(self, previous: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
-        """Re-polls transfer/claim when a claim or download URL expired.
+        """Re-polls transfer/claim when a claim expired or the download was refused.
 
         Returns:
           ("claimed", claim_metadata)     — fresh claim; archive must be downloaded
@@ -882,16 +905,17 @@ class AdoptionController:
                 continue
 
             claim = value
-            same_archive = (
+            same_transfer = (
                 previous is not None
                 and claim["transferId"] == previous.get("transferId")
-                and claim["backupId"] == previous.get("backupId")
                 and claim["sizeBytes"] == previous.get("sizeBytes")
                 and claim["archiveId"] == previous.get("archiveId")
-                and self._has_verified_archive(claim["sizeBytes"])
             )
+            same_archive = same_transfer and self._has_verified_archive(claim["sizeBytes"])
             if not same_archive:
                 self._unlink_quiet(self.archive_path)
+            if not same_transfer:
+                # A part of the same archive is kept, so a slow download continues where it was.
                 self._unlink_quiet(self.archive_part_path)
             self._save_claim_files(claim)
             metadata = self._load_claim_metadata()
@@ -1102,10 +1126,8 @@ class AdoptionController:
                     self._clear_attempt_dir()
                     continue
 
-                if self._is_expiring(claim["claimExpiresAt"]) or self._is_expiring(
-                    claim["urlExpiresAt"]
-                ):
-                    log(f"Claim or download URL for transfer {claim['transferId']} expired; re-claiming.")
+                if self._is_expiring(claim["claimExpiresAt"]):
+                    log(f"Claim for transfer {claim['transferId']} expired; re-claiming.")
                     reclaim_outcome, _ = self._reclaim_for_current_attempt(claim)
                     if reclaim_outcome == "called_off":
                         return EXIT_CALLED_OFF

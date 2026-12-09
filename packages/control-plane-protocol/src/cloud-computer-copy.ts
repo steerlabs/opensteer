@@ -15,8 +15,8 @@ export const cloudComputerCopy = {
   "cloud.point.awake.detail": "Agents reach your browser, plugins and tasks any time.",
   "cloud.point.ip.title": "A browser with a steady address",
   "cloud.point.ip.detail": "Sites see the same IP address every day.",
-  "cloud.point.backup.title": "Encrypted backups",
-  "cloud.point.backup.detail": "Every day, restored the way they were saved.",
+  "cloud.point.backup.title": "A snapshot every day",
+  "cloud.point.backup.detail": "If something breaks, Opensteer support can bring its disk back.",
   "cloud.point.mac.title": "Your Mac can join it",
   "cloud.point.mac.detail": "Add your Mac as one of its devices, with its own browser and apps.",
   "cloud.price": "{price} a {interval}",
@@ -152,7 +152,8 @@ export const cloudComputerCopy = {
   "cloud.region": "Region",
   "cloud.ip.address": "Browser IP",
   "cloud.renews": "Renews {date}",
-  "cloud.backup.reported": "Last backup reported by this Cloud Computer",
+  "cloud.lapse.deletes":
+    "Unless the payment is fixed, it’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back.",
   "cloud.reason.already-exists": "You already have a Cloud Computer.",
   "cloud.reason.account-opensteer-exists": "Opensteer already runs on another computer.",
   "cloud.reason.no-capacity":
@@ -178,7 +179,8 @@ export const cloudComputerCopy = {
   "cloud.next.checkout-in-progress":
     "Finish the checkout you already started. If you closed it, it expires within a day and you can start again.",
   "cloud.next.checkout-unavailable": "Try again later.",
-  "cloud.next.billing-problem": "Fix the payment in Manage billing. Nothing on it is deleted.",
+  "cloud.next.billing-problem":
+    "Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back.",
 } as const;
 
 export type CloudComputerCopyId = keyof typeof cloudComputerCopy;

@@ -18,22 +18,31 @@ import { MoveRecordSchema, type MoveFilesPort, type MoveRecord } from "./main-co
 
 const recordName = "main-computer-move.v2.json";
 const attemptsName = "main-computer-moves";
+/**
+ * How long a download may go without a byte before it is given up and tried again: the old main
+ * computer may sleep or leave the network mid-download, and nothing else ends a connection to it.
+ */
+const stallMilliseconds = 60_000;
 
 /**
  * The move's record and each attempt's folder, beside this app's other private records: the
- * folder is mode 0700 and every file in it 0600. The archive streams straight to disk; a partial
- * one is continued with a range request when the store answers one, and started over otherwise.
+ * folder is mode 0700 and every file in it 0600. The archive streams straight to disk from the old
+ * main computer's own Host; a partial one is continued with a range request when it answers one,
+ * and started over otherwise.
  */
 export class NativeMoveFiles implements MoveFilesPort {
   readonly #root: string;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #stallMilliseconds: number;
 
   constructor(options: {
     readonly dataDirectory: string;
     readonly fetch?: typeof globalThis.fetch;
+    readonly stallMilliseconds?: number;
   }) {
     this.#root = path.resolve(options.dataDirectory);
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.#stallMilliseconds = options.stallMilliseconds ?? stallMilliseconds;
   }
 
   async readRecord(): Promise<MoveRecord | null> {
@@ -69,7 +78,7 @@ export class NativeMoveFiles implements MoveFilesPort {
 
   async download(
     transferId: string,
-    url: string,
+    source: { readonly url: string; readonly downloadToken: string },
     sizeBytes: number,
     signal: AbortSignal,
   ): Promise<void> {
@@ -81,33 +90,58 @@ export class NativeMoveFiles implements MoveFilesPort {
       await truncate(file, 0);
       have = 0;
     }
-    const response = await this.#fetch(url, {
-      headers: have > 0 ? { range: `bytes=${have}-` } : {},
-      redirect: "error",
-      signal,
-    });
-    const resumed =
-      have > 0 &&
-      response.status === 206 &&
-      response.headers.get("content-range")?.startsWith(`bytes ${have}-`) === true;
-    if (!response.ok || !response.body) {
-      await response.body?.cancel();
-      throw new Error(`Downloading Opensteer failed (HTTP ${response.status}).`);
+    const stalled = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arrived = () => {
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => stalled.abort(new Error("The download stopped arriving.")),
+        this.#stallMilliseconds,
+      );
+      timer.unref?.();
+    };
+    const either = AbortSignal.any([signal, stalled.signal]);
+    try {
+      arrived();
+      const response = await this.#fetch(source.url, {
+        headers: {
+          authorization: `Bearer ${source.downloadToken}`,
+          ...(have > 0 ? { range: `bytes=${have}-` } : {}),
+        },
+        redirect: "error",
+        signal: either,
+      });
+      if (!response.ok || !response.body) {
+        await response.body?.cancel();
+        throw new Error(`Downloading Opensteer failed (HTTP ${response.status}).`);
+      }
+      // A part that starts anywhere but where the file ends fits nowhere in it; a 200 is the
+      // whole archive, written from its start.
+      const partial = response.status === 206;
+      if (partial && response.headers.get("content-range")?.startsWith(`bytes ${have}-`) !== true) {
+        await response.body.cancel();
+        throw new Error("The download didn't continue where it stopped.");
+      }
+      const resumed = partial && have > 0;
+      if (!resumed) have = 0;
+      const output = createWriteStream(file, { flags: resumed ? "a" : "w", mode: 0o600 });
+      let written = have;
+      const counted = Readable.fromWeb(response.body as WebReadableStream<Uint8Array>).map(
+        (chunk: Uint8Array) => {
+          arrived();
+          written += chunk.byteLength;
+          if (written > sizeBytes)
+            throw new Error("The download is larger than Opensteer's archive.");
+          return chunk;
+        },
+      );
+      await pipeline(counted, output, { signal: either });
+      await setPrivateFileMode(file);
+      if (written !== sizeBytes)
+        throw new Error("The download ended before all of Opensteer arrived.");
+    } finally {
+      clearTimeout(timer);
     }
-    if (!resumed) have = 0;
-    const output = createWriteStream(file, { flags: resumed ? "a" : "w", mode: 0o600 });
-    let written = have;
-    const counted = Readable.fromWeb(response.body as WebReadableStream<Uint8Array>).map(
-      (chunk: Uint8Array) => {
-        written += chunk.byteLength;
-        if (written > sizeBytes) throw new Error("The download is larger than Opensteer's backup.");
-        return chunk;
-      },
-    );
-    await pipeline(counted, output, { signal });
-    await setPrivateFileMode(file);
-    if (written !== sizeBytes)
-      throw new Error("The download ended before all of Opensteer arrived.");
   }
 
   async removeAttempt(transferId: string): Promise<void> {

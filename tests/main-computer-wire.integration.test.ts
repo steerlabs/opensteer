@@ -1,6 +1,10 @@
 import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectLifecycleService } from "../apps/control-plane/src/account/connect-lifecycle.js";
 import { MemoryConnectProvider } from "../apps/control-plane/src/account/memory-connect-provider.test-support.js";
 import {
@@ -20,10 +24,7 @@ import type { StripeBilling } from "../apps/control-plane/src/cloud-computers/st
 import { createControlPlaneDatabase } from "../apps/control-plane/src/database/database.js";
 import { migrateControlPlaneToLatest } from "../apps/control-plane/src/database/migrations.js";
 import { ControlPlaneStore } from "../apps/control-plane/src/database/store.js";
-import { MemoryBackupStorage } from "../apps/control-plane/src/main-computer/backup-storage.js";
-import { DeploymentBackupService } from "../apps/control-plane/src/main-computer/backups.js";
 import { cloudComputerTransfers } from "../apps/control-plane/src/main-computer/cloud-computer-transfers.js";
-import { LocalBackupKeyring } from "../apps/control-plane/src/main-computer/keyring.js";
 import {
   MainComputerLeaseStore,
   hostLeaseAccountMilliseconds,
@@ -31,42 +32,51 @@ import {
 import {
   bearer,
   insertMacDeployment,
+  publishConnectRoute,
   resetDatabase,
+  type TestHost,
 } from "../apps/control-plane/src/main-computer/main-computer.test-support.js";
 import {
   DeploymentTransferService,
   leaseTransfer,
-  transferProtectedBackups,
 } from "../apps/control-plane/src/main-computer/transfers.js";
 import { createControlPlaneServer } from "../apps/control-plane/src/server/server.js";
 import {
   signHostDiscovery,
   signMainComputerTransferProof,
 } from "../apps/host/src/identity/host-keys.js";
-import { BackupScheduler, writeBackup } from "../apps/host/src/main-computer/backups.js";
 import { MainComputerLeaseKeeper } from "../apps/host/src/main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../apps/host/src/main-computer/main-computer-account-client.js";
-import { MainComputerChange } from "../apps/host/src/main-computer/main-computer-change.js";
+import {
+  MainComputerChange,
+  type MainComputerChangePorts,
+} from "../apps/host/src/main-computer/main-computer-change.js";
 import {
   ManualLeaseClock,
   MemoryMainComputerState,
 } from "../apps/host/src/main-computer/main-computer.test-support.js";
 import { MainComputerSeal } from "../apps/host/src/main-computer/seal.js";
 import {
+  registerTransferArchiveDownload,
+  removeTransferArchive,
+  servedTransferArchive,
+  transferArchiveFile,
+  writeTransferArchive,
+} from "../apps/host/src/main-computer/transfer-archive.js";
+import {
   AccountDeploymentAbandonResponseSchema,
-  AccountDeploymentRestoreResponseSchema,
   CloudComputerIdSchema,
   CloudComputerTransferClaimResponseSchema,
   ControlPlaneAccountIdSchema,
   TransferCancelResponseSchema,
   TransferClaimSchema,
   accountDeploymentAbandonPath,
-  accountDeploymentRestorePath,
   accountTransferClaimPath,
   accountTransferPath,
   cloudComputerTransferClaimPath,
   hostLeaseClockMarginMilliseconds,
   hostLeaseLifetimeMilliseconds,
+  transferArchiveDownloadPath,
   type TransferClaim,
   type TransferView,
 } from "../packages/control-plane-protocol/src/index.js";
@@ -145,9 +155,10 @@ const unusedStripe: StripeBilling = {
 
 /**
  * Drives the real Account Fastify server and PostgreSQL database with the Host's real
- * `MainComputerAccountClient`, `MainComputerLeaseKeeper`, `writeBackup`, `MainComputerChange`,
- * `signHostDiscovery`, and `signMainComputerTransferProof`, proving both sides agree on every
- * wire shape.
+ * `MainComputerAccountClient`, `MainComputerLeaseKeeper`, `MainComputerChange`, the archive writer
+ * and download route of `transfer-archive.ts`, `signHostDiscovery`, and
+ * `signMainComputerTransferProof`, proving both sides agree on every wire shape and that a target
+ * fetches and opens the archive exactly as the Account's claim describes it.
  */
 integration("main computer wire agreement: real Host client against real Account", () => {
   const database = createControlPlaneDatabase({
@@ -156,22 +167,13 @@ integration("main computer wire agreement: real Host client against real Account
   });
   let clock = new ManualLeaseClock(Date.now());
   const now = () => new Date(clock.wall());
-  const storage = new MemoryBackupStorage();
   const provider = new MemoryConnectProvider();
   const cipher = new CloudComputerSecretCipher(cloudCipherKey);
   const connectLifecycle = new ConnectLifecycleService(database, provider, {
     managedConnectDomain: "connect.wire.test.invalid",
   });
-  const backups = new DeploymentBackupService(database, {
-    keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
-    storage,
-    prefix: "deployment-backups",
-    now,
-    protectedBackups: transferProtectedBackups,
-  });
   const afterFlip = vi.fn();
   const transfers = new DeploymentTransferService(database, {
-    backups,
     operationKey: randomBytes(32).toString("base64url"),
     issuer: publicOrigin,
     now,
@@ -187,7 +189,6 @@ integration("main computer wire agreement: real Host client against real Account
     cipher,
     stripe: unusedStripe,
     now,
-    transfersAvailable: true,
   });
   const auth = createControlPlaneAuth(database, {
     publicOrigin,
@@ -195,9 +196,11 @@ integration("main computer wire agreement: real Host client against real Account
     googleClientId: "google-client-id",
     googleClientSecret: "google-client-secret",
   });
-  const kickBackupSweep = vi.fn();
   let app: Awaited<ReturnType<typeof createControlPlaneServer>>;
   let listener: URL;
+  /** Each source Host's own server and data folder, gone after its test. */
+  const sourceServers: FastifyInstance[] = [];
+  const dataDirectories: string[] = [];
 
   beforeAll(async () => {
     await migrateControlPlaneToLatest(database);
@@ -207,9 +210,7 @@ integration("main computer wire agreement: real Host client against real Account
       connectLifecycle,
       mainComputer: {
         lease,
-        backups,
         transfers,
-        kickBackupSweep,
       },
       cloudComputers: {
         store: cloudComputers,
@@ -225,10 +226,7 @@ integration("main computer wire agreement: real Host client against real Account
 
   beforeEach(async () => {
     clock = new ManualLeaseClock(Date.now());
-    storage.objects.clear();
-    storage.uploads.clear();
     provider.calls.length = 0;
-    kickBackupSweep.mockClear();
     afterFlip.mockClear();
     // Other files share this database and leave Cloud Computers behind, with rows that point at them.
     await resetManagedCloudTables(database);
@@ -236,32 +234,16 @@ integration("main computer wire agreement: real Host client against real Account
     await database.deleteFrom("oauthClients").execute();
   });
 
+  afterEach(async () => {
+    for (const server of sourceServers.splice(0)) await server.close();
+    for (const directory of dataDirectories.splice(0))
+      await rm(directory, { recursive: true, force: true });
+  });
+
   afterAll(async () => {
     await app?.close();
     await database.destroy();
   });
-
-  /** Intercepts only the faked object-storage origin; every Account request hits the real server. */
-  const wireFetch: typeof globalThis.fetch = async (input, init) => {
-    const url =
-      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    if (new URL(url).hostname === "storage.test.invalid") {
-      const method = (init?.method ?? "GET").toUpperCase();
-      if (method === "PUT") {
-        const body = init?.body;
-        const bytes =
-          body instanceof Uint8Array
-            ? Buffer.from(body)
-            : typeof body === "string"
-              ? Buffer.from(body)
-              : Buffer.alloc(0);
-        const etag = storage.put(url, bytes);
-        return new Response(null, { status: 200, headers: { etag } });
-      }
-      throw new Error(`Unexpected fake storage method ${method}`);
-    }
-    return globalThis.fetch(input, init);
-  };
 
   async function http(input: {
     readonly method: string;
@@ -316,7 +298,6 @@ integration("main computer wire agreement: real Host client against real Account
         return credential ? { issuer: listener.origin, hostCredential: credential } : null;
       },
       accountIssuer: async () => listener.origin,
-      fetch: wireFetch,
     });
   }
 
@@ -361,19 +342,166 @@ integration("main computer wire agreement: real Host client against real Account
     };
   }
 
-  async function unsealDownloadedArchive(claim: TransferClaim): Promise<Buffer> {
-    const sealed = storage.get(claim.archive.url);
-    expect(sealed).toBeDefined();
+  /**
+   * A source Host as the runtime wires it: its Change writes the move's archive with the real
+   * writer into its own data folder, and its own server answers the real download route from its
+   * main computer's row. The Deployment's Connect route points at that server, so the claim's url
+   * reaches it.
+   */
+  async function makeSourceHost(input: {
+    readonly host: TestHost;
+    readonly credential: string;
+    readonly name: string;
+    readonly payload: Buffer;
+    readonly resolveTarget: MainComputerChangePorts["resolveTarget"];
+    readonly onTransfer?: (transfer: TransferView | null) => void;
+  }) {
+    const { host } = input;
+    const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-wire-source-"));
+    dataDirectories.push(dataDirectory);
+    const state = new MemoryMainComputerState();
+    state.name = input.name;
+    const server = Fastify();
+    sourceServers.push(server);
+    registerTransferArchiveDownload(server, async (transferId) =>
+      servedTransferArchive(await state.read(), dataDirectory, transferId),
+    );
+    const origin = new URL(await server.listen({ host: "127.0.0.1", port: 0 })).origin;
+    await publishConnectRoute(database, host.deploymentId, origin);
+    const client = makeHostClient(() => input.credential);
+    const seal = new MainComputerSeal({
+      state,
+      inFlight: async () => ({
+        runs: [],
+        runningOccurrences: 0,
+        dispatchedCommands: 0,
+        openOperations: 0,
+        activeDeliveries: 0,
+      }),
+      stopRun: async () => undefined,
+      settle: async () => undefined,
+      wakeWork: () => undefined,
+      now: () => clock.wall(),
+    });
+    let change: MainComputerChange;
+    const keeper = new MainComputerLeaseKeeper({
+      state,
+      account: client,
+      clock,
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      kind: "mac",
+      fallbackName: () => "source.local",
+      linked: async () => true,
+      onSuperseded: () => change.close(),
+      onTransfer: (transfer, sentAt) => {
+        input.onTransfer?.(transfer);
+        change.onTransfer(transfer, sentAt);
+      },
+      bootTimeoutMs: 5_000,
+    });
+    change = new MainComputerChange({
+      state,
+      account: client,
+      seal,
+      archive: {
+        write: (write) =>
+          writeTransferArchive({
+            ...write,
+            dataDirectory,
+            deploymentId: host.deploymentId,
+            exportArchive: makeExporter({
+              deploymentId: host.deploymentId,
+              hostInstanceId: host.hostInstanceId,
+              epoch: 1,
+              payload: input.payload,
+            }),
+          }),
+        remove: (transferId) => removeTransferArchive(dataDirectory, transferId),
+      },
+      deploymentId: host.deploymentId,
+      hostInstanceId: host.hostInstanceId,
+      resolveTarget: input.resolveTarget,
+      renewLease: () => keeper.renewNow(),
+      now: () => clock.wall(),
+      retryBaseMs: 50,
+    });
+    return {
+      state,
+      client,
+      keeper,
+      change,
+      origin,
+      dataDirectory,
+      /** The move as the source recorded it: what it told the Account, and its archive's file. */
+      recorded() {
+        const recorded = state.row!.change as {
+          readonly step: string;
+          readonly transferId: string;
+          readonly dataKey: string;
+          readonly downloadToken: string;
+          readonly sizeBytes: number;
+        };
+        return { ...recorded, file: transferArchiveFile(dataDirectory, recorded.transferId) };
+      },
+      close() {
+        change.close();
+        keeper.close();
+      },
+    };
+  }
+
+  /**
+   * Fetches the sealed archive the way the target does: from the claim's url with its download
+   * token, the second half again with `Range` as a dropped download resumes.
+   */
+  async function downloadClaimedArchive(claim: TransferClaim): Promise<Buffer> {
+    const authorization = `Bearer ${claim.archive.downloadToken}`;
+    const whole = await fetch(claim.archive.url, { headers: { authorization } });
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("accept-ranges")).toBe("bytes");
+    expect(whole.headers.get("cache-control")).toBe("no-store");
+    const bytes = Buffer.from(await whole.arrayBuffer());
+    expect(bytes.byteLength).toBe(claim.archive.sizeBytes);
+    const resumeAt = Math.floor(bytes.byteLength / 2);
+    const rest = await fetch(claim.archive.url, {
+      headers: { authorization, range: `bytes=${resumeAt}-` },
+    });
+    expect(rest.status).toBe(206);
+    expect(rest.headers.get("content-range")).toBe(
+      `bytes ${resumeAt}-${bytes.byteLength - 1}/${bytes.byteLength}`,
+    );
+    const resumed = Buffer.concat([
+      bytes.subarray(0, resumeAt),
+      Buffer.from(await rest.arrayBuffer()),
+    ]);
+    expect(resumed).toEqual(bytes);
+    return resumed;
+  }
+
+  /** Opens a sealed archive with the claim's key, as adoption does; returns the plaintext. */
+  async function openClaimedArchive(claim: TransferClaim, sealed: Buffer): Promise<Buffer> {
     const key = Buffer.from(claim.archive.dataKey, "base64");
     const chunks: Buffer[] = [];
-    const opener = openArchive(key);
+    let header: { readonly archiveId: string; readonly deploymentId: string } | undefined;
+    const opener = openArchive(key, { onHeader: (read) => (header = read) });
     await new Promise<void>((resolve, reject) => {
       opener.on("data", (chunk: Buffer) => chunks.push(chunk));
       opener.once("error", reject);
       opener.once("end", resolve);
-      Readable.from([sealed!]).pipe(opener);
+      Readable.from([sealed]).pipe(opener);
+    });
+    expect(header).toMatchObject({
+      archiveId: claim.archive.manifest.archiveId,
+      deploymentId: claim.deploymentId,
     });
     return Buffer.concat(chunks);
+  }
+
+  async function fetchArchive(url: string, authorization?: string) {
+    const response = await fetch(url, authorization ? { headers: { authorization } } : {});
+    await response.arrayBuffer();
+    return response.status;
   }
 
   function makeTargetHost(input: {
@@ -602,155 +730,65 @@ integration("main computer wire agreement: real Host client against real Account
     }
   });
 
-  it("runs a real backup begin/parts/complete (listed as lastBackupAt) and abort", async () => {
+  it("refuses a move begun by a Host that would keep its archive with the Account", async () => {
     const owner = await createSessionAccount();
     const { host, credential } = await insertMacDeployment(database, owner.id);
     const client = makeHostClient(() => credential);
-
-    const payload = Buffer.from("opensteer-wire-backup-archive-bytes");
-    const archiveId = `arc_${crypto.randomUUID()}`;
-    const written = await writeBackup({
-      account: client,
+    const target = { kind: "device" as const, deviceId: "dev_new_mac", name: "New Mac" };
+    // An older Host's begin carries no `archive`: it would seal, then have nowhere to put it.
+    await expect(
+      client.beginTransfer({
+        deploymentId: host.deploymentId,
+        hostInstanceId: host.hostInstanceId,
+        epoch: 1,
+        target,
+      }),
+    ).rejects.toMatchObject({ status: 409, refusal: "main-computer-update-needed" });
+    expect(await store.listDeployments(owner.id)).toEqual([
+      expect.objectContaining({ id: host.deploymentId, transfer: null }),
+    ]);
+    // The same begin from a Host that keeps the archive on its own disk opens the move, once
+    // other computers can reach it.
+    await publishConnectRoute(database, host.deploymentId);
+    const begun = await client.beginTransfer({
       deploymentId: host.deploymentId,
       hostInstanceId: host.hostInstanceId,
       epoch: 1,
-      archiveId,
-      quiesced: false,
-      exportArchive: makeExporter({
-        deploymentId: host.deploymentId,
-        hostInstanceId: host.hostInstanceId,
-        epoch: 1,
-        payload,
-      }),
+      target,
+      archive: "source",
     });
-    expect(written.sizeBytes).toBeGreaterThan(payload.byteLength);
-    expect(await store.listDeployments(owner.id)).toEqual([
-      expect.objectContaining({
-        id: host.deploymentId,
-        lastBackupAt: written.completedAt.toISOString(),
-      }),
-    ]);
-
-    // Abort an in-progress backup when the export fails mid-flight: DELETE /v1/host/backups/:id.
-    const abortArchiveId = `arc_${crypto.randomUUID()}`;
-    await expect(
-      writeBackup({
-        account: client,
-        deploymentId: host.deploymentId,
-        hostInstanceId: host.hostInstanceId,
-        epoch: 1,
-        archiveId: abortArchiveId,
-        quiesced: false,
-        exportArchive: async () => {
-          throw new Error("export failed mid-stream");
-        },
-      }),
-    ).rejects.toThrow("export failed mid-stream");
-
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("archiveId", "=", abortArchiveId)
-        .execute(),
-    ).toEqual([]);
-    await backups.sweep();
-    expect(storage.uploads.size).toBe(0);
+    expect(begun.state).toBe("preparing");
   });
 
-  it("completes a full Change from a Mac to another Mac device, flips the epoch, and supersedes the source", async () => {
+  it("moves from a Mac to another Mac: the target fetches the source's archive, opens it, completes, and supersedes the source", async () => {
     const owner = await createSessionAccount();
     const { host: sourceHost, credential: sourceCredential } = await insertMacDeployment(
       database,
       owner.id,
     );
-    const sourceState = new MemoryMainComputerState();
-    sourceState.name = "Old Mac";
-    const sourceClient = makeHostClient(() => sourceCredential);
     const payload = Buffer.from("quiesced-home-state-for-change");
-    const backupScheduler = new BackupScheduler({
-      state: sourceState,
-      now: () => clock.wall(),
-      write: async ({ quiesced, onProgress, signal }) => {
-        // Advance clock by 1s so backup.createdAt >= transfer.createdAt even under strict clocks.
-        clock.advance(1_000);
-        return writeBackup({
-          account: sourceClient,
-          deploymentId: sourceHost.deploymentId,
-          hostInstanceId: sourceHost.hostInstanceId,
-          epoch: 1,
-          archiveId: `arc_${crypto.randomUUID()}`,
-          quiesced,
-          exportArchive: makeExporter({
-            deploymentId: sourceHost.deploymentId,
-            hostInstanceId: sourceHost.hostInstanceId,
-            epoch: 1,
-            payload,
-          }),
-          ...(onProgress ? { onProgress } : {}),
-          ...(signal ? { signal } : {}),
-        });
-      },
-    });
-    const seal = new MainComputerSeal({
-      state: sourceState,
-      inFlight: async () => ({
-        runs: [],
-        runningOccurrences: 0,
-        dispatchedCommands: 0,
-        openOperations: 0,
-        activeDeliveries: 0,
-      }),
-      stopRun: async () => undefined,
-      settle: async () => undefined,
-      wakeWork: () => undefined,
-      now: () => clock.wall(),
-    });
-    let sourceChange: MainComputerChange;
-    const sourceKeeper = new MainComputerLeaseKeeper({
-      state: sourceState,
-      account: sourceClient,
-      clock,
-      deploymentId: sourceHost.deploymentId,
-      hostInstanceId: sourceHost.hostInstanceId,
-      kind: "mac",
-      fallbackName: () => "old-mac.local",
-      linked: async () => true,
-      onSuperseded: () => {
-        sourceChange.close();
-        backupScheduler.close();
-      },
-      onTransfer: (transfer, sentAt) => sourceChange.onTransfer(transfer, sentAt),
-      bootTimeoutMs: 5_000,
-    });
-    sourceChange = new MainComputerChange({
-      state: sourceState,
-      account: sourceClient,
-      seal,
-      backups: backupScheduler,
-      deploymentId: sourceHost.deploymentId,
-      hostInstanceId: sourceHost.hostInstanceId,
+    const source = await makeSourceHost({
+      host: sourceHost,
+      credential: sourceCredential,
+      name: "Old Mac",
+      payload,
       resolveTarget: async (target) => {
         if (target.kind !== "device") throw new Error("expected device target");
         return { kind: "device", deviceId: target.deviceId, name: "New Mac" };
       },
-      renewLease: () => sourceKeeper.renewNow(),
-      now: () => clock.wall(),
-      retryBaseMs: 50,
     });
 
     let target: ReturnType<typeof makeTargetHost> | undefined;
     try {
-      await sourceKeeper.start();
-      await sourceChange.start({ kind: "device", deviceId: "dev_new_mac" as DeviceId });
-      await sourceChange.idle();
+      await source.keeper.start();
+      await source.change.start({ kind: "device", deviceId: "dev_new_mac" as DeviceId });
+      await source.change.idle();
 
-      const storedChange = sourceState.row?.change as {
-        readonly step: string;
-        readonly transferId: string;
-      };
-      expect(storedChange.step).toBe("waiting");
-      expect(sourceState.row?.sealedTransferId).toBe(storedChange.transferId);
+      const recorded = source.recorded();
+      expect(recorded.step).toBe("waiting");
+      expect(source.state.row?.sealedTransferId).toBe(recorded.transferId);
+      // The sealed archive rests on the source, in its private file, and nowhere else.
+      expect((await stat(recorded.file)).size).toBe(recorded.sizeBytes);
 
       // Account directory shows the ready transfer.
       const listedBefore = await store.listDeployments(owner.id);
@@ -759,7 +797,7 @@ integration("main computer wire agreement: real Host client against real Account
           id: sourceHost.deploymentId,
           epoch: 1,
           transfer: {
-            transferId: storedChange.transferId,
+            transferId: recorded.transferId,
             kind: "change",
             state: "ready",
             target: { kind: "device", deviceId: "dev_new_mac", name: "New Mac" },
@@ -770,18 +808,41 @@ integration("main computer wire agreement: real Host client against real Account
       // Target app claims the ready transfer via POST /v1/account/transfers/:id/claim.
       const claimRes = await http({
         method: "POST",
-        url: accountTransferClaimPath(storedChange.transferId),
+        url: accountTransferClaimPath(recorded.transferId),
         headers: owner.headers,
         payload: {
           claimantKey: randomBytes(32).toString("base64url"),
           deviceId: "dev_new_mac",
+          archive: "source",
         },
       });
       expect(claimRes.statusCode).toBe(200);
       const claim = TransferClaimSchema.parse(claimRes.json());
       expect(claim.deploymentId).toBe(sourceHost.deploymentId);
       expect(claim.fromEpoch).toBe(1);
-      expect(await unsealDownloadedArchive(claim)).toEqual(payload);
+      // The claim carries exactly what the source made and serves.
+      expect(claim.archive).toMatchObject({
+        sizeBytes: recorded.sizeBytes,
+        dataKey: recorded.dataKey,
+        downloadToken: recorded.downloadToken,
+        url: `${source.origin}${transferArchiveDownloadPath(recorded.transferId)}`,
+      });
+
+      // Only the claim's token fetches it.
+      expect(await fetchArchive(claim.archive.url)).toBe(404);
+      expect(await fetchArchive(claim.archive.url, "Bearer otd_wrong")).toBe(404);
+      expect(
+        await fetchArchive(
+          claim.archive.url,
+          `Bearer otd_${randomBytes(32).toString("base64url")}`,
+        ),
+      ).toBe(404);
+      expect(await fetchArchive(claim.archive.url, `Basic ${claim.archive.downloadToken}`)).toBe(
+        404,
+      );
+
+      const sealed = await downloadClaimedArchive(claim);
+      expect(await openClaimedArchive(claim, sealed)).toEqual(payload);
 
       // Target Host boots with the pending completion token and completes via real proof + discovery.
       target = makeTargetHost({
@@ -806,19 +867,23 @@ integration("main computer wire agreement: real Host client against real Account
       expect(mainComputerStanding(await target.state.read(), now())).toBe("ok");
 
       // Source's next lease renewal learns it is superseded at epoch 2.
-      await sourceKeeper.renewNow();
-      expect(sourceKeeper.superseded).toBe(true);
-      expect(sourceState.row?.supersededEpoch).toBe(2);
-      expect(mainComputerStanding(await sourceState.read(), now())).toBe("moved");
+      await source.keeper.renewNow();
+      expect(source.keeper.superseded).toBe(true);
+      expect(source.state.row?.supersededEpoch).toBe(2);
+      expect(mainComputerStanding(await source.state.read(), now())).toBe("moved");
+      // A moved source serves its archive to nobody.
+      expect(await fetchArchive(claim.archive.url, `Bearer ${claim.archive.downloadToken}`)).toBe(
+        404,
+      );
 
       // Source's old credential no longer works anywhere else.
       await expect(
-        sourceClient.beginBackup({
+        source.client.beginTransfer({
           deploymentId: sourceHost.deploymentId,
           hostInstanceId: sourceHost.hostInstanceId,
           epoch: 1,
-          archiveId: `arc_${crypto.randomUUID()}`,
-          quiesced: false,
+          target: { kind: "device", deviceId: "dev_new_mac", name: "New Mac" },
+          archive: "source",
         }),
       ).rejects.toMatchObject({ status: 401 });
       await expect(
@@ -826,86 +891,28 @@ integration("main computer wire agreement: real Host client against real Account
       ).rejects.toMatchObject({ code: "unauthorized" });
     } finally {
       target?.keeper.close();
-      sourceChange.close();
-      backupScheduler.close();
-      sourceKeeper.close();
+      source.close();
     }
   });
 
-  it("propagates cancelled Changes (by source and by owner) cleanly to both sides", async () => {
+  it("propagates cancelled Changes (by source and by owner) cleanly to both sides, and the archive goes with them", async () => {
     const owner = await createSessionAccount();
     const { host, credential } = await insertMacDeployment(database, owner.id);
-    const state = new MemoryMainComputerState();
-    state.name = "Source Mac";
-    const client = makeHostClient(() => credential);
-    const backupScheduler = new BackupScheduler({
-      state,
-      now: () => clock.wall(),
-      write: async ({ quiesced, signal }) => {
-        clock.advance(1_000);
-        return writeBackup({
-          account: client,
-          deploymentId: host.deploymentId,
-          hostInstanceId: host.hostInstanceId,
-          epoch: 1,
-          archiveId: `arc_${crypto.randomUUID()}`,
-          quiesced,
-          exportArchive: makeExporter({
-            deploymentId: host.deploymentId,
-            hostInstanceId: host.hostInstanceId,
-            epoch: 1,
-            payload: Buffer.from("cancel-test-archive"),
-          }),
-          ...(signal ? { signal } : {}),
-        });
-      },
-    });
-    const seal = new MainComputerSeal({
-      state,
-      inFlight: async () => ({
-        runs: [],
-        runningOccurrences: 0,
-        dispatchedCommands: 0,
-        openOperations: 0,
-        activeDeliveries: 0,
-      }),
-      stopRun: async () => undefined,
-      settle: async () => undefined,
-      wakeWork: () => undefined,
-      now: () => clock.wall(),
-    });
     const observedTransfers: (TransferView | null)[] = [];
-    let change: MainComputerChange;
-    const keeper = new MainComputerLeaseKeeper({
-      state,
-      account: client,
-      clock,
-      deploymentId: host.deploymentId,
-      hostInstanceId: host.hostInstanceId,
-      kind: "mac",
-      fallbackName: () => "source.local",
-      linked: async () => true,
-      onTransfer: (transfer, sentAt) => {
-        observedTransfers.push(transfer);
-        change.onTransfer(transfer, sentAt);
-      },
-      bootTimeoutMs: 5_000,
-    });
-    change = new MainComputerChange({
-      state,
-      account: client,
-      seal,
-      backups: backupScheduler,
-      deploymentId: host.deploymentId,
-      hostInstanceId: host.hostInstanceId,
+    const source = await makeSourceHost({
+      host,
+      credential,
+      name: "Source Mac",
+      payload: Buffer.from("cancel-test-archive"),
       resolveTarget: async (target) => {
         if (target.kind !== "device") throw new Error("expected device target");
         return { kind: "device", deviceId: target.deviceId, name: "Other Mac" };
       },
-      renewLease: () => keeper.renewNow(),
-      now: () => clock.wall(),
-      retryBaseMs: 50,
+      onTransfer: (transfer) => observedTransfers.push(transfer),
     });
+    const { state, keeper, change } = source;
+    const archiveUrl = (transferId: string) =>
+      `${source.origin}${transferArchiveDownloadPath(transferId)}`;
 
     try {
       await keeper.start();
@@ -913,8 +920,11 @@ integration("main computer wire agreement: real Host client against real Account
       // 1) Source cancels its own ready Change.
       await change.start({ kind: "device", deviceId: "dev_other" as DeviceId });
       await change.idle();
-      const firstId = (state.row!.change as { readonly transferId: string }).transferId;
-      expect(state.row?.sealedTransferId).toBe(firstId);
+      const first = source.recorded();
+      expect(state.row?.sealedTransferId).toBe(first.transferId);
+      expect(
+        await fetchArchive(archiveUrl(first.transferId), `Bearer ${first.downloadToken}`),
+      ).toBe(200);
 
       await change.cancel();
       await change.idle();
@@ -924,141 +934,63 @@ integration("main computer wire agreement: real Host client against real Account
       expect(await store.listDeployments(owner.id)).toEqual([
         expect.objectContaining({ id: host.deploymentId, transfer: null }),
       ]);
+      await expect(stat(first.file)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(
+        await fetchArchive(archiveUrl(first.transferId), `Bearer ${first.downloadToken}`),
+      ).toBe(404);
 
       // 2) Owner cancels a second ready Change; Source learns on its next lease renewal and unseals.
       clock.advance(5_000);
       await change.start({ kind: "device", deviceId: "dev_other" as DeviceId });
       await change.idle();
-      const secondId = (state.row!.change as { readonly transferId: string }).transferId;
-      expect(secondId).not.toBe(firstId);
-      expect(state.row?.sealedTransferId).toBe(secondId);
+      const second = source.recorded();
+      expect(second.transferId).not.toBe(first.transferId);
+      expect(second.downloadToken).not.toBe(first.downloadToken);
+      expect(state.row?.sealedTransferId).toBe(second.transferId);
+      expect(
+        await fetchArchive(archiveUrl(second.transferId), `Bearer ${second.downloadToken}`),
+      ).toBe(200);
 
       const cancelled = await http({
         method: "DELETE",
-        url: accountTransferPath(secondId),
+        url: accountTransferPath(second.transferId),
         headers: owner.headers,
       });
       expect(cancelled.statusCode).toBe(200);
       expect(TransferCancelResponseSchema.parse(cancelled.json())).toEqual({
-        transferId: secondId,
+        transferId: second.transferId,
         state: "cancelled",
       });
+      // The cancelled transfer can no longer be claimed, so nobody learns its key or token.
+      const lateClaim = await http({
+        method: "POST",
+        url: accountTransferClaimPath(second.transferId),
+        headers: owner.headers,
+        payload: {
+          claimantKey: randomBytes(32).toString("base64url"),
+          deviceId: "dev_other",
+          archive: "source",
+        },
+      });
+      expect(lateClaim.statusCode).toBe(409);
 
       clock.advance(5_000);
       await keeper.renewNow();
       await change.idle();
       expect(observedTransfers.at(-1)).toMatchObject({
-        transferId: secondId,
+        transferId: second.transferId,
         kind: "change",
         state: "cancelled",
       });
       expect(state.row?.change).toBeNull();
       expect(state.row?.sealedTransferId).toBeNull();
       expect(mainComputerStanding(await state.read(), now())).toBe("ok");
+      await expect(stat(second.file)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(
+        await fetchArchive(archiveUrl(second.transferId), `Bearer ${second.downloadToken}`),
+      ).toBe(404);
     } finally {
-      change.close();
-      backupScheduler.close();
-      keeper.close();
-    }
-  });
-
-  it("handles Restore (lease-active refusal, open after lapse, claim, complete, old Host superseded)", async () => {
-    const owner = await createSessionAccount();
-    const { host: oldHost, credential: oldCredential } = await insertMacDeployment(
-      database,
-      owner.id,
-    );
-    const oldState = new MemoryMainComputerState();
-    oldState.name = "Lost Mac";
-    const oldClient = makeHostClient(() => oldCredential);
-    const oldKeeper = new MainComputerLeaseKeeper({
-      state: oldState,
-      account: oldClient,
-      clock,
-      deploymentId: oldHost.deploymentId,
-      hostInstanceId: oldHost.hostInstanceId,
-      kind: "mac",
-      fallbackName: () => "lost.local",
-      linked: async () => true,
-      bootTimeoutMs: 5_000,
-    });
-    let restored: ReturnType<typeof makeTargetHost> | undefined;
-    try {
-      await oldKeeper.start();
-      const payload = Buffer.from("backup-bytes-for-restore");
-      await writeBackup({
-        account: oldClient,
-        deploymentId: oldHost.deploymentId,
-        hostInstanceId: oldHost.hostInstanceId,
-        epoch: 1,
-        archiveId: `arc_${crypto.randomUUID()}`,
-        quiesced: false,
-        exportArchive: makeExporter({
-          deploymentId: oldHost.deploymentId,
-          hostInstanceId: oldHost.hostInstanceId,
-          epoch: 1,
-          payload,
-        }),
-      });
-
-      // While lease is active, restore answers lease-active.
-      const activeRes = await http({
-        method: "POST",
-        url: accountDeploymentRestorePath(oldHost.deploymentId),
-        headers: owner.headers,
-      });
-      expect(activeRes.statusCode).toBe(200);
-      const activeBody = AccountDeploymentRestoreResponseSchema.parse(activeRes.json());
-      expect(activeBody.status).toBe("lease-active");
-
-      // Advance past Account's lease lifetime + clock margin so the lease lapses.
-      clock.advance(hostLeaseAccountMilliseconds + 1_000);
-      const openRes = await http({
-        method: "POST",
-        url: accountDeploymentRestorePath(oldHost.deploymentId),
-        headers: owner.headers,
-      });
-      expect(openRes.statusCode).toBe(200);
-      const opened = AccountDeploymentRestoreResponseSchema.parse(openRes.json());
-      expect(opened.status).toBe("opened");
-      if (opened.status !== "opened") throw new Error("expected opened restore");
-
-      // While restore is open, returning old Host gets 409 and does not permanently stop yet.
-      await oldKeeper.renewNow();
-      expect(oldKeeper.superseded).toBe(false);
-
-      // Claim and complete the restore on the new Mac.
-      const claimRes = await http({
-        method: "POST",
-        url: accountTransferClaimPath(opened.transfer.transferId),
-        headers: owner.headers,
-        payload: { claimantKey: randomBytes(32).toString("base64url") },
-      });
-      expect(claimRes.statusCode).toBe(200);
-      const claim = TransferClaimSchema.parse(claimRes.json());
-      expect(await unsealDownloadedArchive(claim)).toEqual(payload);
-
-      restored = makeTargetHost({
-        deploymentId: oldHost.deploymentId,
-        claim,
-        canonicalOrigin: "http://127.0.0.1:4312",
-        kind: "mac",
-        name: "Restored Mac",
-      });
-      await restored.state.ensure();
-      restored.state.row!.pendingCompletionTransferId = claim.transferId;
-      restored.state.row!.pendingCompletionToken = claim.completionToken;
-      await restored.keeper.start();
-      expect(mainComputerStanding(await restored.state.read(), now())).toBe("ok");
-
-      // Returning old Host now learns it was superseded at epoch 2.
-      await oldKeeper.renewNow();
-      expect(oldKeeper.superseded).toBe(true);
-      expect(oldState.row?.supersededEpoch).toBe(2);
-      expect(mainComputerStanding(await oldState.read(), now())).toBe("moved");
-    } finally {
-      restored?.keeper.close();
-      oldKeeper.close();
+      source.close();
     }
   });
 
@@ -1188,75 +1120,17 @@ integration("main computer wire agreement: real Host client against real Account
       claim: null,
     });
 
-    // Source Mac starts a Change to this Cloud Computer, seals, backs up, and attaches the archive.
-    const sourceState = new MemoryMainComputerState();
-    const sourceClient = makeHostClient(() => sourceCredential);
+    // Source Mac starts a Change to this Cloud Computer, seals, writes the archive on its own disk,
+    // and tells the Account it is ready.
     const payload = Buffer.from("mac-to-cloud-computer-archive");
-    const backupScheduler = new BackupScheduler({
-      state: sourceState,
-      now: () => clock.wall(),
-      write: async ({ quiesced, signal }) => {
-        clock.advance(1_000);
-        return writeBackup({
-          account: sourceClient,
-          deploymentId: sourceHost.deploymentId,
-          hostInstanceId: sourceHost.hostInstanceId,
-          epoch: 1,
-          archiveId: `arc_${crypto.randomUUID()}`,
-          quiesced,
-          exportArchive: makeExporter({
-            deploymentId: sourceHost.deploymentId,
-            hostInstanceId: sourceHost.hostInstanceId,
-            epoch: 1,
-            payload,
-          }),
-          ...(signal ? { signal } : {}),
-        });
-      },
-    });
-    const seal = new MainComputerSeal({
-      state: sourceState,
-      inFlight: async () => ({
-        runs: [],
-        runningOccurrences: 0,
-        dispatchedCommands: 0,
-        openOperations: 0,
-        activeDeliveries: 0,
-      }),
-      stopRun: async () => undefined,
-      settle: async () => undefined,
-      wakeWork: () => undefined,
-      now: () => clock.wall(),
-    });
-    let sourceChange: MainComputerChange;
-    const sourceKeeper = new MainComputerLeaseKeeper({
-      state: sourceState,
-      account: sourceClient,
-      clock,
-      deploymentId: sourceHost.deploymentId,
-      hostInstanceId: sourceHost.hostInstanceId,
-      kind: "mac",
-      fallbackName: () => "source.local",
-      linked: async () => true,
-      onSuperseded: () => {
-        sourceChange.close();
-        backupScheduler.close();
-      },
-      onTransfer: (transfer, sentAt) => sourceChange.onTransfer(transfer, sentAt),
-      bootTimeoutMs: 5_000,
-    });
-    sourceChange = new MainComputerChange({
-      state: sourceState,
-      account: sourceClient,
-      seal,
-      backups: backupScheduler,
-      deploymentId: sourceHost.deploymentId,
-      hostInstanceId: sourceHost.hostInstanceId,
+    const source = await makeSourceHost({
+      host: sourceHost,
+      credential: sourceCredential,
+      name: "Source Mac",
+      payload,
       resolveTarget: async () => ({ kind: "cloud-computer", computerId }),
-      renewLease: () => sourceKeeper.renewNow(),
-      now: () => clock.wall(),
-      retryBaseMs: 50,
     });
+    const { state: sourceState, keeper: sourceKeeper, change: sourceChange } = source;
 
     let cloudTarget: ReturnType<typeof makeTargetHost> | undefined;
     try {
@@ -1273,7 +1147,12 @@ integration("main computer wire agreement: real Host client against real Account
       expect(claimRes.statusCode).toBe(200);
       const { claim } = CloudComputerTransferClaimResponseSchema.parse(claimRes.json());
       expect(claim).not.toBeNull();
-      expect(await unsealDownloadedArchive(claim!)).toEqual(payload);
+      expect(claim!.archive.url).toBe(
+        `${source.origin}${transferArchiveDownloadPath(claim!.transferId)}`,
+      );
+      expect(await openClaimedArchive(claim!, await downloadClaimedArchive(claim!))).toEqual(
+        payload,
+      );
 
       // Cloud Computer's adopted Host completes the transfer with its canonical HTTPS origin.
       cloudTarget = makeTargetHost({
@@ -1301,9 +1180,7 @@ integration("main computer wire agreement: real Host client against real Account
       expect(sourceState.row?.supersededEpoch).toBe(2);
     } finally {
       cloudTarget?.keeper.close();
-      sourceChange.close();
-      backupScheduler.close();
-      sourceKeeper.close();
+      source.close();
     }
   });
 });
