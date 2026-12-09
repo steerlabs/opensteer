@@ -562,7 +562,7 @@ export const pluginReads = {
       /**
        * Call it only if it is a read tool (`readOnly`, an MCP tool's `readOnlyHint`) of a plugin
        * that is on: any other is `refused` before it runs, with code `not_read_only`, or
-       * `plugin_off` for a plugin that is Off. A phone layout's sections ask this.
+       * `plugin_off` for a plugin that is Off. A phone layout's sidebar asks this.
        */
       readOnly: z.literal(true).optional(),
     }),

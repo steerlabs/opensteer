@@ -6,8 +6,15 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
 import { NeedsYouStrip } from "./needs-you-strip.js";
-import { LayoutSections, useLayoutSections } from "./layout-sections.js";
-import { usePhoneInterface } from "../layout/phone-interface.js";
+import { sidebarLines, usePhoneInterface, useSurfaceTree } from "../layout/phone-interface.js";
+import { IconButton } from "./icon-button.js";
+import { TreeActionsHost, type PhoneTreeScope } from "./phone-actions.js";
+import {
+  PhoneTreeView,
+  SidebarBlocksContext,
+  standardSidebar,
+  type SidebarBlocks,
+} from "./phone-tree.js";
 import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { SavedTasks } from "./saved-tasks.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -20,6 +27,7 @@ import {
   quietSeenScope,
   sameTaskListSource,
   taskList,
+  doneTime,
   taskTime,
   type DoneTaskList,
   type HostClient,
@@ -80,11 +88,26 @@ import {
   useMobileSelector,
   useSavedSurface,
 } from "../ui/mobile-client-context.js";
-import { setTaskDone, taskTextInset, TaskRowView } from "../threads/task-row.js";
+import {
+  setTaskDone,
+  taskTextInset,
+  TaskRowView,
+  type TaskMenuItem,
+  type TaskShelf,
+} from "../threads/task-row.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+
+/** A key for each Home's client, so what one Home's tree holds is never handed to another's. */
+const clientKeys = new WeakMap<HostClient, number>();
+let clients = 0;
+function clientKey(hostClient: HostClient): number {
+  let key = clientKeys.get(hostClient);
+  if (key === undefined) clientKeys.set(hostClient, (key = ++clients));
+  return key;
+}
 
 /** The places the sidebar has a row of its own for, besides its tasks. */
 export type SidebarDestination = "Deployment" | "Tabs";
@@ -106,7 +129,7 @@ export interface SidebarActions {
   readonly onOpenQuietlyMoved: (deploymentId: string) => void;
   /** A task, at the request named when one is. */
   readonly onOpenTask: (deploymentId: string, threadId: string, requestId?: string) => void;
-  /** A plugin's page at a path, as a row of the Home's phone layout opens it. */
+  /** A page at a path, as a control of the Home's phone interface opens it. */
   readonly onOpenLayoutPage: (
     deploymentId: string,
     pluginId: string,
@@ -397,25 +420,47 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     },
     [actions, deploymentId],
   );
-  // The Home's phone layout adds its sections below the tasks; the standard interface adds none.
+  // The Home's phone interface draws the body from its plugin's tree; the standard one, its own.
   const phone = usePhoneInterface(hostClient);
-  const layoutSections = useLayoutSections(
-    hostClient,
-    phone.data?.kind === "layout" ? phone.data.layout : null,
-    visible,
-  );
+  const layout = phone.data?.kind === "layout" ? phone.data : null;
+  const sidebar = useSurfaceTree(hostClient, layout?.layout.sidebar ?? null, visible);
   const [pulling, setPulling] = useState(false);
+  const refreshSidebar = sidebar?.refresh;
   const pull = useCallback(() => {
-    if (layoutSections === null) return;
+    if (refreshSidebar === undefined) return;
     setPulling(true);
-    void layoutSections.refresh().finally(() => setPulling(false));
-  }, [layoutSections]);
-  const openLayoutPage = useCallback(
-    (pluginId: string, path: string, title: string) => {
-      if (deploymentId !== null) actions.onOpenLayoutPage(deploymentId, pluginId, path, title);
-    },
-    [actions, deploymentId],
+    void refreshSidebar().finally(() => setPulling(false));
+  }, [refreshSidebar]);
+  const treePlugin = layout?.layout.sidebar.plugin ?? null;
+  const screens = layout?.screens ?? null;
+  const scope = useMemo(
+    (): PhoneTreeScope | null =>
+      hostClient === null || treePlugin === null || refreshSidebar === undefined
+        ? null
+        : {
+            hostClient,
+            pluginId: treePlugin,
+            screens,
+            openTask,
+            openPage: (pageId, path, title) => {
+              if (deploymentId !== null)
+                actions.onOpenLayoutPage(deploymentId, pageId, path, title);
+            },
+            refresh: () => void refreshSidebar(),
+          },
+    [actions, deploymentId, hostClient, openTask, refreshSidebar, screens, treePlugin],
   );
+  const answer = sidebar?.answer ?? null;
+  const tree = answer !== null && "tree" in answer ? answer.tree : null;
+  // Without a tree the standard sidebar shows, with one quiet line saying why.
+  const treeLine =
+    sidebar === null || tree !== null
+      ? null
+      : answer !== null && "unavailable" in answer
+        ? answer.unavailable
+        : sidebar.failed
+          ? sidebarLines.failed
+          : null;
   const selectedRowId = model?.selectedRowId ?? selectedThreadId;
   const viewed = useRef(props.viewedThreadId);
   viewed.current = props.viewedThreadId;
@@ -466,6 +511,129 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       ? []
       : quietlyMoved(model.done, seen[model.quietScope] ?? null, now);
 
+  // The body's blocks, the same in the standard order and in a tree. Needs you, Tasks, Done and a
+  // single task wait for the Host's first page of tasks.
+  const loaded =
+    model !== null && list !== null && deploymentId !== null && model.loaded
+      ? { deploymentId, list }
+      : null;
+  const taskRow = (
+    task: TaskRow,
+    shelf: TaskShelf,
+    nested: boolean,
+    menu?: readonly TaskMenuItem[],
+  ): ReactNode => (
+    <TaskRowView
+      ask={task.tone === "needs-you" ? task.line : null}
+      drafted={unsentReply(task.threadId)}
+      hostClient={hostClient}
+      live={live}
+      menu={menu}
+      onOpen={openTask}
+      onPressIn={warmTask}
+      origin={origins.get(task.originConnectionId ?? "")}
+      onSetDone={moveTask}
+      row={task}
+      rowWidth={nested ? undefined : rowWidth}
+      selected={task.threadId === selectedRowId}
+      shelf={shelf}
+      time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
+    />
+  );
+  const blocks: SidebarBlocks = {
+    tabs:
+      deploymentId === null ? null : hostClient === null ? (
+        <DestinationRow
+          accessibilityHint="Opens Tabs"
+          current={destination === "Tabs"}
+          icon="rectangle.on.rectangle"
+          label="Tabs"
+          onPress={actions.onTabs}
+        />
+      ) : (
+        <TabsRow
+          current={destination === "Tabs"}
+          hostClient={hostClient}
+          onPress={actions.onTabs}
+        />
+      ),
+    needsYou:
+      loaded === null || hostClient === null ? null : (
+        <NeedsYouStrip client={hostClient} onOpen={openNeedsYou} />
+      ),
+    tasks: (exclude, nested) => {
+      if (loaded === null) return null;
+      const rows =
+        exclude === undefined ? shown : shown.filter((task) => !exclude.includes(task.threadId));
+      return (
+        <>
+          <TasksHead />
+          {rows.length === 0 ? (
+            <AppText role="caption" style={styles.empty} tone="muted">
+              {doneCount === 0 && !loaded.list.hasMore
+                ? "Ask your agent for something and it shows up here while it works."
+                : "You’re all caught up."}
+            </AppText>
+          ) : (
+            rows.map((task) => (
+              <Animated.View key={task.threadId} layout={move}>
+                {taskRow(task, "open", nested)}
+              </Animated.View>
+            ))
+          )}
+          {!loaded.list.hasMore ? null : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ busy: loadingEarlier }}
+              disabled={loadingEarlier}
+              onPress={loadEarlier}
+              style={({ pressed }) => [styles.more, pressed && styles.pressed]}
+            >
+              {loadingEarlier ? (
+                <ActivityIndicator color={color.muted} size="small" />
+              ) : (
+                <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
+                  Show more
+                </AppText>
+              )}
+            </Pressable>
+          )}
+          {earlierFailed ? (
+            <AppText role="caption" style={styles.empty} tone="muted">
+              {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
+            </AppText>
+          ) : null}
+        </>
+      );
+    },
+    done:
+      loaded === null || (doneCount === 0 && moved.length === 0) ? null : (
+        <DoneLine
+          count={doneCount}
+          moved={moved.length}
+          onOpen={actions.onOpenDone}
+          onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
+        />
+      ),
+    task: (threadId, title, menu, nested) => {
+      if (loaded === null) return null;
+      const open = shown.find((task) => task.threadId === threadId);
+      // Done as the Done page holds it, on a Home that keeps one; else as the list does.
+      const done =
+        open === undefined
+          ? (model?.done?.rows ?? loaded.list.done).find((row) => row.threadId === threadId)
+          : undefined;
+      const task = open ?? done;
+      if (task === undefined) return null;
+      return taskRow(
+        title === undefined ? task : { ...task, title },
+        open === undefined ? "done" : "open",
+        nested,
+        menu,
+      );
+    },
+  };
+
   return (
     <View
       accessibilityElementsHidden={!visible}
@@ -510,7 +678,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         scrollEventThrottle={16}
         ref={retained.ref}
         refreshControl={
-          layoutSections === null ? undefined : (
+          sidebar === null ? undefined : (
             <RefreshControl onRefresh={pull} refreshing={pulling} tintColor={color.muted} />
           )
         }
@@ -525,95 +693,20 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             <PlaceholderRows />
           </View>
         ) : null}
-        {deploymentId === null ? null : hostClient === null ? (
-          <DestinationRow
-            accessibilityHint="Opens Tabs"
-            current={destination === "Tabs"}
-            icon="rectangle.on.rectangle"
-            label="Tabs"
-            onPress={actions.onTabs}
-          />
-        ) : (
-          <TabsRow
-            current={destination === "Tabs"}
-            hostClient={hostClient}
-            onPress={actions.onTabs}
-          />
-        )}
-        {model === null || list === null || deploymentId === null || !model.loaded ? null : (
-          <>
-            {hostClient ? <NeedsYouStrip client={hostClient} onOpen={openNeedsYou} /> : null}
-            <TasksHead />
-            {shown.length === 0 ? (
-              <AppText role="caption" style={styles.empty} tone="muted">
-                {doneCount === 0 && !list.hasMore
-                  ? "Ask your agent for something and it shows up here while it works."
-                  : "You’re all caught up."}
-              </AppText>
-            ) : (
-              shown.map((task) => (
-                <Animated.View key={task.threadId} layout={move}>
-                  <TaskRowView
-                    ask={task.tone === "needs-you" ? task.line : null}
-                    drafted={unsentReply(task.threadId)}
-                    hostClient={hostClient}
-                    live={live}
-                    onOpen={openTask}
-                    onPressIn={warmTask}
-                    origin={origins.get(task.originConnectionId ?? "")}
-                    onSetDone={moveTask}
-                    row={task}
-                    rowWidth={rowWidth}
-                    selected={task.threadId === selectedRowId}
-                    shelf="open"
-                    time={taskTime(task, now)}
-                  />
-                </Animated.View>
-              ))
-            )}
-            {!list.hasMore ? null : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ busy: loadingEarlier }}
-                disabled={loadingEarlier}
-                onPress={loadEarlier}
-                style={({ pressed }) => [styles.more, pressed && styles.pressed]}
-              >
-                {loadingEarlier ? (
-                  <ActivityIndicator color={color.muted} size="small" />
-                ) : (
-                  <AppText
-                    maxFontSizeMultiplier={controlFontScaleLimit}
-                    role="caption"
-                    tone="muted"
-                  >
-                    Show more
-                  </AppText>
-                )}
-              </Pressable>
-            )}
-            {earlierFailed ? (
-              <AppText role="caption" style={styles.empty} tone="muted">
-                {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
-              </AppText>
-            ) : null}
-            {doneCount === 0 && moved.length === 0 ? null : (
-              <DoneLine
-                count={doneCount}
-                moved={moved.length}
-                onOpen={actions.onOpenDone}
-                onOpenMoved={() => actions.onOpenQuietlyMoved(deploymentId)}
-              />
-            )}
-            {layoutSections === null ? null : (
-              <LayoutSections
-                onOpenPage={openLayoutPage}
-                onOpenTask={openTask}
-                screens={phone.data?.kind === "layout" ? phone.data.screens : null}
-                sections={layoutSections.sections}
-              />
-            )}
-          </>
+        <SidebarBlocksContext value={blocks}>
+          {tree === null || scope === null ? (
+            <PhoneTreeView nodes={standardSidebar} />
+          ) : (
+            // Another Home or plugin draws a tree of its own, from nothing of this one's.
+            <TreeActionsHost key={`${clientKey(scope.hostClient)}:${scope.pluginId}`} scope={scope}>
+              <PhoneTreeView nodes={tree} />
+            </TreeActionsHost>
+          )}
+        </SidebarBlocksContext>
+        {treeLine === null ? null : (
+          <AppText role="caption" style={styles.line} tone="muted">
+            {treeLine}
+          </AppText>
         )}
       </ScrollView>
 
@@ -845,39 +938,6 @@ const TabsRow = memo(function TabsRow(props: {
   );
 });
 
-/** A glyph-only control in the sidebar's head or a section's head, at a full touch target. */
-function IconButton(props: {
-  readonly disabled?: boolean;
-  /** For a control that folds something: whether it is open now. */
-  readonly expanded?: boolean;
-  readonly icon: SFSymbolName;
-  readonly label: string;
-  readonly onPress: () => void;
-  /** Sized to a section label rather than to the sidebar's own head. */
-  readonly small?: boolean;
-}): ReactNode {
-  return (
-    <Pressable
-      accessibilityLabel={props.label}
-      accessibilityRole="button"
-      accessibilityState={{
-        disabled: props.disabled === true,
-        ...(props.expanded === undefined ? {} : { expanded: props.expanded }),
-      }}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
-    >
-      <Symbol
-        name={props.icon}
-        size={props.small === true ? 15 : 18}
-        tint={props.disabled === true ? color.mutedDim : color.muted}
-        weight="medium"
-      />
-    </Pressable>
-  );
-}
-
 /**
  * One place to go, with a disclosure chevron at its end. The current one is
  * filled, bold and announced as selected, so which it is does not rest on
@@ -990,6 +1050,7 @@ const styles = StyleSheet.create({
     paddingTop: space[16],
   },
   groupTitle: { fontWeight: "600" },
+  line: { paddingBottom: space[6], paddingHorizontal: space[12], paddingTop: space[4] },
   head: {
     alignItems: "center",
     flexDirection: "row",
@@ -997,14 +1058,6 @@ const styles = StyleSheet.create({
     paddingBottom: space[4],
     paddingLeft: space[20],
     paddingRight: space[8],
-  },
-  iconButton: {
-    cursor: "pointer",
-    alignItems: "center",
-    borderRadius: radius.full,
-    height: touchTarget,
-    justifyContent: "center",
-    width: touchTarget,
   },
   loading: { paddingHorizontal: space[12], paddingVertical: space[12] },
   more: {

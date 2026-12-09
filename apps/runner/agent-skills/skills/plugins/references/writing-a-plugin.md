@@ -42,7 +42,7 @@ export default defineApp(
 );
 ```
 
-Replace the sample change handler with the requested operation. Mark reads as query and writes as mutation. Give writes `approval: always()` so ask-mode Runs ask the person. The access mode alone does not impose a read ceiling or make an unruled write ask. Return JSON-compatible values; not Date, Response, streams, undefined or BigInt. Use input/output schemas and descriptions that say what changes. Nested routers form tool paths. Never embed credentials in source or browser code.
+Replace the sample change handler with the requested operation. Mark reads as query and writes as mutation. Give writes `approval: always()` so ask-mode Runs ask the person (the person's own calls, from a page or the interface, don't ask). The access mode alone does not impose a read ceiling or make an unruled write ask. Return JSON-compatible values; not Date, Response, streams, undefined or BigInt. Use input/output schemas and descriptions that say what changes. Nested routers form tool paths. Never embed credentials in source or browser code.
 
 Declare credential destinations with each provider's hosts. This is the consent the person reviews:
 
@@ -62,9 +62,9 @@ Use async framework APIs for storage, workflows, schedules and webhook definitio
 ## Data and looks
 
 A plugin is data: tools other code calls as the person (the custom web interface, a phone
-interface's sections and screens). Give it a page when it alone brings both data and looks;
-otherwise the interface draws it (opensteer:tasks references/customize.md). For a phone section,
-add a read tool returning `{ rows }` and call `changed()` when they change.
+interface's sidebar and screens). Give it a page when it alone brings both data and looks;
+otherwise the interface draws it (opensteer:interface). To serve the phone's sidebar, add a read
+tool returning `{ tree }` and call `changed()` when its answer changes.
 
 ## Pages part
 
@@ -128,7 +128,7 @@ A version shows at most one page: the sandbox's `ui/`, the pages part, or a `sta
 
 A plugin without a connection can use only its own storage. To let its page or code use Opensteer (read tasks, open tabs, start work), declare `connection: {grant, accessMode}`: the same grant a connected agent holds (`{scope:"selected",tasks:true,resources:[…]}` or `{scope:"everything"}`) and a mode ceiling such as `"approval-required"`. It can never be wider than your own. The person sees it under Connected agents and can disconnect it; `connection: null` removes it. Ask for the narrowest grant the plugin needs.
 
-Sandbox code reaches Opensteer through `ctx.opensteer` in tools, schedules, webhooks and workflow steps (`step.do` included; a step's calls are named by the step, so a retried attempt repeats the same calls): `home.tools.list()` and `home.tools.call(name, input, {idempotencyKey?})` call the Home as the plugin's connection, `tools.call(name, input)` runs the plugin's own tool under the current caller and answers with the owner's `plugins.call` result (`status` `completed` with its `value`, or `refused`, `failed`, `unknown` or `pending` with a `reason`), and `changed()` tells the plugin's open pages that its data changed. Without a connection, every Home tool reads as unavailable (`not_found`). A call that needs the person's answer returns `pending` with a `requestId` at once instead of waiting; call again later with the same `idempotencyKey` to read the outcome. Nothing retries for you. A failure throws `OpensteerCallFailed` with its `code`; `outcome_unknown` means the call may have happened, so read before acting again. Pass `idempotencyKey` when the same work can arrive twice (a redelivered webhook).
+Sandbox code reaches Opensteer through `ctx.opensteer` in tools, schedules, webhooks and workflow steps (`step.do` included; a step's calls are named by the step, so a retried attempt repeats the same calls): `home.tools.list()` and `home.tools.call(name, input, {idempotencyKey?})` call the Home as the plugin's connection, `tools.call(name, input)` runs the plugin's own tool under the current caller and answers with the owner's `plugins.call` result (`status` `completed` with its `value`, or `refused`, `failed`, `unknown` or `pending` with a `reason`), and `changed()` tells the plugin's open pages, the interface's screens and the phone's sidebar that its data changed, so they read again. Without a connection, every Home tool reads as unavailable (`not_found`). A call that needs the person's answer returns `pending` with a `requestId` at once instead of waiting; call again later with the same `idempotencyKey` to read the outcome. Nothing retries for you. A failure throws `OpensteerCallFailed` with its `code`; `outcome_unknown` means the call may have happened, so read before acting again. Pass `idempotencyKey` when the same work can arrive twice (a redelivered webhook).
 
 Plugin tool calls can nest at most eight levels through `tools.call` and Home tool calls. Deeper calls are refused with `resource_exhausted`. Each level allows any number of parallel calls.
 

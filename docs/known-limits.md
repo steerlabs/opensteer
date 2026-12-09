@@ -110,7 +110,16 @@
   tools as the person, writes included, through their own bridge; the person's credential never
   reaches them. Publishing one is acting as the person, under the same rule as the web interface.
 - **A phone interface's screens need an address of their own.** A networked Home without an app
-  host suffix refuses them; its sections still show, and a row there opens a task or a link.
+  host suffix refuses them; its sidebar still shows, and a press there opens a task or a link or calls a tool.
+- **A phone interface's sidebar calls only its own plugin.** Its tool actions call tools of the
+  plugin that serves the tree, as the person, writes included, with the authority that plugin's
+  own page already has. Combining plugins on the phone takes the interface's screens.
+- **A phone sidebar's tree is checked once.** Publishing calls the sidebar tool once and refuses a
+  tree with anything left out. A later answer is not checked: the phone leaves out what doesn't
+  fit, silently, and draws the rest.
+- **Only the phone's sidebar is a surface.** A phone interface changes the sidebar's body and adds
+  its own screens; the Home screen, the thread and composer, and the rest of the frame stay the
+  phone's own.
 - **A web interface update finds its source by convention.** The Home records no source location:
   an update task looks for the clone at `<Agent home>/ui/opensteer` (branch `custom`), then
   elsewhere in Agent home, and asks the person with `ask_person` when it cannot find it.

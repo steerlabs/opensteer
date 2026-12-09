@@ -36,6 +36,7 @@ import {
   phoneLayoutMaxBytes,
   phoneLayoutVersions,
   phoneScreensAppId,
+  readPhoneTree,
   UiBuildFileSchema,
   UiBuildIdSchema,
   UiBuildStampSchema,
@@ -44,6 +45,7 @@ import {
   uiBuildMaximumFiles,
   uiBuildStampPath,
   type PhoneLayout,
+  type PhoneSurface,
   type UiBuild,
   type UiBuildFile,
   type UiBuildManifest,
@@ -52,6 +54,7 @@ import {
 } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { forEachBoundedResponseChunk } from "@opensteer/shared/boundedJson";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
 import { sql, type Kysely, type Selectable } from "kysely";
@@ -63,6 +66,7 @@ import { staticContentType } from "../server/static-distribution.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
 import { hostSourceRevision } from "./source-revision.js";
 import type { PagesPart } from "../plugins/parts/pages-part.js";
+import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 import {
   behind,
@@ -107,6 +111,12 @@ const retiredFiles = new Set(["phone-runtime-versions.json"]);
 const stagingStepMs = 60_000;
 const stagingTimeoutMs = (sizeBytes: number) =>
   stagingStepMs * Math.max(1, Math.ceil(sizeBytes / appBundleMaxBytes));
+/** As long as the phone waits for a surface's tree before it shows why it has none. */
+const surfaceReadMs = 15_000;
+/** The most characters of what an agent must change that one refusal lists. */
+const refusalDetailMax = 1_500;
+/** Where an agent reads how a phone interface is written. */
+const phoneGuide = "references/phone.md of opensteer:interface";
 const invalid = (message: string) => new OpensteerError({ code: "bad_request", message });
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -140,6 +150,7 @@ export class UiBuildService {
   #served: { readonly appId: string; readonly activation: number } | null = null;
   readonly #revocations = new Set<(appId: string) => void>();
   readonly #pages: Pick<PagesPart, "prepare">;
+  readonly #ownerTools: Pick<PluginOwnerApi, "callTool">;
   readonly #appAddresses: boolean;
   readonly #release: UiRelease;
   readonly #startTask: StartUiUpdateTask | undefined;
@@ -153,6 +164,8 @@ export class UiBuildService {
     files: Pick<AgentHomeFiles, "list" | "download">;
     /** Where a phone interface's screens are stored: the plugin pages' own static store. */
     pages: Pick<PagesPart, "prepare">;
+    /** The person's plugin calls: a layout's sidebar tool is read through them as it is published. */
+    ownerTools: Pick<PluginOwnerApi, "callTool">;
     /**
      * Whether this Home serves pages at an address of their own. Without one, a page can't open
      * and a phone interface can't have screens.
@@ -168,6 +181,7 @@ export class UiBuildService {
     this.#directory = join(options.dataDirectory, "ui-builds");
     this.#files = options.files;
     this.#pages = options.pages;
+    this.#ownerTools = options.ownerTools;
     this.#appAddresses = options.appAddresses ?? true;
     this.#release = options.release ?? {
       hostApiVersion,
@@ -929,7 +943,9 @@ export class UiBuildService {
    * A phone interface: a folder in Agent home holding `layout.json`, read whole, checked against
    * the layout schema and kept on the build's row, and, when the folder has `index.html`, the
    * interface's own web screens: every file in it, stored as a plugin's static page is, under the
-   * same bounds. Each plugin the layout names must be one of the owner's. Every refusal says what
+   * same bounds. The plugin the layout names must be one of the owner's, and its sidebar tool is
+   * read once, as the phone reads it, so a tree the phone would not draw whole is refused here,
+   * where the agent that wrote it learns what to change without a phone. Every refusal says what
    * to change.
    */
   async #stageLayout(
@@ -998,34 +1014,29 @@ export class UiBuildService {
     const version = (value as { version?: unknown } | null)?.version;
     if (typeof version === "number" && !phoneLayoutVersions.includes(version))
       throw invalid(
-        `This Home reads layout version ${phoneLayoutVersions.join(", ")}, and the layout says ${version}.`,
+        `This Home reads layout version ${phoneLayoutVersions.join(", ")}, and the layout says ${version}. Version ${phoneLayoutVersions.join(", ")} is described in ${phoneGuide}.`,
       );
     const parsed = PhoneLayoutSchema.safeParse(value);
     if (!parsed.success)
       throw invalid(
-        `The layout is not valid. ${z.prettifyError(parsed.error).slice(0, 1_500)}\nThe layout and its rows are described in references/customize-mobile.md of opensteer:tasks.`,
+        `The layout is not valid. ${z.prettifyError(parsed.error).slice(0, refusalDetailMax)}\nThe layout and the sidebar's tree are described in ${phoneGuide}.`,
       );
-    const plugins = new PluginStore(this.#database);
-    for (const pluginId of new Set(parsed.data.sidebar.map(({ rows }) => rows.plugin)))
-      if (!(await plugins.get(owner, pluginId)))
-        throw invalid(
-          `No plugin ${pluginId} is on this Home. Name an installed plugin's id (plugins list shows each).`,
-        );
+    const { sidebar } = parsed.data;
+    if (!(await new PluginStore(this.#database).get(owner, sidebar.plugin)))
+      throw invalid(
+        `No plugin ${sidebar.plugin} is on this Home. Name an installed plugin's id (plugins list shows each).`,
+      );
     // The interface's own screens: the whole folder, served from its index.html.
     const others = folders || top.some(({ relPath }) => relPath !== phoneLayoutFile);
     if (others && !top.some(({ relPath }) => relPath === "index.html"))
       throw invalid(
         `The interface's screens need index.html at the root of ${command.path}: it answers every screen path without a file of its own.`,
       );
-    const opening = parsed.data.sidebar.find(({ open }) => open);
-    if (opening && !others)
-      throw invalid(
-        `Section ${opening.id} opens screen ${opening.open!.screen}, and ${command.path} has no screens. Add index.html (and the files it loads) beside ${phoneLayoutFile}, or leave out the section's open.`,
-      );
     if (others && !this.#appAddresses)
       throw invalid(
-        `This Home has no separate address for pages, so a phone interface here can't have screens. Publish ${phoneLayoutFile} alone in its folder: its sections still show, and a row opens a task or a link.`,
+        `This Home has no separate address for pages, so a phone interface here can't have screens. Publish ${phoneLayoutFile} alone in its folder: its sidebar still shows, and its actions open tasks and links and call its tools.`,
       );
+    await this.#readSidebar(owner, sidebar, caller);
     // As for an app bundle: a minute to list the files and one for its most bytes.
     const screensWithin = stagingStepMs + stagingTimeoutMs(appBundleMaxBytes);
     const screens = others
@@ -1052,6 +1063,75 @@ export class UiBuildService {
       layout: parsed.data,
       screens,
     };
+  }
+
+  /**
+   * The sidebar's tree, read as the phone reads it: its tool called once with `{}` as the owner,
+   * as a read, for as long as the phone waits. Refused, saying what to change, unless it answers
+   * a tree the phone draws whole.
+   */
+  async #readSidebar(owner: UserId, sidebar: PhoneSurface, caller: AbortSignal | undefined) {
+    const tool = `The sidebar tool ${sidebar.tool} of ${sidebar.plugin}`;
+    const refuse = (what: string) =>
+      invalid(`${what}\nThe sidebar's tree is described in ${phoneGuide}.`);
+    caller?.throwIfAborted();
+    const late = new Error("The sidebar tool did not answer in time");
+    // Waiting ends the call: a tool that never answers ends here, whether or not it heeds this.
+    const stop = new AbortController();
+    let answer;
+    try {
+      answer = await withTimeout(
+        this.#ownerTools.callTool(
+          owner,
+          {
+            pluginId: sidebar.plugin,
+            tool: sidebar.tool,
+            input: {},
+            idempotencyKey: randomUUID(),
+            readOnly: true,
+          },
+          caller ? AbortSignal.any([caller, stop.signal]) : stop.signal,
+        ),
+        surfaceReadMs,
+        { ...(caller ? { signal: caller } : {}), timeoutError: () => late },
+      );
+    } catch (error) {
+      if (caller?.aborted) throw error;
+      if (error === late)
+        throw refuse(
+          `${tool} did not answer within ${surfaceReadMs / 1_000} s, which is as long as the phone waits for it. Make it answer sooner.`,
+        );
+      // The plugin is the owner's, so what is missing is the tool, or the plugin went meanwhile.
+      if (error instanceof OpensteerError && error.code === "not_found")
+        throw refuse(
+          `${sidebar.plugin} has no tool ${sidebar.tool}, or is no longer on this Home. Name one of its read tools as the sidebar's tool.`,
+        );
+      throw error;
+    } finally {
+      stop.abort();
+    }
+    const { result } = answer;
+    if (result.status !== "completed") {
+      const reason = result.reason.slice(0, refusalDetailMax);
+      throw refuse(
+        result.status === "refused" && result.code === "plugin_off"
+          ? `${sidebar.plugin} is off, so its sidebar tool was not called. Turn it on in Plugins, then publish again.`
+          : result.status === "refused" && result.code === "not_read_only"
+            ? `${tool} is not a read tool, and the phone calls it only as a read. Mark it read-only (readOnly, or readOnlyHint for an MCP tool).`
+            : result.status === "failed"
+              ? `${tool} failed: ${reason}`
+              : `${tool} did not answer a value (${result.status}): ${reason}`,
+      );
+    }
+    const read = readPhoneTree(result.value);
+    if (!read)
+      throw refuse(
+        `${tool} answered without a tree. It answers { "tree": <a node or a list of nodes> }: the standard sidebar is [{ "type": "Tabs" }, { "type": "NeedsYou" }, { "type": "Tasks" }, { "type": "Done" }].`,
+      );
+    if (read.dropped.length > 0)
+      throw refuse(
+        `${tool} answered a tree the phone does not draw whole. It leaves out:\n${listed(read.dropped, refusalDetailMax)}\nChange each and publish again.`,
+      );
   }
 
   async #stageFile(
@@ -1188,6 +1268,19 @@ export class UiBuildService {
 function screenFiles(screens: PluginStaticPages | null): number {
   if (screens === null) return 0;
   return screens.bundle ? Object.keys(screens.bundle).length : 1;
+}
+
+/** `lines` as a list of at most about `max` characters, saying how many it leaves out. */
+function listed(lines: readonly string[], max: number): string {
+  const kept: string[] = [];
+  let size = 0;
+  for (const line of lines) {
+    size += line.length + 3;
+    if (size > max && kept.length > 0) break;
+    kept.push(`- ${line}`);
+  }
+  if (kept.length < lines.length) kept.push(`- and ${lines.length - kept.length} more lines`);
+  return kept.join("\n");
 }
 
 /** A staged JSON file, or undefined when it is not JSON; the export check says what is wrong. */

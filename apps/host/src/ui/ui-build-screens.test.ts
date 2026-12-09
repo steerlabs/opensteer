@@ -14,10 +14,7 @@ import { UiBuildService } from "./ui-build-service.js";
 
 const first = "uib_11111111-1111-4111-8111-111111111111";
 const second = "uib_22222222-2222-4222-8222-222222222222";
-const layout = {
-  version: 1,
-  sidebar: [{ id: "s", title: "S", rows: { plugin: "app_x", tool: "t" } }],
-};
+const layout = { version: 2, sidebar: { plugin: "app_x", tool: "sidebar" } };
 const row = (buildId: string, activations = 1) => ({
   buildId,
   layout,
@@ -56,6 +53,7 @@ async function service() {
     dataDirectory: directory,
     files: {} as never,
     pages: {} as never,
+    ownerTools: {} as never,
   });
   const revoked: string[] = [];
   ui.onScreensRevoked((appId) => revoked.push(appId));

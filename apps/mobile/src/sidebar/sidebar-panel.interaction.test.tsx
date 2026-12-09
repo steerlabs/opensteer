@@ -82,6 +82,11 @@ vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
+vi.mock(
+  "../ui/action-line.js",
+  async () => (await import("../../test-support/action-line-mocks.js")).actionLine,
+);
+vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 vi.mock("../screens/external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("../ui/pane.js", () => ({

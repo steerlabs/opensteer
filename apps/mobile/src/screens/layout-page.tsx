@@ -21,9 +21,9 @@ export type LayoutPageParams = {
   readonly deploymentId: string;
   /** A plugin's id, or the page id of the phone interface's screens. */
   readonly pluginId: string;
-  /** Where in the page, with its query, the row opens. */
+  /** Where in the page, with its query, the control opens. */
   readonly path: string;
-  /** The row's title, for the native header. */
+  /** The control's title, for the native header. */
   readonly title: string;
 };
 
@@ -31,7 +31,7 @@ export type LayoutPageParams = {
 const deepest = 6;
 
 /**
- * A page at a path, opened from a row of the Home's phone layout: one of the interface's own
+ * A page at a path, opened from a control of the Home's phone interface: one of its own
  * screens, or a plugin's page. A native screen with its own header and back swipe, and the page
  * inside the same sealed frame as any app. A screen may open another screen, a plugin's page at a
  * path, a task, or a link (in the system's browser), and may close itself; anything else is the
@@ -93,7 +93,7 @@ function LayoutPage(props: LayoutPageParams & { readonly host: HostClient }): Re
   return (
     <View style={styles.fill}>
       {/* No conversation stands around a layout's page, whatever was on screen before it: a link
-          it opens goes to the system's browser, as a row's own link does. */}
+          it opens goes to the system's browser, as a tree's own link does. */}
       <ConversationLinksContext.Provider value={null}>
         <AppFrame
           client={host}
