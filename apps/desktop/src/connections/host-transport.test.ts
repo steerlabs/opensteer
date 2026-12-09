@@ -3852,8 +3852,10 @@ it("observes non-empty host.resource frames on /v1/realtime including reconnect 
       request: async () => new Response("{}"),
     },
   });
-  const observed: Array<{ readonly deploymentId: DeploymentId; readonly kinds: readonly string[] }> =
-    [];
+  const observed: Array<{
+    readonly deploymentId: DeploymentId;
+    readonly kinds: readonly string[];
+  }> = [];
   const unsubscribe = transport.observeRealtimeResources((event) => {
     observed.push(event);
   });
