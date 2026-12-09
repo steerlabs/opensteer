@@ -96,6 +96,14 @@ class Fields private constructor(private val fields: Map<String, Json>, private 
     }
 
     /** Refuses every field that was never read: Zod's strict objects allow none. */
+    /**
+     * Ends an object whose fields this phone does not all know, for a frame that only advertises:
+     * what it did not read is skipped. Every field it read was checked as strictly as anywhere.
+     */
+    fun skipUnread() {
+        seen += fields.keys
+    }
+
     fun end() {
         val unknown = fields.keys - seen
         if (unknown.isNotEmpty()) throw WireException("$path has unexpected fields $unknown")

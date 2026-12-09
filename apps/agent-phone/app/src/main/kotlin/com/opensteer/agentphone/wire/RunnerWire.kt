@@ -86,7 +86,11 @@ object RunnerWire {
                         // Kept for 0.1.808: absent from a 0.1.808 Home's challenge.
                         mcpClosedConfirmed = fields.optionalBool("mcpClosedConfirmed") == true,
                     ),
-                )
+                ).also {
+                    // A challenge is where a Home advertises what it can do, and a Home adds to it
+                    // before its phones update: a field this phone does not know ends nothing.
+                    fields.skipUnread()
+                }
             }
             "host.welcome" -> {
                 // A phone serves no environment, but the welcome is read whole.
