@@ -434,7 +434,11 @@ class AdoptionController:
                 self._unlink_quiet(self.archive_part_path)
         except FileNotFoundError:
             have = 0
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/octet-stream"}
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/octet-stream",
+            "Accept-Encoding": "identity",
+        }
         if have > 0:
             headers["Range"] = f"bytes={have}-"
         request = urllib.request.Request(url, method="GET", headers=headers)

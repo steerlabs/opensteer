@@ -105,6 +105,8 @@ export class NativeMoveFiles implements MoveFilesPort {
       arrived();
       const response = await this.#fetch(source.url, {
         headers: {
+          accept: "application/octet-stream",
+          "accept-encoding": "identity",
           authorization: `Bearer ${source.downloadToken}`,
           ...(have > 0 ? { range: `bytes=${have}-` } : {}),
         },
