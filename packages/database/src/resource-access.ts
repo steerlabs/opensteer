@@ -1674,7 +1674,6 @@ export async function admitServerPlacement(
     .where("deviceDrivers.detachedAt", "is", null)
     .where("devices.removedAt", "is", null)
     .where("runners.revokedAt", "is", null)
-    .where("devices.kind", "not in", ["phone", "agent-phone"])
     .$if(deviceId !== undefined, (query) => query.where("devices.id", "=", deviceId!))
     .where((eb) =>
       eb.or([
@@ -1684,9 +1683,15 @@ export async function admitServerPlacement(
     )
     .executeTakeFirst();
   if (!target) return { answer: "not_found" };
+  const phone = target.kind === "phone" || target.kind === "agent-phone";
   const access = deviceAccess(target.accessPolicy);
+  if (execution.actor === "person") {
+    if (!phone && (readsFiles || purpose === "files") && !access.files)
+      return { answer: "not_found" };
+    return { answer: "now" };
+  }
+  if (phone) return { answer: "not_found" };
   if ((readsFiles || purpose === "files") && !access.files) return { answer: "not_found" };
-  if (execution.actor === "person") return { answer: "now" };
   const grant = execution.agentConnection?.grant;
   if (
     grant?.scope === "selected" &&

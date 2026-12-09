@@ -11,7 +11,7 @@ import { TriggerSourceSchema } from "@opensteer/triggers/models";
 import { AutomationScriptSchema } from "@opensteer/triggers/script";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
-import { retiredNameMessage } from "@opensteer/protocol";
+import { retiredTool } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import { Client } from "pg";
 import { afterEach, expect, it } from "vitest";
@@ -514,7 +514,7 @@ it("keeps a Stable person's local servers, engine plugins, connections, automati
   });
 
   // The automation keeps its schedule and its script, word for word; a name its script calls
-  // that this tree retired is answered with what replaced it (`retiredNameMessage`).
+  // that this tree retired is answered with what replaced it (`retiredTool`).
   const automation = await new TriggerStore(database).getForOwner(
     seeded.triggerId as never,
     owner,
@@ -525,9 +525,9 @@ it("keeps a Stable person's local servers, engine plugins, connections, automati
     trigger: { status: "active" },
     revision: { script: seeded.script },
   });
-  expect(retiredNameMessage("app_start")).toBeDefined();
-  expect(retiredNameMessage("local_server_list")).toBeDefined();
-  expect(retiredNameMessage("opensteer_plugin_list")).toBeUndefined();
+  expect(retiredTool("app_start")?.message).toBeDefined();
+  expect(retiredTool("local_server_list")?.message).toBeDefined();
+  expect(retiredTool("opensteer_plugin_list")).toBeUndefined();
 
   // Both Requests still wait for the person, and the question can be answered.
   const requests = new OpensteerStore(database).requests;

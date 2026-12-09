@@ -25,6 +25,7 @@ import {
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
+  pluginServersPhoneReason,
   pluginServersUpdateReason,
   type PluginCommand,
 } from "@opensteer/protocol";
@@ -783,6 +784,589 @@ it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and s
     lastError: null,
   });
   expect(f.dispatches.slice(before.frames).map(({ type }) => type)).toEqual(["host.app.start"]);
+});
+
+it("does not repeat stale MCP stop attempts on reconcile while a Runner lacks plugin-servers-v1, and confirms when capable again (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const publishKey = `mcp-reconcile-${randomUUID()}`;
+  const draft = await f.plugins.reserve({
+    ownerId: f.home.userId,
+    callerKey: "mcp-reconcile",
+    publishKey,
+    name: "MCP reconcile fixture",
+    source: { origin: "files" },
+  });
+  if (draft.kind !== "reserved") throw new Error("Expected reserved draft");
+  const { pluginId } = draft;
+  const descriptor = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4123/mcp", headers: {} },
+  };
+  const oldStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const oldBootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const downgradedStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const capableStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const attemptId = randomUUID();
+
+  await commitPersonalMutation(f.database, async (tx) => {
+    const staged = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId,
+      computerId: f.home.runnerId,
+      descriptor,
+      version: 1,
+      expectedGeneration: null,
+      handoff: async (innerTx, row) => {
+        await new PluginServerStore(innerTx).recordHandoff(
+          innerTx,
+          {
+            backend: "mcp",
+            resourceId: pluginId,
+            transportResourceId: null,
+            generation: row.generation,
+            runnerId: f.home.runnerId,
+            runnerBootId: oldBootId,
+            runnerConnectionId: oldStreamId,
+          },
+          undefined,
+          attemptId,
+        );
+      },
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId,
+      nextVersion: 1,
+      name: "MCP reconcile fixture",
+      callerKey: "mcp-reconcile",
+      publishKey,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: descriptor,
+      stagedServer: {
+        computerId: f.home.runnerId,
+        generation: staged.generation,
+        tools: [],
+      },
+    });
+  });
+
+  let stream: {
+    runnerId: typeof f.home.runnerId;
+    runnerBootId: ReturnType<typeof RunnerBootIdSchema.parse>;
+    runnerConnectionId: ReturnType<typeof RunnerAuxiliaryStreamIdSchema.parse>;
+    withoutPluginServers?: string;
+  } = {
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: downgradedStreamId,
+    withoutPluginServers: pluginServersUpdateReason,
+  };
+  const stopCalls: string[] = [];
+  const server = new ServerPart({
+    store: f.store,
+    sources: new ServerSources({
+      snapshotDirectory: "/tmp/server-lifecycle-unused",
+      runner: { tokens: new SignedTokenService(generateKeyPairSync("ed25519"), f.home) },
+      canFetchSnapshot: async () => false,
+    }),
+    tunnels: new PluginTunnel({
+      appConnection: () => undefined,
+      syncApps: async () => {
+        throw new Error("Unused");
+      },
+      requestApp: async () => {
+        throw new Error("Unused");
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      openMcpSession: async () => {
+        throw new Error("Should not open during this test");
+      },
+      stopMcpServer: async (_runnerId, _serverId, fence) => {
+        stopCalls.push(fence?.runnerConnectionId ?? "");
+        if (stream.withoutPluginServers)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "outcome_unknown",
+            message: "The computer did not confirm the plugin server stopped.",
+          });
+      },
+      mcpServerFence: () => stream,
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: async () => {
+      throw new Error("Unused");
+    },
+    runnerForDevice: async () => f.home.runnerId,
+    deviceId: async () => createId("device"),
+  });
+  test.onTestFinished(() => server.close());
+
+  // Pass 1 on downgraded stream: settles once, records lastError, leaves attempt unconfirmed.
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId]);
+  expect(await f.store.get(f.home.userId, pluginId)).toMatchObject({
+    lastError: pluginServersUpdateReason,
+  });
+  expect(await f.store.attempts({ pluginId })).toHaveLength(1);
+
+  // Pass 2 on the same downgraded stream: does NOT repeat stopAttempt.
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId]);
+  expect(await f.store.attempts({ pluginId })).toHaveLength(1);
+
+  // Capable Runner reconnects: reconcile stops and confirms the stale attempt, and clears lastError.
+  await server.onRunnerDisconnected(f.home.runnerId, downgradedStreamId);
+  stream = {
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: capableStreamId,
+  };
+  // Keep desiredState stopped so reconcile only confirms the stale attempt without opening a new session.
+  await f.database
+    .updateTable("pluginServers")
+    .set({ desiredState: "stopped" })
+    .where("pluginId", "=", pluginId)
+    .execute();
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId, capableStreamId]);
+  expect(await f.store.attempts({ pluginId })).toEqual([]);
+  expect(await f.store.get(f.home.userId, pluginId)).toMatchObject({ lastError: null });
+});
+
+it("refuses publish, stage, place and activate before reserving, fencing, snapshotting or stopping, checking the actual stream (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const { deviceId } = await f.database
+    .selectFrom("deviceDrivers")
+    .select("deviceId")
+    .where("runnerId", "=", f.home.runnerId)
+    .where("role", "=", "self")
+    .executeTakeFirstOrThrow();
+
+  // Create a second computer (otherRunner) that will be toggled between unsupported 0.1.808,
+  // stream-split, and phone states.
+  const otherRunnerId = createId("runner");
+  const otherDeviceId = createId("device");
+  const existingRunner = await f.database
+    .selectFrom("runners")
+    .selectAll()
+    .where("id", "=", f.home.runnerId)
+    .executeTakeFirstOrThrow();
+  const existingDevice = await f.database
+    .selectFrom("devices")
+    .selectAll()
+    .where("id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  await f.database
+    .insertInto("runners")
+    .values({
+      ...existingRunner,
+      id: otherRunnerId,
+      name: "Other Mac",
+      kind: "local",
+      ownerKind: "user",
+      ownerUserId: f.home.userId,
+      enrollmentTokenHash: `sha256:${otherRunnerId}`,
+      publicKeyFingerprint: `sha256:key-${otherRunnerId}`,
+      capabilities: sql`'[]'::jsonb`,
+      allowedModules: sql`'["integrations"]'::jsonb`,
+      moduleDescriptors: sql`'{}'::jsonb`,
+    })
+    .execute();
+  await f.database
+    .insertInto("devices")
+    .values({
+      ...existingDevice,
+      id: otherDeviceId,
+      kind: "computer",
+      name: "Other Mac",
+      ownerKind: "user",
+      ownerUserId: f.home.userId,
+      accessPolicy: sql`${JSON.stringify(existingDevice.accessPolicy)}::jsonb`,
+    })
+    .execute();
+  await f.database
+    .insertInto("deviceDrivers")
+    .values({
+      deviceId: otherDeviceId,
+      runnerId: otherRunnerId,
+      role: "self",
+      generation: 1,
+    })
+    .execute();
+
+  let primaryUnsupported: string | undefined = pluginServersUpdateReason;
+  let mcpUnsupported: string | undefined = pluginServersUpdateReason;
+  let isPhone = false;
+  let syncFails = false;
+  const dispatches: string[] = [];
+  const snapshotSpy = vi.fn(async () => "sha256:never-called");
+  const filesSpy = vi.fn(async () => {
+    throw new Error("Should not read Agent home files before capability check");
+  });
+  const otherBoot = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const otherConn = RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`);
+  const otherAux = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const otherAbort = new AbortController();
+
+  const server = new ServerPart({
+    store: f.store,
+    sources: {
+      snapshot: snapshotSpy,
+      packageSource: () => undefined,
+    } as unknown as ServerSources,
+    tunnels: new PluginTunnel({
+      appConnection: (id) =>
+        id === otherRunnerId
+          ? {
+              bootId: otherBoot,
+              connectionId: otherConn,
+              signal: otherAbort.signal,
+              ...(isPhone ? { phone: true as const } : {}),
+              ...(primaryUnsupported ? { withoutPluginServers: primaryUnsupported } : {}),
+            }
+          : undefined,
+      syncApps: async (_id, _connId, req) => {
+        dispatches.push("host.apps.sync");
+        return {
+          type: "runner.apps.sync.result",
+          requestId: req.requestId,
+          ok: !syncFails,
+          fence: TaskRuntimeFenceSchema.parse({
+            runnerId: otherRunnerId,
+            bootId: otherBoot,
+            connectionId: otherConn,
+            connectionGeneration: 1,
+            connectionLeaseId: `rls_${randomUUID()}`,
+            environmentId: f.home.environmentId,
+            bindingGeneration: 1,
+          }),
+        };
+      },
+      requestApp: async (_id, _connId, req) => {
+        dispatches.push(req.type);
+        throw new Error(`Should not send ${req.type}`);
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      openMcpSession: async () => {
+        dispatches.push("host.integrations.mcp.open");
+        throw new Error("Should not open MCP session");
+      },
+      stopMcpServer: async () => {
+        dispatches.push("host.integrations.mcp.close");
+      },
+      mcpServerFence: (id) =>
+        id === otherRunnerId
+          ? {
+              runnerId: otherRunnerId,
+              runnerBootId: otherBoot,
+              runnerConnectionId: otherAux,
+              ...(isPhone ? { phone: true as const } : {}),
+              ...(mcpUnsupported ? { withoutPluginServers: mcpUnsupported } : {}),
+            }
+          : undefined,
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: filesSpy as never,
+    runnerForDevice: async (id) => (id === otherDeviceId ? otherRunnerId : f.home.runnerId),
+    deviceId: async (id) => (id === otherRunnerId ? otherDeviceId : deviceId),
+  });
+  test.onTestFinished(() => server.close());
+
+  const publisher = new PluginPublisher({
+    database: f.database,
+    plugins: f.plugins,
+    pages: {
+      prepare: async () => {
+        throw new Error("Should not prepare pages");
+      },
+      collectGarbage: async () => {},
+    },
+    sandbox: {
+      source: async () => ({ files: [], page: false }),
+      install: async () => {
+        throw new Error("Should not install sandbox");
+      },
+      activate: async () => {},
+      remove: async () => {},
+    },
+    server,
+    hosting: { endVisits: () => {}, removed: async () => {} },
+    agentHome: async () => f.home.agentHome,
+    deviceRunner: async (id) => (id === otherDeviceId ? otherRunnerId : f.home.runnerId),
+    revoked: () => {},
+    changed: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const pluginsCount = async () =>
+    (await f.database.selectFrom("plugins").select("id").execute()).length;
+  const placementsCount = async () =>
+    (await f.database.selectFrom("pluginServers").select("pluginId").execute()).length;
+  const initialPlugins = await pluginsCount();
+  const initialPlacements = await placementsCount();
+
+  // 1. publish(): refused before reserve, snapshot, or frame.
+  await expect(
+    publisher.publish(
+      { owner: f.home.userId },
+      {
+        type: "plugins.publish",
+        name: "No draft left behind",
+        idempotencyKey: `pub-refused-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "start",
+            targetDeviceId: otherDeviceId,
+            source: "app",
+            start: "node server.js",
+            page: true,
+          },
+        },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await pluginsCount()).toBe(initialPlugins);
+  expect(await placementsCount()).toBe(initialPlacements);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+  expect(filesSpy).not.toHaveBeenCalled();
+  expect(dispatches).toEqual([]);
+
+  // 2. stage(): refused before #fence and #describe (even when sync failed so #fence would throw
+  // outcome_unknown, and for a phone target).
+  syncFails = true;
+  isPhone = true;
+  primaryUnsupported = undefined;
+  mcpUnsupported = undefined;
+  await server.reconcile(otherRunnerId); // puts computer.ready = Promise.resolve(false)
+  dispatches.length = 0;
+  await expect(
+    server.stage({
+      owner: f.home.userId,
+      pluginId: `app_${randomUUID()}`,
+      version: 1,
+      command: {
+        type: "plugins.publish",
+        name: "Phone stage",
+        idempotencyKey: `stage-phone-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "start",
+            targetDeviceId: otherDeviceId,
+            source: "app",
+            start: "node server.js",
+            page: true,
+          },
+        },
+      },
+      server: {
+        kind: "start",
+        targetDeviceId: otherDeviceId,
+        source: "app",
+        start: "node server.js",
+        page: true,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersPhoneReason });
+  expect(await placementsCount()).toBe(initialPlacements);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+  expect(filesSpy).not.toHaveBeenCalled();
+  expect(dispatches).toEqual([]);
+
+  // 3. Stream-specific check: primary HAS capability while integrations LACKS it -> MCP refused;
+  // integrations HAS capability while primary LACKS it -> HTTP start refused.
+  isPhone = false;
+  primaryUnsupported = undefined;
+  mcpUnsupported = pluginServersUpdateReason;
+  await expect(
+    publisher.publish(
+      { owner: f.home.userId },
+      {
+        type: "plugins.publish",
+        name: "MCP stream unsupported",
+        idempotencyKey: `pub-mcp-split-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "launch",
+            targetDeviceId: otherDeviceId,
+            launch: { command: "node", args: ["mcp.js"] },
+          },
+        },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await pluginsCount()).toBe(initialPlugins);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+
+  primaryUnsupported = pluginServersUpdateReason;
+  mcpUnsupported = undefined;
+  await expect(
+    publisher.publish(
+      { owner: f.home.userId },
+      {
+        type: "plugins.publish",
+        name: "HTTP stream unsupported",
+        idempotencyKey: `pub-http-split-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "start",
+            targetDeviceId: otherDeviceId,
+            source: "app",
+            start: "node server.js",
+            page: true,
+          },
+        },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await pluginsCount()).toBe(initialPlugins);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+
+  // 4. place(): moving an existing server (without snapshotDigest, so place() would otherwise
+  // reserve a new version AND snapshot Agent home) onto an unsupported computer refuses first.
+  primaryUnsupported = pluginServersUpdateReason;
+  mcpUnsupported = pluginServersUpdateReason;
+  const existing = await f.first();
+  const versionsBefore = await f.plugins.versions(f.home.userId, existing.pluginId);
+  const placementBefore = await f.store.get(f.home.userId, existing.pluginId);
+  await expect(
+    server.place({
+      owner: f.home.userId,
+      pluginId: existing.pluginId,
+      version: existing.version,
+      runnerId: otherRunnerId,
+      command: {
+        type: "plugins.server.place",
+        pluginId: existing.pluginId,
+        version: existing.version,
+        targetDeviceId: otherDeviceId,
+        idempotencyKey: `place-refused-${randomUUID()}`,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await f.plugins.versions(f.home.userId, existing.pluginId)).toEqual(versionsBefore);
+  expect(await f.store.get(f.home.userId, existing.pluginId)).toEqual(placementBefore);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+  expect(filesSpy).not.toHaveBeenCalled();
+  expect(dispatches).toEqual([]);
+
+  // 5. activate(): switching versions on an unsupported computer refuses BEFORE stopping a waiting
+  // server or committing the version switch.
+  const v1Server = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4101/mcp", headers: {} },
+  };
+  const v2Server = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4102/mcp", headers: {} },
+  };
+  const actKey1 = `act-v1-${randomUUID()}`;
+  const actDraft1 = await f.plugins.reserve({
+    ownerId: f.home.userId,
+    callerKey: "activate-test",
+    publishKey: actKey1,
+    name: "Activate refusal fixture",
+    source: { origin: "files" },
+  });
+  if (actDraft1.kind !== "reserved") throw new Error("Expected reserved");
+  await commitPersonalMutation(f.database, async (tx) => {
+    const staged1 = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      computerId: otherRunnerId,
+      descriptor: v1Server,
+      version: 1,
+      expectedGeneration: null,
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      nextVersion: 1,
+      name: "Activate refusal fixture",
+      callerKey: "activate-test",
+      publishKey: actKey1,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: v1Server,
+      stagedServer: { computerId: otherRunnerId, generation: staged1.generation, tools: [] },
+    });
+  });
+  const actKey2 = `act-v2-${randomUUID()}`;
+  await f.plugins.reserve({
+    ownerId: f.home.userId,
+    pluginId: actDraft1.pluginId,
+    callerKey: "activate-test",
+    publishKey: actKey2,
+    name: "Activate refusal fixture",
+    source: { origin: "files" },
+  });
+  await commitPersonalMutation(f.database, async (tx) => {
+    const current = await new PluginServerStore(tx).get(f.home.userId, actDraft1.pluginId);
+    const staged2 = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      computerId: otherRunnerId,
+      descriptor: v2Server,
+      version: 2,
+      expectedGeneration: current!.generation,
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      nextVersion: 2,
+      name: "Activate refusal fixture",
+      callerKey: "activate-test",
+      publishKey: actKey2,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: v2Server,
+      stagedServer: { computerId: otherRunnerId, generation: staged2.generation, tools: [] },
+    });
+  });
+  // Mark v2 as desiredState = "running" (waiting on unsupported computer).
+  await f.database
+    .updateTable("pluginServers")
+    .set({ desiredState: "running" })
+    .where("pluginId", "=", actDraft1.pluginId)
+    .execute();
+  const actBefore = await f.store.get(f.home.userId, actDraft1.pluginId);
+  await expect(
+    publisher.activate(
+      { owner: f.home.userId },
+      {
+        type: "plugins.version.activate",
+        pluginId: actDraft1.pluginId,
+        version: 1,
+        idempotencyKey: `activate-refused-${randomUUID()}`,
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect((await f.plugins.get(f.home.userId, actDraft1.pluginId))?.version?.version).toBe(2);
+  expect(await f.store.get(f.home.userId, actDraft1.pluginId)).toEqual(actBefore);
+  expect(dispatches).toEqual([]);
 });
 
 it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {

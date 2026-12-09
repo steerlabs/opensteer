@@ -10,6 +10,7 @@ import {
 import {
   agentSessionGuardsCapability,
   pluginServersCapability,
+  pluginServersPhoneReason,
   pluginServersUpdateReason,
   type DisplayProducerSource,
   type MacWindowTarget,
@@ -1909,13 +1910,20 @@ export class ComputerAppHub {
    */
   mcpServerFence(runnerId: RunnerId) {
     const stream = this.#byRunner.get(runnerId)?.stream;
-    return (
-      stream && {
-        runnerId,
-        runnerBootId: stream.fence.bootId,
-        runnerConnectionId: stream.fence.auxiliaryStreamId,
-      }
-    );
+    if (!stream) return undefined;
+    const platform = stream.identity.modules?.integrations?.platform;
+    const phone = platform === "android" || platform === "ios";
+    return {
+      runnerId,
+      runnerBootId: stream.fence.bootId,
+      runnerConnectionId: stream.fence.auxiliaryStreamId,
+      ...(phone ? { phone: true as const } : {}),
+      // Kept for 0.1.808: a Runner without `plugin-servers-v1` runs no plugin server and never
+      // confirms an MCP session's close.
+      ...(!phone && !stream.identity.capabilities.includes(pluginServersCapability)
+        ? { withoutPluginServers: pluginServersUpdateReason }
+        : {}),
+    };
   }
 
   async openMcpSession(input: {
@@ -1937,15 +1945,14 @@ export class ComputerAppHub {
     }
     if (input.owner && entry.stream.fence.auxiliaryStreamId !== input.owner.runnerConnectionId)
       throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
-    if (entry.stream.identity.modules?.integrations?.platform === "ios")
-      throw new ComputerMcpSessionError("failed", "Local servers can't run on an iPhone.");
+    const platform = entry.stream.identity.modules?.integrations?.platform;
+    // A phone runs no plugin server: it would only answer the open with a close.
+    if (platform === "ios" || platform === "android")
+      throw new ComputerMcpSessionError("failed", pluginServersPhoneReason);
     const incompatibility = runnerIntegrationsCompatibilityReason(
       entry.stream.identity.modules.integrations,
     );
     if (incompatibility) throw new ComputerMcpSessionError("failed", incompatibility);
-    // A phone runs no MCP server: it would only answer the open with a close.
-    if (entry.stream.identity.modules?.integrations?.platform === "android")
-      throw new ComputerMcpSessionError("failed", "Plugin servers can't run on a phone.");
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
     // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
     // opened there, a server migrated from it included, until it updates.
@@ -2069,7 +2076,11 @@ export class ComputerAppHub {
         opening: null,
       };
       entry.mcpSessions.set(fence.id, session);
-      await this.#closeMcpSession(entry, fence.id, session);
+      await this.#closeMcpSession(entry, fence.id, session).catch((error: unknown) => {
+        if (error instanceof OpensteerError && error.reason === "outcome_unknown")
+          throw new ComputerMcpSessionError("outcome-unknown", error.message);
+        throw error;
+      });
       return;
     }
     await Promise.all(
@@ -2095,6 +2106,20 @@ export class ComputerAppHub {
         throw unknown();
       });
     if (entry.mcpSessions.get(sessionId) !== session) return;
+    // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close, so
+    // sending `host.integrations.mcp.close` would wait for a frame that never comes. Settle at
+    // once as unconfirmed without sending anything.
+    if (!entry.stream.identity.capabilities.includes(pluginServersCapability)) {
+      session.exitUnconfirmed = true;
+      const error = new ComputerMcpSessionError(
+        "outcome-unknown",
+        "The computer did not confirm the plugin server stopped.",
+      );
+      session.closing = Promise.withResolvers<void>();
+      void session.closing.promise.catch(() => undefined);
+      session.closing.reject(error);
+      throw unknown();
+    }
     const closing = Promise.withResolvers<void>();
     session.closing = closing;
     void closing.promise.catch(() => undefined);

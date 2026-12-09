@@ -21,6 +21,7 @@ import {
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
   hostApi,
+  pluginServersPhoneReason,
   runEventsCapability,
   type RunnerDescriptor,
   type ComputerAppStatusEntry,
@@ -1664,7 +1665,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       ok: false,
       error: {
         code: "conflict",
-        message: "Local servers can't run on an iPhone.",
+        message: pluginServersPhoneReason,
         retryable: false,
       },
     });

@@ -1,9 +1,9 @@
 /**
  * Kept for 0.1.808: the command types and agent tools Stable 0.1.808 has that this tree retired,
  * each with what replaced it. A saved automation script, a skill or a connected agent written
- * against 0.1.808 calls them by name; each is answered `bad_request` naming its replacement, where
- * any other name it does not know reads as not found. A type or tool name reveals no target, so
- * this tells a caller under a grant nothing about what it may reach.
+ * against 0.1.808 calls them by name; each is answered `bad_request` naming its replacement only
+ * when the caller holds (command door) or is offered (tool door) that replacement, and reads as
+ * not found otherwise.
  *
  * A retired name would be kept as an alias only where its replacement takes the same input and
  * gives the same output. None does: every `app.*` command and `app_*` tool names the app by
@@ -18,12 +18,19 @@ interface RetiredName {
   readonly how?: string;
 }
 
+interface RetiredCommandName extends RetiredName {
+  /**
+   * When `now` is not a single command type, the command types on the same subject whose holding
+   * admits naming the replacement.
+   */
+  readonly heldWith?: readonly string[];
+}
+
 const appIsPlugin = "An app is now a plugin, and its ID is the same: pass it as pluginId.";
 const localServerIsPlugin =
   "A local server is now a plugin's server part, with an ID of its own: find it with opensteer_plugin_list.";
 
-export const retiredNames = {
-  // Command types (`opensteer_command`).
+export const retiredCommandNames = {
   "app.rename": { now: "plugins.rename", how: appIsPlugin },
   "app.start": { now: "plugins.server.start", how: appIsPlugin },
   "app.stop": { now: "plugins.server.stop", how: appIsPlugin },
@@ -37,9 +44,12 @@ export const retiredNames = {
   "plugin.remove": { now: "plugins.remove", how: localServerIsPlugin },
   "plugins.schedule.answer": {
     now: "a Request",
+    heldWith: ["plugins.schedule.configure", "plugins.schedule.run"],
     how: "The person answers a schedule's ask in Needs you; see it with opensteer_state, area requests.",
   },
-  // Agent tools, for a run, a program and a connected agent alike.
+} as const satisfies Readonly<Record<string, RetiredCommandName>>;
+
+export const retiredToolNames = {
   app_publish: { now: "opensteer_plugin_publish", how: appIsPlugin },
   app_list: {
     now: "opensteer_plugin_list",
@@ -53,9 +63,24 @@ export const retiredNames = {
   local_server_remove: { now: "opensteer_plugin_remove", how: localServerIsPlugin },
 } as const satisfies Readonly<Record<string, RetiredName>>;
 
-/** What a caller of a retired command type or tool is told, or undefined for any other name. */
-export function retiredNameMessage(name: string): string | undefined {
-  if (!Object.hasOwn(retiredNames, name)) return undefined;
-  const retired: RetiredName = retiredNames[name as keyof typeof retiredNames];
+function formatRetiredName(name: string, retired: RetiredName): string {
   return `${name} is now ${retired.now}.${retired.how ? ` ${retired.how}` : ""}`;
+}
+
+/** What a caller of a retired command type is told, or undefined for any other name. */
+export function retiredCommand(
+  name: string,
+): (RetiredCommandName & { readonly message: string }) | undefined {
+  if (!Object.hasOwn(retiredCommandNames, name)) return undefined;
+  const retired: RetiredCommandName = retiredCommandNames[name as keyof typeof retiredCommandNames];
+  return { ...retired, message: formatRetiredName(name, retired) };
+}
+
+/** What a caller of a retired agent tool is told, or undefined for any other name. */
+export function retiredTool(
+  name: string,
+): (RetiredName & { readonly message: string }) | undefined {
+  if (!Object.hasOwn(retiredToolNames, name)) return undefined;
+  const retired: RetiredName = retiredToolNames[name as keyof typeof retiredToolNames];
+  return { ...retired, message: formatRetiredName(name, retired) };
 }

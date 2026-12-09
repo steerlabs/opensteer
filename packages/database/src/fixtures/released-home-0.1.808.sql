@@ -1,4 +1,4 @@
--- The schema of a Home of Stable 0.1.808 (tag desktop-v0.1.808, 4ecf47a5b5d6af5a75e01d5098a402e951edf72f,
+-- Kept for 0.1.808: the schema of a Home of Stable 0.1.808 (tag desktop-v0.1.808, 4ecf47a5b5d6af5a75e01d5098a402e951edf72f,
 -- last migration 0152_assignment_cancellation_scope), made by that release's own code: what every
 -- Stable Home holds today. It never changes: a test that starts here proves this branch's
 -- migrations take a Stable Home to what a fresh install of this branch is.

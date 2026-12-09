@@ -42,6 +42,7 @@ import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
 import {
   appServerPreparedStartTimeoutMs,
+  pluginServersPhoneReason,
   pluginServersUpdateReason,
   type AppRuntimeSpec,
   type PluginCommand,
@@ -160,6 +161,7 @@ export class ServerPart {
   readonly #actual = new Map<string, Observation>();
   readonly #httpIds = new Map<string, { owner: UserId; pluginId: string }>();
   readonly #staging = new Set<string>();
+  readonly #unconfirmedMcpStops = new Map<string, string>();
 
   constructor(options: ServerPartOptions) {
     this.#options = options;
@@ -201,6 +203,8 @@ export class ServerPart {
         const { store } = this.#options;
         const runnerId = await this.#options.runnerForDevice(input.server.targetDeviceId);
         await this.#admit(store.database, input, runnerId, input.server);
+        // Kept for 0.1.808: refuse before fencing or snapshotting Agent home.
+        await this.assertServerSupported(runnerId, input.server.kind);
         await this.#fence(runnerId, input.server.kind, input.signal);
         const before = await store.get(input.owner, input.pluginId);
         const history =
@@ -251,6 +255,14 @@ export class ServerPart {
         plugin.version.version !== input.version
       )
         throw raisedBeforeEffect(notFound());
+      try {
+        await this.#admit(store.database, input, input.runnerId);
+        // Kept for 0.1.808: refuse before reserving a version or snapshotting Agent home.
+        await this.assertServerSupported(input.runnerId, before.descriptor.kind);
+      } catch (error) {
+        throw raisedBeforeEffect(asFailure(error));
+      }
+      if (before.computerId === input.runnerId) return { version: input.version };
       const callerKey = input.authority?.caller.key ?? `person:${input.owner}`;
       const publishKey = JSON.stringify([
         "server.place",
@@ -272,7 +284,6 @@ export class ServerPart {
           });
       if (reservation?.kind === "replay") return { version: reservation.receipt.version };
       await this.#admit(store.database, input, input.runnerId);
-      if (before.computerId === input.runnerId) return { version: input.version };
       let descriptor = before.descriptor;
       if (descriptor.kind === "start" && !descriptor.spec.snapshotDigest) {
         if (descriptor.spec.sourceOnTarget || sameVersion)
@@ -520,11 +531,42 @@ export class ServerPart {
       : undefined;
     for (const named of await this.#options.store.list(runnerId)) {
       await this.#mutations.run(named.pluginId, async () => {
+        let blocked = false;
         for (const attempt of staleMcp?.get(named.pluginId) ?? []) {
+          if (this.#unconfirmedMcpStops.get(attempt.id) === mcpFence!.runnerConnectionId) {
+            blocked = true;
+            continue;
+          }
           await this.#options.store.fenceAttempt(attempt, "preserve");
-          if (!(await this.mcp.stopAttempt(attempt, mcpFence))) return;
+          if (!(await this.mcp.stopAttempt(attempt, mcpFence))) {
+            // Kept for 0.1.808: a stream without `plugin-servers-v1` settled this attempt
+            // unconfirmed without sending a close; record it so later reconcile passes on the same
+            // stream do not repeat it, and tell the person why the server is held.
+            const unsupported = mcpFence?.phone
+              ? pluginServersPhoneReason
+              : mcpFence?.withoutPluginServers;
+            if (mcpFence && unsupported) {
+              this.#unconfirmedMcpStops.set(attempt.id, mcpFence.runnerConnectionId);
+              const current = await this.#options.store.get(named.ownerId, named.pluginId);
+              if (
+                current &&
+                current.computerId === runnerId &&
+                current.lastError !== unsupported &&
+                (await this.#options.store.setLastError(
+                  current.pluginId,
+                  current.generation,
+                  unsupported,
+                ))
+              )
+                this.#notice(current.ownerId, current.pluginId);
+            }
+            blocked = true;
+            continue;
+          }
+          this.#unconfirmedMcpStops.delete(attempt.id);
           await this.#confirmAttempt(attempt);
         }
+        if (blocked) return;
         const row = await this.#options.store.get(named.ownerId, named.pluginId);
         if (!row) return;
         if (!row.staged) this.#staging.delete(row.pluginId);
@@ -537,11 +579,14 @@ export class ServerPart {
         }
         // Kept for 0.1.808: a server that waited for its computer's update runs once it has it.
         let lastError = row.lastError;
+        const capable =
+          row.descriptor?.kind === "start" || !row.descriptor
+            ? Boolean(connection && !connection.phone && !connection.withoutPluginServers)
+            : Boolean(mcpFence && !mcpFence.phone && !mcpFence.withoutPluginServers);
         if (
           lastError === pluginServersUpdateReason &&
           row.computerId === runnerId &&
-          connection &&
-          !connection.withoutPluginServers &&
+          capable &&
           (await this.#options.store.setLastError(row.pluginId, row.generation, null))
         ) {
           lastError = null;
@@ -590,6 +635,8 @@ export class ServerPart {
     for (const [id, state] of this.#actual)
       if (state.runnerId === runnerId && state.connectionId === connectionId)
         this.#actual.delete(id);
+    for (const [attemptId, streamId] of this.#unconfirmedMcpStops)
+      if (streamId === connectionId) this.#unconfirmedMcpStops.delete(attemptId);
     for (const attempt of await this.#attempts({ computerId: runnerId })) {
       if (attempt.runnerConnectionId !== connectionId) continue;
       if (attempt.backend !== "http-mcp")
@@ -716,7 +763,7 @@ export class ServerPart {
     const backend = descriptor.kind === "start" ? "http" : "mcp";
     try {
       // Kept for 0.1.808.
-      this.#refuseWithoutPluginServers(runnerId);
+      await this.assertServerSupported(runnerId, descriptor.kind);
       const fence = running
         ? await this.#fence(runnerId, descriptor.kind, input.signal)
         : undefined;
@@ -866,7 +913,7 @@ export class ServerPart {
     // Kept for 0.1.808: refused before anything is written. A restart of its own (no command)
     // records why, which reconcile clears once the computer can run it.
     try {
-      this.#refuseWithoutPluginServers(before.runnerId);
+      await this.assertServerSupported(before.runnerId, before.descriptor.kind);
     } catch (error) {
       if (
         !input &&
@@ -1397,13 +1444,35 @@ export class ServerPart {
   }
 
   /**
-   * Kept for 0.1.808: a plugin server runs only on a Runner that advertises `plugin-servers-v1`,
-   * a server migrated from a 0.1.808 local server included. A 0.1.808 Runner refuses a plugin
-   * server's frames by ending its connection, and never confirms an MCP session's close, so what
-   * was opened there could only ever end unknown. An offline computer is left to the fence.
+   * Refuses a phone target permanently, and (Kept for 0.1.808) refuses a Runner that does not
+   * advertise `plugin-servers-v1` on the stream this server kind actually opens on (primary
+   * connection for `start`, integrations stream for `launch`/`attach`). An offline non-phone
+   * computer is left to the fence.
    */
-  #refuseWithoutPluginServers(runnerId: RunnerId): void {
-    const reason = this.#options.tunnels.connection(runnerId)?.withoutPluginServers;
+  async assertServerSupported(runnerId: RunnerId, kind: ServerDescriptor["kind"]): Promise<void> {
+    const primary = this.#options.tunnels.connection(runnerId);
+    const mcp = this.#options.computer.mcpServerFence(runnerId);
+    if (primary?.phone || mcp?.phone) throw refused("conflict", pluginServersPhoneReason);
+    const device = await this.#options.store.database
+      .selectFrom("deviceDrivers")
+      .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+      .select("devices.kind")
+      .where("deviceDrivers.runnerId", "=", runnerId)
+      .where("deviceDrivers.role", "=", "self")
+      .where("deviceDrivers.detachedAt", "is", null)
+      .where("devices.removedAt", "is", null)
+      .executeTakeFirst();
+    if (device?.kind === "phone" || device?.kind === "agent-phone")
+      throw refused("conflict", pluginServersPhoneReason);
+    // Kept for 0.1.808.
+    const reason =
+      kind === "start"
+        ? primary
+          ? primary.withoutPluginServers
+          : mcp?.withoutPluginServers
+        : mcp
+          ? mcp.withoutPluginServers
+          : primary?.withoutPluginServers;
     if (reason) throw refused("conflict", reason);
   }
 

@@ -79,7 +79,8 @@ export interface PluginPublisherOptions {
   readonly server: Pick<
     ServerPart,
     "stage" | "halt" | "start" | "stop" | "place" | "remove" | "deliverDataRemovals"
-  >;
+  > &
+    Partial<Pick<ServerPart, "assertServerSupported">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
   /** The plugins this Home ships, which install by their catalog ID once removed. */
@@ -161,6 +162,12 @@ export class PluginPublisher {
         const execution = await admit(this.#options.database);
         if (!sandbox && !home && command.pluginId)
           await this.#keepsSandbox(owner, command.pluginId);
+        // Kept for 0.1.808: refuse an unsupported server target before reserving a draft row or
+        // preparing any part.
+        if (server) {
+          const runnerId = await this.#options.deviceRunner(server.targetDeviceId);
+          if (runnerId) await this.#options.server.assertServerSupported?.(runnerId, server.kind);
+        }
         const binding = await this.#options.connections?.preparePluginBinding({
           userId: owner,
           pluginId: command.pluginId,
@@ -383,6 +390,18 @@ export class PluginPublisher {
     );
     if (target.version === current.version!.version) return;
     if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
+    // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
+    // before stopping a waiting server or committing the version switch.
+    if (target.server && current.placement) {
+      try {
+        await this.#options.server.assertServerSupported?.(
+          current.placement.computerId,
+          target.server.kind,
+        );
+      } catch (error) {
+        throw error instanceof Error ? raisedBeforeEffect(error) : error;
+      }
+    }
     const running = current.placement?.desiredState === "running";
     const sameServer = isDeepStrictEqual(current.version!.server, target.server);
     // The running program is not the target version's: it stops, with evidence, before the switch.

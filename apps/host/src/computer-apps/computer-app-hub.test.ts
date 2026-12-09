@@ -7,6 +7,7 @@ import {
   macOwnerViewVersion,
   mintComputerUseSessionId,
   pluginServersCapability,
+  pluginServersPhoneReason,
   pluginServersUpdateReason,
   runnerIntegrationsProtocolVersion,
   RunnerAuxiliaryStreamIdSchema,
@@ -303,6 +304,34 @@ describe("ComputerAppHub", () => {
       expect(peer.sent).toEqual([]);
     });
 
+    it("settles a stale MCP stop as outcome-unknown immediately without sending close when plugin-servers-v1 is absent", async () => {
+      const peer = controlPeer();
+      const stream = released(releasedRunnerCapabilities);
+      hub.attach(peer, stream);
+      const fence = hub.mcpServerFence(runnerId);
+      expect(fence).toMatchObject({
+        runnerId,
+        runnerBootId: stream.fence.bootId,
+        runnerConnectionId: stream.fence.auxiliaryStreamId,
+        withoutPluginServers: pluginServersUpdateReason,
+      });
+      const attemptId = globalThis.crypto.randomUUID();
+      const serverId = createIntegrationId("server");
+      const stopFence = {
+        id: attemptId,
+        runnerConnectionId: stream.fence.auxiliaryStreamId,
+        runnerBootId: stream.fence.bootId,
+      };
+      await expect(hub.stopMcpServer(runnerId, serverId, stopFence)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+      // A second call on the same stream also settles immediately with no frame sent.
+      await expect(hub.stopMcpServer(runnerId, serverId, stopFence)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+      expect(peer.sent).toEqual([]);
+    });
+
     it("opens a plugin's server by its ID on a Runner of this tree", () => {
       const peer = controlPeer();
       hub.attach(peer, released([...releasedRunnerCapabilities, pluginServersCapability]));
@@ -310,23 +339,29 @@ describe("ComputerAppHub", () => {
       expect(peer.sent.map(({ type }) => type)).toEqual(["host.integrations.mcp.open"]);
     });
 
-    it("opens nothing on a phone, which runs no MCP server", async () => {
-      const peer = controlPeer();
-      const base = integrationsStream({ runnerId });
-      hub.attach(peer, {
-        ...base,
-        identity: {
-          ...base.identity,
-          capabilities: [],
-          modules: { integrations: { platform: "android", protocolVersion: 4 } },
-        },
-      } as RunnerAuxiliaryStream);
-      await expect(open(pluginId)).rejects.toMatchObject({
-        code: "failed",
-        message: "Plugin servers can't run on a phone.",
-      });
-      expect(peer.sent).toEqual([]);
-    });
+    it.each(["android", "ios"] as const)(
+      "opens nothing on a %s phone, which runs no plugin server",
+      async (platform) => {
+        const peer = controlPeer();
+        const base = integrationsStream({ runnerId });
+        hub.attach(peer, {
+          ...base,
+          identity: {
+            ...base.identity,
+            capabilities: [],
+            modules: { integrations: { platform, protocolVersion: 4 } },
+          },
+        } as RunnerAuxiliaryStream);
+        const fence = hub.mcpServerFence(runnerId);
+        expect(fence).toMatchObject({ phone: true });
+        expect(fence?.withoutPluginServers).toBeUndefined();
+        await expect(open(pluginId)).rejects.toMatchObject({
+          code: "failed",
+          message: pluginServersPhoneReason,
+        });
+        expect(peer.sent).toEqual([]);
+      },
+    );
 
     it("reads a close without `confirmed` as unconfirmed, and a stray one as nothing", async () => {
       const peer = controlPeer();

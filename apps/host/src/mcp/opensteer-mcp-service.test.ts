@@ -11,7 +11,7 @@ import {
   shortRequestHoldMs,
   requestHoldLimitMs,
 } from "@opensteer/core";
-import { retiredNameMessage } from "@opensteer/protocol";
+import { retiredCommandNames, retiredTool, retiredToolNames } from "@opensteer/protocol";
 import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
 import { createServer, type Server } from "node:http";
 import Fastify from "fastify";
@@ -1258,41 +1258,146 @@ describe("Opensteer MCP spine", () => {
     await f.service.close();
   });
 
-  it("names what replaced a tool 0.1.808 had, for every caller (kept for 0.1.808)", async () => {
+  it("names what replaced a tool 0.1.808 had only when offered, and never leaks to narrow callers (kept for 0.1.808)", async () => {
     // What a saved automation script, a skill or a connected agent written against 0.1.808 calls.
     const f = fixture();
-    for (const token of ["run", "program", "connection"]) {
-      const options = { operationKey: `retired-${token}` };
-      for (const [name, args] of [
-        ["app_start", { appId: "app_0b1c2d3e-4f50-4617-8899-aabbccddeeff" }],
-        ["app_list", {}],
-        ["local_server_remove", { name: "hue" }],
-      ] as const) {
-        const answered = await f.service.callToolResult(token, name, args, options);
-        // A connection is not told about tools it is not offered; none of the replacements are.
-        const message =
-          token === "connection"
-            ? expect.stringMatching(/^(?![\s\S]*opensteer_plugin_)[\s\S]+$/u)
-            : retiredNameMessage(name);
-        expect(answered, `${token} ${name}`).toMatchObject({
-          isError: true,
-          // A tool's bad_request reaches every caller as invalid_input: provably nothing happened.
-          structuredContent: { error: { code: "invalid_input", message } },
-        });
-      }
-      // Any other name it does not know still reads as one that never existed.
-      const unknown = await f.service.callToolResult(token, "never_existed", {}, options);
-      expect(unknown).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
-      expect(JSON.stringify(await f.service.callToolResult(token, "app_open", {}, options))).toBe(
-        JSON.stringify(unknown),
+    const wholeHomeRun: RunCaller = {
+      ...(f.callers.get("run") as RunCaller),
+      accessMode: "full-access",
+    };
+    const narrowGrant = { scope: "selected", tasks: true, resources: [] } as const;
+    const narrowConnection: AgentCaller = {
+      kind: "connection",
+      grant: narrowGrant,
+      grantRevision: 1,
+      key: "connection:mcn_narrow",
+      connectionId: "mcn_narrow",
+      userId: wholeHomeRun.userId,
+      accessMode: "full-access",
+      agentConnection: {
+        agentConnectionId: "mcn_narrow",
+        grant: narrowGrant,
+        grantRevision: 1,
+        consentVersion: 2,
+        accessMode: "full-access",
+        bridgeSenders: null,
+      },
+    };
+    const narrowLineageRun: RunCaller = {
+      ...wholeHomeRun,
+      key: `run:${createId("run")}`,
+      agentConnection: {
+        agentConnectionId: "mcn_narrow",
+        grant: narrowGrant,
+        grantRevision: 1,
+        consentVersion: 2,
+        accessMode: "full-access",
+        bridgeSenders: null,
+      },
+    };
+    const retiredTools = Object.keys(retiredToolNames);
+    const retiredCommands = Object.keys(retiredCommandNames);
+
+    // Whole-Home caller in full-access: offered every replacement tool, so every retired tool name
+    // answers invalid_input naming its replacement; every retired command type reads as unknown.
+    const wholeHomeUnknown = await f.service.callToolResult(
+      "run",
+      "never_existed",
+      {},
+      {
+        operationKey: "retired-whole-unknown",
+        caller: wholeHomeRun,
+      },
+    );
+    expect(wholeHomeUnknown).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+    for (const name of retiredTools) {
+      const answered = await f.service.callToolResult(
+        "run",
+        name,
+        {},
+        { operationKey: `retired-whole-${name}`, caller: wholeHomeRun },
       );
+      expect(answered, `wholeHome ${name}`).toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: { code: "invalid_input", message: retiredTool(name)!.message },
+        },
+      });
     }
-    expect(retiredNameMessage("app_start")).toBe(
+    for (const name of [...retiredCommands, "app_open"]) {
+      const answered = await f.service.callToolResult(
+        "run",
+        name,
+        {},
+        { operationKey: `retired-whole-${name}`, caller: wholeHomeRun },
+      );
+      expect(JSON.stringify(answered), `wholeHome ${name}`).toBe(JSON.stringify(wholeHomeUnknown));
+    }
+
+    // Whole-Home caller in auto mode: offered opensteer_plugin_start but NOT opensteer_plugin_remove
+    // (settings), so app_start names its replacement while app_delete reads as unknown.
+    const autoUnknown = await f.service.callToolResult(
+      "run",
+      "never_existed",
+      {},
+      {
+        operationKey: "retired-auto-unknown",
+      },
+    );
+    expect(
+      await f.service.callToolResult(
+        "run",
+        "app_start",
+        {},
+        { operationKey: "retired-auto-start" },
+      ),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: "invalid_input", message: retiredTool("app_start")!.message },
+      },
+    });
+    expect(
+      JSON.stringify(
+        await f.service.callToolResult(
+          "run",
+          "app_delete",
+          {},
+          { operationKey: "retired-auto-del" },
+        ),
+      ),
+    ).toBe(JSON.stringify(autoUnknown));
+
+    // Narrowly granted connection, Run in that connection's lineage, and everything-grant
+    // connection (not offered opensteer_plugin_*): every retired tool name and retired command type
+    // equals, byte for byte, the answer for a name that never existed.
+    for (const [label, caller] of [
+      ["narrowConnection", narrowConnection],
+      ["narrowLineageRun", narrowLineageRun],
+      ["everythingConnection", f.callers.get("connection")!],
+    ] as const) {
+      const unknown = await f.service.callToolResult(
+        "connection",
+        "never_existed",
+        {},
+        { operationKey: `retired-${label}-unknown`, caller },
+      );
+      expect(unknown, label).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+      for (const name of [...retiredTools, ...retiredCommands, "app_open"]) {
+        const answered = await f.service.callToolResult(
+          "connection",
+          name,
+          {},
+          { operationKey: `retired-${label}-${name}`, caller },
+        );
+        expect(JSON.stringify(answered), `${label} ${name}`).toBe(JSON.stringify(unknown));
+      }
+    }
+
+    expect(retiredTool("app_start")?.message).toBe(
       "app_start is now opensteer_plugin_start. An app is now a plugin, and its ID is the same: pass it as pluginId.",
     );
-    expect(() => f.service.validateToolInput("app_stop", {})).toThrow(
-      "app_stop is now opensteer_plugin_stop.",
-    );
+    expect(() => f.service.validateToolInput("app_stop", {})).toThrow("Unknown Opensteer tool");
     await f.service.close();
   });
 
