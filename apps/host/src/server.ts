@@ -237,7 +237,7 @@ import {
   runFileTransferContentType,
 } from "@opensteer/protocol";
 import { type HostToBrowserRelayMessage } from "@opensteer/protocol/browser-relay";
-import { BoundedAsyncInbox } from "@opensteer/shared/boundedAsyncInbox";
+import { BoundedAsyncInbox, BoundedInboxOverflowError } from "@opensteer/shared/boundedAsyncInbox";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
@@ -4290,7 +4290,7 @@ function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): st
  * connection that is live right now, so a stream can never outlive — or run
  * beside — a boot the Host has already replaced.
  */
-function attachRunnerAuxiliarySocket(options: {
+export function attachRunnerAuxiliarySocket(options: {
   readonly passkeys?: boolean | undefined;
   readonly log: FastifyInstance["log"];
   readonly authenticator: RunnerAuthenticator;
@@ -4315,11 +4315,27 @@ function attachRunnerAuxiliarySocket(options: {
   const dispatch = runnerAuxiliaryModuleDispatch(options)[module];
   const { peer } = dispatch;
   const inbox = new BoundedAsyncInbox<Buffer>({
+    flow: {
+      highWaterBytes: Math.max(1, Math.floor(dispatch.maxQueuedBytes / 4)),
+      highWaterItems: 16,
+      pause: () => socket.pause(),
+      resume: () => socket.resume(),
+    },
     maxBytes: dispatch.maxQueuedBytes,
-    maxItems: 64,
+    // ws@8 emits all frames from one 64 KiB TCP read synchronously before microtasks run;
+    // keep the item ceiling high enough for one read of small frames while maxBytes bounds memory.
+    maxItems: 1_024,
   });
   let stream: RunnerAuxiliaryStream | undefined;
   let outcomeLogged = false;
+  let disconnectLogged = false;
+  let detached = false;
+  const detachStream = (reason: "device-restarting" | "transport-disconnected") => {
+    if (!stream || detached) return;
+    detached = true;
+    options.runners.detachAuxiliary(peer, reason);
+    dispatch.onDetach(reason);
+  };
   const outcome = (accepted: boolean, reason: string) => {
     if (outcomeLogged) return;
     outcomeLogged = true;
@@ -4331,6 +4347,25 @@ function attachRunnerAuxiliarySocket(options: {
     };
     if (accepted) options.log.info(fields, "Runner auxiliary upgrade outcome");
     else options.log.warn(fields, "Runner auxiliary upgrade outcome");
+  };
+  const logDisconnect = (fields: {
+    readonly reason: string;
+    readonly code?: number;
+    readonly closeReason?: string;
+    readonly error?: string;
+  }) => {
+    if (!stream || disconnectLogged) return;
+    disconnectLogged = true;
+    const payload = {
+      module,
+      runnerId: stream.fence.runnerId,
+      ...fields,
+    };
+    if (fields.reason === "device-restarting") {
+      options.log.info(payload, "Runner auxiliary stream disconnected");
+    } else {
+      options.log.warn(payload, "Runner auxiliary stream disconnected");
+    }
   };
   let released = false;
   const release = () => {
@@ -4359,22 +4394,47 @@ function attachRunnerAuxiliarySocket(options: {
       inbox.push({ bytes: frame.byteLength, value: frame });
     } catch (error) {
       inbox.close(error);
-      outcome(false, "input-queue-exceeded");
-      if (socket.readyState === socket.OPEN) socket.close(1009, "module input queue exceeded");
+      const overflow = error instanceof BoundedInboxOverflowError;
+      const reason = overflow ? "input-queue-exceeded" : "invalid-frame";
+      outcome(false, reason);
+      logDisconnect({
+        reason,
+        error: error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160),
+      });
+      detachStream("transport-disconnected");
+      if (socket.readyState === socket.OPEN) {
+        if (overflow) socket.close(1009, "module input queue exceeded");
+        else closeProtocolSocket(socket, error);
+      }
     }
   });
-  const disconnected = (restarting = false) => {
+  const disconnected = (
+    restarting = false,
+    code?: number,
+    closeReason?: string,
+    errorMessage?: string,
+  ) => {
     outcome(false, "disconnected-before-authentication");
     release();
     clearTimeout(challengeTimeout);
     inbox.close();
     if (!stream) return;
     const reason = restarting ? "device-restarting" : "transport-disconnected";
-    options.runners.detachAuxiliary(peer, reason);
-    dispatch.onDetach(reason);
+    logDisconnect({
+      reason: errorMessage !== undefined ? "transport-error" : reason,
+      ...(code !== undefined ? { code } : {}),
+      ...(closeReason ? { closeReason } : {}),
+      ...(errorMessage ? { error: errorMessage } : {}),
+    });
+    detachStream(reason);
   };
-  socket.once("close", (code) => disconnected(code === runnerRestartingCloseCode));
-  socket.once("error", () => disconnected());
+  socket.once("close", (code, rawReason) => {
+    const closeReason = rawReason.toString("utf8").slice(0, 160);
+    disconnected(code === runnerRestartingCloseCode, code, closeReason);
+  });
+  socket.once("error", (error) => {
+    disconnected(false, undefined, undefined, error.message.slice(0, 160));
+  });
   void (async () => {
     await dispatch.send(challenge);
     for await (const item of inbox) {
@@ -4456,20 +4516,22 @@ function attachRunnerAuxiliarySocket(options: {
       await dispatch.onMessage(stream, message);
     }
   })().catch((error) => {
-    outcome(
-      false,
+    const detail =
       error instanceof OpensteerError
         ? (error.reason ?? error.message).slice(0, 160)
-        : "invalid-proof-or-frame",
-    );
+        : "invalid-proof-or-frame";
+    outcome(false, detail);
     release();
     inbox.close(error);
     // As for the Runner's own socket: one already closing ends with its close, whose code says
     // whether the Runner is restarting.
     if (socket.readyState !== socket.OPEN) return;
     if (stream) {
-      options.runners.detachAuxiliary(peer);
-      dispatch.onDetach("transport-disconnected");
+      logDisconnect({
+        reason: "protocol-error",
+        error: error instanceof Error ? error.message.slice(0, 160) : detail,
+      });
+      detachStream("transport-disconnected");
     }
     closeProtocolSocket(socket, error);
   });

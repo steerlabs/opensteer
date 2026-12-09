@@ -1,29 +1,27 @@
 # Builds and releases
 
-Release builders consume a green `main` SHA ([release.yml](../.github/workflows/release.yml), [desktop-builds skill](../.agents/skills/desktop-builds/SKILL.md)). Tim performs every credential operation; agents never read or operate on key material.
+Release builders consume a green `main` SHA ([release.yml](../.github/workflows/release.yml), [desktop-builds skill](../.agents/skills/desktop-builds/SKILL.md)). Signing keys, Apple accounts and release credentials are Tim's to operate; nobody else reads or handles key material.
 
-For unsigned local packages, see [apps/desktop/README.md](../apps/desktop/README.md). Never run two copies of a signed local install against the same Personal data directory.
+For unsigned local packages, see [apps/desktop/README.md](../apps/desktop/README.md). Two copies of a signed local install cannot safely share one Personal data directory.
 
 ## Signing
 
-Distribution requires Developer ID Application (never Apple Development), hardened runtime, secure timestamps, notarization, and stapling. Keep signing JSON outside the checkout.
+Distribution requires Developer ID Application (not Apple Development), hardened runtime, secure timestamps, notarization, and stapling. Signing JSON lives outside the checkout.
 
 - Passwords' keychain group requires a Developer ID provisioning profile for `<teamId>.com.opensteer.passwords` in `OPENSTEER_PASSWORDS_PROVISIONING_PROFILE` (a certificate alone grants no keychain access; create both in the [Apple Developer Program portal](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)).
 - Release passkeys would require `OPENSTEER_PASSKEYS_PROFILE` and `OPENSTEER_PASSKEYS_ENTITLEMENTS`; neither is supplied in release workflows, so the shipped app embeds no main-app profile.
-- A fork must change the builder `appId`, [macos-release-identity.cjs](../apps/desktop/scripts/macos-release-identity.cjs), helper bundle IDs/peer requirements, Passwords' worker ID/keychain group, and OAuth callbacks together.
+- A fork has its own identity in several places that change together: the builder `appId`, [macos-release-identity.cjs](../apps/desktop/scripts/macos-release-identity.cjs), helper bundle IDs/peer requirements, Passwords' worker ID/keychain group, and OAuth callbacks.
 
-## Release and update invariants
+## How releases and updates behave
 
-- **Never backfill an older insider after a newer one:** Squirrel's Beta Atom feed selects the first eligible entry, not the highest version, so always publish in order with every asset ready.
-- **Immutable GitHub releases:** must stay enabled in GitHub repository settings; Stable promotion refuses mutable insider provenance.
-- **Channels:** Stable uses channel `latest` (`desktop-vX.Y.Z` tags, GitHub Latest); Beta uses channel `insider` (`vX.Y.Z-insider` prereleases — never channel `beta`, which accepts legacy semver stable tags).
-- **Shipped Markdown:** `THIRD_PARTY_NOTICES.md` and `apps/runner/agent-skills/**` are build inputs — never exclude `**/*.md` in [release-plan.mjs](../.github/scripts/release-plan.mjs).
-- **YAML asset URLs:** keep bare filenames so the GitHub updater provider derives paths from its embedded host.
-- **Install command:** `curl -fsSL https://github.com/steerlabs/opensteer/releases/latest/download/install.sh | sh` (Apple silicon, macOS 13+).
+- **Insiders publish in version order:** Squirrel's Beta Atom feed selects the first eligible entry, not the highest version, so an older insider published after a newer one would be offered as the update. The release plan refuses that.
+- **Immutable GitHub releases:** a GitHub repository setting. Stable promotion refuses an insider whose release is mutable.
+- **Channels:** Stable uses channel `latest` (`desktop-vX.Y.Z` tags, GitHub Latest); Beta uses channel `insider` (`vX.Y.Z-insider` prereleases). The updater's own `beta` channel is unused because it accepts legacy semver stable tags.
+- **Shipped Markdown:** `THIRD_PARTY_NOTICES.md` and `apps/runner/agent-skills/**` are build inputs, so a change to them is a release.
 
 ## Tim's one-time setup and rotation
 
-GitHub environments (Tim configures both; agents change no settings):
+GitHub environments, both configured by Tim:
 
 - `release`: holds signing secrets, **no required reviewer** (so insiders build automatically); deployment refs `main`, `desktop-v*`, `v*-insider`.
 - `publish`: **no secrets**, required reviewer `timjang3` (gates Stable publication).
@@ -33,7 +31,7 @@ GitHub environments (Tim configures both; agents change no settings):
 | `CSC_LINK`, `CSC_KEY_PASSWORD`                | Base64 Developer ID Application `.p12` holding only that identity and key (Keychain Access → My Certificates → Developer ID Application → Export Items), and its export password. Rotate together. |
 | `APPLE_API_KEY_P8`                            | Raw App Store Connect `.p8`, **not base64** (Team Key with Developer access: Users and Access → Integrations → App Store Connect API, downloadable once).                                          |
 | `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`        | That key's Key ID and Issuer ID. Rotate with the key, practice-build, then revoke the old key.                                                                                                     |
-| `OPENSTEER_AGENT_PHONE_KEYSTORE_BASE64`       | Base64 permanent PKCS#12 Agent Phone keystore. **Never change its signer** (strands installed phones and fails pinned signer check); only re-export/re-encrypt.                                    |
+| `OPENSTEER_AGENT_PHONE_KEYSTORE_BASE64`       | Base64 permanent PKCS#12 Agent Phone keystore. A different signer strands installed phones and fails the pinned signer check; re-exporting or re-encrypting keeps it.                              |
 | `OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD`     | Store and key password, kept equal.                                                                                                                                                                |
 | `MACOS_PASSWORDS_PROVISIONING_PROFILE_BASE64` | Base64 Developer ID profile "Opensteer Passwords Developer ID v1" for `B47U2LLKHW.com.opensteer.passwords` (Apple Developer → Profiles). Regenerate on cert/profile renewal.                       |
 | `MACOS_APP_PROVISIONING_PROFILE_BASE64`       | Main-app profile "Opensteer Developer ID v1" for `B47U2LLKHW.com.opensteer.opensteer` — kept but **unused** (app embeds no profile).                                                               |
@@ -54,7 +52,7 @@ To restore a snapshot: stop Opensteer and PostgreSQL, set the current database d
 
 ## Account service
 
-`deploy-account.sh` deploys Account automatically before each insider publishes (never hand-deploy). Rollback is **forward-only** once a release has migrated: both Account and Host refuse databases with unknown migrations (roll forward with a fix, or restore the pre-migration DB snapshot together with the earlier image). Because new pods migrate while the previous release still serves, expand first and drop/rename only after no running release reads the old shape.
+`deploy-account.sh` deploys Account automatically before each insider publishes. Rollback is **forward-only** once a release has migrated: both Account and Host refuse databases with unknown migrations (roll forward with a fix, or restore the pre-migration DB snapshot together with the earlier image). Because new pods migrate while the previous release still serves, expand first and drop/rename only after no running release reads the old shape.
 
 Outside this repo:
 

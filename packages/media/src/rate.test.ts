@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   MEDIA_INITIAL_BITRATE_BPS,
   MEDIA_MAX_BITRATE_BPS,
+  MEDIA_UNPROVEN_CEILING_BPS,
   MediaLinkEstimator,
   MediaRatePlan,
   legibleLongSide,
+  motionFirstLongSide,
 } from "./rate.js";
 
 describe("MediaRatePlan & MediaLinkEstimator", () => {
@@ -40,10 +42,21 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(plan.uplink.estimate).toBeNull();
   });
 
-  it("computes quantized legible long side for constrained bitrates", () => {
+  it("computes quantized legible long side and motion-first rungs for constrained bitrates", () => {
     expect(legibleLongSide(null, 1920, 1080)).toBe(3840);
     expect(legibleLongSide(300_000, 1920, 1080)).toBeLessThan(1200);
     expect(legibleLongSide(100_000, 1920, 1080)).toBe(640);
+
+    // At 2.5 Mbps on 16:10, 30 fps fits at 1600px rather than holding 2560px at 10 fps.
+    expect(motionFirstLongSide(2_500_000, 16, 10, 960, 1280, 2560)).toBe(1600);
+    // 4:3 has more pixels at the same long side -> steps to 1440 so 30 fps still holds.
+    expect(motionFirstLongSide(2_500_000, 4, 3, 960, 1280, 2560)).toBe(1440);
+    // Once bitrate covers 2560x1600 @ 30 fps (~6.14 Mbps), full Retina returns.
+    expect(motionFirstLongSide(6_500_000, 16, 10, 960, 1280, 2560)).toBe(2560);
+    // Below 30 fps at 1x floor, hold 1x floor while 15 fps fits before shrinking further.
+    expect(motionFirstLongSide(1_200_000, 16, 10, 960, 1280, 2560)).toBe(1280);
+    expect(motionFirstLongSide(500_000, 16, 10, 960, 1280, 2560)).toBe(1120);
+    expect(motionFirstLongSide(350_000, 16, 10, 960, 1280, 2560)).toBe(960);
   });
 
   it("starts at the default WAN rate and promotes only a default, uncut LAN link", () => {
@@ -52,7 +65,7 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     link.roundTrip(20, 0);
     expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
     link.roundTrip(19, 10);
-    expect(link.capBps).toBe(6_000_000);
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
 
     const limited = new MediaLinkEstimator({
       maximumBitrateBps: 4_000_000,
@@ -102,9 +115,9 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     link.sent(1, 1, 1_000, 10);
     link.sent(1, 2, 1_000, 20);
     link.ack(1, 1, 510);
-    expect(link.capBps).toBe(6_000_000);
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
     link.ack(1, 2, 511);
-    expect(link.capBps).toBe(6_000_000);
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
 
     link.sent(1, 3, 150_000, 520);
     link.sent(1, 4, 1_000, 521);
@@ -117,21 +130,21 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     link.roundTrip(5, 0);
     link.sent(1, 1, 1_000, 10);
     link.stalled(414, 10);
-    expect(link.capBps).toBe(6_000_000);
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
     link.stalled(415, 10);
-    expect(link.capBps).toBe(4_200_000);
+    expect(link.capBps).toBe(Math.floor(MEDIA_UNPROVEN_CEILING_BPS * 0.7));
     link.stalled(914, 10);
-    expect(link.capBps).toBe(4_200_000);
+    expect(link.capBps).toBe(Math.floor(MEDIA_UNPROVEN_CEILING_BPS * 0.7));
     link.stalled(915, 10);
-    expect(link.capBps).toBe(2_940_000);
+    expect(link.capBps).toBe(Math.floor(Math.floor(MEDIA_UNPROVEN_CEILING_BPS * 0.7) * 0.7));
     link.forgetStream(1);
 
-    for (let now = 2_000; now <= 30_000; now += 500) {
+    for (let now = 2_000; now <= 16_000; now += 500) {
       link.sent(1, now, 100, now);
       link.ack(1, now, now + 5);
     }
-    expect(link.capBps).toBe(5_880_000);
-    for (let now = 30_500; now <= 90_000; now += 500) {
+    expect(link.capBps).toBeGreaterThan(Math.floor(MEDIA_UNPROVEN_CEILING_BPS * 0.7));
+    for (let now = 16_500; now <= 50_000; now += 500) {
       link.sent(1, now, 100, now);
       link.ack(1, now, now + 5);
     }
@@ -182,7 +195,7 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(cap()).toBeLessThanOrEqual(1.25 * bottleneckBps);
   });
 
-  it("does not climb above an unproven starting rate on idle ACKs", () => {
+  it("climbs out of the WAN start up to the unproven ceiling on clear idle ACKs, then requires saturated proof", () => {
     const link = new MediaLinkEstimator();
     const rttMs = 80;
     link.roundTrip(rttMs, 0);
@@ -190,7 +203,7 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
       link.sent(1, now / 500, 1_000, now);
       link.ack(1, now / 500, now + rttMs);
     }
-    expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
   });
 
   it("does not undershoot with blind stall cuts on pre-cut backlog after a measured cut", () => {

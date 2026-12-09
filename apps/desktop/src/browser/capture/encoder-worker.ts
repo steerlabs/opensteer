@@ -41,6 +41,7 @@ import {
   decodeMediaRecord,
   encodeControlRecord,
   encodePosterRecord,
+  motionFirstLongSide,
   writeFrameHeaderInto,
 } from "@opensteer/media";
 
@@ -69,8 +70,17 @@ type WorkerInbound =
       readonly maxBitrateBps: number;
       readonly maxFps: number;
       readonly config: PageConfigPayload;
-      readonly readable: ReadableStream<VideoFrame>;
+      readonly readable?: ReadableStream<VideoFrame>;
       readonly uplinkPort: MessagePort;
+    }
+  | {
+      readonly type: "swap-source";
+      readonly captureId: number;
+      readonly readable: ReadableStream<VideoFrame>;
+    }
+  | {
+      readonly type: "detach-source";
+      readonly captureId: number;
     }
   | {
       readonly type: "update-config";
@@ -79,11 +89,24 @@ type WorkerInbound =
       readonly epoch: number;
       readonly config: PageConfigPayload;
     }
-  | { readonly type: "still"; readonly captureId: number; readonly jpeg: Uint8Array<ArrayBuffer> }
+  | {
+      readonly type: "still";
+      readonly captureId: number;
+      readonly jpeg: Uint8Array<ArrayBuffer>;
+      readonly forceKey?: boolean;
+    }
   | {
       readonly type: "stop";
       readonly captureId: number;
     };
+
+interface PendingEncodeMeta {
+  readonly epoch: number;
+  readonly refineGeneration: number | null;
+  readonly width: number;
+  readonly height: number;
+  readonly submittedAtMs: number;
+}
 
 const H264_CODEC_CANDIDATES = [
   "avc1.640033",
@@ -93,9 +116,20 @@ const H264_CODEC_CANDIDATES = [
   "avc1.42e028",
 ] as const;
 const H264_ACCEL_CANDIDATES = ["prefer-hardware", "no-preference"] as const;
+const H264_SOFTWARE_ACCEL_CANDIDATES = ["prefer-software", "no-preference"] as const;
 const REFINE_DELAYS_MS = [100, 250, 600, 1200] as const;
 const POSTER_MAX_LONG_SIDE = 640;
-const ENCODER_STALL_WATCHDOG_MS = 2_500;
+const ENCODER_FIRST_FRAME_STALL_MS = 3_000;
+const ENCODER_STALL_WATCHDOG_MS = 1_200;
+const ENCODER_WATCHDOG_INTERVAL_MS = 400;
+const ENCODER_LIVE_CONFIGURE_INTERVAL_MS = 1_000;
+const ENCODER_RECOVERY_WINDOW_MS = 30_000;
+const ENCODER_SOFTWARE_FALLBACK_AFTER = 2;
+const ENCODER_MAX_RECOVERIES = 3;
+const SOFTWARE_MAX_LONG_SIDE = 1_600;
+const SOFTWARE_MAX_FPS = 30;
+const UPLINK_UPSCALE_HOLD_MS = 2_000;
+const UPLINK_UPSCALE_HEADROOM = 1.15;
 
 export class StreamEncoderWorker {
   readonly captureId: number;
@@ -105,30 +139,29 @@ export class StreamEncoderWorker {
   readonly #credit = new MediaCredit();
   readonly #pending = new PendingSample<VideoFrame>((frame) => frame.close());
   readonly #ratePlan: MediaRatePlan;
-  readonly #pendingEncodeMeta: Array<{
-    readonly epoch: number;
-    readonly refineGeneration: number | null;
-    readonly width: number;
-    readonly height: number;
-  }> = [];
+  readonly #pendingEncodeMeta = new Map<number, PendingEncodeMeta>();
+  #recoveryTimestamps: number[] = [];
 
   #hostConfigSeq = 0;
   #localEpoch = 1;
   #config: PageConfigPayload;
   #maxLongSide: number;
-  #scaleCanvas: OffscreenCanvas | null = null;
-  #scaleCtx: OffscreenCanvasRenderingContext2D | null = null;
+  #hostMaxFps: number;
   #sequence = 0;
   #currentKeySequence = 0;
   #needsKey = true;
   #configSentEpoch = 0;
   #codecString: string | null = null;
   #hardwareAcceleration: HardwareAcceleration = "prefer-hardware";
+  #softwarePinned = false;
   #encoder: VideoEncoder | null = null;
   #encoderWidth = 0;
   #encoderHeight = 0;
   #encoderBitrate = 0;
   #encoderFps = 0;
+  #encoderHasProduced = false;
+  #needsEncoderReset = false;
+  #lastLiveConfigureMs = -Infinity;
   #encoding = false;
   #lastEncodedTimestamp = 0;
   /** The last picture; it shows the page as it is now unless a resize made it `#stale`. */
@@ -144,25 +177,29 @@ export class StreamEncoderWorker {
   #refineGeneration = 0;
   #posterEmittedForEpoch = 0;
   #posterInFlight = false;
-  #stalledSinceMs: number | null = null;
   #watchdogTimer: ReturnType<typeof setInterval> | null = null;
   #reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
+  #sourceGen = 0;
   #closed = false;
   #minFrameIntervalMs = 0;
   #lastSubmittedMs = -Infinity;
-  /** The frame rate the encoder page caps capture at; the page applies each change to its track. */
+  /** The frame rate the encoder page caps capture at. */
   #captureFps: number;
+  /** Producer-side uplink shrink hysteresis state so uplink oscillation does not flap rungs. */
+  #uplinkLongSide: number | null = null;
+  #uplinkLastShrinkMs = -Infinity;
 
   constructor(msg: Extract<WorkerInbound, { type: "start" }>) {
     this.captureId = msg.captureId;
     this.#stream = msg.stream;
-    this.#sessionGen = Math.max(1, msg.epoch) & 0xffff;
+    this.#sessionGen = Math.max(1, msg.epoch & 0xffff);
     this.#config = msg.config;
     this.#maxLongSide = clampLongSide(msg.maxLongSide);
+    this.#hostMaxFps = msg.maxFps > 0 ? msg.maxFps : 60;
     this.#uplinkPort = msg.uplinkPort;
     this.#ratePlan = new MediaRatePlan(msg.maxFps, msg.maxBitrateBps);
     this.#minFrameIntervalMs = msg.maxFps > 0 ? 1000 / msg.maxFps : 0;
-    this.#captureFps = msg.maxFps;
+    this.#captureFps = this.#hostMaxFps;
 
     this.#uplinkPort.onmessage = (event) => this.#onHostRecord(event.data);
     this.#uplinkPort.onmessageerror = () => this.#fail("uplink-port-error");
@@ -177,11 +214,11 @@ export class StreamEncoderWorker {
       }),
     );
 
-    const reader = msg.readable.getReader();
-    this.#reader = reader;
-    this.#watchdogTimer = setInterval(() => this.#checkWatchdog(), 500);
+    this.#watchdogTimer = setInterval(() => this.#checkWatchdog(), ENCODER_WATCHDOG_INTERVAL_MS);
     this.#notify({ type: "started" });
-    void this.#pumpReadable(reader);
+    if (msg.readable) {
+      this.#attachReadable(msg.readable);
+    }
   }
 
   get #wireEpoch(): number {
@@ -231,12 +268,13 @@ export class StreamEncoderWorker {
   }
 
   /**
-   * Decodes a still of the page as it is now; it becomes the picture, sent as an IDR. A still
-   * shows the page at the config it arrived under, so one that a config change overtakes while it
-   * decodes is dropped rather than stamped with the new geometry.
+   * Decodes a still of the page as it is now; it becomes the picture, sent as an IDR when
+   * `forceKey` is true (owed picture / initial still) or as a normal delta when pumped during
+   * trackless lock-screen mode. Drops stills overtaken by a config change or a restored live track.
    */
-  async pushStill(jpeg: Uint8Array<ArrayBuffer>): Promise<void> {
+  async pushStill(jpeg: Uint8Array<ArrayBuffer>, forceKey = true): Promise<void> {
     const configSeq = this.#hostConfigSeq;
+    const sourceGen = this.#sourceGen;
     let frame: VideoFrame;
     try {
       const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
@@ -249,18 +287,39 @@ export class StreamEncoderWorker {
       // The TabStream takes another.
       return;
     }
-    if (this.#closed || this.#hostConfigSeq !== configSeq) {
-      // The TabStream takes another.
+    if (this.#closed || this.#hostConfigSeq !== configSeq || this.#sourceGen !== sourceGen) {
+      // A resize/navigation or a restored live capture track overtook this decode.
       frame.close();
       return;
     }
-    this.#needsKey = true;
+    if (forceKey) this.#needsKey = true;
     this.#onSourceFrame(frame);
+  }
+
+  /** Replaces the active capture track stream without tearing down the worker or uplink. */
+  swapSource(readable: ReadableStream<VideoFrame>): void {
+    if (this.#closed) {
+      void readable.cancel().catch(() => undefined);
+      return;
+    }
+    this.#attachReadable(readable);
+  }
+
+  /** Detaches the current capture track stream while staying alive in trackless still mode. */
+  detachSource(): void {
+    if (this.#closed) return;
+    this.#sourceGen += 1;
+    const previous = this.#reader;
+    this.#reader = null;
+    if (previous) {
+      void previous.cancel().catch(() => undefined);
+    }
   }
 
   async stop(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#sourceGen += 1;
     this.#clearTimers();
     try {
       await this.#emitPosterIfNeeded(true);
@@ -268,7 +327,7 @@ export class StreamEncoderWorker {
       // Best-effort final thumbnail.
     }
     this.#pending.clear();
-    this.#pendingEncodeMeta.length = 0;
+    this.#pendingEncodeMeta.clear();
     this.#retainedFrame?.close();
     this.#retainedFrame = null;
     try {
@@ -292,23 +351,39 @@ export class StreamEncoderWorker {
     }
   }
 
-  async #pumpReadable(reader: ReadableStreamDefaultReader<VideoFrame>): Promise<void> {
+  #attachReadable(readable: ReadableStream<VideoFrame>): void {
+    const gen = ++this.#sourceGen;
+    const previous = this.#reader;
+    const reader = readable.getReader();
+    this.#reader = reader;
+    if (previous) {
+      void previous.cancel().catch(() => undefined);
+    }
+    void this.#pumpReadable(reader, gen);
+  }
+
+  async #pumpReadable(reader: ReadableStreamDefaultReader<VideoFrame>, gen: number): Promise<void> {
     try {
-      while (!this.#closed) {
+      while (!this.#closed && this.#sourceGen === gen) {
         const { value: frame, done } = await reader.read();
         if (done || !frame) break;
-        if (this.#closed) {
+        if (this.#closed || this.#sourceGen !== gen) {
           frame.close();
           break;
         }
         this.#onSourceFrame(frame);
       }
-      if (!this.#closed) {
-        this.#fail("track-ended");
+      if (!this.#closed && this.#sourceGen === gen) {
+        this.#reader = null;
+        this.#notify({ type: "source-ended", reason: "track-ended" });
       }
     } catch (error) {
-      if (!this.#closed) {
-        this.#fail(error instanceof Error ? error.message : "capture-read-failed");
+      if (!this.#closed && this.#sourceGen === gen) {
+        this.#reader = null;
+        this.#notify({
+          type: "source-ended",
+          reason: error instanceof Error ? error.message : "capture-read-failed",
+        });
       }
     }
   }
@@ -325,8 +400,8 @@ export class StreamEncoderWorker {
     }
 
     this.#pending.replace(frame);
-    this.#clearRefineTimer();
     this.#tryEncodeNext();
+    this.#restartRefine();
   }
 
   #tryEncodeNext(force = false): void {
@@ -347,6 +422,14 @@ export class StreamEncoderWorker {
     }
     this.#clearCadenceTimer();
     const queueSize = this.#encoder?.encodeQueueSize ?? 0;
+    if (
+      (queueSize > 0 || this.#pendingEncodeMeta.size > 0) &&
+      this.#shouldDrainForLiveConfigure(now)
+    ) {
+      // Pause new submissions long enough for in-flight frames to drain so a waiting
+      // bitrate/fps reconfigure applies cleanly instead of starving during continuous capture.
+      return;
+    }
     if (!this.#credit.canEncode(now, queueSize)) return;
 
     const frame = this.#pending.take();
@@ -356,13 +439,12 @@ export class StreamEncoderWorker {
 
   #startEncode(frame: VideoFrame, refineGeneration: number | null = null): void {
     this.#encoding = true;
-    if (refineGeneration === null) this.#restartRefine();
     void this.#encodeFrame(frame, refineGeneration).finally(() => {
       this.#encoding = false;
       if (this.#closed) return;
       if (this.#pending.hasPending) {
         this.#tryEncodeNext();
-      } else if (this.#refineDeferred) {
+      } else {
         this.#resumeDeferredRefine();
       }
     });
@@ -388,13 +470,27 @@ export class StreamEncoderWorker {
       if (rawW < 2 || rawH < 2) return;
 
       const longSide = Math.max(rawW, rawH);
-      const scale = longSide > this.#maxLongSide ? this.#maxLongSide / longSide : 1;
+      const effectiveMaxLongSide = this.#effectiveMaxLongSide(rawW, rawH);
+      const scale = longSide > effectiveMaxLongSide ? effectiveMaxLongSide / longSide : 1;
       const width = evenDimension(rawW * scale);
       const height = evenDimension(rawH * scale);
       if (width < 2 || height < 2) return;
 
-      const ensured = await this.#ensureEncoder(width, height);
+      const configSeqBefore = this.#hostConfigSeq;
+      let ensured = false;
+      try {
+        ensured = await this.#ensureEncoder(width, height);
+      } catch (ensureError) {
+        this.#recoverEncoder(
+          ensureError instanceof Error ? ensureError.message : "encoder-configure-failed",
+          0,
+        );
+        return;
+      }
       if (!ensured || this.#closed || !this.#encoder) return;
+      // Never stamp a pre-resize/pre-navigation frame with a newer config epoch if updateConfig
+      // arrived while #ensureEncoder awaited codec capability probes.
+      if (this.#hostConfigSeq !== configSeqBefore || this.#stale) return;
 
       const epoch = this.#wireEpoch;
       if (this.#configSentEpoch !== epoch) {
@@ -422,49 +518,37 @@ export class StreamEncoderWorker {
       }
 
       const ts = this.#nextTimestamp(frame.timestamp);
-      // Zero-copy direct GPU encode when native dimensions fit and timestamp is monotonic;
-      // wrap timestamp on re-encodes so VideoToolbox never sees duplicate timestamps.
+      // Zero-copy direct GPU encode + hardware scaling inside WebCodecs (both VideoToolbox
+      // and OpenH264 scale input VideoFrames directly to the configured encoder width/height
+      // without 2D OffscreenCanvas readback); wrap timestamp only on re-encodes so
+      // VideoToolbox never sees duplicate timestamps.
       let targetFrame: VideoFrame;
-      if (rawW === width && rawH === height) {
-        if (frame.timestamp === ts) {
-          targetFrame = frame;
-        } else {
-          encodedFrame = new VideoFrame(frame, { timestamp: ts });
-          targetFrame = encodedFrame;
-        }
+      if (frame.timestamp === ts) {
+        targetFrame = frame;
       } else {
-        if (
-          !this.#scaleCanvas ||
-          this.#scaleCanvas.width !== width ||
-          this.#scaleCanvas.height !== height
-        ) {
-          this.#scaleCanvas = new OffscreenCanvas(width, height);
-          this.#scaleCtx = this.#scaleCanvas.getContext("2d", { alpha: false });
-          if (this.#scaleCtx) {
-            this.#scaleCtx.imageSmoothingEnabled = true;
-            this.#scaleCtx.imageSmoothingQuality = "high";
-          }
-        }
-        if (!this.#scaleCtx) return;
-        this.#scaleCtx.drawImage(frame, 0, 0, rawW, rawH, 0, 0, width, height);
-        encodedFrame = new VideoFrame(this.#scaleCanvas, { timestamp: ts });
+        encodedFrame = new VideoFrame(frame, { timestamp: ts });
         targetFrame = encodedFrame;
       }
 
       const keyFrame = this.#needsKey;
       this.#needsKey = false;
-      this.#lastSubmittedMs = performance.now();
-      this.#pendingEncodeMeta.push({
+      const submittedAtMs = performance.now();
+      this.#lastSubmittedMs = submittedAtMs;
+      this.#pendingEncodeMeta.set(ts, {
         epoch,
         refineGeneration: keyFrame ? null : refineGeneration,
         width,
         height,
+        submittedAtMs,
       });
       try {
         this.#encoder.encode(targetFrame, { keyFrame });
       } catch (encodeError) {
-        this.#pendingEncodeMeta.pop();
-        throw encodeError;
+        this.#pendingEncodeMeta.delete(ts);
+        this.#recoverEncoder(
+          encodeError instanceof Error ? encodeError.message : "encode-failed",
+          0,
+        );
       }
     } catch (error) {
       this.#fail(error instanceof Error ? error.message : "encode-failed");
@@ -474,30 +558,148 @@ export class StreamEncoderWorker {
     }
   }
 
+  #desiredCaptureLongSide(): number {
+    return this.#softwarePinned
+      ? Math.min(this.#maxLongSide, SOFTWARE_MAX_LONG_SIDE)
+      : this.#maxLongSide;
+  }
+
+  #desiredCaptureFps(): number {
+    return this.#softwarePinned ? Math.min(this.#hostMaxFps, SOFTWARE_MAX_FPS) : this.#hostMaxFps;
+  }
+
+  #effectiveMaxLongSide(rawW: number, rawH: number): number {
+    const limit = this.#desiredCaptureLongSide();
+    const uplinkBps = this.#ratePlan.uplink.estimate;
+    const now = performance.now();
+    if (uplinkBps === null) {
+      if (
+        this.#uplinkLongSide !== null &&
+        now - this.#uplinkLastShrinkMs < UPLINK_UPSCALE_HOLD_MS
+      ) {
+        return Math.min(limit, this.#uplinkLongSide);
+      }
+      this.#uplinkLongSide = null;
+      return limit;
+    }
+    const viewportLongSide = Math.max(this.#config.viewportWidth, this.#config.viewportHeight);
+    const oneXFloor = Math.min(
+      limit,
+      Math.max(960, Math.min(1_600, viewportLongSide > 0 ? viewportLongSide : 1_280)),
+    );
+    const minFloor = Math.min(limit, 640);
+    const desired = Math.min(
+      limit,
+      motionFirstLongSide(uplinkBps, rawW, rawH, minFloor, oneXFloor, limit),
+    );
+    const current = this.#uplinkLongSide === null ? limit : Math.min(limit, this.#uplinkLongSide);
+    if (desired < current) {
+      this.#uplinkLongSide = desired;
+      this.#uplinkLastShrinkMs = now;
+      return desired;
+    }
+    if (desired > current) {
+      if (now - this.#uplinkLastShrinkMs < UPLINK_UPSCALE_HOLD_MS) return current;
+      const withHeadroom = Math.min(
+        limit,
+        motionFirstLongSide(
+          Math.floor(uplinkBps / UPLINK_UPSCALE_HEADROOM),
+          rawW,
+          rawH,
+          minFloor,
+          oneXFloor,
+          limit,
+        ),
+      );
+      if (withHeadroom <= current) return current;
+      this.#uplinkLongSide = withHeadroom >= limit ? null : withHeadroom;
+      return Math.min(limit, withHeadroom);
+    }
+    return current;
+  }
+
+  #syncCaptureConstraints(): void {
+    const nextFps = this.#desiredCaptureFps();
+    if (nextFps === this.#captureFps) return;
+    this.#captureFps = nextFps;
+    this.#notify({ type: "capture-rate", maxFps: nextFps });
+  }
+
+  #shouldDrainForLiveConfigure(now: number): boolean {
+    if (this.#encoderWidth <= 0 || this.#encoderHeight <= 0) return false;
+    const retained = this.#retainedFrame;
+    if (retained) {
+      const rawW = retained.displayWidth || retained.codedWidth;
+      const rawH = retained.displayHeight || retained.codedHeight;
+      if (rawW >= 2 && rawH >= 2) {
+        const longSide = Math.max(rawW, rawH);
+        const effectiveMaxLongSide = this.#effectiveMaxLongSide(rawW, rawH);
+        const scale = longSide > effectiveMaxLongSide ? effectiveMaxLongSide / longSide : 1;
+        const nextW = evenDimension(rawW * scale);
+        const nextH = evenDimension(rawH * scale);
+        // Resolution changes recreate the VideoEncoder instead of calling live configure().
+        if (nextW !== this.#encoderWidth || nextH !== this.#encoderHeight) return false;
+      }
+    }
+    return this.#liveConfigureDue(this.#encoderWidth, this.#encoderHeight, now) !== null;
+  }
+
+  #liveConfigureDue(
+    width: number,
+    height: number,
+    now: number,
+  ): { readonly bitrateBps: number; readonly fps: number } | null {
+    if (
+      this.#needsEncoderReset ||
+      !this.#encoder ||
+      this.#encoder.state !== "configured" ||
+      this.#encoderWidth !== width ||
+      this.#encoderHeight !== height
+    ) {
+      return null;
+    }
+    const rawPlan = this.#ratePlan.plan(width, height);
+    const fps = this.#softwarePinned ? Math.min(rawPlan.fps, SOFTWARE_MAX_FPS) : rawPlan.fps;
+    const bitrateBps = rawPlan.bitrateBps;
+    const bitrateCut = bitrateBps <= this.#encoderBitrate * 0.95;
+    const severeCut = bitrateBps <= this.#encoderBitrate * 0.75;
+    const bitrateRaise =
+      (bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15;
+    const fpsChanged = fps !== this.#encoderFps;
+    if (!bitrateCut && !bitrateRaise && !fpsChanged) return null;
+    const intervalOk =
+      this.#lastLiveConfigureMs === -Infinity ||
+      now - this.#lastLiveConfigureMs >= ENCODER_LIVE_CONFIGURE_INTERVAL_MS;
+    if (!severeCut && !intervalOk) return null;
+    return { bitrateBps, fps };
+  }
+
   async #ensureEncoder(width: number, height: number): Promise<boolean> {
-    const plan = this.#ratePlan.plan(width, height);
+    const rawPlan = this.#ratePlan.plan(width, height);
+    const fps = this.#softwarePinned ? Math.min(rawPlan.fps, SOFTWARE_MAX_FPS) : rawPlan.fps;
+    const plan = { bitrateBps: rawPlan.bitrateBps, fps };
     this.#minFrameIntervalMs = plan.fps > 0 ? 1000 / plan.fps : 0;
 
     if (
+      !this.#needsEncoderReset &&
       this.#encoder &&
       this.#encoder.state === "configured" &&
       this.#encoderWidth === width &&
       this.#encoderHeight === height
     ) {
-      // Coalesce small bitrate changes between encodes.
-      if (
-        plan.bitrateBps <= this.#encoderBitrate * 0.95 ||
-        (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15 ||
-        plan.fps !== this.#encoderFps
-      ) {
-        this.#encoderBitrate = plan.bitrateBps;
-        this.#encoderFps = plan.fps;
+      const now = performance.now();
+      const due = this.#liveConfigureDue(width, height, now);
+      const queueEmpty = this.#encoder.encodeQueueSize === 0 && this.#pendingEncodeMeta.size === 0;
+      if (due && queueEmpty) {
+        this.#encoderBitrate = due.bitrateBps;
+        this.#encoderFps = due.fps;
+        this.#lastLiveConfigureMs = now;
         this.#encoder.configure({
           codec: this.#codecString!,
           width,
           height,
-          bitrate: plan.bitrateBps,
-          framerate: plan.fps,
+          bitrate: due.bitrateBps,
+          framerate: due.fps,
           avc: { format: "annexb" },
           hardwareAcceleration: this.#hardwareAcceleration,
           latencyMode: "realtime",
@@ -506,9 +708,12 @@ export class StreamEncoderWorker {
       return true;
     }
 
-    // Pick first supported H.264 profile once (serialized by #encoding).
+    // Pick first supported H.264 profile once (serialized by #encoding), or re-probe when pinned to software.
     if (!this.#codecString) {
-      outer: for (const accel of H264_ACCEL_CANDIDATES) {
+      const accelCandidates = this.#softwarePinned
+        ? H264_SOFTWARE_ACCEL_CANDIDATES
+        : H264_ACCEL_CANDIDATES;
+      outer: for (const accel of accelCandidates) {
         for (const candidate of H264_CODEC_CANDIDATES) {
           const support = await VideoEncoder.isConfigSupported({
             codec: candidate,
@@ -549,7 +754,7 @@ export class StreamEncoderWorker {
       } catch {
         // Ignore.
       }
-      this.#pendingEncodeMeta.length = 0;
+      this.#pendingEncodeMeta.clear();
     }
 
     const encoder = new VideoEncoder({
@@ -559,7 +764,7 @@ export class StreamEncoderWorker {
       },
       error: (err) => {
         if (this.#encoder !== encoder) return;
-        this.#fail(err.message || "video-encoder-error");
+        this.#recoverEncoder(err.message || "video-encoder-error", 0);
       },
     });
     encoder.configure({
@@ -578,21 +783,43 @@ export class StreamEncoderWorker {
     this.#encoderHeight = height;
     this.#encoderBitrate = plan.bitrateBps;
     this.#encoderFps = plan.fps;
+    this.#encoderHasProduced = false;
+    this.#needsEncoderReset = false;
+    this.#lastLiveConfigureMs = -Infinity;
     this.#needsKey = true;
     return true;
   }
 
+  #takeEncodeMeta(timestamp: number): PendingEncodeMeta | undefined {
+    if (this.#pendingEncodeMeta.has(timestamp)) {
+      const matched = this.#pendingEncodeMeta.get(timestamp)!;
+      for (const [key] of this.#pendingEncodeMeta) {
+        this.#pendingEncodeMeta.delete(key);
+        if (key >= timestamp) break;
+      }
+      return matched;
+    }
+    const first = this.#pendingEncodeMeta.entries().next();
+    if (first.done) return undefined;
+    if (timestamp > 0 && timestamp < first.value[0]) return undefined;
+    this.#pendingEncodeMeta.delete(first.value[0]);
+    return first.value[1];
+  }
+
   #onEncodedChunk(chunk: EncodedVideoChunk): void {
-    const meta = this.#pendingEncodeMeta.shift();
+    const meta = this.#takeEncodeMeta(chunk.timestamp);
     if (this.#closed || chunk.byteLength < 1) return;
     const now = performance.now();
-    this.#stalledSinceMs = null;
+    this.#encoderHasProduced = true;
 
     // Discard in-flight chunks encoded under a superseded epoch (e.g. before
     // updateConfig bumped #localEpoch) so they are never stamped with the newer epoch.
     if (!meta || meta.epoch !== this.#wireEpoch) {
+      if (!meta) this.#needsKey = true;
       if (this.#pending.hasPending) {
         this.#tryEncodeNext();
+      } else {
+        this.#resumeDeferredRefine();
       }
       return;
     }
@@ -603,6 +830,8 @@ export class StreamEncoderWorker {
       this.#needsKey = true;
       if (this.#pending.hasPending) {
         this.#tryEncodeNext();
+      } else {
+        this.#resumeDeferredRefine();
       }
       return;
     }
@@ -650,9 +879,11 @@ export class StreamEncoderWorker {
       this.#notify({ type: "picture", owed: false });
     }
 
-    // Drain any withheld newest raw frame immediately if credit allows.
+    // Drain any withheld newest raw frame immediately if credit allows, or resume deferred refinement.
     if (this.#pending.hasPending) {
       this.#tryEncodeNext();
+    } else {
+      this.#resumeDeferredRefine();
     }
   }
 
@@ -677,7 +908,7 @@ export class StreamEncoderWorker {
           this.#ratePlan.acknowledged(acked.delayMs, now, this.#encoderWidth, this.#encoderHeight);
         }
         this.#tryEncodeNext();
-        if (!this.#pending.hasPending && this.#refineDeferred) this.#resumeDeferredRefine();
+        this.#resumeDeferredRefine();
       } else if (rec.type === MediaRecordType.KEYREQ) {
         this.#needsKey = true;
         // On uplink connect/reconnect (epoch=0), reset producer credit so frames dropped
@@ -695,32 +926,37 @@ export class StreamEncoderWorker {
         }
         this.#keyframe();
       } else if (rec.type === MediaRecordType.RATE) {
-        this.#ratePlan.setLimits(rec.maxFps || 60, rec.maxBitrateBps || null);
-        if (rec.maxFps > 0 && rec.maxFps !== this.#captureFps) {
-          this.#captureFps = rec.maxFps;
-          this.#notify({ type: "capture-rate", maxFps: rec.maxFps });
+        if (rec.maxFps > 0) {
+          this.#hostMaxFps = rec.maxFps;
         }
-        let qualityImproved = false;
-        if (this.#encoderWidth > 0 && this.#encoderHeight > 0) {
-          const plan = this.#ratePlan.plan(this.#encoderWidth, this.#encoderHeight);
-          this.#minFrameIntervalMs = plan.fps > 0 ? 1000 / plan.fps : 0;
-          qualityImproved =
-            (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15 ||
-            plan.fps > this.#encoderFps;
-        } else {
-          this.#minFrameIntervalMs = rec.maxFps > 0 ? 1000 / rec.maxFps : 0;
-        }
+        this.#ratePlan.setLimits(this.#hostMaxFps, rec.maxBitrateBps || null);
         let sideChanged = false;
         if (rec.maxLongSide > 0) {
           const nextCap = clampLongSide(rec.maxLongSide);
           sideChanged = nextCap !== this.#maxLongSide;
           this.#maxLongSide = nextCap;
         }
+        this.#syncCaptureConstraints();
+        let qualityImproved = false;
+        if (this.#encoderWidth > 0 && this.#encoderHeight > 0) {
+          const plan = this.#ratePlan.plan(this.#encoderWidth, this.#encoderHeight);
+          const effectiveFps = this.#softwarePinned
+            ? Math.min(plan.fps, SOFTWARE_MAX_FPS)
+            : plan.fps;
+          this.#minFrameIntervalMs = effectiveFps > 0 ? 1000 / effectiveFps : 0;
+          qualityImproved =
+            (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15 ||
+            effectiveFps > this.#encoderFps;
+        } else {
+          const effectiveFps = this.#desiredCaptureFps();
+          this.#minFrameIntervalMs = effectiveFps > 0 ? 1000 / effectiveFps : 0;
+        }
         if ((sideChanged || qualityImproved) && this.#retainedFrame && !this.#stale) {
           if (!this.#pending.hasPending) {
             this.#queueRetainedFrame();
             this.#tryEncodeNext(true);
           }
+          this.#restartRefine();
         }
         if (this.#pending.hasPending) {
           this.#clearCadenceTimer();
@@ -742,6 +978,7 @@ export class StreamEncoderWorker {
     }
     if (!this.#pending.hasPending) this.#queueRetainedFrame();
     this.#tryEncodeNext();
+    this.#restartRefine();
   }
 
   #owe(): void {
@@ -764,7 +1001,7 @@ export class StreamEncoderWorker {
     this.#cadenceTimer = setTimeout(() => {
       this.#cadenceTimer = null;
       this.#tryEncodeNext();
-      if (!this.#pending.hasPending && this.#refineDeferred) this.#resumeDeferredRefine();
+      this.#resumeDeferredRefine();
     }, delayMs);
   }
 
@@ -779,6 +1016,7 @@ export class StreamEncoderWorker {
     this.#clearRefineTimer();
     this.#refineStep = 0;
     this.#refineConverged = false;
+    this.#refineDeferred = false;
     this.#refineGeneration += 1;
     this.#scheduleRefine();
   }
@@ -789,59 +1027,43 @@ export class StreamEncoderWorker {
       REFINE_DELAYS_MS[this.#refineStep]! - (REFINE_DELAYS_MS[this.#refineStep - 1] ?? 0);
     this.#refineTimer = setTimeout(() => {
       this.#refineTimer = null;
-      if (this.#closed || this.#stale || !this.#retainedFrame || this.#pending.hasPending) return;
-      if (this.#refineConverged) {
-        this.#refineStep += 1;
-        if (this.#refineStep >= REFINE_DELAYS_MS.length) {
-          void this.#emitPosterIfNeeded(false);
-        } else {
-          this.#scheduleRefine();
-        }
-        return;
-      }
-      this.#runRefineStep();
+      this.#attemptRefineStep();
     }, delay);
   }
 
-  #resumeDeferredRefine(): void {
-    if (
-      !this.#refineDeferred ||
-      this.#closed ||
-      this.#stale ||
-      !this.#retainedFrame ||
-      this.#pending.hasPending
-    )
-      return;
-    if (this.#refineStep >= REFINE_DELAYS_MS.length) {
+  #attemptRefineStep(): void {
+    if (this.#closed || this.#stale || !this.#retainedFrame) return;
+    if (this.#refineStep >= REFINE_DELAYS_MS.length) return;
+    if (this.#refineConverged) {
+      // Already crisp: keep stepping through the remaining quiescence delays before emitting a poster.
       this.#refineDeferred = false;
+      this.#refineStep += 1;
+      if (this.#refineStep >= REFINE_DELAYS_MS.length) {
+        void this.#emitPosterIfNeeded(false);
+      } else {
+        this.#scheduleRefine();
+      }
+      return;
+    }
+    const now = performance.now();
+    if (
+      this.#pending.hasPending ||
+      this.#encoding ||
+      this.#pendingEncodeMeta.size > 0 ||
+      !this.#credit.canEncode(now, this.#encoder?.encodeQueueSize ?? 0)
+    ) {
+      // Blocked by pending source frames, in-flight encodes, or credit: hold this step
+      // instead of expiring all attempts while congested, and resume when credit/queue clears.
+      this.#refineDeferred = true;
+      return;
+    }
+    const elapsed = now - this.#lastSubmittedMs;
+    if (Number.isFinite(this.#lastSubmittedMs) && elapsed < this.#minFrameIntervalMs * 0.85) {
+      this.#refineDeferred = true;
+      this.#armCadenceTimer(Math.max(1, Math.ceil(this.#minFrameIntervalMs - elapsed)));
       return;
     }
     this.#refineDeferred = false;
-    this.#runRefineStep();
-  }
-
-  #runRefineStep(): void {
-    if (!this.#retainedFrame) return;
-    const now = performance.now();
-    if (this.#encoding) {
-      this.#refineDeferred = true;
-      return;
-    }
-    if (!this.#credit.canEncode(now, this.#encoder?.encodeQueueSize ?? 0)) {
-      this.#refineDeferred = true;
-      return;
-    }
-    if (
-      Number.isFinite(this.#lastSubmittedMs) &&
-      this.#minFrameIntervalMs > 0 &&
-      now - this.#lastSubmittedMs < this.#minFrameIntervalMs * 0.85
-    ) {
-      this.#refineDeferred = true;
-      this.#armCadenceTimer(
-        Math.max(1, Math.ceil(this.#minFrameIntervalMs - (now - this.#lastSubmittedMs))),
-      );
-      return;
-    }
     this.#refineStep += 1;
     try {
       this.#startEncode(this.#retainedFrame.clone(), this.#refineGeneration);
@@ -853,6 +1075,11 @@ export class StreamEncoderWorker {
     } else {
       this.#scheduleRefine();
     }
+  }
+
+  #resumeDeferredRefine(): void {
+    if (!this.#refineDeferred || this.#refineTimer !== null) return;
+    this.#attemptRefineStep();
   }
 
   async #emitPosterIfNeeded(force: boolean): Promise<void> {
@@ -899,21 +1126,86 @@ export class StreamEncoderWorker {
   #checkWatchdog(): void {
     if (this.#closed) return;
     const now = performance.now();
-    // 1. Detect wedged hardware encoder queue.
-    const queueSize = this.#encoder?.encodeQueueSize ?? 0;
-    if (queueSize >= 3) {
-      this.#stalledSinceMs ??= now;
-      if (now - this.#stalledSinceMs >= ENCODER_STALL_WATCHDOG_MS) {
-        this.#fail("encoder-queue-stalled");
+    // 1. Detect wedged hardware encoder from oldest pending encode (even at queueSize 1 or 2).
+    const oldest = this.#pendingEncodeMeta.values().next();
+    if (!oldest.done) {
+      const queueSize = this.#encoder?.encodeQueueSize ?? 0;
+      const stallLimitMs = this.#encoderHasProduced
+        ? ENCODER_STALL_WATCHDOG_MS
+        : ENCODER_FIRST_FRAME_STALL_MS;
+      const stalledMs = now - oldest.value.submittedAtMs;
+      if (stalledMs >= stallLimitMs) {
+        if (queueSize === 0) {
+          // Realtime encoder silently dropped a trailing frame without wedging its queue:
+          // clear stale metadata and re-encode retained picture without counting a recovery.
+          this.#pendingEncodeMeta.clear();
+          this.#needsKey = true;
+          if (this.#retainedFrame && !this.#stale && !this.#pending.hasPending) {
+            this.#queueRetainedFrame();
+          }
+          this.#tryEncodeNext(true);
+          return;
+        }
+        this.#recoverEncoder("encoder-queue-stalled", stalledMs);
         return;
       }
-    } else {
-      this.#stalledSinceMs = null;
     }
     // 2. Drain any withheld frame once cadence/credit opens.
     if (this.#pending.hasPending) {
       this.#tryEncodeNext();
     }
+  }
+
+  #recoverEncoder(reason: string, stalledMs: number): void {
+    if (this.#closed) return;
+    const now = performance.now();
+    this.#recoveryTimestamps = this.#recoveryTimestamps.filter(
+      (timestamp) => now - timestamp <= ENCODER_RECOVERY_WINDOW_MS,
+    );
+    if (this.#recoveryTimestamps.length >= ENCODER_MAX_RECOVERIES) {
+      this.#fail(reason);
+      return;
+    }
+    this.#recoveryTimestamps.push(now);
+    if (
+      this.#recoveryTimestamps.length >= ENCODER_SOFTWARE_FALLBACK_AFTER &&
+      !this.#softwarePinned
+    ) {
+      this.#softwarePinned = true;
+      this.#codecString = null;
+    }
+
+    const previous = this.#encoder;
+    this.#encoder = null;
+    if (previous) {
+      try {
+        previous.close();
+      } catch {
+        // Ignore close errors on a wedged encoder.
+      }
+    }
+    this.#pendingEncodeMeta.clear();
+    this.#needsEncoderReset = true;
+    this.#encoderHasProduced = false;
+    this.#lastLiveConfigureMs = -Infinity;
+    this.#needsKey = true;
+
+    this.#notify({
+      type: "diagnostic",
+      kind: "encoder-recovered",
+      reason,
+      stalledMs: Math.round(stalledMs),
+      softwarePinned: this.#softwarePinned,
+      recoveriesInWindow: this.#recoveryTimestamps.length,
+      width: this.#encoderWidth,
+      height: this.#encoderHeight,
+    });
+
+    this.#syncCaptureConstraints();
+    if (this.#retainedFrame && !this.#stale && !this.#pending.hasPending) {
+      this.#queueRetainedFrame();
+    }
+    this.#tryEncodeNext(true);
   }
 
   #sendControl(record: Uint8Array): void {
@@ -984,11 +1276,18 @@ if (isDedicatedWorker) {
       void active?.stop();
       active = new StreamEncoderWorker(msg);
     } else if (active?.captureId !== msg.captureId) {
+      if (msg.type === "swap-source") {
+        void msg.readable.cancel().catch(() => undefined);
+      }
       return;
+    } else if (msg.type === "swap-source") {
+      active.swapSource(msg.readable);
+    } else if (msg.type === "detach-source") {
+      active.detachSource();
     } else if (msg.type === "update-config") {
       active.updateConfig(msg.epoch, msg.config);
     } else if (msg.type === "still") {
-      void active.pushStill(msg.jpeg);
+      void active.pushStill(msg.jpeg, msg.forceKey ?? true);
     } else if (msg.type === "stop") {
       const current = active;
       active = null;
