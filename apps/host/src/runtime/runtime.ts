@@ -1287,11 +1287,11 @@ export async function createHostRuntime(
         tabs?.changed();
         announceResources("tab");
       },
-      requireAgentAccess: async (runnerId, db = database) =>
+      requireAgentAccess: async (runnerId, db = database, server = false) =>
         requireRunnerDeviceAccess(db, runnerId, "apps", runners.isRunnerConnected(runnerId), {
           asleep: runners.isRunnerAsleep(runnerId),
           stopped: runners.agentsStoppedSince(runnerId) !== null,
-          agents: true,
+          agents: server,
         }),
       packageSource: (serverId, runnerId, launch) =>
         serverSources?.computerSource(serverId, runnerId, launch),

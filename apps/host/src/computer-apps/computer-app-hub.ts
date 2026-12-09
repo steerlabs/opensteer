@@ -363,9 +363,14 @@ export interface ComputerAppHubOptions {
   ) => void;
   readonly onDeviceInputWithdrawn?: (deviceId: DeviceId) => void;
   readonly onDeviceRemoved?: (deviceId: DeviceId, removed: boolean) => void;
+  /**
+   * The device's switches admit this use of it: Screen & apps for a device's own data tools, and
+   * Run tasks as well for a plugin's server (`server`), which is a program agents run there.
+   */
   readonly requireAgentAccess?: (
     runnerId: RunnerId,
     database?: Kysely<DatabaseSchema>,
+    server?: boolean,
   ) => Promise<void>;
   readonly packageSource?: (
     serverId: IntegrationServerId,
@@ -3179,8 +3184,9 @@ export class ComputerAppHub {
     await this.#options.requireDeviceAgentAccess?.(deviceId, known, definitionId);
   }
 
+  /** A plugin's server on this computer may be used: see the option of the same name. */
   async requireAgentAccess(runnerId: RunnerId, database?: Kysely<DatabaseSchema>): Promise<void> {
-    await this.#options.requireAgentAccess?.(runnerId, database);
+    await this.#options.requireAgentAccess?.(runnerId, database, true);
   }
   async disableAgentAccess(target: ComputerTargetId): Promise<void> {
     const screen = this.#isScreen(target);
