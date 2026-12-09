@@ -296,6 +296,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     var width = 0
     var height = 0
     var samples = MacVideoPendingSample<CapturedSample>()
+    var sampleSequence: UInt64 = 0
     var topology: WindowGroup?
     var recoveryPending = false
     var protection: String?
@@ -939,6 +940,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       let sample = CapturedSample(buffer: buffer, pts: pts,
         generation: state.generation, incarnation: incarnation)
       state.samples.replace(sample)
+      state.sampleSequence &+= 1
       state.posterRecord = nil
       state.posterDue = state.visible ? .now() + .seconds(1) : nil
       return sample
@@ -1037,10 +1039,10 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   }
 
   private func publishPoster() {
-    let (sample, pending) = publication.withLock { state -> (CapturedSample?, Data?) in
+    let (sample, pending, sampleSeq) = publication.withLock { state -> (CapturedSample?, Data?, UInt64) in
       state.posterScheduled = false
-      guard let due = state.posterDue, due <= .now() else { return (nil, nil) }
-      return (state.samples.current, state.posterRecord)
+      guard let due = state.posterDue, due <= .now() else { return (nil, nil, 0) }
+      return (state.samples.current, state.posterRecord, state.sampleSequence)
     }
     guard let sample else { schedulePoster(); return }
     guard let output = output.current, !output.closedFlag, checkAvailability(),
@@ -1054,12 +1056,18 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       guard let self, self.checkAvailability() else { return false }
       return self.canDeliver(generation: generation, incarnation: incarnation)
     })
-    publication.withLock {
-      guard $0.open, $0.visible, $0.generation == generation else { return }
-      $0.posterRecord = sent ? nil : record
-      $0.posterDue = sent ? nil : .now() + .milliseconds(50)
+    let reschedule = publication.withLock { state -> Bool in
+      guard state.open, state.visible, state.generation == generation else { return false }
+      guard state.sampleSequence == sampleSeq else {
+        // A newer sample arrived while this poster was encoding: preserve its pending posterDue
+        // so the final resting preview is encoded from the newer picture.
+        return state.posterDue != nil
+      }
+      state.posterRecord = sent ? nil : record
+      state.posterDue = sent ? nil : .now() + .milliseconds(50)
+      return !sent
     }
-    if !sent { schedulePoster() }
+    if reschedule { schedulePoster() }
   }
 
   private func encodePoster(_ sample: CapturedSample) -> Data? {

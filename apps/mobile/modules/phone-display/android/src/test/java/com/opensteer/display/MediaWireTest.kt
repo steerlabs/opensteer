@@ -609,4 +609,43 @@ class MediaWireTest {
     assertEquals(MediaViewState(MediaViewPhase.FAILED, "no-picture", true), states.last())
   }
 
+  @Test
+  fun rotatedChannelKeepsDeadlineUntilFrameDecodesAndRetriesTransientRotationFailures() {
+    val h = LinkHarness()
+    val states = ArrayList<MediaViewState>()
+    val frames = ArrayList<MediaFrameHeader>()
+    val dialedTokens = ArrayList<String>()
+    h.client.authRotationOverrideForTesting = { dialedTokens.add(it) }
+    val token = h.subscribe(states = states, frames = frames)
+    h.open(3L)
+    h.state(3L, "live")
+    h.frame(3L, 1L, key = true)
+    token.decoded(frames[0])
+    assertEquals(live(stale = false), states.last())
+
+    // Transient successor dial failure keeps live stream up and retries rotation on backoff,
+    // AND re-delivering the same token also retries cleanly.
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    assertEquals(listOf("Bearer fresh-token"), dialedTokens)
+    h.client.failAuthRotationLocked("Bearer fresh-token", 1006, authRejected = false)
+    assertEquals(live(stale = false), states.last())
+    h.advance(1_000L)
+    assertEquals(listOf("Bearer fresh-token", "Bearer fresh-token"), dialedTokens)
+    h.client.failAuthRotationLocked("Bearer fresh-token", 1006, authRejected = false)
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    assertEquals(listOf("Bearer fresh-token", "Bearer fresh-token", "Bearer fresh-token"), dialedTokens)
+
+    // Promote onto rotated socket; a frame arrives and is released undecoded -> deadline stays armed!
+    h.client.promoteRotatedSubscriptionsLocked("Bearer fresh-token")
+    h.open(8L)
+    h.state(8L, "live")
+    h.frame(8L, 1L, key = true)
+    token.released(frames[1])
+    h.advance(1_000L)
+    assertEquals(live(stale = true), states.last())
+    assertEquals(1, h.keyRequests)
+    h.advance(6_000L)
+    assertEquals(MediaViewState(MediaViewPhase.FAILED, "no-picture", true), states.last())
+  }
+
 }

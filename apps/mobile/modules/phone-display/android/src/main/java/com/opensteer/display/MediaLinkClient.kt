@@ -276,8 +276,11 @@ internal class NativeMediaLinkClient(
   private var socket: WebSocket? = null
   private var rotatingSocket: WebSocket? = null
   private var rotatingAuthHeader: String = ""
+  private var rotationRetryRunnable: Runnable? = null
+  private var rotationRetryAttempts = 0
   internal var socketOpen = false
   internal var sendOverrideForTesting: ((ByteArray) -> Unit)? = null
+  internal var authRotationOverrideForTesting: ((String) -> Unit)? = null
   private var updateRequired = false
   private var nextRequestId = 1L
   private var reconnectAttempts = 0
@@ -289,8 +292,11 @@ internal class NativeMediaLinkClient(
   fun updateAuthHeaderLocked(nextHeader: String) {
     val changed = nextHeader != authHeader
     authHeader = nextHeader
-    if (!changed || updateRequired || channelsByTarget.isEmpty()) return
-    if (socket == null) {
+    if (changed) rotationRetryAttempts = 0
+    val needsRetry = socketOpen && nextHeader.isNotEmpty() && nextHeader != openedAuthHeader &&
+      rotatingSocket == null && rotatingAuthHeader.isEmpty()
+    if ((!changed && !needsRetry) || updateRequired || channelsByTarget.isEmpty()) return
+    if (socket == null && !socketOpen) {
       // Disconnected/waiting after auth expiry: reconnect right away with the fresh token.
       cancelRotatingSocketLocked()
       reconnectRunnable?.let { scheduler.removeCallbacks(it) }
@@ -329,9 +335,15 @@ internal class NativeMediaLinkClient(
   }
 
   private fun startAuthRotationLocked(nextHeader: String) {
+    cancelRotatingSocketLocked()
+    val override = authRotationOverrideForTesting
+    if (override != null) {
+      rotatingAuthHeader = nextHeader
+      override(nextHeader)
+      return
+    }
     val client = httpClient ?: return
     if (endpointUrl.isEmpty()) return
-    cancelRotatingSocketLocked()
     rotatingAuthHeader = nextHeader
     rotatingSocket = client.newWebSocket(
       buildRequest(nextHeader),
@@ -374,7 +386,34 @@ internal class NativeMediaLinkClient(
     )
   }
 
+  private fun cancelRotationRetryLocked() {
+    rotationRetryRunnable?.let { scheduler.removeCallbacks(it) }
+    rotationRetryRunnable = null
+  }
+
+  private fun scheduleAuthRotationRetryLocked() {
+    if (rotationRetryRunnable != null || updateRequired || !socketOpen || channelsByTarget.isEmpty() ||
+      authHeader.isEmpty() || authHeader == openedAuthHeader || rotatingSocket != null
+    ) {
+      return
+    }
+    val delayMs = min(15_000L, 1_000L * (1L shl min(rotationRetryAttempts, 4)))
+    rotationRetryAttempts += 1
+    val r = Runnable {
+      rotationRetryRunnable = null
+      if (updateRequired || !socketOpen || channelsByTarget.isEmpty() ||
+        authHeader.isEmpty() || authHeader == openedAuthHeader || rotatingSocket != null
+      ) {
+        return@Runnable
+      }
+      startAuthRotationLocked(authHeader)
+    }
+    rotationRetryRunnable = r
+    scheduler.postDelayed(r, delayMs)
+  }
+
   private fun cancelRotatingSocketLocked() {
+    cancelRotationRetryLocked()
     rotatingSocket?.cancel()
     rotatingSocket = null
     rotatingAuthHeader = ""
@@ -402,6 +441,8 @@ internal class NativeMediaLinkClient(
 
   /** Promotes an opened successor socket onto the live link without flashing `connecting`/`stale`. */
   internal fun promoteRotatedSubscriptionsLocked(nextAuthHeader: String) {
+    cancelRotationRetryLocked()
+    rotationRetryAttempts = 0
     openedAuthHeader = nextAuthHeader
     socketOpen = true
     reconnectAttempts = 0
@@ -477,8 +518,11 @@ internal class NativeMediaLinkClient(
       }
       return
     }
-    if (socket == null && channelsByTarget.isNotEmpty()) {
+    rotatingAuthHeader = ""
+    if (socket == null && !socketOpen && channelsByTarget.isNotEmpty()) {
       scheduleReconnectLocked()
+    } else if (socketOpen && channelsByTarget.isNotEmpty() && authHeader.isNotEmpty() && authHeader != openedAuthHeader) {
+      scheduleAuthRotationRetryLocked()
     }
   }
 
@@ -565,11 +609,14 @@ internal class NativeMediaLinkClient(
     ) {
       return
     }
-    if (decoded && handle.stale) {
-      handle.stale = false
-      handle.noPicture = false
-      syncWatchdogLocked(handle)
-      publishLocked(handle)
+    if (decoded) {
+      clearRotationLocked(channel)
+      if (handle.stale) {
+        handle.stale = false
+        handle.noPicture = false
+        syncWatchdogLocked(handle)
+        publishLocked(handle)
+      }
     }
     if (handle.lastAck?.precedes(header.epoch, header.sequence) != false) {
       handle.lastAck = FramePosition(header.stream, header.epoch, header.sequence)
@@ -728,6 +775,7 @@ internal class NativeMediaLinkClient(
 
   private fun handleCloseLocked(ws: WebSocket, code: Int, authRejected: Boolean) {
     if (socket !== ws) return
+    cancelRotationRetryLocked()
     socket = null
     socketOpen = false
     handles.clear()
@@ -968,7 +1016,6 @@ internal class NativeMediaLinkClient(
         val handle = handles[record.header.stream] ?: return
         if (handle.state?.state == "protected") return
         for (channel in handle.channels) {
-          clearRotationLocked(channel)
           for (listener in channel.listeners) {
             if (listener.firstFrame == null) {
               listener.firstFrame = FramePosition(record.header.stream, record.header.epoch, record.header.sequence)

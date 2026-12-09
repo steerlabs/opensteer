@@ -260,6 +260,11 @@ final class MediaWireTests: XCTestCase {
       queue.sync {}
     }
 
+    func released(_ token: MediaSubscriptionToken, _ header: MediaFrameHeader) {
+      token.released(header)
+      queue.sync {}
+    }
+
     var lastRequestId: String {
       for record in sent.reversed() {
         if case .subscribe(_, let body) = record { return body.requestId }
@@ -643,6 +648,44 @@ final class MediaWireTests: XCTestCase {
     // At 1 s without a frame on the rotated socket, channel flips stale, requests a keyframe,
     // and arms the normal 6 s no-picture watchdog.
     h.advance(1)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: true))
+    XCTAssertEqual(h.keyRequests, 1)
+    h.advance(6_000)
+    XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "no-picture", stale: true))
+  }
+
+  func testRotatedChannelKeepsDeadlineUntilFrameDecodesAndRetriesTransientRotationFailures() throws {
+    let h = LinkHarness()
+    var states: [MediaViewState] = []
+    var frames: [MediaFrameHeader] = []
+    var dialedTokens: [String] = []
+    h.client.authRotationOverrideForTesting = { dialedTokens.append($0) }
+    let token = h.subscribe(states: { states.append($0) }, frames: { frames.append($0) })
+    try h.open(stream: 3)
+    try h.state(stream: 3, "live")
+    try h.frame(stream: 3, sequence: 1, key: true)
+    h.decoded(token, frames[0])
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+
+    // Transient successor dial failure keeps live stream up and retries rotation on backoff,
+    // AND re-delivering the same token also retries cleanly.
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    XCTAssertEqual(dialedTokens, ["Bearer fresh-token"])
+    h.client.failAuthRotationLocked(failedAuth: "Bearer fresh-token", code: 1006, authRejected: false)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+    h.advance(1_000)
+    XCTAssertEqual(dialedTokens, ["Bearer fresh-token", "Bearer fresh-token"])
+    h.client.failAuthRotationLocked(failedAuth: "Bearer fresh-token", code: 1006, authRejected: false)
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    XCTAssertEqual(dialedTokens, ["Bearer fresh-token", "Bearer fresh-token", "Bearer fresh-token"])
+
+    // Promote onto rotated socket; a frame arrives and is released undecoded -> deadline stays armed!
+    h.client.promoteRotatedSubscriptionsLocked(nextAuthHeader: "Bearer fresh-token")
+    try h.open(stream: 8)
+    try h.state(stream: 8, "live")
+    try h.frame(stream: 8, sequence: 1, key: true)
+    h.released(token, frames[1])
+    h.advance(1_000)
     XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: true))
     XCTAssertEqual(h.keyRequests, 1)
     h.advance(6_000)
