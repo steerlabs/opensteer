@@ -64,11 +64,13 @@ export function isHomeUiUrl(url: string): boolean {
  *
  * A Home's own UI holds authority only while it is the build served for the
  * attached Home: the moment it stops being that, its origin reaches no Host,
- * bridge or file, and the window is replaced. What a check finds changes the
- * window only at a safe moment — a new attachment, the window gaining focus or
- * opening, or the person asking — never while they type. A build that does not
- * load, or does not start within `bootTimeoutMs`, is not shown again this
- * session, and anything that fails leaves Opensteer's own UI.
+ * bridge or file, and the window is replaced. A build a check finds waits for
+ * a safe moment — a new attachment, the window gaining focus or opening, or
+ * the person asking — and never replaces what they type in. A check that finds
+ * the Home has none to show (Disconnect, Standard, a build taken down) does not
+ * wait: the build served loses its authority then. A build that does not load,
+ * or does not start within `bootTimeoutMs`, is not shown again this session,
+ * and anything that fails leaves Opensteer's own UI.
  */
 export class DesktopHomeUi {
   readonly #cache: Pick<HomeUiBuildCache, "load" | "store">;
@@ -429,7 +431,7 @@ export class DesktopHomeUi {
     if (this.#attached === deploymentId && build) this.#ready = build;
   }
 
-  /** Asks the attached Home for its active build and caches it; shows nothing by itself. */
+  /** Asks the attached Home for its active build and caches it; shows no build by itself. */
   #check(): Promise<void> {
     const deploymentId = this.#attached;
     if (deploymentId === null || this.#disposed) return Promise.resolve();
@@ -495,7 +497,14 @@ export class DesktopHomeUi {
     }
     if (!current()) return;
     this.#ready = ready;
-    this.#emit();
+    if (ready === null && this.#served) {
+      // Taking a UI away is not put off the way showing a new one is.
+      this.#serve(null);
+      this.#emit();
+      await this.#trackSwitch(this.#apply("removed"));
+    } else {
+      this.#emit();
+    }
     await this.#remember(deploymentId, ready?.buildId ?? null);
   }
 
@@ -516,7 +525,10 @@ export class DesktopHomeUi {
   }
 
   /** Switches the window when what it shows (or is loading) is not what it should, keeping its place. */
-  async #apply(reason: "attach" | "focus" | "menu" | "reload", force = false): Promise<void> {
+  async #apply(
+    reason: "attach" | "focus" | "menu" | "reload" | "removed",
+    force = false,
+  ): Promise<void> {
     const window = this.#window;
     if (!window || this.#disposed) return;
     const attached = this.#attached;

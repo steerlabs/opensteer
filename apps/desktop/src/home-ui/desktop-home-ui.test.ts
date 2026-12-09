@@ -437,21 +437,34 @@ describe("the main window's UI for its Home", () => {
     await attached;
   });
 
-  it("keeps Standard Opensteer in reach while the Home's UI shows, after the Home stops offering it", async () => {
+  it("takes the Home's UI out of the window, and its authority with it, as soon as a check finds the Home stopped offering it", async () => {
     const { ui, home, window, advance } = await setup();
     const { deployment, origin } = newHome();
     home.active = { n: 1, compatible: true };
     await ui.attach(deployment);
     await ui.focus();
+    expect(ui.admits(origin)).toBe(true);
     home.active = null;
     advance(61_000);
     await ui.focus();
-    // Still showing until the next safe moment: the menu still offers the way out.
-    expect(window.current.startsWith(`${origin}/`)).toBe(true);
-    expect(ui.state().available).toBe(true);
-    await ui.focus();
+    // No second safe moment: the check that learns of it is the one that ends it.
+    expect(ui.admits(origin)).toBe(false);
+    expect(ui.files(deployment)).toBeNull();
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
     expect(ui.state()).toEqual({ available: false, standard: false });
+  });
+
+  it("ends a served UI's authority when the Home's next build is one it cannot use", async () => {
+    const { ui, home, window, advance } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    await ui.focus();
+    home.active = { n: 2, compatible: false };
+    advance(61_000);
+    await ui.focus();
+    expect(ui.admits(origin)).toBe(false);
+    expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
   });
   it("ignores superseded ERR_ABORTED load failures without blacklisting or clobbering the new Home", async () => {
     const dir = await cacheDirectory();
