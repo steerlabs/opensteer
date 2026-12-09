@@ -3806,6 +3806,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: cloudComputerTransferClaimPath(bought.id),
         headers: { authorization: oidcAuth },
+        payload: { archive: "source" },
       });
       expect(claimedResp.statusCode).toBe(200);
       const { claim: claimed } = claimedResp.json() as {
@@ -4227,6 +4228,7 @@ integration("Cloud Computer Account service", () => {
           method: "POST",
           url: cloudComputerTransferClaimPath(bought.id),
           headers: { authorization: oidcAuth },
+          payload: { archive: "source" },
         });
         expect(claimedResp.statusCode).toBe(200);
         const { claim } = claimedResp.json() as {
@@ -5112,6 +5114,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: cloudComputerTransferClaimPath(bought.id),
         headers: { authorization: oidcAuth },
+        payload: { archive: "source" },
       });
       const { claim: claimed } = claimedResp.json() as {
         claim: Parameters<typeof completionRequest>[0];
@@ -5613,6 +5616,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: cloudComputerTransferClaimPath(bought.id),
         headers: { authorization: oidcAuth },
+        payload: { archive: "source" },
       });
       expect(claimedResp.statusCode).toBe(200);
       const { claim } = claimedResp.json() as {

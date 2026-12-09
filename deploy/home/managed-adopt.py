@@ -357,7 +357,7 @@ class AdoptionController:
         url = f"{self.account_origin}/v1/cloud-computers/{self.cloud_computer_id}/transfer/claim"
         request = urllib.request.Request(
             url,
-            data=b"{}",
+            data=b'{"archive":"source"}',
             method="POST",
             headers={
                 "Authorization": self._basic_auth_header(),

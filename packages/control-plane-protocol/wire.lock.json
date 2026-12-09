@@ -5038,6 +5038,16 @@
     ],
     "additionalProperties": false
   },
+  "CloudComputerTransferClaimRequestSchema": {
+    "type": "object",
+    "properties": {
+      "archive": {
+        "type": "string",
+        "const": "source"
+      }
+    },
+    "additionalProperties": false
+  },
   "CloudComputerTransferClaimResponseSchema": {
     "type": "object",
     "properties": {

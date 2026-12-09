@@ -149,6 +149,13 @@ export type TransferClaim = z.infer<typeof TransferClaimSchema>;
  */
 export const cloudComputerTransferClaimPath = (computerId: string) =>
   `/v1/cloud-computers/${encodeURIComponent(computerId)}/transfer/claim`;
+export const CloudComputerTransferClaimRequestSchema = z.strictObject({
+  /** Absent on older adopters (from before direct source downloads): the Account refuses cleanly. */
+  archive: z.literal("source").optional(),
+});
+export type CloudComputerTransferClaimRequest = z.infer<
+  typeof CloudComputerTransferClaimRequestSchema
+>;
 export const CloudComputerTransferClaimResponseSchema = z.strictObject({
   claim: TransferClaimSchema.nullable(),
 });

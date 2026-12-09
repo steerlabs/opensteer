@@ -415,8 +415,9 @@ export class DeploymentTransferService {
     accountId: ControlPlaneAccountId,
     deploymentId: DeploymentId,
     claimantKey: string,
+    archive?: "source",
   ): Promise<TransferClaim | null> {
-    const claimed = await this.#database.transaction().execute(async (tx) => {
+    const result = await this.#database.transaction().execute(async (tx) => {
       await lockOwnedDeployment(tx, accountId, deploymentId);
       const open = await openTransfer(tx, deploymentId);
       const target =
@@ -424,11 +425,28 @@ export class DeploymentTransferService {
           ? null
           : TransferTargetSchema.parse(open.target);
       const targetedHere = target?.kind === "cloud-computer" && target.computerId === computerId;
-      if (!open || open.state !== "ready" || !targetedHere) return undefined;
+      if (!open || open.state !== "ready" || !targetedHere) return { kind: "none" as const };
       const transfer = await lockTransfer(tx, open.id, deploymentId);
-      return this.#claim(tx, transfer, claimantKey, { kind: "cloud-computer", computerId });
+      // An adopter from before direct source downloads cannot fetch from the source and would loop
+      // rejecting the claim while the source stays sealed. Cancel the move so the source unseals.
+      if (archive !== "source") {
+        if (transfer.state !== "completed") await this.#cancel(tx, transfer);
+        return { kind: "update-needed" as const };
+      }
+      return {
+        kind: "claimed" as const,
+        claimed: await this.#claim(tx, transfer, claimantKey, {
+          kind: "cloud-computer",
+          computerId,
+        }),
+      };
     });
-    return claimed ? this.#claimAnswer(claimed) : null;
+    if (result.kind === "update-needed")
+      throw refusal(
+        "Rebuild this Cloud Computer before moving Opensteer to it.",
+        "main-computer-update-needed",
+      );
+    return result.kind === "claimed" ? this.#claimAnswer(result.claimed) : null;
   }
 
   /**

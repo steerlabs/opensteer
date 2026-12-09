@@ -1143,6 +1143,7 @@ integration("main computer wire agreement: real Host client against real Account
         method: "POST",
         url: cloudComputerTransferClaimPath(computerId),
         headers: { authorization: oidcAuth },
+        payload: { archive: "source" },
       });
       expect(claimRes.statusCode).toBe(200);
       const { claim } = CloudComputerTransferClaimResponseSchema.parse(claimRes.json());

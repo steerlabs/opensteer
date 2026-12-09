@@ -795,6 +795,7 @@ integration("moving an Opensteer to another computer", () => {
         owner,
         host.deploymentId,
         claimant(),
+        "source",
       ),
     ).resolves.toBeNull();
     await expect(
@@ -811,6 +812,7 @@ integration("moving an Opensteer to another computer", () => {
       owner,
       host.deploymentId,
       firstKey,
+      "source",
     );
     expect(firstClaim).not.toBeNull();
     const firstTokenSha256 = sha256Base64Url(firstClaim!.completionToken);
@@ -819,7 +821,7 @@ integration("moving an Opensteer to another computer", () => {
     // Its claim expires and the computer, rebuilt with new credentials, claims again.
     clock = new Date(clock.getTime() + transferClaimMilliseconds + 1);
     await expect(
-      transfers.claimForCloudComputer(computerId, owner, host.deploymentId, claimant()),
+      transfers.claimForCloudComputer(computerId, owner, host.deploymentId, claimant(), "source"),
     ).resolves.not.toBeNull();
     await expect(status(firstKey, firstTokenSha256)).resolves.toEqual({
       status: "claim-replaced",
@@ -827,6 +829,22 @@ integration("moving an Opensteer to another computer", () => {
 
     await transfers.cancelByOwner(owner, transferId);
     await expect(status(firstKey)).resolves.toEqual({ status: "cancelled" });
+  });
+
+  it("cancels the move instead of stalling when an older Cloud Computer adopter claims without source archive support", async () => {
+    const computerId = "cc_33333333-3333-4333-8333-333333333333";
+    const { owner, host, transferId } = await readyChange({ kind: "cloud-computer", computerId });
+
+    await expect(
+      transfers.claimForCloudComputer(computerId, owner, host.deploymentId, claimant()),
+    ).rejects.toMatchObject({ reason: "main-computer-update-needed" });
+
+    const row = await database
+      .selectFrom("deploymentTransfers")
+      .select(["state", "sealedArchive"])
+      .where("id", "=", transferId)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ state: "cancelled", sealedArchive: null });
   });
 
   /** The main computer's tunnel went down: nothing can reach it through Connect. */
