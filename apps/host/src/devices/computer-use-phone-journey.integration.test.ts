@@ -1032,72 +1032,59 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     await world.close();
   });
 
-  it.each([
-    "revoking the grant",
-    "lowering the access",
-    "turning the phone off",
-    "uninstalling",
-  ] as const)("ends the live session on %s", async (change) => {
-    const world = await createWorld(database, { phone: true });
-    const { fakePhone, phoneId } = phoneOf(world);
-    const run = await world.startRun("Text the driver");
-    const gateway = await world.gateway(run);
-    await grantedPhone(world, gateway, "read-write");
-    await phoneCode(gateway, "await p.observe()");
-    expect(world.computerUse.sessionsForRunner(phoneId)).toHaveLength(1);
-    const connection = await world.phoneConnection();
+  it.each(["revoking the grant", "lowering the access", "turning the phone off"] as const)(
+    "ends the live session on %s",
+    async (change) => {
+      const world = await createWorld(database, { phone: true });
+      const { fakePhone, phoneId } = phoneOf(world);
+      const run = await world.startRun("Text the driver");
+      const gateway = await world.gateway(run);
+      await grantedPhone(world, gateway, "read-write");
+      await phoneCode(gateway, "await p.observe()");
+      expect(world.computerUse.sessionsForRunner(phoneId)).toHaveLength(1);
+      const connection = await world.phoneConnection();
 
-    switch (change) {
-      case "revoking the grant": {
-        const grant = (
-          await world.persistence.listGrants({
+      switch (change) {
+        case "revoking the grant": {
+          const grant = (
+            await world.persistence.listGrants({
+              ownerUserId: world.owner.userId,
+            })
+          ).find(({ connectionId }) => connectionId === connection.id);
+          await world.platform.devices.revokeGrant({
+            grantId: grant!.id,
             ownerUserId: world.owner.userId,
-          })
-        ).find(({ connectionId }) => connectionId === connection.id);
-        await world.platform.devices.revokeGrant({
-          grantId: grant!.id,
-          ownerUserId: world.owner.userId,
-          requestId: "revoke-phone-grant",
-        });
-        break;
-      }
-      case "lowering the access":
-        await world.platform.devices.computerAppApprovals.setComputerConnection({
-          access: "read",
-          actorUserId: world.owner.userId,
-          app: null,
-          definitionId: "android-phone",
+            requestId: "revoke-phone-grant",
+          });
+          break;
+        }
+        case "lowering the access":
+          await world.platform.devices.computerAppApprovals.setComputerConnection({
+            access: "read",
+            actorUserId: world.owner.userId,
+            app: null,
+            definitionId: "android-phone",
 
-          kind: "app",
-          requestId: "lower-phone",
-          runnerId: phoneId,
-        });
-        break;
-      case "turning the phone off":
-        await world.platform.devices.computerAppApprovals.disconnectComputerConnection({
-          connectionId: connection.id,
-          ownerUserId: world.owner.userId,
-          requestId: "phone-off",
-        });
-        break;
-      case "uninstalling": {
-        const installation = (await world.persistence.listInstallations()).find(
-          ({ provenance }) => provenance.definitionId === "android-phone",
-        );
-        await world.platform.uninstallIntegration({
-          actorUserId: world.owner.userId,
-          installationId: installation!.id,
-          requestId: "uninstall-phone",
-        });
-        break;
+            kind: "app",
+            requestId: "lower-phone",
+            runnerId: phoneId,
+          });
+          break;
+        case "turning the phone off":
+          await world.platform.devices.computerAppApprovals.disconnectComputerConnection({
+            connectionId: connection.id,
+            ownerUserId: world.owner.userId,
+            requestId: "phone-off",
+          });
+          break;
       }
-    }
 
-    expect(world.computerUse.sessionsForRunner(phoneId)).toEqual([]);
-    await fakePhone.reached("close");
-    expect(fakePhone.received("close")).toBe(1);
-    await world.close();
-  });
+      expect(world.computerUse.sessionsForRunner(phoneId)).toEqual([]);
+      await fakePhone.reached("close");
+      expect(fakePhone.received("close")).toBe(1);
+      await world.close();
+    },
+  );
 
   it("refuses an act once the phone may only be looked at, and still lets the task let go", async () => {
     const world = await createWorld(database, { phone: true });

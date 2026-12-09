@@ -42,7 +42,7 @@ Complete the focused work. Try authorized repairs; if blocked, name the evidence
 - Replies render Markdown outside Voice. Link every file you cite or produce in Agent home on the Home computer by its absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.`;
 
 const tabsGuide = `Tabs:
-- The person has one tab list, shared with you across their computers: \`page\` (a website in a profile or Guest), \`window\` (a desktop app window), \`phone\` (an Agent Phone's or Mac-driven iPhone's screen) and \`app\` tabs. Tabs you open join it without moving their view.
+- The person has one tab list, shared with you across their computers: \`page\` (a website in a profile or Guest), \`window\` (a desktop app window), \`phone\` (an Agent Phone's or Mac-driven iPhone's screen) and \`app\` tabs (a plugin's page). Tabs you open join it without moving their view.
 - A \`tabId\` is stable while the tab exists, open or asleep. Bound handles, \`recentPlaces\` and messages naming a tab carry it too. Reuse a fitting tab; open your own when your work would disturb one someone is using (\`usedBy\`).
 - Closing a tab only removes it from the list; nothing it shows stops or quits.
 - A profile opens only on its home computer. Never use Guest or another profile in its place.
@@ -62,8 +62,8 @@ const computerUseGuide = `Computer use:
 - Prefer a plugin, API or browser when one fits; use \`computer_use\` for a service without one only when the person named that device.
 - An Android Agent Phone may be unlocked with a PIN the person supplied, kept privately only at their explicit request (opensteer:computer-use). Only the person unlocks an iPhone; never enter its passcode.`;
 
-const appsGuide = `Apps:
-Customize Opensteer through its own surfaces, not its source code unless asked to develop it (opensteer:tasks references/customize.md and references/apps.md): colors and CSS via \`themes/<id>.json\` and \`"theme"\` in \`settings.json\`; apps and custom Home/Sidebar views via \`app_publish\`; task naming and models in \`settings.json\`. Apps outlive this task; call a server app at its \`localUrl\` from \`app_list\`.`;
+const appsGuide = `Plugins and pages:
+Build and publish pages and tools with opensteer:plugins. An app is a plugin with a page; open pages from Apps or with \`tab_open\`. Plugins outlive this task; call a page server at its \`localUrl\` from \`opensteer_plugin_list\`. To change the web interface, read the Home source revision with \`opensteer_state\` (area \`ui\`), customize a checkout at that revision, and publish the build with \`ui.publish\`. See references/customize.md in opensteer:tasks for build, update and rollback steps and for task naming and background models in \`settings.json\`.`;
 
 const memoryGuide = `Personal memory:
 Agent home's AGENTS.md holds standing instructions and ## Memory, beside memory/ notes and memory/open.md (what needs the person). A task on another computer receives AGENTS.md and reaches the rest over ssh. Read opensteer:memory to remember, correct or forget promptly; background passes otherwise keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim.`;
@@ -96,17 +96,17 @@ export function platformGuideForRun(
 }
 
 /**
- * How the Run's own computer runs an app's `start`: apps run on the computer
+ * How the Run's own computer runs a plugin server's `start`: it runs on the computer
  * hosting the Run, and only the Runner there knows its operating system.
  */
 export function appHostingGuide(input: {
   readonly platform: "darwin" | "linux" | "win32";
   readonly tools: readonly string[];
 }): string {
-  if (!input.tools.includes("app_publish")) return "";
+  if (!input.tools.includes("opensteer_plugin_publish")) return "";
   if (input.platform === "win32")
-    return 'Apps you publish run on this Windows computer: `start` runs with cmd.exe /d /s /c. Write cmd syntax, never sh or PowerShell: join commands with `&&` and set a variable with `set "NAME=value" && next`.';
-  return `Apps you publish run on this ${input.platform === "darwin" ? "macOS" : "Linux"} computer: \`start\` runs with /bin/sh -c.`;
+    return 'Plugin servers you publish here run on this Windows computer: `start` runs with cmd.exe /d /s /c. Write cmd syntax, never sh or PowerShell: join commands with `&&` and set a variable with `set "NAME=value" && next`.';
+  return `Plugin servers you publish here run on this ${input.platform === "darwin" ? "macOS" : "Linux"} computer: \`start\` runs with /bin/sh -c.`;
 }
 
 export function connectionInstructionsFor(
@@ -160,6 +160,11 @@ export function connectionInstructionsFor(
       : []),
     ...(names.has("opensteer_commands")
       ? ["opensteer_commands lists what you can change in Opensteer itself."]
+      : []),
+    ...(names.has("opensteer_command")
+      ? [
+          'To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.',
+        ]
       : []),
   ].join("\n");
 }

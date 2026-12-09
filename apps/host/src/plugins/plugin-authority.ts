@@ -6,22 +6,36 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pluginOwnerId } from "./engine-protocol.js";
 import {
   OpensteerError,
+  AppIdSchema,
   agentGrantAccess,
   type AgentGrant,
   type AgentGrantPluginTarget,
   type UserId,
+  type ThreadId,
   type ThreadAccessMode,
   threadAccessModeAtMost,
 } from "@opensteer/core";
 import {
   executionDate,
+  coveredPluginServers,
+  runnerTransportGrantAccess,
   OpensteerStore,
   PluginAgentStore,
+  PluginStore,
+  pluginListLimit,
   TriggerStore,
   type DatabaseSchema,
   liveConnection,
+  admitWorkflowStep,
+  admitExecution,
+  authorizeTarget,
+  currentTaskMode,
+  pluginOn,
+  commandNotFoundMessage,
+  type AuthoritySubject,
+  type PluginExecutionRecord,
 } from "@opensteer/database";
-import type { Transaction } from "kysely";
+import type { Kysely, Transaction } from "kysely";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import type { DirectOperationContext } from "../agent-sessions/agent-session-service.js";
 import {
@@ -110,11 +124,43 @@ interface CallerScope {
   caller: AgentCaller;
   execution?: string;
   plugins: Set<string>;
+  readonly toolDepth: number;
 }
+
+const maxPluginToolDepth = 8;
+
+type Db = Kysely<DatabaseSchema>;
+type InvocationOrigin =
+  | { readonly kind: "execution" | "schedule"; readonly id: string }
+  | { readonly kind: "workflow"; readonly id: string };
+
+export interface PluginInvocationAuthority {
+  readonly context: PluginCaller;
+  readonly subject: AuthoritySubject;
+  readonly origin: InvocationOrigin;
+  readonly threadId: ThreadId | null;
+  readonly connectionId: string | null;
+  readonly grantRevision: number | null;
+  readonly accessMode: ThreadAccessMode;
+  readonly write: boolean;
+}
+const invocationMissing = () =>
+  new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
 
 export class PluginAuthority {
   readonly #scope = new AsyncLocalStorage<CallerScope>();
+  readonly #toolDepth = new AsyncLocalStorage<number>();
   readonly #callers = new Map<string, CallerScope>();
+  readonly #ownerCalls = new Map<
+    string,
+    {
+      owner: UserId;
+      pluginId: string;
+      version: string;
+      toolDepth: number;
+      principal?: PluginInvocationAuthority;
+    }
+  >();
   readonly options: {
     store: OpensteerStore;
     settings: PluginAgentStore;
@@ -143,6 +189,7 @@ export class PluginAuthority {
       context,
       caller,
       plugins: new Set(),
+      toolDepth: this.#toolDepth.getStore() ?? 0,
       ...(session ? { session } : {}),
     };
     this.#callers.set(context.caller, scope);
@@ -167,9 +214,176 @@ export class PluginAuthority {
     if (scope) scope.caller = caller;
   }
   executionsFor(plugin: string) {
-    return [...this.#callers.values()].flatMap(({ execution, plugins }) =>
-      execution && plugins.has(plugin) ? [execution] : [],
+    return [
+      ...[...this.#callers.values()].flatMap(({ execution, plugins }) =>
+        execution && plugins.has(plugin) ? [execution] : [],
+      ),
+      ...[...this.#ownerCalls].flatMap(([id, call]) => (call.pluginId === plugin ? [id] : [])),
+    ];
+  }
+  pinOwnerCall(
+    id: string,
+    owner: UserId,
+    pluginId: string,
+    version: string,
+    principal?: PluginInvocationAuthority,
+  ) {
+    this.#ownerCalls.set(id, {
+      owner,
+      pluginId,
+      version,
+      toolDepth: this.#toolDepth.getStore() ?? 0,
+      ...(principal ? { principal } : {}),
+    });
+  }
+
+  /** The engine sends the invocation's execution ID back with each tool call. */
+  async withToolCall<T>(
+    executionId: string | undefined,
+    caller: string | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const ownerCall = executionId ? this.#ownerCalls.get(executionId) : undefined;
+    const scope = caller ? this.#callers.get(caller) : undefined;
+    const depth = ownerCall?.toolDepth ?? scope?.toolDepth ?? 0;
+    if (depth >= maxPluginToolDepth)
+      throw new OpensteerError({
+        code: "resource_exhausted",
+        reason: "plugin-tool-depth-limit",
+        message: "This plugin's tool calls are nested too deeply.",
+      });
+    return this.#toolDepth.run(depth + 1, run);
+  }
+
+  /** The caller a sandbox invocation already runs under. An own call inherits its parent's cut. */
+  async invocation(
+    owner: UserId,
+    pluginId: string,
+    source: { execution?: PluginExecutionRecord; executionId?: string; workflowRun?: string },
+  ): Promise<PluginInvocationAuthority | undefined> {
+    const row = source.execution;
+    if (row) {
+      const pinned = this.#ownerCalls.get(row.id);
+      if (pinned) return pinned.principal;
+      if (row.caller === pluginOwnerId) return undefined;
+      const scope = this.#callers.get(row.caller);
+      const bindingId = scope?.session?.operation.bindingId ?? scope?.caller.key;
+      if (!row.admittedAccessMode || (!bindingId && !row.scheduledRunId)) throw invocationMissing();
+      return {
+        context: { caller: row.caller, mode: row.mode },
+        subject: bindingId
+          ? { kind: "binding", bindingId }
+          : row.connectionId
+            ? { kind: "connection", agentConnectionId: row.connectionId }
+            : { kind: "person" },
+        origin: { kind: row.scheduledRunId ? "schedule" : "execution", id: row.id },
+        threadId: row.threadId,
+        connectionId: row.connectionId,
+        grantRevision: row.admittedGrantRevision,
+        accessMode: row.admittedAccessMode,
+        write: scope?.session?.write ?? true,
+      };
+    }
+    if (source.executionId) {
+      const transient = this.#ownerCalls.get(source.executionId);
+      if (transient?.owner !== owner || transient.pluginId !== pluginId) throw invocationMissing();
+      return transient.principal;
+    }
+    if (!source.workflowRun) return undefined;
+    const starter = await admitWorkflowStep(
+      this.options.store.database,
+      owner,
+      pluginId,
+      source.workflowRun,
     );
+    if (!starter) throw invocationMissing();
+    const { execution, threadId, mode } = starter;
+    if (!execution.agentConnection && !threadId) return undefined;
+    return {
+      context: { caller: `workflow:${source.workflowRun}`, mode: "automatic" },
+      subject: execution.subject,
+      origin: { kind: "workflow", id: source.workflowRun },
+      threadId,
+      connectionId: execution.agentConnection?.agentConnectionId ?? null,
+      grantRevision: execution.agentConnection?.grantRevision ?? null,
+      accessMode: mode,
+      write: true,
+    };
+  }
+
+  /** Every inherited call is readmitted for its own effect, including immediately at handoff. */
+  async admitOwnTool(
+    owner: UserId,
+    plugin: string,
+    principal: PluginInvocationAuthority,
+    write: boolean,
+    database: Db = this.options.store.database,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if ((write && !principal.write) || this.options.computerStopped?.()) throw invocationMissing();
+    if (database.isTransaction && principal.connectionId) {
+      await database
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", principal.connectionId)
+        .forShare()
+        .executeTakeFirst();
+    }
+    if (!(await pluginOn(database, owner, plugin))) throw invocationMissing();
+    const { origin } = principal;
+    if (origin.kind !== "workflow") {
+      const running = await database
+        .selectFrom("pluginExecutions")
+        .select("id")
+        .where("id", "=", origin.id)
+        .where("ownerUserId", "=", owner)
+        .where("state", "=", "running")
+        .where("engineUnsent", "is", null)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst();
+      if (!running) throw invocationMissing();
+    }
+    const current =
+      origin.kind === "workflow"
+        ? (await admitWorkflowStep(database, owner, plugin, origin.id))?.execution
+        : await admitExecution(database, { ownerUserId: owner, subject: principal.subject }).catch(
+            (error: unknown) => {
+              if (
+                error instanceof OpensteerError &&
+                ["forbidden", "not_found"].includes(error.code)
+              )
+                return null;
+              throw error;
+            },
+          );
+    const access =
+      current &&
+      authorizeTarget(current, { kind: "plugin", target: { kind: "installed", pluginId: plugin } });
+    if (
+      !current ||
+      !access ||
+      (write && access !== "read-write") ||
+      (current.agentConnection?.grantRevision ?? null) !== principal.grantRevision ||
+      !threadAccessModeAtMost(principal.accessMode, current.mode)
+    )
+      throw invocationMissing();
+    if (origin.kind === "schedule" && principal.threadId) {
+      const taskMode = await currentTaskMode(database, owner, principal.threadId);
+      if (taskMode && !threadAccessModeAtMost(principal.accessMode, taskMode))
+        throw invocationMissing();
+    }
+    if (origin.kind === "execution") {
+      const permission = await this.authorize(
+        { ...principal.context, operation: "call", plugin, execution: origin.id, write },
+        signal,
+        database.isTransaction ? (database as Transaction<DatabaseSchema>) : undefined,
+      );
+      if (!permission.allowed) throw invocationMissing();
+    }
+    signal?.throwIfAborted();
+  }
+  endOwnerCall(id: string) {
+    this.#ownerCalls.delete(id);
   }
   caller(key: string) {
     return this.#callers.get(key)?.caller;
@@ -227,22 +441,26 @@ export class PluginAuthority {
     return {
       // It may read the grant itself: it only narrows which apps the engine may list. A device
       // app is shown only as a provider, and providers are what the one rule lends (lentNow).
-      visible: grant.resources.flatMap((resource) =>
-        resource.kind !== "plugin"
-          ? []
-          : [
-              resource.target.kind === "installed"
-                ? resource.target.pluginId
-                : resource.target.kind === "local-server"
-                  ? `app_server_${resource.target.serverId}`
-                  : `app_device_${resource.target.integrationConnectionId}`,
-            ],
-      ),
+      visible: [
+        ...grant.resources.flatMap((resource) => {
+          if (resource.kind !== "plugin") return [];
+          if (resource.target.kind === "installed") return [resource.target.pluginId];
+          if (resource.target.kind === "device-account")
+            return [`app_device_${resource.target.integrationConnectionId}`];
+          return [];
+        }),
+        ...coveredPluginServers(grant).map(({ transportId }) => `app_server_${transportId}`),
+      ],
       access(plugin: string) {
-        return agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
+        return pluginAccess(grant, plugin);
       },
-      async grants(settings: Readonly<Record<string, "all" | "read-only" | "off">>) {
-        const installed = await store.database.selectFrom("plugins").select("id").execute();
+      /** The person's switch (Off or All) on each plugin, cut to what the grant holds. */
+      async grants(settings: Readonly<Record<string, "all" | "off">>) {
+        const installed = await store.database
+          .selectFrom("plugins")
+          .select("id")
+          .where("ownerId", "=", caller.userId)
+          .execute();
         return Object.fromEntries(
           [
             ...new Set([
@@ -255,11 +473,7 @@ export class PluginAuthority {
             const held = settings[id] ?? "all";
             return [
               id,
-              access === null || held === "off"
-                ? "off"
-                : access === "read" || held === "read-only"
-                  ? "read-only"
-                  : held,
+              access === null || held === "off" ? "off" : access === "read" ? "read-only" : held,
             ] as const;
           }),
         );
@@ -282,28 +496,116 @@ export class PluginAuthority {
       scope.plugins.add(input.plugin);
     // The first authorization waits for the engine's execution report. At
     // dispatch we already have that report and only reread committed authority.
-    const owner = handoff ? scope?.caller.userId : await this.options.owner();
+    const pinned = input.execution ? this.#ownerCalls.get(input.execution) : undefined;
+    const owner = handoff ? (scope?.caller.userId ?? pinned?.owner) : await this.options.owner();
     if (!owner) return { allowed: false };
     const settingsStore = handoff ? new PluginAgentStore(handoff) : this.options.settings;
+    if (pinned?.principal && input.operation !== "cancel") {
+      const { principal, pluginId, version } = pinned;
+      if (
+        input.caller !== principal.context.caller ||
+        input.mode !== principal.context.mode ||
+        (input.plugin && input.plugin !== pluginId) ||
+        (input.version && input.version !== version) ||
+        (!discovery.has(input.operation) && !execution.has(input.operation))
+      )
+        return { allowed: false };
+      try {
+        await this.admitOwnTool(
+          owner,
+          pluginId,
+          principal,
+          input.write === true,
+          settingsStore.database,
+          signal,
+        );
+        if (
+          (await new PluginStore(settingsStore.database).activeSandbox(owner, pluginId))
+            ?.deploymentId !== version
+        )
+          return { allowed: false };
+        return {
+          allowed: true,
+          visible: [pluginId],
+          pinnedVersion: version,
+          grants: { [pluginId]: principal.write ? "all" : "read-only" },
+          ...(principal.connectionId ? { connected: true as const } : {}),
+        };
+      } catch (error) {
+        if (error instanceof OpensteerError && error.code === "not_found")
+          return { allowed: false };
+        throw error;
+      }
+    }
     if (input.operation === "cancel" && input.execution) {
       const execution = await settingsStore.execution(input.execution);
       return { allowed: execution?.ownerUserId === owner && execution.caller === input.caller };
     }
     if (input.execution && !handoff) await this.options.beforeAuthorize?.();
     signal?.throwIfAborted();
-    const settings = await settingsStore.settings(owner);
+    // A server's tools are granted and called under its provider name beside the plugin's own.
+    const plugins = new PluginStore(settingsStore.database);
+    const named = input.plugin?.startsWith("app_server_") ? undefined : input.plugin;
+    const [settings, inventory] = await Promise.all([
+      settingsStore.settings(owner),
+      plugins.inventoryPage(owner, {
+        limit: pluginListLimit,
+        ...(named ? { pluginIds: [named] } : {}),
+      }),
+    ]);
+    const aliases = inventory.items.flatMap((row) => {
+      const alias = `app_server_${row.transportId ?? row.id}`;
+      return row.server && row.placement && (!input.plugin || named || alias === input.plugin)
+        ? [{ id: row.id, alias, sandbox: row.sandbox }]
+        : [];
+    });
+    const deployment = async (pluginId: string) =>
+      (await plugins.activeSandbox(owner, pluginId))?.deploymentId;
+    // The person's switch on each plugin; a read-only entry comes only from a grant or a session.
     let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
-      settings.map((s) => [s.pluginId, s.access]),
+      settings.flatMap((s) =>
+        AppIdSchema.safeParse(s.pluginId).success
+          ? [
+              [s.pluginId, s.access],
+              [`app_server_${s.pluginId}`, s.access],
+            ]
+          : [[s.pluginId, s.access]],
+      ),
     );
+    for (const { alias, id } of aliases) {
+      const access = grants[id];
+      if (access) grants[alias] = access;
+    }
+    const part = aliases.find((entry) => entry.id === input.plugin && entry.sandbox);
+    const partDeployment = part && (await deployment(part.id));
+    const serverComponent = part &&
+      partDeployment && { id: part.alias, deployment: partDeployment };
     if (input.plugin && input.write && (grants[input.plugin] ?? "all") !== "all")
       return { allowed: false, grants };
     if (input.caller === pluginOwnerId) {
+      if (pinned) {
+        if (
+          owner !== pinned.owner ||
+          (input.plugin && input.plugin !== pinned.pluginId) ||
+          (input.version && input.version !== pinned.version)
+        )
+          return { allowed: false };
+        // The person's own call stands while the plugin is Off, so this read does not skip Off.
+        const current = await plugins.get(owner, pinned.pluginId);
+        if (current?.version?.sandbox?.deploymentId !== pinned.version) return { allowed: false };
+      }
       const access = input.plugin ? (grants[input.plugin] ?? "all") : "all";
       if (
         (input.operation === "background" || input.operation === "webhook") &&
         this.options.computerStopped?.()
       )
         return { allowed: false, reason: pluginComputerStoppedReason };
+      if (input.workflowRun && input.plugin) {
+        if (
+          !(await admitWorkflowStep(settingsStore.database, owner, input.plugin, input.workflowRun))
+        )
+          return { allowed: false, reason: "starter_changed" };
+      }
       return {
         allowed:
           input.operation === "background" || input.operation === "personWorkflow"
@@ -326,13 +628,19 @@ export class PluginAuthority {
     )
       return { allowed: false };
     const session = scope?.session;
+    const bound =
+      session?.program &&
+      aliases.find(
+        (part) => part.alias === input.plugin && part.id === session.plugin && part.sandbox,
+      );
+    const boundComponent = bound && (await deployment(bound.id)) === session.version;
     if (
       session &&
       (session.signal?.aborted ||
         management.has(input.operation) ||
-        (input.plugin && input.plugin !== session.plugin) ||
+        (input.plugin && input.plugin !== session.plugin && !boundComponent) ||
         (input.write && !session.write) ||
-        (input.version && input.version !== session.version))
+        (input.version && input.version !== session.version && !boundComponent))
     )
       return { allowed: false };
     if (input.operation === "resourcesUpdate" && callerLineage(caller)) return { allowed: false };
@@ -345,7 +653,7 @@ export class PluginAuthority {
         if (access === null) return { allowed: false, reason: pluginTargetUnavailableReason };
         if (input.write && access !== "read-write") return { allowed: false };
       }
-      grants = await ceiling.grants(grants);
+      grants = await ceiling.grants(grants as Record<string, "all" | "off">);
     }
     // The apps a connection's grant holds for reading only: a write there is outside the grant,
     // and reads exactly as absent, never as the person's Read-only setting.
@@ -435,9 +743,13 @@ export class PluginAuthority {
       allowed: true,
       grants,
       ...(readOnlyGrant.length ? { readOnlyGrant } : {}),
+      ...(serverComponent ? { serverComponent } : {}),
       ...(caller.kind === "connection" ? { connected: true } : {}),
       ...(session
-        ? { visible: [session.plugin], pinnedVersion: session.version }
+        ? {
+            visible: [session.plugin],
+            ...(!boundComponent ? { pinnedVersion: session.version } : {}),
+          }
         : ceiling
           ? { visible: ceiling.visible }
           : {}),
@@ -498,13 +810,17 @@ function stoppedComputer(): OpensteerError {
  * plugin_call admits a call by and every listing leaves out what it does not hold by.
  */
 export function grantHolds(grant: AgentGrant, plugin: string, write: boolean): boolean {
-  const access = agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
+  const access = pluginAccess(grant, plugin);
   return access !== null && (!write || access === "read-write");
 }
 
-export function pluginGrantTarget(plugin: string): AgentGrantPluginTarget {
+function pluginAccess(grant: AgentGrant, plugin: string) {
   if (plugin.startsWith("app_server_"))
-    return { kind: "local-server", serverId: plugin.slice("app_server_".length) };
+    return runnerTransportGrantAccess(grant, plugin.slice("app_server_".length));
+  return agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
+}
+
+export function pluginGrantTarget(plugin: string): AgentGrantPluginTarget {
   if (plugin.startsWith("app_device_"))
     return { kind: "device-account", integrationConnectionId: plugin.slice("app_device_".length) };
   return { kind: "installed", pluginId: plugin };

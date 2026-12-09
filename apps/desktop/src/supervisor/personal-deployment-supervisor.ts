@@ -1245,6 +1245,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     const browserStart = this.#startupStep("browser-runtime", async () => {
       try {
         const browser = await this.#localRuntimes.startBrowser({
+          deploymentId: manifestInput.deploymentId,
           paths,
           runtimeId: "desktop-browser",
         });

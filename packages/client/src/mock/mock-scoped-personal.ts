@@ -8,7 +8,6 @@ import {
   RunIdSchema,
   RequestIdSchema,
   ExecutionNodeIdSchema,
-  AppIdSchema,
   DelegationIdSchema,
   ThreadIdSchema,
   AuthSessionIdSchema,
@@ -331,11 +330,12 @@ function mockScopedItem(
         assignment: entry.assignment,
         view: {},
       });
-    case "app":
+    case "plugin":
       return TranscriptItemSchema.parse({
         ...value,
         kind: entry.kind,
-        appId: AppIdSchema.parse(entry.appId),
+        pluginId: entry.pluginId,
+        version: entry.version,
         view: { title: entry.title.slice(0, 192) },
       });
     case "place":

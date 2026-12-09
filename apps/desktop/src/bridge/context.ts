@@ -7,6 +7,7 @@ import type { DesktopBrowserPresentationManager } from "../browser/browser-prese
 import type { IpcMain, IpcMainInvokeEvent, NativeImage, WebContents, WebFrameMain } from "electron";
 import type { DesktopUpdates } from "@opensteer/client/connections";
 import type { DeploymentId } from "@opensteer/core";
+import { admittedDesktopUi, type DesktopUiAuthority } from "../app/app-protocol.js";
 import type {
   DesktopOpenInChromeResult,
   DesktopComputerAppSetupStatus,
@@ -31,8 +32,12 @@ import type { LocalRunnerService } from "../supervisor/local-runner-service.js";
 import type { ComputerUsePermissions } from "@opensteer/protocol";
 import type { ComputerUseRunnerTargetResult } from "../supervisor/local-runner-authority.js";
 
+import { DesktopSystemUiRequiredError } from "./desktop-bridge-tiers.js";
+
 export interface BridgeEnvelope {
   readonly bridgeToken: string;
+  /** Per-document token created once when the preload loads for a main-frame document. */
+  readonly documentToken?: string;
   readonly input?: unknown;
 }
 
@@ -78,6 +83,15 @@ export interface DesktopBridgeOptions {
     readonly dismiss: (requestId?: import("@opensteer/core").RequestId) => void;
   };
   readonly relaunchApp?: () => void;
+  /** Shows Opensteer's own UI in the window at `path`, in place of the Home's own UI. */
+  readonly openStandardUi?: (path: string | undefined) => void | Promise<void>;
+  /** The Home's own UI the window shows; without it no Home's own UI is admitted. */
+  readonly homeUi?: {
+    /** Whether the Home's own UI at `origin` is the one the window may show now. */
+    readonly admits: (origin: string) => boolean;
+    /** A document of the Home's own UI at `origin` started, as the stock app's boot does. */
+    readonly booted: (origin: string, documentToken?: string) => void;
+  };
   readonly log?: (
     event: string,
     fields: Readonly<Record<string, string | number | boolean>>,
@@ -280,6 +294,11 @@ export interface DesktopBridgeContext {
    * renderers a window's change is pushed to, and each only its own.
    */
   readonly trackedHostSenders: Set<number>;
+  /**
+   * Calls on a home-tier channel, marked by the registration before their
+   * handler runs: the only calls the Home's own UI may make.
+   */
+  readonly homeTierCalls: WeakSet<IpcMainInvokeEvent>;
 }
 
 export type DesktopBridgeHandler = (
@@ -291,35 +310,62 @@ export function assertAuthorizedRenderer(
   context: DesktopBridgeContext,
   event: IpcMainInvokeEvent,
   envelope: BridgeEnvelope,
-): void {
+): DesktopUiAuthority {
   if (!envelope || envelope.bridgeToken !== context.options.bridgeToken) {
     throw new Error("Desktop bridge capability is invalid.");
   }
   const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame) {
+  if (!frame || frame !== event.sender.mainFrame || frame.detached) {
     throw new Error("Desktop bridge calls are allowed only from the main application frame.");
   }
-  let senderUrl: URL;
-  try {
-    senderUrl = new URL(frame.url);
-  } catch {
-    throw new Error("Desktop bridge sender URL is invalid.");
-  }
-  if (
-    senderUrl.protocol !== "app:" ||
-    senderUrl.hostname !== "opensteer" ||
-    senderUrl.port ||
-    senderUrl.username ||
-    senderUrl.password
-  ) {
+  const caller = admittedDesktopUi(frame.url, context.options.homeUi?.admits);
+  if (caller === null) {
     throw new Error("Desktop bridge sender is not the bundled Opensteer application.");
   }
+  if (caller.kind === "home") {
+    if (!context.homeTierCalls.has(event)) throw new DesktopSystemUiRequiredError();
+    // Any admitted bridge call shows the Home's own UI started running.
+    if (typeof envelope.documentToken === "string" && envelope.documentToken.length > 0) {
+      context.options.homeUi?.booted(caller.origin, envelope.documentToken);
+    } else {
+      context.options.homeUi?.booted(caller.origin);
+    }
+  }
+  return caller;
 }
 
+/**
+ * The Home a bridge call speaks for: for Opensteer's own UI, whatever it named;
+ * for a Home's own UI, its own Home (refusing a call that names another).
+ */
+export function bindHomeDeployment(caller: DesktopUiAuthority, named: DeploymentId): DeploymentId;
+export function bindHomeDeployment(
+  caller: DesktopUiAuthority,
+  named: DeploymentId | undefined,
+): DeploymentId | undefined;
+export function bindHomeDeployment(
+  caller: DesktopUiAuthority,
+  named: string | undefined,
+): string | undefined;
+export function bindHomeDeployment(
+  caller: DesktopUiAuthority,
+  named: string | undefined,
+): string | undefined {
+  if (caller.kind === "stock") return named;
+  if (named !== undefined && named !== caller.deploymentId)
+    throw new Error("A Home's own UI may name only its own Home.");
+  return caller.deploymentId;
+}
+
+/**
+ * Pushes `sender` receives while the document that asked is the one it shows:
+ * a main-frame document that replaces it (Opensteer's own UI giving way to a
+ * Home's own UI, or a reload) asks again for what it wants.
+ */
 export function trackRenderer(senders: Set<WebContents>, sender: WebContents): void {
   if (senders.has(sender)) return;
   senders.add(sender);
-  sender.once("destroyed", () => senders.delete(sender));
+  bindToDocument(sender, () => senders.delete(sender));
 }
 
 export function trackLocalExecutionRenderer(
@@ -329,5 +375,23 @@ export function trackLocalExecutionRenderer(
 ): void {
   const tracked = senders.has(sender);
   senders.set(sender, deploymentId);
-  if (!tracked) sender.once("destroyed", () => senders.delete(sender));
+  if (!tracked) bindToDocument(sender, () => senders.delete(sender));
+}
+
+/** Calls `forget` once, when `sender`'s main-frame document is replaced, crashes, or goes away. */
+export function bindToDocument(
+  sender: Pick<WebContents, "once" | "removeListener">,
+  forget: () => void,
+): void {
+  const end = () => {
+    sender.removeListener("did-navigate", end);
+    sender.removeListener("render-process-gone", end);
+    sender.removeListener("destroyed", end);
+    forget();
+  };
+  // Not did-start-loading: Electron fires that for every route change and iframe; did-navigate
+  // is a committed main-frame document, never a blocked or same-document navigation.
+  sender.once("did-navigate", end);
+  sender.once("render-process-gone", end);
+  sender.once("destroyed", end);
 }

@@ -230,8 +230,8 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     expect(await runTool("opensteer_subagent_read", { subagentId: ownerNode })).toEqual(
       await runTool("opensteer_subagent_read", { subagentId: createId("executionNode") }),
     );
-    const waitForTask = (taskId: ThreadId) =>
-      call("opensteer_task_wait", { taskId, timeoutMs: 250 });
+    const waitForTask = (taskId: ThreadId, timeoutMs = 250) =>
+      call("opensteer_task_wait", { taskId, timeoutMs });
     expect(await waitForTask(f.threadId)).toEqual(await waitForTask(createId("thread")));
     expect(
       await runTool("opensteer_request_read", { requestId: hiddenRequest.request.id }),
@@ -408,7 +408,9 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         resultText: "private return from another assignment",
       })
       .execute();
-    const settled = await waitForTask(child.thread.id);
+    // Already settled, so the wait answers from its first read. The bound only has to outlast
+    // that read: at 250 ms a busy shard answered `timed_out` before the read came back.
+    const settled = await waitForTask(child.thread.id, 10_000);
     expect(settled.structuredContent).toMatchObject({ status: "settled", task: identifiers });
     expect(settled.structuredContent).not.toHaveProperty("task.pendingRequests");
     expect(JSON.stringify(settled)).not.toMatch(new RegExp(`${newerId}|private return`, "u"));
@@ -534,7 +536,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      apps: { get: unused },
+      plugins: { page: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,
@@ -718,7 +720,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      apps: { get: unused },
+      plugins: { page: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,

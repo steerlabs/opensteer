@@ -1,21 +1,20 @@
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
 import { PageHeader, PageTopbar } from "../page-header.js";
-import { LocalServerSection } from "../plugins/local-server-section.js";
+import { pluginPath } from "../plugins/plugins-area.js";
 import { SettingsError, SettingsRow } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { useThreadPath } from "../start-task.js";
 import { DevicesBackLink } from "./device-page.js";
-import { deviceRoute, devicesRoute } from "./device-routes.js";
+import { deviceRoute } from "./device-routes.js";
 
 /** One device that runs no Opensteer, reached through a local server on one of the computers. */
 export function OtherDevicePage() {
   const { pluginId = "" } = useParams();
   const { hostClient, openMobileNavigation, snapshot } = useShell();
-  const navigate = useNavigate();
   const threadPath = useThreadPath();
   const overview = useSettingsRead(
     () => hostClient.rpc["devices.overview.get"]({}).then(unwrapRpcResult),
@@ -67,11 +66,10 @@ export function OtherDevicePage() {
                 ) : null}
               </div>
             </section>
-            <LocalServerSection
-              by={{ pluginId: device.pluginId }}
-              name={device.name}
-              onRemoved={() => void navigate(devicesRoute)}
-            />
+            <Link className="btn" to={pluginPath(device.pluginId)}>
+              Manage plugin
+              <Icon name="chevron-right" />
+            </Link>
           </>
         ) : overview.data ? (
           <>

@@ -56,7 +56,7 @@ import type { BlobStore } from "../contracts/blobs.ts";
 import { appWorker, type AppCapabilities, type AppInvocation } from "./app-runner.ts";
 import { appProtocol } from "./app-protocols.ts";
 import { invocationElicitation } from "./worker-elicitation.ts";
-import { invocationWorkflowControls } from "./worker-workflow-rpc.ts";
+import { invocationControls } from "./worker-workflow-rpc.ts";
 import { runtimeCallParts } from "./tool-call-overhead.ts";
 
 /** What telemetry records for an error an app's reply carried, beside the error's name. */
@@ -209,9 +209,13 @@ export const appRuntime = (host: AppRuntimeHost) =>
                 ? null
                 : invocationElicitation(input.elicitation, lifetime.signal),
             controls:
-              input.workflowControls === undefined
+              input.workflowControls === undefined && input.opensteer === undefined
                 ? null
-                : yield* invocationWorkflowControls(input.workflowControls, lifetime.signal),
+                : yield* invocationControls(
+                    input.workflowControls,
+                    input.opensteer,
+                    lifetime.signal,
+                  ),
             ...(input.workflow === undefined ? {} : { workflow: input.workflow }),
           };
           const from = yield* Clock.currentTimeNanos;

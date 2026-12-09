@@ -97,6 +97,7 @@ export const opensteer_task_list = defineAgentTool({
     changedSince: IsoDateTimeSchema.optional(),
     cursor: CursorSchema.optional(),
     done: z.boolean().optional(),
+    folder: ThreadFolderSchema.optional(),
     hasPendingRequests: z.boolean().optional(),
     limit: z.number().int().min(1).max(50).default(25),
     parentTaskId: ThreadIdSchema.optional(),

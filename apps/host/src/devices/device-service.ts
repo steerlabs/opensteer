@@ -129,18 +129,14 @@ import {
 } from "../computer-use/computer-use-service.js";
 import { DeviceAccessRefusal, type KnownDevice } from "../administration/device-access.js";
 import type { DeviceDriverIdentity } from "@opensteer/core";
-import type { LocalServerService } from "../local-servers/local-server-service.js";
 import { deviceAccessBlocked } from "./target-blocked.js";
-import {
-  localToolBlocked,
-  sanitizeToolResult,
-  type LocalToolResponse,
-} from "../local-servers/mcp-clients.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { sanitizeToolResult, type ServerToolResult } from "../plugins/parts/server-mcp.js";
+import type { ServerPart } from "../plugins/parts/server-part.js";
 import type { TabServicePort } from "../tabs/ports.js";
 import {
   ComputerAppApprovalService,
   computerUseHoldingOf,
-  endComputerUseSessions,
 } from "./computer-app-approval-service.js";
 import {
   computerObservationContent,
@@ -347,7 +343,7 @@ export class DeviceService {
   >;
   readonly #definitions: readonly IntegrationDefinition[];
   readonly #store: IntegrationPlatformStore;
-  readonly #localServers: Pick<LocalServerService, "availability" | "clients" | "endRun">;
+  readonly #servers: Pick<ServerPart, "endRun">;
   readonly #onSettingsChanged: (input: {
     installationId?: string;
     ownerUserId?: UserId;
@@ -433,10 +429,8 @@ export class DeviceService {
      */
     readonly mcpImageContent?: (context: EngineCapabilityQuery) => Promise<boolean>;
     readonly definitions: readonly IntegrationDefinition[];
-    readonly localServers: Pick<
-      LocalServerService,
-      "availability" | "clients" | "discoverServer" | "endRun" | "launchReview" | "secrets"
-    >;
+    /** Plugin servers on computers: a Run's sessions with them end with the Run. */
+    readonly servers: Pick<ServerPart, "endRun">;
     readonly onConnectionsChanged: () => void;
     readonly onSettingsChanged?: (input: {
       installationId?: string;
@@ -453,7 +447,7 @@ export class DeviceService {
     this.#deviceApps = options.deviceComputerApps ?? deviceComputerApps(options.computerApps);
     this.#computerApps = options.computerApps;
     this.#definitions = options.definitions;
-    this.#localServers = options.localServers;
+    this.#servers = options.servers;
     this.#onSettingsChanged = options.onSettingsChanged ?? (async () => undefined);
     this.#isRunnerConnected = options.isRunnerConnected;
     this.#computerUse =
@@ -480,7 +474,6 @@ export class DeviceService {
         throw refused("conflict", "Computer code requires an authenticated execution.");
       },
     });
-    const localServers = options.localServers;
     this.computerAppApprovals = new ComputerAppApprovalService({
       computerApps: this.#deviceApps,
       computerUse: this.#computerUse,
@@ -488,8 +481,6 @@ export class DeviceService {
       installCatalogDefinition: (input) => this.installDefinition(input),
       listCallableTools: (scope) => this.listCallableTools(scope),
       listConnections: this.#listConnections,
-      localMcpSecrets: localServers.secrets,
-      localServerReview: (serverId, launch) => localServers.launchReview(serverId, launch),
       onConnectionsChanged: options.onConnectionsChanged,
       onInputAccessWithdrawn:
         options.onDeviceInputAccessWithdrawn ??
@@ -497,13 +488,6 @@ export class DeviceService {
           const runner = await options.store.getDeviceSelfRunnerId(id);
           if (runner) options.onInputAccessWithdrawn?.(runner);
         }),
-      onLocalServerApproved: (approved) => {
-        void localServers
-          .discoverServer(approved.serverId)
-          .catch((error: unknown) =>
-            console.warn("An approved MCP server could not be started", error),
-          );
-      },
       store: this.#store,
     });
   }
@@ -552,8 +536,7 @@ export class DeviceService {
       connections.set(connectionId, loaded);
       return loaded;
     };
-    let servers: ReturnType<IntegrationPlatformStore["localMcp"]["list"]> | undefined;
-    return { connectionFor, localServers: () => (servers ??= this.#store.localMcp.list()) };
+    return { connectionFor };
   }
 
   /** Every installation as this requester's agents see it, with what makes each unusable now. */
@@ -582,10 +565,7 @@ export class DeviceService {
   ): Promise<Entry[]> {
     const connectedAgent =
       input.connectionId !== undefined || input.agentBindingId?.startsWith("session:") === true;
-    const { connectionFor, localServers } = facts;
-    const computerName = async (runnerId: RunnerId) =>
-      (await localServers()).find((server) => server.runnerId === runnerId)?.runnerName ??
-      "its computer";
+    const { connectionFor } = facts;
     const readRuntime = (deviceId: DeviceId, definitionId: string) =>
       Promise.all([
         this.#deviceApps.attached(deviceId, definitionId),
@@ -610,14 +590,7 @@ export class DeviceService {
               : [],
           ),
         );
-        const runnerServers = new Map(
-          entry.servers.flatMap((server) =>
-            server.transport.type === "runner" && server.transport.runnerId
-              ? [[server.id, server.transport.runnerId] as const]
-              : [],
-          ),
-        );
-        if (computerServers.size === 0 && runnerServers.size === 0) return entry;
+        if (computerServers.size === 0) return entry;
         const overlay = async (
           readiness: (typeof entry.readiness.servers)[number],
           operation?: string,
@@ -636,24 +609,6 @@ export class DeviceService {
             )
           )
             return readiness;
-          const runnerId = runnerServers.get(readiness.serverId);
-          if (runnerId) {
-            // A server a computer runs is unavailable here only while that computer is away.
-            if (input.offlineAtCall) return readiness;
-            const unavailable = await this.#localServers.availability(
-              runnerId,
-              entry.installation.title,
-              () => computerName(runnerId),
-            );
-            if (unavailable === null) return readiness;
-            return {
-              ...readiness,
-              code: "INTEGRATION_UNAVAILABLE" as const,
-              detail: unavailable,
-              provider: null,
-              requiredAccess: null,
-            };
-          }
           const definitionId = computerServers.get(readiness.serverId);
           if (!definitionId || readiness.connectionId === null) return readiness;
           const connection = await connectionFor(readiness.connectionId);
@@ -933,7 +888,7 @@ export class DeviceService {
     args: Readonly<Record<string, unknown>>,
     caller: ToolCaller,
     signal?: AbortSignal,
-  ): Promise<LocalToolResponse> {
+  ): Promise<ServerToolResult> {
     const transport = callable.server.transport;
     if (
       transport.type === "computer" &&
@@ -1071,7 +1026,7 @@ export class DeviceService {
     callable: CallableIntegrationTool,
     operation: ComputerAppOperation,
     placement: ComputerPlacement,
-  ): Promise<LocalToolResponse> {
+  ): Promise<ServerToolResult> {
     const answer = await sent.outcome;
     if (answer.kind !== "ok") route?.close();
     const peer = route?.peer ? await route.peer.catch(() => null) : undefined;
@@ -1130,18 +1085,10 @@ export class DeviceService {
         message = `Update Opensteer on ${placement.runnerName} to use ${operation.title}.`;
         break;
       case "outcome-unknown":
-        message = `${placement.runnerName} did not confirm this. Check whether it happened before trying again.`;
-        return {
-          ...sanitizeToolResult(
-            { content: [{ type: "text", text: message }], isError: true },
-            null,
-          ),
-          [localToolBlocked]: {
-            code: "outcome_unknown",
-            message,
-            next: "Check current state before repeating the write.",
-          },
-        };
+        // The app may have acted: unknown, never a failure the caller would repeat.
+        throw new OperationOutcomeUnknown(
+          `${placement.runnerName} did not confirm this. Check whether it happened before trying again.`,
+        );
       case "lost":
         message = `${placement.runnerName} did not answer. Try again.`;
         break;
@@ -2395,7 +2342,7 @@ export class DeviceService {
   }
 
   async endComputerRun(runId: RunId): Promise<void> {
-    this.#localServers.endRun(runId);
+    this.#servers.endRun(runId);
     for (const [key, caller] of this.#replCallers)
       if (caller.run?.runId === runId) {
         this.#replCallers.delete(key);
@@ -2417,7 +2364,7 @@ export class DeviceService {
   }
 
   endComputerGeneration(runId: RunId, generation: number): void {
-    this.#localServers.endRun(runId, generation);
+    this.#servers.endRun(runId, generation);
     this.#replCallers.delete(`${runId}:${generation}`);
     this.#replTargets.delete(`${runId}:${generation}`);
     this.computerRepl.endGeneration(runId, generation);
@@ -2488,11 +2435,6 @@ export class DeviceService {
       ownerUserId,
     });
     return computer ? this.#deviceApps.withAdmission(computer.deviceId, task) : task();
-  }
-
-  /** Ends the sessions holding apps or phones an uninstall took back. */
-  endSessionsForRemovedApps(removed: Parameters<typeof endComputerUseSessions>[2]): Promise<void> {
-    return endComputerUseSessions(this.#computerUse, this.#definitions, removed);
   }
 
   /**
@@ -2607,7 +2549,6 @@ export class DeviceService {
       requestId: input.requestId,
     });
     await this.#onSettingsChanged({ installationId: mutation.installation.id });
-    this.#localServers.clients.invalidateInstallation(mutation.installation.id);
     return mutation.installation;
   }
 

@@ -14,6 +14,7 @@ import {
   type DesktopChooseUsbDeviceInput,
 } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
+import { desktopUrlOrigin } from "./app-protocol.js";
 import { DesktopAppOriginPolicy } from "./navigation-policy.js";
 
 /**
@@ -117,7 +118,11 @@ export class DesktopUsbDeviceAccess {
     // A newer request replaces an unanswered one, as Chrome's chooser does.
     this.#cancelPending();
     const frame = details.frame;
-    if (!frame || frame.parent !== null || !this.#policy.allowsNavigation(frame.url)) {
+    if (
+      !frame ||
+      frame.parent !== null ||
+      !this.#policy.isAppOrigin(desktopUrlOrigin(frame.url) ?? "")
+    ) {
       callback();
       return;
     }

@@ -1,4 +1,11 @@
-import { createId, type AgentGrant, type AgentGrantTarget } from "@opensteer/core";
+import {
+  createId,
+  type AgentGrant,
+  type AgentGrantTarget,
+  type RunnerId,
+  type UserId,
+} from "@opensteer/core";
+import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
@@ -8,6 +15,7 @@ import {
   admitExecution,
   authorizeTarget,
   bindingAgentConnectionId,
+  coveredPluginServers,
   deviceSwitchAdmits,
   grantedDeviceApprovals,
   liveAgentConnection,
@@ -218,41 +226,28 @@ describeStore("an execution resolves to a known owner, an agent connection, or n
   });
 });
 
-/** A local MCP server a computer runs, as the Home stores one. */
+/** A migrated Runner server retains its transport ID beside the canonical plugin ID. */
 async function seedLocalServer(
   database: Parameters<typeof seedDevice>[0],
-  runnerId: string,
-): Promise<string> {
-  const installationId = `iin_${crypto.randomUUID()}`;
-  const serverId = `isv_${crypto.randomUUID()}`;
-  await database
-    .insertInto("integrationInstallations")
-    .values({
-      id: installationId,
-      name: `server-${crypto.randomUUID()}`,
-      title: "DNS",
-      description: "",
-      sourceKind: "built-in",
-      trust: "built-in",
-      manifest: sql`'{}'::jsonb`,
-      provenance: sql`'{}'::jsonb`,
-      status: "active",
-      revision: 1,
-    } as never)
-    .execute();
-  await database
-    .insertInto("integrationServers")
-    .values({
-      id: serverId,
-      installationId,
-      name: "dns",
-      transport: sql`${JSON.stringify({ type: "runner", runnerId, launch: { type: "stdio" } })}::jsonb`,
-      connectionRequirement: sql`'{}'::jsonb`,
-      status: "active",
-      toolGeneration: 1,
-    } as never)
-    .execute();
-  return serverId;
+  runnerId: RunnerId,
+  ownerId: UserId,
+) {
+  const serverId = createIntegrationId("server");
+  const pluginId = `app_${crypto.randomUUID()}`;
+  await database.transaction().execute(async (tx) => {
+    await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+      values (${pluginId}, ${ownerId}, 'DNS', '{"origin":"package"}', 1, 1, now(), now())`.execute(
+      tx,
+    );
+    await sql`insert into plugin_versions (plugin_id, version, server, created_at)
+      values (${pluginId}, 1, jsonb_build_object(
+        'kind', 'launch', 'transportId', ${serverId}::text,
+        'launch', '{"type":"stdio","command":"node","args":[],"cwd":"/tmp","env":{},"secrets":[]}'::jsonb
+      ), now())`.execute(tx);
+    await sql`insert into plugin_servers (plugin_id, computer_id, version, desired_state)
+      values (${pluginId}, ${runnerId}, 1, 'running')`.execute(tx);
+  });
+  return { pluginId, serverId };
 }
 
 describeStore("a grant's covering resources", (it) => {
@@ -348,7 +343,7 @@ describeStore("a grant's covering resources", (it) => {
     const app = await approval(mac, "app", "notes");
     const data = await approval(mac, "data");
     const elsewhere = await approval(otherMac, "app", "mail");
-    const server = await seedLocalServer(database, f.runnerId);
+    const server = await seedLocalServer(database, f.runnerId, f.userId);
     // The fixture's computer is the one that hosts the Home.
     expect(
       (
@@ -374,20 +369,24 @@ describeStore("a grant's covering resources", (it) => {
         {
           kind: "plugin",
           access: "read-write",
-          target: { kind: "local-server", serverId: server },
-        },
-        {
-          kind: "plugin",
-          access: "read-write",
           target: { kind: "device-account", integrationConnectionId: data.toLowerCase() },
         },
       ]),
     );
+    expect(coveredPluginServers(grant)).toEqual([
+      { pluginId: server.pluginId, transportId: server.serverId, access: "read-write" },
+    ]);
     const named = JSON.stringify(grant);
     // Never the AI engine's sign-in profile, an archived one, or anything on another device.
     for (const absent of [engine, archived, elsewhere]) expect(named).not.toContain(absent);
 
     const execution = await admit(id);
+    expect(
+      authorizeTarget(execution, {
+        kind: "plugin",
+        target: { kind: "installed", pluginId: server.pluginId },
+      }),
+    ).toBeNull();
     const mailOnMac = (approvalId: string, deviceId = mac) =>
       ({
         kind: "computer-app",
@@ -497,7 +496,7 @@ describeStore("a grant's covering resources", (it) => {
     const data = await approval(mac, "data");
     const screen = await approval(phone, "screen");
     const phoneData = await approval(phone, "data", "photos");
-    await seedLocalServer(database, f.runnerId);
+    await seedLocalServer(database, f.runnerId, f.userId);
 
     const apps = await connect([{ kind: "device-apps", deviceId: mac }]);
     expect(await held(apps)).toEqual({

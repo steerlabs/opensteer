@@ -59,7 +59,7 @@ function MediaSurface({
 }: SurfaceProps): ReactNode {
   const [state, setState] = useState<NativeMediaStatePayload | null>(null);
   const tab = useTab(hostClient, place.placeKey);
-  const available = tab !== undefined && tab.state !== "unavailable" && place.kind !== "app";
+  const available = tab !== undefined && tab.state !== "unavailable" && place.kind !== "plugin";
   const still = useTabStill(
     hostClient,
     available ? place.placeKey : null,
@@ -253,7 +253,7 @@ function placeSymbol(kind: TabKind) {
     ? "globe"
     : kind === "phone"
       ? "smartphone"
-      : kind === "app"
+      : kind === "plugin"
         ? "square.grid.2x2"
         : "laptopcomputer";
 }

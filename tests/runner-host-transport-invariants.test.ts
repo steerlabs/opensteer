@@ -300,7 +300,7 @@ describe("Runner <-> Host transport structural invariants", () => {
     const files = [
       "apps/host/src/mcp/opensteer-mcp-service.ts",
       "apps/host/src/agents/dispatcher.ts",
-      "apps/host/src/local-servers/plugin-package-service.ts",
+      "apps/host/src/plugins/parts/server-source.ts",
     ];
     const matches: string[] = [];
     for (const file of files) {

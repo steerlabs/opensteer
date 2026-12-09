@@ -199,6 +199,35 @@ async function renderOpensteer(): Promise<void> {
                 lifecycle: browserClientLifecycle(),
                 browserPreferencesStorage,
                 ...(search.has("mock-devices") ? { devices: "seeded" as const } : {}),
+                ...(search.get("mock-suggestions") === "offered"
+                  ? { suggestions: { setup: "offered" as const, items: [] } }
+                  : search.get("mock-suggestions") === "items"
+                    ? {
+                        suggestions: {
+                          setup: "done" as const,
+                          items: [
+                            {
+                              id: "reply-alex",
+                              title: "Reply to Alex on OAuth callback fix",
+                              detail: "Mail · waiting since 10:15 AM",
+                              text: "Draft a concise reply to Alex confirming the OAuth callback fix is ready for staging.",
+                            },
+                            {
+                              id: "prep-design",
+                              title: "Prep notes for 2:00 PM Design Review",
+                              detail: "Calendar · 3 open items from last week",
+                              text: "Pull my open notes and agenda items for the 2:00 PM Design Review.",
+                            },
+                            {
+                              id: "review-pr-418",
+                              title: "Review PR #418 on mobile Home wiring",
+                              detail: "GitHub · CI passed 18m ago",
+                              text: "Review PR #418 and summarize any regressions or missing edge-case tests.",
+                            },
+                          ],
+                        },
+                      }
+                    : {}),
                 ...(world === "first-run" || world === "busy" || world === "stress"
                   ? { world }
                   : {}),
@@ -213,8 +242,6 @@ async function renderOpensteer(): Promise<void> {
                 (scene) => scene === search.get("mock-main"),
               );
               if (mainScene) client.mockMainComputer(mainScene);
-              // `?mock-theme=light`: a light theme in use.
-              if (search.get("mock-theme") === "light") client.mockLightTheme();
               if (search.has("mock-task-origin")) {
                 const chatgpt = agentFixtures?.connections.find(({ label }) => label === "ChatGPT");
                 if (chatgpt) client.mockStartedTask(chatgpt.id);

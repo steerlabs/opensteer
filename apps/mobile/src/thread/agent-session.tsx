@@ -46,6 +46,9 @@ import {
   type OperationRequestItem,
 } from "./agent-session-model.js";
 import { useAgentSessionStop, useSessionThread } from "./agent-session-hooks.js";
+import { AppCard } from "./app-card.js";
+import { TranscriptHostClientContext } from "./attachment-views.js";
+import { TranscriptAppTabsContext } from "./surface-chips.js";
 
 export { useSessionRow, useSessionTask } from "./agent-session-hooks.js";
 import type { ThreadHeaderState } from "./thread-pane.js";
@@ -104,6 +107,7 @@ export function AgentSessionPane(props: {
   // Where the agent works now, and the page its questions are about: the task's own tabs.
   const place = useThreadAgentPlace(hostClient, threadId);
   const showTab = useShowTab(props.deploymentId, threadId);
+  const appTabs = useMemo(() => ({ show: showTab }), [showTab]);
   const stop = useAgentSessionStop(hostClient, threadId, view.stop?.sessionId ?? null);
   const activity = view.activity;
   return (
@@ -145,6 +149,13 @@ export function AgentSessionPane(props: {
           {requests.map((item) => (
             <OperationRequestCard hostClient={hostClient} item={item} key={item.request.id} />
           ))}
+          <TranscriptHostClientContext value={hostClient}>
+            <TranscriptAppTabsContext value={appTabs}>
+              {transcript.entries.map((entry) =>
+                entry.kind === "plugin" ? <AppCard entry={entry} key={entry.id} /> : null,
+              )}
+            </TranscriptAppTabsContext>
+          </TranscriptHostClientContext>
         </ScrollView>
       </ScrollEdgeSurface>
       <View

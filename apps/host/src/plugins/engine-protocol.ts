@@ -1,5 +1,17 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
-import { BlockedSchema, PluginAccountConsentSchema } from "@opensteer/core";
+import {
+  AgentSessionIdSchema,
+  BlockedSchema,
+  DeploymentIdSchema,
+  PluginAccountConsentSchema,
+} from "@opensteer/core";
+import type {
+  PluginBindingRequest,
+  PluginCommitInput,
+  PluginPageSource,
+  PluginPublisherStanding,
+} from "@opensteer/database";
+import { isRecord } from "@opensteer/shared/isRecord";
 import {
   OAuthBrokerDrivePickerSchema,
   OAuthBrokerPickedFileIdsSchema,
@@ -10,6 +22,7 @@ import {
   PluginResourceCategorySchema,
   pluginIconsMaxRefs,
 } from "@opensteer/protocol";
+import { durablePersonalResourceKinds } from "@opensteer/protocol/resources";
 import { z } from "zod";
 import {
   EngineSkillCatalogSchema,
@@ -83,7 +96,6 @@ export const RawResponseSchema = z.strictObject({
   body: z.string(),
   stream: z.string().optional(),
 });
-export const SourceFilesSchema = files;
 export const CatalogEntrySchema = z.object({
   id,
   package: id,
@@ -239,7 +251,6 @@ const management = z.enum([
   "schedules.runNow",
   "schedules.runs",
   "schedules.approval",
-  "schedules.answer",
   "workflows.list",
   "workflowRuns.start",
   "workflowRuns.list",
@@ -258,6 +269,34 @@ const unavailableApp = z.object({
   router: z.string().optional(),
   blocked: BlockedSchema.optional(),
 });
+
+/** A sandbox's source as a publish hands it to the engine: its files, read out of Agent home. */
+export interface SandboxFiles {
+  readonly kind: "files";
+  readonly files: z.infer<typeof files>;
+}
+
+/**
+ * The Home's half of an install: `PluginStore.commitVersion`'s input, prepared by the Host after
+ * it reserved the plugin, less what only the build knows. The engine fills in the sandbox part
+ * and, when the Host left it open, whether the sandbox's own page is the page. It crosses to
+ * the engine process as JSON, so it carries no admission callback: the publication names its
+ * publisher, whom the engine's commit admits again in its own transaction.
+ */
+export type SandboxCommit = Omit<
+  PluginCommitInput,
+  "sandbox" | "pageSource" | "admit" | "identity" | "binding"
+> & {
+  readonly binding?: Omit<PluginBindingRequest, "userId" | "pluginId" | "widens">;
+  readonly pageSource?: PluginPageSource;
+};
+export const SandboxPublicationSchema = z.strictObject({
+  commit: z.custom<SandboxCommit>(isRecord),
+  publisher: z.custom<PluginPublisherStanding>(isRecord),
+  /** Tool names of the staged server part, which the sandbox may not declare as well. */
+  serverTools: z.array(z.string()).optional(),
+});
+export type SandboxPublication = z.infer<typeof SandboxPublicationSchema>;
 
 export const operations = {
   health: {
@@ -322,16 +361,22 @@ export const operations = {
       z.strictObject({
         kind: z.literal("files"),
         files,
-        plugin: id.optional(),
         name: id.optional(),
         key: id.optional(),
+        publication: SandboxPublicationSchema,
       }),
-      z.strictObject({ kind: z.literal("catalog"), id, key: id.optional() }),
+      z.strictObject({
+        kind: z.literal("catalog"),
+        id,
+        key: id.optional(),
+        publication: SandboxPublicationSchema,
+      }),
       z.strictObject({
         kind: z.enum(["mcp", "openapi", "graphql"]),
         url: z.string().url(),
         name: id,
         key: id.optional(),
+        publication: SandboxPublicationSchema,
       }),
     ]),
     output: z.discriminatedUnion("status", [
@@ -347,7 +392,15 @@ export const operations = {
   },
   export: { input: z.strictObject({ plugin: id, version: id.optional() }), output: files },
   versions: { input: plugin, output: z.array(VersionSchema) },
-  activate: { input: z.strictObject({ plugin: id, version: id }), output: JsonSchema },
+  activate: {
+    /** `expectedVersion` is the registry version the Host expects this activation to replace. */
+    input: z.strictObject({
+      plugin: id,
+      version: id,
+      expectedVersion: z.number().int().positive(),
+    }),
+    output: JsonSchema,
+  },
   remove: { input: plugin, output: JsonSchema },
   accounts: { input: z.strictObject({}), output: z.array(AccountSchema) },
   createApiKeyAccount: {
@@ -523,7 +576,10 @@ export const operations = {
     input: z.strictObject({ plugin: id, subscription: id, request: raw }),
     output: RawResponseSchema,
   },
-  page: { input: z.strictObject({ plugin: id, request: raw }), output: RawResponseSchema },
+  page: {
+    input: z.strictObject({ plugin: id, version: id.optional(), request: raw }),
+    output: RawResponseSchema,
+  },
 } as const;
 export type PluginOperation = keyof typeof operations;
 export type PluginInput<K extends PluginOperation> = z.infer<(typeof operations)[K]["input"]>;
@@ -541,17 +597,22 @@ export const AuthorizationSchema = z.strictObject({
   execution: id.optional(),
   write: z.boolean().optional(),
   version: id.optional(),
+  /** A workflow run's start or step: admitted under whoever started it, as they stand now. */
+  workflowRun: id.optional(),
 });
 export type PluginAuthorization = z.infer<typeof AuthorizationSchema>;
 export const AuthorizationResultSchema = z.strictObject({
   allowed: z.boolean(),
-  reason: z.enum([pluginComputerStoppedReason, pluginTargetUnavailableReason]).optional(),
+  reason: z
+    .enum([pluginComputerStoppedReason, pluginTargetUnavailableReason, "starter_changed"])
+    .optional(),
   grants: z.record(z.string(), z.enum(["all", "read-only", "off"])).optional(),
   /** For a connection's selected grant: the only apps it may learn exist. */
   visible: z.array(z.string()).optional(),
   /** Apps a connection's grant holds for reading only: their writes read as absent. */
   readOnlyGrant: z.array(z.string()).optional(),
   pinnedVersion: id.optional(),
+  serverComponent: z.strictObject({ id, deployment: id }).optional(),
   connected: z.literal(true).optional(),
 });
 export type PluginAuthorizationResult = z.infer<typeof AuthorizationResultSchema>;
@@ -567,6 +628,7 @@ export const HostProviderSchema = z.strictObject({
   name: id,
   slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u),
   version: id,
+  componentOf: id.optional(),
   /** Always listed, whatever keeps an agent from calling them now. */
   tools: z.array(HostToolSchema),
   /** Why none of its tools can be called now, said once for all of them. */
@@ -674,6 +736,18 @@ export const HostToolResultSchema = z.discriminatedUnion("kind", [
 ]);
 export type HostToolResult = z.infer<typeof HostToolResultSchema>;
 
+export const HomeCallResultSchema = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), value: JsonSchema }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.string().min(1).max(100),
+    message: z.string().max(4000),
+    retryable: z.boolean().optional(),
+  }),
+]);
+export type HomeCallResult = z.infer<typeof HomeCallResultSchema>;
+export type HomeCallInput = z.infer<typeof callbackOperations.homeCall.input>;
+
 export const callbackOperations = {
   ...brokerCallbackOperations,
   oauthConfiguration: {
@@ -689,6 +763,33 @@ export const callbackOperations = {
     input: z.strictObject({ plugin: id }),
     output: z.null(),
   },
+  scheduleAdmit: {
+    input: z.strictObject({
+      id,
+      pluginId: id,
+      schedule: id,
+      deploymentId: id,
+      tool: id,
+      input: JsonSchema,
+      approvedLegacyRun: z.literal(true).optional(),
+    }),
+    output: z.enum(["run", "wait", "decline", "denied", "stale"]),
+  },
+  scheduleDecided: {
+    input: z.strictObject({
+      runs: z.array(z.strictObject({ id, pluginId: id, schedule: id })),
+    }),
+    output: z.array(id),
+  },
+  scheduleSettled: {
+    input: z.strictObject({
+      runId: id,
+      outcome: z.enum(["completed", "expired", "interrupted", "failed", "cancelled"]),
+      answered: z.boolean(),
+      reason: z.string().nullable(),
+    }),
+    output: z.null(),
+  },
   providers: { input: CallerSchema, output: z.array(HostProviderSchema) },
   providerCall: {
     input: z.strictObject({
@@ -701,6 +802,28 @@ export const callbackOperations = {
     output: HostToolResultSchema,
   },
   webhookOrigin: { input: z.strictObject({}), output: z.url().nullable() },
+  /**
+   * `ctx.opensteer` from a plugin invocation. The engine stamps who is calling; the isolate only
+   * names the method, tool, input and key. Refusals and failures are values, so a refusal reads
+   * byte for byte as the Home wrote it.
+   */
+  homeCall: {
+    input: z.strictObject({
+      plugin: id,
+      deployment: id,
+      execution: id.optional(),
+      workflowRun: id.optional(),
+      invocation: z.string().min(1).max(400),
+      seq: z.number().int().nonnegative(),
+      method: z.enum(["tools.call", "home.tools.list", "home.tools.call"]),
+      name: z.string().min(1).max(200).optional(),
+      input: JsonSchema.optional(),
+      key: z.string().min(1).max(200).optional(),
+    }),
+    output: HomeCallResultSchema,
+  },
+  /** `ctx.opensteer.changed()`: the plugin's data changed. Needs no connection. */
+  changed: { input: z.strictObject({ plugin: id }), output: z.null() },
 } as const;
 export type PluginCallback = keyof typeof callbackOperations;
 export const EngineErrorSchema = z.strictObject({
@@ -729,6 +852,7 @@ export class PluginServiceError extends Error {
     this.tag = tag;
   }
 }
+export class PluginExecutionRefused extends PluginServiceError {}
 export const EngineInitSchema = z.strictObject({
   databaseUrl: id,
   directory: id,
@@ -737,6 +861,14 @@ export const EngineInitSchema = z.strictObject({
   origin: z.string().url(),
   bridge: id,
   agentWorkStopped: z.boolean().optional(),
+  process: z
+    .strictObject({
+      launchId: id,
+      namespace: id,
+      pid: z.number().int().positive(),
+      machineId: id.optional(),
+    })
+    .optional(),
   catalogUrl: z.string().url().optional(),
   npmRegistry: z.string().url().optional(),
   selfOrigin: z.strictObject({ origin: id, address: id }).optional(),
@@ -776,12 +908,31 @@ const hostMessage = z.union([
   z.strictObject({ type: z.literal("elicit"), id, callback: id, request: object }),
   z.strictObject({ type: z.literal("elicitCancel"), id }),
 ]);
+/** The Home's commit notices from an engine transaction that committed (`HomeCommits`). */
+const HomeCommitSchema = z.strictObject({
+  notice: z.strictObject({
+    deploymentId: DeploymentIdSchema,
+    head: z.string().regex(/^\d+$/u),
+    floor: z.string().regex(/^\d+$/u),
+    changedScopes: z.array(z.string()),
+    resourceKinds: z.array(z.enum(durablePersonalResourceKinds)),
+    changedTabs: z.array(z.string()),
+    doneAgentSessions: z.array(AgentSessionIdSchema).optional(),
+  }),
+  reactions: z.array(z.looseObject({ type: z.string() })),
+});
 const engineMessage = z.union([
   z.strictObject({
     type: z.literal("resourcesChanged"),
     categories: z.array(PluginResourceCategorySchema).min(1).max(5),
   }),
-  z.strictObject({ type: z.literal("diagnostic"), phase: z.string() }),
+  z.strictObject({ type: z.literal("homeCommitted"), commits: z.array(HomeCommitSchema).min(1) }),
+  // A startup phase, or with `detail` a failure whose cause would otherwise stay in the engine.
+  z.strictObject({
+    type: z.literal("diagnostic"),
+    phase: z.string(),
+    detail: z.string().max(4_000).optional(),
+  }),
   z.strictObject({ type: z.literal("ready"), pid: z.number().int(), startupMs: z.number() }),
   z.strictObject({
     type: z.literal("result"),
@@ -789,7 +940,12 @@ const engineMessage = z.union([
     operation: z.enum(Object.keys(operations) as [PluginOperation, ...PluginOperation[]]),
     result: JsonSchema,
   }),
-  z.strictObject({ type: z.literal("error"), id, error: EngineErrorSchema }),
+  z.strictObject({
+    type: z.literal("error"),
+    id,
+    error: EngineErrorSchema,
+    beforeExecution: z.literal(true).optional(),
+  }),
   z.strictObject({ type: z.literal("fatal"), error: EngineErrorSchema }),
   z.union(callbackMembers),
   z.strictObject({ type: z.literal("callbackCancel"), id }),

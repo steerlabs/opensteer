@@ -11,6 +11,8 @@ import {
 import { desktopBridgeChannels } from "../desktop-bridge-channels.js";
 import {
   assertAuthorizedRenderer,
+  bindHomeDeployment,
+  bindToDocument,
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
 } from "../context.js";
@@ -27,11 +29,13 @@ export const handleCancelHostRequest =
 export const handleOpenHostWebSocket =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
     trackHostSender(context, event.sender);
+    const parsed = DesktopOpenHostWebSocketInputSchema.parse(envelope.input);
+    const expectedDeploymentId = bindHomeDeployment(caller, parsed.expectedDeploymentId);
     const result = await context.options.hostTransport.openWebSocket(
       event.sender.id,
-      DesktopOpenHostWebSocketInputSchema.parse(envelope.input),
+      { ...parsed, expectedDeploymentId },
       (message) => {
         if (!event.sender.isDestroyed()) {
           event.sender.send(desktopBridgeChannels.hostWebSocketEvent, message);
@@ -49,16 +53,16 @@ const DesktopOpenHostMediaPortInputSchema = z.strictObject({
 export const handleOpenHostMediaPort =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
     trackHostSender(context, event.sender);
     const parsed = DesktopOpenHostMediaPortInputSchema.parse(envelope.input);
+    // Home UI callers are always pinned to their own Home even if they omit expectedDeploymentId.
+    const expectedDeploymentId = bindHomeDeployment(caller, parsed.expectedDeploymentId);
     const { port1, port2 } = new MessageChannelMain();
     try {
       await context.options.hostTransport.openMediaPort(
         event.sender.id,
-        parsed.expectedDeploymentId !== undefined
-          ? { expectedDeploymentId: parsed.expectedDeploymentId }
-          : {},
+        expectedDeploymentId !== undefined ? { expectedDeploymentId } : {},
         port1,
       );
       if (event.sender.isDestroyed()) {
@@ -102,7 +106,8 @@ export const handleCloseHostWebSocket =
 function trackHostSender(context: DesktopBridgeContext, sender: WebContents): void {
   if (context.trackedHostSenders.has(sender.id)) return;
   context.trackedHostSenders.add(sender.id);
-  sender.once("destroyed", () => {
+  // A document's sockets end with it: the next document opens its own.
+  bindToDocument(sender, () => {
     context.trackedHostSenders.delete(sender.id);
     context.options.hostTransport.closeSocketsForOwner(sender.id);
   });

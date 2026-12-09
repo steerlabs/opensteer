@@ -1,23 +1,27 @@
-import { sql, type Kysely } from "kysely";
+import type { Kysely } from "kysely";
 import type { UserId } from "@opensteer/core";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { PluginStore, setPluginAuthor } from "./plugin-store.js";
 import type { DatabaseSchema } from "./schema.js";
 
 /**
- * A plugin version's author, as the engine records it when an install makes the version active,
- * for a test whose install ran before the person's settings existed or that needs an author the
- * install did not write.
+ * Records a published version's author as a publish does: by the store's own write, under the
+ * plugin's version number. For a test that needs an author its install did not write. `version` is
+ * that number, or the engine deployment that names it.
  */
 export async function recordPluginAuthor(
   database: Kysely<DatabaseSchema>,
   owner: UserId,
   plugin: string,
-  version: string,
+  version: string | number,
   author: "catalog" | "agent",
 ) {
-  await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author, version_authors)
-    values (${owner}, ${plugin}, 'all', ${author}, jsonb_build_object(${version}::text, ${author}::text))
-    on conflict (owner_user_id, plugin_id) do update set author = excluded.author,
-      version_authors = plugin_agent_settings.version_authors || excluded.version_authors`.execute(
-    database,
-  );
+  await commitPersonalMutation(database, async (tx) => {
+    const number =
+      typeof version === "number"
+        ? version
+        : await new PluginStore(tx).versionForDeployment(tx, plugin, version);
+    if (number === null) throw new Error(`No published version of ${plugin} is ${version}`);
+    await setPluginAuthor(tx, owner, plugin, number, author);
+  });
 }

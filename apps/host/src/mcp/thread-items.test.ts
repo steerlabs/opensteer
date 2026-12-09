@@ -48,12 +48,15 @@ it.each([
   expect(withheldTool(name)).toBe(true);
 });
 
-it.each(["shell", "plugin_call", "opensteer_task_read", "computer_list", "local_server_add"])(
-  "keeps %s",
-  (name) => {
-    expect(withheldTool(name)).toBe(false);
-  },
-);
+it.each([
+  "shell",
+  "plugin_call",
+  "opensteer_task_read",
+  "computer_list",
+  "opensteer_plugin_publish",
+])("keeps %s", (name) => {
+  expect(withheldTool(name)).toBe(false);
+});
 
 it("names a file a message carries", () => {
   const item = messageItem(

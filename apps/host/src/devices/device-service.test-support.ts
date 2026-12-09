@@ -7,8 +7,6 @@ import {
 } from "./device-services.test-support.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
-import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import {
   IntegrationDefinitionSchema,
   createIntegrationId,
@@ -130,9 +128,6 @@ export function platform(input: {
 }): DeviceServicesTestHarness {
   const service = createDeviceServices({
     listConnections: input.listConnections ?? (async () => []),
-    secretVault: new AesGcmSecretVault(
-      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
-    ),
     computerApps: {
       requireAgentAccess: async () => {},
       requireDeviceAgentAccess: async () => {},
@@ -150,14 +145,12 @@ export function platform(input: {
             : task();
         return enter(0);
       },
-      removePluginData: async () => {},
       reportsApp: () => "offline",
       compatibilityReason: () => null,
       machinesFor: () => [],
       // This release's Runner, unless a test stands in an older one.
       agentSessionGuardsSupported: () => true,
       refuseOutdatedForAgentSession: async () => "",
-      openMcpSession: vi.fn(),
       ...(input.computerApps ??
         ({
           appStatus: vi.fn(() => null),
@@ -189,7 +182,6 @@ export function platform(input: {
     computerToolEnabled: () => true,
     computerUseVersion: () => 2,
     ...(input.mcpImageContent ? { mcpImageContent: input.mcpImageContent } : {}),
-    dataDirectory: testDataDirectory,
     ...(input.definitions ? { definitions: input.definitions } : { definitions: [] }),
     isRunnerConnected: input.isRunnerConnected ?? vi.fn(() => true),
     onConnectionsChanged: input.onConnectionsChanged ?? vi.fn(),

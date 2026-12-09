@@ -40,7 +40,6 @@ import {
   type IntegrationConnectionId,
   type DeviceIntegrationConnectionSummary as IntegrationConnectionSummary,
   type IntegrationDefinition,
-  type IntegrationServerId,
   type DeviceRequestComputerAppSetupSchema as RequestComputerAppSetupSchema,
   type DeviceSetComputerAppConnection as SetComputerAppConnection,
 } from "@opensteer/integration-core";
@@ -48,7 +47,6 @@ import type { ComputerAppDefinition } from "@opensteer/integration-core/computer
 import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
 import { computerAppApprovalChangedReason } from "@opensteer/integration-core/computer-app-setup";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
-import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import {
   ComputerUseInstalledAppsParamsSchema,
   PhoneDisplayInstalledAppsParamsSchema,
@@ -64,7 +62,6 @@ import type {
   DeviceComputerUseGateway,
   DeviceComputerOption,
 } from "./device-computer-gateway.js";
-import type { LocalMcpSecrets } from "../local-servers/local-mcp-secrets.js";
 import {
   ComputerUseError,
   computerUseDefinitionId,
@@ -104,7 +101,7 @@ export function computerUseHoldingOf(
  * Removing an app or a phone takes its approval back, so any session holding
  * it ends now rather than running on authority nobody has any more.
  */
-export async function endComputerUseSessions(
+async function endComputerUseSessions(
   computerUse: Pick<DeviceComputerUseGateway, "closeForConnection"> | null,
   definitions: readonly IntegrationDefinition[],
   removed: readonly RemovedDeviceComputerApp[],
@@ -184,22 +181,8 @@ export interface ComputerAppApprovalServiceOptions {
   readonly listConnections: (
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
-  readonly localMcpSecrets: Pick<LocalMcpSecrets, "saved" | "update">;
-  /** What allowing a server's launch covers, and what changed since its owner last allowed it. */
-  readonly localServerReview: (
-    serverId: IntegrationServerId,
-    launch: LocalMcpLaunch,
-  ) => Promise<string>;
   readonly onConnectionsChanged: () => void;
   readonly onInputAccessWithdrawn?: (deviceId: DeviceId) => void | Promise<void>;
-  /**
-   * A Mac's owner allowed an MCP server to run there. Called once that Mac
-   * has been told, so the computer knows before anything asks it to start.
-   */
-  readonly onLocalServerApproved: (approved: {
-    readonly launchDigest: string;
-    readonly serverId: IntegrationServerId;
-  }) => void;
   readonly store: IntegrationPlatformStore;
 }
 
@@ -221,11 +204,8 @@ export class ComputerAppApprovalService {
   readonly #installCatalogDefinition: ComputerAppApprovalServiceOptions["installCatalogDefinition"];
   readonly #listCallableTools: ComputerAppApprovalServiceOptions["listCallableTools"];
   readonly #listConnections: ComputerAppApprovalServiceOptions["listConnections"];
-  readonly #localMcpSecrets: ComputerAppApprovalServiceOptions["localMcpSecrets"];
-  readonly #localServerReview: ComputerAppApprovalServiceOptions["localServerReview"];
   readonly #onConnectionsChanged: () => void;
   readonly #onInputAccessWithdrawn: (deviceId: DeviceId) => void | Promise<void>;
-  readonly #onLocalServerApproved: ComputerAppApprovalServiceOptions["onLocalServerApproved"];
   readonly #store: IntegrationPlatformStore;
 
   constructor(options: ComputerAppApprovalServiceOptions) {
@@ -235,11 +215,8 @@ export class ComputerAppApprovalService {
     this.#installCatalogDefinition = options.installCatalogDefinition;
     this.#listCallableTools = options.listCallableTools;
     this.#listConnections = options.listConnections;
-    this.#localMcpSecrets = options.localMcpSecrets;
-    this.#localServerReview = options.localServerReview;
     this.#onConnectionsChanged = options.onConnectionsChanged;
     this.#onInputAccessWithdrawn = options.onInputAccessWithdrawn ?? (() => undefined);
-    this.#onLocalServerApproved = options.onLocalServerApproved;
     this.#store = options.store;
   }
 
@@ -259,7 +236,7 @@ export class ComputerAppApprovalService {
     const request = await this.#store.getDeviceComputerAppSetupRequest({
       setupRequestId: input.setupRequestId,
     });
-    if (!request)
+    if (!request || request.kind === "server")
       throw new OpensteerError({
         code: "conflict",
         reason: computerAppApprovalChangedReason,
@@ -310,35 +287,13 @@ export class ComputerAppApprovalService {
       request.app?.displayName ??
       request.server?.installationTitle ??
       this.#definitions.find(({ id }) => id === request.definitionId)?.name;
-    const named = { request, app, ...(name === undefined ? {} : { name }) };
-    if (request.kind !== "server" || !request.server) return named;
-    const { launch, serverId } = request.server;
-    // The review says why it is asked: for which task, what allowing covers, and what changed.
-    const review = await this.#localServerReview(serverId, launch);
-    return {
-      ...named,
-      request: {
-        ...request,
-        reason: [request.threadTitle ? `For “${request.threadTitle}”.` : null, review]
-          .filter(Boolean)
-          .join(" "),
-      },
-      savedSecrets: await this.#localMcpSecrets.saved(
-        serverId,
-        launch,
-        await this.#store.localMcp.secrets(
-          serverId,
-          await this.#store.requireDeviceSelfRunnerId(request.deviceId),
-        ),
-      ),
-    };
+    return { request, app, ...(name === undefined ? {} : { name }) };
   }
 
   async respondComputerAppSetup(input: {
     readonly settlementSessionId?: string | undefined;
     readonly setupRequestId: string;
     readonly decision: "allow" | "deny";
-    /** Allowing a server: what the owner entered for the secrets its launch declares. */
     readonly secrets?: Readonly<Record<string, string>> | undefined;
     readonly actorUserId: UserId;
     readonly requestId: string;
@@ -350,58 +305,22 @@ export class ComputerAppApprovalService {
     const request = await this.#store.getDeviceComputerAppSetupRequest({
       setupRequestId: input.setupRequestId,
     });
-    if (!request || request.ownerUserId !== input.actorUserId)
+    if (!request || request.kind === "server" || request.ownerUserId !== input.actorUserId)
       throw new OpensteerError({
         code: "conflict",
         reason: computerAppApprovalChangedReason,
         message: "This approval is no longer waiting for you.",
       });
-    if (input.secrets && (request.kind !== "server" || input.decision !== "allow"))
+    if (input.secrets)
       throw new OpensteerError({
         code: "bad_request",
-        message: "Only allowing an MCP server takes secrets.",
+        message: "Set the server secrets in Plugins.",
       });
     if (input.decision === "allow" && request.app)
       await this.reviewComputerAppSetup({
         setupRequestId: request.id,
         ownerUserId: input.actorUserId,
       });
-    if (request.kind === "server") {
-      const server = request.server;
-      // What is allowed is the package the review showed; one altered since is refused here.
-      if (input.decision === "allow" && server)
-        await this.#localServerReview(server.serverId, server.launch);
-      // Checked before admission; the values are sealed inside the approval.
-      const secrets =
-        input.decision === "allow" && server
-          ? this.#localMcpSecrets.update(server.serverId, server.launch, input.secrets ?? {})
-          : null;
-      const approved = await this.#computerApps.withAdmission(request.deviceId, async () => {
-        await input.authorize();
-        const answer = {
-          settlementSessionId: input.settlementSessionId,
-          actorUserId: input.actorUserId,
-          runnerId: await this.#store.requireDeviceSelfRunnerId(request.deviceId),
-          setupRequestId: request.id,
-        };
-        if (input.decision === "deny") {
-          await this.#store.localMcp.decline(answer);
-          return null;
-        }
-        if (!secrets)
-          throw new OpensteerError({
-            code: "conflict",
-            reason: computerAppApprovalChangedReason,
-            message: "This approval is no longer waiting.",
-          });
-        // A server allowed here is new authority every time: allowing it always asks.
-        await input.widens?.();
-        return this.#store.localMcp.approve({ ...answer, secrets });
-      });
-      this.#onConnectionsChanged();
-      if (approved) this.#onLocalServerApproved(approved);
-      return;
-    }
     if (input.decision === "deny") {
       await this.#computerApps.withAdmission(request.deviceId, async () => {
         await input.authorize();

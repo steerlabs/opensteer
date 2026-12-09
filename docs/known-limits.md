@@ -20,6 +20,30 @@
   report stop state never proves one. Older CDP routes are closed without being tracked as
   attempts.
 - **Disconnected can include an uncertain end.** "Check its last action" marks it.
+- **A connected agent's server start requires an online Runner.** The Home does not queue an offline start for that agent.
+- **Not every plugin page can be shared by link.** A sandbox plugin's page, and the pages of a
+  plugin whose server is a launched or attached MCP server, get no share link; their detail
+  shows no `share`. A cloud copy shipped from an earlier version keeps its links until the person
+  turns them off or removes the copy, and the detail lists them.
+- **A plugin page opened without its own address has no bridge.** When the Home cannot give the
+  viewer the page's own origin (Safari on a loopback Home, for one), the page opens at its
+  capability path and `opensteer.info()` reads unavailable: no own-tool or Home calls, no events.
+- **A batch of direct plugin calls uses one runtime.** Call a composite plugin's sandbox tools
+  and server tools in separate operations.
+- **A plugin keeps its sandbox once it has one.** Publishing or activating a later version
+  without a sandbox is refused, because the engine cannot switch a sandbox off while its
+  schedules, webhooks and tools exist. Remove the plugin to drop its sandbox.
+- **An approved ask to publish or install a sandbox is last checked as asked when the sandbox goes
+  to the engine.** If the asking agent stops being able to ask for it while the sandbox builds, or
+  the computer that holds Agent home goes to sleep, that build still commits. The commit checks
+  that the asker still stands and that computer's Files switch.
+- **An install and a publish onto an existing plugin under one idempotency key are refused late.**
+  Whichever commits second is refused when it commits, not when it starts; an install refused
+  there reads as a storage error. Nothing of it is kept.
+- **Approving a workflow's start approves its run; narrowing the starter's access afterwards refuses its next step rather than asking.**
+- **Disconnecting an agent does not end what a plugin does with its own connection.** What a
+  plugin does with its own connection is ended by disconnecting the plugin, not the agent that
+  called its tool.
 - **Opensteer can stop what happens next, not undo what was done.** That includes everything the
   person's own agents did for a connected agent with `tasks`, and anything an agent copied out.
 - **What ends a Run.** Opensteer does not cap a Run by turn count, wall-clock duration, or event
@@ -40,6 +64,9 @@
   profile to keep accounts apart.
 - **An older runtime refuses a connected agent's `browser_connect`** until Opensteer on that
   device is updated. `browser_use` is not affected.
+- **A computer on an older Opensteer keeps running tasks, but its plugin servers wait.** Placing or
+  starting one there says "Update this computer to run plugin servers."; a server that waited
+  starts once that computer updates. A phone runs no plugin server.
 - **The egress proxy is a browser setting**, not a boundary against an agent that controls the
   browser.
 - **A connection ends after 90 days unused** and then needs a new sign-in. A connection made
@@ -79,6 +106,14 @@
 - **An away Run's files are on its computer.** What it writes stays in that computer's
   workspace folder unless the agent copies it to Agent home over `ssh`. Saved logins and cards
   fill only in a browser on a Mac, from that Mac's own vault.
+- **A phone interface's screens run as the person.** They call any of the person's plugins'
+  tools as the person, writes included, through their own bridge; the person's credential never
+  reaches them. Publishing one is acting as the person, under the same rule as the web interface.
+- **A phone interface's screens need an address of their own.** A networked Home without an app
+  host suffix refuses them; its sections still show, and a row there opens a task or a link.
+- **A web interface update finds its source by convention.** The Home records no source location:
+  an update task looks for the clone at `<Agent home>/ui/opensteer` (branch `custom`), then
+  elsewhere in Agent home, and asks the person with `ask_person` when it cannot find it.
 - **An away Run may start with older instructions while the Home computer is offline.** The
   Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
   has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.

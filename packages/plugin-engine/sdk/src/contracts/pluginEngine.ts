@@ -199,15 +199,31 @@ export interface ResourceLifecycle {
   readonly beforeResourceWrite?: (
     app: AppId,
     operation: "deploy" | "activate" | "schedule" | "workflow",
+    workflow?: { readonly run: string; readonly key: string; readonly inherited: boolean },
   ) => Effect.Effect<void, StorageError>;
-  readonly scheduleApprovalDefault?: Effect.Effect<"browser" | "automatic">;
+  /** Validate host requirements against the retained build before it activates or migrates data. */
+  readonly validateDeployment?: (
+    tools: Effect.Effect<readonly string[], import("./version.ts").VersionBuildFailed>,
+    owner: OwnerId,
+    name: string,
+  ) => Effect.Effect<void, import("./version.ts").VersionBuildFailed>;
+  /** Persist the product's enabler in the same transaction as the schedule. */
+  readonly scheduleConfigured?: (target: {
+    readonly app: AppId;
+    readonly name: string;
+    readonly enabled: boolean;
+  }) => Effect.Effect<void, StorageError>;
   /** Product check before supplying resolved capabilities to a workflow. */
   readonly workflowContextResolved?: (
     app: AppId,
     context: import("apps/contracts").HostContext,
+    /** The run whose step this is: the product admits it under whoever started the run. */
+    run: string,
   ) => Effect.Effect<void, Error>;
   /** Called once after inserting a new configured app, before its transaction commits. */
   readonly appCreated: (app: App) => Effect.Effect<void, StorageError>;
+  /** Updates product metadata in the same transaction as the app's rename. */
+  readonly appRenamed?: (app: App) => Effect.Effect<void, StorageError>;
   /**
    * Runs in the transaction that makes a version active: a deploy's, to a new or an existing app,
    * and an activation's of a stored version.
@@ -486,6 +502,14 @@ export type PluginEngine = Omit<
       },
     ) => ReturnType<FlatPluginEngine["apps"]["copy"]>;
     /**
+     * Host-only: `deploy` a new app under an app ID the host reserved, so the host's own record of
+     * the app exists before its first version does. Fails like `deploy`; an app that already has
+     * the ID fails with `StorageError`, so callers name an existing app with `app` instead.
+     */
+    readonly deployAs: (
+      input: Parameters<FlatPluginEngine["apps"]["deploy"]>[0] & { readonly id: AppId },
+    ) => ReturnType<FlatPluginEngine["apps"]["deploy"]>;
+    /**
      * Host-only: compile source files as `deploy` would and return the requirements they declare,
      * writing nothing: no app, version or source is saved, and the build is neither retained nor
      * cached. For checks that must not create anything. Fails
@@ -546,6 +570,6 @@ export type PromisePluginEngine = Promisify<
     | "apps"
   > & {
     readonly tools: Omit<PluginEngine["tools"], "approval" | "searchable" | "search">;
-    readonly apps: Omit<PluginEngine["apps"], "copyAs" | "build">;
+    readonly apps: Omit<PluginEngine["apps"], "copyAs" | "deployAs" | "build">;
   }
 >;

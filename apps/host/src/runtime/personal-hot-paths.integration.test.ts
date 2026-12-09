@@ -15,6 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createHttpHostApiClient } from "@opensteer/client/host-api";
 import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
+import { ServerPart } from "../plugins/parts/server-part.js";
 import {
   CommandService,
   ExecutionCoordinator,
@@ -23,6 +24,7 @@ import {
 import { TabService } from "../tabs/tab-service.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
 import { MemoryPassService } from "../agents/memory-pass-service.js";
+import { DefaultPluginSeeder } from "../plugins/default-plugins.js";
 import { createId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -40,6 +42,7 @@ import {
 } from "./computer-apps.test-support.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { connectAgent } from "./connected-agent.test-support.js";
+import { traceQueries } from "./trace-queries.test-support.js";
 import {
   acceptCallerRun,
   acknowledgeCommands,
@@ -55,25 +58,6 @@ import {
 const reportPath = process.env.OPENSTEER_HOT_PATH_REPORT;
 const iterations = reportPath ? Number(process.env.OPENSTEER_HOT_PATH_ITERATIONS ?? 31) : 1;
 const warmups = iterations > 1 ? 4 : 0;
-
-function traceQueries(record: (sql: string) => void) {
-  const prototype: { query(...args: unknown[]): unknown } = pg.Client.prototype;
-  const query = prototype.query;
-  return vi.spyOn(prototype, "query").mockImplementation(function (
-    this: pg.Client,
-    ...args: unknown[]
-  ) {
-    const first = args[0];
-    record(
-      typeof first === "string"
-        ? first
-        : first && typeof first === "object" && "text" in first && typeof first.text === "string"
-          ? first.text
-          : "<unknown>",
-    );
-    return Reflect.apply(query, this, args);
-  });
-}
 
 it.skipIf(Boolean(reportPath))(
   "refreshes a connected Run within its original capabilities after the owner widens its grant",
@@ -324,17 +308,21 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * statements its own async work issues (the Runner's and the Run's background work runs in
  * contexts of its own and is never counted), and every path's statement texts, sorted, must
  * equal those recorded with this same test on the overhaul head before the pool (4910b97d7),
- * less the statements the team server's removal took off Home startup, less the embedder
- * statements' replay sweep (gone with verification through a platform), and plus the one read
- * that refuses a team server's database before migrating it. Task work changes the active and
- * recent windows and counts to account for outstanding delegations, adds batched work and summary
- * reads at publication, and gives each MCP task read one visibility-scoped work query in a read
- * transaction. One Opensteer on one main computer adds single-row reads of `main_computer`: a
- * direct operation reads it where it admits work (held while paused or moving) and, with a
- * shared lock, where it mints a session and an operation (the seal for a move waits for them);
- * issuing a CDP endpoint reads it once; Home startup reads it, its predecessors' keys and
- * addresses and the token derivation salt. Two paths pin your own agents' tool calls
- * as rule 7 asks (B9): "Run MCP task read", a native Run's, and "automation program task read",
+ * adjusted for the removal of the team server and embedder replay sweep, the guard against
+ * migrating team databases, plugin server recovery and canonical grant reads, plugin connection
+ * ancestry and app access tier removal, hosted publishes resumed from their durable plugin
+ * attempts, and plugins as parts: startup reads placements, open attempts and pending data
+ * removals through the one server path, with the old app, local server, package and installation
+ * stores' reads gone, and the grant's server read names `transportId` and `launch`. Interface
+ * updates add one startup read: whether any custom build is active or any update waits.
+ * Task work adds visibility-scoped work reads and counts outstanding delegations in the task windows.
+ * One Opensteer on one main computer adds single-row reads of `main_computer`: a direct operation
+ * reads it where it admits work (held while paused or moving) and, with a shared lock, where it
+ * mints a session and an operation (the seal for a move waits for them); issuing a CDP endpoint
+ * reads it once; Home startup reads it, its predecessors' keys and addresses and the token
+ * derivation salt. A statement added, removed or changed on any of these paths fails it. Two paths
+ * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
+ * "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
  * run with OPENSTEER_POOL_PARITY_REPORT set to a file path on the base.
  */
@@ -348,22 +336,40 @@ it.skipIf(Boolean(reportPath))(
     const traces = own;
     const trace = traceQueries((statement) => own.getStore()?.push(statement));
     const recorded: Record<string, string[]> = {};
-    // A path's first shell read refreshes the owner's name in the background, and that
-    // transaction's last statement raced the end of the path. Each refresh runs in a trace of its
-    // own; the path waits for it after its own statements are taken, and counts it whole.
-    const refreshes = new Map<string[], { sql: string[]; done: Promise<unknown> }[]>();
+    // Owner name refresh and app recovery run in the background. Count each transaction
+    // whole, including when its last statement finishes after the foreground path returns.
+    const backgroundQueries = new Map<string[], { sql: string[]; done: Promise<unknown> }[]>();
+    const traceBackground = <T>(run: () => Promise<T>): Promise<T> => {
+      const path = own.getStore();
+      if (!path) return run();
+      const sql: string[] = [];
+      const done = own.run(sql, run);
+      backgroundQueries.set(path, [...(backgroundQueries.get(path) ?? []), { sql, done }]);
+      return done;
+    };
     const refresh = OwnerProfileService.prototype.refresh;
     const refreshing = vi
       .spyOn(OwnerProfileService.prototype, "refresh")
       .mockImplementation(function (this: OwnerProfileService) {
-        const path = own.getStore();
-        if (!path) return Reflect.apply(refresh, this, []) as Promise<void>;
-        const sql: string[] = [];
-        const done = own.run(sql, () => Reflect.apply(refresh, this, []) as Promise<void>);
-        refreshes.set(path, [...(refreshes.get(path) ?? []), { sql, done }]);
-        return done;
+        return traceBackground(() => refresh.call(this));
       });
     close.unshift(() => refreshing.mockRestore());
+    // What a computer's arrival and departure start for its plugin servers.
+    const reconcileServers = ServerPart.prototype.reconcile;
+    const connecting = vi.spyOn(ServerPart.prototype, "reconcile").mockImplementation(function (
+      this: ServerPart,
+      computerId,
+    ) {
+      return traceBackground(() => reconcileServers.call(this, computerId));
+    });
+    close.unshift(() => connecting.mockRestore());
+    const onRunnerDisconnected = ServerPart.prototype.onRunnerDisconnected;
+    const disconnecting = vi
+      .spyOn(ServerPart.prototype, "onRunnerDisconnected")
+      .mockImplementation(function (this: ServerPart, computerId, connectionId) {
+        return traceBackground(() => onRunnerDisconnected.call(this, computerId, connectionId));
+      });
+    close.unshift(() => disconnecting.mockRestore());
     // MemoryPassService's provisioning drain (`reconcileMissing`, run by its DeadlineDrain) is
     // work the start leaves running: it is counted on no path, and its cost is pinned on a path
     // of its own, "memory provisioning pass", one pass the test makes by itself. The fixture once held the first
@@ -379,6 +385,13 @@ it.skipIf(Boolean(reportPath))(
         return own.exit(() => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>);
       });
     close.unshift(() => reconciling.mockRestore());
+    const reconcileDefaults = DefaultPluginSeeder.prototype.reconcile;
+    const seeding = vi
+      .spyOn(DefaultPluginSeeder.prototype, "reconcile")
+      .mockImplementation(function (this: DefaultPluginSeeder) {
+        return own.exit(() => reconcileDefaults.call(this));
+      });
+    close.unshift(() => seeding.mockRestore());
     // The execution coordinator's dispatch loop (`ExecutionCoordinator`, reading
     // `OpensteerStore.listPendingCommands` each pass) is work the start leaves running too: a
     // pass runs where it was woken, and its read is counted on no path of the start. The fixture once held
@@ -419,7 +432,7 @@ it.skipIf(Boolean(reportPath))(
         // here and now. A statement timeout is the time left to a deadline, so only its
         // presence is compared.
         const counted = [...sql];
-        for (const started of refreshes.get(sql) ?? []) {
+        for (const started of backgroundQueries.get(sql) ?? []) {
           await started.done.catch(() => undefined);
           counted.push(...started.sql);
         }

@@ -60,6 +60,7 @@ import {
   type ComputerUseServiceOptions,
 } from "../computer-use/computer-use-service.js";
 import type { ComputerUseGateway } from "../devices/device-service.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import type { ToolCaller } from "../agents/tool-caller.js";
 
 /** A call with no Run behind it, as a Trigger occurrence makes. */
@@ -272,10 +273,6 @@ describe("DeviceService computer invocation", () => {
       "Allow Opensteer to control Messages in System Settings › Privacy & Security › Automation on Studio Mac.",
     ],
     ["unsupported", "Update Opensteer on Studio Mac to use Send message."],
-    [
-      "outcome-unknown",
-      "Studio Mac did not confirm this. Check whether it happened before trying again.",
-    ],
     ["lost", "Studio Mac did not answer. Try again."],
     ["busy", "Studio Mac is busy with other requests. Try again in a moment."],
     ["invalid-arguments", "Recipient is invalid."],
@@ -303,6 +300,26 @@ describe("DeviceService computer invocation", () => {
       caller,
     );
     expect(result).toMatchObject({ content: [{ text: expected, type: "text" }], isError: true });
+  });
+
+  it("raises an unconfirmed write as an unknown outcome, never a failure to repeat", async () => {
+    const { callable, service } = invocationFixture({
+      outcome: {
+        code: "outcome-unknown",
+        kind: "error",
+        message: "runner detail",
+        retryable: false,
+      },
+    });
+    const call = service.callTool(
+      callable,
+      { text: "hello", to: { address: "a@example.test" } },
+      caller,
+    );
+    await expect(call).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    await expect(call).rejects.toThrow(
+      "Studio Mac did not confirm this. Check whether it happened before trying again.",
+    );
   });
 
   it("does not call an online computer offline when its integrations stream drops", async () => {
@@ -423,7 +440,7 @@ describe("DeviceService computer invocation", () => {
     await expect(call).resolves.toMatchObject({ structuredContent: { accepted: true } });
   });
 
-  it.each(["revoke", "downgrade", "narrow", "disconnect", "uninstall"] as const)(
+  it.each(["revoke", "downgrade", "narrow", "disconnect"] as const)(
     "does not send a resolved write when %s wins before admission",
     async (mutation) => {
       const callable = computerCallable("write");
@@ -509,9 +526,6 @@ describe("DeviceService computer invocation", () => {
           RunnerIdSchema.parse(id),
         ),
         listComputerDeviceIdsForInstallation: vi.fn(async () => [DeviceIdSchema.parse(runnerId)]),
-        localMcp: {
-          list: vi.fn(async () => []),
-        } as unknown as IntegrationPlatformStore["localMcp"],
         listGrants: vi.fn(async () => [callable.grant as IntegrationGrant]),
         listInstallations: vi.fn(async () => [callable.installation]),
         revokeComputerConnection: vi.fn(async () => {
@@ -538,17 +552,6 @@ describe("DeviceService computer invocation", () => {
             grants: [],
             reissuedSetupRequestId: null,
             sessionReset: null,
-          };
-        }),
-        uninstall: vi.fn(async () => {
-          connected = false;
-          authority = [];
-          return {
-            cancelledRequestIds: [],
-            installation: callable.installation,
-            removedConnectionIds: [connection.id],
-            removedApps: [],
-            removedServerIds: [callable.server.id],
           };
         }),
       };
@@ -600,17 +603,11 @@ describe("DeviceService computer invocation", () => {
           requestId: "narrow-race",
           runnerId,
         });
-      } else if (mutation === "disconnect") {
+      } else {
         await service.devices.computerAppApprovals.disconnectComputerConnection({
           connectionId: callable.grant.connectionId!,
           ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
           requestId: "disconnect-race",
-        });
-      } else {
-        await service.uninstallIntegration({
-          actorUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-          installationId: callable.installation.id,
-          requestId: "uninstall-race",
         });
       }
       releaseLookup();

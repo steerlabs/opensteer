@@ -6,7 +6,6 @@ import {
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import { PluginSettingsStore } from "./plugin-settings-store.js";
-import { PluginStore } from "./plugin-store.js";
 import { ComputerOperationStore } from "./computer-operation-store.js";
 import type { Kysely, Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
@@ -15,12 +14,10 @@ import {
   IntegrationGrantStore,
   IntegrationInstallStore,
 } from "./integration-platform-stores.js";
-import { LocalMcpServerStore } from "./local-mcp-server-store.js";
 import { RequestStore } from "./request-store.js";
 import { IntegrationRequestStore } from "./integration-request-store.js";
 
 export * from "./integration-platform-stores.js";
-export * from "./local-mcp-server-store.js";
 export * from "./computer-connection-store.js";
 export {
   ComputerAppNotOfferedError,
@@ -30,6 +27,13 @@ export {
   type SetComputerConnectionResult,
 } from "./computer-connection-writes.js";
 import { ComputerConnectionStore } from "./computer-connection-store.js";
+import type { RunnerId, UserId } from "@opensteer/core";
+import {
+  admitExecution,
+  admitPluginHomeSource,
+  type AuthoritySubject,
+  type ServerComputerActivity,
+} from "./resource-access.js";
 
 /** Stable facade over aggregate-specific integration persistence stores. */
 export class IntegrationPlatformStore {
@@ -52,13 +56,10 @@ export class IntegrationPlatformStore {
   readonly computerConnections: ComputerConnectionStore;
   readonly grants: IntegrationGrantStore;
   readonly installations: IntegrationInstallStore;
-  /** The MCP servers computers run, and the approvals they wait on. */
-  readonly localMcp: LocalMcpServerStore;
   readonly requests: RequestStore;
-  /** Access Requests for device data apps and local servers, which `requests` creates and settles. */
+  /** Access Requests for device data apps, which `requests` creates and settles. */
   readonly integrationRequests: IntegrationRequestStore;
   readonly install: IntegrationInstallStore["install"];
-  readonly uninstall: IntegrationInstallStore["uninstall"];
   readonly listInstallations: IntegrationInstallStore["listInstallations"];
   readonly installationsForPlugin: IntegrationInstallStore["installationsForPlugin"];
   readonly listComputerDeviceIdsForInstallation: IntegrationInstallStore["listComputerDeviceIdsForInstallation"];
@@ -96,12 +97,20 @@ export class IntegrationPlatformStore {
   readonly requesterShown: IntegrationGrantStore["requesterShown"];
   readonly grantedDeviceApprovals: IntegrationGrantStore["grantedDeviceApprovals"];
   readonly settings: PluginSettingsStore;
-  readonly plugins: PluginStore;
 
   readonly #database: Kysely<DatabaseSchema>;
 
   replayAdministration(identity: AdministrationCommandIdentity) {
     return replayAdministrationCommand(this.#database, identity);
+  }
+
+  async admitPluginSource(
+    ownerUserId: UserId,
+    subject: AuthoritySubject,
+    activity: (runnerId: RunnerId) => ServerComputerActivity | undefined,
+  ) {
+    const execution = await admitExecution(this.#database, { ownerUserId, subject });
+    return admitPluginHomeSource(this.#database, execution, activity);
   }
 
   /** Serializes a local tool's dispatch with changes to its committed authority. */
@@ -139,7 +148,6 @@ export class IntegrationPlatformStore {
   constructor(database: Kysely<DatabaseSchema>) {
     this.#database = database;
     this.settings = new PluginSettingsStore(database);
-    this.plugins = new PluginStore(database);
     this.computerOperations = new ComputerOperationStore(database);
     this.connections = new IntegrationConnectionAuthStore(database);
     this.computerConnections = new ComputerConnectionStore(database);
@@ -178,14 +186,12 @@ export class IntegrationPlatformStore {
 
     this.grants = new IntegrationGrantStore(database);
     this.installations = new IntegrationInstallStore(database);
-    this.localMcp = new LocalMcpServerStore(database);
     this.requests = new RequestStore(database);
     this.integrationRequests = new IntegrationRequestStore(database, this.requests);
     this.requestDeviceComputerAppAccess = this.requests.requestDeviceComputerAppAccess.bind(
       this.requests,
     );
     this.install = this.installations.install.bind(this.installations);
-    this.uninstall = this.installations.uninstall.bind(this.installations);
     this.listInstallations = this.installations.listInstallations.bind(this.installations);
     this.installationsForPlugin = this.installations.installationsForPlugin.bind(
       this.installations,

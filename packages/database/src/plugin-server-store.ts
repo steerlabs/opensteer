@@ -1,0 +1,1111 @@
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import {
+  OpensteerError,
+  ThreadAccessModeSchema,
+  threadAccessModeAtMost,
+  type AppServerSpec,
+  type RunnerId,
+  type ThreadAccessMode,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
+import type {
+  IntegrationToolCatalog,
+  IntegrationToolMaterial,
+  LocalMcpLaunch,
+} from "@opensteer/integration-core";
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { machineOwnershipIn } from "./machine-ownership.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { prepareToolCatalog, toolIdentity } from "./integration-platform-stores.js";
+import { lockPlugin, pluginMissing, type PluginAdmission } from "./plugin-store.js";
+import {
+  confirmPluginServerStop,
+  type admitPluginServerCommand,
+  type PluginServerHandoff,
+} from "./plugin-server-attempts.js";
+import type { DatabaseSchema } from "./schema.js";
+import { jsonValue } from "./store-primitives.js";
+
+export type PluginServerDescriptor = {
+  readonly transportId?: string;
+  readonly dataKey?: string | null;
+} & (
+  | { readonly kind: "start"; readonly spec: AppServerSpec }
+  | {
+      readonly kind: "launch";
+      readonly launch: Extract<LocalMcpLaunch, { type: "stdio" }>;
+      readonly snapshotDigest?: string | null;
+    }
+  | {
+      readonly kind: "attach";
+      readonly launch: Extract<LocalMcpLaunch, { type: "streamable-http" }>;
+    }
+);
+
+export type PluginPlacement = Pick<
+  Selectable<DatabaseSchema["pluginServers"]>,
+  | "pluginId"
+  | "computerId"
+  | "version"
+  | "port"
+  | "generation"
+  | "desiredState"
+  | "lastError"
+  | "retired"
+  | "launchPending"
+  | "launchDigest"
+>;
+
+export interface PluginServerStage {
+  readonly computerId: RunnerId;
+  readonly generation: number;
+  readonly port: number | null;
+  readonly version: number;
+  readonly descriptor: PluginServerDescriptor;
+  readonly fenced?: true;
+}
+
+export interface PluginPlacedServer extends PluginPlacement {
+  readonly staged: PluginServerStage | null;
+  readonly ownerId: UserId;
+  readonly descriptor: PluginServerDescriptor | null;
+}
+
+export interface PluginStagedServer {
+  readonly computerId: RunnerId;
+  readonly generation: number;
+  readonly tools: readonly IntegrationToolMaterial[];
+  readonly desiredState?: "running" | "stopped";
+}
+
+export interface PluginPlacementInput {
+  readonly ownerId: UserId;
+  readonly pluginId: string;
+  readonly computerId: RunnerId;
+  readonly descriptor: PluginServerDescriptor;
+  readonly expectedGeneration?: number | null;
+  readonly version?: number;
+  readonly admit?: PluginAdmission;
+  readonly handoff?: (tx: Transaction<DatabaseSchema>, placement: PluginPlacement) => Promise<void>;
+}
+
+export interface PluginServerTransition {
+  readonly ownerId: UserId;
+  readonly pluginId: string;
+  readonly expectedGeneration: number;
+  readonly desiredState: PluginPlacement["desiredState"];
+  readonly sourceDigest?: string | null;
+  /** Reconcile may withdraw a running intent under the same authority and placement fence. */
+  readonly admit?: (tx: Transaction<DatabaseSchema>) => Promise<"stopped" | void>;
+  readonly handoff?: (tx: Transaction<DatabaseSchema>, placement: PluginPlacement) => Promise<void>;
+}
+
+export type PluginServerAttempt = Selectable<DatabaseSchema["pluginServerAttempts"]>;
+type Execution = Awaited<ReturnType<typeof admitPluginServerCommand>>;
+const placementConflict = () =>
+  new OpensteerError({ code: "conflict", message: "The server placement changed." });
+
+export function serverSnapshotDigest(descriptor: PluginServerDescriptor): string | null {
+  if (descriptor.kind === "start") return descriptor.spec.snapshotDigest ?? null;
+  if (descriptor.kind === "attach") return null;
+  return descriptor.snapshotDigest ?? descriptor.launch.packageDigest ?? null;
+}
+
+const placementColumns = [
+  "pluginId",
+  "computerId",
+  "version",
+  "port",
+  "generation",
+  "desiredState",
+  "lastError",
+  "retired",
+  "launchPending",
+  "launchDigest",
+] as const satisfies readonly (keyof PluginPlacement)[];
+
+export function pluginPlacement(
+  row: Pick<Selectable<DatabaseSchema["pluginServers"]>, keyof PluginPlacement>,
+): PluginPlacement {
+  const {
+    pluginId,
+    computerId,
+    version,
+    port,
+    generation,
+    desiredState,
+    lastError,
+    retired,
+    launchPending,
+    launchDigest,
+  } = row;
+  return {
+    pluginId,
+    computerId,
+    version,
+    port,
+    generation: Number(generation),
+    desiredState,
+    lastError,
+    retired,
+    launchPending,
+    launchDigest,
+  };
+}
+
+function placedServers(database: Kysely<DatabaseSchema>) {
+  return database
+    .selectFrom("pluginServers as placement")
+    .innerJoin("plugins as plugin", "plugin.id", "placement.pluginId")
+    .leftJoin("pluginVersions as version", (join) =>
+      join
+        .onRef("version.pluginId", "=", "placement.pluginId")
+        .onRef("version.version", "=", "placement.version"),
+    )
+    .select(placementColumns.map((column) => `placement.${column}` as const))
+    .select(["plugin.ownerId", "placement.staged"])
+    .select("version.server as descriptor");
+}
+
+function exactAttempt(db: Kysely<DatabaseSchema>, handoff: PluginServerHandoff) {
+  return db
+    .selectFrom("pluginServerAttempts")
+    .where("resourceId", "=", handoff.resourceId)
+    .where("backend", "=", handoff.backend)
+    .where("generation", "=", handoff.generation)
+    .where("runnerId", "=", handoff.runnerId)
+    .where("runnerBootId", "=", handoff.runnerBootId)
+    .where("runnerConnectionId", "=", handoff.runnerConnectionId)
+    .where("terminalEvidenceAt", "is", null);
+}
+
+function sameTransport(attempt: PluginServerAttempt, handoff: PluginServerHandoff) {
+  return (
+    (attempt.transportResourceId ?? attempt.resourceId) ===
+    (handoff.transportResourceId ?? handoff.resourceId)
+  );
+}
+
+const portCount = 16_384;
+
+/** The first port from `start` that no plugin server on the computer holds or has staged. */
+async function allocatePort(
+  tx: Transaction<DatabaseSchema>,
+  pluginId: string,
+  computerId: RunnerId,
+  start = createHash("md5").update(pluginId).digest().readUInt32BE(0) % portCount,
+) {
+  const reservations = await tx
+    .selectFrom("pluginServers")
+    .select(["computerId", "port", "staged"])
+    .where((eb) =>
+      eb.or([
+        eb("computerId", "=", computerId),
+        sql<boolean>`staged->>'computerId' = ${computerId}`,
+      ]),
+    )
+    .execute();
+  const used = new Set<number>();
+  for (const { computerId: active, port, staged } of reservations) {
+    if (active === computerId && port !== null) used.add(port);
+    if (staged?.computerId === computerId && staged.port !== null) used.add(staged.port);
+  }
+  for (let offset = 0; offset < portCount; offset++) {
+    const port = 49_152 + ((start + offset) % portCount);
+    if (!used.has(port)) return port;
+  }
+  throw new OpensteerError({
+    code: "resource_exhausted",
+    message: "This computer has no free plugin server ports.",
+  });
+}
+
+async function lockedPlacement(tx: Transaction<DatabaseSchema>, pluginId: string) {
+  return tx
+    .selectFrom("pluginServers")
+    .selectAll()
+    .where("pluginId", "=", pluginId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+}
+
+/** A transport fence keeps the last discovery visible while the server waits for a start. */
+export async function carryPluginServerCatalogue(
+  tx: Transaction<DatabaseSchema>,
+  prior: Pick<PluginPlacement, "pluginId" | "version" | "generation">,
+  next: { readonly version: number; readonly generation: number },
+): Promise<void> {
+  if (prior.version === null) return;
+  const scope = {
+    pluginId: prior.pluginId,
+    version: prior.version,
+    generation: prior.generation,
+  };
+  const tools = await tx
+    .selectFrom("pluginServerTools")
+    .select("id")
+    .where((eb) => eb.and(scope))
+    .where("status", "=", "active")
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (!tools.length) return;
+  await tx
+    .updateTable("pluginServerTools")
+    .set(next)
+    .where(
+      "id",
+      "in",
+      tools.map(({ id }) => id),
+    )
+    .execute();
+  const catalogue = await tx
+    .selectFrom("pluginServerToolDefinitions")
+    .select(["definitions", "updatedAt"])
+    .where((eb) => eb.and(scope))
+    .executeTakeFirst();
+  if (!catalogue) return;
+  const values = { ...catalogue, definitions: jsonValue(catalogue.definitions) };
+  await tx
+    .insertInto("pluginServerToolDefinitions")
+    .values({ pluginId: prior.pluginId, ...next, ...values })
+    .onConflict((conflict) =>
+      conflict.columns(["pluginId", "version", "generation"]).doUpdateSet(values),
+    )
+    .execute();
+}
+
+export class PluginServerStore {
+  readonly database: Kysely<DatabaseSchema>;
+
+  constructor(database: Kysely<DatabaseSchema>) {
+    this.database = database;
+  }
+
+  async get(ownerId: UserId, pluginId: string): Promise<PluginPlacedServer | null> {
+    const row = await placedServers(this.database)
+      .where("plugin.ownerId", "=", ownerId)
+      .where("placement.pluginId", "=", pluginId)
+      .executeTakeFirst();
+    return row ? { ...row, generation: Number(row.generation) } : null;
+  }
+
+  async list(computerId?: RunnerId): Promise<PluginPlacedServer[]> {
+    let query = placedServers(this.database);
+    if (computerId)
+      query = query.where((eb) =>
+        eb.or([
+          eb("placement.computerId", "=", computerId),
+          sql<boolean>`placement.staged->>'computerId' = ${computerId}`,
+        ]),
+      );
+    return (await query.orderBy("placement.pluginId").execute()).map((row) => ({
+      ...row,
+      generation: Number(row.generation),
+    }));
+  }
+
+  async stage(input: PluginPlacementInput): Promise<PluginPlacement> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      await input.admit?.(tx);
+      await tx
+        .selectFrom("runners")
+        .select("id")
+        .where("id", "=", input.computerId)
+        .forShare()
+        .executeTakeFirst();
+      if ((await machineOwnershipIn(tx, input.computerId))?.effectiveOwner !== input.ownerId)
+        throw pluginMissing();
+
+      const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
+      const previous = await lockedPlacement(tx, input.pluginId);
+      if (
+        previous?.staged ||
+        (input.expectedGeneration !== undefined &&
+          input.expectedGeneration !== (previous ? Number(previous.generation) : null))
+      )
+        throw placementConflict();
+      const generation =
+        Math.max(Number(previous?.generation ?? 0), Number(previous?.generationFloor ?? 0)) + 1;
+      const port =
+        input.descriptor.kind === "start"
+          ? ((previous?.computerId === input.computerId ? previous.port : null) ??
+            (await allocatePort(tx, input.pluginId, input.computerId)))
+          : null;
+      const staged: PluginServerStage = {
+        computerId: input.computerId,
+        generation,
+        port,
+        version: input.version ?? plugin.latestVersion + 1,
+        descriptor: input.descriptor,
+      };
+      await tx
+        .insertInto("pluginServers")
+        .values({
+          pluginId: input.pluginId,
+          computerId: input.computerId,
+          port: null,
+          generation: 0,
+          generationFloor: generation,
+          retired: true,
+          desiredState: "stopped",
+          lastError: null,
+          staged: jsonValue(staged),
+        })
+        .onConflict((conflict) =>
+          conflict.column("pluginId").doUpdateSet({
+            generationFloor: generation,
+            staged: jsonValue(staged),
+          }),
+        )
+        .execute();
+      const placement: PluginPlacement = {
+        pluginId: input.pluginId,
+        computerId: staged.computerId,
+        generation,
+        port,
+        version: staged.version,
+        retired: false,
+        desiredState: "running",
+        lastError: null,
+        launchPending: true,
+        launchDigest: serverSnapshotDigest(staged.descriptor),
+      };
+      await input.handoff?.(tx, placement);
+      return placement;
+    });
+  }
+
+  async setDesiredState(input: PluginServerTransition): Promise<PluginPlacement> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const desiredState = (await input.admit?.(tx)) ?? input.desiredState;
+      await lockPlugin(tx, input.ownerId, input.pluginId, {
+        deleting: desiredState === "stopped",
+      });
+      const placement = await lockedPlacement(tx, input.pluginId);
+      if (
+        !placement ||
+        placement.version === null ||
+        (placement.retired && desiredState === "running")
+      )
+        throw pluginMissing();
+      if (Number(placement.generation) !== input.expectedGeneration || placement.staged)
+        throw placementConflict();
+      const generation =
+        Math.max(Number(placement.generation), Number(placement.generationFloor)) + 1;
+      const next = {
+        generation,
+        generationFloor: generation,
+        desiredState,
+        lastError: null,
+        launchPending: desiredState === "running" && Boolean(input.handoff),
+        launchDigest: desiredState === "running" ? (input.sourceDigest ?? null) : null,
+      };
+      await tx
+        .updateTable("pluginServers")
+        .set({ ...next, updatedAt: new Date() })
+        .where("pluginId", "=", input.pluginId)
+        .execute();
+      await carryPluginServerCatalogue(tx, placement, { version: placement.version, generation });
+      const result = pluginPlacement({ ...placement, ...next });
+      if (desiredState === "running") await input.handoff?.(tx, result);
+      return result;
+    });
+  }
+
+  /**
+   * Moves a start generation, staged or active, to another free port after its computer refused
+   * the one it had as in use. That refusal precedes any launch, so the generation and its open
+   * attempt stay. Null once the placement no longer holds the generation.
+   */
+  async movePort(pluginId: string, generation: number): Promise<number | null> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const row = await lockedPlacement(tx, pluginId);
+      const staged = row?.staged;
+      if (staged?.generation === generation && !staged.fenced && staged.port !== null) {
+        const port = await allocatePort(tx, pluginId, staged.computerId, randomInt(portCount));
+        await tx
+          .updateTable("pluginServers")
+          .set({ staged: jsonValue({ ...staged, port }) })
+          .where("pluginId", "=", pluginId)
+          .execute();
+        return port;
+      }
+      if (!row || Number(row.generation) !== generation || row.retired || row.port === null)
+        return null;
+      const port = await allocatePort(tx, pluginId, row.computerId, randomInt(portCount));
+      await tx
+        .updateTable("pluginServers")
+        .set({ port, updatedAt: new Date() })
+        .where("pluginId", "=", pluginId)
+        .execute();
+      return port;
+    });
+  }
+
+  async promoteStage(
+    tx: Transaction<DatabaseSchema>,
+    pluginId: string,
+    version: number,
+    staged: PluginStagedServer,
+  ): Promise<PluginPlacement> {
+    const row = await lockedPlacement(tx, pluginId);
+    const stage = row?.staged;
+    if (
+      !stage ||
+      stage.fenced ||
+      stage.generation !== staged.generation ||
+      stage.computerId !== staged.computerId ||
+      stage.version !== version
+    )
+      throw placementConflict();
+    const changed = await tx
+      .updateTable("pluginServers")
+      .set({
+        computerId: stage.computerId,
+        port: stage.port,
+        generation: stage.generation,
+        version,
+        staged: null,
+        retired: false,
+        desiredState: staged.desiredState ?? "running",
+        launchPending: false,
+        launchDigest: serverSnapshotDigest(stage.descriptor),
+        lastError: null,
+        updatedAt: new Date(),
+      })
+      .where("pluginId", "=", pluginId)
+      .returning(placementColumns)
+      .executeTakeFirstOrThrow();
+    return pluginPlacement(changed);
+  }
+
+  async activatePlacement(
+    tx: Transaction<DatabaseSchema>,
+    prior: PluginPlacedServer,
+    version: number,
+    descriptor: PluginServerDescriptor,
+  ): Promise<void> {
+    const current = await lockedPlacement(tx, prior.pluginId);
+    if (!current || current.staged) throw placementConflict();
+    const generation = Math.max(Number(current.generation), Number(current.generationFloor)) + 1;
+    const port =
+      descriptor.kind === "start"
+        ? (current.port ?? (await allocatePort(tx, current.pluginId, current.computerId)))
+        : null;
+    await tx
+      .updateTable("pluginServers")
+      .set({
+        version,
+        generation,
+        generationFloor: generation,
+        port,
+        desiredState: "stopped",
+        lastError: null,
+        launchPending: false,
+        launchDigest: serverSnapshotDigest(descriptor),
+        retired: false,
+        updatedAt: new Date(),
+      })
+      .where("pluginId", "=", current.pluginId)
+      .execute();
+  }
+
+  async commitPlacement(
+    tx: Transaction<DatabaseSchema>,
+    input: {
+      readonly ownerId: UserId;
+      readonly pluginId: string;
+      readonly version: number;
+      readonly stagedServer: PluginStagedServer;
+      readonly admit?: PluginAdmission;
+    },
+  ): Promise<PluginPlacement> {
+    await input.admit?.(tx);
+    const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
+    if (plugin.activeVersion !== input.version) throw placementConflict();
+    const prior = await this.#placedDescriptor(tx, input.pluginId);
+    const staged = prior?.staged;
+    if (
+      !staged ||
+      (staged.descriptor.transportId ?? input.pluginId) !==
+        (prior?.descriptor?.transportId ?? input.pluginId)
+    )
+      throw placementConflict();
+    const placement = await this.promoteStage(
+      tx,
+      input.pluginId,
+      input.version,
+      input.stagedServer,
+    );
+    await this.replaceTools(tx, placement, staged.descriptor.transportId ?? input.pluginId, {
+      tools: input.stagedServer.tools,
+      definitions: {},
+    });
+    return placement;
+  }
+
+  #placedDescriptor(tx: Kysely<DatabaseSchema>, pluginId: string) {
+    return placedServers(tx).where("placement.pluginId", "=", pluginId).executeTakeFirst();
+  }
+
+  async finishStart(
+    pluginId: string,
+    generation: number,
+    result: {
+      readonly attemptId?: string;
+      readonly error?: string;
+      readonly tools?: readonly IntegrationToolMaterial[];
+    },
+  ): Promise<boolean> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const row = await this.#placedDescriptor(tx, pluginId);
+      if (!row || Number(row.generation) !== generation || row.retired || !row.descriptor)
+        return false;
+      if (
+        result.attemptId &&
+        !(await tx
+          .selectFrom("pluginServerAttempts")
+          .select("id")
+          .where("id", "=", result.attemptId)
+          .where("resourceId", "=", pluginId)
+          .where("generation", "=", generation)
+          .where("contactLostAt", "is", null)
+          .where("terminalEvidenceAt", "is", null)
+          .executeTakeFirst())
+      )
+        return false;
+      // A refused start keeps its running intent: with its error it reads failed, and reconcile
+      // leaves it until the next Start.
+      const changed = await this.setLastErrorIn(tx, pluginId, generation, result.error ?? null);
+      if (changed && result.tools)
+        await this.replaceTools(tx, pluginPlacement(row), row.descriptor.transportId ?? pluginId, {
+          tools: result.tools,
+          definitions: {},
+        });
+      return changed;
+    });
+  }
+
+  /** Closes a staged generation to its commit. False once the placement stages another, or none. */
+  async fenceStage(pluginId: string, generation: number): Promise<boolean> {
+    const fenced = await this.database
+      .updateTable("pluginServers")
+      .set({ staged: sql`staged || '{"fenced":true}'::jsonb` })
+      .where("pluginId", "=", pluginId)
+      .where(sql<boolean>`(staged->>'generation')::bigint = ${generation}`)
+      .executeTakeFirst();
+    return fenced.numUpdatedRows > 0n;
+  }
+
+  async fenceAttempt(handoff: PluginServerHandoff, intent: "preserve" | "stop"): Promise<boolean> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const row = await lockedPlacement(tx, handoff.resourceId);
+      const attempt = await exactAttempt(tx, handoff).select("id").executeTakeFirst();
+      if (!row || !attempt) return false;
+      if (intent === "preserve") await new PluginServerStore(tx).recordContactLost(attempt.id);
+      if (
+        row.staged?.generation === handoff.generation &&
+        row.staged.computerId === handoff.runnerId
+      ) {
+        await tx
+          .updateTable("pluginServers")
+          .set({ staged: jsonValue({ ...row.staged, fenced: true as const }) })
+          .where("pluginId", "=", handoff.resourceId)
+          .execute();
+        return true;
+      }
+      // Contact loss fences handoff through contactLostAt. Keep the intent's generation
+      // until reconciliation so Disconnect can still withdraw it and find its authority.
+      const generation = Math.max(Number(row.generationFloor), Number(row.generation)) + 1;
+      const changed = await tx
+        .updateTable("pluginServers")
+        .set({
+          ...(intent === "stop"
+            ? {
+                generation,
+                generationFloor: generation,
+                desiredState: "stopped" as const,
+                launchDigest: null,
+              }
+            : {}),
+          launchPending: false,
+        })
+        .where("pluginId", "=", handoff.resourceId)
+        .where("generation", "=", handoff.generation)
+        .where("computerId", "=", handoff.runnerId)
+        .executeTakeFirst();
+      if (!changed.numUpdatedRows) return false;
+      if (intent === "stop" && row.version !== null)
+        await carryPluginServerCatalogue(tx, row, { version: row.version, generation });
+      return true;
+    });
+  }
+
+  async queueDataRemoval(
+    tx: Transaction<DatabaseSchema>,
+    runnerId: RunnerId,
+    dataKey: string,
+  ): Promise<void> {
+    await tx
+      .insertInto("runnerPluginDataRemovals")
+      .values({ runnerId, pluginId: dataKey, createdAt: new Date() })
+      .onConflict((conflict) => conflict.columns(["runnerId", "pluginId"]).doNothing())
+      .execute();
+  }
+
+  async pendingDataRemovals(runnerId?: RunnerId) {
+    let query = this.database
+      .selectFrom("runnerPluginDataRemovals as removal")
+      .select(["removal.runnerId", "removal.pluginId"])
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("pluginServers as placement")
+              .innerJoin("pluginVersions as version", (join) =>
+                join
+                  .onRef("version.pluginId", "=", "placement.pluginId")
+                  .onRef("version.version", "=", "placement.version"),
+              )
+              .select("placement.pluginId")
+              .whereRef("placement.computerId", "=", "removal.runnerId")
+              .where(
+                sql<boolean>`coalesce(version.server->>'dataKey', placement.plugin_id) = removal.plugin_id`,
+              ),
+          ),
+        ),
+      );
+    if (runnerId) query = query.where("removal.runnerId", "=", runnerId);
+    return query.orderBy("removal.pluginId").execute();
+  }
+
+  async confirmDataRemoval(runnerId: RunnerId, pluginId: string): Promise<void> {
+    await this.database
+      .deleteFrom("runnerPluginDataRemovals")
+      .where("runnerId", "=", runnerId)
+      .where("pluginId", "=", pluginId)
+      .execute();
+  }
+
+  async finishStage(
+    pluginId: string,
+    generation: number,
+    result: { readonly confirmed: boolean; readonly error?: string },
+  ): Promise<boolean> {
+    if (!result.confirmed) return false;
+    const updated = await this.database
+      .updateTable("pluginServers")
+      .set({ staged: null, updatedAt: new Date() })
+      .where("pluginId", "=", pluginId)
+      .where(sql<boolean>`(staged->>'generation')::bigint = ${generation}`)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("pluginServerAttempts")
+              .select("id")
+              .where("resourceId", "=", pluginId)
+              .where("generation", "=", generation)
+              .where("backend", "<>", "hosted")
+              .where("terminalEvidenceAt", "is", null),
+          ),
+        ),
+      )
+      .executeTakeFirst();
+    return updated.numUpdatedRows > 0n;
+  }
+
+  async setLastError(pluginId: string, generation: number, error: string | null): Promise<boolean> {
+    return this.setLastErrorIn(this.database, pluginId, generation, error);
+  }
+
+  private async setLastErrorIn(
+    db: Kysely<DatabaseSchema>,
+    pluginId: string,
+    generation: number,
+    error: string | null,
+  ) {
+    const updated = await db
+      .updateTable("pluginServers")
+      .set({ lastError: error, launchPending: false, updatedAt: new Date() })
+      .where("pluginId", "=", pluginId)
+      .where("generation", "=", generation)
+      .executeTakeFirst();
+    return updated.numUpdatedRows > 0n;
+  }
+
+  async attempts(filter: {
+    readonly pluginId?: string;
+    readonly computerId?: RunnerId;
+    readonly generation?: number;
+    readonly connectionId?: string;
+  }): Promise<PluginServerAttempt[]> {
+    let query = this.database
+      .selectFrom("pluginServerAttempts")
+      .selectAll()
+      .where("backend", "<>", "hosted")
+      .where("terminalEvidenceAt", "is", null);
+    if (filter.pluginId !== undefined) query = query.where("resourceId", "=", filter.pluginId);
+    if (filter.computerId !== undefined) query = query.where("runnerId", "=", filter.computerId);
+    if (filter.generation !== undefined) query = query.where("generation", "=", filter.generation);
+    if (filter.connectionId !== undefined)
+      query = query.where("connectionId", "=", filter.connectionId);
+    return query.orderBy("id").execute();
+  }
+
+  async startAuthority(pluginId: string, generation: number) {
+    return this.database
+      .selectFrom("pluginServerAttempts")
+      .select(["connectionId", "threadId", "admittedAccessMode"])
+      .where("resourceId", "=", pluginId)
+      .where("generation", "=", generation)
+      .where("backend", "in", ["http", "mcp"])
+      .executeTakeFirst();
+  }
+
+  async taskStartsAboveMode(threadId: ThreadId, mode: ThreadAccessMode) {
+    const above = ThreadAccessModeSchema.options.filter(
+      (admitted) => !threadAccessModeAtMost(admitted, mode),
+    );
+    if (!above.length) return [];
+    return this.database
+      .selectFrom("pluginServerAttempts")
+      .selectAll()
+      .where("threadId", "=", threadId)
+      .where("admittedAccessMode", "in", above)
+      .where("backend", "in", ["http", "mcp"])
+      .where("terminalEvidenceAt", "is", null)
+      .orderBy("id")
+      .execute();
+  }
+
+  /** The caller admits the command under its connection row lock before staging or starting. */
+  async recordHandoff(
+    tx: Transaction<DatabaseSchema>,
+    handoff: PluginServerHandoff,
+    execution?: Execution | null,
+    attemptId = randomUUID(),
+  ): Promise<string> {
+    const connection = execution?.agentConnection;
+    const actor = execution?.actor === "person" ? undefined : execution;
+    await tx
+      .insertInto("pluginServerAttempts")
+      .values({
+        ...handoff,
+        id: attemptId,
+        connectionId: connection?.agentConnectionId ?? null,
+        admittedGrantRevision: connection?.grantRevision ?? null,
+        admittedAccessMode: actor?.mode ?? null,
+        threadId: actor?.threadId ?? null,
+        createdAt: new Date(),
+      })
+      .execute();
+    return attemptId;
+  }
+
+  async validateHandoff(
+    handoff: PluginServerHandoff,
+    attemptId: string,
+    database = this.database,
+  ): Promise<boolean> {
+    const [attempt, placed] = await Promise.all([
+      exactAttempt(database, handoff)
+        .selectAll()
+        .where("id", "=", attemptId)
+        .where("contactLostAt", "is", null)
+        .executeTakeFirst(),
+      this.#handoffPlacement(handoff, database),
+    ]);
+    return Boolean(attempt && placed && sameTransport(attempt, handoff));
+  }
+
+  async #handoffPlacement(handoff: PluginServerHandoff, database = this.database) {
+    const placement = await placedServers(database)
+      .where("placement.pluginId", "=", handoff.resourceId)
+      .where("plugin.deleting", "=", false)
+      .executeTakeFirst();
+    if (!placement) return;
+    const stage = placement.staged;
+    const descriptor =
+      stage?.generation === handoff.generation &&
+      stage.computerId === handoff.runnerId &&
+      !stage.fenced
+        ? stage.descriptor
+        : Number(placement.generation) === handoff.generation &&
+            placement.computerId === handoff.runnerId &&
+            !placement.retired &&
+            placement.desiredState === "running"
+          ? placement.descriptor
+          : null;
+    if (
+      descriptor &&
+      (descriptor.transportId ?? handoff.resourceId) ===
+        (handoff.transportResourceId ?? handoff.resourceId)
+    )
+      return descriptor;
+    return undefined;
+  }
+
+  async canFetchSnapshot(handoff: PluginServerHandoff, digest: string): Promise<boolean> {
+    const descriptor = await this.#handoffPlacement(handoff);
+    if (!descriptor || serverSnapshotDigest(descriptor) !== digest) return false;
+    return Boolean(
+      await exactAttempt(this.database, handoff)
+        .select("id")
+        .where("contactLostAt", "is", null)
+        .executeTakeFirst(),
+    );
+  }
+
+  async recordContactLost(attemptId: string): Promise<boolean> {
+    const result = await this.database
+      .updateTable("pluginServerAttempts")
+      .set({ contactLostAt: new Date() })
+      .where("id", "=", attemptId)
+      .where("backend", "<>", "hosted")
+      .where("terminalEvidenceAt", "is", null)
+      .where("contactLostAt", "is", null)
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
+  }
+
+  async confirmAttempt(attemptId: string): Promise<boolean> {
+    const result = await this.database
+      .updateTable("pluginServerAttempts")
+      .set({ terminalEvidenceAt: new Date() })
+      .where("id", "=", attemptId)
+      .where("backend", "<>", "hosted")
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
+  }
+
+  async confirmStop(handoff: PluginServerHandoff, exact = false): Promise<void> {
+    await confirmPluginServerStop(this.database, handoff, exact);
+  }
+
+  async readSecrets(
+    ownerId: UserId,
+    pluginId: string,
+    computerId: RunnerId,
+    transportId: string,
+  ): Promise<Buffer | null> {
+    const row = await this.database
+      .selectFrom("pluginServerSecrets as secret")
+      .innerJoin("plugins as plugin", "plugin.id", "secret.pluginId")
+      .select("secret.encryptedPayload")
+      .where("plugin.ownerId", "=", ownerId)
+      .where("plugin.deleting", "=", false)
+      .where("secret.pluginId", "=", pluginId)
+      .where("secret.computerId", "=", computerId)
+      .where("secret.sealedRecordId", "=", transportId)
+      .executeTakeFirst();
+    return row?.encryptedPayload ?? null;
+  }
+
+  async writeSecrets(input: {
+    readonly ownerId: UserId;
+    readonly pluginId: string;
+    readonly computerId: RunnerId;
+    readonly transportId: string;
+    readonly generation: number;
+    readonly admit?: PluginAdmission;
+    readonly update: (current: Buffer | null) => Promise<Buffer | null>;
+  }): Promise<void> {
+    await commitPersonalMutation(this.database, async (tx) => {
+      await input.admit?.(tx);
+      await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
+      const placement = await lockedPlacement(tx, input.pluginId);
+      const stage = placement?.staged;
+      if (!(
+        stage?.generation === input.generation &&
+        stage.computerId === input.computerId &&
+        (stage.descriptor.transportId ?? input.pluginId) === input.transportId
+      )) {
+        const active = await placedServers(tx)
+          .where("placement.pluginId", "=", input.pluginId)
+          .executeTakeFirst();
+        if (
+          !active?.descriptor ||
+          active.retired ||
+          Number(active.generation) !== input.generation ||
+          active.computerId !== input.computerId ||
+          (active.descriptor.transportId ?? input.pluginId) !== input.transportId
+        )
+          throw placementConflict();
+      }
+      const isRecord = {
+        pluginId: input.pluginId,
+        computerId: input.computerId,
+        sealedRecordId: input.transportId,
+      };
+      const current = await tx
+        .selectFrom("pluginServerSecrets")
+        .select("encryptedPayload")
+        .where((eb) => eb.and(isRecord))
+        .executeTakeFirst();
+      const next = await input.update(current?.encryptedPayload ?? null);
+      if (next === null) {
+        if (current)
+          await tx
+            .deleteFrom("pluginServerSecrets")
+            .where((eb) => eb.and(isRecord))
+            .execute();
+        return;
+      }
+      const value = { encryptedPayload: next, updatedAt: new Date() };
+      await tx
+        .insertInto("pluginServerSecrets")
+        .values({ ...isRecord, ...value })
+        .onConflict((conflict) =>
+          conflict.columns(["pluginId", "computerId", "sealedRecordId"]).doUpdateSet(value),
+        )
+        .execute();
+    });
+  }
+
+  #visibleTools() {
+    return this.database
+      .selectFrom("pluginServers as placement")
+      .innerJoin("plugins as plugin", "plugin.id", "placement.pluginId")
+      .where("plugin.deleting", "=", false)
+      .where("placement.retired", "=", false)
+      .whereRef("placement.version", "=", "plugin.activeVersion");
+  }
+
+  async tools(ownerId: UserId, pluginId?: string): Promise<PluginServerTool[]> {
+    let query = this.#visibleTools()
+      .innerJoin("pluginServerTools as tool", (join) =>
+        join
+          .onRef("tool.pluginId", "=", "placement.pluginId")
+          .onRef("tool.version", "=", "placement.version")
+          .onRef("tool.generation", "=", "placement.generation"),
+      )
+      .selectAll("tool")
+      .where("plugin.ownerId", "=", ownerId)
+      .where("tool.status", "=", "active");
+    if (pluginId !== undefined) query = query.where("placement.pluginId", "=", pluginId);
+    return (await query.orderBy("tool.pluginId").orderBy("tool.name").execute()).map((row) => ({
+      ...row,
+      generation: Number(row.generation),
+    }));
+  }
+
+  async toolDefinitions(ownerId: UserId, pluginId: string, version: number, generation: number) {
+    const row = await this.#visibleTools()
+      .innerJoin("pluginServerToolDefinitions as document", (join) =>
+        join
+          .onRef("document.pluginId", "=", "placement.pluginId")
+          .onRef("document.version", "=", "placement.version")
+          .onRef("document.generation", "=", "placement.generation"),
+      )
+      .select("document.definitions")
+      .where("plugin.ownerId", "=", ownerId)
+      .where("placement.pluginId", "=", pluginId)
+      .where("placement.version", "=", version)
+      .where("placement.generation", "=", generation)
+      .executeTakeFirst();
+    return row?.definitions ?? null;
+  }
+
+  async replaceTools(
+    tx: Transaction<DatabaseSchema>,
+    placement: PluginPlacement,
+    transportId: string,
+    catalog: IntegrationToolCatalog,
+  ): Promise<void> {
+    const current = await lockedPlacement(tx, placement.pluginId);
+    if (
+      !current ||
+      current.retired ||
+      current.version === null ||
+      current.version !== placement.version ||
+      Number(current.generation) !== Number(placement.generation) ||
+      current.computerId !== placement.computerId
+    )
+      throw placementConflict();
+    await replaceRunnerPluginTools(tx, {
+      pluginId: current.pluginId,
+      version: current.version,
+      generation: Number(current.generation),
+      serverId: transportId,
+      catalog,
+      now: new Date(),
+    });
+  }
+}
+
+export type PluginServerTool = Selectable<DatabaseSchema["pluginServerTools"]>;
+
+async function replaceRunnerPluginTools(
+  transaction: Transaction<DatabaseSchema>,
+  input: {
+    pluginId: string;
+    version: number;
+    generation: number;
+    serverId: string;
+    catalog: IntegrationToolCatalog;
+    now: Date;
+  },
+) {
+  const material = await prepareToolCatalog(transaction, input.catalog, input.serverId, null);
+  const existing = await transaction
+    .selectFrom("pluginServerTools")
+    .select(["id", "name", "target"])
+    .where("pluginId", "=", input.pluginId)
+    .orderBy("id", "asc")
+    .forNoKeyUpdate()
+    .execute();
+  const byIdentity = new Map(
+    existing.map((tool) => [toolIdentity({ ...tool, connectionId: null }), tool.id]),
+  );
+  await transaction
+    .updateTable("pluginServerTools")
+    .set({ status: "disabled", updatedAt: input.now })
+    .where("pluginId", "=", input.pluginId)
+    .where("status", "=", "active")
+    .execute();
+  for (const tool of material.tools) {
+    const values = {
+      pluginId: input.pluginId,
+      version: input.version,
+      generation: input.generation,
+      name: tool.name,
+      title: tool.title,
+      description: tool.description,
+      inputSchema: jsonValue(tool.inputSchema),
+      outputSchema: tool.outputSchema && jsonValue(tool.outputSchema),
+      annotations: jsonValue(tool.annotations),
+      schemaDigest: tool.schemaDigest,
+      definitionNames: [...tool.definitionNames],
+      target: tool.target ? jsonValue(tool.target) : null,
+      status: tool.status,
+      updatedAt: input.now,
+    };
+    const id = byIdentity.get(toolIdentity(tool));
+    if (id) {
+      await transaction.updateTable("pluginServerTools").set(values).where("id", "=", id).execute();
+    } else {
+      await transaction
+        .insertInto("pluginServerTools")
+        .values({ ...values, id: tool.id, createdAt: input.now })
+        .execute();
+    }
+  }
+  await transaction
+    .insertInto("pluginServerToolDefinitions")
+    .values({
+      pluginId: input.pluginId,
+      version: input.version,
+      generation: input.generation,
+      definitions: jsonValue(material.definitions),
+      updatedAt: input.now,
+    })
+    .onConflict((conflict) =>
+      conflict
+        .columns(["pluginId", "version", "generation"])
+        .doUpdateSet({ definitions: jsonValue(material.definitions), updatedAt: input.now }),
+    )
+    .execute();
+}

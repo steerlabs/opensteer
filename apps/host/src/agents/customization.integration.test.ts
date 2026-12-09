@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ModelSelectionSchema, ThreadIdSchema, UiThemeIdSchema } from "@opensteer/core";
+import { ModelSelectionSchema, ThreadIdSchema } from "@opensteer/core";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
 import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
@@ -38,7 +38,7 @@ interface CapturedEntry {
   };
 }
 
-integration("End-to-end customization vertical stack (themes, task naming, thread folders)", () => {
+integration("End-to-end customization vertical stack (task naming and thread folders)", () => {
   let stack: VerticalStack | undefined;
   let client: HttpHostClient | undefined;
   const scratches: string[] = [];
@@ -54,7 +54,7 @@ integration("End-to-end customization vertical stack (themes, task naming, threa
     }
   }, 60_000);
 
-  it("syncs themes live via filesystem watch and ui.theme.set, injects taskTitleInstructions, and runs tasks in optional folders with AGENTS.md", async () => {
+  it("watches settings.json, injects taskTitleInstructions, and runs tasks in optional folders with AGENTS.md", async () => {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-customize-"));
     scratches.push(scratch);
     const codexHome = join(scratch, "codex-home");
@@ -118,106 +118,32 @@ integration("End-to-end customization vertical stack (themes, task naming, threa
         }) as unknown as WebSocketClient,
     });
     await client.load();
-    // Reading uiTheme triggers automatic "settings" resource watching, identical to UiThemeController.
-    expect(client.getSnapshot().uiTheme?.active ?? null).toBeNull();
-
-    // 1. Write Agent home AGENTS.md, a subfolder AGENTS.md, a theme file, and settings.json.
     const homePath = await realpath(active.agentHome.path);
-    const themesDir = join(homePath, "themes");
     const taxesDir = join(homePath, "taxes-2026");
-    await mkdir(themesDir, { recursive: true });
     await mkdir(taxesDir, { recursive: true });
     await writeFile(join(homePath, "AGENTS.md"), "Standing home rule: be concise.\n");
     await writeFile(join(taxesDir, "AGENTS.md"), "Taxes 2026 rule: track receipts in CSV.\n");
     await writeFile(
-      join(themesDir, "rose-pink.json"),
-      JSON.stringify({
-        name: "Rose Pink",
-        appearance: "light",
-        canvas: "#fff0f6",
-        accent: "#e64980",
-        css: '[data-slot="sidebar"] { border-color: #f8bbd0; }',
-      }),
-    );
-    await writeFile(
       join(homePath, "settings.json.tmp"),
       JSON.stringify({
-        theme: "rose-pink",
         taskTitleInstructions: "Keep titles under 4 words in lowercase.",
       }),
     );
     await rename(join(homePath, "settings.json.tmp"), join(homePath, "settings.json"));
 
-    // Live sync: HttpHostClient receives the new theme automatically without reloading.
-    // Raw CSS starts unapproved until the person explicitly enables it for this revision.
-    await vi.waitFor(() => {
-      const uiTheme = client!.getSnapshot().uiTheme;
-      expect(uiTheme?.active).toMatchObject({
-        id: "rose-pink",
-        name: "Rose Pink",
-        appearance: "light",
-        canvas: "#fff0f6",
-        accent: "#e64980",
-        css: '[data-slot="sidebar"] { border-color: #f8bbd0; }',
+    await vi.waitFor(async () => {
+      const settings = await active.host.store.database
+        .selectFrom("agentHomeSettings")
+        .select(["fileStatus", "settings"])
+        .where("computerId", "=", active.agentHome.computerId)
+        .executeTakeFirst();
+      expect(settings).toEqual({
+        fileStatus: "valid",
+        settings: { taskTitleInstructions: "Keep titles under 4 words in lowercase." },
       });
-      expect(uiTheme?.approvedCssRevision).toBeUndefined();
-      expect(uiTheme?.available).toEqual([
-        { id: "rose-pink", name: "Rose Pink", appearance: "light", hasCss: true },
-      ]);
     }, waitOptions);
 
-    // Person enables custom CSS for this exact revision via Settings RPC.
-    const rev1 = client.getSnapshot().uiTheme!.active!.revision;
-    await client.setUiTheme!(UiThemeIdSchema.parse("rose-pink"), { approveCssRevision: rev1 });
-    await vi.waitFor(() => {
-      expect(client!.getSnapshot().uiTheme?.approvedCssRevision).toBe(rev1);
-    }, waitOptions);
-
-    // Reject approving a mismatched/stale revision.
-    await expect(
-      client.setUiTheme!(UiThemeIdSchema.parse("rose-pink"), { approveCssRevision: "stale-rev" }),
-    ).rejects.toThrow(/changed on disk/iu);
-
-    // Live edit to themes/rose-pink.json propagates automatically and advances revision so old CSS approval no longer matches.
-    await writeFile(
-      join(themesDir, "rose-pink.json.tmp"),
-      JSON.stringify({
-        name: "Deep Rose",
-        appearance: "light",
-        canvas: "#ffe4f0",
-        accent: "#d6336c",
-        css: '[data-slot="sidebar"] { border-color: #d6336c; }',
-      }),
-    );
-    await rename(join(themesDir, "rose-pink.json.tmp"), join(themesDir, "rose-pink.json"));
-    await vi.waitFor(() => {
-      const activeTheme = client!.getSnapshot().uiTheme?.active;
-      expect(activeTheme).toMatchObject({
-        id: "rose-pink",
-        name: "Deep Rose",
-        canvas: "#ffe4f0",
-        accent: "#d6336c",
-      });
-      expect(activeTheme?.revision).not.toBe(rev1);
-    }, waitOptions);
-
-    // 2. Settings "Reset to default" (ui.theme.set -> null) preserves taskTitleInstructions, clears theme and clears CSS approval.
-    await client.setUiTheme!(null);
-    await vi.waitFor(() => {
-      expect(client!.getSnapshot().uiTheme?.active).toBeNull();
-      expect(client!.getSnapshot().uiTheme?.approvedCssRevision).toBeUndefined();
-    }, waitOptions);
-    expect(JSON.parse(await readFile(join(homePath, "settings.json"), "utf8"))).toEqual({
-      taskTitleInstructions: "Keep titles under 4 words in lowercase.",
-    });
-
-    // Re-enabling the theme via Settings RPC (ui.theme.set -> "rose-pink") activates it live again.
-    await client.setUiTheme!(UiThemeIdSchema.parse("rose-pink"));
-    await vi.waitFor(() => {
-      expect(client!.getSnapshot().uiTheme?.active?.id).toBe("rose-pink");
-    }, waitOptions);
-
-    // 3. Create a task in folder "taxes-2026" and send a message; verify cwd, combined AGENTS.md, and naming instructions.
+    // Create a task in folder "taxes-2026" and send a message; verify cwd, combined AGENTS.md, and naming instructions.
     const folderThread = await client.createThread({
       accessMode: "full-access",
       environmentId: active.environmentId,

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AgentConnectionIdentityAtConsentViewSchema } from "@opensteer/control-plane-protocol";
 import {
   AgentGrantViewSchema,
+  AppIdSchema,
   AgentOperationEndingSchema,
   RunIdSchema,
   ThreadAccessModeSchema,
@@ -191,8 +192,15 @@ export const AgentConnectionSchema = z.object({
   verificationWithdrawnAt: z.iso.datetime({ offset: true }).optional(),
   identity: AgentConnectionIdentityPresentationSchema.optional(),
 
-  /** How this connected agent authenticates over MCP; absent for messaging chats. */
+  /** How this connected agent authenticates over MCP. */
   credential: AgentConnectionCredentialSchema.optional(),
+  plugin: z
+    .object({
+      pluginId: AppIdSchema,
+      version: z.number().int().positive(),
+      parentConnectionId: AgentConnectionIdSchema.nullable(),
+    })
+    .optional(),
   /**
    * Present when this connection is a messaging bridge: reached through a chat, not over MCP.
    * A bridge covers direct messages (`conversationId` null) or one named channel or group.

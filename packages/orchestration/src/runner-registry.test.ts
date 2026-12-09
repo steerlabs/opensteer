@@ -12,6 +12,8 @@ import {
   CorrelationIdSchema,
   HarnessInstanceCatalogSchema,
   RunnerCommandSchema,
+  pluginServersCapability,
+  pluginServersUpdateReason,
   runnerPowerStateCapability,
   pluginSyncCapability,
   runWorkingCapability,
@@ -4676,6 +4678,58 @@ describe("Agent home files and output image hooks", () => {
       );
       registry.disconnect(peer2);
       await expect(disconnected).rejects.toThrow(/disconnected/i);
+    } finally {
+      await registry.close();
+    }
+  });
+
+  it("separates permanent phone refusal from the 0.1.808 withoutPluginServers flag in appConnection", async () => {
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: vi.fn(async () => undefined),
+        onEvent: vi.fn(commitThrough),
+      },
+    });
+    try {
+      const phoneId = createId("runner");
+      const oldMacId = createId("runner");
+      const currentMacId = createId("runner");
+      await registerAttached(
+        registry,
+        {
+          ...hello(phoneId, createId("environment"), "boot-phone"),
+          capabilities: [],
+          modules: { integrations: { platform: "ios", protocolVersion: 4 } },
+        },
+        new MemoryRunnerPeer("phone"),
+      );
+      await registerAttached(
+        registry,
+        {
+          ...hello(oldMacId, createId("environment"), "boot-old"),
+          capabilities: [],
+          modules: { integrations: { platform: "darwin", protocolVersion: 4 } },
+        },
+        new MemoryRunnerPeer("old-mac"),
+      );
+      await registerAttached(
+        registry,
+        {
+          ...hello(currentMacId, createId("environment"), "boot-cur"),
+          capabilities: [pluginServersCapability],
+          modules: { integrations: { platform: "darwin", protocolVersion: 4 } },
+        },
+        new MemoryRunnerPeer("cur-mac"),
+      );
+      const phoneConn = registry.appConnection(phoneId);
+      expect(phoneConn?.phone).toBe(true);
+      expect(phoneConn?.withoutPluginServers).toBeUndefined();
+      const oldConn = registry.appConnection(oldMacId);
+      expect(oldConn?.phone).toBeUndefined();
+      expect(oldConn?.withoutPluginServers).toBe(pluginServersUpdateReason);
+      const curConn = registry.appConnection(currentMacId);
+      expect(curConn?.phone).toBeUndefined();
+      expect(curConn?.withoutPluginServers).toBeUndefined();
     } finally {
       await registry.close();
     }

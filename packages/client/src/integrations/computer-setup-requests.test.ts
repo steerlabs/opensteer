@@ -6,8 +6,8 @@ import { computerSetupRequests } from "./computer-setup-requests.js";
 
 it("shares revisions, refreshes open views on reconnect, retries failures and invalidates answers", async () => {
   const approval = {
-    id: "csr_server",
-    kind: "server",
+    id: "csr_app",
+    kind: "app",
     threadId: "thr_a",
   } as ComputerAppSetupSummary;
   let snapshot = {

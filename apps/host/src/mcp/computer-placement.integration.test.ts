@@ -1,13 +1,22 @@
 import {
   createId,
+  AppIdSchema,
   DeviceIdSchema,
   HarnessIdSchema,
   ThreadIdSchema,
   type AgentGrant,
   type HarnessInstanceId,
   type RunnerId,
+  type ThreadAccessMode,
 } from "@opensteer/core";
-import { AgentConnectionStore, OpensteerStore, personalComputerGrant } from "@opensteer/database";
+import {
+  admitCommand,
+  admitServerPlacement,
+  AgentConnectionStore,
+  commandHolds,
+  OpensteerStore,
+  personalComputerGrant,
+} from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import {
@@ -43,6 +52,7 @@ import {
 } from "./connection-caller.test-support.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { seedDeviceApproval } from "./device-approvals.test-support.js";
+import { seedServerPlugin } from "../plugins/plugin-publish.test-support.js";
 import { AdministrationToolHandlers } from "./handlers/administration.js";
 import { CommandTools } from "./handlers/commands.js";
 import { ProductToolHandlers } from "./handlers/product.js";
@@ -149,6 +159,250 @@ async function seedComputer(
 }
 
 describeStore("computerId placement and live facts", (it) => {
+  it("requires shell authority for server placement, including the Home exception", async ({
+    storeFixture,
+  }) => {
+    const home = await storeFixture.startRunFixture("server-placement");
+    const { store, database } = storeFixture;
+    const laptop = await seedComputer(store, { name: "Server laptop", ownerId: home.userId });
+    const homeDevice = await store.requireSelfDeviceId(home.runnerId);
+    const admit = (runnerId: RunnerId, grant: AgentGrant, mode: ThreadAccessMode = "full-access") =>
+      admitServerPlacement(
+        database,
+        {
+          actor: "agent",
+          ownerUserId: home.userId,
+          mode,
+          agentConnection: {
+            agentConnectionId: "server-placement",
+            grant,
+            grantRevision: 1,
+            consentVersion: 1,
+            accessMode: mode,
+          },
+        },
+        runnerId,
+      );
+    const devices: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [homeDevice, laptop.deviceId].map((deviceId) => ({ kind: "device", deviceId })),
+    };
+    expect(await admit(laptop.runnerId, devices)).toEqual({ answer: "now" });
+    expect(await admit(laptop.runnerId, devices, "approval-required")).toEqual({
+      answer: "ask",
+      reason: "mode",
+    });
+    expect(await admit(home.runnerId, devices)).toEqual({ answer: "not_found" });
+    expect(await admit(home.runnerId, { scope: "everything" })).toEqual({ answer: "now" });
+    expect(await admit(laptop.runnerId, { scope: "selected", tasks: true, resources: [] })).toEqual(
+      {
+        answer: "not_found",
+      },
+    );
+  });
+
+  it("refuses server placement when Let agents use, Run tasks, or Screen & apps is off on the target device", async ({
+    storeFixture,
+  }) => {
+    const home = await storeFixture.startRunFixture("server-placement-switches");
+    const { store, database } = storeFixture;
+    const laptop = await seedComputer(store, { name: "Switch laptop", ownerId: home.userId });
+    const execution = {
+      actor: "agent" as const,
+      ownerUserId: home.userId,
+      mode: "full-access" as const,
+      agentConnection: {
+        agentConnectionId: "server-placement-switches",
+        grant: { scope: "everything" as const },
+        grantRevision: 1,
+        consentVersion: 2,
+        accessMode: "full-access" as const,
+      },
+    };
+    const setPolicy = (overrides: Record<string, unknown>) =>
+      database
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, ...overrides })}::jsonb`,
+        })
+        .where("id", "=", laptop.deviceId)
+        .execute();
+
+    expect(await admitServerPlacement(database, execution, laptop.runnerId)).toEqual({
+      answer: "now",
+    });
+    for (const [label, overrides] of [
+      ["Let agents use", { use: false }],
+      ["Run tasks", { agents: false }],
+      ["Screen & apps", { apps: false }],
+    ] as const) {
+      await setPolicy(overrides);
+      expect(
+        await admitServerPlacement(database, execution, laptop.runnerId),
+        `${label} off refuses server placement`,
+      ).toEqual({ answer: "not_found" });
+      // Stopping an existing server stays reachable even while placement switches are off.
+      expect(
+        await admitServerPlacement(database, execution, laptop.runnerId, { purpose: "stop" }),
+        `${label} off still allows stop`,
+      ).toEqual({ answer: "now" });
+    }
+  });
+
+  it("requires current plugin reach and source Files authority before proposing publication or placement", async ({
+    storeFixture,
+  }) => {
+    const home = await storeFixture.startRunFixture("plugin-source-authority");
+    const { store, database } = storeFixture;
+    const remote = await seedComputer(store, { name: "Build computer", ownerId: home.userId });
+    await database
+      .updateTable("devices")
+      .set({
+        accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, reach: "owner" })}::jsonb`,
+      })
+      .where("id", "=", remote.deviceId)
+      .execute();
+    const reserved = {
+      appId: await seedServerPlugin(database, {
+        ownerId: home.userId,
+        runnerId: home.runnerId,
+        name: "Source app",
+        descriptor: { kind: "start", spec: { folder: home.agentHome, command: "serve" } },
+      }),
+    };
+    const ownDevice: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId: remote.deviceId }],
+    };
+    const devicesAndPlugin: AgentGrant = {
+      ...ownDevice,
+      resources: [
+        ...ownDevice.resources,
+        {
+          kind: "plugin",
+          target: { kind: "installed", pluginId: reserved.appId },
+          access: "read-write",
+        },
+      ],
+    };
+    const connect = async (grant: AgentGrant) => {
+      const created = await new AgentConnectionStore(database).create({
+        accessMode: "full-access",
+        clientName: "Publisher",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant,
+        label: "Publisher",
+        resource: "https://host.test/mcp",
+        userId: home.userId,
+      });
+      await new AgentConnectionStore(database).connect(created.id, { accessHash: randomUUID() });
+      return { kind: "connection" as const, agentConnectionId: created.id };
+    };
+    const deviceOnly = await connect(ownDevice);
+    const installed = await connect(devicesAndPlugin);
+    const everything = await connect({ scope: "everything" });
+    const publish = {
+      type: "plugins.publish" as const,
+      idempotencyKey: "publish",
+      pluginId: reserved.appId,
+      name: "Replacement",
+      parts: {
+        server: {
+          kind: "start" as const,
+          sourceOnTarget: true as const,
+          source: "/tmp/project",
+          start: "serve",
+          targetDeviceId: remote.deviceId,
+          page: true,
+        },
+      },
+    };
+    const decision = (
+      subject: Parameters<typeof admitCommand>[1]["subject"],
+      command: Parameters<typeof admitCommand>[1]["command"],
+    ) => admitCommand(database, { ownerUserId: home.userId, subject, command });
+    const missing = AppIdSchema.parse(`app_${randomUUID()}`);
+    expect((await decision(deviceOnly, publish)).answer).toBe("not_found");
+    expect((await decision(deviceOnly, { ...publish, pluginId: missing })).answer).toBe(
+      "not_found",
+    );
+    expect((await decision(installed, publish)).answer).toBe("ask");
+    const byName = (name: string) => ({
+      type: "plugins.publish" as const,
+      idempotencyKey: name,
+      name,
+      parts: {
+        server: {
+          kind: "attach" as const,
+          url: "http://127.0.0.1:4100/mcp",
+          targetDeviceId: remote.deviceId,
+        },
+      },
+    });
+    // A publish that names no plugin makes a new one, whatever it is called: the name of a
+    // plugin this caller cannot see reads exactly as a name nobody has used.
+    expect((await decision(deviceOnly, byName("Source app"))).answer).toBe("now");
+    expect((await decision(deviceOnly, byName("new-package"))).answer).toBe("now");
+    // Nothing holds a server's name unique: publishing under the hidden plugin's name commits a
+    // second plugin with its own ID, so the hidden one cannot be told apart from none.
+    const namesake = await seedServerPlugin(database, {
+      ownerId: home.userId,
+      runnerId: remote.runnerId,
+      name: "Source app",
+      descriptor: {
+        kind: "attach",
+        launch: { type: "streamable-http", url: "http://127.0.0.1:4100/mcp", headers: {} },
+      },
+    });
+    expect(namesake).not.toBe(reserved.appId);
+    expect(
+      (
+        await database
+          .selectFrom("plugins")
+          .select("id")
+          .where("ownerId", "=", home.userId)
+          .where("name", "=", "Source app")
+          .where("activeVersion", "is not", null)
+          .execute()
+      )
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([namesake, reserved.appId].sort());
+    const pages = { ...publish, parts: { pages: { path: "index.html", bundle: false } } };
+    expect((await decision(everything, { ...pages, pluginId: missing })).answer).toBe("not_found");
+    expect((await decision(everything, pages)).answer).toBe("ask");
+    const place = {
+      type: "plugins.server.place" as const,
+      idempotencyKey: "place",
+      pluginId: reserved.appId,
+      version: 1,
+      targetDeviceId: remote.deviceId,
+    };
+    expect((await decision(installed, place)).answer).toBe("not_found");
+    const homeDevice = await store.requireSelfDeviceId(home.runnerId);
+    await database
+      .updateTable("devices")
+      .set({
+        accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, reach: "nobody" })}::jsonb`,
+      })
+      .where("id", "=", homeDevice)
+      .execute();
+    expect((await decision(everything, place)).answer).toBe("not_found");
+    expect((await decision(everything, pages)).answer).toBe("not_found");
+    expect(
+      (await decision({ kind: "binding", bindingId: `run:${home.runId}` }, pages)).answer,
+    ).toBe("not_found");
+    expect(
+      commandHolds("plugins.server.stop", {
+        scope: "selected",
+        grant: ownDevice,
+        mode: "full-access",
+      }),
+    ).toBe(true);
+  });
+
   it("delegates and creates tasks on a named computerId, defaults to caller's computer, and refuses foreign accounts", async ({
     storeFixture,
   }) => {
@@ -394,15 +648,36 @@ describeStore("computerId placement and live facts", (it) => {
       runnerId: laptop.runnerId,
     };
     const caller = await runClient(url, "laptop-run");
-    // The person narrows the grant: the laptop is no longer held. It is also offline now and the
-    // other computer's account cannot run there; neither is said before the answer that the
-    // computer is not available.
+    // The person narrows the grant: the laptop is no longer held. The Run admitted before the
+    // narrowing loses its authority immediately (below the narrowed revision floor), so MCP
+    // refuses it at authentication; a live Run admitted on Home after the narrowing still runs
+    // for the same connection, while the laptop is offline and unheld and the other computer's
+    // account cannot run there — neither is said before the answer that the computer is not
+    // available.
     await new AgentConnectionStore(store.database).update(f.userId, {
       connectionId: agent.id,
       expectedRevision: 1,
       grant: { scope: "selected", tasks: true, resources: [] },
     });
+    const onHome = taskId(
+      await agent.client.callTool({
+        name: "opensteer_task_create",
+        arguments: { message: "Work on Home after narrowing" },
+      }),
+    );
+    const homeRun = await startPersonalQueuedRunFixture(
+      store,
+      (await queuedRun(storeFixture, onHome)).id,
+    );
+    runScopes["home-run"] = fixtureRunScope({ ...f, ...homeRun, threadId: onHome });
+    const homeCaller = await runClient(url, "home-run");
     connected = false;
+    await expect(
+      caller.callTool({
+        name: "opensteer_task_delegate",
+        arguments: { message: "Again on this computer" },
+      }),
+    ).rejects.toThrow("Agent tools authorization is invalid or expired");
     // Its task there is still its own to read: what is refused below is work on that computer.
     const read = await agent.client.callTool({
       name: "opensteer_task_read",
@@ -411,25 +686,29 @@ describeStore("computerId placement and live facts", (it) => {
     expect(read.isError, JSON.stringify(read.content)).not.toBe(true);
     const unknown = DeviceIdSchema.parse(createId("device"));
     const refusals = {
-      // A Run onto its own computer, by default.
-      "run default": await caller.callTool({
+      // A Run delegating to its lineage's existing task on the unheld computer (no computerId).
+      "run existing task": await homeCaller.callTool({
         name: "opensteer_task_delegate",
-        arguments: { message: "Again on this computer" },
+        arguments: { message: "Again on that laptop task", taskId: onLaptop },
       }),
-      // A Run naming an account, before the account is checked.
-      "run account": await caller.callTool({
+      // A Run naming the unheld computer and an account, before the account is checked.
+      "run account": await homeCaller.callTool({
         name: "opensteer_task_delegate",
-        arguments: { aiAccountId: other.harnessInstanceId, message: "With another account" },
+        arguments: {
+          aiAccountId: other.harnessInstanceId,
+          computerId: laptop.deviceId,
+          message: "With another account",
+        },
       }),
       // A Run naming the computer.
-      "run named": await caller.callTool({
+      "run named": await homeCaller.callTool({
         name: "opensteer_task_delegate",
         arguments: { computerId: laptop.deviceId, message: "Named laptop" },
       }),
-      // A Run's standalone task.
-      "run standalone": await caller.callTool({
+      // A Run's standalone task naming the computer.
+      "run standalone": await homeCaller.callTool({
         name: "opensteer_task_create",
-        arguments: { message: "Standalone here" },
+        arguments: { computerId: laptop.deviceId, message: "Standalone here" },
       }),
       // The connection, sending more work to its task there (the door's own computer term).
       "connection send": await agent.client.callTool({
@@ -443,7 +722,7 @@ describeStore("computerId placement and live facts", (it) => {
       }),
     };
     // Each reads exactly as a computer that does not exist reads to that caller.
-    const runUnknown = await caller.callTool({
+    const runUnknown = await homeCaller.callTool({
       name: "opensteer_task_delegate",
       arguments: { computerId: unknown, message: "Nowhere" },
     });

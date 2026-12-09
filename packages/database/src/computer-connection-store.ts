@@ -429,6 +429,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       .selectAll("computerAppSetupRequests")
       .where("computerAppSetupRequests.ownerUserId", "=", ownerUserId)
       .where("computerAppSetupRequests.expiresAt", ">", new Date())
+      .where("computerAppSetupRequests.withdrawnAt", "is", null)
       .where("devices.removedAt", "is", null)
       .orderBy("computerAppSetupRequests.createdAt", "asc")
       .limit(1_000)
@@ -457,7 +458,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       .$if(input.deviceId !== undefined, (query) => query.where("runnerId", "=", input.deviceId!))
       .where("expiresAt", ">", new Date())
       .executeTakeFirst();
-    return row ? computerAppSetupRequestFromRow(row) : null;
+    return row && !row.withdrawnAt ? computerAppSetupRequestFromRow(row) : null;
   }
 
   async requestDeviceComputerAppSetup(
@@ -606,6 +607,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       .select("runnerId as deviceId")
       .distinct()
       .where("expiresAt", "<=", now)
+      .where("withdrawnAt", "is", null)
       .orderBy("runnerId", "asc")
       .execute();
     const grants: IntegrationGrant[] = [];
@@ -619,7 +621,8 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           .selectFrom("computerAppSetupRequests")
           .select("id")
           .where("runnerId", "=", deviceId)
-          .where("expiresAt", "<=", now);
+          .where("expiresAt", "<=", now)
+          .where("withdrawnAt", "is", null);
         await lockComputerApprovalRequestThreads(transaction, due);
         const rows = await due
           .orderBy("id")

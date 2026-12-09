@@ -7,6 +7,7 @@ import {
 import { readComputerFacts } from "../../../web/src/desktop/computer-facts.js";
 import type { DeploymentAccessDeployment } from "@opensteer/protocol/desktop";
 import {
+  desktopHomeUiOrigin,
   desktopHostRequestIdHeader,
   desktopHostTransportErrorHeader,
   type DesktopHostWebSocketEvent,
@@ -574,6 +575,75 @@ describe("DesktopHostTransport", () => {
       const returned = await away.finish();
       expect(returned.headers.get(desktopHostTransportErrorHeader)).toBe("deployment-changed");
       expect(request).not.toHaveBeenCalled();
+    } finally {
+      transport.dispose();
+    }
+  });
+
+  it("enrolls this computer only for Opensteer's own UI, and sends a Home UI's other commands as they are", async () => {
+    const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
+    const id = selected.authority.document.deploymentId;
+    const request = vi.fn(async () => Response.json({ ok: true, data: {} }));
+    const prepared = vi.fn();
+    const withPreparedEnrollment = async <T>(
+      deploymentId: DeploymentId,
+      _command: unknown,
+      operation: () => Promise<T>,
+    ): Promise<T> => {
+      prepared(deploymentId);
+      return operation();
+    };
+    const observeCommand = vi.fn(async () => undefined);
+    const transport = desktopHostTransport({
+      catalog: catalogStore([selected], id),
+      network: { openWebSocket: () => socket(), request },
+      withPreparedEnrollment,
+      observeCommand,
+    });
+    const dispatch = (initiatorOrigin: string, command: Record<string, unknown>) =>
+      transport.forward(
+        id,
+        "/v1/rpc/commands.dispatch",
+        Object.assign(
+          new Request(`${initiatorOrigin}/host/${id}/v1/rpc/commands.dispatch`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              [desktopHostRequestIdHeader]: globalThis.crypto.randomUUID(),
+            },
+            body: JSON.stringify(command),
+          }),
+          { initiatorOrigin },
+        ),
+      );
+    const enroll = {
+      type: "runner.enrollment.createLocal",
+      allowedModules: ["shell"],
+      name: "Mac",
+      idempotencyKey: "enroll-this-mac",
+    };
+    try {
+      const homeUi = desktopHomeUiOrigin(id);
+      const refused = await dispatch(homeUi, enroll);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({
+        ok: false,
+        error: { code: "forbidden", message: expect.stringContaining("system-ui-required") },
+      });
+      expect(prepared).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+
+      const ordinary = await dispatch(homeUi, {
+        type: "thread.archive",
+        threadId: "thr_1",
+        idempotencyKey: "archive",
+      });
+      expect(ordinary.status).toBe(200);
+      expect(request).toHaveBeenCalledOnce();
+      expect(prepared).not.toHaveBeenCalled();
+
+      expect((await dispatch("app://opensteer", enroll)).status).toBe(200);
+      expect(prepared).toHaveBeenCalledExactlyOnceWith(id);
     } finally {
       transport.dispose();
     }
@@ -2902,7 +2972,7 @@ it("streams an app POST and SSE through the selected route without credentials o
     },
   });
   const response = await transport.streamApp({
-    path: `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`,
+    path: `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`,
     method: "POST",
     body,
     headers: { "content-type": "application/json" },
@@ -2947,7 +3017,7 @@ it("does not replay a streamed app POST on 401 and fences an open response when 
     sessions: { recoverUnauthorized } as unknown as HostSessionRecovery,
     network: { openWebSocket: () => socket(), request: networkRequest },
   });
-  const path = `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`;
+  const path = `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`;
   const denied = await transport.streamApp({
     path,
     method: "POST",
@@ -3002,7 +3072,7 @@ it("keeps idle app SSE open beyond the ordinary response-stall deadline", async 
       },
     });
     const response = await transport.streamApp({
-      path: `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
+      path: `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
       method: "GET",
       headers: {},
       signal: abort.signal,
@@ -3036,7 +3106,7 @@ it("bounds app streams independently so a full app pool leaves ordinary Host req
       network: {
         openWebSocket: () => socket(),
         request: async (input) =>
-          input.request.path.startsWith("/v1/apps/")
+          input.request.path.startsWith("/v1/plugin-pages/")
             ? new Response(new ReadableStream<Uint8Array>(), {
                 headers: { "content-type": "text/event-stream" },
               })
@@ -3044,7 +3114,7 @@ it("bounds app streams independently so a full app pool leaves ordinary Host req
       },
     });
     const appRequest = {
-      path: `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
+      path: `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
       method: "GET",
       headers: {},
       signal: abort.signal,

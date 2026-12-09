@@ -118,7 +118,10 @@ describeStore("automation secrets through the one door", (it) => {
     });
     const commandTools = new CommandTools({
       database,
-      registry: agentCommandRegistry({} as AdministrationService, handlers),
+      registry: agentCommandRegistry({
+        administration: {} as AdministrationService,
+        automations: handlers,
+      }),
       requests: () => commandRequests,
       administration: {} as AdministrationToolHandlers,
       secretDigestKey: Buffer.alloc(32, 0x33),
@@ -1576,7 +1579,7 @@ describeStore("automation secrets through the one door", (it) => {
       expect(refusedOauthRes.json()).toMatchObject({ isError: true });
       expect(refusedOauthRes.body).not.toContain(proposedOauthRefusedMarker);
 
-      const refusedServerId = `isv_${randomUUID()}`;
+      const refusedServerId = `app_${randomUUID()}`;
       const refusedServerRes = await app.inject({
         method: "POST",
         url: agentToolHostRoutePath,
@@ -1586,8 +1589,8 @@ describeStore("automation secrets through the one door", (it) => {
           name: "opensteer_command",
           input: {
             command: {
-              type: "integration.server.secrets.set",
-              serverId: refusedServerId,
+              type: "plugins.server.secrets.set",
+              pluginId: refusedServerId,
               secrets: { TOKEN: proposedServerRefusedMarker },
             },
           },
@@ -1631,13 +1634,13 @@ describeStore("automation secrets through the one door", (it) => {
         input: { issuer: "https://oauth.direct.example.test", clientId: "client_direct_456" },
       });
 
-      const directServerId = `isv_${randomUUID()}`;
+      const directServerId = `app_${randomUUID()}`;
       const directServerProposed = (await commandRequests.propose({
         ownerUserId: f.userId,
         command: {
-          type: "integration.server.secrets.set",
+          type: "plugins.server.secrets.set",
           idempotencyKey: `direct-server-${randomUUID()}`,
-          serverId: directServerId,
+          pluginId: directServerId,
           secrets: { API_TOKEN: directProposeServerMarker },
         } as unknown as HostApiCommand,
         ask: { status: "ask", reason: "secret" },
@@ -1656,8 +1659,8 @@ describeStore("automation secrets through the one door", (it) => {
       const directServerReq = await store.requests.get(directServerProposed.requestId);
       expect(directServerReq?.status).toBe("pending");
       expect(storedProposal(directServerReq!.command!)).toMatchObject({
-        type: "integration.server.secrets.set",
-        serverId: directServerId,
+        type: "plugins.server.secrets.set",
+        pluginId: directServerId,
       });
 
       // 3. Runner-reported `tool.started` event through runner-event-store.ts.

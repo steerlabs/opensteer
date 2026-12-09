@@ -14,20 +14,11 @@ describe("a command's input schema (AD8)", () => {
     }
   });
 
-  it("shows a folder install to your own agents only: a connection holds no folder", () => {
-    const own = JSON.stringify(commandInputSchemas("plugins.install"));
-    const underConnection = JSON.stringify(commandInputSchemas("plugins.install", true));
-    expect(own).toContain('"folder"');
-    expect(underConnection).not.toContain('"folder"');
-    expect(underConnection).not.toContain('"directory"');
-    expect(underConnection).toContain('"catalog"');
-  });
-
   it("shows trigger.secrets.set's set map only when allowedSecretPaths includes it (S1/S2)", () => {
-    const asking = JSON.stringify(commandInputSchemas("trigger.secrets.set", false, []));
-    const runnable = JSON.stringify(commandInputSchemas("trigger.secrets.set", false, ["set"]));
+    const asking = JSON.stringify(commandInputSchemas("trigger.secrets.set", []));
+    const runnable = JSON.stringify(commandInputSchemas("trigger.secrets.set", ["set"]));
     const nonAgentSet = JSON.stringify(
-      commandInputSchemas("integration.server.secrets.set", false, ["secrets"]),
+      commandInputSchemas("plugins.server.secrets.set", ["secrets"]),
     );
     expect(asking).not.toContain('"set"');
     expect(asking).toContain('"names"');

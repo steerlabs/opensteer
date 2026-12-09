@@ -195,6 +195,8 @@ export class ComputerAppModuleHandler {
   #videoSettled: Promise<void> = Promise.resolve();
   readonly #mediaUplink: IntegrationsMediaUplink | undefined;
   readonly #localMcp: LocalMcpServers | undefined;
+  /** Kept for 0.1.808: whether this connection's Home reads `confirmed` on an MCP session's close. */
+  #hostReadsMcpConfirmed = false;
   readonly #logger: RunnerLogger;
   readonly #providers: readonly ComputerAppProvider[];
   readonly #providersByDefinitionId: ReadonlyMap<string, ComputerAppProvider>;
@@ -383,7 +385,10 @@ export class ComputerAppModuleHandler {
           ?.abort.abort(new Error("Computer app call cancelled"));
         return;
       case "host.integrations.mcp.open":
-        if (this.#localMcp) await this.#localMcp.open(message);
+        if (this.#localMcp)
+          void this.#localMcp.open(message).catch(() => {
+            this.#logger.error("An MCP session could not finish opening.");
+          });
         else await this.#refuseMcp(message.sessionId);
         return;
       case "host.integrations.mcp.message":
@@ -392,9 +397,24 @@ export class ComputerAppModuleHandler {
       case "host.integrations.plugin-data.remove":
         await this.#localMcp?.removePluginData(message.pluginId);
         return;
-      case "host.integrations.mcp.close":
-        await this.#localMcp?.close(message);
+      case "host.integrations.mcp.close": {
+        const stream = this.#stream;
+        const error = await this.#localMcp?.close(message).then(
+          () => null,
+          () => ({
+            code: "failed" as const,
+            message: "The MCP session did not confirm it closed.",
+          }),
+        );
+        if (stream)
+          await this.#send(stream, {
+            type: "runner.integrations.mcp.closed",
+            sessionId: message.sessionId,
+            confirmed: !error,
+            error: error ?? null,
+          });
         return;
+      }
       case "host.auxiliary.challenge":
       case "host.auxiliary.welcome":
       case "host.auxiliary.rejected":
@@ -1366,6 +1386,7 @@ export class ComputerAppModuleHandler {
     const stream = this.#stream;
     if (!stream) return;
     await this.#send(stream, {
+      confirmed: true,
       error: {
         code: "failed",
         message,
@@ -1375,6 +1396,14 @@ export class ComputerAppModuleHandler {
     });
   }
 
+  /**
+   * Kept for 0.1.808: set from each connection's challenge, before its module stream opens. A
+   * 0.1.808 Home's strict schema refuses `confirmed` and closes the integrations stream on it.
+   */
+  hostReadsMcpConfirmed(reads: boolean): void {
+    this.#hostReadsMcpConfirmed = reads;
+  }
+
   async #send(stream: RunnerModuleStream, event: OutboundEvent): Promise<void> {
     if (this.#stream !== stream) return;
     const message = IntegrationsModuleEventSchema.parse({
@@ -1382,6 +1411,14 @@ export class ComputerAppModuleHandler {
       module: "integrations",
       ...event,
     });
+    // Kept for 0.1.808: a 0.1.808 Home reads the close without `confirmed`. Removal order: this
+    // gate goes first, once no supported Home is a 0.1.808 one; the Home's `mcpClosedConfirmed`
+    // advert (`runner-authenticator.ts`) goes only after no supported Runner keeps this gate.
+    if (message.type === "runner.integrations.mcp.closed" && !this.#hostReadsMcpConfirmed) {
+      const { confirmed: _confirmed, ...released } = message;
+      await stream.send(JSON.stringify(released), false);
+      return;
+    }
     await stream.send(JSON.stringify(message), false);
   }
 
@@ -1519,6 +1556,7 @@ function isPersonFrame(message: HostToIntegrationsModuleMessage): boolean {
     case "host.integrations.media.uplink":
     case "host.integrations.password-sign-in":
     case "host.integrations.cancel":
+    case "host.integrations.mcp.close":
       return true;
     default:
       return false;

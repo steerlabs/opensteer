@@ -27,6 +27,7 @@ import {
   agentHomeFilesCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
+  pluginServersCapability,
   pluginSyncCapability,
   runFileTransferProofPayload,
   runnerDeviceFactsCapability,
@@ -35,8 +36,8 @@ import {
   attemptStopStateCapability,
   runnerAgentStopCapability,
   agentSessionGuardsCapability,
+  appServerPreparedStartTimeoutMs,
   threadFoldersCapability,
-  uiThemesCapability,
   runnerRestartingCloseCode,
   sameRunnerConnectionFence,
   computerAppMaxTimeoutMs,
@@ -207,6 +208,8 @@ type PostAuthenticationHostMessage = Exclude<
 interface RunnerModuleHandler {
   readonly maxPayloadBytes: number;
   busy?(): boolean;
+  /** Kept for 0.1.808: what this connection's Home advertised in its challenge. */
+  hostChallenge?(challenge: { readonly mcpClosedConfirmed: boolean }): void;
   attach(stream: RunnerModuleStream): Promise<void> | void;
   detach(): Promise<void> | void;
   handleFrame(frame: Buffer, isBinary: boolean): Promise<void>;
@@ -256,6 +259,7 @@ function computerAppModuleHandler(
     attach: (stream) => handler.attach(stream),
     detach: () => handler.detach(),
     handleFrame: (frame, isBinary) => handler.handleFrame(frame, isBinary),
+    hostChallenge: ({ mcpClosedConfirmed }) => handler.hostReadsMcpConfirmed(mcpClosedConfirmed),
     maxPayloadBytes: handler.maxPayloadBytes,
     busy: () => handler.busy,
   };
@@ -562,8 +566,9 @@ export class ReconnectingHostConnection {
     let failures = 0;
     let reportedUnenrollable = false;
     while (!signal.aborted) {
+      const session: { servedMs?: number } = {};
       try {
-        await this.#connectOnce(signal);
+        await this.#connectOnce(signal, session);
         failures = 0;
         reportedUnenrollable = false;
       } catch (error) {
@@ -588,6 +593,17 @@ export class ReconnectingHostConnection {
             }),
           );
         if (!this.#reconnectForEngines && !this.#wakeReconnect) {
+          // A connection that authenticated and then served for a whole
+          // reconnect ceiling ended the outage before it, so the disconnect
+          // that ends it is the first failure of a new one. One the Host drops
+          // sooner still counts on: a Host that keeps accepting and dropping,
+          // or two Runners holding one identity and superseding each other,
+          // must not turn into a tight loop.
+          if (
+            session.servedMs !== undefined &&
+            session.servedMs >= this.#reconnectCeiling(failures)
+          )
+            failures = 0;
           failures += 1;
           // Without a credential no amount of retrying can succeed, so say once
           // what would fix it rather than repeating the same failure every few
@@ -617,15 +633,7 @@ export class ReconnectingHostConnection {
         failures = 0;
         continue;
       }
-      const ceiling = this.#unenrollable()
-        ? unenrollableReconnectDelayMs
-        : Math.min(
-            (this.#agents?.runtime.attachInventory().length ?? 0) > 0 ||
-              (this.#agents?.runtime.attachFiringInventory().length ?? 0) > 0
-              ? reconnectDelayHoldingRunsMs
-              : maximumReconnectDelayMs,
-            500 * 2 ** Math.min(failures, 6),
-          );
+      const ceiling = this.#reconnectCeiling(failures);
       const sleep = new AbortController();
       this.#reconnectSleep = sleep;
       try {
@@ -641,6 +649,18 @@ export class ReconnectingHostConnection {
         failures = 0;
       }
     }
+  }
+
+  /** The longest a reconnect waits after this many failures in a row. */
+  #reconnectCeiling(failures: number): number {
+    if (this.#unenrollable()) return unenrollableReconnectDelayMs;
+    const holdingRuns =
+      (this.#agents?.runtime.attachInventory().length ?? 0) > 0 ||
+      (this.#agents?.runtime.attachFiringInventory().length ?? 0) > 0;
+    return Math.min(
+      holdingRuns ? reconnectDelayHoldingRunsMs : maximumReconnectDelayMs,
+      500 * 2 ** Math.min(failures, 6),
+    );
   }
 
   /** True when no credential is held and the persisted identity cannot be used. */
@@ -761,7 +781,8 @@ export class ReconnectingHostConnection {
     advertised.socket.close(1000, "Runner engines changed");
   }
 
-  async #connectOnce(signal: AbortSignal): Promise<void> {
+  /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
+  async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
       handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
@@ -817,12 +838,14 @@ export class ReconnectingHostConnection {
     socket.once("error", onError);
 
     let sink: CausallyOrderedRunnerSink | undefined;
+    let authenticatedAt: number | undefined;
     try {
       await waitForOpen(socket, signal);
       const iterator = inbox[Symbol.asyncIterator]();
-      const { supportsUiThemes, supportsUsageWindowProviderIds, welcome } =
+      const { mcpClosedConfirmed, supportsUsageWindowProviderIds, welcome } =
         await this.#authenticate(socket, iterator, signal);
       this.#authenticatedSocket = socket;
+      authenticatedAt = performance.now();
       sink = new CausallyOrderedRunnerSink(
         new WebSocketMessageSink(socket, this.#fence),
         (runId) => this.#refreshRunCredentials(socket, runId),
@@ -836,6 +859,8 @@ export class ReconnectingHostConnection {
       const integrationsHandler = this.#integrationsHandler;
       const messagingHandler = this.#messagingHandler;
       const shellHandler = this.#shellModuleHandler();
+      // Kept for 0.1.808: before any module stream of this connection opens.
+      integrationsHandler?.hostChallenge?.({ mcpClosedConfirmed });
       const handlers = [
         ...(browserHandler ? [{ handler: browserHandler, module: "browser" as const }] : []),
         ...(integrationsHandler
@@ -861,7 +886,7 @@ export class ReconnectingHostConnection {
         sink,
         iterator,
         welcome,
-        { supportsUiThemes, supportsUsageWindowProviderIds },
+        { supportsUsageWindowProviderIds },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
       );
@@ -882,6 +907,7 @@ export class ReconnectingHostConnection {
       if (socket.readyState < WebSocket.CLOSING) socket.close(1008, "Runner connection failed");
       throw closeCode === revokedIdentityCloseCode ? new RunnerIdentityRevokedError() : error;
     } finally {
+      if (authenticatedAt !== undefined) session.servedMs = performance.now() - authenticatedAt;
       connectionLifetime.abort(new Error("Host connection stopped"));
       signal.removeEventListener("abort", abort);
       inbox.close();
@@ -916,7 +942,7 @@ export class ReconnectingHostConnection {
     iterator: AsyncIterator<InboundFrame>,
     signal: AbortSignal,
   ): Promise<{
-    readonly supportsUiThemes: boolean;
+    readonly mcpClosedConfirmed: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
@@ -930,7 +956,6 @@ export class ReconnectingHostConnection {
     if (this.#agents && first.runEventsVersion !== runEventsVersion)
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
-    const supportsUiThemes = first.uiThemes === true;
     const descriptor = await this.#descriptor();
     const proof = this.#proof(first, descriptor);
     await sendWireMessage(socket, proof);
@@ -1015,7 +1040,11 @@ export class ReconnectingHostConnection {
         type: "runner.modules.report",
       });
     }
-    return { supportsUiThemes, supportsUsageWindowProviderIds, welcome: response };
+    return {
+      mcpClosedConfirmed: first.mcpClosedConfirmed === true,
+      supportsUsageWindowProviderIds,
+      welcome: response,
+    };
   }
 
   /** Exactly the modules this process runs, and nothing it merely could run. */
@@ -1610,7 +1639,6 @@ export class ReconnectingHostConnection {
     iterator: AsyncIterator<InboundFrame>,
     welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>,
     hostCapabilities: {
-      readonly supportsUiThemes: boolean;
       readonly supportsUsageWindowProviderIds: boolean;
     },
     handlers: readonly {
@@ -1641,7 +1669,6 @@ export class ReconnectingHostConnection {
           logger: this.#logger,
           signal,
           sink,
-          supportsUiThemes: hostCapabilities.supportsUiThemes,
           supportsUsageWindowProviderIds: hostCapabilities.supportsUsageWindowProviderIds,
         })
       : reachOnlyWorkSession(sink);
@@ -1868,7 +1895,6 @@ export const stoppedWorkAllowed = {
   "host.run-file.send": false,
   "host.runs.revoked": true,
   "host.thread.stop.recheck": true,
-  "host.ui-theme.set": true,
   "host.voice": false,
 } satisfies Record<
   Exclude<
@@ -1937,8 +1963,6 @@ interface AgentsWorkSessionOptions {
   readonly sink: CausallyOrderedRunnerSink;
   /** False when connected to an older Host whose strict window schema predates `providerIds`. */
   readonly supportsUsageWindowProviderIds?: boolean;
-  /** True when the connected Host advertised `uiThemes: true` on `host.challenge`. */
-  readonly supportsUiThemes?: boolean;
 }
 
 /** One connection's worth of agent work: harness catalogs, commands, storage. */
@@ -2049,26 +2073,6 @@ export class AgentsWorkSession implements RunnerWorkSession {
               attemptId: message.attemptId,
               result,
             }),
-          )
-          .catch(() => undefined);
-        return;
-      case "host.ui-theme.set":
-        void this.#options.agents.runtime
-          .setUiTheme(message.agentHome, message.theme, this.#signal)
-          .then(
-            () =>
-              this.#options.sink.send({
-                type: "runner.ui-theme.set-result",
-                requestId: message.requestId,
-                ok: true,
-              }),
-            (error: unknown) =>
-              this.#options.sink.send({
-                type: "runner.ui-theme.set-result",
-                requestId: message.requestId,
-                ok: false,
-                error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
-              }),
           )
           .catch(() => undefined);
         return;
@@ -2707,7 +2711,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       }
       if (
         (request.type === "host.app.start" || request.type === "host.app.connect") &&
-        request.spec.folder.computerId !== request.fence.runnerId
+        (request.spec.targetRunnerId ?? request.spec.folder.computerId) !== request.fence.runnerId
       )
         throw new Error("App folder belongs to another computer");
       if (this.#appRequests.has(request.requestId)) throw new Error("Duplicate app request");
@@ -2716,13 +2720,17 @@ export class AgentsWorkSession implements RunnerWorkSession {
       const signal = AbortSignal.any([
         this.#signal,
         controller.signal,
-        AbortSignal.timeout(30_000),
+        AbortSignal.timeout(
+          request.type === "host.app.start" && request.spec.prepare
+            ? appServerPreparedStartTimeoutMs
+            : 30_000,
+        ),
       ]);
       if (request.type === "host.app.stop") {
         // Older starts and tunnels end with the generation they served.
         for (const [id, entry] of this.#appRequests)
           if (id !== request.requestId && entry.appId === appId) entry.controller.abort();
-        await manager.stop(appId, request.generation);
+        await manager.stop(appId, request.generation, request.removePrepared, request.removeData);
         await this.#sendAppReport({ ...echo, ok: true });
         return;
       }
@@ -2775,7 +2783,12 @@ export class AgentsWorkSession implements RunnerWorkSession {
     };
     try {
       this.#assertAppFence(request.fence);
-      if (request.apps.some((app) => app.spec.folder.computerId !== request.fence.runnerId))
+      if (
+        request.apps.some(
+          (app) =>
+            (app.spec.targetRunnerId ?? app.spec.folder.computerId) !== request.fence.runnerId,
+        )
+      )
         throw new Error("App folder belongs to another computer");
       await this.#options.agents.runtime.appServers.sync(request.apps, this.#signal);
       await this.#sendAppReport({ ...echo, ok: true });
@@ -2839,23 +2852,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
 
   #settingsSequence = 0;
   async #reportSettings(
-    snapshot: import("../settings/agent-home-settings.js").AgentHomeSettingsSnapshot,
+    result: import("../settings/agent-home-settings.js").AgentHomeSettingsRead,
   ): Promise<void> {
     if (this.#signal.aborted) return;
-    // Older Hosts whose challenge predates `uiThemes: true` parse `runner.settings.report`
-    // and `AgentHomeSettingsSchema` strictly (only `backgroundModels`, no `themeState`,
-    // `theme`, or `taskTitleInstructions`). Strip newer keys for those Hosts so the socket
-    // stays open even after an agent writes `theme` or `taskTitleInstructions`.
-    const result =
-      this.#options.supportsUiThemes || snapshot.result.status !== "valid"
-        ? snapshot.result
-        : {
-            status: "valid" as const,
-            settings:
-              snapshot.result.settings.backgroundModels !== undefined
-                ? { backgroundModels: snapshot.result.settings.backgroundModels }
-                : {},
-          };
     await this.#options.sink.send({
       ...this.#options.fence.fence,
       environmentId: this.#options.environmentId(),
@@ -2863,7 +2862,6 @@ export class AgentsWorkSession implements RunnerWorkSession {
       readSequence: ++this.#settingsSequence,
       readAt: new Date().toISOString(),
       result,
-      ...(this.#options.supportsUiThemes ? { themeState: snapshot.themeState } : {}),
     });
   }
 
@@ -2913,14 +2911,6 @@ function reachOnlyWorkSession(
             type: "runner.background-text-result",
             attemptId: message.attemptId,
             result: { ok: false, failure: "unavailable" },
-          });
-          return;
-        case "host.ui-theme.set":
-          await sink.send({
-            type: "runner.ui-theme.set-result",
-            requestId: message.requestId,
-            ok: false,
-            error: notRunningAgents,
           });
           return;
         case "host.reconcile-harnesses":
@@ -3464,6 +3454,9 @@ export function runnerCapabilities(
     "filesystem",
     "model-server-discovery-v1",
     pluginSyncCapability,
+    // Kept for 0.1.808: tells a Home this Runner runs the plugin servers it places. Removal order:
+    // advertised until no supported Home gates on it (`pluginServersCapability`).
+    pluginServersCapability,
     "native-session-continuation-v1",
     "requester-time-zone-v1",
     "message-origin-v1",
@@ -3477,7 +3470,6 @@ export function runnerCapabilities(
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
     threadFoldersCapability,
-    uiThemesCapability,
   ];
 }
 

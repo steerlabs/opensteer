@@ -9,7 +9,7 @@
     "dev": "pnpm --filter apps build && pnpm build:plugin-bridge && tsx watch src/main.ts",
     "start": "node dist/main.js",
     "test": "vitest run --config vitest.config.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p default-plugins",
     "build:plugin-bridge": "tsx ../../scripts/plugin-engine/prepare-host.ts node_modules/.cache/plugin-engine-bridge.json"
   },
   "dependencies": {

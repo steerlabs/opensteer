@@ -9,6 +9,7 @@ deploy/team/secrets
 deploy/team/state
 dist
 apps/runner/dist-integration/
+apps/runner/dist-integration-runner/
 apps/*/release
 apps/desktop/generated-native
 apps/desktop/generated-resources

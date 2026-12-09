@@ -21,7 +21,7 @@ export class DeviceAccessRefusal extends OpensteerError {
   override readonly reason:
     "device-access-off" | "device-asleep" | "device-offline" | "device-stopped";
   readonly machineId: DeviceId;
-  readonly capability: DeviceCapability;
+  readonly capability: DeviceCapability | undefined;
   /** The device's name, when the refusal knows it. */
   readonly machineName: string | undefined;
   /** False when the device's "Let agents use" switch is off: nothing there can be asked for. */
@@ -29,7 +29,7 @@ export class DeviceAccessRefusal extends OpensteerError {
   constructor(
     reason: "device-access-off" | "device-asleep" | "device-offline" | "device-stopped",
     machineId: DeviceId,
-    capability: DeviceCapability,
+    capability: DeviceCapability | "agents",
     machineName?: string,
     /** False when the device's "Let agents use" switch is off: agents can't ask for anything. */
     useOn = true,
@@ -49,8 +49,14 @@ export class DeviceAccessRefusal extends OpensteerError {
               ? "Device is offline. Do not request access."
               : !useOn
                 ? `Agents can't use ${machineName ?? "this device"}. Do not request access.`
-                : `${capability} is off. Use computer_access_request if needed.`,
-      details: { machineId, capability, ...(machineName ? { machineName } : {}) },
+                : capability === "agents"
+                  ? "Agents access is off. The person can turn it on in Opensteer."
+                  : `${capability} is off. Use computer_access_request if needed.`,
+      details: {
+        machineId,
+        ...(capability === "agents" ? {} : { capability }),
+        ...(machineName ? { machineName } : {}),
+      },
       ...(reason === "device-access-off" && !useOn
         ? {
             next: "Do not request access. Tell the person agents can't use that device; they can turn it on in Opensteer.",
@@ -59,7 +65,7 @@ export class DeviceAccessRefusal extends OpensteerError {
     });
     this.reason = reason;
     this.machineId = machineId;
-    this.capability = capability;
+    this.capability = capability === "agents" ? undefined : capability;
     this.machineName = machineName;
     this.useOn = useOn;
   }
@@ -126,7 +132,11 @@ export async function requireRunnerDeviceAccess(
   runnerId: RunnerId,
   capability: DeviceCapability,
   online: boolean,
-  options: { readonly asleep?: boolean; readonly stopped?: boolean } = {},
+  options: {
+    readonly asleep?: boolean;
+    readonly stopped?: boolean;
+    readonly agents?: boolean;
+  } = {},
 ): Promise<void> {
   const runner = await database
     .selectFrom("deviceDrivers")
@@ -155,6 +165,14 @@ export async function requireRunnerDeviceAccess(
       "device-access-off",
       runner.id,
       capability,
+      runner.name,
+      useOn(runner.accessPolicy),
+    );
+  if (options.agents && !deviceSwitchAdmits(runner.accessPolicy, "agents"))
+    throw new DeviceAccessRefusal(
+      "device-access-off",
+      runner.id,
+      "agents",
       runner.name,
       useOn(runner.accessPolicy),
     );

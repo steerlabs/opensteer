@@ -506,8 +506,8 @@ integration("page tab adapter", () => {
           throw new Error("unexpected");
         },
       },
-      apps: {
-        get: async () => {
+      plugins: {
+        page: async () => {
           throw new Error("unexpected");
         },
       },

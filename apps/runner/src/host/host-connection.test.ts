@@ -76,6 +76,7 @@ const testAgentSkills = {
   paths: {
     "opensteer:skills": "/runner/agent-skills/skills/skills",
     "opensteer:memory": "/runner/agent-skills/skills/memory",
+    "opensteer:home-setup": "/runner/agent-skills/skills/home-setup",
     "opensteer:plugins": "/runner/agent-skills/skills/plugins",
     "opensteer:browser": "/runner/agent-skills/skills/browser",
     "opensteer:computer-use": "/runner/agent-skills/skills/computer-use",
@@ -2466,62 +2467,40 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
-  it.each([false, true])(
-    "gates themeState and new settings keys on Host challenge uiThemes advertisement (%s)",
-    async (uiThemes) => {
-      const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-theme-compat-")));
-      await mkdir(join(homeDir, "themes"), { recursive: true });
-      await writeFile(
-        join(homeDir, "themes", "rose-pink.json"),
-        JSON.stringify({ name: "Rose Pink", appearance: "light", canvas: "#fff0f6" }),
-      );
-      await writeFile(
-        join(homeDir, "settings.json"),
-        JSON.stringify({
-          backgroundModels: { naming: [{ engine: "codex" }] },
-          theme: "rose-pink",
+  it("reports both Agent home settings", async () => {
+    const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-settings-")));
+    await writeFile(
+      join(homeDir, "settings.json"),
+      JSON.stringify({
+        backgroundModels: { naming: [{ engine: "codex" }] },
+        taskTitleInstructions: "Lowercase only.",
+      }),
+    );
+    const host = await fakeAgentsHost({
+      agentHome: homeDir,
+    });
+    const runner = engineRecheckRunner(host.url, () => true, homeDir);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.settingsReports.length > 0, "the initial settings report");
+      const report = host.settingsReports[0]!;
+      expect(report.result).toEqual({
+        status: "valid",
+        settings: {
           taskTitleInstructions: "Lowercase only.",
-        }),
-      );
-      const host = await fakeAgentsHost({
-        agentHome: homeDir,
-        ...(uiThemes ? { uiThemes: true as const } : {}),
+          backgroundModels: { naming: [{ engine: "codex" }] },
+        },
       });
-      const runner = engineRecheckRunner(host.url, () => true, homeDir);
-      const abort = new AbortController();
-      const running = runner.connection.run(abort.signal);
-      try {
-        await host.until(() => host.settingsReports.length > 0, "the initial settings report");
-        const report = host.settingsReports[0]!;
-        if (uiThemes) {
-          expect(report.themeState?.active?.id).toBe("rose-pink");
-          expect(report.result).toEqual({
-            status: "valid",
-            settings: {
-              theme: "rose-pink",
-              taskTitleInstructions: "Lowercase only.",
-              backgroundModels: { naming: [{ engine: "codex" }] },
-            },
-          });
-        } else {
-          expect("themeState" in report).toBe(false);
-          expect(report.result).toEqual({
-            status: "valid",
-            settings: {
-              backgroundModels: { naming: [{ engine: "codex" }] },
-            },
-          });
-        }
-        expect(runner.errors).toEqual([]);
-      } finally {
-        abort.abort(new Error("test complete"));
-        await running;
-        await runner.runtime.close();
-        await host.close();
-        await rm(homeDir, { force: true, recursive: true });
-      }
-    },
-  );
+      expect(runner.errors).toEqual([]);
+    } finally {
+      abort.abort(new Error("test complete"));
+      await running;
+      await runner.runtime.close();
+      await host.close();
+      await rm(homeDir, { force: true, recursive: true });
+    }
+  });
 
   it("sends fenced Agent home instructions before attach and reports changes across reconnects", async () => {
     const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-report-")));
@@ -3010,6 +2989,55 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
+  it("starts each outage's backoff afresh after a connection that served, and keeps growing it for one dropped sooner", async () => {
+    // Only the clock a connection's service is measured by is fake; sockets and waits are real,
+    // and every reconnect waits zero of its ceiling, which is 500 ms doubled per failure in a row.
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    const serveThenClose = async (servedMs: number, code: number, reason: string) => {
+      const generation = host.attaches.length;
+      vi.advanceTimersByTime(servedMs);
+      host.disconnect(generation, code, reason);
+      await host.until(() => host.attaches.length === generation + 1, `attach ${generation + 1}`);
+    };
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+
+      // The Host restarts three times under a connection that served each time: every
+      // disconnect is the first failure of its outage, never the second, third and fourth.
+      for (let restart = 0; restart < 3; restart += 1)
+        await serveThenClose(1_000, 1012, "Host restarting");
+      expect(runner.attempts).toEqual([1, 1, 1]);
+
+      // Within one outage the count still grows: the disconnect, then two refused attempts
+      // while the Host is starting. The connection after them must serve its whole ceiling,
+      // 4 s, before the next disconnect starts over.
+      host.refuseNext(2);
+      await serveThenClose(1_000, 1012, "Host restarting");
+      expect(runner.attempts.slice(3)).toEqual([1, 2, 3]);
+      await serveThenClose(4_000, 1012, "Host restarting");
+      expect(runner.attempts.slice(6)).toEqual([1]);
+
+      // A connection dropped before it has served its ceiling ended nothing: another Runner
+      // holding this identity supersedes it each time, and the backoff keeps growing so the
+      // two never take turns in a tight loop.
+      for (const servedMs of [999, 1_999, 3_999])
+        await serveThenClose(servedMs, 4001, "Runner reconnected");
+      expect(runner.attempts.slice(7)).toEqual([2, 3, 4]);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   function engineRecheckRunner(
     hostUrl: URL,
     installed: () => boolean,
@@ -3091,6 +3119,8 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       version: 3 as const,
     };
     const errors: string[] = [];
+    /** The failure count each closed connection was logged with, which sets the next ceiling. */
+    const attempts: number[] = [];
     const connection = new ReconnectingHostConnection({
       agents: {
         runtime,
@@ -3118,12 +3148,18 @@ describe("ReconnectingHostConnection engine rechecks", () => {
           lastConnectionGeneration: connectionGeneration,
         }),
       },
-      logger: { error: (message) => void errors.push(message), info: () => undefined },
+      logger: {
+        error: (message, details) => {
+          errors.push(message);
+          if (typeof details?.attempt === "number") attempts.push(details.attempt);
+        },
+        info: () => undefined,
+      },
       runtimeVersion: "test",
       ...(wakeProbeTimeoutMs !== undefined ? { wakeProbeTimeoutMs } : {}),
       ...(machineFacts ? { machineFacts } : {}),
     });
-    return { connection, environmentId, errors, runtime };
+    return { attempts, connection, environmentId, errors, runtime };
   }
 });
 
@@ -3137,7 +3173,6 @@ async function fakeAgentsHost(
     | {
         readonly agentHome?: string;
         readonly legacyAgentHome?: string;
-        readonly uiThemes?: true;
         readonly usageWindowProviderIds?: true;
       },
 ) {
@@ -3176,6 +3211,7 @@ async function fakeAgentsHost(
     { readonly fence: Record<string, unknown>; readonly socket: import("ws").WebSocket }
   >();
   const waiters = new Set<{ readonly check: () => boolean; readonly resolve: () => void }>();
+  let refusals = 0;
   const observed = () => {
     for (const waiter of waiters) {
       if (!waiter.check()) continue;
@@ -3184,6 +3220,11 @@ async function fakeAgentsHost(
     }
   };
   webSockets.on("connection", (socket) => {
+    if (refusals > 0) {
+      refusals -= 1;
+      socket.close(1013, "Host is starting");
+      return;
+    }
     const generation = hellos.length + 1;
     socket.send(
       JSON.stringify({
@@ -3194,7 +3235,6 @@ async function fakeAgentsHost(
         proofFormatVersion: 2,
         runEventsVersion: 2,
         ...(options.usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
-        ...(options.uiThemes ? { uiThemes: true } : {}),
         type: "host.challenge",
       }),
     );
@@ -3269,6 +3309,16 @@ async function fakeAgentsHost(
       const connection = connections.get(generation);
       if (!connection) throw new Error(`No connection ${generation}`);
       connection.socket.send(JSON.stringify({ ...connection.fence, ...message }));
+    },
+    /** Closes one connection as the Host would. */
+    disconnect: (generation: number, code: number, reason: string) => {
+      const connection = connections.get(generation);
+      if (!connection) throw new Error(`No connection ${generation}`);
+      connection.socket.close(code, reason);
+    },
+    /** Closes the next `count` connections before challenging them, as a Host still starting. */
+    refuseNext: (count: number) => {
+      refusals = count;
     },
     /** Resolves once `check` holds after a frame, or fails naming what never happened. */
     until: (check: () => boolean, what: string): Promise<void> => {

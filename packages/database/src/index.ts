@@ -1,7 +1,6 @@
 export * from "./thread-output-images.js";
 export * from "./run-tool-admission.js";
 export * from "./attachment-store.js";
-export * from "./app-store.js";
 export * from "./automation-failure-store.js";
 export * from "./browser-source-store.js";
 export * from "./channel-store.js";
@@ -42,6 +41,8 @@ export {
 export * from "./resource-access.js";
 export * from "./run-personal-context.js";
 export * from "./command-attempts.js";
+export * from "./plugin-server-attempts.js";
+export * from "./plugin-hosted-attempts.js";
 export * from "./connection-liveness.js";
 export * from "./agent-grant-targets.js";
 
@@ -108,7 +109,6 @@ export {
 export {
   readAgentHomeSettings,
   reportAgentHomeSettings,
-  setApprovedUiThemeCssRevision,
   type AgentHomeSettingsState,
 } from "./agent-home-settings-store.js";
 export {
@@ -129,14 +129,10 @@ export { systemPrincipalId } from "./store-primitives.js";
 
 export * from "./device-store.js";
 
-export type {
-  DatabaseSchema,
-  PersonalTabTable,
-  TabLayoutTable,
-  AppTable,
-  AppServerTable,
-} from "./schema.js";
+export type { DatabaseSchema, PersonalTabTable, TabLayoutTable } from "./schema.js";
 export * from "./plugin-agent-store.js";
+export * from "./plugin-schedule-store.js";
+export * from "./plugin-workflow-authority-store.js";
 
 export * from "./device-inventory-store.js";
 export * from "./presence-store.js";
@@ -150,6 +146,7 @@ export { createRunFinishDrain, drainRunFinish } from "./run-finalization.js";
 export { transcriptIdentity, toolCallId } from "./transcript-store.js";
 export { getThreadForOwner, wakeChatQueues } from "./thread-store.js";
 export { requestFromRow } from "./request-persistence.js";
+export { connectionRequests } from "./request-agent-response.js";
 export { executionNodeFromRow } from "./thread-row-mappers.js";
 export { isEligibleBrowserRunner } from "./browser-home-store.js";
 export { decorateQueueEntries, readQueueLeaseHolders } from "./personal-queue-view.js";
@@ -172,4 +169,31 @@ export * from "./browser-pool-store.js";
 export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
+export { PluginStore, pluginListLimit } from "./plugin-store.js";
+export type {
+  PluginActivateInput,
+  PluginAdmission,
+  PluginCommitInput,
+  PluginCommitReceipt,
+  PluginInventoryCursor,
+  PluginInventoryInput,
+  PluginInventoryItem,
+  PluginInventoryPage,
+  PluginPageSource,
+  PluginParts,
+  PluginRecord,
+  PluginReservation,
+  PluginReserveInput,
+  PluginSandbox,
+  PluginVersion,
+} from "./plugin-store.js";
+export * from "./plugin-server-store.js";
+export { PluginHostingStore, isShareablePage } from "./plugin-hosting-store.js";
+export type {
+  PluginAccessGrant,
+  PluginAccessRecord,
+  PluginHostedRecord,
+  PluginHostedSource,
+  PluginKvEntry,
+} from "./plugin-hosting-store.js";
 export * from "./main-computer-store.js";

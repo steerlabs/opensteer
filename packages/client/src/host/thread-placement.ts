@@ -2,6 +2,7 @@ import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client
 import { accountDisplayName } from "./account-name.js";
 import { observedAccountConnection } from "./connection-usage.js";
 import {
+  automaticallyRunnable,
   catalogDefaultModelSelection,
   harnessDisplayRank,
   harnessDriverLabel,
@@ -138,13 +139,6 @@ export function defaultThreadPlacement(
         ? option.environmentId === environmentId
         : mainEnvironmentIds.has(option.environmentId)),
   );
-}
-
-/** Whether a default may land here when nobody chose: explicit choices don't consult this. */
-export function automaticallyRunnable(
-  placement: Pick<ThreadPlacementOption, "automaticEligible" | "available">,
-): boolean {
-  return placement.available && placement.automaticEligible !== false;
 }
 
 /**
@@ -400,44 +394,7 @@ function placementOption(
   };
 }
 
-/**
- * Builds a valid selection for a model, optionally re-seating option values
- * carried over from another selection: a carried value survives only while
- * the descriptor still accepts it. The Host rejects invalid option values
- * outright, so carried-over choices must be clamped before they go on the
- * wire.
- *
- * A selection names only what differs from the model's defaults. An option it
- * leaves out runs at whatever the engine declares when the Run starts, so a
- * default is never frozen into a Thread as though someone had chosen it — and
- * a Thread whose engine or account stops offering an option it never chose
- * keeps running.
- */
-export function selectionForModel(
-  model: HarnessModelDescriptor,
-  carried?: ModelSelection["options"],
-): ModelSelection {
-  const options: Array<readonly [string, boolean | string]> = [];
-  for (const option of model.options) {
-    const previous = carried?.[option.id];
-    const chosen =
-      option.type === "toggle"
-        ? typeof previous === "boolean"
-          ? previous
-          : undefined
-        : typeof previous === "string" && option.values.some((choice) => choice.value === previous)
-          ? previous
-          : undefined;
-    if (chosen !== undefined && chosen !== option.defaultValue) options.push([option.id, chosen]);
-  }
-  return ModelSelectionSchema.parse({
-    modelId: model.modelId,
-    options: Object.fromEntries(options),
-    providerId: model.providerId,
-  });
-}
-
-export { selectionForModelEffort } from "@opensteer/core";
+export { automaticallyRunnable, selectionForModel, selectionForModelEffort } from "@opensteer/core";
 
 function environmentRank(environment: EnvironmentSummary): number {
   if (environment.kind === "main") return 0;

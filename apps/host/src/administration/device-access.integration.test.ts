@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createId, type RunnerId } from "@opensteer/core";
-import { RunnerBootIdSchema, type MachineAccessPolicy } from "@opensteer/protocol";
+import {
+  RunnerAuxiliaryStreamIdSchema,
+  RunnerBootIdSchema,
+  RunnerConnectionIdSchema,
+  RunnerConnectionLeaseIdSchema,
+  type HostIntegrationsOperation,
+  type MachineAccessPolicy,
+} from "@opensteer/protocol";
+import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
+import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import {
   createStoreFixture,
   testRunnerDescriptor,
@@ -287,4 +296,72 @@ it("matches the two-query check on real PostgreSQL for active, disabled, offline
     code: "not_found",
     message: "Active self Device not found",
   });
+});
+
+it("refuses hub requireAgentAccess (server = true) when Run tasks is off while allowing a device data tool on the same device", async () => {
+  const { runnerId, deviceId } = await enrollSelfRunner("Data Only Mac", {
+    ...allEnabledPolicy,
+    apps: true,
+    agents: false,
+  });
+  const sent: HostIntegrationsOperation[] = [];
+  const hub = new ComputerAppHub({
+    knownDefinitionIds: () => new Set(["apple-messages"]),
+    onChanged: () => undefined,
+    requireAgentAccess: async (id, db = fixture.database, server = false) =>
+      requireRunnerDeviceAccess(db, id, "apps", true, { agents: server }),
+  });
+  const auxiliaryStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const stream: RunnerAuxiliaryStream = {
+    auxiliaryStreamId,
+    fence: {
+      auxiliaryStreamId,
+      bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+      connectionGeneration: 1,
+      connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
+      connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
+      module: "integrations",
+      runnerId,
+    },
+    identity: { name: "Data Only Mac", runnerId } as RunnerAuxiliaryStream["identity"],
+    streamLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  hub.attach(
+    {
+      id: `peer:${randomUUID()}`,
+      close: () => undefined,
+      send: async (message) => {
+        sent.push(message);
+      },
+    },
+    stream,
+  );
+  try {
+    // Plugin server access (`server = true`) needs Run tasks as well as Screen & apps.
+    await expect(hub.requireAgentAccess(runnerId)).rejects.toMatchObject({
+      code: "forbidden",
+      reason: "device-access-off",
+      message: "Agents access is off. The person can turn it on in Opensteer.",
+      details: { machineId: deviceId, machineName: "Data Only Mac" },
+    });
+
+    // A device's own data tool on the same device only needs Screen & apps (`server = false`).
+    const controller = new AbortController();
+    const call = await hub.send({
+      access: "read",
+      arguments: { limit: 5 },
+      contract: "a".repeat(43),
+      definitionId: "apple-messages",
+      effect: "read",
+      operation: "list_chats",
+      runnerId,
+      signal: controller.signal,
+      timeoutMs: 5_000,
+    });
+    expect(sent.map((frame) => frame.type)).toEqual(["host.integrations.invoke"]);
+    controller.abort();
+    await call.outcome;
+  } finally {
+    hub.close();
+  }
 });

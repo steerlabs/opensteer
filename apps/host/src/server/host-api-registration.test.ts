@@ -29,7 +29,6 @@ const session: AuthenticatedSession = {
 };
 const commands = [
   { type: "tab.close", tabIds: ["tab-from-list"] },
-  { type: "app.delete", appId: `app_${crypto.randomUUID()}` },
   {
     type: "plugin.authorization.return",
     attemptId: createIntegrationId("oauthAttempt"),
@@ -47,6 +46,11 @@ const commands = [
   },
   { type: "session.revoke", sessionId: createId("authSession") },
   { type: "plugins.remove", pluginId: "plg_fixture" },
+  {
+    type: "plugins.connection.set",
+    pluginId: "plg_fixture",
+    connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
+  },
   {
     type: "channel.connection.status.set",
     connectionId: createIntegrationId("connection"),

@@ -26,6 +26,10 @@
   animation: rise-in var(--duration-slow) var(--ease-out);
 }
 
+.tasks-home__inner:focus {
+  outline: none;
+}
+
 /* Nothing yet: the question and its examples stand in the middle. */
 .tasks-home--first .tasks-home__scroll {
   display: flex;
@@ -37,50 +41,89 @@
 }
 
 .tasks-home .hero__suggestions {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
 }
 
-/* A starter is a title and its detail, as the phone draws it: the title names the errand. */
+.tasks-home .hero__suggestion-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .tasks-home .hero__suggestion {
   display: flex;
+  grid-area: 1 / 1;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
+  padding-block: var(--space-10);
+}
+
+.tasks-home .hero__suggestion-row:has(> .hero__suggestion-dismiss) > .hero__suggestion {
+  padding-inline-end: var(--space-48);
 }
 
 .tasks-home .hero__suggestion--featured {
   border-color: color-mix(in srgb, var(--ember) 42%, var(--line));
-  background: color-mix(in srgb, var(--ember) 9%, var(--fill-plate));
+  background-color: color-mix(in srgb, var(--ember) 9%, var(--fill-plate));
 }
 
-.tasks-home .hero__suggestion--featured:hover {
+.tasks-home .hero__suggestion--featured:hover,
+.tasks-home .hero__suggestion--featured:focus-visible {
   border-color: color-mix(in srgb, var(--ember) 62%, var(--line));
-  background: color-mix(in srgb, var(--ember) 14%, var(--fill-plate));
+  background-color: color-mix(in srgb, var(--ember) 14%, var(--fill-plate));
 }
 
 .tasks-home .hero__suggestion--featured .hero__suggestion-title {
   color: var(--text);
 }
 
-.hero__suggestion-title {
+.tasks-home .hero__suggestion-title {
   color: var(--text-soft);
   font-weight: var(--weight-strong);
 }
 
-.hero__suggestion-title,
-.hero__suggestion-detail {
+.tasks-home .hero__suggestion-title,
+.tasks-home .hero__suggestion-detail {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.hero__suggestion-detail {
+.tasks-home .hero__suggestion-detail {
   font-size: var(--text-md);
 }
 
-@media (max-width: 680px) {
-  .tasks-home .hero__suggestions {
-    grid-template-columns: minmax(0, 1fr);
+.tasks-home .hero__suggestion-dismiss {
+  display: grid;
+  grid-area: 1 / 1;
+  align-self: center;
+  justify-self: end;
+  width: var(--space-32);
+  height: var(--space-32);
+  place-items: center;
+  margin-inline-end: var(--space-8);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--text-2xl);
+  line-height: 1;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.tasks-home .hero__suggestion-dismiss:hover,
+.tasks-home .hero__suggestion-dismiss:focus-visible {
+  background-color: var(--fill-plate-hover);
+  color: var(--text);
+}
+
+@media (pointer: coarse) {
+  .tasks-home .hero__suggestion-dismiss {
+    width: var(--space-40);
+    height: var(--space-40);
+    margin-inline-end: var(--space-4);
   }
 }
 

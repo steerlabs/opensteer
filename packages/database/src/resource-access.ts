@@ -18,6 +18,8 @@ import {
   agentEndedForPersonMessage,
   agentGrantAccess,
   agentGrantAllowsTasks,
+  agentGrantHolds,
+  agentGrantNarrowed,
   agentGrantResourceKey,
   chatEndedMessage,
   connectionModeRefusal,
@@ -34,8 +36,10 @@ import {
   type AgentGrantResource,
   type RequestId,
   type AgentGrantTarget,
+  type AgentOperationTarget,
   type DeviceId,
   type ResourceAccessLevel,
+  type RunnerId,
   type RunId,
   type ThreadAccessMode,
   type ThreadId,
@@ -43,7 +47,6 @@ import {
 } from "@opensteer/core";
 import {
   commandFace,
-  commandFaceStep,
   commandGovernedKinds,
   commandRow,
   type Command,
@@ -58,12 +61,13 @@ import {
 import { deviceAccess, isDevicePolicyCapability } from "@opensteer/protocol";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
-import { connectionState } from "./connection-liveness.js";
+import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
+import { cancelledAssignmentLineage } from "./work-predicates.js";
 
 /**
  * Who an effect is for. A binding names an execution the Home issued (`run:`, `trigger:`,
@@ -81,6 +85,8 @@ export type AuthoritySubject =
        * needs. Without it, the connection acting directly.
        */
       readonly delegated?: true;
+      /** A durable effect's recorded task, which still limits the connection on reconciliation. */
+      readonly threadId?: ThreadId;
       /** Sender facts the Home recorded for an ingress command. */
       readonly chat?: BridgeSenderContext;
     }
@@ -93,6 +99,7 @@ export interface AgentConnectionAuthority {
   readonly grantRevision: number;
   readonly consentVersion: number;
   readonly accessMode: ThreadAccessMode;
+  readonly principalKind?: "mcp" | "chat" | "plugin";
   /**
    * Who may speak to a messaging bridge; null for an MCP connection. Work descending from a
    * bridge anyone in its conversation may speak to runs without the person's personal context.
@@ -138,11 +145,12 @@ export function grantCoverage(
   ownerUserId: RawBuilder<unknown>,
 ): RawBuilder<unknown> {
   const phoneScreens = sql`${[...phoneDisplayDefinitionIds]}::text[]`;
-  return sql`(with covering as (
-      select distinct r->>'kind' as kind, r->>'deviceId' as device_id
-      from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
-        then ${grant}->'resources' else '[]'::jsonb end) r
-      where r->>'kind' in ('device', 'device-apps', 'guest-browser')
+  return sql`(with named as (
+      select entry from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
+        then ${grant}->'resources' else '[]'::jsonb end) resource(entry)
+    ), covering as (
+      select distinct entry->>'kind' as kind, entry->>'deviceId' as device_id
+      from named where entry->>'kind' in ('device', 'device-apps', 'guest-browser')
     ), live as (
       select covering.kind, devices.id, devices.kind as device_kind
       from covering join devices on devices.id = covering.device_id
@@ -155,8 +163,25 @@ export function grantCoverage(
       select whole.id, drivers.runner_id from whole join device_drivers drivers
         on drivers.device_id = whole.id and drivers.role = 'self' and drivers.detached_at is null
       join runners on runners.id = drivers.runner_id and runners.revoked_at is null
+    ), reached_servers as (
+      select placement.plugin_id, true as writes
+      from held join plugin_servers placement on placement.computer_id = held.runner_id
+      union all
+      select entry->'target'->>'pluginId', entry->>'access' = 'read-write'
+      from named where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
+    ), server_parts as (
+      select plugin.id, coalesce(version.server->>'transportId', plugin.id) as transport_id,
+        case when bool_or(reached.writes) then 'read-write' else 'read' end as access
+      from reached_servers reached join plugins plugin on plugin.id = reached.plugin_id
+      join plugin_servers placement on placement.plugin_id = plugin.id and placement.version = plugin.active_version
+      join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
+      where plugin.owner_id = ${ownerUserId} and not plugin.deleting
+        and (version.server->>'kind' in ('launch', 'attach') or version.server->'spec'->>'mcpPath' is not null)
+      group by plugin.id, transport_id
     )
     select jsonb_build_object(
+      'serverParts', coalesce((select jsonb_agg(jsonb_build_object(
+        'pluginId', id, 'transportId', transport_id, 'access', access)) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
       'homes', coalesce((select jsonb_agg(id) from whole where device_kind = 'home'), '[]'::jsonb),
       'resources', coalesce((select jsonb_agg(resource) from (
@@ -168,11 +193,6 @@ export function grantCoverage(
         from held join browser_profiles profiles on profiles.home_runner_id = held.runner_id
         where profiles.owner_id = ${ownerUserId} and profiles.archived_at is null
           and profiles.purpose = 'person'
-        union all
-        select jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
-          jsonb_build_object('kind', 'local-server', 'serverId', servers.id))
-        from held join integration_servers servers
-          on servers.transport->>'type' = 'runner' and servers.transport->>'runnerId' = held.runner_id
         union all
         select case when approvals.integration_definition_id = any(${phoneScreens})
           then jsonb_build_object('kind', 'computer-app', 'approvalId', lower(approvals.id),
@@ -197,7 +217,46 @@ const GrantCoverageSchema = z.object({
   devices: z.array(z.string()),
   homes: z.array(z.string()),
   resources: z.array(z.unknown()),
+  serverParts: z
+    .array(
+      z.object({
+        pluginId: z.string(),
+        transportId: z.string(),
+        access: z.enum(["read", "read-write"]),
+      }),
+    )
+    .default([]),
 });
+const serverParts = Symbol("serverParts");
+type ServerPart = z.infer<typeof GrantCoverageSchema>["serverParts"][number];
+type HeldGrant = AgentGrant & { readonly [serverParts]?: readonly ServerPart[] };
+
+export function coveredPluginServers(grant: HeldGrant): readonly ServerPart[] {
+  return grant[serverParts] ?? [];
+}
+
+export function pluginServerAccess(grant: HeldGrant, id: string): ResourceAccessLevel | null {
+  if (grant.scope === "everything") return "read-write";
+  return coveredPluginServers(grant).find((server) => server.pluginId === id)?.access ?? null;
+}
+
+export type ExecutionGrantTarget =
+  AgentGrantTarget | { readonly kind: "plugin-server"; readonly pluginId: string };
+
+export function executionGrantAccess(grant: AgentGrant, target: ExecutionGrantTarget) {
+  if (target.kind === "plugin-server") return pluginServerAccess(grant, target.pluginId);
+  return agentGrantAccess(grant, target);
+}
+
+export function agentOperationGrantTarget(target: AgentOperationTarget): ExecutionGrantTarget;
+export function agentOperationGrantTarget(
+  target: AgentOperationTarget | null,
+): ExecutionGrantTarget | undefined;
+export function agentOperationGrantTarget(
+  target: AgentOperationTarget | null,
+): ExecutionGrantTarget | undefined {
+  return target?.serverId ? { kind: "plugin-server", pluginId: target.serverId } : target?.grant;
+}
 
 /**
  * A stored grant as the Home holds it, with its coverage (`grantCoverage`) read in the same
@@ -209,7 +268,7 @@ const GrantCoverageSchema = z.object({
  * covers there, by name, and not as itself: a shell to that computer reaches the Home's own
  * database and keys, so only `everything` holds it.
  */
-export function grantAsHeld(grant: AgentGrant, coverage: unknown): AgentGrant {
+export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
   if (grant.scope === "everything") return grant;
   const covered = GrantCoverageSchema.safeParse(coverage);
   const live = new Set(covered.success ? covered.data.devices : []);
@@ -232,9 +291,43 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): AgentGrant {
   return {
     scope: "selected",
     tasks: grant.tasks,
+    ...(covered.success && covered.data.serverParts.length
+      ? { [serverParts]: covered.data.serverParts }
+      : {}),
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
+  };
+}
+
+export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): HeldGrant {
+  if (parent.scope === "everything") return ceiling;
+  if (ceiling.scope === "everything") return parent;
+  const resources = new Map<string, AgentGrantResource>();
+  for (const resource of [...ceiling.resources, ...parent.resources]) {
+    if (resource.kind === "plugin") {
+      const target = { kind: "plugin", target: resource.target } as const;
+      const access = intersectResourceAccess(
+        agentGrantAccess(ceiling, target),
+        agentGrantAccess(parent, target),
+      );
+      if (access) resources.set(agentGrantResourceKey(resource), { ...resource, access });
+    } else if (agentGrantHolds(ceiling, resource) && agentGrantHolds(parent, resource)) {
+      resources.set(agentGrantResourceKey(resource), resource);
+    }
+  }
+  const heldServers = coveredPluginServers(ceiling).flatMap((server) => {
+    const access = intersectResourceAccess(
+      server.access,
+      pluginServerAccess(parent, server.pluginId),
+    );
+    return access ? [{ ...server, access }] : [];
+  });
+  return {
+    scope: "selected",
+    tasks: ceiling.tasks && parent.tasks,
+    ...(heldServers.length ? { [serverParts]: heldServers } : {}),
+    resources: [...resources.values()],
   };
 }
 
@@ -330,6 +423,16 @@ export interface ExecutionAuthority {
 
 const activeRunStatuses = ["queued", "starting", "running", "waiting"] as const;
 
+function activeThreadRuns(database: Kysely<DatabaseSchema>, threadId: ThreadId, ownerId: UserId) {
+  return database
+    .selectFrom("runs")
+    .select(["connectionId", "accessMode"])
+    .where("threadId", "=", threadId)
+    .where("requestedBy", "=", ownerId)
+    .where("status", "in", activeRunStatuses)
+    .orderBy("createdAt", "desc");
+}
+
 function forbidden(message: string): OpensteerError {
   return new OpensteerError({ code: "forbidden", message });
 }
@@ -341,7 +444,7 @@ export const tasksWithdrawnMessage = "This connected agent may no longer start t
 export const chatTasksWithdrawnMessage = "This chat may no longer start tasks.";
 
 interface ConnectionTargetCheck {
-  readonly grantTarget?: AgentGrantTarget | undefined;
+  readonly grantTarget?: ExecutionGrantTarget | undefined;
   readonly writeTargetName?: string | undefined;
   /**
    * The computer the work would run on (its task's, or a named environment's): held by the
@@ -388,24 +491,39 @@ async function readConnectionStanding(
   /** The computer the work would run on: whether the lineage holds it, in the same statement. */
   computer?: ComputerTarget,
 ) {
+  const now = new Date();
   const query = database
     .selectFrom("agentConnections")
+    .leftJoin("agentConnections as parent", (join) =>
+      join
+        .onRef("parent.id", "=", "agentConnections.parentConnectionId")
+        .onRef("parent.userId", "=", "agentConnections.userId"),
+    )
     .select([
-      "id",
-      "label",
-      "grant",
-      "grantRevision",
-      "consentVersion",
-      "accessMode",
-      "cleanupMinimumGrantRevision",
-      "cleanupMaximumMode",
-      "bridgeSenders",
-      "bridgeAccountId",
-      connectionState().as("connectionState"),
+      "agentConnections.id",
+      "agentConnections.label",
+      "agentConnections.grant",
+      "agentConnections.grantRevision",
+      "agentConnections.consentVersion",
+      "agentConnections.accessMode",
+      "agentConnections.cleanupMinimumGrantRevision",
+      "agentConnections.cleanupMaximumMode",
+      "agentConnections.bridgeSenders",
+      "agentConnections.bridgeAccountId",
+      "agentConnections.principalKind",
+      "parent.grant as parentGrant",
+      "parent.accessMode as parentMode",
+      "parent.consentVersion as parentConsentVersion",
+      connectionState(now, liveMcpParent(now)).as("connectionState"),
       // What its covering resources cover now, in this same statement (`grantAsHeld`).
       grantCoverage(sql`agent_connections."grant"`, sql`${ownerUserId}::text`).as("coverage"),
+      sql`case when parent.id is not null then ${grantCoverage(sql`parent."grant"`, sql`${ownerUserId}::text`)} end`.as(
+        "parentCoverage",
+      ),
     ])
-    .$if(withCause, (query) => query.select(["cleanupReason", "revokedCause"]))
+    .$if(withCause, (query) =>
+      query.select(["agentConnections.cleanupReason", "agentConnections.revokedCause"]),
+    )
     .$if(browserProfileId !== undefined, (query) =>
       query.select(
         activeOwnedBrowserProfileExists(ownerUserId, browserProfileId!).as("browserProfileActive"),
@@ -413,16 +531,21 @@ async function readConnectionStanding(
     )
     .$if(computer !== undefined, (query) =>
       query.select(
-        lineageHoldsComputer(
+        sql<boolean>`(${lineageHoldsComputer(
           sql`agent_connections."grant"`,
           sql`agent_connections.bridge_senders`,
           computerOf(computer!),
           sql`${ownerUserId}::text`,
-        ).as("holdsComputer"),
+        )} and (parent.id is null or ${lineageHoldsComputer(
+          sql`parent."grant"`,
+          sql`parent.bridge_senders`,
+          computerOf(computer!),
+          sql`${ownerUserId}::text`,
+        )}))`.as("holdsComputer"),
       ),
     )
-    .where("id", "=", agentConnectionId)
-    .where("userId", "=", ownerUserId);
+    .where("agentConnections.id", "=", agentConnectionId)
+    .where("agentConnections.userId", "=", ownerUserId);
   const row = await (lock ? query.forShare("agentConnections") : query).executeTakeFirst();
   if (!row) return undefined;
   const {
@@ -430,12 +553,28 @@ async function readConnectionStanding(
     browserProfileActive,
     holdsComputer,
     coverage,
+    parentGrant,
+    parentCoverage,
+    parentMode,
+    parentConsentVersion,
     ...stored
   } = row as typeof row & { readonly holdsComputer?: boolean };
   // The grant as the Home holds it now: nothing past this reads the stored one (G1, K6).
+  const held = grantAsHeld(AgentGrantSchema.parse(stored.grant), coverage);
   const connection = {
     ...stored,
-    grant: grantAsHeld(AgentGrantSchema.parse(stored.grant), coverage),
+    grant:
+      parentGrant && state === "live"
+        ? intersectHeldGrants(
+            held,
+            grantAsHeld(AgentGrantSchema.parse(parentGrant), parentCoverage),
+          )
+        : held,
+    accessMode: minThreadAccessMode(stored.accessMode, parentMode),
+    consentVersion:
+      parentConsentVersion === null
+        ? stored.consentVersion
+        : Math.min(stored.consentVersion, parentConsentVersion),
   };
   return { connection, state, browserProfileActive, holdsComputer };
 }
@@ -518,7 +657,7 @@ export async function readConnectionRowStanding(
   // chat anyone may speak in is narrowed here (its row cannot store more: agent_connections_bridge).
   const grant = effectiveConnectionGrant(read.connection.grant, read.connection.bridgeSenders);
   const row = { ...read.connection, grant };
-  const access = grantTarget && agentGrantAccess(grant, grantTarget);
+  const access = grantTarget && executionGrantAccess(grant, grantTarget);
   if (
     access === null ||
     (browserProfileId !== undefined && read.browserProfileActive !== true) ||
@@ -570,6 +709,7 @@ export async function liveAgentConnection(
     grantRevision: row.grantRevision,
     consentVersion: row.consentVersion,
     accessMode: row.accessMode,
+    principalKind: row.principalKind,
     bridgeSenders: row.bridgeSenders,
     cleanupMinimumGrantRevision: row.cleanupMinimumGrantRevision,
     cleanupMaximumMode: row.cleanupMaximumMode,
@@ -634,6 +774,37 @@ export async function delegatingConnectionStanding(
     (computer === undefined || read.holdsComputer === true)
     ? "live"
     : "ended";
+}
+
+/**
+ * Holds the rows of the connections an interface build is recorded for, and says whether every
+ * one still stands (live or waiting). A Disconnect ends a connection under its row and reverts
+ * the builds it holds in the same transaction, so a build recorded for an ended one would outlive
+ * it: the caller records none. Held in the lock order (non-plugin rows, then plugin rows, each by
+ * ID), before any Run or build row.
+ */
+export async function holdStandingConnections(
+  database: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  agentConnectionIds: readonly string[],
+): Promise<boolean> {
+  const ids = [...new Set(agentConnectionIds)];
+  if (!ids.length) return true;
+  const rows = await database
+    .selectFrom("agentConnections")
+    .select(["id", "pluginId"])
+    .where("id", "in", ids)
+    .where("userId", "=", ownerUserId)
+    .execute();
+  if (rows.length !== ids.length) return false;
+  const ordered = rows.toSorted(
+    (a, b) => Number(a.pluginId !== null) - Number(b.pluginId !== null) || (a.id < b.id ? -1 : 1),
+  );
+  for (const { id } of ordered) {
+    const read = await readConnectionStanding(database, ownerUserId, id, true);
+    if (!read || read.state === "ended") return false;
+  }
+  return true;
 }
 
 /**
@@ -806,18 +977,35 @@ export async function bindingAgentConnectionId(
   return facts.agentConnectionId;
 }
 
+/**
+ * The connection a subject acts for, read in the caller's transaction: its own, or its binding's
+ * lineage (a connection's Run, session or automation). Null for the person and their own Runs.
+ */
+export async function subjectAgentConnectionId(
+  database: Kysely<DatabaseSchema>,
+  subject: AuthoritySubject,
+): Promise<string | null> {
+  if (subject.kind === "person") return null;
+  if (subject.kind === "connection") return subject.agentConnectionId;
+  return bindingAgentConnectionId(database, subject.bindingId);
+}
+
 interface BindingFacts {
   readonly threadId: ThreadId;
   readonly runId: RunId | null;
   readonly agentConnectionId: string | null;
-  /** The execution the binding names is still running (or queued, or active). */
+  /** The execution is still non-terminal and its own authority still stands. */
   readonly live: boolean;
+  /** The execution has not ended yet, even if its authority was taken away (for narrowing commands). */
+  readonly active: boolean;
   /** Its own lineage and its task's disagree: neither may be assumed. */
   readonly inconsistent: boolean;
   readonly createdBy: UserId;
   readonly taskMode: ThreadAccessMode;
   /** A Run binding's own snapshot, from the same read. */
   readonly runMode: ThreadAccessMode | null;
+  readonly admittedGrantRevision?: number | null;
+  readonly admittedAccessMode?: ThreadAccessMode | null;
 }
 
 /** Every fact a binding needs, in one read of the row that names it joined to its task. */
@@ -837,7 +1025,48 @@ async function bindingFacts(
         "runs.connectionId",
         "runs.status",
         "runs.accessMode",
+        "runs.admittedGrantRevision",
+        "runs.admittedAccessMode",
         "threads.originConnectionId",
+        // Standing is what the person or the Home has decided, read from rows: nothing here
+        // compares a clock. A lease that ran out is the Runner being late, which the entry check
+        // answers for the caller and recovery answers for the Run; it takes no authority away.
+        sql<boolean>`(
+          runs.status in ('queued', 'starting', 'running', 'waiting')
+          and runs.finish_intent is null
+          and ${executionEnvironmentAdmitted(sql.ref("threads.environmentId"), sql.ref("threads.createdBy"))}
+          and (runs.assignment_id is null or not ${cancelledAssignmentLineage(sql.ref("runs.assignmentId"))})
+          and (
+            (runs.binding_generation is null and runs.status in ('queued', 'starting'))
+            or (
+              runs.binding_generation is not null
+              and exists (
+                select 1 from grants g
+                where g.run_id = runs.id
+                  and g.binding_generation = runs.binding_generation
+                  and g.status = 'active'
+                  and not exists (
+                    select 1 from run_attempts a
+                    where a.run_id = g.run_id
+                      and a.binding_generation = g.binding_generation
+                      and a.runner_id = g.runner_id
+                      and a.runner_boot_id = g.runner_boot_id
+                      and a.terminal_evidence_at is not null
+                  )
+              )
+              and exists (
+                select 1 from provider_sessions ps
+                join runners r on r.id = ps.runner_id
+                where ps.id = runs.provider_session_id
+                  and ps.active = true
+                  and ps.binding_generation = runs.binding_generation
+                  and ps.harness_instance_id = runs.harness_instance_id
+                  and ps.status not in ('stopped', 'broken')
+                  and r.revoked_at is null
+              )
+            )
+          )
+        )`.as("live"),
       ])
       .where("runs.id", "=", runId)
       .executeTakeFirst();
@@ -846,13 +1075,16 @@ async function bindingFacts(
           threadId: row.threadId,
           runId,
           agentConnectionId: row.connectionId,
-          live: (activeRunStatuses as readonly string[]).includes(row.status),
+          live: row.live,
+          active: (activeRunStatuses as readonly string[]).includes(row.status),
           // A task in a lineage only ever runs work of that lineage.
           inconsistent:
             row.originConnectionId !== null && row.connectionId !== row.originConnectionId,
           createdBy: row.createdBy,
           taskMode: row.taskMode,
           runMode: row.accessMode,
+          admittedGrantRevision: row.admittedGrantRevision,
+          admittedAccessMode: row.admittedAccessMode,
         }
       : null;
   }
@@ -874,6 +1106,7 @@ async function bindingFacts(
           runId: null,
           agentConnectionId: row.connectionId,
           live: row.status === "active",
+          active: row.status === "active",
           inconsistent: false,
           createdBy: row.createdBy,
           taskMode: row.taskMode,
@@ -891,19 +1124,13 @@ async function bindingFacts(
     if (!row) return null;
     // A task binding speaks for the task's own lineage; an active Run of another lineage on it
     // makes "the task's work" ambiguous, so it is refused rather than given the task's authority.
-    const runs = await database
-      .selectFrom("runs")
-      .select(["connectionId", "accessMode"])
-      .where("threadId", "=", threadId)
-      .where("requestedBy", "=", row.createdBy)
-      .where("status", "in", activeRunStatuses)
-      .orderBy("createdAt", "desc")
-      .execute();
+    const runs = await activeThreadRuns(database, threadId, row.createdBy).execute();
     return {
       threadId,
       runId: null,
       agentConnectionId: row.originConnectionId,
       live: true,
+      active: true,
       inconsistent: runs.some(({ connectionId }) => connectionId !== row.originConnectionId),
       createdBy: row.createdBy,
       taskMode: row.taskMode,
@@ -919,7 +1146,18 @@ async function bindingFacts(
           ...task,
           "triggers.anchorThreadId",
           "triggers.originConnectionId",
-          sql<boolean>`trigger_occurrences.status in ('pending', 'running')`.as("live"),
+          "triggerOccurrences.admittedGrantRevision",
+          "triggerOccurrences.admittedAccessMode",
+          sql<boolean>`trigger_occurrences.status in ('pending', 'running')`.as("active"),
+          sql<boolean>`(
+            trigger_occurrences.status in ('pending', 'running')
+            and trigger_occurrences.terminal_evidence_at is null
+            and triggers.status = 'active'
+            and threads.status <> 'archived'
+            and threads.done_at is null
+            and threads.removed_at is null
+            and ${executionEnvironmentAdmitted(sql.ref("threads.environmentId"), sql.ref("triggers.createdBy"))}
+          )`.as("live"),
         ])
         .where("triggerOccurrences.id", "=", TriggerOccurrenceIdSchema.parse(bindingId.slice(8)))
         .executeTakeFirst()
@@ -932,8 +1170,22 @@ async function bindingFacts(
             ...task,
             "triggers.anchorThreadId",
             "triggers.originConnectionId",
+            "triggerWatchActivations.admittedGrantRevision",
+            "triggerWatchActivations.admittedAccessMode",
             sql<boolean>`trigger_watch_activations.desired = 'active'
-              and trigger_watch_activations.observed not in ('expired', 'stopped')`.as("live"),
+              and trigger_watch_activations.observed not in ('expired', 'stopped')`.as("active"),
+            sql<boolean>`(
+              trigger_watch_activations.desired = 'active'
+              and trigger_watch_activations.observed not in ('expired', 'stopped')
+              and trigger_watch_activations.terminal_evidence_at is null
+              and triggers.status = 'active'
+              and triggers.kind = 'watch'
+              and triggers.current_revision_id = trigger_watch_activations.revision_id
+              and threads.status <> 'archived'
+              and threads.done_at is null
+              and threads.removed_at is null
+              and ${executionEnvironmentAdmitted(sql.ref("threads.environmentId"), sql.ref("triggers.createdBy"))}
+            )`.as("live"),
           ])
           .where(
             "triggerWatchActivations.id",
@@ -948,10 +1200,13 @@ async function bindingFacts(
         runId: null,
         agentConnectionId: row.originConnectionId,
         live: row.live,
+        active: row.active,
         inconsistent: false,
         createdBy: row.createdBy,
         taskMode: row.taskMode,
         runMode: null,
+        admittedGrantRevision: row.admittedGrantRevision,
+        admittedAccessMode: row.admittedAccessMode,
       }
     : null;
 }
@@ -1044,6 +1299,7 @@ async function admitExecutionWith(
   database: Kysely<DatabaseSchema>,
   input: Parameters<typeof admitExecution>[1],
   known: BindingFacts | null | undefined,
+  allowNarrowing = false,
 ): Promise<ExecutionAuthority> {
   await assertPersonalOwner(database, input.ownerUserId);
   const { subject, ownerUserId } = input;
@@ -1068,30 +1324,43 @@ async function admitExecutionWith(
     const connection = subject.delegated
       ? await liveDelegatingConnection(database, ownerUserId, subject.agentConnectionId, input)
       : await liveAgentConnection(database, ownerUserId, subject.agentConnectionId, input);
+    const threadId = subject.threadId ?? input.threadId;
+    if (input.threadId && threadId !== input.threadId)
+      throw forbidden("Task authority is no longer available");
     let taskMode: ThreadAccessMode | null = null;
-    if (input.threadId) {
-      const thread = await ownedThread(database, input.threadId, ownerUserId);
+    let runMode: ThreadAccessMode | null = null;
+    if (threadId) {
+      const thread = await ownedThread(database, threadId, ownerUserId);
       if (
         connection.grant.scope === "selected" &&
         thread.originConnectionId !== connection.agentConnectionId
       )
         throw forbidden("Task is unavailable");
       taskMode = thread.accessMode;
+      if (subject.threadId) {
+        const run = await activeThreadRuns(database, threadId, ownerUserId)
+          .where("connectionId", "=", connection.agentConnectionId)
+          .executeTakeFirst();
+        runMode = run?.accessMode ?? null;
+      }
     }
     return {
       ...base,
-      threadId: input.threadId ?? null,
+      threadId: threadId ?? null,
       actor: "agent",
       agentConnection: connection,
       taskMode,
-      mode: connection.accessMode,
+      runMode,
+      mode: subject.threadId
+        ? minThreadAccessMode(connection.accessMode, taskMode, runMode)
+        : connection.accessMode,
     };
   }
   const facts = known === undefined ? await bindingFacts(database, subject.bindingId) : known;
   // Owner means a known owner: an unknown, ended or inconsistent execution is refused.
   if (
     !facts ||
-    !facts.live ||
+    !facts.active ||
     facts.inconsistent ||
     facts.createdBy !== ownerUserId ||
     (input.threadId && input.threadId !== facts.threadId)
@@ -1105,6 +1374,7 @@ async function admitExecutionWith(
     runMode: facts.runMode,
   };
   if (!facts.agentConnectionId) {
+    if (!allowNarrowing && !facts.live) throw forbidden("Task authority is no longer available");
     if (
       input.grantTarget?.kind === "browser-profile" &&
       !(await activeOwnedBrowserProfile(database, ownerUserId, input.grantTarget.profileId))
@@ -1114,7 +1384,9 @@ async function admitExecutionWith(
       ...execution,
       actor: "native",
       agentConnection: null,
-      mode: facts.runMode ?? facts.taskMode,
+      mode: subject.bindingId.startsWith("thread:")
+        ? minThreadAccessMode(facts.taskMode, facts.runMode)
+        : (facts.runMode ?? facts.taskMode),
     };
   }
   // A session acts directly and needs no Tasks switch; delegated work needs it.
@@ -1124,6 +1396,18 @@ async function admitExecutionWith(
     : await liveDelegatingConnection(database, ownerUserId, facts.agentConnectionId, input);
   if (session && !directOperationsAllowed(connection))
     throw forbidden("This connected agent was approved before direct work.");
+  if (
+    !allowNarrowing &&
+    (!facts.live ||
+      (facts.admittedGrantRevision !== undefined &&
+        facts.admittedGrantRevision !== null &&
+        !meetsConnectionFloor(
+          connection,
+          facts.admittedGrantRevision,
+          facts.admittedAccessMode ?? null,
+        )))
+  )
+    throw forbidden("Task authority is no longer available");
   return {
     ...execution,
     actor: "agent",
@@ -1147,14 +1431,38 @@ async function ownedThread(database: Kysely<DatabaseSchema>, id: ThreadId, owner
  * May this admitted execution touch this concrete resource? The grant's ceiling only: the
  * owner's own approval, its access level and the Device switch are intersected by the caller.
  */
+/**
+ * The person's switch on a plugin, Off or All, read here and nowhere else. Off: for every agent the
+ * plugin is nothing at all (its tools, its page, its schedules, its engine's calls). All: the grant
+ * and the task's mode decide, at the door, as for anything else the Home holds.
+ */
+export function pluginsOff(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+  return database
+    .selectFrom("pluginAgentSettings as switch")
+    .select("switch.pluginId")
+    .where("switch.ownerUserId", "=", ownerId)
+    .where("switch.access", "=", "off");
+}
+/** Whether the person left this plugin on (All); see `pluginsOff`. */
+export async function pluginOn(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  pluginId: string,
+): Promise<boolean> {
+  const off = await pluginsOff(database, ownerId)
+    .where("switch.pluginId", "=", pluginId)
+    .executeTakeFirst();
+  return off === undefined;
+}
+
 export function authorizeTarget(
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection">,
-  target: AgentGrantTarget,
+  target: ExecutionGrantTarget,
 ): ResourceAccessLevel | null {
   // The person, or a native execution proven by its own row, reaches everything they own.
   if (execution.actor === "agent")
     return execution.agentConnection
-      ? agentGrantAccess(execution.agentConnection.grant, target)
+      ? executionGrantAccess(execution.agentConnection.grant, target)
       : null;
   return execution.actor === "person" || execution.actor === "native" ? "read-write" : null;
 }
@@ -1337,6 +1645,112 @@ export async function admitExecutionComputer(
   return rows[0]?.admitted === true;
 }
 
+export type ServerComputerActivity = { readonly stopped?: boolean; readonly asleep?: boolean };
+
+/** Server code and its source reads both need reach to the computer. Only code needs Apps and Agents. */
+export async function admitServerPlacement(
+  database: Kysely<DatabaseSchema>,
+  execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
+  runnerId: RunnerId,
+  {
+    readsFiles = false,
+    deviceId,
+    activity,
+    purpose = "run-server",
+  }: {
+    readonly readsFiles?: boolean;
+    readonly deviceId?: DeviceId;
+    readonly activity?: ServerComputerActivity | undefined;
+    readonly purpose?: "run-server" | "files" | "stop";
+  } = {},
+): Promise<CommandRuleAnswer> {
+  const target = await database
+    .selectFrom("deviceDrivers")
+    .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .select(["devices.id", "devices.kind", "devices.accessPolicy"])
+    .where("deviceDrivers.runnerId", "=", runnerId)
+    .where("deviceDrivers.role", "=", "self")
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("devices.removedAt", "is", null)
+    .where("runners.revokedAt", "is", null)
+    .$if(deviceId !== undefined, (query) => query.where("devices.id", "=", deviceId!))
+    .where((eb) =>
+      eb.or([
+        eb("devices.ownerKind", "=", "deployment"),
+        eb("devices.ownerUserId", "=", execution.ownerUserId),
+      ]),
+    )
+    .executeTakeFirst();
+  if (!target) return { answer: "not_found" };
+  const phone = target.kind === "phone" || target.kind === "agent-phone";
+  const access = deviceAccess(target.accessPolicy);
+  if (execution.actor === "person") {
+    if (!phone && (readsFiles || purpose === "files") && !access.files)
+      return { answer: "not_found" };
+    return { answer: "now" };
+  }
+  if (phone) return { answer: "not_found" };
+  if ((readsFiles || purpose === "files") && !access.files) return { answer: "not_found" };
+  const grant = execution.agentConnection?.grant;
+  if (
+    grant?.scope === "selected" &&
+    (target.kind === "home" || !agentGrantAccess(grant, { kind: "shell", deviceId: target.id }))
+  )
+    return { answer: "not_found" };
+  if (
+    purpose !== "stop" &&
+    (activity?.stopped ||
+      activity?.asleep ||
+      (purpose === "run-server" && (!access.agents || !access.apps)))
+  )
+    return { answer: "not_found" };
+  return execution.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
+}
+
+export async function admitPluginHomeSource(
+  database: Kysely<DatabaseSchema>,
+  execution: Pick<ExecutionAuthority, "actor" | "ownerUserId" | "agentConnection" | "mode">,
+  activity?: (runnerId: RunnerId) => ServerComputerActivity | undefined,
+): Promise<CommandRuleAnswer> {
+  const home = await database
+    .selectFrom("personalSettings")
+    .select("agentHomeComputerId")
+    .where("ownerId", "=", execution.ownerUserId)
+    .executeTakeFirst();
+  return home
+    ? admitServerPlacement(database, execution, home.agentHomeComputerId, {
+        purpose: "files",
+        activity: activity?.(home.agentHomeComputerId),
+      })
+    : { answer: "not_found" };
+}
+
+async function findPlacementRunner(database: Kysely<DatabaseSchema>, deviceId: DeviceId) {
+  const row = await database
+    .selectFrom("deviceDrivers")
+    .select("runnerId")
+    .where("deviceId", "=", deviceId)
+    .where("role", "=", "self")
+    .where("detachedAt", "is", null)
+    .executeTakeFirst();
+  return row?.runnerId;
+}
+
+async function reachesPluginForWrite(
+  database: Kysely<DatabaseSchema>,
+  execution: ExecutionAuthority,
+  pluginId: string,
+  computerId: RunnerId | null,
+) {
+  return (
+    authorizeTarget(execution, { kind: "plugin", target: { kind: "installed", pluginId } }) ===
+      "read-write" ||
+    (computerId !== null &&
+      (await admitServerPlacement(database, execution, computerId)).answer !== "not_found")
+  );
+}
+
 /**
  * Of these environments, the ones on which work may start for the person's own execution (no
  * grant) or a connection's lineage holding this effective grant: `admitExecutionComputer` for
@@ -1500,7 +1914,7 @@ export async function grantedDeviceApprovals(
 export async function reachesTarget(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection" | "ownerUserId">,
-  target: AgentGrantTarget,
+  target: ExecutionGrantTarget,
 ): Promise<boolean> {
   if (authorizeTarget(execution, target) === null) return false;
   if (target.kind === "browser-profile")
@@ -1575,6 +1989,34 @@ export function directOperationsAllowed(connection: AgentConnectionAuthority): b
   return connection.consentVersion >= 2;
 }
 
+/**
+ * A plugin binding can only carry authority the publishing execution already holds. Accepting any
+ * grant when there is no connection is the reach/admission answer (the person's own agents hold
+ * the person's reach); creating or widening an unparented plugin connection is governed by
+ * presence at the door and under the binding's row lock, not by reach.
+ */
+function canDelegatePlugin(
+  execution: ExecutionAuthority,
+  grant: AgentGrant,
+  mode: ThreadAccessMode,
+): boolean {
+  const connection = execution.agentConnection;
+  return (
+    (!connection ||
+      (connection.principalKind === "mcp" && !agentGrantNarrowed(grant, connection.grant))) &&
+    threadAccessModeAtMost(mode, execution.mode)
+  );
+}
+
+export function assertPluginDelegation(
+  execution: ExecutionAuthority,
+  grant: AgentGrant,
+  mode: ThreadAccessMode,
+): void {
+  if (!canDelegatePlugin(execution, grant, mode))
+    throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+}
+
 /** Whether an admitted execution reaches only what its connection's grant names. */
 export function selectedGrantOf(
   execution: Pick<ExecutionAuthority, "agentConnection">,
@@ -1607,7 +2049,7 @@ export type ResourceAccessInput = AuthorityScope & {
   readonly explicitAccess?: ResourceAccessLevel | null;
   readonly connectionCeiling?: ResourceAccessLevel | null;
   /** The concrete thing the effect touches. Without one, a `selected` grant is refused. */
-  readonly grantTarget?: AgentGrantTarget;
+  readonly grantTarget?: ExecutionGrantTarget;
   /**
    * A listing of what the caller may use: it starts nothing, so it is answered while this Home
    * waits (`assertHomeMayStartWork` is for starting work; reads never ask it).
@@ -1695,8 +2137,6 @@ export type CommandAskReason =
   | "secret"
   | "identity"
   | "mode"
-  | "session"
-  | "step"
   | "lineage"
   /** It needs the person present: an agent never proves that, so the person's approval does. */
   | "presence";
@@ -1707,6 +2147,7 @@ export interface CommandRuleCaller {
   readonly connection: { readonly grant: "everything" | "selected" } | null;
   /** The lineage's mode: the lowest of every mode in it. */
   readonly mode: ThreadAccessMode;
+  readonly subject?: AuthoritySubject | undefined;
   /**
    * The governed thing exists and is within the caller's reach: for a connection, inside its
    * grant and its lineage, or its own connection; for your own agents, one of the person's.
@@ -1721,6 +2162,8 @@ export interface CommandRuleCaller {
    * Undefined where that is not known: a face that runs on then asks.
    */
   readonly ownLineage?: boolean;
+  /** The command only stops work started by the caller's connection. */
+  readonly ownStop?: true;
 }
 
 export interface CommandRuleAnswer {
@@ -1752,10 +2195,34 @@ export function commandRule(
       .reduce((left, right) => stricter(left, right));
   const shape = row.faces[face];
   if (!shape) return { answer: "not_found" };
+  if (row.personOnHome) return actsAsPersonOnHome(caller);
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
-  return classes
+  const answer = classes
     .map((effect) => classRule(effect, row.scope, shape, caller))
     .reduce((left, right) => stricter(left, right));
+  // Answering an ask the person has is their own input: the agent is pointed at that ask.
+  return answer.answer === "now" && row.answersAsk?.faces.includes(face)
+    ? { answer: "ask", reason: "approval" }
+    : answer;
+}
+
+/**
+ * A Run or a connection with the whole Home can act with the person's session: its mode decides
+ * whether the person is asked. A standing task re-admitted later (`thread:`) asks. Everything
+ * else (a selected grant, an automation, an unknown or missing subject) reads as not found.
+ */
+function actsAsPersonOnHome(
+  caller: Pick<CommandRuleCaller, "connection" | "mode" | "subject">,
+): CommandRuleAnswer {
+  const subject = caller.subject;
+  if (!subject || caller.connection?.grant === "selected") return { answer: "not_found" };
+  if (subject.kind === "person") return { answer: "now" };
+  if (subject.kind === "binding") {
+    const kind = subject.bindingId.slice(0, subject.bindingId.indexOf(":") + 1);
+    if (kind === "thread:") return { answer: "ask", reason: "mode" };
+    if (kind !== "run:" && kind !== "session:") return { answer: "not_found" };
+  }
+  return caller.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }
 
 function classRule(
@@ -1777,12 +2244,10 @@ function classRule(
     if (connection.grant === "selected" && (scope === "home" || effect === "identity"))
       return notFound;
   }
+  if (effect === "narrow" && caller.ownStop) return { answer: "now" };
   switch (effect) {
     case "approve":
-      // A schedule your own Full agent makes asks no less than its task, which asks nothing.
-      return face.ownFullAccess && !connection && caller.mode === "full-access"
-        ? { answer: "now" }
-        : { answer: "ask", reason: "approval" };
+      return { answer: "ask", reason: "approval" };
     case "widen-other":
       return { answer: "ask", reason: "widens-other" };
     case "secret":
@@ -1791,14 +2256,12 @@ function classRule(
       return { answer: "ask", reason: "identity" };
     default:
   }
-  if (face.personSession) return { answer: "ask", reason: "session" };
   // What goes on after the command, unless it is in the caller's own lineage, gives another
   // lineage more than it holds and is out of reach of the caller's Stop and Disconnect: the person
   // is asked. For your own agents too (T1): a program put on the computer to run as a connected
   // agent's task is not their own work.
-  // A thing with no task lineage (a plugin, an app, a profile) is the person's: your own agents'
-  // own lineage, never a connection's.
-  const ownLineage = caller.ownLineage ?? !connection;
+  // A thing with no originating connection belongs to the person and their own agents.
+  const ownLineage = face.lineage === "person" ? !connection : (caller.ownLineage ?? !connection);
   if (face.lineage && !ownLineage) return { answer: "ask", reason: "lineage" };
   if (effect === "read") return { answer: "now" };
   const selected = connection?.grant === "selected";
@@ -1806,11 +2269,7 @@ function classRule(
   if (selected && (effect === "destroy" || (effect === "widen-self" && scope === "new")))
     return { answer: "ask", reason: "grant" };
   if (caller.mode === "full-access") return { answer: "now" };
-  if (
-    (face.readWrite === true || (face.readWrite === "connections" && connection)) &&
-    caller.mode !== "auto"
-  )
-    return { answer: "ask", reason: "mode" };
+  if (face.readWrite && caller.mode !== "auto") return { answer: "ask", reason: "mode" };
   // Below Full access the person is asked for every effect outside the caller's own task work.
   const ownTaskWork =
     scope === "task" &&
@@ -1828,6 +2287,8 @@ export interface CommandAdmission {
   readonly reason?: CommandAskReason;
   /** Null for the person, who is admitted by the session and reads nothing. */
   readonly execution: ExecutionAuthority | null;
+  /** The exact attempt or run the caller can stop in its own lineage. */
+  readonly ownStopId?: string;
 }
 
 /** The store's own view of what a two-faced command does, reported inside its transaction. */
@@ -1870,13 +2331,18 @@ export function commandSubject(callerKey: string): AuthoritySubject {
  * connection row's `FOR SHARE`: its execution as `admitExecution` reads it (binding, every mode
  * in its lineage, and the effective grant read in the same statement), then the
  * governed thing itself (the task it belongs to and that task's lineage and mode, a profile in
- * the grant, its own session), then the rule. A handler not yet written for agents turns its
- * `now` into `ask` (its step).
+ * the grant, its own session), then the rule.
  *
  * The face is the input's, or the store's when it reports one (`stored`). With `awaitingStore`,
  * at commit before the store has looked, a command only the store can tell passes if some face of
  * it could be `now`; it must then be reported before it commits (`administrationCommand`).
  */
+function isNarrowFace(row: CommandRow, index: number | undefined): boolean {
+  if (index === undefined) return false;
+  const shape = row.faces[index];
+  return shape?.class === "narrow" && shape.also === undefined;
+}
+
 export async function admitCommand(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -1927,20 +2393,49 @@ export async function admitCommand(
         input.subject.agentConnectionId,
         input.subject.chat,
       );
+    const mayResolveNarrow =
+      isNarrowFace(row, face) ||
+      (face === undefined && !input.stored && input.command.type === "request.respond");
     const execution =
       reused ??
       (await admitExecutionWith(
         transaction,
         { ownerUserId: input.ownerUserId, subject: input.subject },
         binding,
+        mayResolveNarrow,
       ));
-    const reach = await commandReach(
-      transaction,
-      execution,
-      row,
-      (row.governs as (command: Command) => CommandResource)(input.command),
-      input.command,
-    );
+    if (!principalHoldsCommand(execution, input.command.type))
+      return { execution, reach: outOfReach, unavailable: true };
+    const governed = (row.governs as (command: Command) => CommandResource)(input.command);
+    const reach = await commandReach(transaction, execution, row, governed, input.command, face);
+    // A command that can only narrow or remove authority (Stop of its own task, pausing its own
+    // automation, declining a Request) stays allowed while the execution is still non-terminal;
+    // every other face requires full live standing.
+    const resolved = face ?? (input.stored ? undefined : reach.face);
+    if (!reused && binding && !binding.live && !isNarrowFace(row, resolved))
+      throw forbidden("Task authority is no longer available");
+    if (
+      (input.command.type === "plugins.publish" ||
+        input.command.type === "plugins.connection.set") &&
+      input.command.connection &&
+      !canDelegatePlugin(
+        execution,
+        input.command.connection.grant,
+        input.command.connection.accessMode,
+      )
+    )
+      return { execution, reach: outOfReach, unavailable: true };
+    // A plugin the person turned Off refuses agent commands about it, except deciding the switch
+    // itself or stopping the caller's own work.
+    if (
+      reach.reach &&
+      reach.ownStopId === undefined &&
+      governed.kind === "plugin" &&
+      governed.id !== null &&
+      input.command.type !== "plugins.access.set" &&
+      !(await pluginOn(transaction, input.ownerUserId, governed.id))
+    )
+      return { execution, reach: outOfReach, pluginOff: true };
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -1958,11 +2453,21 @@ export async function admitCommand(
       return { execution, reach: outOfReach };
     return { execution, reach };
   };
-  const { execution, reach } =
+  const { execution, reach, unavailable, pluginOff } =
     database.isTransaction || !connectionId
       ? await admit(database)
       : await withDatabaseTransaction(database, admit);
+  if (unavailable) return { answer: "not_found", face: undefined, execution };
+  if (pluginOff)
+    throw new OpensteerError({
+      code: "forbidden",
+      reason: "plugin-off",
+      message: "This plugin is Off for agents.",
+      next: "The person can change this plugin’s access in Plugins. Continue with the tools you can use.",
+    });
   const connection = execution.agentConnection;
+  if (input.command.type === "plugins.publish" && !reach.reach)
+    return { answer: "not_found", face: undefined, execution };
   // Connected agents (and Runs in a connected agent's lineage) never open non-HTTP(S) pages as tabs.
   if (
     connection &&
@@ -2007,19 +2512,18 @@ export async function admitCommand(
   const caller: CommandRuleCaller = {
     connection: scope ? { grant: scope } : null,
     mode: execution.mode,
+    subject: execution.subject,
     reach: reach.reach,
     ownWork: reach.ownWork,
     ...(reach.ownLineage === undefined ? {} : { ownLineage: reach.ownLineage }),
+    ...(reach.ownStopId === undefined ? {} : { ownStop: true as const }),
   };
-  const steps = { connection: connection !== null, selected: scope === "selected" };
-  const decide = (at: number | undefined): CommandAdmission => {
-    const rule = commandRule(row, at, caller);
-    if (rule.answer !== "now") return { ...rule, face: at, execution };
-    const faces = at === undefined ? row.faces.map((_, index) => index) : [at];
-    if (faces.some((index) => commandFaceStep(row, index, steps) !== "A"))
-      return { answer: "ask", reason: "step", face: at, execution };
-    return { answer: "now", face: at, execution };
-  };
+  const decide = (at: number | undefined): CommandAdmission => ({
+    ...commandRule(row, at, caller),
+    face: at,
+    execution,
+    ...(reach.ownStopId === undefined ? {} : { ownStopId: reach.ownStopId }),
+  });
   // A face only stored state can tell, read by the Home from that state where it can (the kind of
   // the Request an answer is for), never taken from the caller.
   const known = face ?? (input.stored ? undefined : reach.face);
@@ -2090,23 +2594,43 @@ export interface CommandHolder {
   readonly execution?: ExecutionAuthority;
 }
 
+/** X13: selected connections see only themselves. Directory reads use the admitted lineage
+ * and effective grant. The execution's mode governs effects. */
+export function connectionDirectoryScope(
+  execution: Pick<ExecutionAuthority, "actor" | "agentConnection"> | undefined,
+): "all" | "self" | "none" {
+  if (execution?.agentConnection)
+    return execution.agentConnection.grant.scope === "everything" ? "all" : "self";
+  return execution?.actor === "person" || execution?.actor === "native" ? "all" : "none";
+}
+
 /**
  * Whether a caller holds a command type at all: the one function the listing and the door both
  * ask, from the caller's live grant, before any input is read (rule 5). A selected grant holds a
  * type only if it holds the kind of thing the type governs, as admission reaches it per thing.
  */
 export function commandHolds(type: CommandType, holder: CommandHolder): boolean {
+  if (!principalHoldsCommand(holder.execution, type)) return false;
   const row = commandRow(type) as CommandRow;
   if (holder.anyoneChat && anyoneChatHoldsNo(row)) return false;
   if (
     !commandHeld(row, {
       connection: holder.scope ? { grant: holder.scope } : null,
       mode: holder.mode,
+      subject: holder.execution?.subject,
     })
   )
     return false;
   const grant = holder.grant;
   if (holder.scope !== "selected" || grant?.scope !== "selected") return true;
+  if (
+    type === "plugins.publish" ||
+    type === "plugins.server.start" ||
+    type === "plugins.server.place"
+  )
+    return grant.resources.some((entry) => entry.kind === "device");
+  if (type === "plugins.server.stop" && grant.resources.some((entry) => entry.kind === "device"))
+    return true;
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
   if (row.scope === "new") return true;
   // Otherwise what it governs must be a kind this grant reaches some thing of.
@@ -2117,6 +2641,20 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
     (kind) =>
       !(sessionOnly && (kind === "request" || kind === "agent-session")) &&
       selectedHoldsKind(kind, grant),
+  );
+}
+
+function principalHoldsCommand(
+  execution: ExecutionAuthority | undefined,
+  type: CommandType,
+): boolean {
+  const principal = execution?.agentConnection?.principalKind;
+  if (type === "plugins.connection.set") return principal === undefined || principal === "mcp";
+  return (
+    principal !== "plugin" ||
+    (type !== "connection.authorize" &&
+      type !== "connection.intent.create" &&
+      type !== "connection.token.create")
   );
 }
 
@@ -2244,6 +2782,8 @@ interface CommandReach {
   readonly taskMode?: ThreadAccessMode;
   /** The governed thing's lineage is the caller's own; undefined where it has none. */
   readonly ownLineage?: boolean;
+  /** The in-lineage work the caller can stop without changing the plugin's standing state. */
+  readonly ownStopId?: string;
   /** The face the stored state shows, where the Home read it while finding the thing. */
   readonly face?: number;
   /** The governed task's environment, read where it is in reach. */
@@ -2264,6 +2804,36 @@ function commandCallerKey(execution: ExecutionAuthority): string | null {
     return execution.subject.bindingId;
   }
   return null;
+}
+
+/** Read the lineage of the work being stopped, which can differ from the plugin's origin. */
+async function ownPluginStop(
+  database: Kysely<DatabaseSchema>,
+  command: Command,
+  connectionId: string,
+): Promise<string | undefined> {
+  if (command.type === "plugins.hosted.cancel" && command.removeIfNeverLive !== true) {
+    const attempt = await database
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("backend", "=", "hosted")
+      .where("resourceId", "=", command.pluginId)
+      .where("connectionId", "=", connectionId)
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirst();
+    return attempt?.id;
+  }
+  if (command.type === "plugins.workflow.stop") {
+    const run = await database
+      .selectFrom("pluginWorkflowAuthority")
+      .select("runId")
+      .where("pluginId", "=", command.pluginId)
+      .where("runId", "=", command.runId)
+      .where("starterConnectionId", "=", connectionId)
+      .executeTakeFirst();
+    return run?.runId ?? undefined;
+  }
+  return undefined;
 }
 
 function commandTaskFacts(
@@ -2333,6 +2903,7 @@ async function commandReach(
   row: CommandRow,
   resource: CommandResource,
   command: Command,
+  face: number | undefined,
 ): Promise<CommandReach> {
   const connection = execution.agentConnection;
   const scope = effectiveGrantScope(execution);
@@ -2340,6 +2911,174 @@ async function commandReach(
   const owner = execution.ownerUserId;
   /** The task this caller works in: what it opens is its own work, and only that. */
   const ownTask = execution.threadId;
+  const hosted =
+    command.type === "plugins.hosted.deploy" ||
+    command.type === "plugins.hosted.cancel" ||
+    command.type === "plugins.hosted.remove";
+  const plugin =
+    resource.kind === "plugin" && resource.id !== null
+      ? await commandPlugin(database, owner, resource.id, {
+          providers: command.type === "plugins.access.set",
+          placement: command.type === "plugins.publish" || hosted,
+        })
+      : undefined;
+  if (resource.kind === "plugin" && resource.id !== null && !plugin) return outOfReach;
+  const pluginReach = {
+    ...inReach,
+    // The person's agents act in the Home's lineage. A connection owns what it publishes.
+    ownLineage:
+      !connection ||
+      resource.id === null ||
+      plugin?.originConnectionId === connection.agentConnectionId,
+  };
+  const target = grantTargetOf(resource);
+  const namedAccess = target && authorizeTarget(execution, target);
+  const shape = face === undefined ? undefined : row.faces[face];
+  if (connection && namedAccess && shape?.class === "narrow" && shape.also === undefined) {
+    const ownStopId = await ownPluginStop(database, command, connection.agentConnectionId);
+    if (ownStopId !== undefined) return { ...pluginReach, ownStopId };
+  }
+  if (
+    namedAccess === "read" &&
+    row.faces.some(
+      ({ class: effect, also }, index) =>
+        (face === undefined || index === face) && (effect !== "read" || also !== undefined),
+    )
+  ) {
+    const name = resource.kind === "plugin" ? "This plugin" : "This item";
+    throw forbidden(`${name} is shared for reading only.`);
+  }
+  if (command.type === "plugins.connection.set") {
+    if (
+      !pluginReach.ownLineage ||
+      connection?.principalKind === "plugin" ||
+      namedAccess !== "read-write"
+    )
+      return outOfReach;
+    return pluginReach;
+  }
+  if (command.type === "plugins.publish") {
+    const part = command.parts.server;
+    const readsHomeFiles =
+      Boolean(command.parts.pages || command.parts.sandbox) ||
+      (part?.kind === "start" && !part.sourceOnTarget) ||
+      (part?.kind === "launch" && part.source !== undefined);
+    if (part) {
+      const runnerId = await findPlacementRunner(database, part.targetDeviceId);
+      if (
+        !runnerId ||
+        (
+          await admitServerPlacement(database, execution, runnerId, {
+            readsFiles: part.kind === "start" && !!part.sourceOnTarget,
+          })
+        ).answer === "not_found"
+      )
+        return outOfReach;
+    }
+    if (readsHomeFiles && (await admitPluginHomeSource(database, execution)).answer === "not_found")
+      return outOfReach;
+    if (
+      plugin &&
+      !(await reachesPluginForWrite(database, execution, plugin.id, plugin.computerId ?? null))
+    )
+      return outOfReach;
+    return pluginReach;
+  }
+  if (hosted) {
+    // The cloud copy requires write access to the plugin. Lineage decides whether the face asks.
+    if (!plugin) return outOfReach;
+    const writes = await reachesPluginForWrite(
+      database,
+      execution,
+      plugin.id,
+      plugin.computerId ?? null,
+    );
+    if (!writes) return outOfReach;
+    if (command.type === "plugins.hosted.deploy") {
+      // The first cloud publish of a version that runs in place reads its folder in Agent home:
+      // the Files switch, standing and grant decide, exactly as for a publish.
+      const version = command.version ?? plugin.activeVersion;
+      const firstPin =
+        version !== null &&
+        !(await database
+          .selectFrom("pluginHostedSources")
+          .select("version")
+          .where("pluginId", "=", plugin.id)
+          .where("version", "=", version)
+          .executeTakeFirst());
+      const server = firstPin
+        ? (
+            await database
+              .selectFrom("pluginVersions")
+              .select("server")
+              .where("pluginId", "=", plugin.id)
+              .where("version", "=", version)
+              .where("pageSource", "=", "server")
+              .executeTakeFirst()
+          )?.server
+        : null;
+      if (
+        server?.kind === "start" &&
+        !server.spec.sourceOnTarget &&
+        !server.spec.snapshotDigest &&
+        (await admitPluginHomeSource(database, execution)).answer === "not_found"
+      )
+        return outOfReach;
+    }
+    return pluginReach;
+  }
+  if (
+    command.type === "plugins.server.start" ||
+    command.type === "plugins.server.stop" ||
+    command.type === "plugins.server.place"
+  ) {
+    const pluginId = command.pluginId;
+    const placement = await database
+      .selectFrom("pluginServers as placement")
+      .innerJoin("pluginVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "placement.pluginId")
+          .onRef("version.version", "=", "placement.version"),
+      )
+      .select(["placement.computerId", "version.server"])
+      .where("placement.pluginId", "=", pluginId)
+      .executeTakeFirst();
+    if (!placement) return outOfReach;
+    if (
+      command.type === "plugins.server.place" &&
+      !(await reachesPluginForWrite(database, execution, pluginId, placement.computerId))
+    )
+      return outOfReach;
+    if (command.type !== "plugins.server.stop") {
+      const target =
+        command.type === "plugins.server.place"
+          ? await findPlacementRunner(database, command.targetDeviceId)
+          : placement.computerId;
+      if (!target) return outOfReach;
+      const admission = await admitServerPlacement(database, execution, target);
+      if (admission.answer === "not_found") return outOfReach;
+      if (
+        command.type === "plugins.server.place" &&
+        target !== placement.computerId &&
+        placement.server?.kind === "start" &&
+        !placement.server.spec.sourceOnTarget &&
+        !placement.server.spec.snapshotDigest &&
+        (await admitPluginHomeSource(database, execution)).answer === "not_found"
+      )
+        return outOfReach;
+    } else if (
+      !(
+        pluginReach.ownLineage &&
+        (await admitServerPlacement(database, execution, placement.computerId, { purpose: "stop" }))
+          .answer !== "not_found"
+      ) &&
+      authorizeTarget(execution, { kind: "plugin", target: { kind: "installed", pluginId } }) !==
+        "read-write" &&
+      authorizeTarget(execution, { kind: "plugin-server", pluginId }) !== "read-write"
+    )
+      return outOfReach;
+    return pluginReach;
+  }
   const own = (mode: ThreadAccessMode) => threadAccessModeAtMost(mode, execution.mode);
   const task = async (threadId: string, origin?: string | null): Promise<CommandReach> => {
     const thread = await commandTaskFacts(database, execution, origin)
@@ -2356,7 +3095,7 @@ async function commandReach(
       ? {}
       : { ownLineage: left.ownLineage !== false && right.ownLineage !== false }),
   });
-  const granted = (target: AgentGrantTarget | null) =>
+  const granted = (target: ExecutionGrantTarget | null) =>
     !selected || (target !== null && authorizeTarget(execution, target) !== null);
   const profile = async (profileId: string): Promise<boolean> => {
     if (!granted({ kind: "browser-profile", profileId })) return false;
@@ -2606,12 +3345,87 @@ async function commandReach(
     }
     default: {
       // A new thing (no id yet) has nothing to be outside of; an existing one is named or not.
-      const reach =
-        row.scope === "new" && resource.id === null ? true : granted(grantTargetOf(resource));
+      const reach = !selected || (row.scope === "new" && resource.id === null) || !!namedAccess;
       if (!reach) return outOfReach;
-      return resource.task === undefined ? inReach : task(resource.task);
+      if (resource.task !== undefined) return task(resource.task);
+      if (resource.kind !== "plugin") return inReach;
+      if (!connection) return pluginReach;
+      if (command.type === "plugins.workflow.start") return { ...inReach, ownLineage: true };
+      if (
+        command.type === "plugins.schedule.run" ||
+        (command.type === "plugins.schedule.configure" && command.enabled)
+      ) {
+        // A fresh schedule runs under its enabler. Running an existing copy early still uses
+        // its saved enabler's authority, even when another connection requests the firing.
+        // A schedule nobody enabled lends no one's authority: its firing is declined.
+        const schedule = await database
+          .selectFrom("pluginScheduleAuthority")
+          .select("enablerConnectionId")
+          .where("pluginId", "=", command.pluginId)
+          .where("scheduleName", "=", command.schedule)
+          .executeTakeFirst();
+        return {
+          ...inReach,
+          ownLineage: !schedule || schedule.enablerConnectionId === connection.agentConnectionId,
+        };
+      }
+      return pluginReach;
     }
   }
+}
+
+/**
+ * The plugin an ID names: one the owner has with an active version. The access switch
+ * also takes the two names agents see tools listed under (`providers`): a plugin's server, by
+ * its transport or the plugin's own ID, and a device's data app, by its connection.
+ */
+async function commandPlugin(
+  database: Kysely<DatabaseSchema>,
+  owner: UserId,
+  id: string,
+  { providers, placement }: { readonly providers: boolean; readonly placement: boolean },
+) {
+  const server = providers && id.startsWith("app_server_") ? id.slice("app_server_".length) : null;
+  if (providers && id.startsWith("app_device_")) {
+    const device = await database
+      .selectFrom("integrationConnections")
+      .select("id")
+      .where("id", "=", id.slice("app_device_".length) as never)
+      .where("ownerUserId", "=", owner)
+      .where("connectionKind", "=", "computer")
+      .where("status", "<>", "revoked")
+      .executeTakeFirst();
+    return device
+      ? { id, originConnectionId: null, activeVersion: null, computerId: null }
+      : undefined;
+  }
+  return database
+    .selectFrom("plugins as plugin")
+    .innerJoin("pluginVersions as version", (join) =>
+      join
+        .onRef("version.pluginId", "=", "plugin.id")
+        .onRef("version.version", "=", "plugin.activeVersion"),
+    )
+    .select(["plugin.id", "plugin.originConnectionId", "plugin.activeVersion"])
+    .$if(placement, (query) =>
+      query
+        .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+        .select("placement.computerId"),
+    )
+    .where("plugin.ownerId", "=", owner)
+    .where("plugin.deleting", "=", false)
+    .where((eb) =>
+      server === null
+        ? eb("plugin.id", "=", id)
+        : eb.and([
+            eb("version.server", "is not", null),
+            eb.or([
+              eb("plugin.id", "=", server),
+              eb(sql<string | null>`version.server->>'transportId'`, "=", server),
+            ]),
+          ]),
+    )
+    .executeTakeFirst();
 }
 
 /**
@@ -2648,7 +3462,7 @@ function answerFace(
  */
 export function commandHeld(
   row: CommandRow,
-  caller: Pick<CommandRuleCaller, "connection" | "mode">,
+  caller: Pick<CommandRuleCaller, "connection" | "mode" | "subject">,
 ): boolean {
   return row.faces.some(
     (_, face) =>
@@ -2673,14 +3487,6 @@ const grantNamed = {
     holds: (entry: AgentGrantResource) =>
       entry.kind === "plugin" && entry.target.kind === "installed",
   },
-  "local-server": {
-    target: (id: string): AgentGrantTarget => ({
-      kind: "plugin",
-      target: { kind: "local-server", serverId: id },
-    }),
-    holds: (entry: AgentGrantResource) =>
-      entry.kind === "plugin" && entry.target.kind === "local-server",
-  },
 } satisfies Partial<Record<CommandResourceKind, unknown>>;
 /** Kinds reached through a thing a grant names: a profile's sessions, tabs and tab groups. */
 const reachedThrough: Partial<Record<CommandResourceKind, keyof typeof grantNamed>> = {
@@ -2690,7 +3496,7 @@ const reachedThrough: Partial<Record<CommandResourceKind, keyof typeof grantName
   "tab-group": "browser-profile",
 };
 
-function grantTargetOf(resource: CommandResource): AgentGrantTarget | null {
+function grantTargetOf(resource: CommandResource): ExecutionGrantTarget | null {
   if (resource.id === null) return null;
   const named = grantNamed[resource.kind as keyof typeof grantNamed];
   return named ? named.target(resource.id) : null;

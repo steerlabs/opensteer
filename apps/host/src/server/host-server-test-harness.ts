@@ -18,10 +18,9 @@ export function hostServerTestDependencies(
   overrides: HostServerTestOverrides = {},
 ): HostServerDependencies {
   return {
-    apps: {
-      list: async () => [],
-      onRevoked: () => () => undefined,
-    } as unknown as HostServerDependencies["apps"],
+    pluginPages: inert(),
+    pluginTunnel: inert(),
+    pluginBridge: { kv: inert(), onRevoked: () => () => undefined },
     appOriginSigningKey: Buffer.alloc(32, 1),
     appRealOrigins: true,
     attachments: inert(),
@@ -97,8 +96,6 @@ export function hostServerTestDependencies(
         },
       } as unknown as HostServerDependencies["integrations"]["devices"],
       listConnections: async () => [],
-      localServers: inert(),
-      localServerRegistry: inert(),
       skills: inert(),
     },
     // Not inert: every command that touches a computer tells the connected

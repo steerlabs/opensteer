@@ -487,7 +487,8 @@ async function replyCandidates(
   addressed?: UserId,
 ): Promise<readonly NotificationCandidate[]> {
   const recipient = await personAnswered(transaction, change, addressed);
-  if (!recipient) return [];
+  // Work the Home started on its own finishes quietly: it alerts when it asks or fails.
+  if (!recipient || recipient.homeStarted) return [];
   const reply = await transaction
     .selectFrom("messages")
     .leftJoin("threadVisits", (join) =>
@@ -578,6 +579,8 @@ async function personAnswered(
   readonly revision: string;
   /** The connection whose lineage the Run is in, the same way the Disconnect set reads it. */
   readonly connectionId: string | null;
+  /** The Home started this Run's work on its own, and the person neither wrote in it nor waited. */
+  readonly homeStarted: boolean;
 } | null> {
   if (!change.runId) return null;
   const run = await transaction
@@ -603,6 +606,13 @@ async function personAnswered(
       (input.id = runs.seed_input_id or (input.run_id = runs.id and input.kind = 'input'))
       and input.author->>'kind' = 'human')`.as("personInput"),
     )
+    // A platform message with no Run before it: the Home began this work itself.
+    .select(
+      sql<boolean>`exists (select 1 from thread_inputs seed where
+      seed.message_id = runs.seed_input_id and seed.authority_source->>'kind' = 'platform'
+      and seed.authority_source->>'sourceRunId' is null
+      and seed.authority_source->>'noticeId' is null)`.as("homeStartedSeed"),
+    )
     .where("runs.id", "=", change.runId)
     .where("runs.maintenance", "is", null)
     .where("threads.removedAt", "is", null)
@@ -626,6 +636,7 @@ async function personAnswered(
     userId: run.requestedBy,
     revision: run.revision,
     connectionId: run.lineageConnectionId,
+    homeStarted: run.homeStartedSeed && !run.personWaited && !run.personInput,
   };
 }
 

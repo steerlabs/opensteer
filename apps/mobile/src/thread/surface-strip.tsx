@@ -57,7 +57,7 @@ export function conversationPlaces(
   const apps = [...source.tabs.rows.values()]
     .filter(
       (tab) =>
-        tab.kind === "app" &&
+        tab.kind === "plugin" &&
         !listed.has(tab.tabId) &&
         tab.openedBy !== "person" &&
         tab.openedBy.taskId === threadId,

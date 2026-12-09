@@ -7,6 +7,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { createId } from "@opensteer/core";
 import {
   DeploymentAccessSnapshotSchema,
+  desktopHomeUiOrigin,
   type DeploymentAccessSnapshot,
   type DesktopPasswordsStatus,
 } from "@opensteer/protocol/desktop";
@@ -14,6 +15,7 @@ import { describe, expect, it, vi, type Mock } from "vitest";
 import type { DesktopHostTransport } from "../connections/host-transport.js";
 import { AdHocSignedHelperError } from "../signed-helpers/signed-helper.js";
 import { desktopBridgeChannels } from "./desktop-bridge-channels.js";
+import { desktopBridgeChannelTiers } from "./desktop-bridge-tiers.js";
 import { registerDesktopBridge } from "./registration.js";
 import { DesktopWebLinks } from "../app/web-links.js";
 
@@ -994,3 +996,515 @@ function ipcEvent(url: string): IpcMainInvokeEvent {
     senderFrame: mainFrame,
   } as unknown as IpcMainInvokeEvent;
 }
+
+describe("a Home's own UI", () => {
+  const envelope = { bridgeToken: "b".repeat(43) };
+  const homeId = createId("deployment");
+  const otherId = createId("deployment");
+  const homeOrigin = desktopHomeUiOrigin(homeId);
+  const settle = async (call: () => unknown): Promise<unknown> => {
+    try {
+      return await call();
+    } catch (error) {
+      return error;
+    }
+  };
+  const servedHome = (origin: string | null = homeOrigin) => ({
+    admits: vi.fn((candidate: string) => candidate === origin),
+    booted: vi.fn(),
+  });
+  const row = (id: string, name: string) => ({
+    activeOrigin: `https://${name}.example.test`,
+    canonicalOrigin: `https://${name}.example.test`,
+    id,
+    kind: "personal",
+    lastUsedAt: null,
+    name,
+    onThisComputer: false,
+    access: "native",
+    routes: [{ kind: "canonical", origin: `https://${name}.example.test`, selected: true }],
+    availableActions: [],
+    failure: null,
+    source: "account",
+    status: "connected",
+    statusInfo: { reason: null, status: "ready" },
+  });
+  const accountSnapshot = (revision = 1) =>
+    DeploymentAccessSnapshotSchema.parse({
+      account: {
+        available: true,
+        status: "signed-in",
+        email: "person@example.test",
+        issuer: "https://accounts.example.test",
+        subject: "person",
+      },
+      deployments: [row(homeId, "home"), row(otherId, "other")],
+      directoryFailure: null,
+      personalAccountLink: {
+        account: { issuer: "https://accounts.example.test", subject: "person" },
+        deploymentId: otherId,
+        displayName: "Studio",
+        status: "linked",
+        unlinkStep: null,
+      },
+      personalSetup: null,
+      revision,
+      selectedDeploymentId: homeId,
+      unavailable: [
+        {
+          deploymentId: createId("deployment"),
+          name: "Off",
+          reason: "host-unavailable",
+        },
+      ],
+    });
+
+  it("refuses every system method before its handler runs, and admits home methods", async () => {
+    const access = { ...accessOperationMocks(), snapshot, subscribe: vi.fn(() => () => undefined) };
+    const homeUi = servedHome();
+    const handlers = registerWith(passwordsPort(), {}, undefined, { access, homeUi });
+    const home = ipcEvent(`${homeOrigin}/workspaces/one`);
+    try {
+      const system = (
+        Object.keys(desktopBridgeChannels) as (keyof typeof desktopBridgeChannels)[]
+      ).filter((name) => desktopBridgeChannelTiers[name] === "system");
+      let refused = 0;
+      for (const name of system) {
+        const outcome = await settle(() =>
+          handlers.invoke(desktopBridgeChannels[name], home, envelope),
+        );
+        // Push channels have no handler; every invokable one refuses with the code.
+        if (outcome instanceof Error && outcome.message.startsWith("No handler")) continue;
+        expect(outcome, name).toBeInstanceOf(Error);
+        expect((outcome as Error).message, name).toContain("system-ui-required");
+        refused++;
+      }
+      expect(refused).toBeGreaterThan(40);
+      for (const operation of Object.values(accessOperationMocks()))
+        expect(operation).not.toHaveBeenCalled();
+      expect(access.signIn).not.toHaveBeenCalled();
+      expect(access.select).not.toHaveBeenCalled();
+
+      expect(
+        await handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, home, envelope),
+      ).toMatchObject({ revision: 1 });
+      // Reading the window's place is how the stock app, and every build on it, starts.
+      expect(homeUi.booted).toHaveBeenCalledExactlyOnceWith(homeOrigin);
+      // Opensteer's own UI keeps every method.
+      await handlers.invoke(desktopBridgeChannels.signIn, ipcEvent("app://opensteer/"), envelope);
+      expect(access.signIn).toHaveBeenCalledOnce();
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("still needs the capability, the main frame, an app origin and the Home's UI the window shows", async () => {
+    const handlers = registerWith(passwordsPort(), {}, undefined, { homeUi: servedHome() });
+    try {
+      for (const [event, input] of [
+        [ipcEvent(`${homeOrigin}/`), { bridgeToken: "x".repeat(43) }],
+        [ipcEvent(`${homeOrigin}.evil/`), envelope],
+        [ipcEvent("app://home-ui/"), envelope],
+        [ipcEvent(`https://${homeOrigin.slice("app://".length)}/`), envelope],
+        [ipcEvent(`${homeOrigin}:1/`), envelope],
+        // Another Home's UI, or one the window no longer shows, holds nothing.
+        [ipcEvent(`${desktopHomeUiOrigin(otherId)}/`), envelope],
+      ] as const)
+        expect(
+          await settle(() =>
+            handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, event, input),
+          ),
+          event.senderFrame?.url,
+        ).toBeInstanceOf(Error);
+      const framed = ipcEvent(`${homeOrigin}/`);
+      Object.assign(framed, { senderFrame: { url: `${homeOrigin}/` } });
+      expect(
+        await settle(() =>
+          handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, framed, envelope),
+        ),
+      ).toBeInstanceOf(Error);
+    } finally {
+      handlers.unregister();
+    }
+    const unserved = registerWith(passwordsPort(), {}, undefined, { homeUi: servedHome(null) });
+    const none = registerWith(passwordsPort());
+    try {
+      for (const handlers of [unserved, none])
+        expect(
+          await settle(() =>
+            handlers.invoke(
+              desktopBridgeChannels.getDeploymentAccessSnapshot,
+              ipcEvent(`${homeOrigin}/`),
+              envelope,
+            ),
+          ),
+        ).toBeInstanceOf(Error);
+    } finally {
+      unserved.unregister();
+      none.unregister();
+    }
+  });
+
+  it("sees its own Home only: nothing of the account, other Homes or this computer's setup", async () => {
+    const full = accountSnapshot();
+    const listeners = new Set<(next: typeof full) => void>();
+    const access = {
+      ...accessOperationMocks(),
+      snapshot: () => full,
+      subscribe: vi.fn((listener: (next: typeof full) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }),
+    };
+    const handlers = registerWith(passwordsPort(), {}, undefined, {
+      access,
+      homeUi: servedHome(),
+    });
+    const home = ipcEvent(`${homeOrigin}/`);
+    const stock = ipcEvent("app://opensteer/");
+    try {
+      const projected = {
+        account: { available: true, status: "signed-in" },
+        deployments: [full.deployments[0]],
+        directoryFailure: null,
+        personalSetup: null,
+        personalAccountLink: {
+          account: null,
+          deploymentId: null,
+          displayName: null,
+          status: "unavailable",
+          unlinkStep: null,
+        },
+        revision: 1,
+        selectedDeploymentId: homeId,
+        unavailable: [],
+      };
+      expect(
+        await handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, home, envelope),
+      ).toEqual(projected);
+      expect(
+        await handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, stock, envelope),
+      ).toEqual(full);
+      const next = accountSnapshot(2);
+      for (const listener of listeners) listener(next);
+      expect(home.sender.send).toHaveBeenCalledExactlyOnceWith(
+        desktopBridgeChannels.deploymentAccessSnapshotChanged,
+        { ...projected, revision: 2 },
+      );
+      expect(stock.sender.send).toHaveBeenCalledExactlyOnceWith(
+        desktopBridgeChannels.deploymentAccessSnapshotChanged,
+        next,
+      );
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("names only its own Home in what it asks", async () => {
+    const runner = runnerController();
+    const handlers = registerWith(passwordsPort(), {}, undefined, {
+      runner,
+      homeUi: servedHome(),
+    });
+    const home = ipcEvent(`${homeOrigin}/`);
+    try {
+      await handlers.invoke(desktopBridgeChannels.getLocalExecutionStatus, home, {
+        ...envelope,
+        input: { deploymentId: homeId },
+      });
+      for (const input of [
+        { deploymentId: otherId },
+        { target: { deploymentId: otherId } },
+        { expectedDeploymentId: otherId },
+      ])
+        expect(
+          await settle(() =>
+            handlers.invoke(desktopBridgeChannels.getLocalExecutionStatus, home, {
+              ...envelope,
+              input,
+            }),
+          ),
+        ).toBeInstanceOf(Error);
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("pushes to the document that asked, and not to the one that replaces it", async () => {
+    const full = accountSnapshot();
+    const listeners = new Set<(next: typeof full) => void>();
+    const passwords = passwordsPort();
+    const handlers = registerWith(passwords, {}, undefined, {
+      access: {
+        ...accessOperationMocks(),
+        snapshot: () => full,
+        subscribe: vi.fn((listener: (next: typeof full) => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        }),
+      },
+      homeUi: servedHome(),
+    });
+    const stock = ipcEvent("app://opensteer/settings/passwords");
+    const fire = (name: string) => {
+      const once = stock.sender.once as unknown as Mock<
+        (eventName: string, listener: () => void) => void
+      >;
+      for (const [eventName, listener] of once.mock.calls) if (eventName === name) listener();
+    };
+    try {
+      await handlers.invoke(desktopBridgeChannels.getDeploymentAccessSnapshot, stock, envelope);
+      await handlers.invoke(desktopBridgeChannels.getPasswordsStatus, stock, envelope);
+      const push = () => {
+        for (const listener of listeners) listener(accountSnapshot(2));
+        passwords.notify(readyStatus);
+      };
+      push();
+      expect(stock.sender.send).toHaveBeenCalledTimes(2);
+      // The window shows a Home's own UI now: the stock document's subscriptions end with it.
+      (stock.sender.mainFrame as { url: string }).url = `${homeOrigin}/`;
+      fire("did-navigate");
+      push();
+      expect(stock.sender.send).toHaveBeenCalledTimes(2);
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("opens Opensteer's own UI at a same-origin path only", async () => {
+    const openStandardUi = vi.fn(async () => undefined);
+    const handlers = registerWith(passwordsPort(), {}, undefined, {
+      openStandardUi,
+      homeUi: servedHome(),
+    });
+    const home = ipcEvent(`${homeOrigin}/settings`);
+    try {
+      await handlers.invoke(desktopBridgeChannels.openStandardUi, home, {
+        ...envelope,
+        input: { path: "/settings/passwords?from=home#top" },
+      });
+      await handlers.invoke(desktopBridgeChannels.openStandardUi, home, {
+        ...envelope,
+        input: {},
+      });
+      expect(openStandardUi.mock.calls).toEqual([
+        ["/settings/passwords?from=home#top"],
+        [undefined],
+      ]);
+      for (const path of ["//evil.test/x", "https://evil.test/", "/\\evil", "settings", "/a b"])
+        expect(
+          await settle(() =>
+            handlers.invoke(desktopBridgeChannels.openStandardUi, home, {
+              ...envelope,
+              input: { path },
+            }),
+          ),
+          path,
+        ).toBeInstanceOf(Error);
+      expect(openStandardUi).toHaveBeenCalledTimes(2);
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("counts any admitted bridge call as booted and drops subscriptions and sockets on render-process-gone", async () => {
+    const homeUi = servedHome();
+    const transport = hostTransport(homeId);
+    transport.openWebSocket.mockResolvedValue({
+      connectionId: `desktop_host_socket_${crypto.randomUUID()}`,
+    });
+    const visibilityListeners = new Set<(visible: boolean) => void>();
+    const handlers = registerWith(passwordsPort(), {}, undefined, {
+      homeUi,
+      hostTransport: transport,
+      localVisibility: {
+        getSnapshot: () => true,
+        subscribe: (listener) => {
+          visibilityListeners.add(listener);
+          return () => visibilityListeners.delete(listener);
+        },
+      },
+    });
+    const home = ipcEvent(`${homeOrigin}/`);
+    try {
+      // A bridge call other than getDeploymentAccessSnapshot still counts as booted, and forwards documentToken.
+      expect(await handlers.invoke(desktopBridgeChannels.getLocalVisibility, home, envelope)).toBe(
+        true,
+      );
+      expect(homeUi.booted).toHaveBeenCalledExactlyOnceWith(homeOrigin);
+      homeUi.booted.mockClear();
+      expect(
+        await handlers.invoke(desktopBridgeChannels.getLocalVisibility, home, {
+          ...envelope,
+          documentToken: "doc-token-1",
+        }),
+      ).toBe(true);
+      expect(homeUi.booted).toHaveBeenCalledExactlyOnceWith(homeOrigin, "doc-token-1");
+
+      // A detached main frame is refused even if it still matches sender.mainFrame.
+      const detached = ipcEvent(`${homeOrigin}/`);
+      (detached.senderFrame as { detached?: boolean }).detached = true;
+      expect(
+        await settle(() =>
+          handlers.invoke(desktopBridgeChannels.getLocalVisibility, detached, envelope),
+        ),
+      ).toBeInstanceOf(Error);
+
+      await handlers.invoke(desktopBridgeChannels.openHostWebSocket, home, {
+        ...envelope,
+        input: { expectedDeploymentId: homeId, path: "/v1/realtime" },
+      });
+      // Naming another Home on openHostWebSocket is refused explicitly without namesOnly.
+      expect(
+        await settle(() =>
+          handlers.invoke(desktopBridgeChannels.openHostWebSocket, home, {
+            ...envelope,
+            input: { expectedDeploymentId: otherId, path: "/v1/realtime" },
+          }),
+        ),
+      ).toBeInstanceOf(Error);
+
+      // render-process-gone ends subscriptions and closes Host sockets for that document.
+      const once = home.sender.once as unknown as Mock<(name: string, fn: () => void) => void>;
+      for (const [name, fn] of once.mock.calls) if (name === "render-process-gone") fn();
+      expect(transport.closeSocketsForOwner).toHaveBeenCalledWith(home.sender.id);
+      for (const listener of visibilityListeners) listener(false);
+      expect(home.sender.send).not.toHaveBeenCalled();
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("stops pushing to a revoked Home UI, keeps system pushes stock-only, and scopes downloads per Home", async () => {
+    let admitted: string | null = homeOrigin;
+    const homeUi = {
+      admits: vi.fn((origin: string) => origin === admitted),
+      booted: vi.fn(),
+    };
+    const telemetryState = {
+      available: true,
+      enabled: false,
+      envDisabledBy: null,
+      noticeAcknowledged: true,
+      preferenceEnabled: false,
+    };
+    const downloadListeners = new Set<(snapshot: { downloads: unknown[] }) => void>();
+    const telemetryListeners = new Set<(state: typeof telemetryState) => void>();
+    const visibilityListeners = new Set<(visible: boolean) => void>();
+    const deviceAskListeners = new Set<(asks: readonly never[]) => void>();
+    const passwords = passwordsPort();
+    const downloads = {
+      snapshot: vi.fn((deploymentId?: string) => ({
+        downloads:
+          deploymentId === homeId
+            ? [
+                {
+                  id: "00000000-0000-4000-8000-00000000000a",
+                  filename: "home.txt",
+                  site: "home.test",
+                  state: "completed" as const,
+                  receivedBytes: 10,
+                  totalBytes: 10,
+                },
+              ]
+            : [
+                {
+                  id: "00000000-0000-4000-8000-00000000000a",
+                  filename: "home.txt",
+                  site: "home.test",
+                  state: "completed" as const,
+                  receivedBytes: 10,
+                  totalBytes: 10,
+                },
+                {
+                  id: "00000000-0000-4000-8000-00000000000b",
+                  filename: "other.txt",
+                  site: "other.test",
+                  state: "completed" as const,
+                  receivedBytes: 20,
+                  totalBytes: 20,
+                },
+              ],
+      })),
+      subscribe: vi.fn((fn: (snapshot: { downloads: unknown[] }) => void) => {
+        downloadListeners.add(fn);
+        return () => downloadListeners.delete(fn);
+      }),
+      open: vi.fn(async () => ({ status: "done" as const })),
+      show: vi.fn(() => ({ status: "done" as const })),
+      cancel: vi.fn(() => ({ status: "done" as const })),
+    };
+    const handlers = registerWith(passwords, {}, undefined, {
+      homeUi,
+      downloads,
+      telemetry: {
+        state: () => telemetryState,
+        subscribe: (fn) => {
+          telemetryListeners.add(fn);
+          return () => telemetryListeners.delete(fn);
+        },
+        setEnabled: async () => telemetryState,
+        acknowledgeNotice: async () => telemetryState,
+        record: () => undefined,
+      },
+      localVisibility: {
+        getSnapshot: () => true,
+        subscribe: (fn) => {
+          visibilityListeners.add(fn);
+          return () => visibilityListeners.delete(fn);
+        },
+      },
+      deviceAsks: {
+        activeAsks: () => [],
+        subscribe: (fn) => {
+          deviceAskListeners.add(fn);
+          return () => deviceAskListeners.delete(fn);
+        },
+        openSystemSettings: async () => false,
+        dismiss: () => undefined,
+      },
+    });
+    const home = ipcEvent(`${homeOrigin}/`);
+    const stock = ipcEvent("app://opensteer/");
+    try {
+      // Downloads calls from Home UI pass homeId; stock passes undefined.
+      const homeDl = await handlers.invoke(desktopBridgeChannels.getDownloads, home, envelope);
+      expect(homeDl).toMatchObject({ downloads: [{ filename: "home.txt" }] });
+      expect(downloads.snapshot).toHaveBeenLastCalledWith(homeId);
+      await handlers.invoke(desktopBridgeChannels.openDownload, home, {
+        ...envelope,
+        input: { id: "00000000-0000-4000-8000-00000000000a" },
+      });
+      expect(downloads.open).toHaveBeenCalledWith("00000000-0000-4000-8000-00000000000a", homeId);
+
+      await handlers.invoke(desktopBridgeChannels.getTelemetry, home, envelope);
+      await handlers.invoke(desktopBridgeChannels.getLocalVisibility, home, envelope);
+      await handlers.invoke(desktopBridgeChannels.getPasswordsStatus, stock, envelope);
+      await handlers.invoke(desktopBridgeChannels.getDeviceAsks, stock, envelope);
+
+      // Push while admitted delivers Home-scoped downloads snapshot.
+      for (const fn of downloadListeners) fn(downloads.snapshot());
+      expect(home.sender.send).toHaveBeenCalledWith(desktopBridgeChannels.downloadsChanged, {
+        downloads: [expect.objectContaining({ filename: "home.txt" })],
+      });
+
+      // Revoking the Home UI stops ALL pushes even before did-navigate fires.
+      (home.sender.send as unknown as Mock).mockClear();
+      admitted = null;
+      for (const fn of downloadListeners) fn(downloads.snapshot());
+      for (const fn of telemetryListeners) fn(telemetryState);
+      for (const fn of visibilityListeners) fn(false);
+      expect(home.sender.send).not.toHaveBeenCalled();
+
+      // Even if a stock WebContents' URL changed to a Home UI without did-navigate, system pushes stay stock-only.
+      (stock.sender.send as unknown as Mock).mockClear();
+      admitted = homeOrigin;
+      (stock.sender.mainFrame as { url: string }).url = `${homeOrigin}/`;
+      passwords.notify(readyStatus);
+      for (const fn of deviceAskListeners) fn([]);
+      expect(stock.sender.send).not.toHaveBeenCalled();
+    } finally {
+      handlers.unregister();
+    }
+  });
+});

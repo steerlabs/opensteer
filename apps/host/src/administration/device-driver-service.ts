@@ -28,7 +28,7 @@ export class DeviceDriverService {
   }
 
   async execute(
-    actor: { readonly userId: UserId; readonly sessionId: AuthSessionId },
+    actor: { readonly userId: UserId; readonly sessionId: AuthSessionId | null },
     command: IphoneScreenAttachCommand | IphoneScreenDetachCommand,
   ) {
     await requirePersonalOwner(this.store.database, actor.userId);
@@ -65,7 +65,7 @@ export class DeviceDriverService {
   }
 
   #attach(
-    actor: { readonly userId: UserId; readonly sessionId: AuthSessionId },
+    actor: { readonly userId: UserId; readonly sessionId: AuthSessionId | null },
     command: IphoneScreenAttachCommand,
   ) {
     const driver = this.port.screenDriver(command.driverRunnerId);

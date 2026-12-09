@@ -60,6 +60,7 @@ import {
   subscribePluginSignInReturns,
 } from "./integrations/plugin-sign-in-surface.js";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
+import { DeviceDataToolsPage } from "./components/devices/device-data-tools.js";
 import { DevicePage } from "./components/devices/device-page.js";
 import { OtherDevicePage } from "./components/devices/other-device-page.js";
 import { DevicesListPage } from "./components/devices/devices-list-page.js";
@@ -541,6 +542,10 @@ export function App({
             <Route element={<PageArea />}>
               <Route path="devices" element={<DevicesListPage />} />
               <Route path="devices/:deviceId" element={<DevicePage />} />
+              <Route
+                path="devices/:deviceId/tools/:connectionId"
+                element={<DeviceDataToolsPage />}
+              />
               <Route path="devices/other/:pluginId" element={<OtherDevicePage />} />
               <Route path="account" element={<AccountPage />} />
             </Route>

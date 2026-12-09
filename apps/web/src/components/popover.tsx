@@ -277,7 +277,6 @@ function PopoverContent({
     <div
       aria-label={label}
       className={className ? `popover ${className}` : "popover"}
-      data-slot="popover"
       id={id}
       onKeyDown={handlePanelKeyDown}
       ref={panelRef}

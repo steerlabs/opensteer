@@ -1,10 +1,14 @@
 import { OpensteerError } from "@opensteer/core";
-import { z } from "zod";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
-import { runCommandEffect, type CommandAttempts } from "./command-effect.js";
+import {
+  runCommandEffect,
+  type CommandAttempts,
+  type CommandEffectStatus,
+} from "./command-effect.js";
 import { sanitizeCommandRequestWithSecretDigests } from "./secret-digest.js";
 import {
   admitCommand,
+  AgentConnectionStore,
   assertCommandAdmitted,
   assertHomeMayStartWork,
   commandAdmission,
@@ -13,6 +17,8 @@ import {
   commandNotFoundMessage,
   commandSubject,
   connectionAdmissionSubject,
+  OpensteerStore,
+  TriggerStore,
   type AuthoritySubject,
   type CommandAdmission,
   type CommandAskReason,
@@ -23,15 +29,16 @@ import {
 import {
   commandSchemaVariants,
   parseCommandArguments,
+  retiredCommand,
   type HostApiCommand,
   type HostApiCommandOutput,
   type HostApiServerContext,
 } from "@opensteer/protocol";
 import {
   commandAgentOutput,
-  commandFaceStep,
   commandRow,
   commandTable,
+  presenceStopsAgent,
   type CommandAnsweredAsk,
   type CommandRow,
   type CommandType,
@@ -55,12 +62,16 @@ export type AgentCommandOutcome =
       readonly reason: CommandAskReason;
       readonly answers?: CommandAnsweredAsk;
     }
-  /** The person has a Request for it: this one, or the one it answers, or the same ask open. */
+  /**
+   * The person has a Request for it: this one, or the same ask open, or (with `answers`) the
+   * Request this command would have answered.
+   */
   | {
       readonly status: "pending";
       readonly requestId: string;
       readonly reason: CommandAskReason;
       readonly existing: boolean;
+      readonly answers?: CommandAnsweredAsk;
     }
   /** The person declined this ask within the last day: answered at once, nothing opened. */
   | { readonly status: "declined"; readonly requestId: string }
@@ -77,6 +88,14 @@ export type AgentCommandOutcome =
     };
 /** The earlier name of the waiting outcome. */
 export type CommandAsk = Extract<AgentCommandOutcome, { readonly status: "ask" }>;
+
+/** Gives the caller access to the effect's status separately from its result. */
+export type ObserveCommandEffect = (
+  type: CommandType,
+  status: () => CommandEffectStatus | Promise<CommandEffectStatus>,
+) => void;
+/** Registers evidence for a handler whose reply can be lost after it commits. */
+type RegisterCommandReceipt = (committed: () => Promise<boolean>) => void;
 
 export interface CommandDoor {
   readonly registry: CommandRegistry;
@@ -99,6 +118,8 @@ export interface CommandDoor {
 }
 /** The door as an agent meets it: the same registry, and the one admission. */
 export interface AgentCommandDoor extends CommandDoor {
+  readonly observeEffect?: ObserveCommandEffect | undefined;
+  readonly signal?: AbortSignal | undefined;
   /**
    * Counts this command as running from before its admission until it finishes
    * (`SealedHome.count`), so a seal for a move waits for it and its change is in the
@@ -135,6 +156,18 @@ export interface AgentCommandDoor extends CommandDoor {
     ask: CommandAsk,
     face: number | undefined,
   ) => Promise<CommandProposed>;
+  /**
+   * Advisory check for a connectionless agent on `person-if-the-change-needs-it` commands: whether
+   * the proposed connection creates or widens the plugin's active binding (the binding's row lock
+   * decides authoritatively at commit).
+   */
+  readonly pluginBindingWidens?: (
+    caller: AgentCaller,
+    command: Extract<
+      HostApiCommand,
+      { readonly type: "plugins.publish" | "plugins.connection.set" }
+    >,
+  ) => Promise<boolean>;
 }
 
 /**
@@ -157,6 +190,23 @@ export function agentCommandScope(
     commandCallerHolder(database, caller.userId, await admittedSubject(database, caller, taskId));
 }
 
+/**
+ * The asking agent's own standing, read again in the transaction that writes: a Run's tool grant
+ * and a program's binding. `admitCommand` reads a connection's there itself.
+ */
+export async function assertCallerStanding(
+  transaction: Kysely<DatabaseSchema>,
+  caller: AgentCaller,
+): Promise<void> {
+  if (caller.kind === "run") await new OpensteerStore(transaction).assertActiveGrant(caller.claims);
+  else if (caller.kind === "program") {
+    const triggers = new TriggerStore(transaction);
+    if (caller.program.kind === "trigger")
+      await triggers.assertActiveExecutionBinding(caller.program);
+    else await triggers.assertActiveWatchBinding(caller.program);
+  }
+}
+
 /** The last admission before an outside command acts, as the door admitted it (G3). */
 export function agentCommandReadmission(): NonNullable<AgentCommandDoor["readmit"]> {
   return async (transaction, caller, command, subject) => {
@@ -164,6 +214,25 @@ export function agentCommandReadmission(): NonNullable<AgentCommandDoor["readmit
     // lease), as its direct tools do not.
     await assertHomeMayStartWork(transaction);
     await assertCommandAdmitted(transaction, { ownerUserId: caller.userId, subject, command });
+  };
+}
+
+/**
+ * Advisory check for a connectionless agent on `person-if-the-change-needs-it` commands: whether
+ * setting the proposed connection would create or widen the plugin's active binding. The binding's
+ * row lock decides authoritatively at commit.
+ */
+export function agentPluginBindingWidens(
+  database: Kysely<DatabaseSchema>,
+): NonNullable<AgentCommandDoor["pluginBindingWidens"]> {
+  const connections = new AgentConnectionStore(database);
+  return async (caller, command) => {
+    if (!command.connection) return false;
+    return connections.wouldPluginBindingWiden({
+      userId: caller.userId,
+      pluginId: command.pluginId,
+      connection: command.connection,
+    });
   };
 }
 
@@ -250,15 +319,33 @@ export async function dispatchCommand(
   }
   if (!("admit" in door))
     throw new OpensteerError({ code: "internal", message: "This door admits no agent" });
-  if (!Object.hasOwn(commandTable, command.type)) throw notFound();
+  if (!Object.hasOwn(commandTable, command.type)) {
+    // Kept for 0.1.808: a type it retired names what replaced it, only to a caller that holds the
+    // replacement (or a command on the same subject when replaced by a Request); to any other
+    // caller it reads as nothing at all, as any other unknown type does.
+    const retired = retiredCommand(command.type);
+    if (retired) {
+      const holder = await door.scope(actor);
+      if (holder !== "gone") {
+        const required = retired.heldWith ?? [retired.now];
+        if (
+          required.some(
+            (type) =>
+              Object.hasOwn(commandTable, type) && commandHolds(type as CommandType, holder),
+          )
+        )
+          throw new OpensteerError({ code: "bad_request", message: retired.message });
+      }
+    }
+    throw notFound();
+  }
   const row = commandRow(command.type) as CommandRow;
   // A type this caller does not hold reads as nothing at all, before its input is looked at.
   const holder = await door.scope(actor);
   if (holder === "gone" || !commandHolds(command.type as CommandType, holder)) throw notFound();
   // A type it holds is read with its schema; what is wrong with it may be said. A value only the
   // person types is left out by the agent, so a schema that requires it reads the rest without it.
-  // Under a connection's grant (the scope just read says so) the own-agents-only kinds are absent.
-  const parsed = parseHeld(row, command, holder.scope !== null);
+  const parsed = parseHeld(row, command);
   if (!parsed.success) {
     const customReason = parsed.error.issues.find(
       (issue) =>
@@ -292,15 +379,29 @@ async function dispatchAdmittedAgentCommand(
 ): Promise<AgentCommandOutcome> {
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
-  const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
-  // An agent never proves the person present: such a command is always the person's to approve.
-  const runsNow =
+  // An agent never proves the person present. A row whose presence stops agents waits for the
+  // person; on `person-if-the-change-needs-it`, a connected agent delegates within its own grant
+  // (parented to its connection and ended by its Disconnect), while a connectionless caller whose
+  // command creates or widens a plugin connection asks the person (the lock decides at commit).
+  const needsPresence =
     admission.answer === "now" &&
-    handler.accepts === "any" &&
-    row.presence === undefined &&
-    agentRunsNow(row, admission.face, handler, holder?.scope ?? null);
+    (presenceStopsAgent(row.presence) ||
+      (row.presence === "person-if-the-change-needs-it" &&
+        !admission.execution?.agentConnection &&
+        (command.type === "plugins.publish" || command.type === "plugins.connection.set") &&
+        command.connection != null &&
+        (door.pluginBindingWidens ? await door.pluginBindingWidens(actor, command) : true)));
+  const runsNow = admission.answer === "now" && !needsPresence;
   assertNoSecretPaths(row, command, runsNow);
+  door.signal?.throwIfAborted();
   if (runsNow) {
+    // Every type the rule can run has the agents' handler (`listing-truth.test.ts` holds it).
+    const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
+    if (handler.accepts !== "any")
+      throw new OpensteerError({
+        code: "internal",
+        message: `No agent handler for ${command.type}`,
+      });
     // One subject from here on: the one the door just admitted, read again at every later step.
     const subject = admission.execution?.subject;
     if (!subject)
@@ -308,10 +409,29 @@ async function dispatchAdmittedAgentCommand(
         code: "internal",
         message: "An agent's admission names its subject",
       });
-    const authority = commandAuthority(actor, subject, command, row, door.secretDigestKey);
+    let status: CommandEffectStatus = "unknown";
+    let committed: (() => Promise<boolean>) | undefined;
+    const { observeEffect } = door;
+    const authority = commandAuthority(
+      actor,
+      subject,
+      command,
+      row,
+      door.secretDigestKey,
+      observeEffect &&
+        ((read) => {
+          committed = read;
+        }),
+    );
+    observeEffect?.(command.type, async () => {
+      // A durable commit can settle an effect whose handler has not received its reply.
+      const landed = status === "unknown" && (await committed?.().catch(() => false));
+      return status === "unknown" && landed ? "done" : status;
+    });
     const readmit = door.readmit;
     const effect = await runCommandEffect({
       row,
+      record: handler.record === true,
       attempts: door.attempts,
       attempt: {
         requestedBy: actor.userId,
@@ -324,7 +444,17 @@ async function dispatchAdmittedAgentCommand(
         idempotencyKey: (command as { readonly idempotencyKey: string }).idempotencyKey,
       },
       readmit: readmit ? (transaction) => readmit(transaction, actor, command, subject) : undefined,
-      act: () => handler.run(actor, command as never, { context: null, authority }),
+      onStatus: (next) => {
+        status = next;
+      },
+      act: (replaying) => {
+        if (
+          replaying &&
+          (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
+        )
+          return Promise.resolve({ type: command.type });
+        return handler.run(actor, command as never, { context: null, authority, replaying });
+      },
     });
     if (effect.status === "done")
       return { status: "done", output: commandAgentOutput(command, effect.output) };
@@ -341,20 +471,27 @@ async function dispatchAdmittedAgentCommand(
       : undefined;
   const ask: CommandAsk = {
     status: "ask",
-    // A `now` that needs the person present, or whose handler is still the person's, waits too.
-    reason:
-      admission.answer === "now"
-        ? row.presence !== undefined
-          ? "presence"
-          : "step"
-        : (admission.reason ?? "step"),
+    // A `now` that needs the person present waits for the person too.
+    reason: needsPresence ? "presence" : (admission.reason ?? "mode"),
     ...(answers ? { answers } : {}),
   };
   // An ask about an ask is not a new ask: the agent is pointed at the one the person has.
   if (answers?.kind === "request")
-    return { status: "pending", requestId: answers.id, reason: ask.reason, existing: true };
+    return {
+      status: "pending",
+      requestId: answers.id,
+      reason: ask.reason,
+      existing: true,
+      answers,
+    };
   if (answers || !door.propose) return ask;
   const proposed = await door.propose(actor, command, ask, admission.face);
+  if (proposed.status === "answered") {
+    const { status } = proposed.outcome;
+    door.observeEffect?.(command.type, () => (status === "running" ? "unknown" : status));
+  } else if (proposed.status === "done-by-person") {
+    door.observeEffect?.(command.type, () => "done");
+  }
   if (
     proposed.status === "answered" &&
     proposed.outcome.status === "done" &&
@@ -383,7 +520,18 @@ export async function requirePresence(
   if (!Object.hasOwn(commandTable, command.type)) return;
   const row = commandRow(command.type) as CommandRow;
   if (row.presence === undefined) return;
-  if (row.presence === "if-the-change-needs-it" && !approving) return;
+  if (
+    (row.presence === "if-the-change-needs-it" ||
+      row.presence === "person-if-the-change-needs-it") &&
+    !approving
+  )
+    return;
+  if (
+    row.presence === "person-if-the-change-needs-it" &&
+    approving &&
+    (!("connection" in command) || command.connection == null)
+  )
+    return;
   if (!door.presence) throw presenceRequired();
   await door.presence.require({
     session: actor.session,
@@ -401,31 +549,13 @@ export async function requirePresence(
       : {}),
   });
 }
-
-/**
- * Whether a `now` of the rule runs at once for an agent: its face is built for agents (step A
- * for this caller) and its handler is written for agents. Otherwise it waits for the person,
- * "no agent handler yet". The listing marks a command with this same answer.
- */
-export function agentRunsNow(
-  row: CommandRow,
-  face: number | undefined,
-  handler: { readonly accepts: string },
-  scope: "everything" | "selected" | null,
-): boolean {
-  if (handler.accepts !== "any") return false;
-  const caller = { connection: scope !== null, selected: scope === "selected" };
-  // Where only the store can tell the face, every face it may be must be built for agents.
-  const faces = face === undefined ? row.faces.map((_, index) => index) : [face];
-  return faces.every((index) => commandFaceStep(row, index, caller) === "A");
-}
-
 /** What a handler written for agents is given: the identity its store admits at commit. */
 export interface CommandAuthority {
   readonly caller: AgentCaller;
   /** The subject the door admitted this command as: every later admission reads it again. */
   readonly subject: AuthoritySubject;
   readonly identity: CommandIdentity;
+  readonly registerReceipt?: RegisterCommandReceipt | undefined;
 }
 const authorities = new WeakSet<object>();
 
@@ -435,6 +565,7 @@ function commandAuthority(
   command: HostApiCommand,
   row: CommandRow,
   secretDigestKey: Buffer,
+  registerReceipt?: RegisterCommandReceipt,
 ): CommandAuthority {
   const { type, idempotencyKey, ...request } = command as HostApiCommand & {
     readonly idempotencyKey?: string;
@@ -452,6 +583,7 @@ function commandAuthority(
   const authority = Object.freeze({
     caller,
     subject,
+    ...(registerReceipt ? { registerReceipt } : {}),
     identity: {
       requestedBy: caller.userId,
       idempotencyKey,
@@ -470,40 +602,13 @@ export function isCommandAuthority(value: unknown): value is CommandAuthority {
   return typeof value === "object" && value !== null && authorities.has(value);
 }
 
-const connectionVariants = new Map<string, readonly z.ZodObject[]>();
-/**
- * A command's schemas as a caller may send them: under a connection's grant, without the kinds
- * only your own agents send, so such a kind reads like one the schema does not know.
- */
-export function commandVariants(type: string, underConnection: boolean): readonly z.ZodObject[] {
-  const all = commandSchemaVariants(type);
-  const hidden = Object.hasOwn(commandTable, type)
-    ? ((commandRow(type as CommandType) as CommandRow).ownAgentsOnly ?? [])
-    : [];
-  if (!underConnection || hidden.length === 0) return all;
-  const cached = connectionVariants.get(type);
-  if (cached) return cached;
-  const narrowed = all.map((variant) =>
-    hidden.reduce((schema, { field, kind }) => {
-      const union = variant.shape[field] as z.ZodDiscriminatedUnion<z.ZodObject[]> | undefined;
-      if (!union) return schema;
-      const kept = union.options.filter(
-        (option) => (option.shape.kind as z.ZodLiteral<string>).value !== kind,
-      );
-      return schema.extend({ [field]: z.discriminatedUnion("kind", kept as never) });
-    }, variant),
-  );
-  connectionVariants.set(type, narrowed);
-  return narrowed;
-}
-
 /**
  * Reads a command with its own schema, leaving out each secret field it does not carry: the one
  * rule, shared with the Home's reading of a stored proposal (`parseCommandArguments`).
  */
-function parseHeld(_row: CommandRow, command: HostApiCommand, underConnection: boolean) {
+function parseHeld(_row: CommandRow, command: HostApiCommand) {
   return parseCommandArguments(command as never, {
-    variants: commandVariants(command.type, underConnection),
+    variants: commandSchemaVariants(command.type),
   });
 }
 

@@ -78,7 +78,7 @@ type DeviceToolDevices = Pick<
  */
 export class DeviceToolHandlers {
   readonly #devices: DeviceToolDevices;
-  readonly #access: Pick<AccessRequests, "requestDataApp" | "requestLocalServer">;
+  readonly #access: Pick<AccessRequests, "requestDataApp">;
   readonly #sessions: AgentSessionService | undefined;
   readonly #store:
     (Pick<OpensteerStore, "requests"> & Partial<Pick<OpensteerStore, "database">>) | undefined;
@@ -87,7 +87,7 @@ export class DeviceToolHandlers {
   readonly #longRequestHold: ((caller: RunCaller) => Promise<boolean>) | undefined;
   constructor(options: {
     readonly devices: DeviceToolDevices;
-    readonly access: Pick<AccessRequests, "requestDataApp" | "requestLocalServer">;
+    readonly access: Pick<AccessRequests, "requestDataApp">;
     /** The session pipeline a connected agent's own `computer_use` runs through. */
     readonly sessions?: AgentSessionService;
     readonly store?: Pick<OpensteerStore, "requests"> & Partial<Pick<OpensteerStore, "database">>;
@@ -337,6 +337,7 @@ export class DeviceToolHandlers {
         taskId,
         reason,
         operationKey: call.operationKey,
+        ...(call.hold === false ? { hold: call.hold } : {}),
         tool: "computer_use",
         input: call.input,
         target: named.target,
@@ -425,7 +426,7 @@ export class DeviceToolHandlers {
         : caller.program.kind === "trigger"
           ? caller.program.runnerId
           : undefined;
-    if (input.dataApp === undefined && input.server === undefined) {
+    if (input.dataApp === undefined) {
       return (
         (await this.#replay(origin, callId)) ??
         (input.app === undefined
@@ -446,17 +447,11 @@ export class DeviceToolHandlers {
       requestedBy,
       threadId,
     };
-    const outcome =
-      input.dataApp !== undefined
-        ? await this.#access.requestDataApp(asker, {
-            dataApp: input.dataApp,
-            computerId: input.computerId,
-            access: input.access,
-          })
-        : await this.#access.requestLocalServer(asker, {
-            server: input.server!,
-            access: input.access,
-          });
+    const outcome = await this.#access.requestDataApp(asker, {
+      dataApp: input.dataApp,
+      computerId: input.computerId,
+      access: input.access,
+    });
     return accessResult(outcome, caller.kind === "run");
   }
 
@@ -703,6 +698,7 @@ export class DeviceToolHandlers {
           "taskId" in call.input ? call.input.taskId : undefined,
         ),
         operationKey: call.operationKey,
+        ...(call.hold === false ? { hold: call.hold } : {}),
         tool: "computer_apps",
         input: call.discoveryInput
           ? { discovery: call.discoveryInput, read: call.input }

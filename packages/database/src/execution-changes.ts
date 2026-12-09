@@ -240,7 +240,7 @@ export async function writeExecutionItem(
         )
         // A card draws from its view; only a place also draws from its bounded body.
         .returning([
-          ...itemColumns,
+          ...itemColumns.filter((column) => column !== "pluginId"),
           "visible",
           sql<TranscriptItemTable["body"]>`case when kind = 'place' then body end`.as("body"),
         ])
@@ -256,6 +256,7 @@ export async function writeExecutionItem(
           () =>
             itemView({
               ...card,
+              pluginId: null,
               ...(node ? { node } : {}),
               ...(messageText ? { messageText } : {}),
               ...(nodeMessageText !== undefined ? { nodeMessageText } : {}),

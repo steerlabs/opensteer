@@ -1,3 +1,4 @@
+import { computerAppApprovalChangedReason } from "@opensteer/integration-core/computer-app-setup";
 import { describe, expect, it, vi } from "vitest";
 import type { IntegrationPlatformStore } from "@opensteer/database";
 import { DeviceIdSchema, createId, type RunnerId, type UserId } from "@opensteer/core";
@@ -62,10 +63,6 @@ function fixture(pending = request, compatibilityReason: string | null = null) {
     getDeviceComputerUsePolicy: vi.fn(async () => ({ appApproval: "ask" })),
     getDeviceComputerAppSetupRequest: vi.fn(async () => pending),
     listInstallations: vi.fn(async () => []),
-    localMcp: {
-      approve: vi.fn(async () => ({ launchDigest: "launch", serverId: "ims_server" })),
-      decline: vi.fn(),
-    },
     setDeviceComputerConnection: vi.fn(),
     setDeviceComputerUsePolicy: vi.fn(),
     cancelDeviceComputerAppSetup: vi.fn(async () => ({ requestEvents: [] })),
@@ -106,10 +103,7 @@ function fixture(pending = request, compatibilityReason: string | null = null) {
     installCatalogDefinition: install,
     listCallableTools: vi.fn(async () => []),
     listConnections: vi.fn(async () => []),
-    localMcpSecrets: { saved: vi.fn(async () => []), update: vi.fn(() => async () => null) },
-    localServerReview: vi.fn(async () => ""),
     onConnectionsChanged: changed,
-    onLocalServerApproved: vi.fn(),
     store: store as unknown as IntegrationPlatformStore,
   });
   return { service, store, computerUse, computerApps, admission, install, changed };
@@ -247,22 +241,16 @@ describe("owner-session computer app approvals", () => {
     );
   });
   it.each(["allow", "deny"] as const)(
-    "passes the owner session into an MCP %s transaction",
+    "refuses an old MCP launch review submitted with %s",
     async (decision) => {
       const { service, store } = fixture(serverRequest);
-      await service.respondComputerAppSetup({
-        ...answer,
-        decision,
-        settlementSessionId: "session",
+      await expect(service.respondComputerAppSetup({ ...answer, decision })).rejects.toMatchObject({
+        code: "conflict",
+        reason: computerAppApprovalChangedReason,
       });
-      expect(
-        decision === "allow" ? store.localMcp.approve : store.localMcp.decline,
-      ).toHaveBeenCalledWith(
-        expect.objectContaining({
-          settlementSessionId: "session",
-          actorUserId: ownerUserId,
-        }),
-      );
+      // Nothing is settled for it: the review is neither granted nor cancelled.
+      expect(store.setDeviceComputerConnection).not.toHaveBeenCalled();
+      expect(store.cancelDeviceComputerAppSetup).not.toHaveBeenCalled();
     },
   );
   it("passes the owner session into the automatic-policy transaction", async () => {
@@ -400,7 +388,7 @@ describe("owner-session computer app approvals", () => {
     expect(store.setDeviceComputerConnection).not.toHaveBeenCalled();
   });
   it("revalidates the approving session after waiting in admission and grants nothing when it was revoked", async () => {
-    const { service, store, admission, changed } = fixture(serverRequest);
+    const { service, store, admission, changed } = fixture();
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -418,7 +406,7 @@ describe("owner-session computer app approvals", () => {
     revoked = true;
     release();
     await expect(responding).rejects.toThrow("Session revoked");
-    expect(store.localMcp.approve).not.toHaveBeenCalled();
+    expect(store.setDeviceComputerConnection).not.toHaveBeenCalled();
     expect(changed).not.toHaveBeenCalled();
   });
 });

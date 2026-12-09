@@ -2,7 +2,7 @@ import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
-import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
+import { HttpHostClient, unwrapRpcResult, type WebSocketClient } from "./host-session-client.js";
 
 /*
  * A tab the person just opened, confirmed by its command's answer, is never taken away by a tab
@@ -51,10 +51,11 @@ it("keeps a just-opened tab when an older tab inventory lands after the command"
     host.dispose();
   });
   await client.load();
-  const app = (await client.listApps()).find(
+  const listed = unwrapRpcResult(await client.rpc["plugins.installed.list"]({ hasPage: true }));
+  const plugin = listed.plugins!.find(
     (candidate) =>
       ![...host.client.getSnapshot().tabs.rows.values()].some(
-        (tab) => tab.appId === candidate.appId,
+        (tab) => tab.pluginId === candidate.id,
       ),
   )!;
   // A screen shows the tabs; their first rows read is out when the person opens one.
@@ -63,7 +64,7 @@ it("keeps a just-opened tab when an older tab inventory lands after the command"
   await vi.waitFor(() => expect(heldTabs).toHaveLength(1));
   await vi.waitFor(() => expect(client.getSnapshot().loadedResources).toContain("tab-layout"));
   control.holdPushes = true;
-  const opened = await client.openTab({ kind: "app", appId: app.appId });
+  const opened = await client.openTab({ kind: "plugin", pluginId: plugin.id });
   expect(tabs.get(opened.tabId)).toBeDefined();
   // The rows read before the open land, at the revision the client last heard of.
   control.holdTabs = false;

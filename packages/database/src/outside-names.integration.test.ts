@@ -20,7 +20,9 @@ import {
   beginAgentSession,
   listAgentOperations,
 } from "./agent-session-store.js";
-import { AppStore } from "./app-store.js";
+import { PluginStore } from "./plugin-store.js";
+import { PluginServerStore } from "./plugin-server-store.js";
+import { publishTestPlugin } from "./plugin-publication.test-support.js";
 import { BrowserSourceStore } from "./browser-source-store.js";
 import { createBrowserProfile } from "./browser-session-store.js";
 import { computerAppAccessPresentation } from "./computer-app-setup.js";
@@ -414,24 +416,22 @@ describeStore("a name from outside enters the Home clean", (it) => {
         .executeTakeFirstOrThrow(),
     );
     // An app published and renamed with a forged name cleans both the app row and its transcript card.
-    const apps = new AppStore(database);
-    const published = await apps.commit({
-      html: { sha256: "0".repeat(64), sizeBytes: 12 },
+    const plugins = new PluginStore(database);
+    const published = await publishTestPlugin(database, {
+      pageSource: "pages",
+      pages: { sha256: "0".repeat(64), sizeBytes: 12 },
       name: "App\u202E\nFake",
       publishKey: "outside-app-publish",
-      scope: {
-        environmentId: asking.environmentId,
-        userId: asking.userId,
-        runId: asking.run.id,
-        threadId: asking.threadId,
-      },
+      ownerId: asking.userId,
+      runId: asking.run.id,
+      threadId: asking.threadId,
     });
-    await apps.rename(asking.userId, published.appId, "Renamed\u202E\nApp");
+    await plugins.rename(asking.userId, published.pluginId, "Renamed\u202E\nApp");
     answers.push(
       await database
         .selectFrom("transcriptItems")
         .select("view")
-        .where("appId", "=", published.appId)
+        .where("pluginId", "=", published.pluginId)
         .execute(),
     );
     // 1. Connected agent's own tool results: task list page, task read, and app list.
@@ -447,7 +447,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
     const toolTask = await store.readTask({ kind: "connection" }, asking.threadId, asking.userId);
     expect(toolTask).not.toBeNull();
     answers.push(toolTask);
-    const listedApps = await apps.list(asking.userId);
+    const listedApps = (await plugins.inventoryPage(asking.userId, { limit: 500 })).items;
     expect(listedApps.length).toBeGreaterThan(0);
     answers.push(listedApps);
 
@@ -797,7 +797,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
     }
     expect(actual).toEqual(expected);
   });
-  it("keeps the manifest display name and local server title clean across installation and updates", async ({
+  it("keeps the device manifest display name and installation title clean across installation and updates", async ({
     storeFixture,
   }) => {
     const { database } = storeFixture;
@@ -811,16 +811,6 @@ describeStore("a name from outside enters the Home clean", (it) => {
         name: packageName,
         extensions: { "com.opensteer": { device: { kind: "other", name: title } } },
       };
-      const version = { digest: `outside-${index}`, packageFormat: "fixture", manifest };
-      if (index === 0) {
-        await platform.plugins.install({
-          ...version,
-          id: pluginId,
-          actorUserId: userId,
-          name: packageName,
-          source: {},
-        });
-      } else await platform.plugins.update({ ...version, pluginId });
       const { installation } = await platform.install({
         actorUserId: userId,
         installation: {
@@ -839,20 +829,16 @@ describeStore("a name from outside enters the Home clean", (it) => {
         requestId: `outside-plugin-${index}`,
         servers: [],
       });
-      const [plugin] = await platform.plugins.current(userId);
       const name = cleanedForMax(index, 80);
       expect
         .soft({
-          pluginDevice: pluginDeviceFromManifest(plugin?.manifest)?.name,
           installationDevice: pluginDeviceFromManifest(installation.manifest)?.name,
           title: installation.title,
         })
         .toEqual({
-          pluginDevice: name,
           installationDevice: name,
           title: cleanedForMax(index, 160),
         });
-      expect(plugin?.name).toBe(packageName);
       expect(installation.name).toBe(packageName);
     }
   });
@@ -916,59 +902,40 @@ describeStore("a name from outside enters the Home clean", (it) => {
   it("keeps MCP tool titles clean without changing machine names", async ({ storeFixture }) => {
     const { database } = storeFixture;
     const { userId, runnerId } = await storeFixture.createRunFixture("outside-tool-titles");
-    const platform = new IntegrationPlatformStore(database);
-    const installationId = createIntegrationId("installation");
-    const serverId = createIntegrationId("server");
+    const servers = new PluginServerStore(database);
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: userId,
+      computerId: runnerId,
+      publishKey: "outside-tool-titles",
+      name: "Outside tools",
+      pageSource: null,
+      server: {
+        kind: "launch",
+        launch: { args: [], command: "node", cwd: "/tmp", env: {}, type: "stdio" },
+      },
+    });
+    const { generation } = (await servers.get(userId, pluginId))!;
     for (const [index, title] of forged.entries()) {
       const name = "test\u200DTool";
-      await platform.install({
-        actorUserId: userId,
-        installation: {
-          description: "",
-          id: installationId,
-          manifest: {},
-          name: "outside-tool-titles",
-          provenance: {},
-          sourceKind: "plugin",
-          status: "active",
-          title: "Outside tools",
-          trust: "administrator-approved",
-          version: null,
-        },
-        requestId: `outside-tool-${index}`,
-        servers: [
-          {
-            catalog: {
-              definitions: {},
-              tools: [
-                {
-                  annotations: { title },
-                  connectionId: null,
-                  description: "",
-                  id: createIntegrationId("tool"),
-                  inputSchema: { type: "object" },
-                  name,
-                  outputSchema: null,
-                  status: "active",
-                  title,
-                },
-              ],
+      expect(
+        await servers.finishStart(pluginId, generation, {
+          tools: [
+            {
+              annotations: { title },
+              connectionId: null,
+              description: "",
+              id: createIntegrationId("tool"),
+              inputSchema: { type: "object" },
+              name,
+              outputSchema: null,
+              status: "active",
+              title,
             },
-            connectionRequirement: { kind: "none" },
-            id: serverId,
-            name: "outside-server",
-            status: "active",
-            statusDetail: null,
-            transport: {
-              launch: { args: [], command: "node", cwd: "/tmp", env: {}, type: "stdio" },
-              runnerId,
-              type: "runner",
-            },
-          },
-        ],
-      });
+          ],
+        }),
+      ).toBe(true);
       const cleanTitle = cleanedForMax(index, 160);
-      const [tool] = await platform.listTools(installationId);
+      const [tool] = await servers.tools(userId, pluginId);
       expect(tool).toMatchObject({ name, title: cleanTitle, annotations: { title: cleanTitle } });
     }
   });

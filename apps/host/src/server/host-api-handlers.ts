@@ -22,6 +22,7 @@ import { personActor, type CommandProposal, type PersonActor } from "../commands
 import { dispatchCommand, requirePresence, type CommandDoor } from "../commands/dispatch.js";
 import type { PresenceCheck } from "../commands/presence.js";
 import type { CommandRequestService } from "../commands/requests.js";
+import type { UiBuildService } from "../ui/ui-build-service.js";
 import { createCommandRegistry, type CoreCommand } from "../commands/registry.js";
 
 export function createHostApiHandlers(
@@ -37,7 +38,6 @@ export function createHostApiHandlers(
     | "integration.computer.setup.review"
     | "integration.computer.setup.list"
     | "integration.computer.policy.get"
-    | "integration.server.secrets.list"
   >,
   devices: DeviceRpcOptions,
   channelHandlers: Pick<HostApiHandlers, "channel.connection.check" | "channels.get">,
@@ -59,17 +59,6 @@ export function createHostApiHandlers(
     | "transcript.item.get"
     | "resources.detail.get"
     | "agentPhone.target.get"
-    | "apps.list"
-    | "apps.get"
-    | "apps.versions"
-    | "apps.api.grant"
-    | "apps.api.revoke"
-    | "apps.rollback"
-    | "apps.surfaces.list"
-    | "apps.surface.bind"
-    | "apps.surface.reset"
-    | "ui.theme.set"
-    | "apps.hosted.logs"
     | "tabs.get"
     | "tabs.state"
     | "machines.list"
@@ -83,7 +72,6 @@ export function createHostApiHandlers(
     | "browser.history.get"
     | "browser.history.icons.get"
     | "thread.browserUsage.get"
-    | "apps.view"
     | "attachment.get"
     | "attachment.upload"
     | "attachment.content"
@@ -122,6 +110,7 @@ export function createHostApiHandlers(
   pluginOAuth: PluginOAuthService | undefined,
   commandRequests: CommandRequestService | undefined,
   secretDigestKey: Buffer,
+  ui: UiBuildService | undefined,
   presence: PresenceCheck,
   sealedHome?: CommandDoor["sealedHome"],
 ): Omit<
@@ -168,6 +157,7 @@ export function createHostApiHandlers(
       plugins,
       pluginOAuth,
       secretDigestKey,
+      ui,
       presence,
     }),
     ...(commandRequests
@@ -178,6 +168,11 @@ export function createHostApiHandlers(
       : {}),
   };
   return {
+    "ui.get": async (_input, context) => {
+      if (!ui)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      return rpcSuccess(await ui.get(requireSession(context).user.id));
+    },
     ...pluginOAuthHandlers(pluginOAuth),
     "plugins.overview.get": async (_input, context) => {
       const overview = await devices.devices.store.settings.overview(
@@ -225,9 +220,6 @@ export function createHostApiHandlers(
     | "problems.get"
     | "tabs.get"
     | "tabs.state"
-    | "apps.list"
-    | "apps.get"
-    | "apps.hosted.logs"
     | "personal.remoteAccess.get"
     | "personal.accountLink.get"
     | "connections.list"
@@ -247,10 +239,13 @@ function pluginsUnavailable(): ReturnType<PluginOwnerApi["reads"]> {
     throw new OpensteerError({ code: "not_found", message: "Plugins are unavailable." });
   };
   return {
+    "plugins.call": refuse,
     "plugins.installed.list": refuse,
     "plugins.installed.page": refuse,
-    "plugins.local.get": refuse,
     "plugins.get": refuse,
+    "devices.data-tools.get": refuse,
+    "plugins.hosted.logs": refuse,
+    "plugins.server.secrets.list": refuse,
     "plugins.tools.list": refuse,
     "plugins.skills.list": refuse,
     "plugins.versions.list": refuse,

@@ -20,7 +20,9 @@ import { ThreadPluginAction } from "./plugin-request-action.js";
  *   it with, or a setup that asks for nothing has no "Done";
  * - a saved account outlives every plugin that used it with nowhere to remove it;
  * - a live workflow run that isn't among the first rows has no Stop;
- * - background work the Host publishes leaves an open plugin showing what was.
+ * - background work the Host publishes leaves an open plugin showing what was;
+ * - the Host lists plugins by name, so one that needs the person sits wherever
+ *   its name falls unless the screen itself puts it first.
  */
 
 const harness = vi.hoisted(() => ({ client: null as unknown as HostClient }));
@@ -199,6 +201,26 @@ async function webhookStep(host: MockHostClient, pluginId: string, webhookId: st
   return setup.data.step;
 }
 
+it("enables and disables schedules with one switch per schedule", async () => {
+  const { client } = await mount("/settings/plugins/installed/plg_linear");
+  const dispatch = vi.spyOn(client, "dispatch");
+  await until(() => text().includes("Close stale issues"), "the schedules loaded");
+  expect(text()).not.toContain("Run on its own");
+  expect(text()).not.toContain("Ask me each time");
+  const schedule = document.querySelector<HTMLInputElement>(
+    '[role="switch"][aria-label="Run Close stale issues"]',
+  );
+  expect(schedule?.checked).toBe(true);
+  await act(async () => schedule!.click());
+  expect(dispatch).toHaveBeenCalledWith({
+    enabled: false,
+    idempotencyKey: expect.any(String),
+    pluginId: "plg_linear",
+    schedule: "Close stale issues",
+    type: "plugins.schedule.configure",
+  });
+});
+
 it("finishes a manual webhook setup with the secret and field the service gave", async () => {
   const { client } = await mount("/settings/plugins/installed/plg_linear");
   await until(() => text().includes("Project updates"), "the Linear plugin loaded");
@@ -272,6 +294,31 @@ it("shows background work the Host publishes on the open plugin, without navigat
   expect(text()).toContain("Project updates");
 });
 
+it("puts the plugins that need the person first, whatever order the Host lists them in", async () => {
+  const { client } = await mount("/settings/plugins");
+  const read = await client.rpc["plugins.installed.list"]({});
+  if (!read.ok || !read.data.plugins) throw new Error("installed read failed");
+  const listed = read.data.plugins;
+  const needs = listed.filter(({ status }) => status !== "ready").map(({ name }) => name);
+  const ready = listed.filter(({ status }) => status === "ready").map(({ name }) => name);
+  // The Host's order is by name: a ready plugin comes before one that needs the person.
+  expect(needs.length).toBeGreaterThan(0);
+  expect(listed.findIndex(({ status }) => status === "ready")).toBeLessThan(
+    listed.findLastIndex(({ status }) => status !== "ready"),
+  );
+  await until(() => text().includes(needs[0]!), "the installed list loaded");
+  const groups = [...document.querySelectorAll('ul[role="list"].plugins-installed-list')].map(
+    (list) => ({
+      title: list.getAttribute("aria-label"),
+      names: [...list.querySelectorAll(".card__row-title")].map((row) => row.textContent),
+    }),
+  );
+  expect(groups).toEqual([
+    { title: "Needs you", names: needs },
+    { title: "Installed", names: ready },
+  ]);
+});
+
 it("reaches every installed plugin past the first page", async () => {
   window.history.replaceState(null, "", "/?mock-plugins=many");
   try {
@@ -282,7 +329,7 @@ it("reaches every installed plugin past the first page", async () => {
       await press("Show more plugins");
       await until(() => !text().includes("Loading…"), "the next page loaded");
     }
-    expect(document.querySelectorAll('[role="listitem"][href*="plg_helper_"]')).toHaveLength(120);
+    expect(document.querySelectorAll('a[href*="plg_helper_"]')).toHaveLength(120);
     expect(text()).not.toContain("Show more plugins");
   } finally {
     window.history.replaceState(null, "", "/");

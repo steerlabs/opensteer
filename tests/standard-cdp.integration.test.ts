@@ -877,7 +877,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         closeOwnerViews: unexpected,
         onTargetAcquired: () => () => {},
       },
-      apps: { get: unexpected },
+      plugins: { page: unexpected },
       computer: unexpected,
       canRead: async () => true,
       canReadTask: async () => true,

@@ -1,0 +1,1943 @@
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
+import { JSONRPCMessageSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { createId, OpensteerError } from "@opensteer/core";
+import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
+import {
+  AgentConnectionStore,
+  createDatabase,
+  IntegrationPlatformStore,
+  migrateToLatest,
+  OpensteerStore,
+  PluginAgentStore,
+  PluginServerStore,
+  PluginStore,
+  pluginListLimit,
+  withPersonalTransaction,
+} from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { createIntegrationId } from "@opensteer/integration-core/ids";
+import {
+  HostIntegrationsMcpOpenSchema,
+  TaskRuntimeFenceSchema,
+  RunnerAuxiliaryStreamIdSchema,
+  RunnerBootIdSchema,
+  RunnerConnectionIdSchema,
+  pluginServersPhoneReason,
+  pluginServersUpdateReason,
+  type PluginCommand,
+} from "@opensteer/protocol";
+import { sql } from "kysely";
+import { expect, it, vi, type TestContext } from "vitest";
+import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
+import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
+import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
+import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
+import { isConfirmedCommandFailure } from "../../commands/command-effect.js";
+import { SignedTokenService } from "../../identity/host-keys.js";
+import { HostProviders } from "../host-providers.js";
+import { PluginAuthority } from "../plugin-authority.js";
+import { PluginExecutions } from "../plugin-executions.js";
+import { PluginService } from "../plugin-service.js";
+import { PluginServiceError } from "../engine-protocol.js";
+import { PluginTunnel } from "../plugin-tunnel.js";
+import type { ComputerAppHub } from "../../computer-apps/computer-app-hub.js";
+import { createPluginChangeNotices } from "../../runtime/plugin-change-notices.js";
+import { ServerMcp } from "./server-mcp.js";
+import { PluginPublisher, type PluginPublisherOptions } from "../plugin-publisher.js";
+import { ServerPart, type ServerCommandContext, type StagedServer } from "./server-part.js";
+import { hostError } from "./sandbox-part.js";
+import { ServerSources } from "./server-source.js";
+
+async function fixture(test: TestContext) {
+  const clone = await cloneTestDatabase("host");
+  const database = createDatabase({ connectionString: clone.url });
+  test.onTestFinished(async () => {
+    try {
+      await database.destroy();
+    } finally {
+      await clone.drop();
+    }
+  });
+  await migrateToLatest(database, pluginPartsTestMigrationProvider());
+  const home = await seedPersonalFixture(database, "/tmp/server-lifecycle-fixture");
+  const { deviceId } = await database
+    .selectFrom("deviceDrivers")
+    .select("deviceId")
+    .where("runnerId", "=", home.runnerId)
+    .where("role", "=", "self")
+    .executeTakeFirstOrThrow();
+  const store = new PluginServerStore(database);
+  const plugins = new PluginStore(database);
+  const forgetRunner = new AbortController();
+  const connection: {
+    bootId: ReturnType<typeof RunnerBootIdSchema.parse>;
+    connectionId: ReturnType<typeof RunnerConnectionIdSchema.parse>;
+    signal: AbortSignal;
+    withoutPluginServers?: string;
+  } = {
+    bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
+    signal: forgetRunner.signal,
+  };
+  const wireFence = TaskRuntimeFenceSchema.parse({
+    runnerId: home.runnerId,
+    bootId: connection.bootId,
+    connectionId: connection.connectionId,
+    connectionGeneration: 1,
+    connectionLeaseId: `rls_${randomUUID()}`,
+    environmentId: home.environmentId,
+    bindingGeneration: 1,
+  });
+  const dispatches: { type: string; generation: number }[] = [];
+  let loseStop = false;
+  let failStarts = false;
+  let failRemoval = false;
+  let dataOnline = false;
+  const removals: string[] = [];
+  const dataStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const tunnel = new PluginTunnel({
+    // A copy, as the registry gives one: a reconnect is a new connection.
+    appConnection: () => (connection.signal.aborted ? undefined : { ...connection }),
+    syncApps: async (_runnerId, _connectionId, request) => ({
+      type: "runner.apps.sync.result",
+      requestId: request.requestId,
+      ok: true,
+      fence: wireFence,
+    }),
+    requestApp: async (_runnerId, _connectionId, request) => {
+      if (request.type !== "host.app.start" && request.type !== "host.app.stop")
+        throw new Error(`Unexpected frame ${request.type}`);
+      const start = request.type === "host.app.start";
+      const appId = start ? request.spec.appId : request.appId;
+      const generation = start ? request.spec.generation : request.generation;
+      if (start) {
+        const attempt = (await store.attempts({ pluginId: appId, generation }))[0];
+        expect(attempt).toMatchObject({
+          resourceId: appId,
+          generation,
+          runnerBootId: connection.bootId,
+          runnerConnectionId: connection.connectionId,
+        });
+      }
+      dispatches.push({ type: request.type, generation });
+      const fails = start && (failStarts || request.spec.command === "fail");
+      return {
+        type: "runner.app.result",
+        requestId: request.requestId,
+        appId,
+        generation,
+        ok: start ? !fails : !loseStop && !(request.removeData && failRemoval),
+        ...(start ? { port: request.spec.port } : {}),
+        ...(!start && loseStop ? { reason: "termination_unknown" as const } : {}),
+        ...(!start && request.removeData && failRemoval
+          ? {
+              reason: "data_removal_failed" as const,
+              error: "Could not remove Runner data.",
+            }
+          : {}),
+        fence: wireFence,
+      };
+    },
+  });
+  const keys = generateKeyPairSync("ed25519");
+  const sources = new ServerSources({
+    snapshotDirectory: "/tmp/server-lifecycle-unused",
+    runner: { tokens: new SignedTokenService(keys, home) },
+    canFetchSnapshot: async () => false,
+  });
+  /** A server part as a Home's start makes it: nothing in memory, only what the database holds. */
+  const boot = () => {
+    const booted = new ServerPart({
+      store,
+      sources,
+      tunnels: tunnel,
+      computer: {
+        withRunnerAdmission: async (_id, work) => work(),
+        withDeviceAdmission: async (_id, work) => work(),
+        requireAgentAccess: async () => {},
+        openMcpSession: async () => {
+          throw new Error("This fixture has no MCP stream");
+        },
+        stopMcpServer: async () => {
+          throw new Error("This fixture has no MCP stream");
+        },
+        mcpServerFence: () =>
+          dataOnline
+            ? {
+                runnerId: home.runnerId,
+                runnerBootId: connection.bootId,
+                runnerConnectionId: dataStreamId,
+              }
+            : undefined,
+        removePluginData: async (_runnerId, dataKey) => {
+          if (dataOnline) removals.push(dataKey);
+        },
+      },
+      vault: new AesGcmSecretVault(
+        new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+      ),
+      notices: { pluginChanged: () => {}, dataChanged: () => {} },
+      agentHome: async () => home.agentHome,
+      files: async () => {
+        throw new Error("This fixture uses in-place source");
+      },
+      runnerForDevice: async () => home.runnerId,
+      deviceId: async () => deviceId,
+    });
+    test.onTestFinished(() => booted.close());
+    return booted;
+  };
+  const part = boot();
+  expect(await part.reconcile(home.runnerId)).toBe(true);
+  const callerKey = "fixture";
+  const draft = await plugins.reserve({
+    ownerId: home.userId,
+    callerKey,
+    publishKey: "first",
+    name: "Server fixture",
+    source: { origin: "files" },
+  });
+  if (draft.kind !== "reserved") throw new Error("Expected the first version to reserve a draft");
+  const { pluginId } = draft;
+
+  const publish = (
+    start: string,
+    key: string,
+  ): Extract<PluginCommand, { type: "plugins.publish" }> => ({
+    type: "plugins.publish",
+    idempotencyKey: key,
+    ...(key === "first" ? {} : { pluginId }),
+    name: "Server fixture",
+    parts: {
+      server: {
+        kind: "start",
+        source: home.agentHome.path,
+        sourceOnTarget: true,
+        page: true,
+        targetDeviceId: deviceId,
+        start,
+      },
+    },
+  });
+
+  async function stage(
+    start: string,
+    key: string,
+    version: number,
+    subject?: ServerCommandContext["subject"],
+  ) {
+    const command = publish(start, key);
+    return part.stage({
+      command,
+      owner: home.userId,
+      pluginId,
+      version,
+      server: command.parts.server!,
+      ...(subject ? { subject } : {}),
+    });
+  }
+  async function first(subject?: ServerCommandContext["subject"], tools?: StagedServer["tools"]) {
+    const staged = await stage("start", "first", 1, subject);
+    await withPersonalTransaction(database, (tx) =>
+      plugins.commitVersion(tx, {
+        ownerId: home.userId,
+        pluginId,
+        nextVersion: 1,
+        callerKey,
+        publishKey: "first",
+        name: "Server fixture",
+        pageSource: "server",
+        server: staged.descriptor,
+        stagedServer: tools ? { ...staged, tools } : staged,
+      }),
+    );
+    return staged;
+  }
+  return {
+    database,
+    databaseUrl: clone.url,
+    home,
+    deviceId,
+    store,
+    part,
+    boot,
+    dispatches,
+    stage,
+    first,
+    forgetRunner,
+    plugins,
+    removals,
+    reconnectData: () => {
+      dataOnline = true;
+    },
+    /** Kept for 0.1.808: the computer reconnects, on a Runner that runs plugin servers or not. */
+    reconnectRunner: (withoutPluginServers?: string) => {
+      connection.connectionId = RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`);
+      if (withoutPluginServers) connection.withoutPluginServers = withoutPluginServers;
+      else delete connection.withoutPluginServers;
+    },
+    failRemoval: () => {
+      failRemoval = true;
+    },
+    loseStop: () => {
+      loseStop = true;
+    },
+    failStarts: () => {
+      failStarts = true;
+    },
+  };
+}
+
+/**
+ * The real publisher over a server part. `install` stands for the engine's build and commit, and
+ * `removed` for the cloud's answer that a plugin's copy is gone.
+ */
+function publisherOver(
+  f: Awaited<ReturnType<typeof fixture>>,
+  server: ServerPart,
+  stands: {
+    readonly install?: PluginPublisherOptions["sandbox"]["install"];
+    readonly activate?: PluginPublisherOptions["sandbox"]["activate"];
+    readonly removed?: PluginPublisherOptions["hosting"]["removed"];
+    readonly errors?: unknown[];
+  } = {},
+) {
+  return new PluginPublisher({
+    database: f.database,
+    plugins: f.plugins,
+    pages: {
+      prepare: async () => {
+        throw new Error("This publish has no static pages");
+      },
+      collectGarbage: async () => {},
+    },
+    sandbox: {
+      source: async () => ({ files: [], page: false }),
+      install:
+        stands.install ??
+        (async () => {
+          throw new Error("This fixture has no engine");
+        }),
+      activate: stands.activate ?? (async () => {}),
+      remove: async () => {},
+    },
+    server,
+    hosting: { endVisits: () => {}, removed: stands.removed ?? (async () => {}) },
+    agentHome: async () => f.home.agentHome,
+    deviceRunner: async () => f.home.runnerId,
+    revoked: () => {},
+    changed: () => {},
+    onError: (error) => {
+      if (!stands.errors) throw error;
+      stands.errors.push(error);
+    },
+  });
+}
+
+/** A plugin whose versions hold these servers, placed stopped on the Home's computer at the last. */
+async function versioned(f: Awaited<ReturnType<typeof fixture>>, servers: readonly object[]) {
+  const pluginId = `app_${randomUUID()}`;
+  await f.database.transaction().execute(async (tx) => {
+    await sql`insert into plugins
+      (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+      values (${pluginId}, ${f.home.userId}, 'Versioned', '{"origin":"files"}',
+        ${servers.length}, ${servers.length}, now(), now())`.execute(tx);
+    for (const [index, server] of servers.entries())
+      await sql`insert into plugin_versions (plugin_id, version, server, created_at)
+        values (${pluginId}, ${index + 1}, ${JSON.stringify(server)}::jsonb, now())`.execute(tx);
+    await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
+      values (${pluginId}, ${f.home.runnerId}, ${servers.length}, ${servers.length}, 'stopped')`.execute(
+      tx,
+    );
+  });
+  return pluginId;
+}
+const launchWithData = {
+  kind: "launch",
+  dataKey: "launch-data",
+  launch: { type: "stdio", command: "node", args: [], env: {} },
+};
+const attached = {
+  kind: "attach",
+  launch: { type: "streamable-http", url: "http://127.0.0.1:1234", headers: {} },
+};
+const removal = (pluginId: string, idempotencyKey: string) =>
+  ({ type: "plugins.remove", pluginId, idempotencyKey }) as const;
+const queuedData = (f: Awaited<ReturnType<typeof fixture>>) =>
+  f.database.selectFrom("runnerPluginDataRemovals").select(["runnerId", "pluginId"]).execute();
+const pluginRows = (f: Awaited<ReturnType<typeof fixture>>, pluginId: string) =>
+  f.database.selectFrom("plugins").select("deleting").where("id", "=", pluginId).execute();
+
+it("queues the data of every launch version a removed plugin had, whatever its last version runs", async (test) => {
+  const f = await fixture(test);
+  const pluginId = await versioned(f, [launchWithData, attached]);
+  await publisherOver(f, f.part).remove(
+    { owner: f.home.userId },
+    removal(pluginId, "remove-attached"),
+  );
+  expect(await pluginRows(f, pluginId)).toEqual([]);
+  expect(await queuedData(f)).toEqual([{ runnerId: f.home.runnerId, pluginId: "launch-data" }]);
+});
+
+it("stops a removed plugin's server on its computer while its cloud copy cannot be removed", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  const cloud = new Error("The cloud did not answer");
+  const publisher = publisherOver(f, f.part, {
+    removed: async () => {
+      throw cloud;
+    },
+  });
+  await expect(
+    publisher.remove({ owner: f.home.userId }, removal(server.pluginId, "remove-offline-cloud")),
+  ).rejects.toBe(cloud);
+  // The process is stopped and its data removed on the computer: neither waits for the cloud.
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: 1 },
+    { type: "host.app.stop", generation: 1 },
+  ]);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
+  // The plugin stays hidden until the cloud confirms.
+  expect(await pluginRows(f, server.pluginId)).toEqual([{ deleting: true }]);
+
+  // The next sweep tries again, says why it could not finish, and leaves the row for the one after.
+  const errors: unknown[] = [];
+  const sweeping = publisherOver(f, f.part, {
+    removed: async () => {
+      throw cloud;
+    },
+    errors,
+  });
+  await sweeping.collectGarbage(f.home.userId);
+  expect(errors).toEqual([cloud]);
+  expect(await pluginRows(f, server.pluginId)).toEqual([{ deleting: true }]);
+});
+
+it("finishes at the next start a removal the Home died in: the server stops, its data is queued, and the row goes", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  // The Home died after hiding each plugin: one whose server runs, one whose launch left data.
+  const running = await f.first();
+  const launched = await versioned(f, [launchWithData]);
+  await f.plugins.markDeleting(owner, running.pluginId);
+  await f.plugins.markDeleting(owner, launched);
+
+  const server = f.boot();
+  await server.recover();
+  expect(await server.reconcile(f.home.runnerId)).toBe(true);
+  await publisherOver(f, server).collectGarbage(owner);
+
+  expect(f.dispatches.filter(({ type }) => type === "host.app.stop")).toEqual([
+    { type: "host.app.stop", generation: 1 },
+  ]);
+  expect(await queuedData(f)).toEqual([{ runnerId: f.home.runnerId, pluginId: "launch-data" }]);
+  expect(await pluginRows(f, running.pluginId)).toEqual([]);
+  expect(await pluginRows(f, launched)).toEqual([]);
+});
+
+it("leaves the active version's server running when the engine refuses to restore an earlier version", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  // The engine's build and commit, as its deploy transaction makes them.
+  const install: PluginPublisherOptions["sandbox"]["install"] = async ({ commit }) => {
+    await commitPersonalMutation(f.database, (tx) =>
+      f.plugins.commitVersion(tx, {
+        ...commit,
+        namespace: "rolled-back",
+        sandbox: {
+          deploymentId: randomUUID(),
+          buildId: "build",
+          sourceCommit: "commit",
+          sourceRef: "source.json",
+          hasPage: false,
+        },
+        pageSource: commit.pageSource ?? null,
+      }),
+    );
+    return { status: "installed" };
+  };
+  // The refusal the engine gives a version whose migrations the plugin's data has moved past.
+  const refusal = new OpensteerError({
+    code: "conflict",
+    reason: "plugin-version-incompatible",
+    message: "That older version isn't compatible with this plugin's data.",
+  });
+  const publisher = publisherOver(f, f.part, {
+    install,
+    activate: async () => {
+      throw refusal;
+    },
+  });
+  const version = (start: string, pluginId?: string) =>
+    publisher.publish(
+      { owner },
+      {
+        type: "plugins.publish",
+        idempotencyKey: `rolled-back-${start}`,
+        name: "Rolled back",
+        ...(pluginId ? { pluginId } : {}),
+        pageSource: "server",
+        parts: {
+          sandbox: { path: "sandbox" },
+          server: {
+            kind: "start",
+            source: f.home.agentHome.path,
+            sourceOnTarget: true,
+            page: true,
+            targetDeviceId: f.deviceId,
+            start,
+          },
+        },
+      },
+    );
+  const { pluginId } = await version("one");
+  await version("two", pluginId);
+  const running = await f.store.get(owner, pluginId);
+  expect(running).toMatchObject({ version: 2, desiredState: "running" });
+  const started = () => f.dispatches.filter(({ type }) => type === "host.app.start").length;
+  const before = started();
+
+  await expect(
+    publisher.activate(
+      { owner },
+      { type: "plugins.version.activate", pluginId, version: 1, idempotencyKey: "roll-back" },
+    ),
+  ).rejects.toBe(refusal);
+
+  // Version 2 is still the active one, and its server runs again as it did.
+  expect(await f.plugins.get(owner, pluginId)).toMatchObject({ version: { version: 2 } });
+  expect(await f.store.get(owner, pluginId)).toMatchObject({
+    version: 2,
+    desiredState: "running",
+  });
+  expect(started()).toBe(before + 1);
+  expect(f.dispatches.at(-1)?.type).toBe("host.app.start");
+});
+
+/**
+ * A publish of a sandbox and a server whose engine reply is lost, as a cancelled or killed engine
+ * loses it. `engine` is the engine's own commit of that publish, run when the test says so.
+ */
+async function replyLost(f: Awaited<ReturnType<typeof fixture>>, onLost?: () => void) {
+  const owner = f.home.userId;
+  let lose = false;
+  let engine: (() => Promise<unknown>) | undefined;
+  const install: PluginPublisherOptions["sandbox"]["install"] = async ({ commit }) => {
+    const commits = () =>
+      commitPersonalMutation(f.database, (tx) =>
+        f.plugins.commitVersion(tx, {
+          ...commit,
+          namespace: "reply-lost",
+          sandbox: {
+            deploymentId: randomUUID(),
+            buildId: "build",
+            sourceCommit: "commit",
+            sourceRef: "source.json",
+            hasPage: false,
+          },
+          pageSource: commit.pageSource ?? null,
+        }),
+      );
+    if (lose) {
+      engine = commits;
+      onLost?.();
+      return hostError(
+        new PluginServiceError(
+          "cancelled",
+          "Plugin operation cancelled; earlier calls may have taken effect",
+        ),
+      );
+    }
+    await commits();
+    return { status: "installed" };
+  };
+  const publisher = publisherOver(f, f.part, { install });
+  const version = (start: string, pluginId?: string) =>
+    publisher.publish(
+      { owner },
+      {
+        type: "plugins.publish",
+        idempotencyKey: `reply-lost-${start}`,
+        name: "Reply lost",
+        ...(pluginId ? { pluginId } : {}),
+        pageSource: "server",
+        parts: {
+          sandbox: { path: "sandbox" },
+          server: {
+            kind: "start",
+            source: f.home.agentHome.path,
+            sourceOnTarget: true,
+            page: true,
+            targetDeviceId: f.deviceId,
+            start,
+          },
+        },
+      },
+    );
+  const { pluginId } = await version("one");
+  expect(await f.store.get(owner, pluginId)).toMatchObject({ version: 1, desiredState: "running" });
+  lose = true;
+  return {
+    pluginId,
+    second: () => version("two", pluginId),
+    /** The engine's commit, once: it lands whenever its transaction does, reply or no reply. */
+    commits: async () => {
+      const commit = engine;
+      engine = undefined;
+      return commit?.();
+    },
+    stops: (generation: number) =>
+      f.dispatches.filter((sent) => sent.type === "host.app.stop" && sent.generation === generation)
+        .length,
+  };
+}
+
+it.for([
+  ["after the publisher looked for its receipt", "published"],
+  ["after the halt read the placement", "placement"],
+] as const)(
+  "keeps the server of a publish whose reply was lost running when its commit lands %s",
+  async ([, lands], test) => {
+    const f = await fixture(test);
+    const owner = f.home.userId;
+    const lost = await replyLost(f);
+    if (lands === "published") {
+      const published = f.plugins.published.bind(f.plugins);
+      vi.spyOn(f.plugins, "published").mockImplementation(async (input) => {
+        const receipt = await published(input);
+        await lost.commits();
+        return receipt;
+      });
+    } else {
+      const get = f.store.get.bind(f.store);
+      vi.spyOn(f.store, "get").mockImplementation(async (...input) => {
+        const row = await get(...input);
+        await lost.commits();
+        return row;
+      });
+    }
+
+    const outcome = await lost.second().catch((error: unknown) => error);
+
+    const placed = await f.store.get(owner, lost.pluginId);
+    expect(await f.plugins.get(owner, lost.pluginId)).toMatchObject({ version: { version: 2 } });
+    // The generation that became the active one was never told to stop.
+    expect(placed).toMatchObject({ version: 2, desiredState: "running", staged: null });
+    expect(lost.stops(placed!.generation)).toBe(0);
+    // The version committed: the publish says so, and never that it is known to have failed.
+    expect(outcome).toEqual({ pluginId: lost.pluginId, version: 2 });
+  },
+);
+
+it("refuses the late commit of a publish whose reply was lost once its staged server was halted", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const lost = await replyLost(f);
+  const error = await lost.second().then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  // The staged generation is closed to its commit and confirmed stopped: a known failure.
+  expect(isConfirmedCommandFailure(error)).toBe(true);
+  await expect(lost.commits()).rejects.toMatchObject({ code: "conflict" });
+  expect(await f.plugins.get(owner, lost.pluginId)).toMatchObject({ version: { version: 1 } });
+  expect(await f.store.get(owner, lost.pluginId)).toMatchObject({
+    version: 1,
+    desiredState: "running",
+    staged: null,
+  });
+});
+
+it("reads unknown when the staged server of a publish whose reply was lost cannot be confirmed stopped, and still refuses its late commit", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  // The computer stops answering Stop once the server is staged and the engine has the sandbox.
+  const lost = await replyLost(f, f.loseStop);
+  const error = await lost.second().then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(error).toBeInstanceOf(OperationOutcomeUnknown);
+  expect(isConfirmedCommandFailure(error)).toBe(false);
+  // The stage is closed to its commit all the same: version 1 stays the active one.
+  expect(await f.store.get(owner, lost.pluginId)).toMatchObject({
+    version: 1,
+    staged: { version: 2, fenced: true },
+  });
+  await expect(lost.commits()).rejects.toMatchObject({ code: "conflict" });
+  expect(await f.plugins.get(owner, lost.pluginId)).toMatchObject({ version: { version: 1 } });
+});
+
+it("halts its failed staging generation and resumes the active version at a new generation", async (test) => {
+  const f = await fixture(test);
+  const original = await f.first();
+  await expect(f.stage("fail", "next", 2)).rejects.toMatchObject({ reason: "app_start_failed" });
+  const current = await f.store.get(f.home.userId, original.pluginId);
+  expect(current).toMatchObject({ version: 1, staged: null, desiredState: "running" });
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: original.generation },
+    { type: "host.app.stop", generation: original.generation },
+    { type: "host.app.start", generation: original.generation + 1 },
+    { type: "host.app.stop", generation: original.generation + 1 },
+    { type: "host.app.start", generation: original.generation + 2 },
+  ]);
+  expect(f.part.observed(original.pluginId, current!.generation)).toBe("running");
+});
+
+it("does not retry an unconfirmed stop of the active server during staging", async (test) => {
+  const f = await fixture(test);
+  const original = await f.first();
+  f.loseStop();
+  await expect(f.stage("replacement", "next", 2)).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.get(f.home.userId, original.pluginId)).toMatchObject({
+    version: 1,
+    staged: null,
+  });
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: original.generation },
+    { type: "host.app.stop", generation: original.generation },
+  ]);
+});
+
+it("withdraws intent but throws when the Runner cannot confirm Stop", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  f.loseStop();
+  await expect(
+    f.part.stop({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: { type: "plugins.server.stop", pluginId: server.pluginId, idempotencyKey: "stop" },
+    }),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId })).toMatchObject([
+    { terminalEvidenceAt: null },
+  ]);
+});
+
+it("keeps a Start the computer refused running in intent, so it reads failed and reconcile leaves it", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  f.failStarts();
+  await expect(
+    f.part.start({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: {
+        type: "plugins.server.start",
+        pluginId: server.pluginId,
+        idempotencyKey: "start-refused",
+      },
+    }),
+  ).rejects.toSatisfy(isConfirmedCommandFailure);
+  // The catalogue reads a running intent with an error as failed; a stopped intent reads stopped.
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: expect.any(String),
+    launchPending: false,
+  });
+  const starts = () => f.dispatches.filter(({ type }) => type === "host.app.start").length;
+  const before = starts();
+  await f.part.reconcile(f.home.runnerId);
+  expect(starts()).toBe(before);
+});
+
+it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  // Every attempt ever written, settled or not.
+  const attempts = async () =>
+    (
+      await f.database
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("resourceId", "=", server.pluginId)
+        .execute()
+    ).length;
+  const frames = () => f.dispatches.length;
+  const before = { attempts: await attempts(), frames: frames() };
+  // The computer comes back on a 0.1.808 Runner: what it ran is settled, and nothing starts.
+  f.reconnectRunner(pluginServersUpdateReason);
+  await f.part.reconcile(f.home.runnerId);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: pluginServersUpdateReason,
+    launchPending: false,
+  });
+  expect({ attempts: await attempts(), frames: frames() }).toEqual(before);
+  // A second pass waits as quietly.
+  await f.part.reconcile(f.home.runnerId);
+  expect({ attempts: await attempts(), frames: frames() }).toEqual(before);
+
+  f.reconnectRunner();
+  await f.part.reconcile(f.home.runnerId);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: null,
+  });
+  expect(f.dispatches.slice(before.frames).map(({ type }) => type)).toEqual(["host.app.start"]);
+});
+
+it("does not repeat stale MCP stop attempts on reconcile while a Runner lacks plugin-servers-v1, and confirms when capable again (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const publishKey = `mcp-reconcile-${randomUUID()}`;
+  const draft = await f.plugins.reserve({
+    ownerId: f.home.userId,
+    callerKey: "mcp-reconcile",
+    publishKey,
+    name: "MCP reconcile fixture",
+    source: { origin: "files" },
+  });
+  if (draft.kind !== "reserved") throw new Error("Expected reserved draft");
+  const { pluginId } = draft;
+  const descriptor = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4123/mcp", headers: {} },
+  };
+  const oldStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const oldBootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const downgradedStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const capableStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const attemptId = randomUUID();
+
+  await commitPersonalMutation(f.database, async (tx) => {
+    const staged = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId,
+      computerId: f.home.runnerId,
+      descriptor,
+      version: 1,
+      expectedGeneration: null,
+      handoff: async (innerTx, row) => {
+        await new PluginServerStore(innerTx).recordHandoff(
+          innerTx,
+          {
+            backend: "mcp",
+            resourceId: pluginId,
+            transportResourceId: null,
+            generation: row.generation,
+            runnerId: f.home.runnerId,
+            runnerBootId: oldBootId,
+            runnerConnectionId: oldStreamId,
+          },
+          undefined,
+          attemptId,
+        );
+      },
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId,
+      nextVersion: 1,
+      name: "MCP reconcile fixture",
+      callerKey: "mcp-reconcile",
+      publishKey,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: descriptor,
+      stagedServer: {
+        computerId: f.home.runnerId,
+        generation: staged.generation,
+        tools: [],
+      },
+    });
+  });
+
+  let stream: {
+    runnerId: typeof f.home.runnerId;
+    runnerBootId: ReturnType<typeof RunnerBootIdSchema.parse>;
+    runnerConnectionId: ReturnType<typeof RunnerAuxiliaryStreamIdSchema.parse>;
+    withoutPluginServers?: string;
+  } = {
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: downgradedStreamId,
+    withoutPluginServers: pluginServersUpdateReason,
+  };
+  const stopCalls: string[] = [];
+  const server = new ServerPart({
+    store: f.store,
+    sources: new ServerSources({
+      snapshotDirectory: "/tmp/server-lifecycle-unused",
+      runner: { tokens: new SignedTokenService(generateKeyPairSync("ed25519"), f.home) },
+      canFetchSnapshot: async () => false,
+    }),
+    tunnels: new PluginTunnel({
+      appConnection: () => undefined,
+      syncApps: async () => {
+        throw new Error("Unused");
+      },
+      requestApp: async () => {
+        throw new Error("Unused");
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      openMcpSession: async () => {
+        throw new Error("Should not open during this test");
+      },
+      stopMcpServer: async (_runnerId, _serverId, fence) => {
+        stopCalls.push(fence?.runnerConnectionId ?? "");
+        if (stream.withoutPluginServers)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "outcome_unknown",
+            message: "The computer did not confirm the plugin server stopped.",
+          });
+      },
+      mcpServerFence: () => stream,
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: async () => {
+      throw new Error("Unused");
+    },
+    runnerForDevice: async () => f.home.runnerId,
+    deviceId: async () => createId("device"),
+  });
+  test.onTestFinished(() => server.close());
+
+  // Pass 1 on downgraded stream: settles once, records lastError, leaves attempt unconfirmed.
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId]);
+  expect(await f.store.get(f.home.userId, pluginId)).toMatchObject({
+    lastError: pluginServersUpdateReason,
+  });
+  expect(await f.store.attempts({ pluginId })).toHaveLength(1);
+
+  // Pass 2 on the same downgraded stream: does NOT repeat stopAttempt.
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId]);
+  expect(await f.store.attempts({ pluginId })).toHaveLength(1);
+
+  // Capable Runner reconnects: reconcile stops and confirms the stale attempt, and clears lastError.
+  await server.onRunnerDisconnected(f.home.runnerId, downgradedStreamId);
+  stream = {
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: capableStreamId,
+  };
+  // Keep desiredState stopped so reconcile only confirms the stale attempt without opening a new session.
+  await f.database
+    .updateTable("pluginServers")
+    .set({ desiredState: "stopped" })
+    .where("pluginId", "=", pluginId)
+    .execute();
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId, capableStreamId]);
+  expect(await f.store.attempts({ pluginId })).toEqual([]);
+  expect(await f.store.get(f.home.userId, pluginId)).toMatchObject({ lastError: null });
+});
+
+it("refuses publish, stage, place and activate before reserving, fencing, snapshotting or stopping, checking the actual stream (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const { deviceId } = await f.database
+    .selectFrom("deviceDrivers")
+    .select("deviceId")
+    .where("runnerId", "=", f.home.runnerId)
+    .where("role", "=", "self")
+    .executeTakeFirstOrThrow();
+
+  // Create a second computer (otherRunner) that will be toggled between unsupported 0.1.808,
+  // stream-split, and phone states.
+  const otherRunnerId = createId("runner");
+  const otherDeviceId = createId("device");
+  const existingRunner = await f.database
+    .selectFrom("runners")
+    .selectAll()
+    .where("id", "=", f.home.runnerId)
+    .executeTakeFirstOrThrow();
+  const existingDevice = await f.database
+    .selectFrom("devices")
+    .selectAll()
+    .where("id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  await f.database
+    .insertInto("runners")
+    .values({
+      ...existingRunner,
+      id: otherRunnerId,
+      name: "Other Mac",
+      kind: "local",
+      ownerKind: "user",
+      ownerUserId: f.home.userId,
+      enrollmentTokenHash: `sha256:${otherRunnerId}`,
+      publicKeyFingerprint: `sha256:key-${otherRunnerId}`,
+      capabilities: sql`'[]'::jsonb`,
+      allowedModules: sql`'["integrations"]'::jsonb`,
+      moduleDescriptors: sql`'{}'::jsonb`,
+    })
+    .execute();
+  await f.database
+    .insertInto("devices")
+    .values({
+      ...existingDevice,
+      id: otherDeviceId,
+      kind: "computer",
+      name: "Other Mac",
+      ownerKind: "user",
+      ownerUserId: f.home.userId,
+      accessPolicy: sql`${JSON.stringify(existingDevice.accessPolicy)}::jsonb`,
+    })
+    .execute();
+  await f.database
+    .insertInto("deviceDrivers")
+    .values({
+      deviceId: otherDeviceId,
+      runnerId: otherRunnerId,
+      role: "self",
+      generation: 1,
+    })
+    .execute();
+
+  let primaryUnsupported: string | undefined = pluginServersUpdateReason;
+  let mcpUnsupported: string | undefined = pluginServersUpdateReason;
+  let isPhone = false;
+  let syncFails = false;
+  const dispatches: string[] = [];
+  const snapshotSpy = vi.fn(async () => "sha256:never-called");
+  const filesSpy = vi.fn(async () => {
+    throw new Error("Should not read Agent home files before capability check");
+  });
+  const otherBoot = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const otherConn = RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`);
+  const otherAux = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const otherAbort = new AbortController();
+
+  const server = new ServerPart({
+    store: f.store,
+    sources: {
+      snapshot: snapshotSpy,
+      packageSource: () => undefined,
+    } as unknown as ServerSources,
+    tunnels: new PluginTunnel({
+      appConnection: (id) =>
+        id === otherRunnerId
+          ? {
+              bootId: otherBoot,
+              connectionId: otherConn,
+              signal: otherAbort.signal,
+              ...(isPhone ? { phone: true as const } : {}),
+              ...(primaryUnsupported ? { withoutPluginServers: primaryUnsupported } : {}),
+            }
+          : undefined,
+      syncApps: async (_id, _connId, req) => {
+        dispatches.push("host.apps.sync");
+        return {
+          type: "runner.apps.sync.result",
+          requestId: req.requestId,
+          ok: !syncFails,
+          fence: TaskRuntimeFenceSchema.parse({
+            runnerId: otherRunnerId,
+            bootId: otherBoot,
+            connectionId: otherConn,
+            connectionGeneration: 1,
+            connectionLeaseId: `rls_${randomUUID()}`,
+            environmentId: f.home.environmentId,
+            bindingGeneration: 1,
+          }),
+        };
+      },
+      requestApp: async (_id, _connId, req) => {
+        dispatches.push(req.type);
+        throw new Error(`Should not send ${req.type}`);
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      openMcpSession: async () => {
+        dispatches.push("host.integrations.mcp.open");
+        throw new Error("Should not open MCP session");
+      },
+      stopMcpServer: async () => {
+        dispatches.push("host.integrations.mcp.close");
+      },
+      mcpServerFence: (id) =>
+        id === otherRunnerId
+          ? {
+              runnerId: otherRunnerId,
+              runnerBootId: otherBoot,
+              runnerConnectionId: otherAux,
+              ...(isPhone ? { phone: true as const } : {}),
+              ...(mcpUnsupported ? { withoutPluginServers: mcpUnsupported } : {}),
+            }
+          : undefined,
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: filesSpy as never,
+    runnerForDevice: async (id) => (id === otherDeviceId ? otherRunnerId : f.home.runnerId),
+    deviceId: async (id) => (id === otherRunnerId ? otherDeviceId : deviceId),
+  });
+  test.onTestFinished(() => server.close());
+
+  const publisher = new PluginPublisher({
+    database: f.database,
+    plugins: f.plugins,
+    pages: {
+      prepare: async () => {
+        throw new Error("Should not prepare pages");
+      },
+      collectGarbage: async () => {},
+    },
+    sandbox: {
+      source: async () => ({ files: [], page: false }),
+      install: async () => {
+        throw new Error("Should not install sandbox");
+      },
+      activate: async () => {},
+      remove: async () => {},
+    },
+    server,
+    hosting: { endVisits: () => {}, removed: async () => {} },
+    agentHome: async () => f.home.agentHome,
+    deviceRunner: async (id) => (id === otherDeviceId ? otherRunnerId : f.home.runnerId),
+    revoked: () => {},
+    changed: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const pluginsCount = async () =>
+    (await f.database.selectFrom("plugins").select("id").execute()).length;
+  const placementsCount = async () =>
+    (await f.database.selectFrom("pluginServers").select("pluginId").execute()).length;
+  const initialPlugins = await pluginsCount();
+  const initialPlacements = await placementsCount();
+
+  // 1. publish(): refused before reserve, snapshot, or frame.
+  await expect(
+    publisher.publish(
+      { owner: f.home.userId },
+      {
+        type: "plugins.publish",
+        name: "No draft left behind",
+        idempotencyKey: `pub-refused-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "start",
+            targetDeviceId: otherDeviceId,
+            source: "app",
+            start: "node server.js",
+            page: true,
+          },
+        },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await pluginsCount()).toBe(initialPlugins);
+  expect(await placementsCount()).toBe(initialPlacements);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+  expect(filesSpy).not.toHaveBeenCalled();
+  expect(dispatches).toEqual([]);
+
+  // 2. stage(): refused before #fence and #describe (even when sync failed so #fence would throw
+  // outcome_unknown, and for a phone target).
+  syncFails = true;
+  isPhone = true;
+  primaryUnsupported = undefined;
+  mcpUnsupported = undefined;
+  await server.reconcile(otherRunnerId); // puts computer.ready = Promise.resolve(false)
+  dispatches.length = 0;
+  await expect(
+    server.stage({
+      owner: f.home.userId,
+      pluginId: `app_${randomUUID()}`,
+      version: 1,
+      command: {
+        type: "plugins.publish",
+        name: "Phone stage",
+        idempotencyKey: `stage-phone-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "start",
+            targetDeviceId: otherDeviceId,
+            source: "app",
+            start: "node server.js",
+            page: true,
+          },
+        },
+      },
+      server: {
+        kind: "start",
+        targetDeviceId: otherDeviceId,
+        source: "app",
+        start: "node server.js",
+        page: true,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersPhoneReason });
+  expect(await placementsCount()).toBe(initialPlacements);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+  expect(filesSpy).not.toHaveBeenCalled();
+  expect(dispatches).toEqual([]);
+
+  // 3. Stream-specific check: primary HAS capability while integrations LACKS it -> MCP refused;
+  // integrations HAS capability while primary LACKS it -> HTTP start refused.
+  isPhone = false;
+  primaryUnsupported = undefined;
+  mcpUnsupported = pluginServersUpdateReason;
+  await expect(
+    publisher.publish(
+      { owner: f.home.userId },
+      {
+        type: "plugins.publish",
+        name: "MCP stream unsupported",
+        idempotencyKey: `pub-mcp-split-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "launch",
+            targetDeviceId: otherDeviceId,
+            launch: { command: "node", args: ["mcp.js"] },
+          },
+        },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await pluginsCount()).toBe(initialPlugins);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+
+  primaryUnsupported = pluginServersUpdateReason;
+  mcpUnsupported = undefined;
+  await expect(
+    publisher.publish(
+      { owner: f.home.userId },
+      {
+        type: "plugins.publish",
+        name: "HTTP stream unsupported",
+        idempotencyKey: `pub-http-split-${randomUUID()}`,
+        parts: {
+          server: {
+            kind: "start",
+            targetDeviceId: otherDeviceId,
+            source: "app",
+            start: "node server.js",
+            page: true,
+          },
+        },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await pluginsCount()).toBe(initialPlugins);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+
+  // 4. place(): moving an existing server (without snapshotDigest, so place() would otherwise
+  // reserve a new version AND snapshot Agent home) onto an unsupported computer refuses first.
+  primaryUnsupported = pluginServersUpdateReason;
+  mcpUnsupported = pluginServersUpdateReason;
+  const existing = await f.first();
+  const versionsBefore = await f.plugins.versions(f.home.userId, existing.pluginId);
+  const placementBefore = await f.store.get(f.home.userId, existing.pluginId);
+  await expect(
+    server.place({
+      owner: f.home.userId,
+      pluginId: existing.pluginId,
+      version: existing.version,
+      runnerId: otherRunnerId,
+      command: {
+        type: "plugins.server.place",
+        pluginId: existing.pluginId,
+        version: existing.version,
+        targetDeviceId: otherDeviceId,
+        idempotencyKey: `place-refused-${randomUUID()}`,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect(await f.plugins.versions(f.home.userId, existing.pluginId)).toEqual(versionsBefore);
+  expect(await f.store.get(f.home.userId, existing.pluginId)).toEqual(placementBefore);
+  expect(snapshotSpy).not.toHaveBeenCalled();
+  expect(filesSpy).not.toHaveBeenCalled();
+  expect(dispatches).toEqual([]);
+
+  // 5. activate(): switching versions on an unsupported computer refuses BEFORE stopping a waiting
+  // server or committing the version switch.
+  const v1Server = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4101/mcp", headers: {} },
+  };
+  const v2Server = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4102/mcp", headers: {} },
+  };
+  const actKey1 = `act-v1-${randomUUID()}`;
+  const actDraft1 = await f.plugins.reserve({
+    ownerId: f.home.userId,
+    callerKey: "activate-test",
+    publishKey: actKey1,
+    name: "Activate refusal fixture",
+    source: { origin: "files" },
+  });
+  if (actDraft1.kind !== "reserved") throw new Error("Expected reserved");
+  await commitPersonalMutation(f.database, async (tx) => {
+    const staged1 = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      computerId: otherRunnerId,
+      descriptor: v1Server,
+      version: 1,
+      expectedGeneration: null,
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      nextVersion: 1,
+      name: "Activate refusal fixture",
+      callerKey: "activate-test",
+      publishKey: actKey1,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: v1Server,
+      stagedServer: { computerId: otherRunnerId, generation: staged1.generation, tools: [] },
+    });
+  });
+  const actKey2 = `act-v2-${randomUUID()}`;
+  await f.plugins.reserve({
+    ownerId: f.home.userId,
+    pluginId: actDraft1.pluginId,
+    callerKey: "activate-test",
+    publishKey: actKey2,
+    name: "Activate refusal fixture",
+    source: { origin: "files" },
+  });
+  await commitPersonalMutation(f.database, async (tx) => {
+    const current = await new PluginServerStore(tx).get(f.home.userId, actDraft1.pluginId);
+    const staged2 = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      computerId: otherRunnerId,
+      descriptor: v2Server,
+      version: 2,
+      expectedGeneration: current!.generation,
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId: actDraft1.pluginId,
+      nextVersion: 2,
+      name: "Activate refusal fixture",
+      callerKey: "activate-test",
+      publishKey: actKey2,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: v2Server,
+      stagedServer: { computerId: otherRunnerId, generation: staged2.generation, tools: [] },
+    });
+  });
+  // Mark v2 as desiredState = "running" (waiting on unsupported computer).
+  await f.database
+    .updateTable("pluginServers")
+    .set({ desiredState: "running" })
+    .where("pluginId", "=", actDraft1.pluginId)
+    .execute();
+  const actBefore = await f.store.get(f.home.userId, actDraft1.pluginId);
+  await expect(
+    publisher.activate(
+      { owner: f.home.userId },
+      {
+        type: "plugins.version.activate",
+        pluginId: actDraft1.pluginId,
+        version: 1,
+        idempotencyKey: `activate-refused-${randomUUID()}`,
+      },
+    ),
+  ).rejects.toMatchObject({ code: "conflict", message: pluginServersUpdateReason });
+  expect((await f.plugins.get(f.home.userId, actDraft1.pluginId))?.version?.version).toBe(2);
+  expect(await f.store.get(f.home.userId, actDraft1.pluginId)).toEqual(actBefore);
+  expect(dispatches).toEqual([]);
+});
+
+it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  f.loseStop();
+  await expect(
+    f.part.start({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: {
+        type: "plugins.server.start",
+        pluginId: server.pluginId,
+        idempotencyKey: "restart-unknown",
+      },
+    }),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+    launchPending: false,
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId })).toMatchObject([
+    { generation: server.generation },
+  ]);
+  expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(1);
+});
+
+it("keeps the HTTP starter's recorded authority when the Runner drops during reconcile", async (test) => {
+  const f = await fixture(test);
+  const connectionId = `agc_${randomUUID()}`;
+  await new AgentConnectionStore(f.database).createToken({
+    userId: f.home.userId,
+    label: "Server publisher",
+    connectionId,
+    tokenHash: randomBytes(32).toString("hex"),
+    accessMode: "full-access",
+    grant: { scope: "everything" },
+  });
+  const original = await f.first({ kind: "connection", agentConnectionId: connectionId });
+  // The fixture reserves the draft before it has the publisher's identity.
+  await f.database
+    .updateTable("plugins")
+    .set({ originConnectionId: connectionId })
+    .where("id", "=", original.pluginId)
+    .executeTakeFirstOrThrow();
+  const [attempt] = await f.store.attempts({ pluginId: original.pluginId });
+  expect(attempt).toMatchObject({ generation: original.generation, connectionId });
+  const restarted = f.boot();
+  let dropped = false;
+  const findAttempts = f.store.attempts.bind(f.store);
+  const observe = vi.spyOn(f.store, "attempts").mockImplementation(async (filter) => {
+    const attempts = await findAttempts(filter);
+    if (filter.pluginId === original.pluginId && filter.generation === original.generation) {
+      expect(attempts).toEqual([]);
+      dropped = true;
+      f.forgetRunner.abort();
+      await restarted.onRunnerDisconnected(f.home.runnerId, attempt!.runnerConnectionId!);
+    }
+    return attempts;
+  });
+  test.onTestFinished(() => {
+    observe.mockRestore();
+  });
+  await restarted.reconcile(f.home.runnerId);
+  expect(dropped).toBe(true);
+  expect(await f.store.get(f.home.userId, original.pluginId)).toMatchObject({
+    generation: original.generation,
+    desiredState: "running",
+    lastError: null,
+  });
+  expect(await f.store.startAuthority(original.pluginId, original.generation)).toMatchObject({
+    connectionId,
+  });
+  expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(1);
+});
+
+it.for(["live", "reconcile"] as const)(
+  "ends a native Run's server when its task narrows through %s",
+  async (path, test) => {
+    const f = await fixture(test);
+    const store = new OpensteerStore(f.database);
+    const tasks = createPersonalRunFixturePort(store);
+    const { threadId } = await tasks.createTask({
+      ownerId: f.home.userId,
+      suffix: "native-server",
+    });
+    await store.updateThreadAccessMode({
+      requestedBy: f.home.userId,
+      threadId,
+      accessMode: "full-access",
+    });
+    const { run } = await tasks.startTask(threadId, "Start the server");
+    const server = await f.first({ kind: "binding", bindingId: `run:${run.id}` });
+    const attempts = () => f.store.attempts({ pluginId: server.pluginId });
+    const authority = { threadId, connectionId: null, admittedAccessMode: "full-access" };
+    expect(await attempts()).toMatchObject([authority]);
+    if (path === "reconcile") {
+      await f.boot().reconcile(f.home.runnerId);
+      expect(await attempts()).toMatchObject([authority]);
+      expect((await attempts())[0]?.generation).toBeGreaterThan(server.generation);
+    }
+    await store.updateThreadAccessMode({
+      requestedBy: f.home.userId,
+      threadId,
+      accessMode: "approval-required",
+    });
+    if (path === "live") await f.part.stopTaskServers(threadId, "approval-required");
+    else await f.boot().reconcile(f.home.runnerId);
+    expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+      desiredState: "stopped",
+      lastError: null,
+    });
+    expect(await attempts()).toEqual([]);
+    expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(
+      path === "live" ? 1 : 2,
+    );
+  },
+);
+
+it("leaves the connection's server attempt unsettled when Disconnect loses Runner contact", async (test) => {
+  const f = await fixture(test);
+  const connections = new AgentConnectionStore(f.database);
+  const connectionId = `agc_${randomUUID()}`;
+  await connections.createToken({
+    userId: f.home.userId,
+    label: "Server publisher",
+    connectionId,
+    tokenHash: randomBytes(32).toString("hex"),
+    accessMode: "full-access",
+    grant: { scope: "everything" },
+  });
+  const server = await f.first({ kind: "connection", agentConnectionId: connectionId });
+  const [attempt] = await f.store.attempts({ pluginId: server.pluginId, connectionId });
+  expect(attempt).toMatchObject({ connectionId, generation: server.generation });
+  await f.part.onRunnerDisconnected(f.home.runnerId, attempt!.runnerConnectionId!);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+  });
+  await connections.revoke(f.home.userId, connectionId);
+  f.forgetRunner.abort();
+  expect(
+    await f.part.stopConnectionServer({
+      ...attempt!,
+      backend: "http",
+      runnerId: attempt!.runnerId!,
+      runnerBootId: attempt!.runnerBootId!,
+      runnerConnectionId: attempt!.runnerConnectionId!,
+    }),
+  ).toBeUndefined();
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId, connectionId })).toMatchObject([
+    { id: attempt!.id, terminalEvidenceAt: null, contactLostAt: expect.any(Date) },
+  ]);
+  expect(await connections.list(f.home.userId, { includeRevoked: true })).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: connectionId, state: "stopping" })]),
+  );
+});
+
+it("coalesces both list_changed notifications on the MCP session already opened for a catalogue", async (test) => {
+  const f = await fixture(test);
+  const delivered: unknown[] = [];
+  const notices = createPluginChangeNotices({
+    send: (_owner, message) => delivered.push(message),
+    tabs: () => {},
+    announce: () => {},
+    viewers: async () => [],
+  });
+  const upstream = new McpServer(
+    { name: "attached fixture", version: "1" },
+    { capabilities: { tools: { listChanged: true }, resources: { listChanged: true } } },
+  );
+  upstream.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+  const [toServer, toClient] = InMemoryTransport.createLinkedPair();
+  await upstream.connect(toServer);
+  const pluginId = `app_${randomUUID()}`;
+  const deviceId = createId("device");
+  const fence = {
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
+  };
+  const openMcpSession = vi.fn<ComputerAppHub["openMcpSession"]>(async (input) => {
+    expect(HostIntegrationsMcpOpenSchema.shape.serverId.parse(input.serverId)).toBe(pluginId);
+    await input.beforeHandoff?.();
+    toClient.onmessage = input.onmessage;
+    await toClient.start();
+    return {
+      send: (message) => toClient.send(JSONRPCMessageSchema.parse(message)),
+      close: () => toClient.close(),
+    };
+  });
+  const mcp = new ServerMcp({
+    database: f.database,
+    notices,
+    computer: {
+      openMcpSession,
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      stopMcpServer: async () => {},
+      mcpServerFence: () => fence,
+    },
+    tunnels: {
+      connect: async () => {
+        throw new Error("Attach does not connect an HTTP tunnel");
+      },
+    },
+    runtimeSpec: async () => {
+      throw new Error("Attach has no start spec");
+    },
+    secrets: async () => ({}),
+    deviceId: async () => deviceId,
+    beginHttpCall: async () => {
+      throw new Error("This fixture opens the Runner MCP transport");
+    },
+    validateHandoff: async () => {},
+    confirmStop: async () => {},
+    authorize: async () => {},
+    ended: async () => {},
+  });
+  test.onTestFinished(async () => {
+    await mcp.close();
+    await upstream.close();
+    await notices.close();
+  });
+  const subscriber = vi.fn();
+  const release = notices.observeData(pluginId, subscriber);
+  test.onTestFinished(release);
+  expect(openMcpSession).not.toHaveBeenCalled();
+  await mcp.catalogue(
+    {
+      owner: f.home.userId,
+      pluginId,
+      runnerId: f.home.runnerId,
+      port: null,
+      version: 1,
+      generation: 1,
+      descriptor: {
+        kind: "attach",
+        launch: { type: "streamable-http", url: "http://127.0.0.1:4001/mcp", headers: {} },
+      },
+    },
+    { ...fence, backend: "mcp", resourceId: pluginId, generation: 1, id: randomUUID() },
+  );
+  await upstream.sendResourceListChanged();
+  await upstream.sendToolListChanged();
+  await vi.waitFor(() =>
+    expect(delivered).toEqual([{ type: "host.plugins-changed", dataPluginIds: [pluginId] }]),
+  );
+  expect(subscriber).toHaveBeenCalledOnce();
+  expect(openMcpSession).toHaveBeenCalledOnce();
+});
+
+it("settles the owner's unconfirmed server write as unknown and replays its receipt", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const toolName = "write";
+  const { pluginId } = await f.first(undefined, [
+    {
+      id: createIntegrationId("tool"),
+      connectionId: null,
+      name: toolName,
+      title: "Write",
+      description: "",
+      annotations: {},
+      status: "active",
+      inputSchema: { type: "object" },
+      outputSchema: null,
+    },
+  ]);
+  const records = new PluginAgentStore(f.database);
+  const store = new OpensteerStore(f.database);
+  const authority = new PluginAuthority({ store, settings: records, owner: async () => owner });
+  const providers = new HostProviders({
+    store: new IntegrationPlatformStore(f.database),
+    devices: {
+      withAvailability: async (entries) => [...entries],
+      callTool: async () => {
+        throw new Error("This is a server tool");
+      },
+      localDeviceAccessBlocked: async () => undefined,
+      localDiscoveryFacts: () => ({
+        connectionFor: async () => null,
+        localServers: async () => [],
+      }),
+    },
+    servers: f.part,
+    serverStore: f.store,
+    plugins: f.plugins,
+    authority,
+  });
+  const handedOff = Promise.withResolvers<void>();
+  const lostReply = Promise.withResolvers<void>();
+  const write = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
+    expect(call).toMatchObject({ name: toolName, effect: "write", subject: { kind: "person" } });
+    if (!call.recordOwnerHandoff) throw new Error("Expected the owner execution's handoff");
+    await withPersonalTransaction(f.database, call.recordOwnerHandoff);
+    handedOff.resolve();
+    await lostReply.promise;
+    throw new OperationOutcomeUnknown("The write left the Home without a reply.");
+  });
+  test.onTestFinished(() => write.mockRestore());
+  const executions = new PluginExecutions({
+    store,
+    records,
+    authority,
+    service: new PluginService({
+      databaseUrl: f.databaseUrl,
+      dataDirectory: f.home.agentHome.path,
+      owner,
+      credentialKey: randomBytes(32),
+      origin: "http://127.0.0.1",
+    }),
+    localServerTool: (...args) => providers.ownerServerTool(...args),
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const input = { pluginId, version: 1, tool: toolName, input: {}, idempotencyKey: "owner-write" };
+  const work = executions.callOwner(owner, input);
+  try {
+    await handedOff.promise;
+    // Stopping the engine cannot confirm what a server has already received.
+    expect.soft(await executions.stopAgentWork()).toBe(false);
+  } finally {
+    lostReply.resolve();
+  }
+  const receipt = await work;
+  expect(receipt).toMatchObject({ version: 1, result: { status: "unknown" } });
+  expect(
+    await records.database
+      .selectFrom("pluginExecutions")
+      .select(["state", "result", "contactLostAt"])
+      .where("ownerCallDigest", "is not", null)
+      .execute(),
+  ).toEqual([{ state: "interrupted", result: null, contactLostAt: expect.any(Date) }]);
+  await expect(executions.callOwner(owner, input)).resolves.toEqual(receipt);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it("finds and calls a server's tools by its exact provider ID behind more plugins than a listing holds", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const { pluginId } = await f.first(undefined, [
+    {
+      id: createIntegrationId("tool"),
+      connectionId: null,
+      name: "read",
+      title: "Read",
+      description: "",
+      annotations: { readOnlyHint: true },
+      status: "active",
+      inputSchema: { type: "object" },
+      outputSchema: null,
+    },
+  ]);
+  // An upgraded Home: more plugins than one listing holds, all sorting before this server.
+  await sql`
+    with original as (select * from plugins where id = ${pluginId}),
+    copies as (
+      select n, 'app_' || gen_random_uuid() as id from generate_series(1, ${pluginListLimit}) n
+    ),
+    inserted as (
+      insert into plugins
+      select (jsonb_populate_record(null::plugins, to_jsonb(original) || jsonb_build_object(
+        'id', copies.id, 'name', 'Earlier ' || lpad(n::text, 3, '0'),
+        'namespace', 'earlier-' || n, 'creation_key', null, 'active_version', null))).*
+      from original, copies
+      returning id
+    )
+    insert into plugin_versions
+    select (jsonb_populate_record(null::plugin_versions, to_jsonb(first) || jsonb_build_object(
+      'plugin_id', inserted.id,
+      'publish_caller_key', null, 'publish_key', null))).*
+    from plugin_versions first, inserted
+    where first.plugin_id = ${pluginId} and first.version = 1
+  `.execute(f.database);
+  await sql`update plugins set active_version = 1 where name like 'Earlier %'`.execute(f.database);
+  const listed = await f.plugins.inventoryPage(owner, { limit: pluginListLimit });
+  expect(listed.items.map(({ id }) => id)).not.toContain(pluginId);
+
+  const run = { kind: "run", userId: owner, key: "lookup-run" };
+  const providers = new HostProviders({
+    store: new IntegrationPlatformStore(f.database),
+    devices: {
+      withAvailability: async (entries) => [...entries],
+      callTool: async () => {
+        throw new Error("This is a server tool");
+      },
+      localDeviceAccessBlocked: async () => undefined,
+      localDiscoveryFacts: () => ({
+        connectionFor: async () => null,
+        localServers: async () => [],
+      }),
+    },
+    servers: f.part,
+    serverStore: f.store,
+    plugins: f.plugins,
+    authority: {
+      caller: () => run,
+      session: () => undefined,
+      authorize: async () => ({ allowed: true }),
+    } as unknown as PluginAuthority,
+  });
+  const reply = { content: [{ type: "text" as const, text: "found" }] };
+  const read = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
+    expect(call).toMatchObject({ name: "read", effect: "read" });
+    return reply;
+  });
+  test.onTestFinished(() => read.mockRestore());
+  const context = { caller: run.key, mode: "automatic" } as const;
+  const provider = `app_server_${pluginId}`;
+  expect(await providers.name(context, provider)).toBe("Server fixture");
+  await expect(
+    providers.call(
+      { ...context, execution: "lookup", plugin: provider, tool: "read", input: {} },
+      AbortSignal.timeout(5_000),
+      async () => ({ action: "decline" }),
+    ),
+  ).resolves.toEqual({ kind: "value", value: "found" });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("preserves terminal stop evidence when the Runner confirms that removing data failed", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  await f.plugins.markDeleting(f.home.userId, server.pluginId);
+  f.failRemoval();
+  await expect(
+    f.part.remove({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: { type: "plugins.remove", pluginId: server.pluginId, idempotencyKey: "remove-data" },
+    }),
+  ).rejects.toMatchObject({
+    reason: "data_removal_failed",
+    message: "Could not remove Runner data.",
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId })).toEqual([]);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
+});
+
+it("delivers data removal queued offline at reconnect and retires it only after the ACK", async (test) => {
+  const f = await fixture(test);
+  await withPersonalTransaction(f.database, (tx) =>
+    f.store.queueDataRemoval(tx, f.home.runnerId, "legacy-data"),
+  );
+  await f.part.recover();
+  expect(f.removals).toEqual([]);
+  expect(await f.store.pendingDataRemovals(f.home.runnerId)).toEqual([
+    { runnerId: f.home.runnerId, pluginId: "legacy-data" },
+  ]);
+  f.reconnectData();
+  await f.part.reconcile(f.home.runnerId);
+  expect(f.removals).toEqual(["legacy-data"]);
+  expect(await f.store.pendingDataRemovals(f.home.runnerId)).toHaveLength(1);
+  await f.part.onDataRemoved(f.home.runnerId, "legacy-data");
+  expect(await f.store.pendingDataRemovals(f.home.runnerId)).toEqual([]);
+});
+
+it("settles a publish the Home died in after its server staged: nothing is swept until the computer says the staged server is gone, then the reserved row goes and the same key publishes once", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const command: Extract<PluginCommand, { type: "plugins.publish" }> = {
+    type: "plugins.publish",
+    idempotencyKey: "died-mid-publish",
+    name: "Dies mid publish",
+    parts: {
+      sandbox: { path: "sandbox" },
+      server: {
+        kind: "start",
+        source: f.home.agentHome.path,
+        sourceOnTarget: true,
+        page: true,
+        targetDeviceId: f.deviceId,
+        start: "start",
+      },
+    },
+  };
+  const publisher = (server: ServerPart, install: PluginPublisherOptions["sandbox"]["install"]) =>
+    publisherOver(f, server, { install });
+  const named = () =>
+    f.database
+      .selectFrom("plugins")
+      .select(["id", "activeVersion"])
+      .where("name", "=", command.name)
+      .execute();
+
+  // The Home dies while the engine builds: the server is staged and nothing is committed. This
+  // publish never returns, as a process that stopped never does.
+  const building = Promise.withResolvers<void>();
+  void publisher(f.part, () => {
+    building.resolve();
+    return new Promise(() => {});
+  }).publish({ owner }, command);
+  await building.promise;
+  const [reserved] = await named();
+  const pluginId = reserved!.id;
+  const attempts = () =>
+    f.database
+      .selectFrom("pluginServerAttempts")
+      .select(["generation", "backend", "terminalEvidenceAt"])
+      .where("resourceId", "=", pluginId)
+      .execute();
+  /** What the dead Home left: a reserved row, a staged server, and its attempt with no evidence. */
+  const left = async () => {
+    expect(await named()).toEqual([{ id: pluginId, activeVersion: null }]);
+    expect(await f.store.get(owner, pluginId)).toMatchObject({
+      version: null,
+      staged: { generation: 1, version: 1 },
+    });
+    expect(await attempts()).toEqual([
+      { generation: 1, backend: "http", terminalEvidenceAt: null },
+    ]);
+  };
+  await left();
+  expect(f.dispatches).toEqual([{ type: "host.app.start", generation: 1 }]);
+
+  // The next start: a server part and a publisher that know only what the database holds.
+  const server = f.boot();
+  const engine: PluginPublisherOptions["sandbox"]["install"] = async ({ commit }) => {
+    await commitPersonalMutation(f.database, (tx) =>
+      f.plugins.commitVersion(tx, {
+        ...commit,
+        namespace: "dies-mid-publish",
+        sandbox: {
+          deploymentId: randomUUID(),
+          buildId: "build",
+          sourceCommit: "commit",
+          sourceRef: "source.json",
+          hasPage: false,
+        },
+        pageSource: commit.pageSource ?? null,
+      }),
+    );
+    return { status: "installed" };
+  };
+  const started = publisher(server, engine);
+  // Until the computer answers, nothing says the staged server stopped: the start's sweep and
+  // recovery leave the row and its attempt as they are.
+  await started.collectGarbage(owner);
+  await server.recover();
+  await left();
+
+  // The computer connects. Its sync names every server it may keep, and not the staged one: that
+  // answer is the stop evidence, and the reserved row goes with its stage.
+  expect(await server.reconcile(f.home.runnerId)).toBe(true);
+  expect(await attempts()).toEqual([
+    { generation: 1, backend: "http", terminalEvidenceAt: expect.any(Date) },
+  ]);
+  expect(await f.store.get(owner, pluginId)).toBeNull();
+  expect(await f.plugins.drafts(owner)).toEqual([]);
+  expect(await named()).toEqual([]);
+
+  // The same publish again publishes once, and again reads its receipt.
+  const once = await started.publish({ owner }, command);
+  expect(once).toEqual({ pluginId: expect.any(String), version: 1 });
+  expect(await started.publish({ owner }, command)).toEqual(once);
+  expect(await named()).toEqual([{ id: once.pluginId, activeVersion: 1 }]);
+  expect(await f.store.get(owner, once.pluginId)).toMatchObject({
+    version: 1,
+    generation: 1,
+    staged: null,
+    desiredState: "running",
+  });
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: 1 },
+    { type: "host.app.start", generation: 1 },
+  ]);
+});

@@ -1,5 +1,5 @@
 import type { EnvironmentSummary } from "./client.js";
-import { catalogDefaultModelSelection } from "@opensteer/core";
+import { catalogDefaultModelSelection, resolveExecutionSelection } from "@opensteer/core";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   harnessDisplayRank,
@@ -15,6 +15,8 @@ import {
 } from "./connection-usage.js";
 import type { ExecutionSelection } from "./execution-preferences.js";
 import { selectionForModel, type ThreadPlacementOption } from "./thread-placement.js";
+
+export { executionSelectionForPlacement, resolveExecutionSelection } from "@opensteer/core";
 
 /**
  * The composer's picker reads the way a choice is stored: an engine, one of its
@@ -330,37 +332,6 @@ export function routeOnAccount(
 }
 
 /**
- * Re-validates a (possibly stale) selection against the current placements:
- * the placement must be available, the model must still be in its catalog,
- * and option values are clamped to the live descriptors. Returns null when
- * the selection is no longer runnable.
- */
-export function resolveExecutionSelection(
-  candidate: ExecutionSelection | null | undefined,
-  placements: readonly ThreadPlacementOption[],
-): ExecutionSelection | null {
-  if (!candidate) return null;
-  const placement = placements.find(
-    (option) =>
-      option.available &&
-      option.environmentId === candidate.environmentId &&
-      option.harnessInstanceId === candidate.harnessInstanceId,
-  );
-  const model = placement?.models.find(
-    (descriptor) =>
-      !descriptor.unavailableReason &&
-      descriptor.providerId === candidate.modelSelection.providerId &&
-      descriptor.modelId === candidate.modelSelection.modelId,
-  );
-  if (!placement || !model) return null;
-  return {
-    environmentId: placement.environmentId,
-    harnessInstanceId: placement.harnessInstanceId,
-    modelSelection: selectionForModel(model, candidate.modelSelection.options),
-  };
-}
-
-/**
  * The composer's execution choice, in precedence order: an explicit pick this
  * visit, else what the person chose last, else the default placement.
  *
@@ -447,17 +418,6 @@ export function runsChosenExecution(
   const normalized = (values: ModelSelection["options"]): string =>
     canonicalJson(descriptor ? selectionForModel(descriptor, values).options : values);
   return normalized(thread.modelSelection.options) === normalized(modelSelection.options);
-}
-
-/** The default selection a placement offers (its default model, default options). */
-export function executionSelectionForPlacement(
-  placement: ThreadPlacementOption,
-): ExecutionSelection {
-  return {
-    environmentId: placement.environmentId,
-    harnessInstanceId: placement.harnessInstanceId,
-    modelSelection: placement.modelSelection,
-  };
 }
 
 export function catalogModelDisplayName(

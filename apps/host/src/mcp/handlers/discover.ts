@@ -22,6 +22,7 @@ import {
   type Tab,
   type ToolFailureReceipt,
 } from "@opensteer/core";
+import { coveredPluginServers } from "@opensteer/database";
 import { z } from "zod";
 import { AgentOperationFailure } from "../../agent-sessions/agent-session-service.js";
 import { localToolPath } from "../../plugins/provider-names.js";
@@ -273,7 +274,9 @@ export function discoverHandler(
           return unavailable();
         return caller;
       })());
-    const families = agentGrantToolFamilies((await currentCaller()).grant);
+    const { grant } = await currentCaller();
+    const families = new Set(agentGrantToolFamilies(grant));
+    if (coveredPluginServers(grant).length) families.add("plugins");
     const scope = createHash("sha256")
       .update(JSON.stringify([call.caller.connectionId, id, query]))
       .digest("base64url");
@@ -431,29 +434,36 @@ export function discoverHandler(
     };
     const pluginPage = async (after?: string) => {
       if (!lookups.opensteer_plugin_list)
-        return { items: [], cursor: null, pluginsUnavailable: false };
+        return { items: [], cursor: null, pluginsUnavailable: false, local: new Set<string>() };
       const result = await lookup(
         lookups.opensteer_plugin_list,
         { cursor: after },
         opensteer_plugin_list.output,
       );
       return {
-        items: [...result.plugins, ...result.local].map((plugin): DiscoverItem => {
+        // A plugin with only a page has no tools to discover.
+        items: [
+          ...result.plugins.flatMap((plugin) =>
+            plugin.slug === null ? [] : [{ ...plugin, slug: plugin.slug }],
+          ),
+          ...result.local,
+        ].map((plugin): DiscoverItem => {
           const pluginId = localToolPath(plugin.slug);
-          const { blocked } = plugin;
+          const readiness = "status" in plugin ? plugin : undefined;
           return {
             id: pluginId,
             kind: "plugin",
             name: plugin.name,
             access: plugin.access === "all" ? "read-write" : "read-only",
-            reachable: plugin.status === "active",
+            ...(readiness ? { reachable: readiness.status === "active" } : {}),
             // What keeps it, as a call to it says it.
-            ...(blocked ? { blocked } : {}),
+            ...(readiness?.blocked ? { blocked: readiness.blocked } : {}),
             untrusted: true,
             use: itemUse("discover", "id", pluginId),
           };
         }),
         cursor: result.cursor ?? null,
+        local: new Set(result.local.map(({ slug }) => localToolPath(slug))),
         pluginsUnavailable: result.pluginsUnavailable === true,
       };
     };
@@ -462,7 +472,7 @@ export function discoverHandler(
       do {
         const page = await pluginPage(after);
         const found = page.items.find((item) => item.id === pluginId);
-        if (found) return found;
+        if (found) return { item: found, serverOnly: page.local.has(pluginId) };
         after = page.cursor ?? undefined;
       } while (after);
       return unavailable();
@@ -729,7 +739,7 @@ export function discoverHandler(
     }
     if (target.kind === "document") {
       const [slug, name, version, revision, file] = target.parts;
-      await findPlugin(localToolPath(slug));
+      if ((await findPlugin(localToolPath(slug))).serverOnly) return unavailable();
       const index = await lookup(lookups.plugin_skills, { app: slug }, skillIndex);
       if (
         !index.skills.some(
@@ -760,7 +770,7 @@ export function discoverHandler(
       return details(references, null, { ...documentItem(target.parts), text: content.content });
     }
 
-    const item = await findPlugin(target.id);
+    const { item, serverOnly } = await findPlugin(target.id);
     const after = detailPosition();
     const result = await lookup(
       lookups.plugin_search,
@@ -784,7 +794,7 @@ export function discoverHandler(
       };
     });
     const documents =
-      after || target.slug.startsWith("local-")
+      after || serverOnly
         ? []
         : (await lookup(lookups.plugin_skills, { app: target.slug }, skillIndex)).skills
             .filter(({ name }) => matches(name))

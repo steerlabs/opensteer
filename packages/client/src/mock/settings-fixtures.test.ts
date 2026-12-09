@@ -34,7 +34,7 @@ describe("Settings mock RPC", () => {
       expect(workflow).toHaveBeenCalledExactlyOnceWith({
         type: "host.plugins-changed",
         categories: ["workflowRuns"],
-        pluginId: "plg_linear",
+        pluginIds: ["plg_linear"],
       });
       expect(detail).not.toHaveBeenCalled();
       expect(unrelatedSettings).not.toHaveBeenCalled();

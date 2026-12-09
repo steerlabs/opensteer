@@ -126,26 +126,13 @@ describe("browser tab sites", () => {
   });
 });
 
-it("accepts app invalidation", () => {
-  const legacy = {
-    type: "host.apps.changed",
-    appIds: ["app_00000000-0000-4000-8000-000000000001"],
-  };
-  expect(HostToClientMessageSchema.parse(legacy)).toEqual(legacy);
-  const metadataOnly = {
-    type: "host.apps.changed",
-    appIds: ["app_00000000-0000-4000-8000-000000000001"],
-    viewAppIds: [],
-    surfacesChanged: false,
-  };
-  expect(HostToClientMessageSchema.parse(metadataOnly)).toEqual(metadataOnly);
-  const viewChanged = {
-    type: "host.apps.changed",
-    appIds: ["app_00000000-0000-4000-8000-000000000001"],
-    viewAppIds: ["app_00000000-0000-4000-8000-000000000001"],
-    surfacesChanged: true,
-  };
-  expect(HostToClientMessageSchema.parse(viewChanged)).toEqual(viewChanged);
+it("has no app invalidation: plugins invalidate as plugins", () => {
+  expect(
+    HostToClientMessageSchema.safeParse({
+      type: "host.apps.changed",
+      appIds: ["app_00000000-0000-4000-8000-000000000001"],
+    }).success,
+  ).toBe(false);
 });
 
 it("admits shared tab streams and per-socket repair", () => {

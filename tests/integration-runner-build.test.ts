@@ -21,12 +21,16 @@ describe("integration Runner build freshness", () => {
   async function fixture(kind: IntegrationBundleKind = "recovery") {
     const root = await mkdtemp(join(tmpdir(), "opensteer-integration-bundle-"));
     roots.push(root);
-    const app = join(root, "apps", kind === "recovery" ? "runner" : "desktop");
-    const out = join(app, kind === "recovery" ? "dist-integration" : "dist");
-    const entry =
-      kind === "recovery"
-        ? "src/test-fixtures/recovery-runner.test-support.ts"
-        : "src/runner-worker.ts";
+    const app = join(root, "apps", kind === "desktop" ? "desktop" : "runner");
+    const out = join(
+      app,
+      { recovery: "dist-integration", desktop: "dist", runner: "dist-integration-runner" }[kind],
+    );
+    const entries = {
+      recovery: ["src/test-fixtures/recovery-runner.test-support.ts"],
+      desktop: ["src/main.ts", "src/runner-worker.ts"],
+      runner: ["src/main.ts", "src/verify-harness-runtimes-main.ts"],
+    }[kind];
     const files: Record<string, string> = {
       "package.json": '{"type":"module"}\n',
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
@@ -48,7 +52,7 @@ describe("integration Runner build freshness", () => {
       await mkdir(dirname(join(root, file)), { recursive: true });
       await writeFile(join(root, file), contents);
     }
-    await mkdir(dirname(join(app, entry)), { recursive: true });
+    await mkdir(app, { recursive: true });
     await writeFile(join(app, "package.json"), '{"type":"module"}\n');
     await writeFile(
       join(app, "tsconfig.json"),
@@ -63,20 +67,18 @@ describe("integration Runner build freshness", () => {
     await writeFile(join(app, "tsup.config.ts"), "export default {};\n");
     if (kind === "recovery")
       await writeFile(join(app, "tsup.integration.config.ts"), "export default {};\n");
-    await writeFile(
-      join(app, entry),
-      'import { value } from "@fixture/dependency"; console.log(value);\n',
-    );
-    if (kind === "desktop")
+    for (const [index, entry] of entries.entries()) {
+      await mkdir(dirname(join(app, entry)), { recursive: true });
       await writeFile(
-        join(app, "src/main.ts"),
-        'import { value } from "@fixture/dependency"; console.log(value + 1);\n',
+        join(app, entry),
+        `import { value } from "@fixture/dependency"; console.log(value + ${index});\n`,
       );
+    }
     const compile = async () => {
       await mkdir(out, { recursive: true });
       const result = await build({
         absWorkingDir: app,
-        entryPoints: kind === "desktop" ? ["src/main.ts", entry] : [entry],
+        entryPoints: entries,
         bundle: true,
         format: "esm",
         platform: "node",
@@ -104,17 +106,16 @@ describe("integration Runner build freshness", () => {
     };
   }
 
-  it.each(["recovery", "desktop"] as const)(
-    "accepts only the actual %s entry and its build",
-    async (kind) => {
-      const f = await fixture(kind);
-      await f.certify();
-      const entry = await integrationBundleEntry(f.root, kind);
-      expect(relative(f.out, entry)).toBe(
-        kind === "recovery" ? "recovery-runner.test-support.js" : "runner-worker.js",
-      );
-    },
-  );
+  it.each([
+    ["recovery", "recovery-runner.test-support.js"],
+    ["desktop", "runner-worker.js"],
+    ["runner", "main.js"],
+  ] as const)("accepts only the actual %s entry and its build", async (kind, built) => {
+    const f = await fixture(kind);
+    await f.certify();
+    const entry = await integrationBundleEntry(f.root, kind);
+    expect(relative(f.out, entry)).toBe(built);
+  });
 
   it.each(["missing", "malformed"])(
     "refuses a %s manifest with the exact rebuild command",

@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   page: null as NativeSettingsPageProps | null,
   home: null as HomeKindFact | null,
   navigated: [] as { route: string; params: unknown }[],
+  settingUp: null as string | null,
 }));
 vi.mock("react-native", () => ({ Platform: { OS: "ios" }, Alert: { alert: () => undefined } }));
 vi.mock("@react-navigation/native", () => ({
@@ -53,6 +54,12 @@ vi.mock("./add-device-guide.js", () => ({
   AddDeviceGuide: () => null,
   addDeviceGuideSections: () => [],
 }));
+vi.mock("./device-app-setup-sheet.js", () => ({
+  DeviceAppSetupSheet: ({ definition }: { definition: { id: string } }) => {
+    state.settingUp = definition.id;
+    return null;
+  },
+}));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     if (props.sections.some(({ key }) => key === "main")) state.page = props;
@@ -67,6 +74,7 @@ afterEach(() => {
   state.host = null;
   state.home = null;
   state.navigated.length = 0;
+  state.settingUp = null;
 });
 
 async function render(home: HomeKindFact, run: () => Promise<void>) {
@@ -92,6 +100,22 @@ async function render(home: HomeKindFact, run: () => Promise<void>) {
 const section = (key: string) => state.page!.sections.find((candidate) => candidate.key === key);
 const label = (row: NativeSettingsRow) =>
   row.kind === "button" ? `${row.label} — ${row.detail ?? ""}` : row.label;
+
+it("opens Apple Messages setup from Device data tools", async () => {
+  await render({ kind: "mac", from: "exposure" }, async () => {
+    await vi.waitFor(() => expect(section("device-data-tools")?.title).toBe("Device data tools"));
+    const messages = section("device-data-tools")?.rows.find(
+      (row) => row.label === "Apple Messages",
+    );
+    expect(messages).toMatchObject({
+      kind: "button",
+      detail: expect.stringMatching(/^Requires a Mac · /u),
+    });
+    if (messages?.kind !== "button") throw new Error("Missing Messages setup");
+    await act(async () => messages.onPress?.());
+    expect(state.settingUp).toBe("apple-messages");
+  });
+});
 
 it("leads with Main computer, then lists Computers (with Main first) and Phones", async () => {
   await render({ kind: "mac", from: "exposure" }, async () => {

@@ -221,27 +221,6 @@ it("routes forwarded workspace chords once with two page listeners", async () =>
   expect(selected()).toBe(page.key);
 });
 
-it("opens task search and toggles the sidebar even with a custom sidebar binding", async () => {
-  await mount("/");
-  const [app] = await client.listApps();
-  await act(async () => {
-    await client.bindUiSurface("sidebar", app!.appId);
-  });
-  const custom = await until("The custom sidebar never mounted", () =>
-    element<HTMLElement>(".sidebar--custom"),
-  );
-  await forwarded("k");
-  expect(document.activeElement).toBe(element("#sidebar-search"));
-  expect(custom.hidden).toBe(true);
-  await press("Escape", { metaKey: false }, document.activeElement!);
-  expect(document.querySelector(".sidebar--custom")).toBe(custom);
-  expect(custom.hidden).toBe(false);
-  await forwarded("s");
-  expect(document.querySelector(".sidebar--collapsed")).toBeTruthy();
-  await forwarded("\\");
-  expect(document.querySelector(".sidebar--custom")).toBeTruthy();
-});
-
 it("keeps browser Save and Copy on the web and shows only the applicable shortcuts", async () => {
   desktop = false;
   await mount((source) => `/${tabSearch(pageTab(source))}`);

@@ -36,13 +36,13 @@ const codexEntryBytes = 3_500;
 const capabilityTools = {
   tabs: ["tab_list", "tab_open", "tab_close", "tab_organize", "tab_group_update", "show_to_person"],
   computerUse: ["computer_use"],
-  apps: ["app_publish", "app_list", "app_start", "app_stop", "app_delete"],
+  apps: ["opensteer_plugin_publish", "opensteer_plugin_start", "opensteer_plugin_stop"],
 } as const;
 const capabilityHeadings = {
   tabs: "Tabs:\n",
   pages: "openPage(tabId)",
   computerUse: "Computer use:\n",
-  apps: "Apps:\n",
+  apps: "Plugins and pages:\n",
 } as const;
 
 it("matches the caller-visible MCP context byte budget", async () => {
@@ -142,6 +142,8 @@ it("matches the caller-visible MCP context byte budget", async () => {
     }
     expect(plan.skills.includes("opensteer:browser")).toBe(run.capabilities.pages);
     expect(plan.skills.includes("opensteer:computer-use")).toBe(run.capabilities.computerUse);
+    expect(plan.skills.includes("opensteer:memory")).toBe(run.personalContext);
+    expect(plan.skills.includes("opensteer:home-setup")).toBe(run.personalContext);
   }
   const deferredProxyPlan = agentToolsPlanForRun({
     purpose: "task",
@@ -164,6 +166,7 @@ it("matches the caller-visible MCP context byte budget", async () => {
     metrics["bundledSkills.openaiMetadataBytes"] += bytes(
       await readFile(join(path, "agents/openai.yaml"), "utf8"),
     );
+    if (!(await readdir(path)).includes("references")) continue;
     for (const file of await readdir(join(path, "references"))) {
       if (file.endsWith(".md"))
         metrics["bundledSkills.referenceBytes"] += bytes(

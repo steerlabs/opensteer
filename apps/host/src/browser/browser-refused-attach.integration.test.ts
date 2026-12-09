@@ -82,8 +82,8 @@ async function refusingHome(label: string) {
         throw new Error("unexpected");
       },
     },
-    apps: {
-      get: async () => {
+    plugins: {
+      page: async () => {
         throw new Error("unexpected");
       },
     },
@@ -242,11 +242,16 @@ integration("a browser runtime that refuses the attach", () => {
     } as unknown as AgentCaller;
     const unhandled = watchUnhandledRejections();
     const tools = new TabToolHandlers(tabService);
-    const opening = tools.tab_open({
+    // The Run's `tab_open` is `tab.open` through the door; after admission it opens here.
+    const opening = tools.command(
       caller,
-      input: { target: { kind: "page", url: "https://example.com/", guest: true } },
-      operationKey: "open-refused",
-    } as Parameters<TabToolHandlers["tab_open"]>[0]);
+      { kind: "binding", bindingId: `run:${f.runId}` },
+      {
+        type: "tab.open",
+        target: { kind: "page", url: "https://example.com/", guest: true },
+        idempotencyKey: "open-refused",
+      },
+    );
     const failure = await withTimeout(
       opening.then(
         () => undefined,

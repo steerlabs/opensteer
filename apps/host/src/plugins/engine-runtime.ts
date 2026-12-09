@@ -1,10 +1,28 @@
+import { ThreadIdSchema } from "@opensteer/core";
+import {
+  configurePluginSchedule,
+  recordWorkflowRun,
+  scheduledExecutionId,
+  workflowStarterRefusedMessage,
+  findPersonalSettings,
+  type AuthoritySubject,
+  type ScheduledPluginInvocation,
+} from "@opensteer/database";
+import { engineHomeTransaction, HomeCommits } from "./engine-home-transaction.js";
+import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import {
   pluginDetailPreview,
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
 } from "@opensteer/protocol";
 import { CurrentPluginRequest } from "./engine-authority.js";
-import { projectDirectPluginTools } from "./local-tool-results.js";
+import {
+  engineHomeCall,
+  engineHomeControls,
+  homeInvocation,
+  type EngineHomeOptions,
+} from "./engine-home-calls.js";
+import { directOutcomeUnknown, projectDirectPluginTools } from "./local-tool-results.js";
 import {
   agentDefinitions,
   agentScheduledRun,
@@ -14,10 +32,14 @@ import {
   previewOutput,
 } from "./engine-detail.js";
 import {
+  recordEnginePageDeclaration,
+  engineDeploymentOfBuild,
+  unknownEnginePageDeclarations,
   backgroundResourceChanges,
   engineOAuthAttempt,
   scheduledRunPage,
   workflowRunPage,
+  engineAppAddresses,
 } from "./engine-storage.js";
 import { isLocalProviderId, pluginNamespace, slugify } from "./provider-names.js";
 import { holdEngineDirectory } from "./engine-ownership.js";
@@ -30,6 +52,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   Option,
   Result,
+  Context,
   Deferred,
   Effect,
   Exit,
@@ -68,6 +91,7 @@ import {
   SourceFiles,
   publicFileKey,
   CurrentActor,
+  InvocationStep,
   ToolApprovalTtlMs,
   RepositoryHost,
   WorkflowHost,
@@ -92,6 +116,8 @@ import { markdownRefusals } from "@opensteer/plugin-engine-sdk/markdown";
 import { memoryRegistry } from "@opensteer/plugin-engine-sdk/testing";
 import {
   startScheduleWorker,
+  type ScheduleDispatch,
+  type ScheduleInvocation,
   ScheduleAccessRevoked,
   deliverEvents,
 } from "@opensteer/plugin-engine-sdk/scheduling";
@@ -122,7 +148,15 @@ import {
   InteractionId,
   type McpExecutionResult,
 } from "@opensteer/plugin-engine-mcp";
-import { engineAccounts, InstallAuthor, migrateEngineProduct } from "./engine-accounts.js";
+import {
+  engineAccounts,
+  freeAppName,
+  InstallAuthor,
+  PublishSandbox,
+  ActivateSandbox,
+  SandboxPage,
+  migrateEngineProduct,
+} from "./engine-accounts.js";
 import {
   accountSelectionDigest,
   compositeBackend,
@@ -138,6 +172,7 @@ import {
   operations,
   callbackOperations,
   PluginServiceError,
+  PluginExecutionRefused,
   PluginBrokerError,
   executionResultBytes,
   directMcpResultBytes,
@@ -176,6 +211,43 @@ const packagedSkills = (files: Schema.Schema.Type<typeof SourceFiles>) =>
     catch: (error) => (error instanceof Error ? error : new Error("Invalid plugin skill source")),
   });
 
+const scheduleSubject = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person") }),
+  z.strictObject({ kind: z.literal("binding"), bindingId: z.string() }),
+  z.strictObject({
+    kind: z.literal("connection"),
+    agentConnectionId: z.string(),
+    delegated: z.literal(true).optional(),
+    threadId: ThreadIdSchema.optional(),
+  }),
+]);
+/** The schedule firing whose code is running: a workflow it starts runs under its enabler. */
+const CurrentScheduledExecution = Context.Reference<string | undefined>(
+  "opensteer/ScheduledExecution",
+  { defaultValue: () => undefined },
+);
+const CurrentScheduleEnabler = Context.Reference<AuthoritySubject | undefined>(
+  "opensteer/ScheduleEnabler",
+  {
+    defaultValue: () => undefined,
+  },
+);
+const scheduledInvocation = ({
+  run,
+  version,
+  tool,
+  input,
+  approvedLegacyRun,
+}: ScheduleInvocation): ScheduledPluginInvocation => ({
+  id: run.id,
+  pluginId: run.app,
+  schedule: run.name,
+  deploymentId: version,
+  tool,
+  input: z.json().parse(input),
+  ...(approvedLegacyRun ? { approvedLegacyRun } : {}),
+});
+
 type Callback = <K extends PluginCallback>(
   operation: K,
   input: z.infer<(typeof callbackOperations)[K]["input"]>,
@@ -185,8 +257,9 @@ export async function startEngine(
   config: EngineInit,
   callback: Callback,
   report: (execution: PluginExecution) => void,
-  phase: (name: string) => void = () => {},
+  phase: (name: string, detail?: string) => void = () => {},
   changed: (categories: PluginResourceCategory[]) => void = () => {},
+  homeCommitted: (commits: readonly PersonalCommit[]) => void = () => {},
 ) {
   const started = performance.now();
   // Before workerd opens anything in it: the directory is this process's until it exits.
@@ -213,6 +286,7 @@ export async function startEngine(
         Effect.provideService(Scope.Scope, scope),
         Effect.provideService(ToolApprovalTtlMs, config.limits.interactionTtlMs),
         Effect.provideService(CurrentActor, config.owner),
+        Effect.provideService(HomeCommits, homeCommitted),
       ),
       signal === undefined ? undefined : { signal },
     );
@@ -264,10 +338,24 @@ export async function startEngine(
         // (64 loaded, five idle minutes); each holds its own heap in workerd.
         process.env.PLUGIN_ENGINE_APP_WORKERS ??= "16";
         process.env.PLUGIN_ENGINE_APP_WORKER_IDLE_SECONDS ??= "120";
+        const home: EngineHomeOptions = {
+          homeCall: (input) => callback("homeCall", input),
+          changed: (plugin) => callback("changed", { plugin }),
+          deployment: (app, build) => engineDeploymentOfBuild(sql, app, build),
+        };
         const local = yield* workerdApps({
           directory: join(config.directory, "workerd"),
           blobs,
           pluginEngine: Deferred.await(ready),
+          // A step's Home calls are named by its run and step, the same on every attempt.
+          stepHome: ({ app, build, run, step, seq, command }) =>
+            engineHomeCall(
+              home,
+              { app, build },
+              { invocation: `workflow:${run}:${step}`, workflowRun: run },
+              seq,
+              command,
+            ),
           encryptionKey: Redacted.make(config.secret),
           ...(config.npmRegistry === undefined ? {} : { npmRegistry: config.npmRegistry }),
           ...(config.selfOrigin === undefined ? {} : { selfOrigin: config.selfOrigin }),
@@ -277,6 +365,7 @@ export async function startEngine(
           engine: Deferred.await(ready),
           owner,
           blobs,
+          diagnose: phase,
           purgeAccountData: (plugins) =>
             Effect.forEach(plugins, ({ id }) => local.purgeCache(id), { discard: true }).pipe(
               Effect.andThen(callback("purgeAccountData", { plugins })),
@@ -402,36 +491,75 @@ export async function startEngine(
           callback("authorize", input).pipe(
             Effect.flatMap(({ allowed }) => (allowed ? Effect.void : Effect.fail(refusal()))),
           );
-        const standing = (plugin: string, refusal?: () => Error) =>
-          Effect.flatMap(CurrentPluginRequest, (request) =>
-            check(
-              {
-                caller: config.owner,
-                mode: "automatic",
-                operation:
-                  request?.context.caller === config.owner && request.operation !== "webhook"
-                    ? "personWorkflow"
-                    : "background",
-                plugin,
-              },
-              refusal,
-            ),
-          );
+        /**
+         * The owner's standing for background work. With a workflow run, the Home also admits it
+         * under its recorded starter. A change in that authority has its own refusal.
+         */
+        const standing = (plugin: string, refusal?: () => Error, run?: string) =>
+          Effect.gen(function* () {
+            const request = yield* CurrentPluginRequest;
+            const { allowed, reason } = yield* callback("authorize", {
+              caller: config.owner,
+              mode: "automatic",
+              operation:
+                request?.context.caller === config.owner && request.operation !== "webhook"
+                  ? "personWorkflow"
+                  : "background",
+              plugin,
+              ...(run ? { workflowRun: run } : {}),
+            });
+            if (allowed) return;
+            return yield* Effect.fail(
+              reason === "starter_changed"
+                ? new WorkflowFailure({
+                    reason: "approval",
+                    retryable: false,
+                    message: workflowStarterRefusedMessage,
+                  })
+                : (refusal?.() ??
+                    new PluginServiceError(
+                      "forbidden",
+                      "Plugin authority changed before dispatch",
+                    )),
+            );
+          });
         const beforeResourceWrite = (
           plugin: string,
           action: "deploy" | "activate" | "schedule" | "workflow",
+          workflow?: { readonly run: string; readonly key: string; readonly inherited: boolean },
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
+            const step = yield* InvocationStep;
+            const workflowRun = step?.split(":", 1)[0];
             if (request && request.context.caller !== config.owner) {
-              return yield* check({
+              yield* check({
                 ...request.context,
                 operation: request.operation,
-                ...(action === "workflow" ? { write: true } : {}),
+                ...(action === "workflow" ? { write: true, execution: request.execution } : {}),
                 ...(action !== "deploy" || request.plugin ? { plugin } : {}),
               });
+            } else if (action === "workflow") {
+              yield* standing(plugin, undefined, workflowRun);
             }
-            if (action === "workflow") yield* standing(plugin);
+            if (!workflow) return;
+            const scheduled = yield* CurrentScheduledExecution;
+            const executionId = request?.execution ?? scheduled;
+            yield* engineHomeTransaction(sql, async (database) => {
+              const settings = await findPersonalSettings(database);
+              if (!settings) throw new StorageError();
+              await recordWorkflowRun(database, settings.ownerId, {
+                pluginId: plugin,
+                runId: workflow.run,
+                ...(workflow.inherited ? {} : { startKey: workflow.key }),
+                ...(executionId ? { executionId } : {}),
+                ...(workflowRun ? { workflowRun } : {}),
+                personal:
+                  !scheduled &&
+                  !workflowRun &&
+                  (!request || request.context.caller === config.owner),
+              });
+            });
           }).pipe(Effect.orDie);
         const nativeRuntime = toEffectRuntime(local.runtime, blobs);
         const dispatch = <A, E, R>(
@@ -457,15 +585,93 @@ export async function startEngine(
               .pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
             return yield* work;
           });
+        /** The engine stamps `ctx.opensteer`; the isolate never names who is calling. */
+        const withHome = <I extends { readonly app: string; readonly build: string }>(
+          input: I,
+          webhook = false,
+        ) =>
+          Effect.map(homeInvocation(webhook), (identity) =>
+            identity === undefined
+              ? input
+              : { ...input, opensteer: engineHomeControls(home, input, identity) },
+          );
         const runtime = runtimeAdapter({
           ...nativeRuntime,
-          call: (input) => dispatch(input, input.kind !== "query", nativeRuntime.call(input)),
-          query: (input) => dispatch(input, false, nativeRuntime.query(input)),
-          mutate: (input) => dispatch(input, true, nativeRuntime.mutate(input)),
-          webhook: (input) => dispatch(input, true, nativeRuntime.webhook(input)),
+          call: (input) =>
+            Effect.flatMap(withHome(input), (input) =>
+              dispatch(input, input.kind !== "query", nativeRuntime.call(input)),
+            ),
+          query: (input) =>
+            Effect.flatMap(withHome(input), (input) =>
+              dispatch(input, false, nativeRuntime.query(input)),
+            ),
+          mutate: (input) =>
+            Effect.flatMap(withHome(input), (input) =>
+              dispatch(input, true, nativeRuntime.mutate(input)),
+            ),
+          webhook: (input) =>
+            Effect.flatMap(withHome(input, true), (input) =>
+              dispatch(input, true, nativeRuntime.webhook(input)),
+            ),
           workflow: (input) =>
             dispatch(input, input.command.operation !== "workflows", nativeRuntime.workflow(input)),
         });
+        const scheduleWork = new Map<
+          string,
+          { stop: Deferred.Deferred<void>; finished: Deferred.Deferred<void> }
+        >();
+        const scheduleDispatch: ScheduleDispatch = {
+          decided: (runs) =>
+            callback("scheduleDecided", {
+              runs: runs.map(({ id, app, name }) => ({ id, pluginId: app, schedule: name })),
+            }).pipe(Effect.mapError(() => new StorageError())),
+          execute: (invocation, operation) =>
+            Effect.gen(function* () {
+              const id = scheduledExecutionId(invocation.run.id);
+              const stop = yield* Deferred.make<void>();
+              const finished = yield* Deferred.make<void>();
+              scheduleWork.set(id, { stop, finished });
+              return yield* Effect.gen(function* () {
+                const admission = yield* callback(
+                  "scheduleAdmit",
+                  scheduledInvocation(invocation),
+                ).pipe(Effect.mapError(() => new StorageError()));
+                if (admission !== "run") return { status: admission };
+                const response = yield* operation.pipe(
+                  Effect.provideService(CurrentScheduledExecution, id),
+                  Effect.raceFirst(
+                    Deferred.await(stop).pipe(Effect.andThen(Effect.fail(new StorageError()))),
+                  ),
+                );
+                return { status: "ran" as const, response };
+              }).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    scheduleWork.delete(id);
+                  }).pipe(Effect.andThen(Deferred.succeed(finished, undefined)), Effect.asVoid),
+                ),
+              );
+            }),
+          settled: (run) =>
+            callback("scheduleSettled", {
+              runId: run.id,
+              outcome:
+                run.status === "succeeded"
+                  ? "completed"
+                  : run.status === "expired"
+                    ? "expired"
+                    : run.status === "interrupted"
+                      ? "interrupted"
+                      : run.status === "cancelled"
+                        ? "cancelled"
+                        : "failed",
+              answered: run.failure === "McpToolError",
+              reason: run.failure,
+            }).pipe(
+              Effect.asVoid,
+              Effect.mapError(() => new StorageError()),
+            ),
+        };
         const engine = yield* createPluginEngine({
           database,
           secret: Redacted.make(config.secret),
@@ -488,16 +694,29 @@ export async function startEngine(
                 yield* callback("scrubRemovedWorkspacePlugin", { plugin: app }).pipe(
                   Effect.mapError(() => new StorageError()),
                 );
+                yield* accountAdapter.hooks.appRemoving(app);
               }),
-            scheduleApprovalDefault: Effect.map(CurrentPluginRequest, (request) =>
-              request?.operation.startsWith("resources")
-                ? ("browser" as const)
-                : ("automatic" as const),
-            ),
-            workflowContextResolved: (app, context) =>
+            scheduleConfigured: ({ app, name, enabled }) =>
+              Effect.gen(function* () {
+                const enabler = yield* CurrentScheduleEnabler;
+                if (!enabler) return yield* new StorageError();
+                return yield* engineHomeTransaction(sql, async (database) => {
+                  const settings = await findPersonalSettings(database);
+                  if (!settings) throw new StorageError();
+                  await configurePluginSchedule(
+                    database,
+                    settings.ownerId,
+                    enabler,
+                    app,
+                    name,
+                    enabled,
+                  );
+                }).pipe(Effect.mapError(() => new StorageError()));
+              }),
+            workflowContextResolved: (app, context, run) =>
               accountAdapter
                 .recheckLinks(app, Redacted.value(context.accounts))
-                .pipe(Effect.andThen(standing(app))),
+                .pipe(Effect.andThen(standing(app, undefined, run))),
           },
           blobs,
           runtime,
@@ -507,9 +726,11 @@ export async function startEngine(
               Deferred.await(ready).pipe(
                 Effect.flatMap((engine) => engine[WorkflowHost].get(run)),
                 Effect.flatMap(({ app }) =>
-                  standing(app).pipe(
-                    Effect.mapError(
-                      () => new WorkflowFailure({ reason: "credentials", retryable: false }),
+                  standing(app, undefined, run).pipe(
+                    Effect.mapError((error) =>
+                      Schema.is(WorkflowFailure)(error)
+                        ? error
+                        : new WorkflowFailure({ reason: "credentials", retryable: false }),
                     ),
                   ),
                 ),
@@ -556,6 +777,33 @@ export async function startEngine(
         yield* Deferred.succeed(ready, engine);
         phase("recovery");
         yield* engine[RepositoryHost].recover;
+        // Reconcile retained source metadata of migrated versions without loading plugin code.
+        // Until a version is known, its page reads fall back to the engine's own detail.
+        yield* Effect.forkScoped(
+          unknownEnginePageDeclarations(sql).pipe(
+            Effect.flatMap((pending) =>
+              Effect.forEach(
+                pending,
+                ({ id, deployment }) =>
+                  engine.apps
+                    .source({ app: AppId.make(id), owner, version: VersionId.make(deployment) })
+                    .pipe(
+                      Effect.flatMap(({ files }) =>
+                        recordEnginePageDeclaration(
+                          sql,
+                          id,
+                          deployment,
+                          files.some((file) => file.path === "ui/index.html"),
+                        ),
+                      ),
+                      Effect.ignore,
+                    ),
+                { discard: true, concurrency: 4 },
+              ),
+            ),
+            Effect.ignore,
+          ),
+        );
         yield* Effect.forkScoped(
           engine[RepositoryHost].recover.pipe(
             Effect.catch(() => Effect.void),
@@ -581,6 +829,7 @@ export async function startEngine(
                 engine,
                 ({ app }) => standing(app, () => new ScheduleAccessRevoked()),
                 { runner: "host", concurrency: 2, pollMilliseconds: 1000 },
+                scheduleDispatch,
               ).pipe(Effect.provideService(Scope.Scope, backgroundScope));
             }
             return true;
@@ -647,6 +896,7 @@ export async function startEngine(
           owner,
           accountAdapter,
           setAgentWorkStopped,
+          scheduleWork,
           wakeWebhookSources,
           catalog,
           readIcon,
@@ -703,12 +953,12 @@ export async function startEngine(
             ? Effect.succeed(result)
             : Effect.fail(
                 result.reason === pluginComputerStoppedReason
-                  ? new PluginServiceError(
+                  ? new PluginExecutionRefused(
                       "unavailable",
                       pluginComputerStoppedMessage,
                       result.reason,
                     )
-                  : new PluginServiceError(
+                  : new PluginExecutionRefused(
                       "forbidden",
                       "Plugin operation is not authorized",
                       result.reason,
@@ -789,6 +1039,11 @@ export async function startEngine(
           return update(record, { state: "interrupted", interaction: null });
         if (result.status === "unavailable" && result.reason === "expired")
           return update(record, { state: "expired", interaction: null });
+        // Unknown stays unknown for every caller: a direct call (one tool or a batch) that reached
+        // a server or device tool whose answer was lost ends interrupted, never completed, and
+        // nothing repeats it. A refusal the Host knows (Off, offline, outside the grant) is an
+        // answer and stays one; a program reads either as data and decides for itself.
+        const unknown = record.direct ? directOutcomeUnknown(result) : undefined;
         const pending = result.status === "approval-required" || result.status === "input-required";
         const presented =
           record.direct && !pending
@@ -806,20 +1061,37 @@ export async function startEngine(
               Schema.decodeUnknownSync(InteractionId)(result.requestId),
             );
           return update(record, {
-            state: "failed",
+            state: pending ? "failed" : "interrupted",
             interaction: null,
             reason: pluginResultTooLarge,
           });
         }
-        return update(record, {
-          state: pending ? "waiting" : "completed",
+        const answer = operations.execute.output.shape.result.parse(
+          JSON.parse(JSON.stringify(presented)),
+        );
+        const settled = update(record, {
+          state: pending ? "waiting" : unknown ? "interrupted" : "completed",
           targets: [...record.targets.values()],
           interaction: pending ? JSON.parse(JSON.stringify(result)) : null,
-          result: operations.execute.output.shape.result.parse(
-            JSON.parse(JSON.stringify(presented)),
-          ),
+          result: answer,
+          ...(unknown ? { reason: unknown } : {}),
         });
+        // An interrupted execution keeps no result; the caller that made this call alone still
+        // reads which of its calls lost its answer.
+        return unknown ? { ...settled, result: answer } : settled;
       });
+    const reconcileEnginePage = (app: AppId, version: VersionId) =>
+      Effect.gen(function* () {
+        const pending = yield* unknownEnginePageDeclarations(composed.sql, app, version);
+        if (pending.length === 0) return;
+        const source = yield* engine.apps.source({ app, version, owner });
+        yield* recordEnginePageDeclaration(
+          composed.sql,
+          app,
+          version,
+          source.files.some((file) => file.path === "ui/index.html"),
+        );
+      }).pipe(Effect.ignore);
     const publishTools = (app: AppId) =>
       Effect.gen(function* () {
         const accounts = yield* accountAdapter.accounts(app);
@@ -836,9 +1108,20 @@ export async function startEngine(
           pluginId: z.string().optional(),
           plugin: z.string().optional(),
           execution: z.string().optional(),
+          executionId: z.string().optional(),
+          publication: z
+            .object({ commit: z.object({ pluginId: z.string(), nextVersion: z.number() }) })
+            .optional(),
         })
         .parse(raw);
-      const plugin = fields.pluginId ?? fields.plugin;
+      // An install of a plugin's next version is a change to that plugin, authorized and checked
+      // again before the write as one; a first version names no plugin yet.
+      const plugin =
+        fields.pluginId ??
+        fields.plugin ??
+        (fields.publication && fields.publication.commit.nextVersion > 1
+          ? fields.publication.commit.pluginId
+          : undefined);
       const change =
         operation === "resourcesUpdate"
           ? operations.resourcesUpdate.input.parse(raw).change
@@ -856,7 +1139,13 @@ export async function startEngine(
             );
           return yield* composed.setAgentWorkStopped(operations.agentWork.input.parse(raw).stopped);
         }
-        const permission = yield* authorize(context, authorityOperation, plugin, fields.execution);
+        const id = fields.executionId;
+        const permission = yield* authorize(
+          context,
+          authorityOperation,
+          plugin,
+          fields.execution ?? (id?.startsWith("owner:") ? id : undefined),
+        );
         switch (operation) {
           case "health":
             return { pid: process.pid, rss: process.memoryUsage().rss, startupMs };
@@ -949,8 +1238,14 @@ export async function startEngine(
                 let files: Schema.Schema.Type<typeof SourceFiles>;
                 let origin: AppCopyOrigin | undefined;
                 let name: string | undefined;
-                let app: AppId | undefined;
                 let warnings: string[] | undefined;
+                // The plugin the Host reserved: an engine app that has this ID takes the new
+                // version, and otherwise the app is made under it.
+                const id = AppId.make(input.publication.commit.pluginId);
+                const app = yield* engine.apps.get({ app: id, owner }).pipe(
+                  Effect.map(() => id),
+                  Effect.catchTag("AppNotFound", () => Effect.succeed(undefined)),
+                );
                 if (input.kind === "files") {
                   if (!Schema.is(SourceFiles)(input.files))
                     return {
@@ -963,7 +1258,6 @@ export async function startEngine(
                     };
                   files = Schema.decodeUnknownSync(SourceFiles)(input.files);
                   name = input.name;
-                  app = input.plugin === undefined ? undefined : AppId.make(input.plugin);
                 } else if (input.kind === "catalog") {
                   const prepared = yield* catalog.prepare({ entry: input.id });
                   files = prepared.files;
@@ -1028,40 +1322,64 @@ export async function startEngine(
                     error: { code: "invalid-skills", message: validSkills.failure.message },
                   };
                 // A catalog install keeps where it came from: the document's address and SHA-256.
-                const deployed = Effect.gen(function* () {
-                  return origin === undefined
-                    ? yield* engine.apps.deploy({
-                        owner,
-                        ...(app === undefined ? { name: name ?? "Plugin" } : { app }),
-                        files,
-                      })
-                    : yield* engine.apps
-                        .copy({
-                          owner,
-                          name: name ?? "Plugin",
-                          from: { files, origin, activation: "deploy" },
-                        })
-                        .pipe(
-                          Effect.flatMap(deployedCopy),
-                          Effect.flatMap((copied) =>
-                            engine.apps
-                              .version({ app: copied.id, owner, version: copied.activeVersion })
-                              .pipe(
-                                Effect.map(
-                                  ({ id, code, owner, sourceCommit, build, createdAt }) => ({
-                                    app: copied,
-                                    version: { id, code, owner, sourceCommit, build, createdAt },
-                                  }),
+                const deployNamed = (created: string) =>
+                  Effect.gen(function* () {
+                    return origin === undefined
+                      ? yield* app === undefined
+                          ? engine.apps.deployAs({ owner, id, name: created, files })
+                          : engine.apps.deploy({ owner, app, files })
+                      : yield* engine.apps
+                          .copyAs({
+                            owner,
+                            id,
+                            name: created,
+                            from: { files, origin, activation: "deploy" },
+                          })
+                          .pipe(
+                            Effect.flatMap(deployedCopy),
+                            Effect.flatMap((copied) =>
+                              engine.apps
+                                .version({ app: copied.id, owner, version: copied.activeVersion })
+                                .pipe(
+                                  Effect.map(
+                                    ({ id, code, owner, sourceCommit, build, createdAt }) => ({
+                                      app: copied,
+                                      version: { id, code, owner, sourceCommit, build, createdAt },
+                                    }),
+                                  ),
                                 ),
-                              ),
-                          ),
+                            ),
+                          );
+                  });
+                // A new plugin's address is chosen, never refused (`freeAppName`). The engine's own
+                // uniqueness is the guard: an install that lost a race for it takes the next one.
+                const deployed =
+                  app !== undefined
+                    ? deployNamed(name ?? "Plugin")
+                    : Effect.gen(function* () {
+                        const taken = yield* engineAppAddresses(composed.sql, owner).pipe(
+                          Effect.mapError(() => new StorageError()),
                         );
-                });
+                        return yield* deployNamed(
+                          freeAppName(name ?? "Plugin", new Set(taken.map(({ slug }) => slug))),
+                        );
+                      }).pipe(
+                        Effect.retry({
+                          while: (error) =>
+                            error._tag === "AppNameTaken" || error._tag === "AppSlugTaken",
+                          times: 5,
+                        }),
+                      );
                 // Whoever installs it is its author, recorded when it becomes active.
                 return yield* deployed.pipe(
                   Effect.provideService(
                     InstallAuthor,
                     input.kind === "catalog" ? "catalog" : "agent",
+                  ),
+                  Effect.provideService(PublishSandbox, input.publication),
+                  Effect.provideService(
+                    SandboxPage,
+                    files.some((file) => file.path === "ui/index.html"),
                   ),
                   Effect.map((result) => ({
                     status: "installed" as const,
@@ -1082,7 +1400,11 @@ export async function startEngine(
               input.kind,
             );
             const result = operations.install.output.parse(JSON.parse(JSON.stringify(installed)));
-            if (result.status === "installed") yield* publishTools(AppId.make(result.plugin.id));
+            if (result.status === "installed") {
+              const app = AppId.make(result.plugin.id);
+              yield* reconcileEnginePage(app, VersionId.make(result.version.id));
+              yield* publishTools(app);
+            }
             return result.status === "installed"
               ? {
                   ...result,
@@ -1217,11 +1539,16 @@ export async function startEngine(
           case "activate": {
             const input = operations.activate.input.parse(raw);
             const app = AppId.make(input.plugin);
-            const activated = yield* engine.apps.activate({
-              app,
-              version: VersionId.make(input.version),
-              owner,
-            });
+            const activated = yield* engine.apps
+              .activate({
+                app,
+                version: VersionId.make(input.version),
+                owner,
+              })
+              .pipe(
+                Effect.provideService(ActivateSandbox, { expectedVersion: input.expectedVersion }),
+              );
+            yield* reconcileEnginePage(app, VersionId.make(input.version));
             yield* publishTools(app);
             return activated;
           }
@@ -1519,7 +1846,7 @@ export async function startEngine(
             const id = executionId ?? randomUUID();
             if (stoppedExecutions.has(id) || executions.has(id))
               return yield* Effect.fail(
-                new PluginServiceError("invalid", "Execution already stopped or running"),
+                new PluginExecutionRefused("invalid", "Execution already stopped or running"),
               );
             const controller = new AbortController();
             const drain = executionId ? Promise.withResolvers<void>() : undefined;
@@ -1655,6 +1982,24 @@ export async function startEngine(
               operation === "answer"
                 ? operations.answer.input.parse(raw)
                 : operations.resume.input.parse(raw);
+            if (
+              operation === "cancel" &&
+              input.execution.startsWith("schedule:") &&
+              (context.caller === config.owner || context.caller === input.execution)
+            ) {
+              const pending = composed.scheduleWork.get(input.execution);
+              if (pending) {
+                yield* Deferred.succeed(pending.stop, undefined);
+                yield* Deferred.await(pending.finished);
+              }
+              return {
+                id: input.execution,
+                caller: context.caller,
+                state: "cancelled",
+                interaction: null,
+                drained: true,
+              };
+            }
             const record = executions.get(input.execution);
             if (!record && operation === "cancel") {
               const prior = stoppedExecutions.get(input.execution);
@@ -1833,15 +2178,12 @@ export async function startEngine(
             const input = parsed.change;
             switch (input.action) {
               case "schedule.configure":
-                return yield* manage({
-                  operation: "schedules.configure",
-                  input: {
-                    app,
-                    name: input.schedule,
-                    enabled: input.enabled,
-                    key: parsed.key ?? null,
-                  },
-                });
+                return yield* Effect.fail(
+                  new PluginServiceError(
+                    "invalid",
+                    "Configure schedules through plugins.schedule.configure.",
+                  ),
+                );
               case "schedule.run":
                 return yield* accountAdapter.committed(
                   parsed.key,
@@ -1940,7 +2282,10 @@ export async function startEngine(
           );
         case "schedules.list":
           return decode(ScheduleInputs.list).pipe(Effect.flatMap(engine.schedules.list));
-        case "schedules.configure":
+        case "schedules.configure": {
+          const enabler = scheduleSubject.safeParse(input.input.enabler);
+          if (!enabler.success)
+            return Effect.fail(new PluginServiceError("invalid", "Schedule enabler is required."));
           return accountAdapter.committed(
             typeof input.input.key === "string" ? input.input.key : undefined,
             "schedule-configuration",
@@ -1958,13 +2303,6 @@ export async function startEngine(
                   copy: saved.id,
                   owner,
                   enabled: input.input.enabled === true,
-                  ...(input.input.approvalMode === undefined
-                    ? {}
-                    : {
-                        approvalMode: Schema.decodeUnknownSync(
-                          ScheduleInputs.configure.fields.approvalMode,
-                        )(input.input.approvalMode),
-                      }),
                 });
               const definitions = yield* engine.schedules.definitions({
                 app,
@@ -1982,8 +2320,11 @@ export async function startEngine(
                 ...data,
                 ...(declaration.scope === "app" ? {} : { actor: owner }),
               }).pipe(Effect.flatMap(engine.schedules.configure));
-            }),
+            }).pipe(
+              Effect.provideService(CurrentScheduleEnabler, enabler.data as AuthoritySubject),
+            ),
           );
+        }
         case "schedules.runNow":
           return decode(ScheduleInputs.runNow).pipe(Effect.flatMap(engine.schedules.runNow));
         case "schedules.runs":
@@ -1995,8 +2336,6 @@ export async function startEngine(
           }).pipe(Effect.map((page) => page.runs));
         case "schedules.approval":
           return decode(ScheduleInputs.approval).pipe(Effect.flatMap(engine.schedules.approval));
-        case "schedules.answer":
-          return decode(ScheduleInputs.answer).pipe(Effect.flatMap(engine.schedules.answer));
         case "workflows.list":
           return linked(WorkflowApp, engine.apps.workflows.list);
         case "workflowRuns.start":

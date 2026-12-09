@@ -1,0 +1,169 @@
+// @vitest-environment happy-dom
+
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "@opensteer/client/host";
+import { MockHostClient, mockPhoneLayout } from "@opensteer/client/mock";
+import type { SettingsFormProps } from "./settings-form.types.js";
+
+/*
+ * How the way back could fail the person:
+ * - a phone layout is active and Settings does not say so, or offers no way back;
+ * - "Use standard interface" does not reach the Home's command, or Settings keeps showing the
+ *   layout after the Home confirmed the standard interface;
+ * - a layout this phone does not draw (a version the Home or this app does not read) is shown as
+ *   the standard interface with no reason and no way to leave it;
+ * - a change made elsewhere (another phone, the web, a Disconnect) shows only after a relaunch.
+ */
+
+vi.mock("react-native", () => ({ Linking: { openURL: vi.fn() }, Platform: { OS: "ios" } }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
+vi.mock(
+  "@expo/ui/jetpack-compose",
+  async () => (await import("../../test-support/jetpack-compose-mock.js")).compose,
+);
+vi.mock(
+  "@expo/ui/jetpack-compose/modifiers",
+  async () => (await import("../../test-support/jetpack-compose-mock.js")).composeModifiers,
+);
+
+const { GeneralSettingsForm } = await import("./settings-general-form.js");
+const { useInterfaceSetting } = await import("./settings-interface.js");
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const roots: Root[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
+  document.body.replaceChildren();
+});
+
+/** A mock Home holding the sample phone layout, or the standard interface, signed in and ready. */
+async function home(layout: boolean): Promise<MockHostClient> {
+  const host = new MockHostClient({
+    latencyMs: 0,
+    ...(layout ? { phoneLayout: "elsewhere" } : {}),
+  });
+  host.connection.start();
+  await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
+    timeout: 2000,
+  });
+  return host;
+}
+
+function Settings(props: { readonly client: HostClient | null }): ReactNode {
+  const setting = useInterfaceSetting(props.client);
+  const form: SettingsFormProps = {
+    deployment: {
+      mark: null,
+      status: "Connected",
+      title: "Mac mini",
+    },
+    notificationError: null,
+    notifications: null,
+    onNotificationAction: vi.fn(),
+    onPasswordsAction: vi.fn(),
+    onPreferenceChange: vi.fn(),
+    passwords: null,
+    signIns: null,
+    desktopUpdate: null,
+    storageError: null,
+    interface: setting,
+    version: "1.0.0",
+  };
+  return <GeneralSettingsForm {...form} />;
+}
+
+async function render(client: HostClient | null): Promise<void> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () => root.render(<Settings client={client} />));
+  await act(async () => undefined);
+}
+
+function text(): string {
+  return document.body.textContent ?? "";
+}
+
+function button(label: string): HTMLButtonElement | null {
+  return (
+    [...document.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.includes(label),
+    ) ?? null
+  );
+}
+
+/** What `ui.get` says for mobile, with the layout replaced, as a Home of another version would. */
+function answering(host: MockHostClient, change: (mobile: Record<string, unknown>) => void) {
+  const read = host.rpc["ui.get"];
+  Object.defineProperty(host.rpc, "ui.get", {
+    value: async (...args: Parameters<typeof read>) => {
+      const result = await read(...args);
+      if (result.ok) change(result.data.platforms.mobile as unknown as Record<string, unknown>);
+      return result;
+    },
+    configurable: true,
+  });
+}
+
+describe("Settings → Interface", () => {
+  it("names the active layout and goes back to the standard interface through the Home", async () => {
+    const host = await home(true);
+    const dispatch = vi.spyOn(host, "dispatch");
+    await render(host);
+    await vi.waitFor(() => expect(text()).toContain("Custom"));
+    expect(text()).toContain("Adds Threads from elsewhere to the sidebar.");
+    await act(async () => button("Use standard interface")?.click());
+    await vi.waitFor(() => expect(text()).toContain("Opensteer’s own interface."));
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "ui.activate", platform: "mobile", buildId: null }),
+    );
+    expect(button("Use standard interface")).toBeNull();
+  });
+
+  it("offers nothing to undo while the standard interface is active", async () => {
+    await render(await home(false));
+    await vi.waitFor(() => expect(text()).toContain("Opensteer’s own interface."));
+    expect(button("Use standard interface")).toBeNull();
+  });
+
+  it("follows a change made elsewhere without a relaunch", async () => {
+    const host = await home(false);
+    await render(host);
+    await vi.waitFor(() => expect(text()).toContain("Opensteer’s own interface."));
+    // Another device publishes a layout; the Home's settings move, and this phone reads them.
+    await act(async () => void host.phoneInterface.publish(mockPhoneLayout));
+    await vi.waitFor(() => expect(text()).toContain("Adds Threads from elsewhere"));
+  });
+
+  it("says why a chosen layout is not drawn, and still offers the way back", async () => {
+    const newer = await home(true);
+    answering(newer, (mobile) => {
+      mobile["layout"] = { version: 2, sidebar: [] };
+    });
+    await render(newer);
+    await vi.waitFor(() => expect(text()).toContain("needs a newer version of this app"));
+    expect(button("Use standard interface")).not.toBeNull();
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.replaceChildren();
+
+    const unread = await home(true);
+    answering(unread, (mobile) => {
+      delete mobile["layout"];
+      (mobile["active"] as Record<string, unknown>)["compatible"] = false;
+    });
+    await render(unread);
+    await vi.waitFor(() =>
+      expect(text()).toContain("This Opensteer doesn’t read its layout’s version"),
+    );
+    expect(button("Use standard interface")).not.toBeNull();
+  });
+
+  it("shows no section before a Home is open", async () => {
+    await render(null);
+    expect(text()).not.toContain("Interface");
+  });
+});

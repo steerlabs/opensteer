@@ -8,6 +8,7 @@
 **/build
 **/dist
 **/dist-integration
+**/dist-integration-runner
 **/node_modules
 **/*.tsbuildinfo
 **/*.p12

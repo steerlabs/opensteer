@@ -21,6 +21,19 @@ import {
   multiMacScreenDriversMigrationName,
   appHostedDeploymentsMigrationName,
   personalCurrentStateMigrationName,
+  pluginConnectionsMigrationName,
+  pluginRegistryMigrationName,
+  pluginServerCutoverMigrationName,
+  pluginHostedVersionsMigrationName,
+  pluginFinalCutoverMigrationName,
+  pluginAccessOffOrAllMigrationName,
+  pluginPartsContractMigrationName,
+  pluginWorkflowAuthorityMigrationName,
+  uiBuildConnectionsMigrationName,
+  pluginServerAdmissionMigrationName,
+  defaultPluginsMigrationName,
+  uiUpdatesMigrationName,
+  phoneLayoutsMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
   temporaryComputersMigrationName,
@@ -58,6 +71,7 @@ import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
 import { agentDirectoryMigrationName } from "./agent-directory-migration.js";
 import { automationsContractMigrationName } from "./automation-scripts-migration.js";
 import { programmableAppsMigrationName } from "./programmable-apps-migration.js";
+import { uiBuildsMigrationName } from "./ui-builds-migration.js";
 import { threadFoldersAndUiThemesMigrationName } from "./thread-folders-and-ui-themes-migration.js";
 import { agentHomeInstructionsMigrationName } from "./agent-home-instructions-migration.js";
 import { appHostedOperationsMigrationName } from "./app-hosted-operations-migration.js";
@@ -179,6 +193,20 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     mainComputerPendingBackupsMigrationName,
     deploymentTokenDerivationSaltMigrationName,
     mainComputerLeaseTakenMigrationName,
+    uiBuildsMigrationName,
+    pluginRegistryMigrationName,
+    pluginServerCutoverMigrationName,
+    pluginConnectionsMigrationName,
+    pluginHostedVersionsMigrationName,
+    pluginFinalCutoverMigrationName,
+    pluginAccessOffOrAllMigrationName,
+    pluginPartsContractMigrationName,
+    pluginWorkflowAuthorityMigrationName,
+    uiBuildConnectionsMigrationName,
+    pluginServerAdmissionMigrationName,
+    defaultPluginsMigrationName,
+    uiUpdatesMigrationName,
+    phoneLayoutsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);
@@ -211,6 +239,14 @@ it("keeps post-0025 migrations compatible with a running previous Host unless ma
   });
   try {
     for (const [name, migration] of Object.entries(await migrationProvider().getMigrations())) {
+      if (name === pluginFinalCutoverMigrationName) {
+        statements.length = 0;
+        await migration.up(db);
+        expect(statements.join("\n")).toMatch(
+          /drop table [^;]+, plugin_versions, plugins;\s*alter table plugin_registry_plugins rename to plugins;\s*alter table plugin_registry_versions rename to plugin_versions;/iu,
+        );
+        continue;
+      }
       if (
         // Tabs/apps have an explicitly approved breaking storage migration.
         name === tabsAndAppsMigrationName ||

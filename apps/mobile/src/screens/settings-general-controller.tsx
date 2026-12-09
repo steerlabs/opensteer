@@ -16,6 +16,7 @@ import {
 import { SettingsPageLayout } from "./settings-page-layout.js";
 import { useDeploymentUpdate } from "./use-deployment-update.js";
 import { useSettingsHost } from "./use-settings-host.js";
+import { useInterfaceSetting } from "./settings-interface.js";
 export function GeneralSettingsController(): ReactNode {
   const page = "general";
   const notifications = useMobileNotifications();
@@ -57,6 +58,7 @@ export function GeneralSettingsController(): ReactNode {
           },
         };
 
+  const interfaceSetting = useInterfaceSetting(hostClient);
   const deploymentModel = deploymentSettingsModel(selectedRow);
   const notificationModel = notificationSettingsModel(registrationState, notificationWorking);
   const runNotification = useCallback((operation: () => Promise<void>, fallback: string) => {
@@ -108,6 +110,7 @@ export function GeneralSettingsController(): ReactNode {
           onNotificationAction={onNotificationAction}
           onPreferenceChange={onPreferenceChange}
           quietTasks={quietTasks}
+          interface={interfaceSetting}
           storageError={storageFailure?.message ?? savedViewFailure}
           version={Constants.expoConfig?.version ?? "unknown"}
         />

@@ -9,6 +9,9 @@ import {
 } from "@opensteer/protocol";
 import {
   agentSessionGuardsCapability,
+  pluginServersCapability,
+  pluginServersPhoneReason,
+  pluginServersUpdateReason,
   type DisplayProducerSource,
   type MacWindowTarget,
   type DisplayStreamReason,
@@ -16,6 +19,7 @@ import {
   type HostIntegrationsMediaUplink,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   DeviceIdSchema,
   iphoneScreenDefinitionId,
@@ -107,9 +111,9 @@ function isScreenSettledReachableStatus(
 
 /** Why a session with a computer's MCP server could not open, or ended. */
 export class ComputerMcpSessionError extends Error {
-  readonly code: McpSessionCloseCode | "offline";
+  readonly code: McpSessionCloseCode | "offline" | "outcome-unknown";
 
-  constructor(code: McpSessionCloseCode | "offline", message: string) {
+  constructor(code: McpSessionCloseCode | "offline" | "outcome-unknown", message: string) {
     super(message);
     this.code = code;
     this.name = "ComputerMcpSessionError";
@@ -137,10 +141,13 @@ export interface ComputerMcpSession {
 }
 
 interface McpSessionEntry {
+  exitUnconfirmed?: true;
+  readonly serverId: IntegrationServerId;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
   readonly onmessage: (message: unknown) => void;
   /** Settles the open while the computer has not answered it. */
   opening: { resolve(): void; reject(error: ComputerMcpSessionError): void } | null;
+  closing?: PromiseWithResolvers<void>;
 }
 
 /** The value a computer app returns, as the result frame carries it. */
@@ -357,9 +364,14 @@ export interface ComputerAppHubOptions {
   ) => void;
   readonly onDeviceInputWithdrawn?: (deviceId: DeviceId) => void;
   readonly onDeviceRemoved?: (deviceId: DeviceId, removed: boolean) => void;
+  /**
+   * The device's switches admit this use of it: Screen & apps for a device's own data tools, and
+   * Run tasks as well for a plugin's server (`server`), which is a program agents run there.
+   */
   readonly requireAgentAccess?: (
     runnerId: RunnerId,
     database?: Kysely<DatabaseSchema>,
+    server?: boolean,
   ) => Promise<void>;
   readonly packageSource?: (
     serverId: IntegrationServerId,
@@ -400,7 +412,11 @@ export interface ComputerAppHubOptions {
    * moment that Runner's socket drops, so the Host's own record of it is over
    * too and holding it would make the Mac look busy to the next Run.
    */
-  readonly onRunnerDetached?: (runnerId: RunnerId, reason: RunnerStreamLossReason) => void;
+  readonly onRunnerDetached?: (
+    runnerId: RunnerId,
+    reason: RunnerStreamLossReason,
+    fence: RunnerAuxiliaryFrameFence,
+  ) => void;
   /** An unsolicited helper event from the current fenced stream. */
   readonly onComputerUseEvent?: (
     deviceId: ComputerTargetId,
@@ -1889,16 +1905,32 @@ export class ComputerAppHub {
   }
 
   /**
-   * Opens a session with an MCP server that computer runs, resolving once
-   * the computer started it. The computer decides whether it may: it runs
-   * only a launch its owner approved there, and refuses anything else as
-   * `unapproved`. Messages go through unread both ways; `onclose` is called
-   * once, with why, whenever the session ends other than by `close`. Aborting
-   * `signal` while it opens ends it there, and on the computer.
+   * Opens the admitted launch on its fenced Runner and waits for the opened frame.
+   * Messages go through unread both ways. Aborting while it opens closes the session.
    */
+  mcpServerFence(runnerId: RunnerId) {
+    const stream = this.#byRunner.get(runnerId)?.stream;
+    if (!stream) return undefined;
+    const platform = stream.identity.modules?.integrations?.platform;
+    const phone = platform === "android" || platform === "ios";
+    return {
+      runnerId,
+      runnerBootId: stream.fence.bootId,
+      runnerConnectionId: stream.fence.auxiliaryStreamId,
+      ...(phone ? { phone: true as const } : {}),
+      // Kept for 0.1.808: a Runner without `plugin-servers-v1` runs no plugin server and never
+      // confirms an MCP session's close.
+      ...(!phone && !stream.identity.capabilities.includes(pluginServersCapability)
+        ? { withoutPluginServers: pluginServersUpdateReason }
+        : {}),
+    };
+  }
+
   async openMcpSession(input: {
-    /** The launch as approved, which its package is fetched for. */
+    /** The installed launch, which its package is fetched for. */
     readonly launch: LocalMcpLaunch;
+    readonly beforeHandoff?: (() => Promise<void>) | undefined;
+    readonly owner?: { readonly id: string; readonly runnerConnectionId: string } | undefined;
     readonly onclose: (error: ComputerMcpSessionError | null) => void;
     readonly onmessage: (message: unknown) => void;
     readonly runnerId: RunnerId;
@@ -1911,15 +1943,31 @@ export class ComputerAppHub {
     if (this.#closed || !entry) {
       throw new ComputerMcpSessionError("offline", "That computer is offline.");
     }
-    if (entry.stream.identity.modules?.integrations?.platform === "ios")
-      throw new ComputerMcpSessionError("failed", "Local servers can't run on an iPhone.");
+    if (input.owner && entry.stream.fence.auxiliaryStreamId !== input.owner.runnerConnectionId)
+      throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
+    const platform = entry.stream.identity.modules?.integrations?.platform;
+    // A phone runs no plugin server: it would only answer the open with a close.
+    if (platform === "ios" || platform === "android")
+      throw new ComputerMcpSessionError("failed", pluginServersPhoneReason);
     const incompatibility = runnerIntegrationsCompatibilityReason(
       entry.stream.identity.modules.integrations,
     );
     if (incompatibility) throw new ComputerMcpSessionError("failed", incompatibility);
+    // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
+    // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
+    // opened there, a server migrated from it included, until it updates.
+    if (!entry.stream.identity.capabilities.includes(pluginServersCapability))
+      throw new ComputerMcpSessionError("failed", pluginServersUpdateReason);
     if (input.signal.aborted) throw abandonedMcpSession();
-    const sessionId = randomUUID();
+    if (input.beforeHandoff) {
+      await input.beforeHandoff();
+      if (input.signal.aborted) throw abandonedMcpSession();
+      if (this.#byRunner.get(input.runnerId) !== entry)
+        throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
+    }
+    const sessionId = input.owner?.id ?? randomUUID();
     const session: McpSessionEntry = {
+      serverId: input.serverId,
       onclose: input.onclose,
       onmessage: input.onmessage,
       opening: null,
@@ -1947,14 +1995,17 @@ export class ComputerAppHub {
       if (submission !== "sent") {
         entry.mcpSessions.delete(sessionId);
         if (submission === "timed-out") this.#dropForSubmissionTimeout(entry, null);
-        throw new ComputerMcpSessionError("offline", "That computer's connection dropped.");
+        throw new ComputerMcpSessionError(
+          "outcome-unknown",
+          "The computer did not confirm the server start.",
+        );
       }
       const late = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () =>
             reject(
               new ComputerMcpSessionError(
-                "failed",
+                "outcome-unknown",
                 "That computer did not start the MCP server in time.",
               ),
             ),
@@ -1965,9 +2016,14 @@ export class ComputerAppHub {
       try {
         await Promise.race([opened, late]);
       } catch (error) {
-        if (entry.mcpSessions.delete(sessionId)) {
-          void this.#submit(entry, { ...fence, sessionId, type: "host.integrations.mcp.close" });
+        if (entry.mcpSessions.has(sessionId)) {
+          void this.#closeMcpSession(entry, sessionId, session).catch(() => undefined);
         }
+        if (error instanceof ComputerMcpSessionError && error.code === "offline")
+          throw new ComputerMcpSessionError(
+            "outcome-unknown",
+            "The computer did not confirm the server start.",
+          );
         throw error;
       }
     } finally {
@@ -1975,12 +2031,9 @@ export class ComputerAppHub {
       if (timer) clearTimeout(timer);
     }
     return {
-      close: async () => {
-        if (!entry.mcpSessions.delete(sessionId)) return;
-        await this.#submit(entry, { ...fence, sessionId, type: "host.integrations.mcp.close" });
-      },
+      close: () => this.#closeMcpSession(entry, sessionId, session),
       send: async (message) => {
-        if (!entry.mcpSessions.has(sessionId)) {
+        if (session.closing || !entry.mcpSessions.has(sessionId)) {
           throw new ComputerMcpSessionError("offline", "That MCP session has ended.");
         }
         const sent = await this.#submit(entry, {
@@ -1995,6 +2048,96 @@ export class ComputerAppHub {
         }
       },
     };
+  }
+
+  async stopMcpServer(
+    runnerId: RunnerId,
+    serverId: IntegrationServerId,
+    fence?: {
+      readonly id?: string;
+      readonly runnerConnectionId: string;
+      readonly runnerBootId: string;
+    },
+  ): Promise<void> {
+    const entry = this.#byRunner.get(runnerId);
+    if (
+      fence &&
+      (entry?.stream.fence.auxiliaryStreamId !== fence.runnerConnectionId ||
+        entry.stream.fence.bootId !== fence.runnerBootId)
+    )
+      throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
+    if (!entry) return;
+    if (fence?.id) {
+      // A replacement stream can ask about the exact old session using its durable attempt ID.
+      const session = entry.mcpSessions.get(fence.id) ?? {
+        serverId,
+        onclose: () => {},
+        onmessage: () => {},
+        opening: null,
+      };
+      entry.mcpSessions.set(fence.id, session);
+      await this.#closeMcpSession(entry, fence.id, session).catch((error: unknown) => {
+        if (error instanceof OpensteerError && error.reason === "outcome_unknown")
+          throw new ComputerMcpSessionError("outcome-unknown", error.message);
+        throw error;
+      });
+      return;
+    }
+    await Promise.all(
+      [...entry.mcpSessions].flatMap(([sessionId, session]) =>
+        session.serverId === serverId ? [this.#closeMcpSession(entry, sessionId, session)] : [],
+      ),
+    ).catch((error: unknown) => {
+      if (error instanceof OpensteerError && error.reason === "outcome_unknown")
+        throw new ComputerMcpSessionError("outcome-unknown", error.message);
+      throw error;
+    });
+  }
+
+  async #closeMcpSession(entry: AttachedIntegrations, sessionId: string, session: McpSessionEntry) {
+    const unknown = () =>
+      new OpensteerError({
+        code: "conflict",
+        reason: "outcome_unknown",
+        message: "The computer did not confirm the plugin server stopped.",
+      });
+    if (session.closing)
+      return session.closing.promise.catch(() => {
+        throw unknown();
+      });
+    if (entry.mcpSessions.get(sessionId) !== session) return;
+    // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close, so
+    // sending `host.integrations.mcp.close` would wait for a frame that never comes. Settle at
+    // once as unconfirmed without sending anything.
+    if (!entry.stream.identity.capabilities.includes(pluginServersCapability)) {
+      session.exitUnconfirmed = true;
+      const error = new ComputerMcpSessionError(
+        "outcome-unknown",
+        "The computer did not confirm the plugin server stopped.",
+      );
+      session.closing = Promise.withResolvers<void>();
+      void session.closing.promise.catch(() => undefined);
+      session.closing.reject(error);
+      throw unknown();
+    }
+    const closing = Promise.withResolvers<void>();
+    session.closing = closing;
+    void closing.promise.catch(() => undefined);
+    try {
+      const sent = await this.#submit(entry, {
+        ...entry.stream.fence,
+        module: "integrations",
+        sessionId,
+        type: "host.integrations.mcp.close",
+      });
+      if (sent !== "sent") throw new Error("The computer's connection dropped.");
+      await withTimeout(closing.promise, computerMcpOpenTimeoutMs, {
+        timeoutError: () => new Error("The computer did not acknowledge closing the session."),
+      });
+    } catch (error) {
+      closing.reject(error);
+      throw unknown();
+    }
   }
 
   #mcpFrame(
@@ -2012,6 +2155,8 @@ export class ComputerAppHub {
     const session = entry.mcpSessions.get(message.sessionId);
     // A frame for a session the Host already closed races that close.
     if (!session) return;
+    if (session.exitUnconfirmed) return;
+    if (session.closing && message.type !== "runner.integrations.mcp.closed") return;
     if (message.type === "runner.integrations.mcp.opened") {
       session.opening?.resolve();
       session.opening = null;
@@ -2021,10 +2166,27 @@ export class ComputerAppHub {
       if (!session.opening) session.onmessage(message.message);
       return;
     }
+    if (message.confirmed !== true) {
+      session.exitUnconfirmed = true;
+      const error = new ComputerMcpSessionError(
+        "outcome-unknown",
+        "The computer did not confirm the MCP session ended.",
+      );
+      session.closing ??= Promise.withResolvers<void>();
+      void session.closing.promise.catch(() => undefined);
+      session.closing.reject(error);
+      if (session.opening) {
+        session.opening.reject(error);
+        session.opening = null;
+      } else session.onclose(error);
+      return;
+    }
     entry.mcpSessions.delete(message.sessionId);
     const error = message.error
       ? new ComputerMcpSessionError(message.error.code, message.error.message)
       : null;
+    // The fenced closed frame confirms the session ended. Its error explains the exit.
+    session.closing?.resolve();
     if (session.opening) {
       session.opening.reject(
         error ?? new ComputerMcpSessionError("failed", "The MCP server did not start."),
@@ -3043,8 +3205,9 @@ export class ComputerAppHub {
     await this.#options.requireDeviceAgentAccess?.(deviceId, known, definitionId);
   }
 
+  /** A plugin's server on this computer may be used: see the option of the same name. */
   async requireAgentAccess(runnerId: RunnerId, database?: Kysely<DatabaseSchema>): Promise<void> {
-    await this.#options.requireAgentAccess?.(runnerId, database);
+    await this.#options.requireAgentAccess?.(runnerId, database, true);
   }
   async disableAgentAccess(target: ComputerTargetId): Promise<void> {
     const screen = this.#isScreen(target);
@@ -3077,6 +3240,7 @@ export class ComputerAppHub {
     for (const [sessionId, session] of entry.mcpSessions) {
       entry.mcpSessions.delete(sessionId);
       const error = new ComputerMcpSessionError("offline", message);
+      session.closing?.reject(error);
       if (session.opening) session.opening.reject(error);
       else session.onclose(error);
       void this.#sendControl(entry, {
@@ -3185,7 +3349,7 @@ export class ComputerAppHub {
       entry,
       reason === "revoked" ? "That computer was removed." : "That computer went offline.",
     );
-    this.#options.onRunnerDetached?.(runnerId, reason);
+    this.#options.onRunnerDetached?.(runnerId, reason, entry.stream.fence);
     this.#options.onChanged(runnerId);
     if (reason !== "superseded")
       void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
@@ -3213,6 +3377,7 @@ export class ComputerAppHub {
     entry.mcpSessions.clear();
     for (const session of sessions) {
       const lost = new ComputerMcpSessionError("offline", message);
+      session.closing?.reject(lost);
       if (session.opening) session.opening.reject(lost);
       else session.onclose(lost);
     }
@@ -3329,7 +3494,7 @@ export class ComputerAppHub {
       }
     }
     this.#settleAll(entry, "That computer went offline.");
-    this.#options.onRunnerDetached?.(runnerId, "transport-disconnected");
+    this.#options.onRunnerDetached?.(runnerId, "transport-disconnected", entry.stream.fence);
     void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
     this.#options.onChanged(runnerId);
   }

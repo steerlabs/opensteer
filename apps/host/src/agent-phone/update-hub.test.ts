@@ -93,3 +93,38 @@ it.each(["awaiting-user", "closed-awaiting-user", "reconnected", "installing"] a
     }
   },
 );
+
+it("omits mcpClosedConfirmed from the challenge sent on the phone update path", () => {
+  const authenticator = {
+    issueChallenge: () => ({
+      type: "host.challenge",
+      challengeId: "rch_11111111-1111-4111-8111-111111111111",
+      expiresAt: "2026-10-11T12:00:15.000Z",
+      hostSessionId: "A".repeat(32),
+      nonce: "B".repeat(43),
+      runEventsVersion: 2,
+      proofFormatVersion: 2,
+      usageWindowProviderIds: true,
+      mcpClosedConfirmed: true,
+    }),
+    authenticateUpdateRefusal: vi.fn(),
+  } as unknown as RunnerAuthenticator;
+  const store = {
+    runnerForAuthentication: vi.fn(),
+  } as unknown as Pick<OpensteerStore, "runnerForAuthentication">;
+  const hub = new AgentPhoneUpdateHub({
+    authenticator,
+    store,
+    release: () => null,
+    changed: vi.fn(),
+  });
+  const socket = new UpdateSocket();
+  try {
+    hub.attach(socket as unknown as WebSocket, vi.fn());
+    const sent = JSON.parse(socket.sent[0] ?? "{}") as Record<string, unknown>;
+    expect(sent).not.toHaveProperty("mcpClosedConfirmed");
+    expect(sent.challengeId).toBe("rch_11111111-1111-4111-8111-111111111111");
+  } finally {
+    hub.close();
+  }
+});

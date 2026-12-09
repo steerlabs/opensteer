@@ -243,9 +243,13 @@ ipcRenderer.on(
   },
 );
 
+// Fresh per-document token created once when this preload loads for a main-frame document.
+const documentToken = globalThis.crypto.randomUUID();
+
 async function invoke<T>(channel: string, input?: unknown): Promise<T> {
   return ipcRenderer.invoke(channel, {
     bridgeToken,
+    documentToken,
     ...(input === undefined ? {} : { input }),
   }) as Promise<T>;
 }
@@ -460,6 +464,8 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         DesktopCloudComputerActInputSchema.parse(input),
       ),
     ),
+  openStandardUi: (path?: string) =>
+    invoke<void>(desktopBridgeChannels.openStandardUi, path === undefined ? {} : { path }),
   webLinkDelivery: async (input: import("@opensteer/protocol/desktop").DesktopWebLinkDelivery) => {
     const result = await invoke(
       desktopBridgeChannels.webLinkDelivery,

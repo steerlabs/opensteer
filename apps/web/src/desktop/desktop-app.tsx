@@ -70,6 +70,8 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import { cloudComputerAccountFor } from "../components/settings/sections/cloud-computer.js";
 import { browserClientLifecycle } from "../host/browser-lifecycle.js";
 import { desktopConnectFailure } from "./desktop-connect-failure.js";
+import { desktopHomeUi } from "./desktop-bridge.js";
+import { StandardUiOffer, StandardUiScreen } from "./standard-ui.js";
 
 const SignedInApp = lazy(async () => {
   const module = await import("../app.js");
@@ -146,11 +148,24 @@ export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge
     <AppUpdateProvider bridge={bridge}>
       <ToastProvider>
         <DesktopUpdateFeedback bridge={bridge.updates} />
+        {desktopHomeUi ? <StandardUiOffer bridge={bridge} /> : null}
         <DesktopAppSurfaces bridge={bridge} />
       </ToastProvider>
     </AppUpdateProvider>
   );
 }
+
+/**
+ * What the Home's own UI shows itself: the app and the moments before it opens.
+ * Every other screen here is Opensteer's own — places, sign-in, setup, start
+ * fresh — and is offered in Standard Opensteer instead.
+ */
+const homeUiScreens = new Set<unknown>([
+  Suspense,
+  DesktopLoadingScreen,
+  SetupOpening,
+  ConnectionGateView,
+]);
 
 function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(null);
@@ -481,9 +496,14 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     );
   }
   if (!snapshot || !places) return <DesktopLoadingScreen />;
+  const shown = surface(snapshot, places);
   return (
     <DesktopPlacesProvider value={places}>
-      {surface(snapshot, places)}
+      {desktopHomeUi && !homeUiScreens.has(shown.type) ? (
+        <StandardUiScreen bridge={bridge} />
+      ) : (
+        shown
+      )}
       <MainComputerNotice places={places} />
     </DesktopPlacesProvider>
   );

@@ -1,7 +1,7 @@
 import type { RunnerId } from "./ids.js";
+import { PluginIdSchema } from "./plugin-id.js";
 import { DeviceIdSchema } from "./devices.js";
 import { z } from "zod";
-import { AppIdSchema } from "./apps.js";
 import {
   BrowserProfileIdSchema,
   BrowserSessionIdSchema,
@@ -37,7 +37,7 @@ export const TabGroupColorSchema = z.enum([
   "orange",
 ]);
 export type TabGroupColor = z.infer<typeof TabGroupColorSchema>;
-export const TabKindSchema = z.enum(["page", "window", "phone", "app"]);
+export const TabKindSchema = z.enum(["page", "window", "phone", "plugin"]);
 export type TabKind = z.infer<typeof TabKindSchema>;
 export const TabStateSchema = z.enum(["open", "asleep", "unavailable"]);
 export type TabState = z.infer<typeof TabStateSchema>;
@@ -140,8 +140,10 @@ export const DeviceTabTargetSchema = z.union([
     computerId: DeviceIdSchema.describe("Computer ID from computer_list."),
   }),
   z.strictObject({
-    kind: z.literal("app"),
-    appId: AppIdSchema.describe("App ID from app_list or app_publish."),
+    kind: z.literal("plugin"),
+    pluginId: PluginIdSchema.describe(
+      "Plugin ID from opensteer_plugin_list or opensteer_plugin_publish; the plugin must have a page.",
+    ),
   }),
 ]);
 export type DeviceTabTarget = z.infer<typeof DeviceTabTargetSchema>;
@@ -163,8 +165,10 @@ export const TabUnavailableCodeSchema = z.enum([
   "paused",
   "protected",
   "runtime-failed",
-  "app-stopped",
-  "app-failed",
+  "plugin-off",
+  "plugin-stopped",
+  "plugin-failed",
+  "plugin-no-page",
 ]);
 export type TabUnavailableCode = z.infer<typeof TabUnavailableCodeSchema>;
 export const TabPreviewSchema = z.object({
@@ -201,7 +205,7 @@ export const TabSchema = z
       .optional(),
     appName: z.string().max(512).optional(),
     bundleId: z.string().max(255).optional(),
-    appId: AppIdSchema.optional(),
+    pluginId: PluginIdSchema.optional(),
     iconRef: z.string().max(128).nullable().optional(),
     preview: TabPreviewSchema.nullable().optional(),
   })
@@ -211,9 +215,9 @@ export const TabSchema = z
       page: ["url", "profile"],
       window: ["appName", "bundleId"],
       phone: [],
-      app: ["appId"],
+      plugin: ["pluginId"],
     } as const;
-    for (const field of ["url", "profile", "appName", "bundleId", "appId"] as const) {
+    for (const field of ["url", "profile", "appName", "bundleId", "pluginId"] as const) {
       const required: readonly string[] = fields[tab.kind];
       if (required.includes(field) !== (tab[field] !== undefined))
         invalid(`${tab.kind} tab has invalid ${field}.`);

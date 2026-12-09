@@ -9,7 +9,7 @@ import {
 import { useTabStill } from "./use-browser-tab-still.js";
 
 /**
- * Resolved thumbnail source for a tab card across every tab kind (`page`, `window`, `phone`, `app`).
+ * Resolved thumbnail source for a tab card across every tab kind (`page`, `window`, `phone`, `plugin`).
  *
  * Resolution order:
  * 1. Local-first write-through cache (0 ms for local phone tabs and freshly left tabs).
@@ -72,7 +72,8 @@ export function useTabPreview(
   }, [available, hostClient, previewHeight, previewRef, previewWidth, tabId]);
 
   // Only consult the legacy RPC still path when focused and no local or persisted Host preview exists.
-  const needsLegacy = fetchEnabled && local === null && hostSource === null && tab?.kind !== "app";
+  const needsLegacy =
+    fetchEnabled && local === null && hostSource === null && tab?.kind !== "plugin";
   const legacy = useTabStill(hostClient, needsLegacy ? tabId : null, options.stamp ?? "");
 
   // Keep the last legacy still for this tabId while a modal temporarily covers the grid.

@@ -1,0 +1,111 @@
+import type { UserId } from "@opensteer/core";
+import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
+import type { CommandType } from "@opensteer/protocol/command-table";
+
+/**
+ * The Home's own commands an agent the command door admitted runs as the owner: the person's code
+ * for them, with no session. Each one's store does not admit the agent again, so the door records
+ * its attempt under the last admission before it acts (`ActorCommandHandler.record`).
+ */
+export const ownerCoreTypes = [
+  "settings.plugin.enabled.set",
+  "assignment.cancel",
+  "thread.icon.set",
+  "thread.access.update",
+  "node.stop",
+  "agent.session.stop",
+  "harness.create",
+  "harness.update",
+  "harness.delete",
+  "harness.authentication.cancel",
+  "harness.authentication.logout",
+  "machine.access.update",
+  "personal.remoteAccess.request",
+  "session.revoke",
+  "runner.enrollment.retire",
+  "browser.session.start",
+  "browser.session.close",
+  "browser.pool.restart",
+] as const satisfies readonly CommandType[];
+
+export type OwnerCoreCommand = Extract<
+  HostApiCommand,
+  { readonly type: (typeof ownerCoreTypes)[number] }
+>;
+
+const ownerCoreTypeSet: ReadonlySet<string> = new Set(ownerCoreTypes);
+
+export function isOwnerCoreCommand(command: HostApiCommand): command is OwnerCoreCommand {
+  return ownerCoreTypeSet.has(command.type);
+}
+
+/** The other families' commands an agent runs as the owner, each by its family's own code. */
+export type OwnerCommand =
+  | { readonly kind: "core"; readonly command: OwnerCoreCommand }
+  | {
+      readonly kind: "device";
+      readonly command: Extract<
+        HostApiCommand,
+        {
+          readonly type:
+            | "integration.computer.setup.cancel"
+            | "integration.computer.session.stop"
+            | "integration.computer.policy.set"
+            | "integration.computer.app.block";
+        }
+      >;
+    }
+  | {
+      readonly kind: "connection";
+      readonly command: Extract<
+        HostApiCommand,
+        { readonly type: "connection.update" | "connection.revoke" | "connection.remove" }
+      >;
+    }
+  | {
+      readonly kind: "browser-source";
+      readonly command: Extract<
+        HostApiCommand,
+        { readonly type: "browser.source.rename" | "browser.source.revoke" }
+      >;
+    }
+  | {
+      readonly kind: "plugin-oauth";
+      readonly command: Extract<
+        HostApiCommand,
+        { readonly type: "plugin.authorization.cancel" | "plugin.oauthApp.remove" }
+      >;
+    };
+
+/** Runs one owner command for an agent the door admitted; `idempotencyKey` names it in logs. */
+export type OwnerCommandRun = (
+  userId: UserId,
+  command: OwnerCommand,
+  idempotencyKey: string,
+) => Promise<HostApiCommandOutput>;
+
+const ownerFamilies: Readonly<Record<string, OwnerCommand["kind"]>> = {
+  ...Object.fromEntries(ownerCoreTypes.map((type) => [type, "core"])),
+  "integration.computer.setup.cancel": "device",
+  "integration.computer.session.stop": "device",
+  "integration.computer.policy.set": "device",
+  "integration.computer.app.block": "device",
+  "connection.update": "connection",
+  "connection.revoke": "connection",
+  "connection.remove": "connection",
+  "browser.source.rename": "browser-source",
+  "browser.source.revoke": "browser-source",
+  "plugin.authorization.cancel": "plugin-oauth",
+  "plugin.oauthApp.remove": "plugin-oauth",
+};
+
+/** The family an owner command goes to, or undefined for a type the owner path does not run. */
+export function ownerCommand(command: HostApiCommand): OwnerCommand | undefined {
+  const kind = Object.hasOwn(ownerFamilies, command.type) ? ownerFamilies[command.type] : undefined;
+  return kind ? ({ kind, command } as OwnerCommand) : undefined;
+}
+
+/** Whether the owner path runs this type for agents. */
+export function isOwnerCommandType(type: CommandType): boolean {
+  return Object.hasOwn(ownerFamilies, type);
+}

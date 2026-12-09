@@ -179,6 +179,25 @@ export class AgentCallerResolver {
     }
     throw unavailable();
   }
+
+  /** Only the Home's page bridge can supply a connection ID obtained from a plugin binding. */
+  async plugin(userId: UserId, connectionId: string): Promise<ConnectionCaller> {
+    const { agentConnection } = await this.options.store.admitExecution({
+      ownerUserId: userId,
+      subject: { kind: "connection", agentConnectionId: connectionId },
+    });
+    if (agentConnection?.principalKind !== "plugin") throw unavailable();
+    return {
+      kind: "connection",
+      key: `connection:${connectionId}`,
+      userId,
+      connectionId,
+      grant: agentConnection.grant,
+      grantRevision: agentConnection.grantRevision,
+      accessMode: agentConnection.accessMode,
+      agentConnection,
+    };
+  }
   /**
    * The person's own work keeps its task's current mode; work in a connection's lineage takes
    * the minimum of every mode in it, and ends with the connection.

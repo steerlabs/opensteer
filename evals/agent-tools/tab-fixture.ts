@@ -236,8 +236,10 @@ export class TabFixture {
             }),
           );
         }
-        if (target.kind === "app") {
-          const app = state.apps.find((candidate) => candidate.appId === target.appId);
+        if (target.kind === "app" || target.kind === "plugin") {
+          // A plugin's page opens as its app tab, as the Host opens it.
+          const appId = target.kind === "app" ? target.appId : target.pluginId;
+          const app = state.apps.find((candidate) => candidate.appId === appId);
           if (!app) return failure("not_found", "That app is not available.", null);
           const existing = state.tabs.find((tab) => tab.kind === "app" && tab.appId === app.appId);
           if (existing) return result(existing);

@@ -27,6 +27,38 @@ integration("PostgreSQL global lock order checker", () => {
     if (inheritedMode === undefined) delete process.env.OPENSTEER_LOCK_ORDER_MODE;
     else process.env.OPENSTEER_LOCK_ORDER_MODE = inheritedMode;
   });
+  it("rejects placement acquired before the canonical version", async () => {
+    await client.query("create temporary table plugin_versions (id text primary key)");
+    await client.query("create temporary table plugin_servers (id text primary key)");
+    await client.query("insert into plugin_versions values ('a')");
+    await client.query("insert into plugin_servers values ('a')");
+    await client.query("begin");
+    try {
+      await client.query("select * from plugin_servers where id='a' for no key update");
+      await expect(
+        client.query("select * from plugin_versions where id='a' for no key update"),
+      ).rejects.toThrow(/lock order.*plugin_servers.*plugin_versions/is);
+    } finally {
+      await client.query("rollback");
+    }
+  });
+
+  it("ranks canonical identity, version and placement before plugin payload data", () => {
+    const resources = [
+      "agent_connections",
+      "plugins",
+      "plugin_versions",
+      "plugin_servers",
+      "plugin_server_secrets",
+      "plugin_schedule_authority",
+      "plugin_server_tools",
+      "plugin_server_tool_definitions",
+    ];
+    const ranks = resources.map(lockOrder.databaseLockRank);
+    expect(ranks).not.toContain(-1);
+    expect(ranks).toEqual([...new Set(ranks)].sort((left, right) => left - right));
+  });
+
   describe("nested pool checkouts", () => {
     const connectionString = process.env.OPENSTEER_TEST_DATABASE_URL!;
     const pool = new Pool({ connectionString, max: 2 });
@@ -504,6 +536,36 @@ integration("PostgreSQL global lock order checker", () => {
       ).rejects.toThrow(/lock order/is);
     } finally {
       await client.query("rollback");
+    }
+  });
+  it("orders publishers before internal plugin connections and orders child IDs", async () => {
+    await client.query(
+      "create temporary table agent_connections (id text primary key, plugin_id text)",
+    );
+    await client.query(
+      "insert into agent_connections values ('z', null), ('a', 'plugin'), ('b', 'plugin')",
+    );
+    const lock = (id: string) =>
+      client.query("select id from agent_connections where id=$1 for no key update", [id]);
+    await client.query("begin");
+    try {
+      await lock("z");
+      await lock("a");
+      await lock("b");
+    } finally {
+      await client.query("rollback");
+    }
+    for (const [first, second] of [
+      ["a", "z"],
+      ["b", "a"],
+    ] as const) {
+      await client.query("begin");
+      try {
+        await lock(first);
+        await expect(lock(second)).rejects.toThrow(/descending agent_connections IDs/u);
+      } finally {
+        await client.query("rollback");
+      }
     }
   });
   it("checks row locks acquired inside installed functions and triggers", async () => {

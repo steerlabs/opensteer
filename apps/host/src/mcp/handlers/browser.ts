@@ -227,7 +227,7 @@ export class BrowserToolHandlers {
     this.#ports = ports;
   }
 
-  async browser_use({ caller, input, operationKey }: ToolCall<"browser_use">) {
+  async browser_use({ caller, input, operationKey, hold }: ToolCall<"browser_use">) {
     const connection = requireConnection(caller);
     const { code, tabId, profileId, taskId, reason } = input;
     if (code.length > requestOperationCallsMaxLength)
@@ -243,6 +243,7 @@ export class BrowserToolHandlers {
       taskId: taskId as ThreadId | undefined,
       reason,
       operationKey,
+      ...(hold === false ? { hold } : {}),
       tool: "browser_use",
       input,
       target: target.operation,
@@ -284,7 +285,7 @@ export class BrowserToolHandlers {
     return scriptOutput(outcome, target.profileId);
   }
 
-  async browser_connect({ caller, input, operationKey }: ToolCall<"browser_connect">) {
+  async browser_connect({ caller, input, operationKey, hold }: ToolCall<"browser_connect">) {
     const connection = requireConnection(caller);
     const { tabId, profileId, taskId, reason } = input;
     const target = await this.#target(connection, { tabId, profileId }, "browser_connect");
@@ -296,6 +297,7 @@ export class BrowserToolHandlers {
       taskId: taskId as ThreadId | undefined,
       reason,
       operationKey,
+      ...(hold === false ? { hold } : {}),
       tool: "browser_connect",
       input,
       target: target.operation,

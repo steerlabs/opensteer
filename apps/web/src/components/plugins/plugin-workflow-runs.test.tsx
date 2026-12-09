@@ -56,12 +56,13 @@ it("reads the live runs after StrictMode repeats the effect and unsubscribes on 
     await act(async () => initial.resolve(readResult([])));
     expect(mount.textContent).toBe("running");
     await act(async () => {
-      for (const listener of changed) listener({ pluginId: "fixture", categories: ["schedules"] });
+      for (const listener of changed)
+        listener({ pluginIds: ["fixture"], categories: ["schedules"] });
     });
     expect(read).toHaveBeenCalledTimes(2);
     await act(async () => {
       for (const listener of changed)
-        listener({ pluginId: "fixture", categories: ["workflowRuns"] });
+        listener({ pluginIds: ["fixture"], categories: ["workflowRuns"] });
     });
     expect(mount.textContent).toBe("terminated");
   } finally {

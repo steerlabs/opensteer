@@ -6,6 +6,7 @@ import {
   createDatabase,
   migrateToLatest,
   migrationProvider,
+  pluginConnectionsMigrationName,
 } from "../packages/database/src/index.js";
 import {
   assignmentCancellationMigrationName,
@@ -333,6 +334,20 @@ test("carries a person's work from a database the released Home last migrated th
       "0180_main_computer_pending_backups",
       "0182_deployment_token_derivation_salt",
       "0183_main_computer_lease_taken",
+      "0184_ui_builds_contract",
+      "0185_plugin_registry",
+      "0186_plugin_server_cutover",
+      pluginConnectionsMigrationName,
+      "0188_hosted_plugin_versions_contract",
+      "0189_plugin_final_cutover_contract",
+      "0190_plugin_access_off_or_all",
+      "0191_plugin_parts_contract",
+      "0192_plugin_workflow_authority",
+      "0193_ui_build_connections",
+      "0194_plugin_server_admission",
+      "0195_default_plugins",
+      "0196_ui_updates",
+      "0197_phone_layouts_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

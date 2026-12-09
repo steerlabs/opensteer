@@ -1858,16 +1858,16 @@ describe("a conversation with a page", () => {
     );
 
   // Failure: the person is left on a page for a tab the Host never made.
-  it("opens an app's one tab, then shows it, and stays honest when its answer is lost", async () => {
-    const appId = "app_11111111-1111-4111-8111-111111111111";
+  it("opens a plugin page's one tab, then shows it, and stays honest when its answer is lost", async () => {
+    const pluginId = "app_11111111-1111-4111-8111-111111111111";
     const host = fakeHost(
       snapshotFor({
         entries: [
           {
-            appId,
+            pluginId,
             createdAt: at,
-            id: "app:event",
-            kind: "app",
+            id: "plugin:event",
+            kind: "plugin",
             runId: createId("run"),
             title: "Budget",
             version: 1,
@@ -1883,10 +1883,10 @@ describe("a conversation with a page", () => {
       .fn()
       .mockReturnValueOnce(refused.promise)
       .mockReturnValueOnce(opened.promise);
-    Object.assign(host.client, { openTab, viewApp: () => new Promise(() => undefined) });
+    Object.assign(host.client, { openTab, viewPluginPage: () => new Promise(() => undefined) });
     const { container } = await mount(host, workId);
     await press(container, "Open Budget");
-    expect(openTab).toHaveBeenLastCalledWith({ appId, kind: "app" });
+    expect(openTab).toHaveBeenLastCalledWith({ kind: "plugin", pluginId });
     await act(async () => refused.reject(new Error("This Host cannot open app tabs.")));
     expect(harness.dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({ name: "WorkspaceBrowser" }),

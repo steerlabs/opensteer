@@ -20,7 +20,7 @@ describe("person show navigation", () => {
         });
       const view = { foreground: true, threadId: source };
       const navigate = vi.fn();
-      for (const kind of ["page", "window", "phone", "app"] as const) {
+      for (const kind of ["page", "window", "phone", "plugin"] as const) {
         const tab = [...snapshot.tabs.rows.values()].find(
           (row) => row.kind === kind && row.state !== "unavailable",
         );
