@@ -134,12 +134,8 @@ class IntegrationsModule(
     private var loginReceiver: LoginTextReceiver? = null
     private var hostClock: HostClock? = null
 
-    /** Kept for 0.1.808: whether this stream's Home reads `confirmed` on an MCP session's close. */
-    private var mcpClosedConfirmed = false
-
-    fun attach(stream: ModuleStream, loginText: Boolean = false, hostClock: HostClock? = null, mcpClosedConfirmed: Boolean = false) {
+    fun attach(stream: ModuleStream, loginText: Boolean = false, hostClock: HostClock? = null) {
         detach()
-        this.mcpClosedConfirmed = mcpClosedConfirmed
         if (loginText) {
             val clock = requireNotNull(hostClock)
             loginReceiver = LoginTextReceiver.generate(stream.fence.auxiliaryStreamId, stream.fence.fence.connectionGeneration, clock::now)
@@ -211,10 +207,7 @@ class IntegrationsModule(
                     keep()
                 }
             }
-            is IntegrationsMessage.McpOpen -> {
-                val confirmed = mcpClosedConfirmed
-                outbox.send { IntegrationsWire.mcpUnapproved(it, message.sessionId, confirmed) }
-            }
+            is IntegrationsMessage.McpOpen -> outbox.send { IntegrationsWire.mcpUnapproved(it, message.sessionId) }
             // No MCP session was ever opened here, so there is nothing to carry or close.
             is IntegrationsMessage.McpMessage, is IntegrationsMessage.McpClose -> Unit
         }

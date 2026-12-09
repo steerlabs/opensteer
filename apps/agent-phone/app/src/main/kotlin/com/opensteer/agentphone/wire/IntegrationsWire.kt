@@ -289,13 +289,8 @@ object IntegrationsWire {
         "type" to jsonOf("runner.integrations.result"),
     )
 
-    /**
-     * Kept for 0.1.808: `confirmed` goes only to a Home whose challenge advertised it. Removal
-     * order: this gate goes once no supported Home is a 0.1.808 one, before the Home's advert.
-     */
-    fun mcpUnapproved(fence: AuxiliaryFence, sessionId: String, confirmed: Boolean = true): JsonObject = jsonObject(
+    fun mcpUnapproved(fence: AuxiliaryFence, sessionId: String): JsonObject = jsonObject(
         *fence.fields(),
-        *(if (confirmed) arrayOf("confirmed" to jsonOf(true)) else emptyArray()),
         "error" to jsonObject(
             "code" to jsonOf("unapproved"),
             "message" to jsonOf("An Android phone runs no MCP servers."),

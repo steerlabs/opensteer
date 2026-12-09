@@ -384,7 +384,7 @@ describe("ComputerAppHub", () => {
       await hub.handleMessage(peer, stream, { ...closed, sessionId: request.sessionId });
       await expect(opening).rejects.toMatchObject({
         code: "outcome-unknown",
-        message: "The selected computer does not offer an MCP executor.",
+        message: "The computer did not confirm the MCP session ended.",
       });
       // From an old peer, for no session this Home opened: read, and nothing ends.
       const stray = released(releasedRunnerCapabilities);

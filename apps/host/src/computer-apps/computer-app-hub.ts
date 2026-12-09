@@ -2166,15 +2166,11 @@ export class ComputerAppHub {
       if (!session.opening) session.onmessage(message.message);
       return;
     }
-    // Kept for 0.1.808: a 0.1.808 Runner or Agent Phone sends no `confirmed`, read as unconfirmed.
     if (message.confirmed !== true) {
       session.exitUnconfirmed = true;
       const error = new ComputerMcpSessionError(
         "outcome-unknown",
-        // Kept for 0.1.808: its close says why, though not whether a program it started ended.
-        message.confirmed === undefined && message.error
-          ? message.error.message
-          : "The computer did not confirm the MCP session ended.",
+        "The computer did not confirm the MCP session ended.",
       );
       session.closing ??= Promise.withResolvers<void>();
       void session.closing.promise.catch(() => undefined);

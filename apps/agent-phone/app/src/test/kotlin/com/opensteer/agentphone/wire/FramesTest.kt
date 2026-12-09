@@ -78,7 +78,6 @@ class FramesTest {
         assertEquals("rch_11111111-1111-4111-8111-111111111111", later.challenge.challengeId)
         // A field it reads is checked as before.
         for (bad in listOf(
-            "{$good,\"mcpClosedConfirmed\":\"yes\"}",
             "{${good.replace("rch_", "rcx_")}}",
             "{${good.replace("2026-10-11T12:00:15.000Z", "2026-10-11 12:00:15")}}",
             "{${good.replace("\"proofFormatVersion\":2", "\"proofFormatVersion\":\"2\"")}}",
@@ -89,23 +88,6 @@ class FramesTest {
         assertThrows(WireException::class.java) {
             RunnerWire.decodeHostMessage("""{$fence,"allowedModules":["integrations"],"connectionLeaseExpiresAt":"2026-10-11T12:02:00.000Z","environmentIds":[],"heartbeatIntervalMs":15000,"serverTime":"2026-10-11T12:00:00.000Z","type":"host.welcome","extra":1}""")
         }
-    }
-
-    @Test
-    fun sendsConfirmedOnlyToAHomeThatAdvertisesIt() {
-        // Kept for 0.1.808: a 0.1.808 Home's strict schema refuses `confirmed` on the close.
-        val base = """{"challengeId":"rch_11111111-1111-4111-8111-111111111111","expiresAt":"2026-10-11T12:00:15.000Z","hostSessionId":"${"A".repeat(32)}","nonce":"${"B".repeat(43)}","proofFormatVersion":2,"type":"host.challenge"}"""
-        val released = RunnerWire.decodeHostMessage(base) as HostMessage.Challenge
-        val current = RunnerWire.decodeHostMessage(base.dropLast(1) + ",\"mcpClosedConfirmed\":true}") as HostMessage.Challenge
-        assertEquals(false, released.challenge.mcpClosedConfirmed)
-        assertEquals(true, current.challenge.mcpClosedConfirmed)
-        val fence = AuxiliaryFence(
-            RunnerFence("rbt_22222222-2222-4222-8222-222222222222", 7, "rcn_99999999-9999-4999-8999-999999999999", "rls_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "rnr_33333333-3333-4333-8333-333333333333"),
-            "rax_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-        )
-        val sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
-        assertEquals(false, IntegrationsWire.mcpUnapproved(fence, sessionId, confirmed = false).fields.containsKey("confirmed"))
-        assertEquals(true, IntegrationsWire.mcpUnapproved(fence, sessionId, confirmed = true).fields.containsKey("confirmed"))
     }
 
     @Test
