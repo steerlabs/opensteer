@@ -28,8 +28,8 @@ html.sidebar-drawer-open body {
    pane adds to it. Reached for (after a moment, so passing over it
    draws nothing), a pill finds the pointer along the gap with a little light
    around it. Held, the pill takes the ember; pulled past a limit it strains,
-   and far enough to hide its pane it shrinks to a dot beside what letting go
-   would do. The pill and its light move by `translate` alone, following
+   and far enough to hide its pane, or the sheet beside, it shrinks to a dot
+   beside what letting go would do, said over what would go. The pill and its light move by `translate` alone, following
    `--seam-at`, which the pointer writes without a render. */
 
 .seam {
@@ -168,7 +168,7 @@ html.sidebar-drawer-open body {
   scale: 1.35 0.82;
 }
 
-.seam[aria-orientation="vertical"][data-edge="hide"] > .seam__pill {
+.seam[aria-orientation="vertical"]:is([data-edge="hide"], [data-edge="hide-beside"]) > .seam__pill {
   width: 7px;
   height: 7px;
 }
@@ -203,7 +203,18 @@ html.sidebar-drawer-open body {
   left: calc(100% + var(--space-8));
 }
 
-.seam[data-edge="hide"] > .seam__hint {
+.seam[data-pane-side="left"] > .seam__hint--beside {
+  right: auto;
+  left: calc(100% + var(--space-8));
+}
+
+.seam[data-pane-side="right"] > .seam__hint--beside {
+  right: calc(100% + var(--space-8));
+  left: auto;
+}
+
+.seam[data-edge="hide"] > .seam__hint:not(.seam__hint--beside),
+.seam[data-edge="hide-beside"] > .seam__hint--beside {
   opacity: 1;
   scale: 1;
 }

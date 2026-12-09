@@ -19,14 +19,15 @@ export type PaneSide = "left" | "right";
 
 /**
  * Where a held seam stands against its pane's limits: inside them (`free`), caught at the
- * default (`detent`), pulled past one (`strain`), or far enough under the least that letting go
- * hides the pane (`hide`).
+ * default (`detent`), pulled past one (`strain`), far enough under the least that letting go
+ * hides the pane (`hide`), or far enough past the sheet beside's floor that letting go hides
+ * that sheet (`hide-beside`).
  */
-export type PaneEdge = "free" | "detent" | "strain" | "hide";
+export type PaneEdge = "free" | "detent" | "strain" | "hide" | "hide-beside";
 
 /** Within this many pixels of its default, a pane holds at the default. */
 const detentReach = 7;
-/** Pulled this far under its least, a pane that can hide offers to. */
+/** Pulled this far under its least, a pane that can hide offers to; the sheet beside, likewise. */
 export const paneHideReach = 72;
 
 export function clampPaneSize(value: number, min: number, max: number): number {
@@ -59,12 +60,18 @@ export function rubberBand(overshoot: number, reach = 40): number {
 
 /** The size a held seam shows for the size the pointer asks for, and where that stands. */
 export function paneDrag({
+  besideMost = null,
   detent,
   hides,
   max,
   min,
   requested,
 }: {
+  /**
+   * The pane's size that leaves the sheet beside at its floor, when pulling the pane far past it
+   * offers to hide that sheet; null when it cannot hide.
+   */
+  besideMost?: number | null;
   /** The default, which catches a pane passing near it. */
   detent: number;
   /** Whether pulling far under the least offers to hide the pane. */
@@ -80,7 +87,13 @@ export function paneDrag({
     };
   }
   if (requested > max)
-    return { edge: "strain", size: Math.round(max + rubberBand(requested - max)) };
+    return {
+      edge:
+        besideMost !== null && requested > Math.max(max, besideMost) + paneHideReach
+          ? "hide-beside"
+          : "strain",
+      size: Math.round(max + rubberBand(requested - max)),
+    };
   if (Math.abs(requested - detent) < detentReach) return { edge: "detent", size: detent };
   return { edge: "free", size: Math.round(requested) };
 }
@@ -200,8 +213,17 @@ export function followSeamPointer(
   seam.style.setProperty("--seam-at", `${Math.min(length - inset, Math.max(inset, offset))}px`);
 }
 
-/** A seam's pill, the light around it, and what letting go would do. Drawn only by CSS. */
-export function SeamGrip({ hint }: { readonly hint?: string | undefined }) {
+/**
+ * A seam's pill, the light around it, and what letting go would do: `hint` over the pane,
+ * `besideHint` over the sheet beside. Drawn only by CSS.
+ */
+export function SeamGrip({
+  besideHint,
+  hint,
+}: {
+  readonly besideHint?: string | undefined;
+  readonly hint?: string | undefined;
+}) {
   return (
     <>
       <span aria-hidden className="seam__light" />
@@ -209,6 +231,11 @@ export function SeamGrip({ hint }: { readonly hint?: string | undefined }) {
       {hint ? (
         <span aria-hidden className="seam__hint">
           {hint}
+        </span>
+      ) : null}
+      {besideHint ? (
+        <span aria-hidden className="seam__hint seam__hint--beside">
+          {besideHint}
         </span>
       ) : null}
     </>
@@ -237,8 +264,24 @@ export function pulseSeam(seam: HTMLElement): void {
  */
 let seamsMoving = 0;
 
+/** The sheet across the seam from a pane, which a pull far past that sheet's floor hides. */
+export interface SeamBeside {
+  /** What letting go there does, said over the sheet. */
+  readonly hint: string;
+  /** The pane's size that leaves the sheet at its floor, read as a gesture begins. */
+  readonly most: () => number;
+  /**
+   * Letting go now would hide the sheet, or no longer would. Once it has hidden the sheet, the
+   * seam says nothing more: the owner, whose layout changes, clears it.
+   */
+  readonly onReach: (reached: boolean) => void;
+  readonly onHide: () => void;
+}
+
 interface Gesture {
   readonly pointerId: number;
+  /** The sheet beside's `most` as the gesture began, or null when it cannot hide. */
+  readonly besideMost: number | null;
   readonly startSize: number;
   readonly startX: number;
   edge: PaneEdge;
@@ -251,11 +294,13 @@ interface Gesture {
  * the pointer a frame at a time through `show`, which writes the size straight to the layout so
  * nothing renders while it moves; past a limit it gives a little and springs back on release; it
  * catches at the default; and, for a pane that can hide, pulled far enough under its least it
- * offers to hide it. Only the size it lands at is committed.
+ * offers to hide it, as it does the sheet beside, pulled far enough past that sheet's floor.
+ * Only the size it lands at is committed.
  */
 export function PaneResizeHandle({
   ariaControls,
   ariaLabel,
+  beside,
   max,
   min,
   onCommit,
@@ -268,6 +313,8 @@ export function PaneResizeHandle({
 }: {
   ariaControls: string;
   ariaLabel: string;
+  /** The sheet across the seam, when pulling the pane far into it hides it. */
+  beside?: SeamBeside | undefined;
   max: number;
   min: number;
   /** The width a gesture ended at: a release, a key, a double-click. */
@@ -290,8 +337,8 @@ export function PaneResizeHandle({
   const shown = useRef(value);
   // Where the pane comes to rest: `value` once the spring in flight commits.
   const resting = useRef(value);
-  const latest = useRef({ max, min, onCommit, onHide, onMovingChange, show, value });
-  latest.current = { max, min, onCommit, onHide, onMovingChange, show, value };
+  const latest = useRef({ beside, max, min, onCommit, onHide, onMovingChange, show, value });
+  latest.current = { beside, max, min, onCommit, onHide, onMovingChange, show, value };
 
   useLayoutEffect(() => {
     if (gesture.current || settling.current) return;
@@ -360,15 +407,19 @@ export function PaneResizeHandle({
       markEdge(null);
       if (!current) return;
       if (current.frame !== null) cancelAnimationFrame(current.frame);
-      const { max, min, onHide, value } = latest.current;
-      if (letGo && current.edge === "hide" && onHide) {
-        // The pane hides at the size it was held; its owner shows the size it keeps next time.
+      const { beside, max, min, onHide, value } = latest.current;
+      const hide =
+        current.edge === "hide" ? onHide : current.edge === "hide-beside" ? beside?.onHide : null;
+      if (letGo && hide) {
+        // The pane hides, or the sheet beside does, at the size it was held; its owner shows the
+        // size it keeps next time.
         shown.current = value;
         resting.current = value;
         setMoving(false);
-        onHide();
+        hide();
         return;
       }
+      if (current.edge === "hide-beside") beside?.onReach(false);
       settleAt(clampPaneSize(current.size, min, max));
     },
     [markEdge, setMoving, settleAt],
@@ -382,7 +433,8 @@ export function PaneResizeHandle({
       if (current?.frame != null) cancelAnimationFrame(current.frame);
       settling.current?.cancel();
       settling.current = null;
-      const { max, min, onCommit } = latest.current;
+      const { beside, max, min, onCommit } = latest.current;
+      if (current?.edge === "hide-beside") beside?.onReach(false);
       if (current) onCommit(clampPaneSize(current.size, min, max));
       else if (moving.current) onCommit(resting.current);
       setMoving(false);
@@ -398,6 +450,7 @@ export function PaneResizeHandle({
     settling.current = null;
     const detent = clampPaneSize(range.defaultValue, min, max);
     gesture.current = {
+      besideMost: beside ? beside.most() : null,
       // Held at the default, it is already caught there: no pulse for the first move.
       edge: paneDrag({ detent, hides: false, max, min, requested: shown.current }).edge,
       frame: null,
@@ -418,6 +471,7 @@ export function PaneResizeHandle({
     const current = gesture.current;
     if (!current || current.pointerId !== event.pointerId) return;
     const next = paneDrag({
+      besideMost: current.besideMost,
       detent: clampPaneSize(range.defaultValue, min, max),
       hides: onHide !== undefined,
       max,
@@ -432,6 +486,8 @@ export function PaneResizeHandle({
     if (next.edge !== current.edge) {
       if (next.edge === "detent") pulseSeam(handle);
       markEdge(next.edge === "free" || next.edge === "detent" ? null : next.edge);
+      if ((next.edge === "hide-beside") !== (current.edge === "hide-beside"))
+        beside?.onReach(next.edge === "hide-beside");
       current.edge = next.edge;
     }
     current.size = next.size;
@@ -497,7 +553,7 @@ export function PaneResizeHandle({
       tabIndex={0}
       title="Drag to resize. Double-click to reset."
     >
-      <SeamGrip hint={onHide ? "Release to hide" : undefined} />
+      <SeamGrip besideHint={beside?.hint} hint={onHide ? "Release to hide" : undefined} />
     </div>
   );
 }
