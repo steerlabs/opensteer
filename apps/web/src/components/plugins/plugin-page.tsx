@@ -1,3 +1,4 @@
+import { pluginNoPageReason, pluginOffReason } from "@opensteer/shared/appFrame";
 import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -226,7 +227,13 @@ export function PluginPageView({
 }) {
   const { hostClient } = useShell();
   const theme = useAppTheme();
-  const { view, failed, retry, reopen } = useAppView(hostClient, pluginId, theme);
+  const { view, failed, reason, retry, reopen } = useAppView(hostClient, pluginId, theme);
+  const unavailable =
+    reason === pluginOffReason
+      ? "This plugin is turned off."
+      : reason === pluginNoPageReason
+        ? "This plugin has no page now."
+        : null;
   return (
     <Dialog title={title} wide onClose={onClose}>
       {view ? (
@@ -239,6 +246,10 @@ export function PluginPageView({
           reopen={reopen}
           workspaceLinks={false}
         />
+      ) : unavailable ? (
+        <p className="app-frame__status" role="status">
+          {unavailable}
+        </p>
       ) : failed ? (
         <AppLoadFailure retry={retry} />
       ) : (

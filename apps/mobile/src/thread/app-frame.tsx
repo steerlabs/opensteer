@@ -1,11 +1,14 @@
 import type { HostClient } from "@opensteer/client/host";
 import { useAppView } from "@opensteer/client/react";
 import {
+  appAddressUnavailableReason,
   appContentHeight,
   appFrameReadinessScript,
   appFrameReady,
   isAppNavigation,
   isAppOriginUrl,
+  pluginNoPageReason,
+  pluginOffReason,
 } from "@opensteer/shared/appFrame";
 import {
   appFrameErrorReport,
@@ -66,7 +69,14 @@ export function AppFrame(props: {
     true,
     props.path,
   );
-  const failure = reason === appAddressUnavailable ? noAppAddress : null;
+  const failure =
+    reason === appAddressUnavailableReason
+      ? noAppAddress
+      : reason === pluginOffReason
+        ? pluginOffMessage
+        : reason === pluginNoPageReason
+          ? pluginNoPageMessage
+          : null;
   // A page whose address names no host never reaches the web view: it is a failed page.
   const source = view
     ? frameSource(view.url, props.client?.handleAppBridgeMock !== undefined)
@@ -111,9 +121,9 @@ export function AppFrame(props: {
   );
 }
 
-/** What the Home answers for a page on a Home with no separate address for pages. */
-const appAddressUnavailable = "app-address-unavailable";
 const noAppAddress = "Pages can’t open in this Opensteer: it has no separate address for them.";
+const pluginOffMessage = "This plugin is turned off.";
+const pluginNoPageMessage = "This plugin has no page now.";
 
 function AppFailure(props: {
   /** Why it can't load, when retrying won't change it. */

@@ -28,12 +28,10 @@ import { SectionHeader, SettingsError, SettingsSegmented } from "../settings/pri
 import { AgentHomeSkills } from "./agent-home-skills.js";
 import { PluginAccounts } from "./plugin-accounts.js";
 import { PluginPage } from "./plugin-page.js";
+import { pluginAccountsPath, pluginPath, pluginsPath } from "./plugin-paths.js";
 
-export const pluginsPath = "/settings/plugins";
-export const pluginPath = (pluginId: string) =>
-  `${pluginsPath}/installed/${encodeURIComponent(pluginId)}`;
+export { pluginAccountsPath, pluginPath, pluginsPath };
 const skillsPath = `${pluginsPath}/skills`;
-export const pluginAccountsPath = `${pluginsPath}/accounts`;
 
 /** The plugin engine's state for this Host. */
 export function usePluginEngine(initial: PluginEngineStateView | null) {

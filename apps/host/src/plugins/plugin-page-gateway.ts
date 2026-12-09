@@ -22,6 +22,7 @@ import { appTunnelMaxFrameBytes, PluginIdSchema } from "@opensteer/protocol";
 import { desktopHomeUiOrigin, desktopHostRouteOrigin } from "@opensteer/protocol/desktop";
 import type { IdentityService } from "@opensteer/identity";
 import {
+  appAddressUnavailableReason,
   appFrameAncestors,
   appFrameContentSecurityPolicy,
   appFrameHeaders,
@@ -32,6 +33,8 @@ import {
   appOriginTicketParameter,
   isAppOriginUrl,
   isUnderAppHostSuffix,
+  pluginNoPageReason,
+  pluginOffReason,
   prepareAppHtml,
   type AppTheme,
 } from "@opensteer/shared/appFrame";
@@ -100,8 +103,7 @@ const bridgeTokenDomain = "opensteer:app-bridge-token\0";
 type Admitted = { readonly userId: UserId; readonly page: PluginPage };
 type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
-/** Said when a Host has no address apart from its own to open an app on. */
-export const appAddressUnavailableReason = "app-address-unavailable";
+export { appAddressUnavailableReason, pluginNoPageReason, pluginOffReason };
 
 /**
  * Whether a request is the app gateway's, to serve or refuse, before any of the Home's own routes
@@ -1144,8 +1146,12 @@ export class PluginPageGateway {
   }
 }
 
-const unavailable = () =>
-  new OpensteerError({ code: "not_found", message: "Plugin page is unavailable" });
+const unavailable = (reason?: string) =>
+  new OpensteerError({
+    code: "not_found",
+    message: "Plugin page is unavailable",
+    ...(reason ? { reason } : {}),
+  });
 const owner = { caller: "personal", mode: "automatic" } as const;
 const stateMessage = {
   stopped: "This app's server is stopped. Start it from Apps.",
@@ -1170,7 +1176,7 @@ export interface PluginPageRequest {
 
 export interface PluginPagesOptions {
   /** The one page check: Off, and whether the active version has a page. One statement. */
-  readonly catalogue: Pick<PluginCatalogue, "page">;
+  readonly catalogue: Pick<PluginCatalogue, "page" | "pageView">;
   readonly plugins: Pick<PluginStore, "get">;
   readonly assertOwner: (user: UserId) => Promise<void>;
   readonly pages: Pick<PagesPart, "response" | "errorResponse">;
@@ -1228,8 +1234,16 @@ export class PluginPages {
   /** The page's capability path, at `path` in the page (its root by default). */
   async view(user: UserId, plugin: string, theme: "light" | "dark", path = "/") {
     await this.#options.assertOwner(user);
-    const page = await this.page(user, plugin);
-    if (!page) throw unavailable();
+    const screens = await this.#options.screens?.screens(plugin);
+    let page: PluginPage;
+    if (screens) {
+      page = screensPage("Phone interface", screens.activation);
+    } else {
+      const resolved = await this.#options.catalogue.pageView(user, plugin);
+      if (resolved.kind !== "page")
+        throw unavailable(resolved.kind === "off" ? pluginOffReason : pluginNoPageReason);
+      page = resolved.page;
+    }
     const pair = `${user}:${plugin}`;
     const token = this.#tokens.get(pair) ?? randomBytes(32).toString("base64url");
     this.#tokens.set(pair, token);

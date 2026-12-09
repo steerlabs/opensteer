@@ -332,19 +332,6 @@ export const unknownEnginePageDeclarations = (
         and (${deployment ?? null}::text is null or version.sandbox->>'deploymentId' = ${deployment ?? null})`;
   });
 
-export const recordEnginePageDeclaration = (
-  sql: SqlClient.SqlClient,
-  plugin: string,
-  deployment: string,
-  hasPage: boolean,
-) => sql`
-  update public.plugin_versions version
-    set sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${hasPage}::boolean)),
-      page_source = (case when ${hasPage}::boolean then 'sandbox' else null end)
-  where version.plugin_id = ${plugin} and version.sandbox is not null
-    and version.sandbox->>'deploymentId' = ${deployment}
-    and version.sandbox->'hasPage' = 'null'::jsonb`;
-
 const engineStorageColumns = {
   plugin_engine_apps: ["id", "active_deployment"],
   plugin_engine_accounts: ["id"],

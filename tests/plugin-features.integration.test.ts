@@ -888,10 +888,15 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
         },
         context,
       );
-      // An Off plugin has no page to show; back on, its page is open again.
-      expect(await catalogue.pageState(personal.userId, fixture.plugin)).toEqual(
-        access === "off" ? null : { name: "Owner fixture", state: "open" },
+      // An Off plugin is not served as a live page and reports state "off";
+      // back on, its page is open again.
+      expect(await catalogue.page(personal.userId, fixture.plugin)).toEqual(
+        access === "off" ? null : expect.objectContaining({ name: "Owner fixture" }),
       );
+      expect(await catalogue.pageState(personal.userId, fixture.plugin)).toEqual({
+        name: "Owner fixture",
+        state: access === "off" ? "off" : "open",
+      });
     }
   } finally {
     states.off("ownerChanged", recordAccess);
