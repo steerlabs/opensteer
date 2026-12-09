@@ -600,15 +600,36 @@ describeStore("computerId placement and live facts", (it) => {
       runnerId: laptop.runnerId,
     };
     const caller = await runClient(url, "laptop-run");
-    // The person narrows the grant: the laptop is no longer held. It is also offline now and the
-    // other computer's account cannot run there; neither is said before the answer that the
-    // computer is not available.
+    // The person narrows the grant: the laptop is no longer held. The Run admitted before the
+    // narrowing loses its authority immediately (below the narrowed revision floor), so MCP
+    // refuses it at authentication; a live Run admitted on Home after the narrowing still runs
+    // for the same connection, while the laptop is offline and unheld and the other computer's
+    // account cannot run there — neither is said before the answer that the computer is not
+    // available.
     await new AgentConnectionStore(store.database).update(f.userId, {
       connectionId: agent.id,
       expectedRevision: 1,
       grant: { scope: "selected", tasks: true, resources: [] },
     });
+    const onHome = taskId(
+      await agent.client.callTool({
+        name: "opensteer_task_create",
+        arguments: { message: "Work on Home after narrowing" },
+      }),
+    );
+    const homeRun = await startPersonalQueuedRunFixture(
+      store,
+      (await queuedRun(storeFixture, onHome)).id,
+    );
+    runScopes["home-run"] = fixtureRunScope({ ...f, ...homeRun, threadId: onHome });
+    const homeCaller = await runClient(url, "home-run");
     connected = false;
+    await expect(
+      caller.callTool({
+        name: "opensteer_task_delegate",
+        arguments: { message: "Again on this computer" },
+      }),
+    ).rejects.toThrow("Agent tools authorization is invalid or expired");
     // Its task there is still its own to read: what is refused below is work on that computer.
     const read = await agent.client.callTool({
       name: "opensteer_task_read",
@@ -617,25 +638,29 @@ describeStore("computerId placement and live facts", (it) => {
     expect(read.isError, JSON.stringify(read.content)).not.toBe(true);
     const unknown = DeviceIdSchema.parse(createId("device"));
     const refusals = {
-      // A Run onto its own computer, by default.
-      "run default": await caller.callTool({
+      // A Run delegating to its lineage's existing task on the unheld computer (no computerId).
+      "run existing task": await homeCaller.callTool({
         name: "opensteer_task_delegate",
-        arguments: { message: "Again on this computer" },
+        arguments: { message: "Again on that laptop task", taskId: onLaptop },
       }),
-      // A Run naming an account, before the account is checked.
-      "run account": await caller.callTool({
+      // A Run naming the unheld computer and an account, before the account is checked.
+      "run account": await homeCaller.callTool({
         name: "opensteer_task_delegate",
-        arguments: { aiAccountId: other.harnessInstanceId, message: "With another account" },
+        arguments: {
+          aiAccountId: other.harnessInstanceId,
+          computerId: laptop.deviceId,
+          message: "With another account",
+        },
       }),
       // A Run naming the computer.
-      "run named": await caller.callTool({
+      "run named": await homeCaller.callTool({
         name: "opensteer_task_delegate",
         arguments: { computerId: laptop.deviceId, message: "Named laptop" },
       }),
-      // A Run's standalone task.
-      "run standalone": await caller.callTool({
+      // A Run's standalone task naming the computer.
+      "run standalone": await homeCaller.callTool({
         name: "opensteer_task_create",
-        arguments: { message: "Standalone here" },
+        arguments: { computerId: laptop.deviceId, message: "Standalone here" },
       }),
       // The connection, sending more work to its task there (the door's own computer term).
       "connection send": await agent.client.callTool({
@@ -649,7 +674,7 @@ describeStore("computerId placement and live facts", (it) => {
       }),
     };
     // Each reads exactly as a computer that does not exist reads to that caller.
-    const runUnknown = await caller.callTool({
+    const runUnknown = await homeCaller.callTool({
       name: "opensteer_task_delegate",
       arguments: { computerId: unknown, message: "Nowhere" },
     });
