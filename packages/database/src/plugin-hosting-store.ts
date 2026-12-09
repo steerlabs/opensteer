@@ -330,7 +330,14 @@ export class PluginHostingStore {
     readonly accessId?: string;
     readonly externalLink?: string | null;
   }): Promise<PluginAccessGrant> {
-    return withDatabaseTransaction(this.database, (tx) =>
+    // An agent's grant is admitted where it commits, under the Personal commit fence Stop takes
+    // too, so its admission and its write are ordered with a Stop as one.
+    const commit = input.identity.admit
+      ? (action: (tx: Transaction<DatabaseSchema>) => Promise<PluginAccessGrant>) =>
+          commitPersonalMutation(this.database, action)
+      : (action: (tx: Transaction<DatabaseSchema>) => Promise<PluginAccessGrant>) =>
+          withDatabaseTransaction(this.database, action);
+    return commit((tx) =>
       administrationCommand(tx, input.identity, async () => {
         const app = await lockPlugin(tx, input.ownerId, input.pluginId);
         const version = await tx
