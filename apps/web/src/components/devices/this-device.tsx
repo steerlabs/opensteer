@@ -1,12 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { DeviceInitialAccess, MachineSummary } from "@opensteer/protocol";
 import type {
   DesktopDeploymentSummary,
@@ -33,6 +25,7 @@ import {
   type FinishSetupCause,
 } from "./device-setup.js";
 import {
+  clearLegacyBindDeferredSetup,
   deferredSetup,
   rememberDeferredSetup,
   rememberSetupStep,
@@ -40,7 +33,7 @@ import {
   setDeviceNotifications,
   type DeviceSetupStep,
 } from "./device-preferences.js";
-import { presentFailure } from "../use-action.js";
+import { desktopHomeUi } from "../../desktop/desktop-bridge.js";
 
 /** What another computer offers when it joins; the Host fixes the exact ceiling. */
 export const localEnrollmentModules = [
@@ -76,7 +69,6 @@ export interface ThisDevice {
   readonly openSetup: () => void;
   readonly goTo: (step: DeviceSetupStep | null) => void;
   readonly setUp: (choice: DeviceSetupChoice) => Promise<void>;
-  readonly retryBind: () => Promise<void>;
   readonly retryConnection: () => Promise<void>;
   /** Sign out and remove this Mac: the one leave, which desktop main delivers. */
   readonly leave: () => Promise<void>;
@@ -140,27 +132,35 @@ export function useThisDeviceLifecycle(input: {
   const [choice, setChoice] = useState<DeviceSetupChoice | null>(null);
   const opened = useRef<string | null>(null);
 
+  const mainBindFailure: FinishSetupCause | null =
+    !hosting && record?.state === "active" && record.sessionState === "bind-failed"
+      ? { kind: "bind", detail: record.sessionDetail ?? "" }
+      : null;
+  const effectiveSetupCause = mainBindFailure ?? cause;
+
   const membership = deviceMembership({
     applicable,
     hosting,
     authenticated: snapshot.session === "authenticated",
     membership: record,
     settingUp: stage !== null,
-    finishSetupReason: cause ? cause.kind : null,
+    finishSetupReason: effectiveSetupCause ? effectiveSetupCause.kind : null,
   });
 
   const goTo = useCallback(
     (next: DeviceSetupStep | null) => {
       setStep(next);
-      if (deploymentId) rememberSetupStep(deploymentId, next);
+      if (deploymentId && !desktopHomeUi) rememberSetupStep(deploymentId, next);
     },
     [deploymentId],
   );
 
   // Opens setup once per Deployment: on a Mac that isn't a device yet, or
   // where an unfinished setup was left. A setup that couldn't finish opens
-  // the workspace with its bar instead.
+  // the workspace with its bar instead. Device setup only runs in Standard Opensteer.
   useEffect(() => {
+    if (deploymentId !== null) clearLegacyBindDeferredSetup(deploymentId);
+    if (desktopHomeUi) return;
     if (!applicable || hosting || deploymentId === null || opened.current === deploymentId) return;
     if (record === null) return;
     opened.current = deploymentId;
@@ -180,39 +180,6 @@ export function useThisDeviceLifecycle(input: {
     else if (membership.state === "ready" && remembered && remembered !== "choose")
       setStep(remembered);
   }, [applicable, deploymentId, enrolledRunnerId, homeName, hosting, membership.state, record]);
-
-  const bindThisDevice = useMemo(
-    () => (bridge && deploymentId ? () => bridge.bindDeviceSession({ deploymentId }) : null),
-    [bridge, deploymentId],
-  );
-
-  // Every new sign-in on an existing device binds that session to it.
-  const boundFor = useRef<string | null>(null);
-  if (snapshot.session !== "authenticated") boundFor.current = null;
-  useEffect(() => {
-    if (
-      !bindThisDevice ||
-      !devicesAvailable ||
-      hosting ||
-      step === "choose" ||
-      membership.state !== "ready"
-    )
-      return;
-    if (!machineId || boundFor.current === machineId) return;
-    boundFor.current = machineId;
-    void bindThisDevice().then(
-      () => {
-        if (deploymentId && deferredSetup(deploymentId) === "bind") {
-          rememberDeferredSetup(deploymentId, null);
-          setCause(null);
-        }
-      },
-      (reason: unknown) => {
-        if (deploymentId) rememberDeferredSetup(deploymentId, "bind");
-        setCause({ kind: "bind", detail: presentFailure(reason, "connect this Mac") });
-      },
-    );
-  }, [bindThisDevice, deploymentId, devicesAvailable, hosting, machineId, membership.state, step]);
 
   const setUp = useCallback(
     async (next: DeviceSetupChoice) => {
@@ -246,15 +213,14 @@ export function useThisDeviceLifecycle(input: {
             });
             onLocalStatus(status);
             if (!devicesAvailable) await hostClient.refresh({ resources: ["machine"] });
-            return { runnerId: status.membership?.runnerId ?? status.runner.runnerId };
+            return {
+              runnerId: status.membership?.runnerId ?? status.runner.runnerId,
+              sessionState: status.membership?.sessionState,
+              sessionDetail: status.membership?.sessionDetail,
+            };
           },
           applyAccess: async (runnerId, access) => {
             await applyDeviceAccess(hostClient, runnerId, access);
-          },
-          bind: async (runnerId) => {
-            if (!bindThisDevice) return;
-            boundFor.current = runnerId;
-            await bindThisDevice();
           },
         },
         { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
@@ -262,8 +228,8 @@ export function useThisDeviceLifecycle(input: {
       );
       setStage(null);
       if (!result.ok) {
-        rememberDeferredSetup(deploymentId, result.cause.kind);
-        setCause(result.cause);
+        if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
+        setCause(result.cause.kind === "bind" ? null : result.cause);
         goTo(null);
         return;
       }
@@ -273,7 +239,6 @@ export function useThisDeviceLifecycle(input: {
       goTo(macos ? "macos" : "ready");
     },
     [
-      bindThisDevice,
       bridge,
       deploymentId,
       devicesAvailable,
@@ -285,21 +250,6 @@ export function useThisDeviceLifecycle(input: {
       onLocalStatus,
     ],
   );
-
-  const retryBind = useCallback(async () => {
-    if (record?.enrolled === false) {
-      goTo("choose");
-      return;
-    }
-    if (!bindThisDevice || !deploymentId) return;
-    try {
-      await bindThisDevice();
-      rememberDeferredSetup(deploymentId, null);
-      setCause(null);
-    } catch (reason) {
-      setCause({ kind: "bind", detail: presentFailure(reason, "connect this Mac") });
-    }
-  }, [bindThisDevice, deploymentId, record?.enrolled, goTo]);
 
   const retryConnection = useCallback(async () => {
     if (!bridge || !deploymentId) return;
@@ -335,7 +285,8 @@ export function useThisDeviceLifecycle(input: {
     step,
     stage,
     cause:
-      record?.state === "active" &&
+      mainBindFailure ??
+      (record?.state === "active" &&
       record.enrolled === false &&
       !cause &&
       membership.state === "finish-setup"
@@ -346,12 +297,11 @@ export function useThisDeviceLifecycle(input: {
             !cause &&
             membership.state === "ready"
           ? { kind: "runner-offline", detail: localStatus.runner.detail }
-          : cause,
+          : cause),
     choice,
     openSetup,
     goTo,
     setUp,
-    retryBind,
     retryConnection,
     leave,
   };

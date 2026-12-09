@@ -260,6 +260,8 @@ export interface LocalRunnerServiceDependencies {
   readonly inspectIdentity?: (dataDirectory: string) => Promise<RunnerIdentityDescriptor | null>;
   /** How long to wait before the nth restart of a crashed worker. */
   readonly restartDelayMs?: (attempt: number) => number;
+  /** Backoff delays (ms) for retrying transient automatic session binds. */
+  readonly bindRetryDelaysMs?: readonly number[];
   readonly runtimeRelease?: () => Promise<{
     readonly agentSkillsDirectory: string;
     readonly browserHarnessExecutable: string;
@@ -349,6 +351,12 @@ export class LocalRunnerService {
     DeploymentId,
     { generation: number; attempt: Promise<DesktopDeviceSessionBinding> }
   >();
+  /** Main-owned automatic bind failure detail projected onto `membership.sessionState`. */
+  readonly #bindFailures = new Map<DeploymentId, string>();
+  readonly #bindRetryTimers = new Map<DeploymentId, ReturnType<typeof setTimeout>>();
+  readonly #bindAttempts = new Map<DeploymentId, number>();
+  readonly #lastAutoBindAt = new Map<DeploymentId, number>();
+  readonly #bindRetryDelaysMs: readonly number[];
   readonly #hostApiFor: LocalRunnerServiceDependencies["hostApi"];
   readonly #mainComputer: LocalRunnerServiceDependencies["mainComputer"];
   readonly #fenceDeployment: NonNullable<LocalRunnerServiceDependencies["fenceDeployment"]>;
@@ -450,6 +458,7 @@ export class LocalRunnerService {
       });
     this.#preferencePath = path.join(config.localExecution.dataDirectory, "desktop-runner.json");
     this.#restartDelayMs = dependencies.restartDelayMs;
+    this.#bindRetryDelaysMs = dependencies.bindRetryDelaysMs ?? defaultBindRetryDelaysMs;
     this.#stopTimeouts = {
       forcedMs: dependencies.stopTimeouts?.forcedMs ?? forcedStopTimeoutMs,
       gracefulMs: dependencies.stopTimeouts?.gracefulMs ?? gracefulStopTimeoutMs,
@@ -539,6 +548,15 @@ export class LocalRunnerService {
     const status = localExecutionStatus(deploymentId, this.#runnerSnapshot(slot), {
       computerName: computer,
     });
+    const bindFailure =
+      stored?.state === "active" ? this.#bindFailures.get(deploymentId) : undefined;
+    const sessionState = stored?.confirmingSession
+      ? "confirming"
+      : stored?.needsSignIn
+        ? "sign-in-again"
+        : bindFailure !== undefined
+          ? "bind-failed"
+          : "ready";
     return {
       ...status,
       membership: {
@@ -547,11 +565,10 @@ export class LocalRunnerService {
         generation: stored?.generation ?? 0,
         leaveUnconfirmed: stored?.state === "leaving" || (stored?.legacyLeaves.length ?? 0) > 0,
         enrolled: slot.enrolled,
-        sessionState: stored?.confirmingSession
-          ? "confirming"
-          : stored?.needsSignIn
-            ? "sign-in-again"
-            : "ready",
+        sessionState,
+        ...(sessionState === "bind-failed" && bindFailure && bindFailure.length > 0
+          ? { sessionDetail: bindFailure }
+          : {}),
       },
     };
   }
@@ -984,8 +1001,115 @@ export class LocalRunnerService {
     });
     assertSetupCurrent();
     this.#fenced.delete(parsed.deploymentId);
+    this.#clearBindState(parsed.deploymentId);
     if (existing?.needsSignIn && slot.confirmationOnly) void this.reconcile();
-    return parsed.enrollmentToken ? this.start(parsed) : this.status(parsed.deploymentId);
+    if (parsed.enrollmentToken) {
+      await this.start(parsed);
+      await this.sessionEstablished(parsed.deploymentId, { bypassCooldown: true });
+    }
+    return this.status(parsed.deploymentId);
+  }
+
+  /**
+   * Called by Electron main whenever a non-owner Host session becomes ready or
+   * recovers. Main owns device session binding: no renderer or Home UI needs
+   * to trigger it. Transient failures retry with bounded backoff; terminal or
+   * exhausted failures surface via `membership.sessionState === "bind-failed"`.
+   */
+  async sessionEstablished(
+    deploymentIdInput: string,
+    options: { readonly bypassCooldown?: boolean } = {},
+  ): Promise<void> {
+    if (this.#shuttingDown || !this.#hostApiFor) return;
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    if (this.#fenced.has(deploymentId)) return;
+    // Never re-enter while an attempt is already in flight (e.g. if a 401
+    // recovery fired during our own sessions.list / bind call).
+    if (this.#bindings.has(deploymentId)) return;
+    const now = this.#now();
+    const lastAt = this.#lastAutoBindAt.get(deploymentId);
+    if (!options.bypassCooldown && lastAt !== undefined && now - lastAt < autoBindCooldownMs)
+      return;
+    const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+    if (row?.state !== "active" || !row.runnerId || row.confirmingSession || row.needsSignIn)
+      return;
+    const enrolled = await this.#isEnrolled(deploymentId);
+    if (!enrolled) {
+      if (this.#clearBindState(deploymentId)) this.#emit();
+      return;
+    }
+    const target = await this.#targets.resolve(deploymentId).catch(() => null);
+    if (target?.devicesAvailable === false) {
+      if (this.#clearBindState(deploymentId)) this.#emit();
+      return;
+    }
+    if (this.#shuttingDown || this.#fenced.has(deploymentId) || this.#bindings.has(deploymentId))
+      return;
+    this.#lastAutoBindAt.set(deploymentId, this.#now());
+    const attemptEpoch = this.#nextBindAttempt(deploymentId);
+    await this.#runAutomaticBind(deploymentId, attemptEpoch, 0);
+  }
+
+  async #isEnrolled(deploymentId: DeploymentId): Promise<boolean> {
+    if (this.#runners.get(deploymentId)?.enrolled) return true;
+    const descriptor = await this.#inspectIdentity(this.#deploymentDataDirectory(deploymentId));
+    return descriptor?.enrolled === true;
+  }
+
+  async #runAutomaticBind(
+    deploymentId: DeploymentId,
+    attemptEpoch: number,
+    retryIndex: number,
+  ): Promise<void> {
+    if (
+      this.#shuttingDown ||
+      this.#fenced.has(deploymentId) ||
+      this.#bindAttempts.get(deploymentId) !== attemptEpoch
+    )
+      return;
+    try {
+      await this.bindDeviceSession(deploymentId);
+    } catch (error: unknown) {
+      if (
+        this.#shuttingDown ||
+        this.#fenced.has(deploymentId) ||
+        this.#bindAttempts.get(deploymentId) !== attemptEpoch
+      )
+        return;
+      const delayMs = this.#bindRetryDelaysMs[retryIndex];
+      if (delayMs !== undefined && isRetryableBindError(error)) {
+        const timer = setTimeout(() => {
+          if (this.#bindRetryTimers.get(deploymentId) === timer)
+            this.#bindRetryTimers.delete(deploymentId);
+          void this.#runAutomaticBind(deploymentId, attemptEpoch, retryIndex + 1);
+        }, delayMs);
+        timer.unref();
+        this.#bindRetryTimers.set(deploymentId, timer);
+        return;
+      }
+      this.#bindFailures.set(deploymentId, safeDetail(error));
+      this.#emit();
+    }
+  }
+
+  #nextBindAttempt(deploymentId: DeploymentId): number {
+    this.#cancelBindRetry(deploymentId);
+    const next = (this.#bindAttempts.get(deploymentId) ?? 0) + 1;
+    this.#bindAttempts.set(deploymentId, next);
+    return next;
+  }
+
+  #cancelBindRetry(deploymentId: DeploymentId): void {
+    const timer = this.#bindRetryTimers.get(deploymentId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.#bindRetryTimers.delete(deploymentId);
+  }
+
+  #clearBindState(deploymentId: DeploymentId): boolean {
+    this.#nextBindAttempt(deploymentId);
+    this.#lastAutoBindAt.delete(deploymentId);
+    return this.#bindFailures.delete(deploymentId);
   }
 
   /**
@@ -1002,6 +1126,8 @@ export class LocalRunnerService {
     const attempt = this.#bindDeviceSession(deploymentId, { submit: true })
       .then((outcome) => {
         if (outcome === "unbound") throw new Error("This Mac's sign-in was not bound.");
+        this.#cancelBindRetry(deploymentId);
+        if (this.#bindFailures.delete(deploymentId)) this.#emit();
         return outcome;
       })
       .catch((error: unknown) => {
@@ -1436,6 +1562,7 @@ export class LocalRunnerService {
     if (row?.state !== "active" || !row.runnerId || row.confirmingSession) return;
     // Already fenced and waiting for sign-in: there is nothing to confirm.
     if (row.needsSignIn) return;
+    this.#clearBindState(deploymentId);
     if (this.#awaitingSession.has(deploymentId)) {
       await this.#requireSignIn(deploymentId, row.generation);
       return;
@@ -1556,6 +1683,33 @@ export class LocalRunnerService {
     const row = (await readMemberships(this.#preferencePath)).runners[id];
     if (row?.state !== "active") throw new Error("This Mac isn’t connected to this Opensteer.");
     const slot = this.#slot(id);
+    const shouldRebind =
+      this.#hostApiFor !== undefined &&
+      row.runnerId !== null &&
+      !row.confirmingSession &&
+      !row.needsSignIn &&
+      !this.#fenced.has(id) &&
+      (this.#bindFailures.has(id) || !row.boundSession) &&
+      (await this.#isEnrolled(id));
+    if (shouldRebind) {
+      const target = await this.#targets.resolve(id).catch(() => null);
+      if (!this.#shuttingDown && !this.#fenced.has(id) && target?.devicesAvailable !== false) {
+        this.#lastAutoBindAt.delete(id);
+        const attemptEpoch = this.#nextBindAttempt(id);
+        try {
+          await this.bindDeviceSession(id);
+        } catch (error: unknown) {
+          if (
+            !this.#shuttingDown &&
+            !this.#fenced.has(id) &&
+            this.#bindAttempts.get(id) === attemptEpoch
+          ) {
+            this.#bindFailures.set(id, safeDetail(error));
+            this.#emit();
+          }
+        }
+      }
+    }
     if (!row.confirmingSession && slot.child && slot.state !== "failed") {
       this.#postWake(slot.child);
       return;
@@ -1612,10 +1766,14 @@ export class LocalRunnerService {
 
   quiesce(): void {
     this.#shuttingDown = true;
+    for (const timer of this.#bindRetryTimers.values()) clearTimeout(timer);
+    this.#bindRetryTimers.clear();
   }
 
   async shutdown(signal?: AbortSignal): Promise<void> {
     this.quiesce();
+    this.#bindFailures.clear();
+    this.#lastAutoBindAt.clear();
     for (const timer of this.#leaveTimers.values()) clearTimeout(timer);
     this.#leaveTimers.clear();
     for (const deploymentId of this.#restartPolicies.keys()) this.#cancelRestart(deploymentId);
@@ -2781,6 +2939,7 @@ export class LocalRunnerService {
     if (this.#fenced.has(deploymentId)) return;
     this.#fenced.add(deploymentId);
     this.#bindings.delete(deploymentId);
+    this.#clearBindState(deploymentId);
     this.#disableIntent(this.#slot(deploymentId));
     this.#cancelRestart(deploymentId);
     this.#fenceDeployment(deploymentId);
@@ -3441,4 +3600,13 @@ function connectionStopProblem(count: number): string {
   return count === 1
     ? "Couldn't confirm that one device connection on this Mac stopped."
     : `Couldn't confirm that ${count} device connections on this Mac stopped.`;
+}
+
+const defaultBindRetryDelaysMs: readonly number[] = [1_000, 3_000, 10_000];
+const autoBindCooldownMs = 2_000;
+
+function isRetryableBindError(error: unknown): boolean {
+  if (error instanceof DesktopHostApiError) return error.retryable;
+  if (error instanceof LocalRunnerDeploymentUnavailableError) return true;
+  return false;
 }

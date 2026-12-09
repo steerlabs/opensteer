@@ -109,7 +109,6 @@ import type {
   DesktopHostWebSocketEvent,
   DesktopLocalExecutionStatus,
   DesktopLocalExecutionInput,
-  DesktopDeviceSessionBinding,
   DesktopPresenceProveInput,
   DesktopPresenceProveResult,
   DesktopLoopbackAuthCallbackInput,
@@ -1180,8 +1179,10 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   signIn: () => invokeAccess(desktopBridgeChannels.signIn),
   signOut: () => invokeAccess(desktopBridgeChannels.signOut),
-  bindDeviceSession: (input: DesktopLocalExecutionInput) =>
-    invoke<DesktopDeviceSessionBinding>(desktopBridgeChannels.bindDeviceSession, input),
+  // Compatibility shim for Home UI builds published before desktop main owned
+  // device session binding: main binds automatically on HostSession establishment,
+  // so this makes no IPC call and keeps already-published Home UI builds silent.
+  bindDeviceSession: () => Promise.resolve("already-bound" as const),
   provePresence: (input: DesktopPresenceProveInput) =>
     invoke<DesktopPresenceProveResult>(desktopBridgeChannels.provePresence, input),
   retryDeviceConnection: (input: DesktopLocalExecutionInput) =>

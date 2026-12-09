@@ -139,7 +139,6 @@ export const desktopBridgeChannelTiers = {
   // This computer as a device: setup, enrollment, its engines.
   setUpDevice: "system",
   prepareDeviceSetup: "system",
-  bindDeviceSession: "system",
   provePresence: "system",
   retryDeviceConnection: "system",
   leaveDeployment: "system",

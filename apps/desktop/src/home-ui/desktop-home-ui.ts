@@ -106,6 +106,8 @@ export class DesktopHomeUi {
   } | null = null;
   /** Opensteer's own UI was opened for a system screen; holds until the next attachment. */
   #standardForNow = false;
+  /** Main requires Opensteer's own UI while a blocking system state (setup, sign-in, removal) holds. */
+  #systemRequired = false;
   /** The person chose Opensteer's own UI for the attached Home (View → Standard Opensteer). */
   #standardPreferred = false;
   #restoring: Promise<void> = Promise.resolve();
@@ -348,6 +350,24 @@ export class DesktopHomeUi {
       .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
   }
 
+  /**
+   * Main requires Opensteer's own UI while a blocking system state holds
+   * (device setup, sign-in again, removal, account gate). Entering a blocking
+   * state revokes any served Home UI immediately and switches the window to
+   * Standard Opensteer; leaving it lets the next safe moment switch back.
+   */
+  async setSystemRequired(required: boolean): Promise<void> {
+    if (this.#disposed || this.#systemRequired === required) return;
+    this.#systemRequired = required;
+    if (required && this.#served) {
+      this.#serve(null);
+      this.#emit();
+      await this.#trackSwitch(this.#apply("system"));
+      return;
+    }
+    this.#emit();
+  }
+
   /** Opensteer's own UI at `path`, for something the Home's UI may not do. */
   async openStandard(pathname: string | undefined): Promise<void> {
     const generation = ++this.#loadGeneration;
@@ -404,7 +424,7 @@ export class DesktopHomeUi {
   }
 
   #wantsHomeUi(): boolean {
-    return !this.#standardForNow && !this.#standardPreferred;
+    return !this.#systemRequired && !this.#standardForNow && !this.#standardPreferred;
   }
 
   #desired(): HomeUiCachedBuild | null {
@@ -526,7 +546,7 @@ export class DesktopHomeUi {
 
   /** Switches the window when what it shows (or is loading) is not what it should, keeping its place. */
   async #apply(
-    reason: "attach" | "focus" | "menu" | "reload" | "removed",
+    reason: "attach" | "focus" | "menu" | "reload" | "removed" | "system",
     force = false,
   ): Promise<void> {
     const window = this.#window;

@@ -73,7 +73,6 @@ describe("desktop bridge tiers", () => {
       "addThisMac",
       "provePresence",
       "setUpDevice",
-      "bindDeviceSession",
       "openPasswords",
       "passkeyPresent",
       "personalStartFresh",

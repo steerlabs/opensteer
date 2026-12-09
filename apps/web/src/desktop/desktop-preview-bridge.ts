@@ -743,30 +743,63 @@ export function desktopPreviewBridge(
       emitAccess();
     },
 
-    bindDeviceSession: async (input) => {
-      const membership = localExecutionFor({ deploymentId: input.deploymentId }).membership;
-      const runnerId = membership?.state === "active" ? membership.runnerId : null;
-      if (!runnerId) throw new Error("This Mac is not a device of that Opensteer.");
-      if (!options.host) throw new Error("This preview has no Host to bind a session on.");
-      const listed = await options.host["sessions.list"]({});
-      if (!listed.ok) throw new Error(listed.error.message);
-      const current = listed.data.sessions.find((session) => session.current);
-      if (!current) throw new Error("This Mac is not signed in to this Opensteer.");
-      if (current.deviceId === runnerId) return "already-bound";
-      const bound = await options.host["commands.dispatch"]({
-        type: "machine.session.bind",
-        machineId: runnerId,
-        idempotencyKey: `preview-bind:${current.id}`,
-        proof: { issuedAt: new Date().toISOString(), signature: "p".repeat(86) },
-      });
-      if (!bound.ok) throw new Error(bound.error.message);
-      return "bound";
-    },
     retryDeviceConnection: async (input) => {
       const current = localExecutionFor(input);
-      if (current.membership?.sessionState !== "confirming")
-        throw new Error("No membership confirmation is pending.");
-      await options.confirmDevice?.(current.deploymentId);
+      if (current.membership?.sessionState === "confirming") {
+        await options.confirmDevice?.(current.deploymentId);
+        return;
+      }
+      if (
+        current.membership?.state === "active" &&
+        current.membership.runnerId &&
+        current.membership.sessionState === "bind-failed" &&
+        options.host
+      ) {
+        const runnerId = current.membership.runnerId;
+        try {
+          const listed = await options.host["sessions.list"]({});
+          if (!listed.ok) throw new Error(listed.error.message);
+          const session = listed.data.sessions.find((candidate) => candidate.current);
+          if (!session) throw new Error("This Mac is not signed in to this Opensteer.");
+          if (session.deviceId !== runnerId) {
+            const bound = await options.host["commands.dispatch"]({
+              type: "machine.session.bind",
+              machineId: runnerId,
+              idempotencyKey: `preview-bind:${session.id}`,
+              proof: { issuedAt: new Date().toISOString(), signature: "p".repeat(86) },
+            });
+            if (!bound.ok) throw new Error(bound.error.message);
+          }
+          updateLocalExecution(
+            DesktopLocalExecutionStatusSchema.parse({
+              ...current,
+              membership: {
+                generation: current.membership.generation,
+                runnerId,
+                state: "active",
+                enrolled: current.membership.enrolled,
+                sessionState: "ready",
+              },
+            }),
+          );
+        } catch (error) {
+          updateLocalExecution(
+            DesktopLocalExecutionStatusSchema.parse({
+              ...current,
+              membership: {
+                generation: current.membership.generation,
+                runnerId,
+                state: "active",
+                enrolled: current.membership.enrolled,
+                sessionState: "bind-failed",
+                sessionDetail: error instanceof Error ? error.message : "Bind failed.",
+              },
+            }),
+          );
+        }
+        return;
+      }
+      throw new Error("No membership confirmation is pending.");
     },
     leaveDeployment: async (input) => {
       const current = localExecutionFor(input);
@@ -866,6 +899,27 @@ export function desktopPreviewBridge(
       const runnerId = RunnerIdSchema.parse(
         options.connectRunner?.(parsed.enrollmentToken) ?? previewRunnerId,
       );
+      let sessionState: "ready" | "bind-failed" = "ready";
+      let sessionDetail: string | undefined;
+      if (options.host) {
+        try {
+          const listed = await options.host["sessions.list"]({});
+          if (!listed.ok) throw new Error(listed.error.message);
+          const session = listed.data.sessions.find((candidate) => candidate.current);
+          if (session && session.deviceId !== runnerId) {
+            const bound = await options.host["commands.dispatch"]({
+              type: "machine.session.bind",
+              machineId: runnerId,
+              idempotencyKey: `preview-bind:${session.id}`,
+              proof: { issuedAt: new Date().toISOString(), signature: "p".repeat(86) },
+            });
+            if (!bound.ok) throw new Error(bound.error.message);
+          }
+        } catch (error) {
+          sessionState = "bind-failed";
+          sessionDetail = error instanceof Error ? error.message : "Bind failed.";
+        }
+      }
       const joined = DesktopLocalExecutionStatusSchema.parse({
         ...current,
         membership: {
@@ -873,7 +927,8 @@ export function desktopPreviewBridge(
           runnerId,
           state: "active",
           enrolled: true,
-          sessionState: "ready",
+          sessionState,
+          ...(sessionDetail ? { sessionDetail } : {}),
         },
         runner: {
           detail: "This Mac is one of your devices.",

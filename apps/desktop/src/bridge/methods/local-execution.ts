@@ -1,5 +1,4 @@
 import {
-  DesktopDeviceSessionBindingSchema,
   DesktopLocalExecutionInputSchema,
   DesktopLocalExecutionStatusSchema,
   DesktopStartLocalRunnerInputSchema,
@@ -60,16 +59,6 @@ export const handleLeaveDeployment =
     assertAuthorizedRenderer(context, event, envelope);
     await context.options.runner.leaveDeployment(
       DesktopLocalExecutionInputSchema.parse(envelope.input),
-    );
-  };
-
-export const handleBindDeviceSession =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const { deploymentId } = DesktopLocalExecutionInputSchema.parse(envelope.input);
-    return DesktopDeviceSessionBindingSchema.parse(
-      await context.options.runner.bindDeviceSession(deploymentId),
     );
   };
 

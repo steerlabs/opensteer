@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { DeploymentIdSchema, RunnerIdSchema } from "@opensteer/core";
 import {
   DeploymentAccessSnapshotSchema,
   type OpensteerDesktopBridge,
@@ -18,6 +19,11 @@ const { offeringStandardUi, onStandardUiOffer } = await import("./desktop-bridge
 const { DesktopApp } = await import("./desktop-app.js");
 const { StandardUiOffer } = await import("./standard-ui.js");
 const { ToastProvider } = await import("../components/toast.js");
+const { FinishSetupBar } = await import("../components/devices/set-up-this-mac.js");
+const { useThisDeviceLifecycle } = await import("../components/devices/this-device.js");
+const { readMacosGrants } = await import("../components/devices/macos-permission-rows.js");
+const { MockHostClient } = await import("@opensteer/client/mock");
+const { useHostSnapshot } = await import("@opensteer/client/react");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -151,5 +157,118 @@ describe("Opensteer's own screens in the Home's own UI", () => {
     expect(bridge.openStandardUi).toHaveBeenCalledExactlyOnceWith("/");
     expect(bridge.signIn).not.toHaveBeenCalled();
     await act(async () => root.unmount());
+  });
+
+  it("keeps a healthy enrolled secondary Mac silent in Home UI and routes bind-failed recovery to Standard Opensteer", async () => {
+    const deploymentId = DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-00000000000a");
+    const runnerId = RunnerIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333");
+    localStorage.setItem(`opensteer.device-setup-deferred.v1:${deploymentId}`, "bind");
+    const host = new MockHostClient({ latencyMs: 0 });
+    await host.load();
+    const openStandardUi = vi.fn(async () => undefined);
+    const retryDeviceConnection = vi.fn(async () => Promise.reject(refusal()));
+    const computerUsePermissionsGet = vi.fn(async () => Promise.reject(refusal()));
+    const checkFullDiskAccess = vi.fn(async () => Promise.reject(refusal()));
+    const rawBridge = {
+      openStandardUi,
+      retryDeviceConnection,
+      computerUsePermissionsGet,
+      checkFullDiskAccess,
+    } as unknown as OpensteerDesktopBridge;
+    const bridge = offeringStandardUi(rawBridge);
+    const deployment = {
+      access: "connect" as const,
+      activeOrigin: "https://home.opensteer.invalid",
+      canonicalOrigin: "http://127.0.0.1:43127",
+      id: deploymentId,
+      kind: "personal" as const,
+      lastUsedAt: "2026-12-09T17:00:00.000Z",
+      name: "Tim’s MacBook Pro",
+      onThisComputer: false,
+      routes: [
+        { kind: "direct" as const, origin: "https://home.opensteer.invalid", selected: true },
+      ],
+    };
+
+    function Probe({ sessionState }: { readonly sessionState: "ready" | "bind-failed" }) {
+      const { snapshot } = useHostSnapshot(host, () => false);
+      const device = useThisDeviceLifecycle({
+        bridge,
+        deployment,
+        hostClient: host,
+        hostingRunnerId: null,
+        localStatus: {
+          available: true,
+          computerName: "MacBook Pro (2)",
+          deploymentId,
+          membership: {
+            enrolled: true,
+            generation: 1,
+            runnerId,
+            sessionState,
+            ...(sessionState === "bind-failed" ? { sessionDetail: "Host unreachable" } : {}),
+            state: "active",
+          },
+          platform: "macos",
+          runner: {
+            detail: "Connected.",
+            enrolled: true,
+            environmentId: null,
+            runnerId,
+            state: "running",
+          },
+          schemaVersion: 5,
+        },
+        onLocalStatus: () => undefined,
+        snapshot,
+      });
+      return device ? <FinishSetupBar bridge={bridge} device={device} /> : null;
+    }
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <ToastProvider>
+            <StandardUiOffer bridge={bridge} />
+            <Probe sessionState="ready" />
+          </ToastProvider>,
+        ),
+      );
+      expect(container.textContent).not.toContain("This Mac couldn’t confirm your sign-in");
+      expect(container.textContent).not.toContain("Standard Opensteer does this.");
+      expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
+      expect(retryDeviceConnection).not.toHaveBeenCalled();
+
+      // When main actually reports bind-failed, the bar opens Standard Opensteer directly without calling refused IPCs.
+      await act(async () =>
+        root.render(
+          <ToastProvider>
+            <StandardUiOffer bridge={bridge} />
+            <Probe sessionState="bind-failed" />
+          </ToastProvider>,
+        ),
+      );
+      expect(container.textContent).toContain("This Mac couldn’t confirm your sign-in");
+      const openButton = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Open in Standard Opensteer",
+      )!;
+      expect(openButton).toBeDefined();
+      await act(async () => openButton.click());
+      expect(openStandardUi).toHaveBeenCalledOnce();
+      expect(retryDeviceConnection).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain("Standard Opensteer does this.");
+
+      // macOS grants read returns null (unknown) in Home UI rather than firing refused system IPCs.
+      expect(await readMacosGrants(bridge)).toBeNull();
+      expect(computerUsePermissionsGet).not.toHaveBeenCalled();
+      expect(checkFullDiskAccess).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      host.dispose();
+      localStorage.clear();
+    }
   });
 });

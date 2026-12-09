@@ -168,8 +168,14 @@ const homeUiScreens = new Set<unknown>([
 ]);
 
 function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
-  const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(null);
+  const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(() =>
+    desktopHomeUi ? "notice" : null,
+  );
   useEffect(() => {
+    if (desktopHomeUi) {
+      setPasskeyMode("notice");
+      return;
+    }
     let live = true;
     void (bridge.passkeys?.available() ?? Promise.resolve(false)).then(
       (available) => {
