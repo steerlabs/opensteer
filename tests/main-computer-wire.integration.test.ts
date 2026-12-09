@@ -13,6 +13,7 @@ import {
 } from "../apps/control-plane/src/auth/credentials.js";
 import { loadCloudComputerConfig } from "../apps/control-plane/src/cloud-computers/config.js";
 import { browserPoolRelease } from "../apps/control-plane/src/cloud-computers/pool-release.test-support.js";
+import { resetManagedCloudTables } from "../apps/control-plane/src/cloud-computers/reset.test-support.js";
 import { CloudComputerSecretCipher } from "../apps/control-plane/src/cloud-computers/secret-cipher.js";
 import { CloudComputerStore } from "../apps/control-plane/src/cloud-computers/store.js";
 import type { StripeBilling } from "../apps/control-plane/src/cloud-computers/stripe.js";
@@ -229,10 +230,8 @@ integration("main computer wire agreement: real Host client against real Account
     provider.calls.length = 0;
     kickBackupSweep.mockClear();
     afterFlip.mockClear();
-    // Other files share this database and leave Cloud Computers behind; clear what points at them.
-    await database.deleteFrom("browserPoolSlots").execute();
-    await database.deleteFrom("cloudComputerBackupTargets").execute();
-    await database.deleteFrom("cloudComputers").execute();
+    // Other files share this database and leave Cloud Computers behind, with rows that point at them.
+    await resetManagedCloudTables(database);
     await resetDatabase(database);
     await database.deleteFrom("oauthClients").execute();
   });
