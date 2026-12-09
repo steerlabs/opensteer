@@ -2284,4 +2284,84 @@ describe("MediaHub + registerMediaRoutes", () => {
     h.ingest(config(first.stream, (1 << 16) | 1));
     expect((await join("codec-3")).body.codec).toBe(MediaCodec.H264_ANNEX_B);
   });
+
+  it("isolates retained CONFIG, POSTER, and JPEG still copies from caller buffer reuse while forwarding H.264 frames", async () => {
+    const posters: Uint8Array[] = [];
+    const h = await createHarness({
+      handlers: { onPoster: (poster) => posters.push(poster.payload) },
+    });
+    // Use an in-process local producer so `ingest(slab)` executes synchronously and we can
+    // immediately overwrite the caller's backing slab right after `MediaHub.#ingest` returns.
+    const local = h.hub.attachLocalProducer("runner-1:browser", {
+      send: () => undefined,
+      close: () => undefined,
+    });
+    const v1 = await h.viewer();
+    const stream = await openCold(v1, "tab_copy");
+    const epoch = (1 << 16) | 1;
+
+    // CONFIG retained: pass a Node Buffer (like ws rawDataBuffer) and mutate it after ingest.
+    const configSlab = Buffer.from(config(stream, epoch));
+    const configSnapshot = configSlab.subarray().slice();
+    const configExpected = decodeMediaRecord(Uint8Array.from(configSnapshot));
+    local.ingest(configSlab);
+    configSlab.fill(0xff);
+    expect(await v1.reader.nextRecord()).toEqual(configExpected);
+
+    // POSTER retained: mutating caller Node Buffer must not corrupt poster payload or late joiner replay.
+    const posterPayload = new Uint8Array([0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9]);
+    const posterSlab = Buffer.from(
+      encodePosterRecord(
+        { mime: MediaPosterMime.JPEG, stream, epoch, width: 320, height: 200 },
+        posterPayload,
+      ),
+    );
+    local.ingest(posterSlab);
+    posterSlab.fill(0x00);
+    expect(posters[0]).toEqual(posterPayload);
+    await v1.reader.nextRecord(); // POSTER to v1
+
+    // JPEG still retained: Node Buffer.prototype.slice returns a shared view, so this specifically
+    // verifies `MediaHub` copies retained still bytes out of a Node Buffer slab.
+    const jpegPayload = new Uint8Array([0xff, 0xd8, 0x33, 0x44, 0xff, 0xd9]);
+    const jpegSlab = Buffer.from(
+      encodeFrameRecord(
+        {
+          flags: MediaFrameFlags.KEY,
+          codec: MediaCodec.JPEG,
+          stream,
+          epoch,
+          sequence: 1,
+          keySequence: 1,
+          ptsMicros: 1_000,
+          width: 1280,
+          height: 800,
+        },
+        jpegPayload,
+      ),
+    );
+    local.ingest(jpegSlab);
+    jpegSlab.fill(0x00);
+    expect(posters[1]).toEqual(jpegPayload);
+    await v1.reader.nextRecord(); // STATE live
+    await v1.reader.nextRecord(); // FRAME 1
+
+    // Late joiner still gets uncorrupted cached CONFIG and POSTER.
+    const v2 = await h.viewer();
+    subscribe(v2.ws, {
+      requestId: "late-copy",
+      sessionId: "bsn_1",
+      surfaceId: "tab_copy",
+      mode: "watch",
+    });
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.OPEN);
+    expect(await v2.reader.nextRecord()).toEqual(configExpected);
+    expect((await v2.reader.nextRecord()).type).toBe(MediaRecordType.STATE);
+    const latePoster = await v2.reader.nextRecord();
+    expect(latePoster.type).toBe(MediaRecordType.POSTER);
+    if (latePoster.type === MediaRecordType.POSTER) {
+      expect(latePoster.payload).toEqual(posterPayload);
+    }
+    local.detach();
+  });
 });

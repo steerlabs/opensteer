@@ -3813,10 +3813,21 @@ it("pipes /v1/media binary frames over MessagePort with deployment fencing and o
     events!.open();
     expect(networkSocket.send).toHaveBeenCalledExactlyOnceWith(outbound);
 
-    // Inbound binary from Host -> delivered to port.
+    // Inbound exact-sized binary from Host -> delivered to port without copying.
     const inbound = new Uint8Array([9, 8, 7]);
     events!.message(inbound);
     expect(port.posted).toEqual([inbound]);
+    expect(port.posted[0]).toBe(inbound);
+
+    // Inbound pooled-slab subarray -> copied into an exact-sized Uint8Array so Electron
+    // structured cloning never duplicates the backing slab across MessagePort.
+    const slab = new Uint8Array([0, 0, 4, 5, 6, 0, 0]);
+    const view = slab.subarray(2, 5);
+    events!.message(view);
+    const copied = port.posted[1] as Uint8Array;
+    expect(copied).toEqual(new Uint8Array([4, 5, 6]));
+    expect(copied.buffer.byteLength).toBe(3);
+    expect(copied.buffer).not.toBe(slab.buffer);
 
     // Owner cleanup closes both network socket and port.
     transport.closeSocketsForOwner(7);

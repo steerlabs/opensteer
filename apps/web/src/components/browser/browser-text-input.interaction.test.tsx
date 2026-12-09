@@ -914,7 +914,8 @@ describe("browser viewport finger input", () => {
       vi.advanceTimersByTime(16);
     });
     await present();
-    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(3);
+    // Both pre-release touch moves coalesce into 1 wheel on release, plus 1 fling wheel after present().
+    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(2);
     if (reason === "new touch") finger("pointerdown");
     if (reason === "pinch") {
       finger("pointerdown");
@@ -1044,7 +1045,7 @@ describe("browser viewport finger input", () => {
       vi.advanceTimersByTime(16);
     });
     await present();
-    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(3);
+    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(2);
     expect(
       inputs().every((command) => "surfaceId" in command && command.surfaceId === secondSurface),
     ).toBe(true);

@@ -213,6 +213,9 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     var resubscribeAttempts = 0
     var listeners: [ListenerHandle] = []
     var closed = false
+    /// True while handing off a live channel onto a rotated socket without a stale flash.
+    var rotating = false
+    var rotationDeadlineWork: DispatchWorkItem?
 
     init(
       target: MediaSubscribeTarget,
@@ -256,9 +259,15 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
 
   private var urlSession: URLSession?
   private var task: URLSessionWebSocketTask?
+  private var rotatingSession: URLSession?
+  private var rotatingTask: URLSessionWebSocketTask?
+  private var rotatingAuthHeader: String = ""
+  private var rotationRetryWork: DispatchWorkItem?
+  private var rotationRetryAttempts = 0
   private var pingTimer: DispatchSourceTimer?
   var socketOpen = false
   var sendOverrideForTesting: ((Data) -> Void)?
+  var authRotationOverrideForTesting: ((String) -> Void)?
   /// Runs `work` after `ms` on the link queue; tests replace it to drive time by hand.
   var schedule: (Int, DispatchWorkItem) -> Void
   private var updateRequired = false
@@ -288,23 +297,230 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   func updateAuthHeaderLocked(_ nextHeader: String) {
     let changed = nextHeader != authHeader
     authHeader = nextHeader
-    guard changed && !updateRequired && !channelsByTarget.isEmpty else { return }
-    if task == nil {
+    if changed { rotationRetryAttempts = 0 }
+    let needsRetry =
+      socketOpen && !nextHeader.isEmpty && nextHeader != openedAuthHeader
+        && rotatingTask == nil && rotatingAuthHeader.isEmpty
+    guard (changed || needsRetry) && !updateRequired && !channelsByTarget.isEmpty else { return }
+    if task == nil && !socketOpen {
       // Disconnected/waiting after auth expiry: reconnect right away with the fresh token.
+      cancelRotatingSocketLocked()
       reconnectWork?.cancel()
       reconnectWork = nil
       reconnectAttempts = 0
       ensureConnectedLocked()
-    } else if !nextHeader.isEmpty && nextHeader != openedAuthHeader {
-      // Rotate onto the refreshed bearer token before the old socket hits the Host's expiry close.
-      closeSocketLocked(code: .normalClosure, reason: "Auth rotated")
-      for channel in channelsByTarget.values where !channel.closed {
-        endHostSubscriptionLocked(channel)
-        setPhaseLocked(channel, .connecting)
+    } else if nextHeader.isEmpty || nextHeader == openedAuthHeader {
+      // Token cleared or reverted to the live socket's token: drop any in-flight rotation.
+      cancelRotatingSocketLocked()
+    } else {
+      if !socketOpen {
+        // Primary socket has not opened yet: restart it directly with the fresh token.
+        closeSocketLocked(code: .normalClosure, reason: "Auth rotated")
+        for channel in channelsByTarget.values where !channel.closed {
+          endHostSubscriptionLocked(channel)
+          setPhaseLocked(channel, .connecting)
+        }
+        reconnectAttempts = 0
+        ensureConnectedLocked()
+      } else {
+        // Connect-then-swap: keep the live socket streaming while the successor opens.
+        startAuthRotationLocked(nextHeader)
       }
-      reconnectAttempts = 0
-      ensureConnectedLocked()
     }
+  }
+
+  private func makeWebSocketLocked(auth: String) -> (URLSession, URLSessionWebSocketTask)? {
+    guard let url = URL(string: endpointUrl) else { return nil }
+    var request = URLRequest(url: url)
+    if !auth.isEmpty {
+      request.setValue(auth, forHTTPHeaderField: "Authorization")
+    }
+    if !apiVersion.isEmpty {
+      request.setValue(apiVersion, forHTTPHeaderField: "x-opensteer-api-version")
+      request.setValue(apiVersion, forHTTPHeaderField: "x-opensteer-api-current")
+    }
+    let delegateQueue = OperationQueue()
+    delegateQueue.underlyingQueue = queue
+    delegateQueue.maxConcurrentOperationCount = 1
+    let config = URLSessionConfiguration.ephemeral
+    config.waitsForConnectivity = false
+    let session = URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
+    let ws = session.webSocketTask(with: request)
+    ws.maximumMessageSize = MediaWireConstants.maxFramePayloadBytes + MediaWireConstants.frameHeaderBytes
+    return (session, ws)
+  }
+
+  private func startAuthRotationLocked(_ nextHeader: String) {
+    cancelRotatingSocketLocked()
+    if let override = authRotationOverrideForTesting {
+      rotatingAuthHeader = nextHeader
+      override(nextHeader)
+      return
+    }
+    guard let (session, ws) = makeWebSocketLocked(auth: nextHeader) else { return }
+    rotatingSession = session
+    rotatingTask = ws
+    rotatingAuthHeader = nextHeader
+    ws.resume()
+    receiveNextLocked(ws)
+  }
+
+  private func cancelRotationRetryLocked() {
+    rotationRetryWork?.cancel()
+    rotationRetryWork = nil
+  }
+
+  private func scheduleAuthRotationRetryLocked() {
+    guard rotationRetryWork == nil, !updateRequired, socketOpen, !channelsByTarget.isEmpty,
+      !authHeader.isEmpty, authHeader != openedAuthHeader, rotatingTask == nil
+    else { return }
+    let delayMs = min(15_000, 1_000 * (1 << min(rotationRetryAttempts, 4)))
+    rotationRetryAttempts += 1
+    let item = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.rotationRetryWork = nil
+      guard !self.updateRequired, self.socketOpen, !self.channelsByTarget.isEmpty,
+        !self.authHeader.isEmpty, self.authHeader != self.openedAuthHeader, self.rotatingTask == nil
+      else { return }
+      self.startAuthRotationLocked(self.authHeader)
+    }
+    rotationRetryWork = item
+    schedule(delayMs, item)
+  }
+
+  private func cancelRotatingSocketLocked() {
+    cancelRotationRetryLocked()
+    rotatingTask?.cancel(with: .normalClosure, reason: "Rotation superseded".data(using: .utf8))
+    rotatingTask = nil
+    rotatingSession?.invalidateAndCancel()
+    rotatingSession = nil
+    rotatingAuthHeader = ""
+  }
+
+  private func clearRotationLocked(_ channel: SharedChannel) {
+    channel.rotating = false
+    channel.rotationDeadlineWork?.cancel()
+    channel.rotationDeadlineWork = nil
+  }
+
+  private func armRotationDeadlineLocked(_ channel: SharedChannel) {
+    channel.rotationDeadlineWork?.cancel()
+    let item = DispatchWorkItem { [weak self, weak channel] in
+      guard let self, let channel, !channel.closed, channel.rotating else { return }
+      channel.rotationDeadlineWork = nil
+      channel.rotating = false
+      // No frame landed on the rotated socket in time: fall back to normal stale + watchdog recovery.
+      self.markStaleLocked(channel)
+      self.sendKeyRequestLocked(channel)
+    }
+    channel.rotationDeadlineWork = item
+    schedule(Self.keyframeAfterMs, item)
+  }
+
+  /// Promotes an opened successor socket onto the live link without flashing `connecting`/`stale`.
+  func promoteRotatedSubscriptionsLocked(nextAuthHeader: String) {
+    cancelRotationRetryLocked()
+    rotationRetryAttempts = 0
+    openedAuthHeader = nextAuthHeader
+    socketOpen = true
+    reconnectAttempts = 0
+    handles.removeAll()
+    for channel in channelsByTarget.values where !channel.closed {
+      channel.resubscribeWork?.cancel()
+      channel.resubscribeWork = nil
+      let keepLive = channel.phase == .live && channel.listeners.contains { !$0.closed && !$0.stale }
+      channel.handle = nil
+      channel.subscribedViewLongSide = nil
+      if channelsByRequest[channel.requestId] === channel {
+        channelsByRequest.removeValue(forKey: channel.requestId)
+      }
+      channel.requestId = "ios_sub_\(nextRequestId)"
+      nextRequestId += 1
+      channelsByRequest[channel.requestId] = channel
+      if keepLive {
+        channel.rotating = true
+        for listener in channel.listeners where !listener.closed {
+          listener.firstFrame = nil
+          listener.lastAck = nil
+        }
+        armRotationDeadlineLocked(channel)
+      } else {
+        clearRotationLocked(channel)
+        markStaleLocked(channel)
+      }
+      sendSubscribeLocked(channel)
+    }
+  }
+
+  private func promoteRotatingSocketLocked(_ ws: URLSessionWebSocketTask) {
+    guard rotatingTask === ws else { return }
+    let newSession = rotatingSession
+    let newAuth = rotatingAuthHeader
+    rotatingTask = nil
+    rotatingSession = nil
+    rotatingAuthHeader = ""
+
+    let oldTask = task
+    let oldSession = urlSession
+    pingTimer?.cancel()
+    pingTimer = nil
+
+    task = ws
+    urlSession = newSession
+    startPingTimerLocked(ws: ws)
+    // Send SUBSCRIBE before closing the predecessor; Host's warm linger covers any TCP reorder.
+    promoteRotatedSubscriptionsLocked(nextAuthHeader: newAuth)
+    oldTask?.cancel(with: .normalClosure, reason: "Auth rotated".data(using: .utf8))
+    oldSession?.invalidateAndCancel()
+  }
+
+  func failAuthRotationLocked(failedAuth: String, code: Int, authRejected: Bool) {
+    if code == MediaWireConstants.updateRequiredCloseCode {
+      closeSocketLocked(code: .policyViolation, reason: "Update required")
+      requireUpdateLocked()
+      return
+    }
+    let isAuthExpired = authRejected || code == 1008
+    if isAuthExpired {
+      // Fresh token rejected by Host (revoked/expired): end the live socket too.
+      let hasNewerToken = !authHeader.isEmpty && authHeader != failedAuth
+      closeSocketLocked(code: .policyViolation, reason: "Auth rejected")
+      for channel in channelsByTarget.values where !channel.closed {
+        channel.rotating = false
+        endHostSubscriptionLocked(channel)
+        if hasNewerToken {
+          setPhaseLocked(channel, .connecting)
+        } else {
+          setPhaseLocked(channel, .failed, reason: "auth-expired")
+        }
+      }
+      if !channelsByTarget.isEmpty {
+        if hasNewerToken {
+          reconnectAttempts = 0
+          ensureConnectedLocked()
+        } else {
+          scheduleReconnectLocked(minDelayMs: 4_000)
+        }
+      }
+      return
+    }
+    // Transient network error while dialing successor: keep the live primary if still up and retry rotation.
+    rotatingAuthHeader = ""
+    if task == nil && !socketOpen && !channelsByTarget.isEmpty {
+      scheduleReconnectLocked()
+    } else if socketOpen && !channelsByTarget.isEmpty && !authHeader.isEmpty && authHeader != openedAuthHeader {
+      scheduleAuthRotationRetryLocked()
+    }
+  }
+
+  private func handleRotatingCloseLocked(ws: URLSessionWebSocketTask, code: Int, authRejected: Bool) {
+    guard rotatingTask === ws else { return }
+    rotatingTask = nil
+    rotatingSession?.invalidateAndCancel()
+    rotatingSession = nil
+    let failedAuth = rotatingAuthHeader
+    rotatingAuthHeader = ""
+    failAuthRotationLocked(failedAuth: failedAuth, code: code, authRejected: authRejected)
   }
 
   func subscribeLocked(
@@ -409,11 +625,14 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
       let first = handle.firstFrame, header.stream == first.stream, header.stream == channel.stream,
       first.precedes(epoch: header.epoch, sequence: header.sequence)
     else { return }
-    if decoded && handle.stale {
-      handle.stale = false
-      handle.noPicture = false
-      syncWatchdogLocked(handle)
-      publishLocked(handle)
+    if decoded {
+      clearRotationLocked(channel)
+      if handle.stale {
+        handle.stale = false
+        handle.noPicture = false
+        syncWatchdogLocked(handle)
+        publishLocked(handle)
+      }
     }
     if handle.lastAck?.precedes(epoch: header.epoch, sequence: header.sequence) != false {
       handle.lastAck = FramePosition(stream: header.stream, epoch: header.epoch, sequence: header.sequence)
@@ -521,27 +740,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   }
 
   private func ensureConnectedLocked() {
-    guard !updateRequired, task == nil, let url = URL(string: endpointUrl) else { return }
+    guard !updateRequired, task == nil, let (session, ws) = makeWebSocketLocked(auth: authHeader) else { return }
     reconnectWork?.cancel()
     reconnectWork = nil
-
-    var request = URLRequest(url: url)
     openedAuthHeader = authHeader
-    if !authHeader.isEmpty {
-      request.setValue(authHeader, forHTTPHeaderField: "Authorization")
-    }
-    if !apiVersion.isEmpty {
-      request.setValue(apiVersion, forHTTPHeaderField: "x-opensteer-api-version")
-      request.setValue(apiVersion, forHTTPHeaderField: "x-opensteer-api-current")
-    }
-    let delegateQueue = OperationQueue()
-    delegateQueue.underlyingQueue = queue
-    delegateQueue.maxConcurrentOperationCount = 1
-    let config = URLSessionConfiguration.default
-    config.waitsForConnectivity = false
-    let session = URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
-    let ws = session.webSocketTask(with: request)
-    ws.maximumMessageSize = MediaWireConstants.maxFramePayloadBytes + MediaWireConstants.frameHeaderBytes
     self.urlSession = session
     self.task = ws
     self.socketOpen = false
@@ -553,17 +755,22 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     ws.receive { [weak self] result in
       guard let self else { return }
       self.queue.async {
-        guard self.task === ws else { return }
+        guard self.task === ws || self.rotatingTask === ws else { return }
         switch result {
         case .success(let message):
-          if case .data(let data) = message {
+          if self.task === ws, case .data(let data) = message {
             self.handleRecordLocked(data)
           }
           self.receiveNextLocked(ws)
         case .failure:
           let httpCode = (ws.response as? HTTPURLResponse)?.statusCode
           let authRejected = httpCode == 401 || httpCode == 403
-          self.handleCloseLocked(ws: ws, code: authRejected ? 1008 : 1006, authRejected: authRejected)
+          let code = authRejected ? 1008 : 1006
+          if self.rotatingTask === ws {
+            self.handleRotatingCloseLocked(ws: ws, code: code, authRejected: authRejected)
+          } else {
+            self.handleCloseLocked(ws: ws, code: code, authRejected: authRejected)
+          }
         }
       }
     }
@@ -574,6 +781,10 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     webSocketTask: URLSessionWebSocketTask,
     didOpenWithProtocol protocol: String?
   ) {
+    if rotatingTask === webSocketTask {
+      promoteRotatingSocketLocked(webSocketTask)
+      return
+    }
     guard task === webSocketTask else { return }
     socketOpen = true
     reconnectAttempts = 0
@@ -609,18 +820,29 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     reason: Data?
   ) {
     let code = closeCode.rawValue
+    if rotatingTask === webSocketTask {
+      handleRotatingCloseLocked(ws: webSocketTask, code: code, authRejected: code == 1008)
+      return
+    }
     handleCloseLocked(ws: webSocketTask, code: code, authRejected: code == 1008)
   }
 
   func urlSession(_ session: URLSession, task completedTask: URLSessionTask, didCompleteWithError error: Error?) {
-    guard let ws = completedTask as? URLSessionWebSocketTask, self.task === ws else { return }
+    guard let ws = completedTask as? URLSessionWebSocketTask else { return }
     let httpCode = (completedTask.response as? HTTPURLResponse)?.statusCode
     let authRejected = httpCode == 401 || httpCode == 403
-    handleCloseLocked(ws: ws, code: authRejected ? 1008 : 1006, authRejected: authRejected)
+    let code = authRejected ? 1008 : 1006
+    if rotatingTask === ws {
+      handleRotatingCloseLocked(ws: ws, code: code, authRejected: authRejected)
+      return
+    }
+    guard self.task === ws else { return }
+    handleCloseLocked(ws: ws, code: code, authRejected: authRejected)
   }
 
   private func handleCloseLocked(ws: URLSessionWebSocketTask, code: Int, authRejected: Bool) {
     guard task === ws else { return }
+    cancelRotationRetryLocked()
     pingTimer?.cancel()
     pingTimer = nil
     task = nil
@@ -630,22 +852,25 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
     handles.removeAll()
 
     if code == MediaWireConstants.updateRequiredCloseCode {
+      cancelRotatingSocketLocked()
       requireUpdateLocked()
       return
     }
 
+    let rotationInFlight = rotatingTask != nil && rotatingAuthHeader == authHeader
     let isAuthExpired = authRejected || code == 1008
     let hasFreshToken = isAuthExpired && !authHeader.isEmpty && authHeader != openedAuthHeader
     for channel in channelsByTarget.values where !channel.closed {
+      channel.rotating = false
       endHostSubscriptionLocked(channel)
-      if isAuthExpired && !hasFreshToken {
+      if isAuthExpired && !hasFreshToken && !rotationInFlight {
         setPhaseLocked(channel, .failed, reason: "auth-expired")
       } else {
         setPhaseLocked(channel, .connecting)
       }
     }
 
-    if !channelsByTarget.isEmpty {
+    if !channelsByTarget.isEmpty && !rotationInFlight {
       if hasFreshToken {
         reconnectAttempts = 0
         ensureConnectedLocked()
@@ -682,6 +907,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   }
 
   private func closeSocketLocked(code: URLSessionWebSocketTask.CloseCode, reason: String) {
+    cancelRotatingSocketLocked()
     pingTimer?.cancel()
     pingTimer = nil
     reconnectWork?.cancel()
@@ -784,6 +1010,7 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
 
   /// The channel's Host subscription ended: it subscribes again before it shows anything new.
   private func endHostSubscriptionLocked(_ channel: SharedChannel) {
+    clearRotationLocked(channel)
     detachLocked(channel)
     channel.subscribedViewLongSide = nil
     markStaleLocked(channel)
@@ -897,7 +1124,9 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
         let subscribedSize = channel.subscribedViewLongSide, channel.stream != stream
       else { return }
       detachLocked(channel)
-      markStaleLocked(channel)
+      if !channel.rotating {
+        markStaleLocked(channel)
+      }
       channel.resubscribeAttempts = 0
       let alias = handles[stream]
       let handle = alias ?? StreamHandle(stream: stream, viewLongSide: subscribedSize)
@@ -948,13 +1177,20 @@ final class NativeMediaLinkClient: NSObject, URLSessionWebSocketDelegate {
   }
   private func applyStateLocked(_ channel: SharedChannel, _ body: MediaStateBody) {
     switch body.state {
-    case "starting": setPhaseLocked(channel, .connecting)
-    case "live": setPhaseLocked(channel, .live)
-    case "asleep": setPhaseLocked(channel, .failed, reason: "asleep")
+    case "starting":
+      if !channel.rotating { setPhaseLocked(channel, .connecting) }
+    case "live":
+      setPhaseLocked(channel, .live)
+    case "asleep":
+      clearRotationLocked(channel)
+      setPhaseLocked(channel, .failed, reason: "asleep")
     case "protected":
+      clearRotationLocked(channel)
       markStaleLocked(channel, publish: false)
       setPhaseLocked(channel, .protected, reason: body.reason)
-    default: setPhaseLocked(channel, .failed, reason: body.reason ?? body.state)
+    default:
+      clearRotationLocked(channel)
+      setPhaseLocked(channel, .failed, reason: body.reason ?? body.state)
     }
   }
 

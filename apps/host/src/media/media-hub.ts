@@ -315,6 +315,12 @@ interface MediaStreamEntry {
   readonly subscribers: Set<ViewerSubscription>;
 }
 
+function copyExact(bytes: Uint8Array): Uint8Array {
+  const exact = new Uint8Array(bytes.byteLength);
+  exact.set(bytes);
+  return exact;
+}
+
 export class MediaHub {
   readonly #options: MediaHubOptions;
   readonly #now: () => number;
@@ -476,13 +482,10 @@ export class MediaHub {
    */
   #ingest(conn: ProducerConnection, received: Uint8Array): void {
     if (this.#producers.get(conn.producerId) !== conn) return;
-    // An exact-size copy, so a kept poster or still never retains a socket's receive slab.
-    const raw = new Uint8Array(received.byteLength);
-    raw.set(received);
     const producerId = conn.producerId;
     let peek: ReturnType<typeof peekMediaRecord>;
     try {
-      peek = peekMediaRecord(raw);
+      peek = peekMediaRecord(received);
     } catch (error) {
       const code =
         error instanceof MediaWireVersionError
@@ -513,26 +516,26 @@ export class MediaHub {
     try {
       switch (peek.type) {
         case MediaRecordType.FRAME:
-          this.#handleProducerFrame(conn, stream, raw, now);
+          this.#handleProducerFrame(conn, stream, received, now);
           return;
         case MediaRecordType.CONFIG:
-          this.#handleProducerConfig(stream, raw, now);
+          this.#handleProducerConfig(stream, received, now);
           return;
         case MediaRecordType.STATE:
-          if (stream.target.kind === "display") this.#handleProducerState(stream, raw, now);
+          if (stream.target.kind === "display") this.#handleProducerState(stream, received, now);
           return;
         case MediaRecordType.POSTER:
-          this.#handleProducerPoster(stream, raw);
+          this.#handleProducerPoster(stream, received);
           return;
         case MediaRecordType.OPEN: {
-          const rec = decodeMediaRecord(raw);
+          const rec = decodeMediaRecord(received);
           if (rec.type === MediaRecordType.OPEN && rec.body.codec !== undefined) {
             stream.codec = rec.body.codec;
           }
           return;
         }
         case MediaRecordType.CLOSE: {
-          const rec = decodeMediaRecord(raw);
+          const rec = decodeMediaRecord(received);
           const reason =
             rec.type === MediaRecordType.CLOSE
               ? (rec.body.reason ?? "producer-closed")
@@ -987,7 +990,9 @@ export class MediaHub {
       }
       if (!native && header.codec === MediaCodec.JPEG && this.#options.onPoster) {
         stream.still = {
-          payload: raw.subarray(MEDIA_FRAME_HEADER_BYTES),
+          // Use copyExact (not Buffer.prototype.slice, which returns a shared view on Node Buffers)
+          // so a retained JPEG still never pins a socket's receive slab.
+          payload: copyExact(raw.subarray(MEDIA_FRAME_HEADER_BYTES)),
           width: header.width,
           height: header.height,
         };
@@ -1060,8 +1065,10 @@ export class MediaHub {
       }
     }
     if (epoch > stream.epoch) this.#advanceEpoch(stream, epoch, now);
+    // Exact-size copy so the cached CONFIG never pins a socket's receive slab.
+    const kept = copyExact(raw);
     stream.codec = rec.body.codec;
-    stream.config = raw;
+    stream.config = kept;
     stream.configEpoch = epoch;
     stream.viewportLongSide = Math.max(rec.body.viewportWidth, rec.body.viewportHeight);
     if (rec.body.captureWidth > 0 && rec.body.captureHeight > 0) {
@@ -1073,7 +1080,7 @@ export class MediaHub {
     }
     for (const sub of stream.subscribers) {
       sub.pacer.markConfigSent(epoch);
-      this.#sendBinary(sub.viewer.socket, raw);
+      this.#sendBinary(sub.viewer.socket, kept);
     }
   }
 
@@ -1129,13 +1136,16 @@ export class MediaHub {
   }
 
   #handleProducerPoster(stream: MediaStreamEntry, raw: Uint8Array): void {
-    const poster = readPosterRecord(raw);
+    const parsed = readPosterRecord(raw);
     if (
       stream.target.kind === "display" &&
-      (!stream.producerStarted || stream.state !== "live" || poster.header.epoch !== stream.epoch)
+      (!stream.producerStarted || stream.state !== "live" || parsed.header.epoch !== stream.epoch)
     )
       return;
-    stream.poster = raw;
+    // Exact-size copy after validation/drop guards so cached POSTER never pins a socket receive slab.
+    const kept = copyExact(raw);
+    const poster = readPosterRecord(kept);
+    stream.poster = kept;
     this.#options.onPoster?.({
       ...this.#streamIdentity(stream),
       documentId: stream.documentId,
@@ -1144,7 +1154,7 @@ export class MediaHub {
       height: poster.header.height,
     });
     for (const sub of stream.subscribers) {
-      if (!sub.delivered) this.#sendBinary(sub.viewer.socket, raw);
+      if (!sub.delivered) this.#sendBinary(sub.viewer.socket, kept);
     }
   }
 

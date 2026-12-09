@@ -1175,8 +1175,14 @@ export function computerAppFrameFits(value: unknown): boolean {
   return frameFits(value);
 }
 
+const computerAppUtf8Encoder = new TextEncoder();
+
 function frameFits(value: unknown): boolean {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength <= computerAppMaxFrameBytes;
+  const json = JSON.stringify(value);
+  if (json === undefined) return false;
+  // Every UTF-16 code unit encodes to at most 3 UTF-8 bytes (surrogate pairs are 2 units -> 4 bytes).
+  if (json.length * 3 <= computerAppMaxFrameBytes) return true;
+  return computerAppUtf8Encoder.encode(json).byteLength <= computerAppMaxFrameBytes;
 }
 
 export type HostIntegrationsDisplayDemand = z.infer<typeof HostIntegrationsDisplayDemandSchema>;

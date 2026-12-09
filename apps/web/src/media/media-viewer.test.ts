@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
   MediaCodec,
   MediaFrameFlags,
@@ -7,6 +9,7 @@ import {
   encodeControlRecord,
   encodeFrameRecord,
   encodePosterRecord,
+  normalizeH264ZeroReorder,
   type MediaConfigBody,
   type MediaFrameHeader,
   type MediaRecord,
@@ -81,9 +84,18 @@ function stubWebCodecs(outputAfterChunks?: number) {
   class FakeEncodedVideoChunk {
     readonly type: string;
     readonly timestamp: number;
-    constructor(init: { type: string; timestamp: number }) {
+    readonly data: Uint8Array;
+    constructor(init: { type: string; timestamp: number; data?: BufferSource }) {
       this.type = init.type;
       this.timestamp = init.timestamp;
+      this.data =
+        init.data instanceof Uint8Array
+          ? init.data
+          : init.data instanceof ArrayBuffer
+            ? new Uint8Array(init.data)
+            : init.data && ArrayBuffer.isView(init.data)
+              ? new Uint8Array(init.data.buffer, init.data.byteOffset, init.data.byteLength)
+              : new Uint8Array();
     }
   }
   class FakeVideoDecoder {
@@ -93,7 +105,7 @@ function stubWebCodecs(outputAfterChunks?: number) {
     #keyRequired = true;
     #onDequeue: (() => void) | undefined;
     readonly #heldTimestamps: number[] = [];
-    readonly decoded: Array<{ type: string; timestamp: number }> = [];
+    readonly decoded: Array<{ type: string; timestamp: number; data: Uint8Array }> = [];
     readonly output: (frame: unknown) => void;
     readonly error: (err: unknown) => void;
     readonly flush = vi.fn(async () => {
@@ -123,7 +135,7 @@ function stubWebCodecs(outputAfterChunks?: number) {
         throw new DOMException("key needed", "DataError");
       this.#keyRequired = false;
       this.decodeQueueSize += 1;
-      this.decoded.push({ type: chunk.type, timestamp: chunk.timestamp });
+      this.decoded.push({ type: chunk.type, timestamp: chunk.timestamp, data: chunk.data });
       if (outputAfterChunks !== undefined) {
         this.#heldTimestamps.push(chunk.timestamp);
         if (this.#heldTimestamps.length >= outputAfterChunks) {
@@ -695,6 +707,44 @@ describe("a worker surface is stale until a frame of its subscription is decoded
     }
   });
 
+  it("defers settle-flush while decodeQueueSize > 0 instead of forcing a KEYREQ", async () => {
+    vi.useFakeTimers();
+    try {
+      const stubs = stubWebCodecs(5);
+      const s = workerSurface(stubs);
+      s.show();
+      s.deliver(s.record.open());
+      s.deliver(s.record.state());
+      s.deliver(s.record.keyframe(1));
+      const decoder = stubs.decoders[0]!;
+      expect(decoder.decodeQueueSize).toBe(1);
+
+      // While the chunk is still actively queued in the decoder, the 250 ms timer reschedules
+      // instead of calling flush() (which would set waitingForKey and drop the next delta).
+      await vi.advanceTimersByTimeAsync(250);
+      expect(decoder.flush).not.toHaveBeenCalled();
+
+      // Next delta still decodes without requesting a keyframe.
+      s.deliver(
+        encodeFrameRecord(
+          { ...h264Header(2, false), stream: 7 },
+          new Uint8Array([0, 0, 0, 1, 0x41]),
+        ),
+      );
+      expect(decoder.decoded.map((c) => c.type)).toEqual(["key", "delta"]);
+      expect(s.sent.filter((r) => r.type === MediaRecordType.KEYREQ)).toEqual([]);
+
+      // Once the decoder drains its input queue and holds the picture, the rescheduled timer flushes.
+      decoder.dequeue(2);
+      expect(decoder.decodeQueueSize).toBe(0);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(decoder.flush).toHaveBeenCalledOnce();
+      s.decoder.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("drops buffered output when a retry reopens with the same frame numbering", () => {
     vi.useFakeTimers();
     try {
@@ -1048,5 +1098,38 @@ describe("acquireWebMediaViewer", () => {
 
     attachment.detach();
     client.dispose();
+  });
+
+  it("normalizes H.264 keyframe SPS for zero-reorder decoding while bypassing protected frames", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.state());
+
+    const fixturePath = path.resolve(
+      import.meta.dirname,
+      "../../../mobile/modules/phone-display/tests/native/fixtures/mac-high.h264",
+    );
+    const macHigh = new Uint8Array(readFileSync(fixturePath));
+    const expected = normalizeH264ZeroReorder(macHigh);
+    expect(expected).not.toBe(macHigh);
+
+    s.deliver(encodeFrameRecord({ ...h264Header(1, true), stream: 7 }, macHigh));
+    const decoder = stubs.decoders[0]!;
+    expect(decoder.decoded).toHaveLength(1);
+    expect(decoder.decoded[0]!.data).toEqual(expected);
+
+    // While protected, frames are acknowledged unseen and never passed to the decoder.
+    s.deliver(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream: 7,
+        body: { state: "protected", epoch: 1, reason: "screen-locked" },
+      }),
+    );
+    s.deliver(encodeFrameRecord({ ...h264Header(2, true), stream: 7 }, macHigh));
+    expect(decoder.decoded).toHaveLength(1);
+    s.decoder.dispose();
   });
 });

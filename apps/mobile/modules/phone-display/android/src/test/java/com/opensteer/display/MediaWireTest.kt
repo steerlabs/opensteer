@@ -2,6 +2,7 @@ package com.opensteer.display
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -534,6 +535,117 @@ class MediaWireTest {
     assertEquals(listOf(2L), h.acks)
     h.advance(60_000L)
     assertEquals(listOf(2L), h.acks)
+  }
+
+  @Test
+  fun seamlessAuthRotationKeepsLiveChannelUnstaledAndHonorsMidSwapProtectionAndRevocation() {
+    val h = LinkHarness()
+    val states = ArrayList<MediaViewState>()
+    val frames = ArrayList<MediaFrameHeader>()
+    val token = h.subscribe(states = states, frames = frames)
+    h.open(3L)
+    h.state(3L, "live")
+    h.frame(3L, 10L, key = true)
+    token.decoded(frames[0])
+    assertEquals(live(stale = false), states.last())
+    val stateCountBefore = states.size
+    val firstRequestId = h.subscribes.last().requestId
+
+    // Promote onto rotated socket: sends fresh SUBSCRIBE without flashing connecting/stale.
+    h.client.promoteRotatedSubscriptionsLocked("Bearer rotated-token")
+    assertEquals(2, h.subscribes.size)
+    assertNotEquals(firstRequestId, h.subscribes.last().requestId)
+    assertEquals(stateCountBefore, states.size)
+
+    // OPEN + transient starting state + fresh IDR keep the picture live and resume ACKs.
+    h.open(9L)
+    h.state(9L, "starting")
+    assertEquals(stateCountBefore, states.size)
+    h.frame(9L, 1L, key = true)
+    token.decoded(frames[1])
+    assertEquals(stateCountBefore, states.size)
+    assertEquals(1L, h.acks.last())
+
+    // Mid-rotation protection still takes effect immediately.
+    h.client.promoteRotatedSubscriptionsLocked("Bearer rotated-token-2")
+    h.open(11L)
+    h.state(11L, "protected", reason = "screen-locked")
+    assertEquals(MediaViewState(MediaViewPhase.PROTECTED, "screen-locked", true), states.last())
+
+    // Auth rejection during successor handshake fails the live client immediately.
+    h.state(11L, "live")
+    h.frame(11L, 2L, key = true)
+    token.decoded(frames[2])
+    assertEquals(live(stale = false), states.last())
+    h.client.failAuthRotationLocked("Bearer revoked", 1008, authRejected = true)
+    assertEquals(MediaViewState(MediaViewPhase.FAILED, "auth-expired", true), states.last())
+  }
+
+  @Test
+  fun rotatedChannelFallsBackToStaleAndWatchdogWhenNoFrameArrivesInTime() {
+    val h = LinkHarness()
+    val states = ArrayList<MediaViewState>()
+    val frames = ArrayList<MediaFrameHeader>()
+    val token = h.subscribe(states = states, frames = frames)
+    h.open(3L)
+    h.state(3L, "live")
+    h.frame(3L, 1L, key = true)
+    token.decoded(frames[0])
+    assertEquals(live(stale = false), states.last())
+
+    // Promote onto rotated socket; Host sends OPEN + STATE("live") but stalls before any frame.
+    h.client.promoteRotatedSubscriptionsLocked("Bearer rotated-stalled")
+    h.open(7L)
+    h.state(7L, "live")
+    h.advance(999L)
+    assertEquals(live(stale = false), states.last())
+
+    // At 1 s without a frame on the rotated socket, channel flips stale, requests a keyframe,
+    // and arms the normal 6 s no-picture watchdog.
+    h.advance(1L)
+    assertEquals(live(stale = true), states.last())
+    assertEquals(1, h.keyRequests)
+    h.advance(6_000L)
+    assertEquals(MediaViewState(MediaViewPhase.FAILED, "no-picture", true), states.last())
+  }
+
+  @Test
+  fun rotatedChannelKeepsDeadlineUntilFrameDecodesAndRetriesTransientRotationFailures() {
+    val h = LinkHarness()
+    val states = ArrayList<MediaViewState>()
+    val frames = ArrayList<MediaFrameHeader>()
+    val dialedTokens = ArrayList<String>()
+    h.client.authRotationOverrideForTesting = { dialedTokens.add(it) }
+    val token = h.subscribe(states = states, frames = frames)
+    h.open(3L)
+    h.state(3L, "live")
+    h.frame(3L, 1L, key = true)
+    token.decoded(frames[0])
+    assertEquals(live(stale = false), states.last())
+
+    // Transient successor dial failure keeps live stream up and retries rotation on backoff,
+    // AND re-delivering the same token also retries cleanly.
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    assertEquals(listOf("Bearer fresh-token"), dialedTokens)
+    h.client.failAuthRotationLocked("Bearer fresh-token", 1006, authRejected = false)
+    assertEquals(live(stale = false), states.last())
+    h.advance(1_000L)
+    assertEquals(listOf("Bearer fresh-token", "Bearer fresh-token"), dialedTokens)
+    h.client.failAuthRotationLocked("Bearer fresh-token", 1006, authRejected = false)
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    assertEquals(listOf("Bearer fresh-token", "Bearer fresh-token", "Bearer fresh-token"), dialedTokens)
+
+    // Promote onto rotated socket; a frame arrives and is released undecoded -> deadline stays armed!
+    h.client.promoteRotatedSubscriptionsLocked("Bearer fresh-token")
+    h.open(8L)
+    h.state(8L, "live")
+    h.frame(8L, 1L, key = true)
+    token.released(frames[1])
+    h.advance(1_000L)
+    assertEquals(live(stale = true), states.last())
+    assertEquals(1, h.keyRequests)
+    h.advance(6_000L)
+    assertEquals(MediaViewState(MediaViewPhase.FAILED, "no-picture", true), states.last())
   }
 
 }

@@ -181,10 +181,14 @@ object DisplayWire {
         JsonObject(linkedMapOf(*message.fence.fields(), "type" to jsonOf("runner.integrations.display.power-result"),
             "streamId" to jsonOf(message.streamId), "source" to message.source.json(), "sequence" to jsonOf(message.sequence),
             "outcome" to jsonOf(if (dispatched) "dispatched" else "refused")).apply { if (!dispatched) put("reason", jsonOf("unavailable")) })
-    fun media(header: DisplayMediaHeader, payload: ByteArray): ByteArray {
-        require(payload.size in 1..MAX_PAYLOAD)
+    fun mediaHeader(header: DisplayMediaHeader, payloadSize: Int): ByteArray {
+        require(payloadSize in 1..MAX_PAYLOAD)
         val bytes = JsonText.stringify(header.json()).toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_HEADER)
+        return bytes
+    }
+    fun media(header: DisplayMediaHeader, payload: ByteArray): ByteArray {
+        val bytes = mediaHeader(header, payload.size)
         return ByteBuffer.allocate(4 + bytes.size + payload.size).putInt(bytes.size).put(bytes).put(payload).array()
     }
     fun state(fence: AuxiliaryFence, streamId: String, state: String, reason: String?, generation: Long,

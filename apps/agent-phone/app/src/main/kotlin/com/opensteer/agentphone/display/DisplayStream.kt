@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import com.opensteer.agentphone.control.*
 import com.opensteer.agentphone.wire.*
@@ -17,14 +18,16 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import java.util.concurrent.TimeUnit
 
 /** A media socket and projection belong to one start, independently of the runner's connection loop. */
 class DisplayStream(private val context: android.accessibilityservice.AccessibilityService, private val client: OkHttpClient, private val desk: PhoneDesk,
     private val executor: PhoneExecutor, private val device: AccessibilityDevice, private val gestures: AndroidGestures) {
-    private val thread = HandlerThread("opensteer-display").apply { start() }
+    private val thread = HandlerThread("opensteer-display", Process.THREAD_PRIORITY_FOREGROUND).apply { start() }
     private val handler = Handler(thread.looper)
+    // Runs periodic Accessibility Binder IPC (desk.windowsChanged) off the hot video pump/ACK thread.
+    private val monitorThread = HandlerThread("opensteer-display-monitor", Process.THREAD_PRIORITY_DEFAULT).apply { start() }
+    private val monitorHandler = Handler(monitorThread.looper)
     @Volatile private var current: Active? = null
     private class Active(val request: DisplayMessage.Start, val operations: PhoneOperations, val send: (JsonObject) -> Unit) {
         @Volatile var sources = request.sources
@@ -79,7 +82,11 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             desk.displayChanged(device.display())
-            handler.post { desk.windowsChanged(); reconcile() }
+            handler.post { runCatching { reconcile() }.onFailure { current?.let(::encoderError) } }
+            monitorHandler.post {
+                runCatching { desk.windowsChanged() }
+                handler.post { runCatching { reconcile() }.onFailure { current?.let(::encoderError) } }
+            }
         }
     }
     init {
@@ -88,10 +95,11 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         context.registerReceiver(receiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
         })
-        handler.post(object : Runnable {
+        monitorHandler.post(object : Runnable {
             override fun run() {
-                runCatching { desk.windowsChanged(); reconcile(); pump() }.onFailure { current?.let(::encoderError) }
-                handler.postDelayed(this, 1000)
+                runCatching { desk.windowsChanged() }
+                handler.post { runCatching { reconcile(); pump() }.onFailure { current?.let(::encoderError) } }
+                monitorHandler.postDelayed(this, 1000)
             }
         })
     }
@@ -160,6 +168,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         val done = java.util.concurrent.CountDownLatch(1)
         handler.post { current?.let { stop(it, "stopped", "session-ended") }; done.countDown() }
         done.await(2, TimeUnit.SECONDS)
+        monitorThread.quitSafely()
         thread.quitSafely()
     }
     private fun start(request: DisplayMessage.Start, hostUrl: String, operations: PhoneOperations, send: (JsonObject) -> Unit) {
@@ -364,10 +373,24 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
             while (!active.window.blocked && active.queue.isNotEmpty()) {
                 val picture = active.queue.removeFirst(); active.queuedBytes -= picture.payload.size
                 if (picture.generation != active.generation) continue
-                val bytes = DisplayWire.media(DisplayMediaHeader(active.request.streamId, picture.generation, active.sequence,
-                    picture.ptsUs, picture.key, picture.codec, picture.width, picture.height), picture.payload)
-                if (!active.window.sent(active.sequence, bytes.size)) { clearQueue(active); break }
-                if (active.socket?.send(bytes.toByteString()) != true) {
+                val headerBytes = DisplayWire.mediaHeader(
+                    DisplayMediaHeader(
+                        active.request.streamId, picture.generation, active.sequence,
+                        picture.ptsUs, picture.key, picture.codec, picture.width, picture.height,
+                    ),
+                    picture.payload.size,
+                )
+                val frameBytes = 4 + headerBytes.size + picture.payload.size
+                if (!active.window.sent(active.sequence, frameBytes)) {
+                    clearQueue(active)
+                    if (active.bitrate.congested(SystemClock.elapsedRealtime())) {
+                        runCatching { capture.bitrate(active.bitrate.value) }
+                    }
+                    if (active.window.needsSync) recover = true
+                    break
+                }
+                val frame = okio.Buffer().writeInt(headerBytes.size).write(headerBytes).write(picture.payload).readByteString()
+                if (active.socket?.send(frame) != true) {
                     handler.post { if (current === active) stop(active, "failed", "data-socket-failed") }; break
                 }
                 active.sequence++

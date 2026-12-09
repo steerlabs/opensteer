@@ -20,12 +20,15 @@
  */
 
 import {
+  MEDIA_FRAME_HEADER_BYTES,
   MEDIA_MAX_DIMENSION,
   MEDIA_MAX_FRAME_PAYLOAD_BYTES,
   MediaCodec,
+  MediaCredit,
   MediaFrameFlags,
   MediaRecordType,
   decodeMediaRecord,
+  defaultMediaCreditLimits,
   encodeControlRecord,
   encodeFrameRecord,
 } from "@opensteer/media";
@@ -184,6 +187,7 @@ export class TabStream {
   readonly #onDiagnostic: ((diagnostic: TabStreamDiagnostic) => void) | undefined;
   readonly #onPageScale: ((scale: number) => void) | undefined;
   readonly #onClosed: (() => void) | undefined;
+  readonly #now: () => number;
   readonly #retryBaseMs: number;
   readonly #retryMaxMs: number;
 
@@ -226,6 +230,7 @@ export class TabStream {
     this.#onDiagnostic = options.onDiagnostic;
     this.#onPageScale = options.onPageScale;
     this.#onClosed = options.onClosed;
+    this.#now = options.now ?? (() => performance.now());
     this.#sessionGen =
       options.minGeneration !== undefined
         ? Math.max(0, Math.min(0xfffe, options.minGeneration - 1))
@@ -478,6 +483,7 @@ export class TabStream {
           if (this.#cdpDriver === driver) this.#endProducer(reason);
         },
         onPicture,
+        now: this.#now,
       });
       this.#unsubControl?.();
       const controlUnsub =
@@ -722,6 +728,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
   readonly #onPageScale: ((scale: number) => void) | undefined;
   readonly #onEnded: (reason: string) => void;
   readonly #onPicture: (owed: boolean) => void;
+  readonly #now: () => number;
+  readonly #credit = new MediaCredit();
 
   #localEpoch = 1;
   #hostConfigSeq = 0;
@@ -733,8 +741,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
   #castSettings: ScreencastSettings | null = null;
   #lastCaptureWidth = 0;
   #lastCaptureHeight = 0;
-  #pendingAckSessionId: number | null = null;
-  #pendingFrameSequence: number | null = null;
+  #pendingAckSessionIds: number[] = [];
   #ackTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   #settleTimer: ReturnType<typeof setTimeout> | null = null;
   #settleWanted: JpegPicture | null = null;
@@ -760,6 +767,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
     readonly onPageScale?: (scale: number) => void;
     readonly onEnded: (reason: string) => void;
     readonly onPicture: (owed: boolean) => void;
+    readonly now: () => number;
   }) {
     this.#stream = options.stream;
     this.#sessionGen = Math.max(1, options.sessionGen) & 0xffff;
@@ -772,6 +780,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
     this.#onPageScale = options.onPageScale;
     this.#onEnded = options.onEnded;
     this.#onPicture = options.onPicture;
+    this.#now = options.now;
     this.#onFrame = (params) => this.#handleScreencastFrame(params);
   }
 
@@ -874,6 +883,9 @@ class CdpJpegMediaDriver implements PageMediaSession {
     this.#budget = budget;
     if (budget.maxBitrateBps < cdpMinSettleBitrateBps) this.#clearSettle();
     this.#restartScreencastIfChanged();
+    if (this.#pendingAckSessionIds.length > 0 && this.#canPipeline(this.#now())) {
+      this.#releaseOnePendingCdpAck();
+    }
   }
 
   /** CDP has no paint request; starting the cast again makes Chromium send the surface it has. */
@@ -892,16 +904,15 @@ class CdpJpegMediaDriver implements PageMediaSession {
     try {
       const rec = decodeMediaRecord(raw);
       if (rec.type === MediaRecordType.ACK) {
-        if (
-          this.#pendingAckSessionId !== null &&
-          this.#pendingFrameSequence !== null &&
-          (rec.epoch > this.#wireEpoch ||
-            (rec.epoch === this.#wireEpoch && rec.sequence >= this.#pendingFrameSequence))
-        ) {
-          this.#flushPendingCdpAck();
+        const now = this.#now();
+        this.#credit.ack(rec.epoch, rec.sequence, now);
+        while (this.#pendingAckSessionIds.length > 0 && this.#canPipeline(now)) {
+          this.#releaseOnePendingCdpAck();
         }
+        this.#maybeArmDeferredSettle();
       } else if (rec.type === MediaRecordType.KEYREQ) {
         if (rec.epoch === 0) {
+          this.#credit.reset();
           this.#configSentEpoch = 0;
           this.#sink.sendRecord(
             encodeControlRecord({
@@ -948,19 +959,48 @@ class CdpJpegMediaDriver implements PageMediaSession {
     }
   }
 
-  #flushPendingCdpAck(): void {
-    this.#clearAckTimer();
-    const sid = this.#pendingAckSessionId;
-    if (sid === null) return;
-    this.#pendingAckSessionId = null;
-    this.#pendingFrameSequence = null;
-    void this.#cdp.send("Page.screencastFrameAck", { sessionId: sid }).catch(() => {
+  #canPipeline(now: number): boolean {
+    if (!this.#credit.canEncode(now)) return false;
+    // Cap unacknowledged JPEG bytes to ~500 ms of the link bitrate (128 KiB..1 MiB)
+    // so WAN uplinks pipeline frames across RTT without queueing multi-second bursts.
+    const byteBudget = Math.min(
+      defaultMediaCreditLimits.maxInFlightBytes,
+      Math.max(128 * 1_024, Math.floor((this.#budget.maxBitrateBps / 8) * 0.5)),
+    );
+    return this.#credit.inFlightBytes < byteBudget;
+  }
+
+  #sendCdpAck(sessionId: number): void {
+    void this.#cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {
       if (!this.#closed) this.#onEnded("cdp-ack-failed");
     });
-    if (this.#settleWanted) {
+  }
+
+  #maybeArmDeferredSettle(): void {
+    if (
+      this.#settleWanted &&
+      this.#pendingAckSessionIds.length === 0 &&
+      this.#credit.inFlightFrames === 0
+    ) {
       this.#armSettle(this.#settleWanted, 0);
       this.#settleWanted = null;
     }
+  }
+
+  #releaseOnePendingCdpAck(): void {
+    const sid = this.#pendingAckSessionIds.shift();
+    if (sid === undefined) return;
+    if (this.#pendingAckSessionIds.length === 0) this.#clearAckTimer();
+    this.#sendCdpAck(sid);
+    this.#maybeArmDeferredSettle();
+  }
+
+  #flushPendingCdpAck(): void {
+    this.#clearAckTimer();
+    if (this.#pendingAckSessionIds.length === 0) return;
+    const ids = this.#pendingAckSessionIds.splice(0);
+    for (const sid of ids) this.#sendCdpAck(sid);
+    this.#maybeArmDeferredSettle();
   }
 
   /** Sends the kept picture again as a keyframe, or reports one owed when it has none current. */
@@ -1013,15 +1053,21 @@ class CdpJpegMediaDriver implements PageMediaSession {
     if (paintedAt !== null) this.#newestPaint = paintedAt;
 
     const picture = this.#keep(buffer, p.metadata);
-    const sequence = this.#send(picture);
-    this.#pendingAckSessionId = p.sessionId;
-    this.#pendingFrameSequence = sequence;
-    this.#clearAckTimer();
-    this.#ackTimeoutTimer = setTimeout(() => {
-      this.#ackTimeoutTimer = null;
-      if (!this.#closed) this.#flushPendingCdpAck();
-    }, cdpAckTimeoutMs);
-    this.#ackTimeoutTimer.unref?.();
+    this.#send(picture);
+    const now = this.#now();
+    if (this.#pendingAckSessionIds.length === 0 && this.#canPipeline(now)) {
+      this.#sendCdpAck(p.sessionId);
+    } else {
+      // Hold every unacked CDP session ID while credit is exhausted so Chromium's
+      // multi-frame in-flight screencast window cannot bypass backpressure.
+      this.#pendingAckSessionIds.push(p.sessionId);
+      this.#clearAckTimer();
+      this.#ackTimeoutTimer = setTimeout(() => {
+        this.#ackTimeoutTimer = null;
+        if (!this.#closed) this.#flushPendingCdpAck();
+      }, cdpAckTimeoutMs);
+      this.#ackTimeoutTimer.unref?.();
+    }
     this.#clearSettle();
     if (
       (this.#castSettings?.quality ?? cdpSharpQuality) < cdpSharpQuality &&
@@ -1048,7 +1094,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
 
   async #refineStill(picture: JpegPicture): Promise<void> {
     const now = performance.now();
-    if (this.#pendingAckSessionId !== null) {
+    if (this.#pendingAckSessionIds.length > 0 || this.#credit.inFlightFrames > 0) {
       this.#settleWanted = picture;
       return;
     }
@@ -1143,22 +1189,22 @@ class CdpJpegMediaDriver implements PageMediaSession {
     }
 
     const sequence = ++this.#sequence;
-    this.#sink.sendRecord(
-      encodeFrameRecord(
-        {
-          flags: MediaFrameFlags.KEY,
-          codec: MediaCodec.JPEG,
-          stream: this.#stream,
-          epoch,
-          sequence,
-          keySequence: sequence,
-          ptsMicros: Math.round(performance.now() * 1_000),
-          width,
-          height,
-        },
-        payload,
-      ),
+    const record = encodeFrameRecord(
+      {
+        flags: MediaFrameFlags.KEY,
+        codec: MediaCodec.JPEG,
+        stream: this.#stream,
+        epoch,
+        sequence,
+        keySequence: sequence,
+        ptsMicros: Math.round(performance.now() * 1_000),
+        width,
+        height,
+      },
+      payload,
     );
+    this.#credit.sent(epoch, sequence, MEDIA_FRAME_HEADER_BYTES + payload.byteLength, this.#now());
+    this.#sink.sendRecord(record);
     if (this.#owed) {
       this.#owed = false;
       this.#onPicture(false);

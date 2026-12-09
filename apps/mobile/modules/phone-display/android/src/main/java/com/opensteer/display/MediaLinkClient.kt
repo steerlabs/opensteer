@@ -4,6 +4,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -11,7 +12,10 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlin.math.max
 import kotlin.math.min
 
@@ -99,9 +103,35 @@ internal val maxDecodableLongSide: Int by lazy {
 object NativeMediaLinkPool {
   private data class PoolKey(val url: String, val apiVersion: String)
 
-  private val thread = HandlerThread("opensteer-media-link").apply { start() }
+  private class NoDelaySocketFactory(
+    private val delegate: SocketFactory = getDefault(),
+  ) : SocketFactory() {
+    override fun createSocket(): Socket = delegate.createSocket().noDelay()
+
+    override fun createSocket(host: String, port: Int): Socket =
+      delegate.createSocket(host, port).noDelay()
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+      delegate.createSocket(host, port, localHost, localPort).noDelay()
+
+    override fun createSocket(host: InetAddress, port: Int): Socket =
+      delegate.createSocket(host, port).noDelay()
+
+    override fun createSocket(
+      address: InetAddress,
+      port: Int,
+      localAddress: InetAddress,
+      localPort: Int,
+    ): Socket = delegate.createSocket(address, port, localAddress, localPort).noDelay()
+
+    private fun Socket.noDelay(): Socket = apply { tcpNoDelay = true }
+  }
+
+  private val thread =
+    HandlerThread("opensteer-media-link", Process.THREAD_PRIORITY_FOREGROUND).apply { start() }
   private val handler = Handler(thread.looper)
   private val httpClient = OkHttpClient.Builder()
+    .socketFactory(NoDelaySocketFactory())
     .pingInterval(20, TimeUnit.SECONDS)
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
@@ -215,6 +245,9 @@ internal class NativeMediaLinkClient(
     var resubscribeAttempts: Int = 0
     val listeners = ArrayList<ListenerHandle>()
     var closed: Boolean = false
+    /** True while handing off a live channel onto a rotated socket without a stale flash. */
+    var rotating: Boolean = false
+    var rotationDeadlineRunnable: Runnable? = null
 
     fun recomputeDemand(): Pair<Boolean, Boolean> {
       var hasControl = false
@@ -241,8 +274,13 @@ internal class NativeMediaLinkClient(
   private var authHeader: String = initialAuthHeader
   private var openedAuthHeader: String = ""
   private var socket: WebSocket? = null
+  private var rotatingSocket: WebSocket? = null
+  private var rotatingAuthHeader: String = ""
+  private var rotationRetryRunnable: Runnable? = null
+  private var rotationRetryAttempts = 0
   internal var socketOpen = false
   internal var sendOverrideForTesting: ((ByteArray) -> Unit)? = null
+  internal var authRotationOverrideForTesting: ((String) -> Unit)? = null
   private var updateRequired = false
   private var nextRequestId = 1L
   private var reconnectAttempts = 0
@@ -254,24 +292,246 @@ internal class NativeMediaLinkClient(
   fun updateAuthHeaderLocked(nextHeader: String) {
     val changed = nextHeader != authHeader
     authHeader = nextHeader
-    if (!changed || updateRequired || channelsByTarget.isEmpty()) return
-    if (socket == null) {
+    if (changed) rotationRetryAttempts = 0
+    val needsRetry = socketOpen && nextHeader.isNotEmpty() && nextHeader != openedAuthHeader &&
+      rotatingSocket == null && rotatingAuthHeader.isEmpty()
+    if ((!changed && !needsRetry) || updateRequired || channelsByTarget.isEmpty()) return
+    if (socket == null && !socketOpen) {
       // Disconnected/waiting after auth expiry: reconnect right away with the fresh token.
+      cancelRotatingSocketLocked()
       reconnectRunnable?.let { scheduler.removeCallbacks(it) }
       reconnectRunnable = null
       reconnectAttempts = 0
       ensureConnectedLocked()
-    } else if (nextHeader.isNotEmpty() && nextHeader != openedAuthHeader) {
-      // Rotate onto the refreshed bearer token before the old socket hits the Host's expiry close.
-      closeSocketLocked(1000, "Auth rotated")
+    } else if (nextHeader.isEmpty() || nextHeader == openedAuthHeader) {
+      // Token cleared or reverted to the live socket's token: drop any in-flight rotation.
+      cancelRotatingSocketLocked()
+    } else {
+      if (!socketOpen) {
+        // Primary socket has not opened yet: restart it directly with the fresh token.
+        closeSocketLocked(1000, "Auth rotated")
+        for (channel in channelsByTarget.values) {
+          if (channel.closed) continue
+          endHostSubscriptionLocked(channel)
+          setPhaseLocked(channel, MediaViewPhase.CONNECTING)
+        }
+        reconnectAttempts = 0
+        ensureConnectedLocked()
+      } else {
+        // Connect-then-swap: keep the live socket streaming while the successor opens.
+        startAuthRotationLocked(nextHeader)
+      }
+    }
+  }
+
+  private fun buildRequest(auth: String): Request {
+    val reqBuilder = Request.Builder().url(endpointUrl)
+    if (auth.isNotEmpty()) reqBuilder.header("Authorization", auth)
+    if (apiVersion.isNotEmpty()) {
+      reqBuilder.header("x-opensteer-api-version", apiVersion)
+      reqBuilder.header("x-opensteer-api-current", apiVersion)
+    }
+    return reqBuilder.build()
+  }
+
+  private fun startAuthRotationLocked(nextHeader: String) {
+    cancelRotatingSocketLocked()
+    val override = authRotationOverrideForTesting
+    if (override != null) {
+      rotatingAuthHeader = nextHeader
+      override(nextHeader)
+      return
+    }
+    val client = httpClient ?: return
+    if (endpointUrl.isEmpty()) return
+    rotatingAuthHeader = nextHeader
+    rotatingSocket = client.newWebSocket(
+      buildRequest(nextHeader),
+      object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+          scheduler.post(Runnable { promoteRotatingSocketLocked(webSocket) })
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+          val raw = bytes.toByteArray()
+          scheduler.post(Runnable {
+            if (socket !== webSocket) return@Runnable
+            handleRecordLocked(raw)
+          })
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+          scheduler.post(Runnable {
+            if (rotatingSocket === webSocket) {
+              handleRotatingCloseLocked(webSocket, code, authRejected = code == 1008)
+            } else {
+              handleCloseLocked(webSocket, code, authRejected = code == 1008)
+            }
+          })
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+          val httpCode = response?.code
+          val authRejected = httpCode == 401 || httpCode == 403
+          val code = if (authRejected) 1008 else 1006
+          scheduler.post(Runnable {
+            if (rotatingSocket === webSocket) {
+              handleRotatingCloseLocked(webSocket, code, authRejected)
+            } else {
+              handleCloseLocked(webSocket, code, authRejected)
+            }
+          })
+        }
+      },
+    )
+  }
+
+  private fun cancelRotationRetryLocked() {
+    rotationRetryRunnable?.let { scheduler.removeCallbacks(it) }
+    rotationRetryRunnable = null
+  }
+
+  private fun scheduleAuthRotationRetryLocked() {
+    if (rotationRetryRunnable != null || updateRequired || !socketOpen || channelsByTarget.isEmpty() ||
+      authHeader.isEmpty() || authHeader == openedAuthHeader || rotatingSocket != null
+    ) {
+      return
+    }
+    val delayMs = min(15_000L, 1_000L * (1L shl min(rotationRetryAttempts, 4)))
+    rotationRetryAttempts += 1
+    val r = Runnable {
+      rotationRetryRunnable = null
+      if (updateRequired || !socketOpen || channelsByTarget.isEmpty() ||
+        authHeader.isEmpty() || authHeader == openedAuthHeader || rotatingSocket != null
+      ) {
+        return@Runnable
+      }
+      startAuthRotationLocked(authHeader)
+    }
+    rotationRetryRunnable = r
+    scheduler.postDelayed(r, delayMs)
+  }
+
+  private fun cancelRotatingSocketLocked() {
+    cancelRotationRetryLocked()
+    rotatingSocket?.cancel()
+    rotatingSocket = null
+    rotatingAuthHeader = ""
+  }
+
+  private fun clearRotationLocked(channel: SharedChannel) {
+    channel.rotating = false
+    channel.rotationDeadlineRunnable?.let { scheduler.removeCallbacks(it) }
+    channel.rotationDeadlineRunnable = null
+  }
+
+  private fun armRotationDeadlineLocked(channel: SharedChannel) {
+    channel.rotationDeadlineRunnable?.let { scheduler.removeCallbacks(it) }
+    val r = Runnable {
+      channel.rotationDeadlineRunnable = null
+      if (channel.closed || !channel.rotating) return@Runnable
+      channel.rotating = false
+      // No frame landed on the rotated socket in time: fall back to normal stale + watchdog recovery.
+      markStaleLocked(channel)
+      sendKeyRequestLocked(channel)
+    }
+    channel.rotationDeadlineRunnable = r
+    scheduler.postDelayed(r, KEYFRAME_AFTER_MS)
+  }
+
+  /** Promotes an opened successor socket onto the live link without flashing `connecting`/`stale`. */
+  internal fun promoteRotatedSubscriptionsLocked(nextAuthHeader: String) {
+    cancelRotationRetryLocked()
+    rotationRetryAttempts = 0
+    openedAuthHeader = nextAuthHeader
+    socketOpen = true
+    reconnectAttempts = 0
+    handles.clear()
+    for (channel in channelsByTarget.values) {
+      if (channel.closed) continue
+      channel.resubscribeRunnable?.let { scheduler.removeCallbacks(it) }
+      channel.resubscribeRunnable = null
+      val keepLive = channel.phase == MediaViewPhase.LIVE &&
+        channel.listeners.any { !it.closed && !it.stale }
+      channel.handle = null
+      channel.subscribedViewLongSide = null
+      if (channelsByRequest[channel.requestId] === channel) {
+        channelsByRequest.remove(channel.requestId)
+      }
+      channel.requestId = "and_sub_${nextRequestId++}"
+      channelsByRequest[channel.requestId] = channel
+      if (keepLive) {
+        channel.rotating = true
+        for (listener in channel.listeners) {
+          if (listener.closed) continue
+          listener.firstFrame = null
+          listener.lastAck = null
+        }
+        armRotationDeadlineLocked(channel)
+      } else {
+        clearRotationLocked(channel)
+        markStaleLocked(channel)
+      }
+      sendSubscribeLocked(channel)
+    }
+  }
+
+  private fun promoteRotatingSocketLocked(ws: WebSocket) {
+    if (rotatingSocket !== ws) return
+    val newAuth = rotatingAuthHeader
+    rotatingSocket = null
+    rotatingAuthHeader = ""
+    val oldSocket = socket
+    socket = ws
+    // Send SUBSCRIBE before closing the predecessor; Host's warm linger covers any TCP reorder.
+    promoteRotatedSubscriptionsLocked(newAuth)
+    oldSocket?.close(1000, "Auth rotated")
+  }
+
+  internal fun failAuthRotationLocked(failedAuth: String, code: Int, authRejected: Boolean) {
+    if (code == MediaWireConstants.UPDATE_REQUIRED_CLOSE_CODE) {
+      closeSocketLocked(MediaWireConstants.UPDATE_REQUIRED_CLOSE_CODE, "Update required")
+      requireUpdateLocked()
+      return
+    }
+    val isAuthExpired = authRejected || code == 1008
+    if (isAuthExpired) {
+      val hasNewerToken = authHeader.isNotEmpty() && authHeader != failedAuth
+      closeSocketLocked(1008, "Auth rejected")
       for (channel in channelsByTarget.values) {
         if (channel.closed) continue
+        channel.rotating = false
         endHostSubscriptionLocked(channel)
-        setPhaseLocked(channel, MediaViewPhase.CONNECTING)
+        if (hasNewerToken) {
+          setPhaseLocked(channel, MediaViewPhase.CONNECTING)
+        } else {
+          setPhaseLocked(channel, MediaViewPhase.FAILED, "auth-expired")
+        }
       }
-      reconnectAttempts = 0
-      ensureConnectedLocked()
+      if (channelsByTarget.isNotEmpty()) {
+        if (hasNewerToken) {
+          reconnectAttempts = 0
+          ensureConnectedLocked()
+        } else {
+          scheduleReconnectLocked(minDelayMs = 4_000L)
+        }
+      }
+      return
     }
+    rotatingAuthHeader = ""
+    if (socket == null && !socketOpen && channelsByTarget.isNotEmpty()) {
+      scheduleReconnectLocked()
+    } else if (socketOpen && channelsByTarget.isNotEmpty() && authHeader.isNotEmpty() && authHeader != openedAuthHeader) {
+      scheduleAuthRotationRetryLocked()
+    }
+  }
+
+  private fun handleRotatingCloseLocked(ws: WebSocket, code: Int, authRejected: Boolean) {
+    if (rotatingSocket !== ws) return
+    val failedAuth = rotatingAuthHeader
+    rotatingSocket = null
+    rotatingAuthHeader = ""
+    failAuthRotationLocked(failedAuth, code, authRejected)
   }
 
   fun subscribeLocked(
@@ -349,11 +609,14 @@ internal class NativeMediaLinkClient(
     ) {
       return
     }
-    if (decoded && handle.stale) {
-      handle.stale = false
-      handle.noPicture = false
-      syncWatchdogLocked(handle)
-      publishLocked(handle)
+    if (decoded) {
+      clearRotationLocked(channel)
+      if (handle.stale) {
+        handle.stale = false
+        handle.noPicture = false
+        syncWatchdogLocked(handle)
+        publishLocked(handle)
+      }
     }
     if (handle.lastAck?.precedes(header.epoch, header.sequence) != false) {
       handle.lastAck = FramePosition(header.stream, header.epoch, header.sequence)
@@ -465,16 +728,10 @@ internal class NativeMediaLinkClient(
     reconnectRunnable?.let { scheduler.removeCallbacks(it) }
     reconnectRunnable = null
 
-    val reqBuilder = Request.Builder().url(endpointUrl)
     openedAuthHeader = authHeader
-    if (authHeader.isNotEmpty()) reqBuilder.header("Authorization", authHeader)
-    if (apiVersion.isNotEmpty()) {
-      reqBuilder.header("x-opensteer-api-version", apiVersion)
-      reqBuilder.header("x-opensteer-api-current", apiVersion)
-    }
     lateinit var ws: WebSocket
     ws = client.newWebSocket(
-      reqBuilder.build(),
+      buildRequest(authHeader),
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
           scheduler.post(Runnable {
@@ -518,28 +775,32 @@ internal class NativeMediaLinkClient(
 
   private fun handleCloseLocked(ws: WebSocket, code: Int, authRejected: Boolean) {
     if (socket !== ws) return
+    cancelRotationRetryLocked()
     socket = null
     socketOpen = false
     handles.clear()
 
     if (code == MediaWireConstants.UPDATE_REQUIRED_CLOSE_CODE) {
+      cancelRotatingSocketLocked()
       requireUpdateLocked()
       return
     }
 
+    val rotationInFlight = rotatingSocket != null && rotatingAuthHeader == authHeader
     val isAuthExpired = authRejected || code == 1008
     val hasFreshToken = isAuthExpired && authHeader.isNotEmpty() && authHeader != openedAuthHeader
     for (channel in channelsByTarget.values) {
       if (channel.closed) continue
+      channel.rotating = false
       endHostSubscriptionLocked(channel)
-      if (isAuthExpired && !hasFreshToken) {
+      if (isAuthExpired && !hasFreshToken && !rotationInFlight) {
         setPhaseLocked(channel, MediaViewPhase.FAILED, "auth-expired")
       } else {
         setPhaseLocked(channel, MediaViewPhase.CONNECTING)
       }
     }
 
-    if (channelsByTarget.isNotEmpty()) {
+    if (channelsByTarget.isNotEmpty() && !rotationInFlight) {
       if (hasFreshToken) {
         reconnectAttempts = 0
         ensureConnectedLocked()
@@ -574,6 +835,7 @@ internal class NativeMediaLinkClient(
   }
 
   private fun closeSocketLocked(code: Int, reason: String) {
+    cancelRotatingSocketLocked()
     reconnectRunnable?.let { scheduler.removeCallbacks(it) }
     reconnectRunnable = null
     socketOpen = false
@@ -663,6 +925,7 @@ internal class NativeMediaLinkClient(
 
   /** The channel's Host subscription ended: it subscribes again before it shows anything new. */
   private fun endHostSubscriptionLocked(channel: SharedChannel) {
+    clearRotationLocked(channel)
     detachLocked(channel)
     channel.subscribedViewLongSide = null
     markStaleLocked(channel)
@@ -774,7 +1037,9 @@ internal class NativeMediaLinkClient(
         val subscribedSize = channel.subscribedViewLongSide ?: return
         if (channel.stream == record.stream) return
         detachLocked(channel)
-        markStaleLocked(channel)
+        if (!channel.rotating) {
+          markStaleLocked(channel)
+        }
         channel.resubscribeAttempts = 0
         val alias = handles[record.stream]
         val handle = alias ?: StreamHandle(record.stream, subscribedSize)
@@ -822,14 +1087,21 @@ internal class NativeMediaLinkClient(
 
   private fun applyStateLocked(channel: SharedChannel, body: MediaStateBody) {
     when (body.state) {
-      "starting" -> setPhaseLocked(channel, MediaViewPhase.CONNECTING)
+      "starting" -> if (!channel.rotating) setPhaseLocked(channel, MediaViewPhase.CONNECTING)
       "live" -> setPhaseLocked(channel, MediaViewPhase.LIVE)
-      "asleep" -> setPhaseLocked(channel, MediaViewPhase.FAILED, "asleep")
+      "asleep" -> {
+        clearRotationLocked(channel)
+        setPhaseLocked(channel, MediaViewPhase.FAILED, "asleep")
+      }
       "protected" -> {
+        clearRotationLocked(channel)
         markStaleLocked(channel, publish = false)
         setPhaseLocked(channel, MediaViewPhase.PROTECTED, body.reason)
       }
-      else -> setPhaseLocked(channel, MediaViewPhase.FAILED, body.reason ?: body.state)
+      else -> {
+        clearRotationLocked(channel)
+        setPhaseLocked(channel, MediaViewPhase.FAILED, body.reason ?: body.state)
+      }
     }
   }
 

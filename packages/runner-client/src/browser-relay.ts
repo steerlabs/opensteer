@@ -186,13 +186,16 @@ export class BrowserModuleRelay {
         });
       }
     };
-    // Process start/import never occupies the auxiliary stream's ordered input
-    // dispatcher. Channel registration happens synchronously before the await.
+    // Process start/import, health probes, and slow remote closes never occupy the
+    // auxiliary stream's ordered input dispatcher. Channel registration/removal happens
+    // synchronously before the first await.
     if (
       message.type === "browser.attach" ||
+      message.type === "browser.health.request" ||
       message.type === "browser.profile.delete" ||
       message.type === "browser.standard-cdp.reconcile" ||
-      (message.type === "browser.close" && this.#channels.get(message.channelId)?.raw)
+      (message.type === "browser.close" &&
+        (this.#channels.get(message.channelId)?.raw || this.#bridge.pooled))
     ) {
       void handle().catch(() => undefined);
       return;
@@ -247,14 +250,17 @@ export class BrowserModuleRelay {
           type: "capability.revoked",
         });
         return;
-      case "browser.health.request":
+      case "browser.health.request": {
+        const browserRuntime = await this.#bridge.health();
+        if (this.#stream !== stream) return;
         await this.#send({
           ...stream.fence,
-          browserRuntime: await this.#bridge.health(),
+          browserRuntime,
           requestId: message.requestId,
           type: "browser.health",
         });
         return;
+      }
       case "browser.attach": {
         if (this.#stopped() && (message.standardCdp || !isPersonTicket(message.attachTicket)))
           throw new BrowserRelayError(stoppedError.message, { runtimeError: stoppedError });

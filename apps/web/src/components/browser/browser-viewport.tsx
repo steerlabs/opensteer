@@ -261,7 +261,27 @@ export function BrowserViewport({
   const fingers = useRef(new Map<number, { x: number; y: number }>());
   const [transform, setTransform] = useState({ scale: 1, x: 0, y: 0 });
   const transformRef = useRef(transform);
-  transformRef.current = transform;
+  const applyTransformStyle = useCallback(
+    (next: { scale: number; x: number; y: number }) => {
+      transformRef.current = next;
+      const node = viewportRef.current;
+      if (!node) return;
+      node.style.setProperty("--browser-touch-scale", String(next.scale));
+      node.style.setProperty("--browser-touch-x", `${next.x}px`);
+      node.style.setProperty("--browser-touch-y", `${next.y}px`);
+    },
+    [viewportRef],
+  );
+  const endPinch = useCallback(() => {
+    if (!pinch.current) return;
+    pinch.current = null;
+    const next = transformRef.current;
+    setTransform((previous) =>
+      previous.scale === next.scale && previous.x === next.x && previous.y === next.y
+        ? previous
+        : next,
+    );
+  }, []);
   const pinch = useRef<{
     distance: number;
     x: number;
@@ -454,6 +474,7 @@ export function BrowserViewport({
       touchGesture.contacts(0);
     }
     setDragSelect(false);
+    applyTransformStyle({ scale: 1, x: 0, y: 0 });
     setTransform((previous) =>
       previous.scale === 1 && previous.x === 0 && previous.y === 0
         ? previous
@@ -468,6 +489,7 @@ export function BrowserViewport({
     visible,
     occluded,
     canInput,
+    applyTransformStyle,
     inputEpoch,
     frameGeometry?.geometryRevision,
     frameGeometry?.capture?.revision,
@@ -685,12 +707,12 @@ export function BrowserViewport({
       fingers.current.clear();
       fingerId.current = null;
       touchGesture.contacts(0);
-      pinch.current = null;
+      endPinch();
       resetCursor();
       clickTracker.current = null;
       if (surfaceId) send({ type: "input.cancel", surfaceId });
     },
-    [discardMove, discardWheel, resetCursor, touchGesture],
+    [discardMove, discardWheel, endPinch, resetCursor, touchGesture],
   );
   const flushMove = useCallback(() => {
     if (animationFrame.current !== null) cancelAnimationFrame(animationFrame.current);
@@ -782,7 +804,7 @@ export function BrowserViewport({
       event.currentTarget.setPointerCapture(event.pointerId);
       if (fingers.current.size > 1) {
         fingerId.current = null;
-        pinch.current = null;
+        endPinch();
         const [first, second] = fingers.current.values();
         if (fingers.current.size === 2 && first && second) {
           const rect = event.currentTarget.getBoundingClientRect();
@@ -883,8 +905,7 @@ export function BrowserViewport({
           x: Math.max(rect.width * (1 - scale), Math.min(0, x)),
           y: Math.max(rect.height * (1 - scale), Math.min(0, y)),
         };
-        transformRef.current = next;
-        setTransform(next);
+        applyTransformStyle(next);
         event.preventDefault();
         return;
       }
@@ -926,7 +947,7 @@ export function BrowserViewport({
     if (event.pointerType === "touch") {
       if (fingerId.current === event.pointerId) touchGesture.release();
       fingers.current.delete(event.pointerId);
-      pinch.current = null;
+      endPinch();
       touchGesture.contacts(fingers.current.size);
       if (fingers.current.size === 0) fingerId.current = null;
       event.preventDefault();
@@ -963,7 +984,7 @@ export function BrowserViewport({
       discardMove();
       touchGesture.cancel();
       fingers.current.delete(event.pointerId);
-      pinch.current = null;
+      endPinch();
       touchGesture.contacts(fingers.current.size);
       fingerId.current = null;
       clickTracker.current = null;
@@ -1013,9 +1034,6 @@ export function BrowserViewport({
         style={
           {
             cursor: viewportCanInput ? cursor : "default",
-            "--browser-touch-scale": transform.scale,
-            "--browser-touch-x": `${transform.x}px`,
-            "--browser-touch-y": `${transform.y}px`,
           } as CSSProperties
         }
         data-live-page=""

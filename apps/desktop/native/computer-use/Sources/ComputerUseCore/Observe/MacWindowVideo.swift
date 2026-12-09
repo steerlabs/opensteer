@@ -296,6 +296,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     var width = 0
     var height = 0
     var samples = MacVideoPendingSample<CapturedSample>()
+    var sampleSequence: UInt64 = 0
     var topology: WindowGroup?
     var recoveryPending = false
     var protection: String?
@@ -318,6 +319,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   private let operations: SerialTaskChain
   let queue: DispatchQueue
   private let encoderCreationQueue: DispatchQueue
+  private let posterQueue: DispatchQueue
   private let publication = Locked(Publication())
   private let onState: @Sendable (MacVideoState) -> Void
   private let authority: @Sendable () -> Bool
@@ -360,8 +362,9 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     self.systemProtection = systemProtection
     self.makeEncoder = makeEncoder
     self.onState = onState
-    queue = DispatchQueue(label: "com.opensteer.window-video.\(id)", qos: .utility)
+    queue = DispatchQueue(label: "com.opensteer.window-video.\(id)", qos: .userInitiated)
     encoderCreationQueue = DispatchQueue(label: "com.opensteer.window-video.\(id).create-encoder", qos: .utility)
+    posterQueue = DispatchQueue(label: "com.opensteer.window-video.\(id).poster", qos: .utility)
   }
 
   var ended: Bool { publication.withLock { $0.ended } }
@@ -937,6 +940,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       let sample = CapturedSample(buffer: buffer, pts: pts,
         generation: state.generation, incarnation: incarnation)
       state.samples.replace(sample)
+      state.sampleSequence &+= 1
       state.posterRecord = nil
       state.posterDue = state.visible ? .now() + .seconds(1) : nil
       return sample
@@ -1031,14 +1035,14 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       state.posterScheduled = true
       return due
     }) else { return }
-    queue.asyncAfter(deadline: due) { [weak self] in self?.publishPoster() }
+    posterQueue.asyncAfter(deadline: due) { [weak self] in self?.publishPoster() }
   }
 
   private func publishPoster() {
-    let (sample, pending) = publication.withLock { state -> (CapturedSample?, Data?) in
+    let (sample, pending, sampleSeq) = publication.withLock { state -> (CapturedSample?, Data?, UInt64) in
       state.posterScheduled = false
-      guard let due = state.posterDue, due <= .now() else { return (nil, nil) }
-      return (state.samples.current, state.posterRecord)
+      guard let due = state.posterDue, due <= .now() else { return (nil, nil, 0) }
+      return (state.samples.current, state.posterRecord, state.sampleSequence)
     }
     guard let sample else { schedulePoster(); return }
     guard let output = output.current, !output.closedFlag, checkAvailability(),
@@ -1052,12 +1056,18 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       guard let self, self.checkAvailability() else { return false }
       return self.canDeliver(generation: generation, incarnation: incarnation)
     })
-    publication.withLock {
-      guard $0.open, $0.visible, $0.generation == generation else { return }
-      $0.posterRecord = sent ? nil : record
-      $0.posterDue = sent ? nil : .now() + .milliseconds(50)
+    let reschedule = publication.withLock { state -> Bool in
+      guard state.open, state.visible, state.generation == generation else { return false }
+      guard state.sampleSequence == sampleSeq else {
+        // A newer sample arrived while this poster was encoding: preserve its pending posterDue
+        // so the final resting preview is encoded from the newer picture.
+        return state.posterDue != nil
+      }
+      state.posterRecord = sent ? nil : record
+      state.posterDue = sent ? nil : .now() + .milliseconds(50)
+      return !sent
     }
-    if !sent { schedulePoster() }
+    if reschedule { schedulePoster() }
   }
 
   private func encodePoster(_ sample: CapturedSample) -> Data? {
@@ -1109,10 +1119,12 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
       as? [[CFString: Any]]
     let key = (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) != true
-    var annex = Data()
+    var paramSets: [(UnsafePointer<UInt8>, Int)] = []
+    var paramTotal = 0
     var codec: String?
     var lengthBytes: Int32 = 0
     if key {
+      paramSets.reserveCapacity(2)
       for index in 0...1 {
         var pointer: UnsafePointer<UInt8>?
         var length = 0
@@ -1126,8 +1138,8 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
           fail("encoder-failed")
           return
         }
-        annex.append(contentsOf: [0, 0, 0, 1])
-        annex.append(pointer, count: length)
+        paramSets.append((pointer, length))
+        paramTotal += 4 + length
         if index == 0 && length >= 4 {
           codec = String(format: "avc1.%02X%02X%02X", pointer[1], pointer[2], pointer[3])
         }
@@ -1145,30 +1157,28 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       return
     }
     let count = CMBlockBufferGetDataLength(block)
-    guard count > 0, count <= 4 * 1_024 * 1_024 else {
+    guard count > 0, paramTotal + count <= 4 * 1_024 * 1_024 else {
       fail("encoder-failed")
       return
     }
-    var avcc = Data(count: count)
-    guard
-      avcc.withUnsafeMutableBytes({
-        CMBlockBufferCopyDataBytes(
-          block, atOffset: 0, dataLength: count, destination: $0.baseAddress!)
-      }) == noErr
-    else { return }
-    var offset = 0
-    while offset + 4 <= avcc.count {
-      let length = avcc[offset..<(offset + 4)].reduce(0) { ($0 << 8) | Int($1) }
-      offset += 4
-      guard length > 0, length <= avcc.count - offset else {
-        fail("encoder-failed")
-        return
+    var annex = Data(count: paramTotal + count)
+    let copied = annex.withUnsafeMutableBytes { raw -> OSStatus in
+      guard let base = raw.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
+      var cursor = 0
+      for (pointer, length) in paramSets {
+        base.storeBytes(of: UInt8(0), toByteOffset: cursor, as: UInt8.self)
+        base.storeBytes(of: UInt8(0), toByteOffset: cursor + 1, as: UInt8.self)
+        base.storeBytes(of: UInt8(0), toByteOffset: cursor + 2, as: UInt8.self)
+        base.storeBytes(of: UInt8(1), toByteOffset: cursor + 3, as: UInt8.self)
+        cursor += 4
+        memcpy(base.advanced(by: cursor), pointer, length)
+        cursor += length
       }
-      annex.append(contentsOf: [0, 0, 0, 1])
-      annex.append(avcc[offset..<(offset + length)])
-      offset += length
+      return CMBlockBufferCopyDataBytes(
+        block, atOffset: 0, dataLength: count, destination: base.advanced(by: cursor))
     }
-    guard offset == avcc.count, annex.count <= 4 * 1_024 * 1_024 else {
+    guard copied == noErr else { return }
+    guard Self.convertAvccToAnnexBInPlace(&annex, from: paramTotal) else {
       fail("encoder-failed")
       return
     }
@@ -1215,6 +1225,32 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
       state.lastKeyGeneration = generation
       onState(MacVideoState(streamId: id, state: "live", reason: nil,
         generation: generation, width: header.width, height: header.height))
+    }
+  }
+
+  /// Overwrites 4-byte big-endian AVCC NAL lengths inside `buffer[startOffset...]` with Annex-B
+  /// start codes (`00 00 00 01`) in place. Returns `false` if any NAL length is zero, exceeds the
+  /// remaining bytes, or leaves trailing unconsumed bytes.
+  static func convertAvccToAnnexBInPlace(_ buffer: inout Data, from startOffset: Int = 0) -> Bool {
+    let end = buffer.count
+    guard startOffset >= 0, startOffset < end else { return false }
+    return buffer.withUnsafeMutableBytes { raw in
+      let bytes = raw.bindMemory(to: UInt8.self)
+      var offset = startOffset
+      while offset + 4 <= end {
+        let length =
+          (Int(bytes[offset]) << 24)
+          | (Int(bytes[offset + 1]) << 16)
+          | (Int(bytes[offset + 2]) << 8)
+          | Int(bytes[offset + 3])
+        guard length > 0, length <= end - (offset + 4) else { return false }
+        bytes[offset] = 0
+        bytes[offset + 1] = 0
+        bytes[offset + 2] = 0
+        bytes[offset + 3] = 1
+        offset += 4 + length
+      }
+      return offset == end
     }
   }
 
@@ -1765,8 +1801,9 @@ final class MacWindowVideoRegistry {
       try entry.producer.attach(connection)
       attachments[connection.id] = entry
       let producer = entry.producer
+      let ackDecoder = JSONDecoder()
       connection.receiveMedia { frame in
-        guard let ack = try? JSONDecoder().decode(Ack.self, from: frame), ack.type == "display.ack"
+        guard let ack = try? ackDecoder.decode(Ack.self, from: frame), ack.type == "display.ack"
         else {
           connection.close()
           return

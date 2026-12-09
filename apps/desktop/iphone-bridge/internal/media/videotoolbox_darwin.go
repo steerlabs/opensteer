@@ -16,8 +16,9 @@ void os_pixel_buffer_release(void *);
 int os_decoder_configure(OSVideoDecoder **, int, const uint8_t *, size_t);
 int os_decode_surface(OSVideoDecoder *, const uint8_t *, size_t, void **, int *, int *);
 int os_surface_to_rgba(void *, int, int, uint8_t **);
-int os_encode_surface(OSVideoEncoder **, void *, int, int, int, uint64_t, int, uint8_t **, size_t *, int *);
-int os_encode(OSVideoEncoder **, const uint8_t *, int, int, int, uint64_t, int, uint8_t **, size_t *, int *);
+int os_encoder_low_latency(OSVideoEncoder *);
+int os_encode_surface(OSVideoEncoder **, void *, int, int, int, uint64_t, int, uint8_t **, size_t *, int *, int *);
+int os_encode(OSVideoEncoder **, const uint8_t *, int, int, int, uint64_t, int, uint8_t **, size_t *, int *, int *);
 void os_wipe_free(void *, size_t);
 */
 import "C"
@@ -183,6 +184,10 @@ func (d *vtDecoder) decode(unit accessUnit, codec string) (decodedPicture, error
 	return decodedPicture{surface: newVTSurface(surface), width: int(width), height: int(height)}, nil
 }
 
+func (e *vtEncoder) lowLatency() bool {
+	return e.session != nil && C.os_encoder_low_latency(e.session) != 0
+}
+
 func (e *vtEncoder) close() {
 	C.os_encoder_close(e.session)
 	e.session = nil
@@ -196,6 +201,7 @@ func (e *vtEncoder) encode(picture decodedPicture, width, height, fps int, ptsUs
 	var out *C.uint8_t
 	var size C.size_t
 	var key C.int
+	var dropped C.int
 	var status C.int
 	if surf, ok := picture.surface.(*vtSurface); ok && surf != nil {
 		if surf.retain() == nil {
@@ -207,7 +213,7 @@ func (e *vtEncoder) encode(picture decodedPicture, width, height, fps int, ptsUs
 			return encodedPicture{}, errors.New("released VideoToolbox surface")
 		}
 		status = C.os_encode_surface(&e.session, ptr, C.int(width), C.int(height),
-			C.int(fps), C.uint64_t(ptsUs), boolInt(force), &out, &size, &key)
+			C.int(fps), C.uint64_t(ptsUs), boolInt(force), &out, &size, &key, &dropped)
 		surf.release()
 	} else {
 		scaled := scalePicture(picture, width, height)
@@ -218,7 +224,7 @@ func (e *vtEncoder) encode(picture decodedPicture, width, height, fps int, ptsUs
 			return encodedPicture{}, errors.New("invalid VideoToolbox encoder RGBA input")
 		}
 		status = C.os_encode(&e.session, cBytes(scaled.rgba), C.int(width), C.int(height),
-			C.int(fps), C.uint64_t(ptsUs), boolInt(force), &out, &size, &key)
+			C.int(fps), C.uint64_t(ptsUs), boolInt(force), &out, &size, &key, &dropped)
 		if scaled.width != picture.width || scaled.height != picture.height {
 			clear(scaled.rgba)
 		}
@@ -227,6 +233,9 @@ func (e *vtEncoder) encode(picture decodedPicture, width, height, fps int, ptsUs
 		return encodedPicture{}, fmt.Errorf("VideoToolbox encode: %d", status)
 	}
 	if out == nil {
+		if dropped != 0 {
+			return encodedPicture{dropped: true}, nil
+		}
 		return encodedPicture{}, errors.New("VideoToolbox returned no encoded frame")
 	}
 	defer C.os_wipe_free(unsafe.Pointer(out), size)

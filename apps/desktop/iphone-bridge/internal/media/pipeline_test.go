@@ -123,7 +123,7 @@ type stubEncoder struct{ calls atomic.Int32 }
 func (e *stubEncoder) encode(p decodedPicture, width, height, fps int, pts uint64, key bool) (encodedPicture, error) {
 	e.calls.Add(1)
 	if key {
-		return encodedPicture{testAnnex([]byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, []byte{0x65, p.rgba[0]}), true, "avc1.64002a"}, nil
+		return encodedPicture{annexB: testAnnex([]byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, []byte{0x65, p.rgba[0]}), key: true, codec: "avc1.64002a"}, nil
 	}
 	return encodedPicture{annexB: testAnnex([]byte{0x41, p.rgba[0]})}, nil
 }
@@ -200,7 +200,9 @@ func TestPipelineSocketCreditsAndPrivacy(t *testing.T) {
 		stopped: make(chan []uint32, 4),
 	}
 	events := make(chan DisplayEvent, 12)
-	dec, enc := &stubDecoder{}, &stubEncoder{}
+	dec := &stubDecoder{}
+	// Pad each encoded frame to 256 KiB so 4 unacknowledged frames fill the 1 MiB credit budget.
+	enc := &sizedEncoder{padBytes: maxUnackedBytes / 4}
 	p, err := newPipeline(PipelineConfig{
 		StreamID: testStreamID, DisplayID: 1, MaxFPS: 60, SocketPath: path,
 		OnState: func(e DisplayEvent) { events <- e },
@@ -265,8 +267,9 @@ func TestPipelineSocketCreditsAndPrivacy(t *testing.T) {
 	}
 	writeTestACK(t, view, 0)
 	header, payload := readTestFrame(t, view)
-	if header.Sequence != 4 || header.Key || !bytes.Equal(payload, testAnnex([]byte{0x41, 9})) {
-		t.Fatalf("did not resume with latest delta: %+v %x", header, payload)
+	resumedNals := annexNALs(payload)
+	if header.Sequence != 4 || header.Key || len(resumedNals) == 0 || resumedNals[len(resumedNals)-1][1] != 9 {
+		t.Fatalf("did not resume with latest delta: %+v", header)
 	}
 	for i := uint64(1); i <= 4; i++ {
 		writeTestACK(t, view, i)
@@ -334,6 +337,21 @@ func TestCreditAgeAndBytes(t *testing.T) {
 	if !socket.credit(now.Add(maxUnackedAge)) {
 		t.Fatal("ACK did not release aged credit")
 	}
+	// A non-main-host WAN link needs more than 4 frames in flight at 60 fps while under 1 MiB / 500 ms.
+	for i := range maxUnackedFrames - 1 {
+		if err := socket.reserve(uint64(100+i), 1024, now); err != nil {
+			t.Fatalf("unexpected reserve error at frame %d: %v", i, err)
+		}
+		if !socket.credit(now) {
+			t.Fatalf("starved credit early at %d in-flight frames", i+1)
+		}
+	}
+	if err := socket.reserve(uint64(100+maxUnackedFrames-1), 1024, now); err != nil {
+		t.Fatalf("unexpected reserve error at cap: %v", err)
+	}
+	if socket.credit(now) {
+		t.Fatal("allowed credit past maxUnackedFrames")
+	}
 }
 
 func TestRequestKeyframeGeneratesLocalIDRWithoutInboundPLI(t *testing.T) {
@@ -354,7 +372,9 @@ func TestRequestKeyframeGeneratesLocalIDRWithoutInboundPLI(t *testing.T) {
 		started: make(chan negotiatedSession, 2),
 		stopped: make(chan []uint32, 2),
 	}
-	dec, enc := &stubDecoder{}, &stubEncoder{}
+	dec := &stubDecoder{}
+	// Pad each encoded frame to 256 KiB so 4 unacknowledged frames fill the 1 MiB credit budget.
+	enc := &sizedEncoder{padBytes: maxUnackedBytes / 4}
 	p, err := newPipeline(PipelineConfig{
 		StreamID: testStreamID, DisplayID: 1, MaxFPS: 60, SocketPath: path,
 	}, transport, svc, codecFactory{
@@ -404,13 +424,29 @@ type hookEncoder struct {
 	onEncode func(call int, key bool)
 }
 
+type sizedEncoder struct {
+	stubEncoder
+	padBytes int
+}
+
+func (e *sizedEncoder) encode(p decodedPicture, width, height, fps int, pts uint64, key bool) (encodedPicture, error) {
+	out, err := e.stubEncoder.encode(p, width, height, fps, pts, key)
+	if err != nil || e.padBytes <= len(out.annexB) {
+		return out, err
+	}
+	padded := make([]byte, e.padBytes)
+	copy(padded, out.annexB)
+	out.annexB = padded
+	return out, nil
+}
+
 func (e *hookEncoder) encode(p decodedPicture, width, height, fps int, pts uint64, key bool) (encodedPicture, error) {
 	n := int(e.calls.Add(1))
 	if e.onEncode != nil {
 		e.onEncode(n, key)
 	}
 	if key {
-		return encodedPicture{testAnnex([]byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, []byte{0x65, p.rgba[0]}), true, "avc1.64002a"}, nil
+		return encodedPicture{annexB: testAnnex([]byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, []byte{0x65, p.rgba[0]}), key: true, codec: "avc1.64002a"}, nil
 	}
 	return encodedPicture{annexB: testAnnex([]byte{0x41, p.rgba[0]})}, nil
 }
@@ -911,7 +947,7 @@ func (e *bigFrameEncoder) encode(_ decodedPicture, _, _, _ int, _ uint64, key bo
 	nal[0] = 0x41
 	if key {
 		nal[0] = 0x65
-		return encodedPicture{testAnnex([]byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, nal), true, "avc1.64002a"}, nil
+		return encodedPicture{annexB: testAnnex([]byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, nal), key: true, codec: "avc1.64002a"}, nil
 	}
 	return encodedPicture{annexB: testAnnex(nal)}, nil
 }

@@ -260,6 +260,11 @@ final class MediaWireTests: XCTestCase {
       queue.sync {}
     }
 
+    func released(_ token: MediaSubscriptionToken, _ header: MediaFrameHeader) {
+      token.released(header)
+      queue.sync {}
+    }
+
     var lastRequestId: String {
       for record in sent.reversed() {
         if case .subscribe(_, let body) = record { return body.requestId }
@@ -577,6 +582,114 @@ final class MediaWireTests: XCTestCase {
     XCTAssertEqual(h.acks, [2])
     h.advance(60_000)
     XCTAssertEqual(h.acks, [2])
+  }
+
+  func testSeamlessAuthRotationKeepsLiveChannelUnstaledAndHonorsMidSwapProtectionAndRevocation() throws {
+    let h = LinkHarness()
+    var states: [MediaViewState] = []
+    var frames: [MediaFrameHeader] = []
+    let token = h.subscribe(states: { states.append($0) }, frames: { frames.append($0) })
+    try h.open(stream: 3)
+    try h.state(stream: 3, "live")
+    try h.frame(stream: 3, sequence: 10, key: true)
+    h.decoded(token, frames[0])
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+    let stateCountBefore = states.count
+    let firstRequestId = h.subscribes.last?.requestId
+
+    // Promote onto rotated socket: sends fresh SUBSCRIBE without flashing connecting/stale.
+    h.client.promoteRotatedSubscriptionsLocked(nextAuthHeader: "Bearer rotated-token")
+    XCTAssertEqual(h.subscribes.count, 2)
+    XCTAssertNotEqual(h.subscribes.last?.requestId, firstRequestId)
+    XCTAssertEqual(states.count, stateCountBefore)
+
+    // OPEN + transient starting state + fresh IDR keep the picture live and resume ACKs.
+    try h.open(stream: 9)
+    try h.state(stream: 9, "starting")
+    XCTAssertEqual(states.count, stateCountBefore)
+    try h.frame(stream: 9, sequence: 1, key: true)
+    h.decoded(token, frames[1])
+    XCTAssertEqual(states.count, stateCountBefore)
+    XCTAssertEqual(h.acks.last, 1)
+
+    // Mid-rotation protection still takes effect immediately.
+    h.client.promoteRotatedSubscriptionsLocked(nextAuthHeader: "Bearer rotated-token-2")
+    try h.open(stream: 11)
+    try h.state(stream: 11, "protected", reason: "screen-locked")
+    XCTAssertEqual(states.last, MediaViewState(phase: .protected, reason: "screen-locked", stale: true))
+
+    // Auth rejection during successor handshake fails the live client immediately.
+    try h.state(stream: 11, "live")
+    try h.frame(stream: 11, sequence: 2, key: true)
+    h.decoded(token, frames[2])
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+    h.client.failAuthRotationLocked(failedAuth: "Bearer revoked", code: 1008, authRejected: true)
+    XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "auth-expired", stale: true))
+  }
+
+  func testRotatedChannelFallsBackToStaleAndWatchdogWhenNoFrameArrivesInTime() throws {
+    let h = LinkHarness()
+    var states: [MediaViewState] = []
+    var frames: [MediaFrameHeader] = []
+    let token = h.subscribe(states: { states.append($0) }, frames: { frames.append($0) })
+    try h.open(stream: 3)
+    try h.state(stream: 3, "live")
+    try h.frame(stream: 3, sequence: 1, key: true)
+    h.decoded(token, frames[0])
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+
+    // Promote onto rotated socket; Host sends OPEN + STATE("live") but stalls before any frame.
+    h.client.promoteRotatedSubscriptionsLocked(nextAuthHeader: "Bearer rotated-stalled")
+    try h.open(stream: 7)
+    try h.state(stream: 7, "live")
+    h.advance(999)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+
+    // At 1 s without a frame on the rotated socket, channel flips stale, requests a keyframe,
+    // and arms the normal 6 s no-picture watchdog.
+    h.advance(1)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: true))
+    XCTAssertEqual(h.keyRequests, 1)
+    h.advance(6_000)
+    XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "no-picture", stale: true))
+  }
+
+  func testRotatedChannelKeepsDeadlineUntilFrameDecodesAndRetriesTransientRotationFailures() throws {
+    let h = LinkHarness()
+    var states: [MediaViewState] = []
+    var frames: [MediaFrameHeader] = []
+    var dialedTokens: [String] = []
+    h.client.authRotationOverrideForTesting = { dialedTokens.append($0) }
+    let token = h.subscribe(states: { states.append($0) }, frames: { frames.append($0) })
+    try h.open(stream: 3)
+    try h.state(stream: 3, "live")
+    try h.frame(stream: 3, sequence: 1, key: true)
+    h.decoded(token, frames[0])
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+
+    // Transient successor dial failure keeps live stream up and retries rotation on backoff,
+    // AND re-delivering the same token also retries cleanly.
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    XCTAssertEqual(dialedTokens, ["Bearer fresh-token"])
+    h.client.failAuthRotationLocked(failedAuth: "Bearer fresh-token", code: 1006, authRejected: false)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+    h.advance(1_000)
+    XCTAssertEqual(dialedTokens, ["Bearer fresh-token", "Bearer fresh-token"])
+    h.client.failAuthRotationLocked(failedAuth: "Bearer fresh-token", code: 1006, authRejected: false)
+    h.client.updateAuthHeaderLocked("Bearer fresh-token")
+    XCTAssertEqual(dialedTokens, ["Bearer fresh-token", "Bearer fresh-token", "Bearer fresh-token"])
+
+    // Promote onto rotated socket; a frame arrives and is released undecoded -> deadline stays armed!
+    h.client.promoteRotatedSubscriptionsLocked(nextAuthHeader: "Bearer fresh-token")
+    try h.open(stream: 8)
+    try h.state(stream: 8, "live")
+    try h.frame(stream: 8, sequence: 1, key: true)
+    h.released(token, frames[1])
+    h.advance(1_000)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: true))
+    XCTAssertEqual(h.keyRequests, 1)
+    h.advance(6_000)
+    XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "no-picture", stale: true))
   }
 
 }

@@ -54,8 +54,16 @@ enum MacVideoEncoder {
     if !configuration.lowLatency {
       properties.append((kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: plan.fps * 2)))
     }
-    guard properties.allSatisfy({ VTSessionSetProperty(session, key: $0.0, value: $0.1) == noErr }),
-      VTCompressionSessionPrepareToEncodeFrames(session) == noErr,
+    guard properties.allSatisfy({ VTSessionSetProperty(session, key: $0.0, value: $0.1) == noErr })
+    else {
+      VTCompressionSessionInvalidate(session)
+      return nil
+    }
+    // Best-effort zero internal frame delay; applied outside the required guard so encoders
+    // that do not expose this property keep the preferred low-latency configuration.
+    _ = VTSessionSetProperty(
+      session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
+    guard VTCompressionSessionPrepareToEncodeFrames(session) == noErr,
       usesRequiredHardware(session)
     else {
       VTCompressionSessionInvalidate(session)

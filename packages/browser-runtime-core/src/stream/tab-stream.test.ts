@@ -200,7 +200,7 @@ describe("TabStream", () => {
     expect(closedNotified).toBe(1);
   });
 
-  it("drives Linux CDP JPEG fallback with 40-byte records and ACK-gated backpressure", async () => {
+  it("drives Linux CDP JPEG fallback with 40-byte records, pipelined credit, and ACK-gated backpressure", async () => {
     const sent: Uint8Array[] = [];
     const cdpCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
     let frameHandler: ((p: unknown) => void) | undefined;
@@ -243,15 +243,19 @@ describe("TabStream", () => {
       },
     });
 
+    // At 2 Mbps, ~500 ms byte budget is 128 KiB: small frames pipeline across WAN RTT without stalling.
     stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
     await vi.waitFor(() => {
       expect(stream.state).toBe("live");
     });
     expect(cdpCalls[0]?.method).toBe("Page.startScreencast");
 
-    // Emit CDP frame -> CONFIG + JPEG FRAME emitted, NO screencastFrameAck until Host ACKs!
+    // Frame 1 (64 KiB) fits inside credit -> CONFIG + FRAME emitted and ACKed immediately for pipelining.
+    const halfBudget = Buffer.alloc(64 * 1_024, 0xaa);
+    halfBudget[0] = 0xff;
+    halfBudget[1] = 0xd8;
     frameHandler?.({
-      data: Buffer.from([0xff, 0xd8, 0xaa, 0xff, 0xd9]).toString("base64"),
+      data: halfBudget.toString("base64"),
       sessionId: 77,
       metadata: { deviceWidth: 1024, deviceHeight: 768 },
     });
@@ -266,14 +270,42 @@ describe("TabStream", () => {
     expect(frameRec.type).toBe(MediaRecordType.FRAME);
     if (frameRec.type !== MediaRecordType.FRAME) throw new Error("expected FRAME");
     expect(frameRec.header.codec).toBe(MediaCodec.JPEG);
-    expect(cdpCalls.some((c) => c.method === "Page.screencastFrameAck")).toBe(false);
+    expect(cdpCalls).toContainEqual({
+      method: "Page.screencastFrameAck",
+      params: { sessionId: 77 },
+    });
 
-    // Host sends ACK for the frame's wire epoch -> unlocks CDP Page.screencastFrameAck(77)
-    controlHandler?.(encodeAckRecord(9, frameRec.header.epoch, 1));
+    // Frame 2 (another 64 KiB) exhausts the 128 KiB in-flight byte budget -> backpressure holds ACK(78)!
+    frameHandler?.({
+      data: halfBudget.toString("base64"),
+      sessionId: 78,
+      metadata: { deviceWidth: 1024, deviceHeight: 768 },
+    });
+    // Frame 3 arriving while congested (Chromium allows >1 in-flight screencast frame) must hold
+    // BOTH 78 and 79 rather than releasing 78 without credit!
+    frameHandler?.({
+      data: halfBudget.toString("base64"),
+      sessionId: 79,
+      metadata: { deviceWidth: 1024, deviceHeight: 768 },
+    });
+    expect(
+      cdpCalls.some(
+        (c) =>
+          c.method === "Page.screencastFrameAck" &&
+          (c.params?.sessionId === 78 || c.params?.sessionId === 79),
+      ),
+    ).toBe(false);
+
+    // Host ACK through frame 2 drops in-flight bytes back under budget -> unlocks held 78 & 79.
+    controlHandler?.(encodeAckRecord(9, frameRec.header.epoch, 2));
     await vi.waitFor(() => {
       expect(cdpCalls).toContainEqual({
         method: "Page.screencastFrameAck",
-        params: { sessionId: 77 },
+        params: { sessionId: 78 },
+      });
+      expect(cdpCalls).toContainEqual({
+        method: "Page.screencastFrameAck",
+        params: { sessionId: 79 },
       });
     });
 

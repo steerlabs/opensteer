@@ -14,6 +14,8 @@ public final class IPCConnection: @unchecked Sendable {
   private let writeQueue: DispatchQueue
   private let lock = NSLock()
   private var readSource: DispatchSourceRead?
+  /// Owned exclusively by `readQueue`.
+  private var readBuffer = [UInt8](repeating: 0, count: 64 * 1_024)
   private var decoder = FrameDecoder()
   private var isClosed = false
   /// Only ever read or written on `writeQueue`, which is what makes it safe
@@ -66,6 +68,12 @@ public final class IPCConnection: @unchecked Sendable {
     setsockopt(
       fileDescriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe,
       socklen_t(MemoryLayout<Int32>.size))
+    // macOS defaults AF_UNIX send buffers to 8 KiB, splitting keyframes into 20+ blocking writes.
+    // 256 KiB absorbs typical frames in a single write while staying small relative to credit.
+    var sendBufferSize: Int32 = 256 * 1_024
+    _ = setsockopt(
+      fileDescriptor, SOL_SOCKET, SO_SNDBUF, &sendBufferSize,
+      socklen_t(MemoryLayout<Int32>.size))
     self.onFrame = onFrame
     self.onClose = onClose
     readQueue = DispatchQueue(label: "com.opensteer.computer-use.connection.\(id).read")
@@ -100,8 +108,7 @@ public final class IPCConnection: @unchecked Sendable {
   }
 
   private func readAvailable() {
-    var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
-    let count = buffer.withUnsafeMutableBytes { raw in
+    let count = readBuffer.withUnsafeMutableBytes { raw in
       Darwin.read(fileDescriptor, raw.baseAddress, raw.count)
     }
     if count <= 0 {
@@ -109,7 +116,7 @@ public final class IPCConnection: @unchecked Sendable {
       close()
       return
     }
-    decoder.append(Data(buffer[0..<count]))
+    decoder.append(Data(readBuffer[0..<count]))
     while true {
       do {
         guard let frame = try decoder.next() else { return }

@@ -645,3 +645,172 @@ it("S1: enforces a live stopped predicate for agent attaches and CDP frames whil
     relay.detach();
   }
 });
+
+it("does not block client messages behind slow browser.health.request or pooled browser.close", async () => {
+  const bridge = new LocalBrowserRuntimeBridge({
+    bridgeToken: "x".repeat(64),
+    runtimeId: "runtime_test",
+    url: new URL("http://127.0.0.1:4312"),
+  });
+  Object.defineProperty(bridge, "pooled", { value: true });
+  vi.spyOn(bridge, "capabilities").mockResolvedValue({
+    wireVersion: 2,
+    localProfileStorage: storage,
+  });
+  vi.spyOn(bridge, "localProfileInventory").mockResolvedValue({ storage, profiles: [] });
+  vi.spyOn(bridge, "attach").mockResolvedValue({ type: "browser.attached" });
+  const sendBridge = vi.spyOn(bridge, "send").mockResolvedValue(undefined);
+
+  let resolveHealth!: (v: Awaited<ReturnType<typeof bridge.health>>) => void;
+  const healthPromise = new Promise<Awaited<ReturnType<typeof bridge.health>>>((r) => {
+    resolveHealth = r;
+  });
+  vi.spyOn(bridge, "health").mockReturnValue(healthPromise);
+
+  let resolveClose!: (code: number) => void;
+  const closePromise = new Promise<number>((r) => {
+    resolveClose = r;
+  });
+  const closeWithReceipt = vi.spyOn(bridge, "closeWithReceipt").mockReturnValue(closePromise);
+
+  const relay = new BrowserModuleRelay(bridge);
+  const messages: Record<string, unknown>[] = [];
+  const fence = RunnerAuxiliaryFrameFenceSchema.parse({
+    auxiliaryStreamId: `rax_${randomUUID()}`,
+    bootId: `rbt_${randomUUID()}`,
+    connectionId: `rcn_${randomUUID()}`,
+    connectionGeneration: 1,
+    connectionLeaseId: `rls_${randomUUID()}`,
+    module: "browser",
+    runnerId: binding.runnerId,
+  });
+  const keys = generateKeyPairSync("ed25519");
+  const lease = BrowserCapabilityLeaseSchema.parse({
+    capabilityGeneration: 1,
+    capabilityLeaseId: `bcl_${randomUUID()}`,
+    runtimeId: "runtime_test",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const capability = {
+    capabilityGeneration: lease.capabilityGeneration,
+    capabilityLeaseId: lease.capabilityLeaseId,
+    runtimeId: lease.runtimeId,
+  };
+  const send = (message: Record<string, unknown>) =>
+    relay.handleFrame(
+      Buffer.from(JSON.stringify({ ...fence, requestId: `req:${randomUUID()}`, ...message })),
+      false,
+    );
+  const ticket = `h.${Buffer.from(JSON.stringify({ actor: "person" })).toString("base64url")}.s`;
+  try {
+    await relay.attach({
+      browserWireVersion: 2,
+      fence,
+      browserAttachPublicKeys: [
+        {
+          keyId: "test",
+          publicKeyPem: keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+        },
+      ],
+      send: async (frame) => {
+        messages.push(createBrowserRelayToHostMessageSchema().parse(JSON.parse(String(frame))));
+      },
+    });
+    await send({ type: "capability.grant", lease });
+    const chanA = BrowserChannelIdSchema.parse(`bch_${randomUUID()}`);
+    const chanB = BrowserChannelIdSchema.parse(`bch_${randomUUID()}`);
+    await send({ type: "browser.attach", capability, channelId: chanA, attachTicket: ticket });
+    await send({ type: "browser.attach", capability, channelId: chanB, attachTicket: ticket });
+    await vi.waitFor(() =>
+      expect(messages.filter((m) => m.type === "browser.attached")).toHaveLength(2),
+    );
+
+    // Start a stalled health check and a stalled pooled close on chanA.
+    await send({ type: "browser.health.request" });
+    await send({ type: "browser.close", capability, channelId: chanA });
+    expect(closeWithReceipt).toHaveBeenCalledTimes(1);
+
+    // A client message arriving mid-close for chanA is dropped cleanly because chanA was
+    // removed synchronously before awaiting closeWithReceipt.
+    await relay.handleFrame(
+      Buffer.from(
+        JSON.stringify({
+          ...fence,
+          type: "browser.client-message",
+          capability,
+          channelId: chanA,
+          message: {
+            type: "input.key",
+            surfaceId: "tab_1",
+            action: "down",
+            key: "a",
+            code: "KeyA",
+            modifiers: [],
+          },
+        }),
+      ),
+      false,
+    );
+    expect(sendBridge).not.toHaveBeenCalled();
+
+    // Interactive input on chanB proceeds immediately while both health and chanA close are pending.
+    await relay.handleFrame(
+      Buffer.from(
+        JSON.stringify({
+          ...fence,
+          type: "browser.client-message",
+          capability,
+          channelId: chanB,
+          message: {
+            type: "input.key",
+            surfaceId: "tab_1",
+            action: "down",
+            key: "b",
+            code: "KeyB",
+            modifiers: [],
+          },
+        }),
+      ),
+      false,
+    );
+    expect(sendBridge).toHaveBeenCalledTimes(1);
+    expect(sendBridge).toHaveBeenCalledWith(chanB, expect.objectContaining({ key: "b" }));
+
+    resolveHealth({
+      state: "ready",
+      runtimeId: "runtime_test",
+      sessionId: null,
+      detail: null,
+      checkedAt: new Date().toISOString(),
+    });
+    resolveClose(1000);
+    await vi.waitFor(() => {
+      expect(messages.some((m) => m.type === "browser.health")).toBe(true);
+      expect(messages.some((m) => m.type === "browser.closed" && m.channelId === chanA)).toBe(true);
+    });
+
+    // A slow health probe that resolves after detach must not emit a stale-fenced reply.
+    let resolveStaleHealth!: (v: Awaited<ReturnType<typeof bridge.health>>) => void;
+    vi.spyOn(bridge, "health").mockReturnValue(
+      new Promise((r) => {
+        resolveStaleHealth = r;
+      }),
+    );
+    const countBefore = messages.length;
+    await send({ type: "browser.health.request" });
+    relay.detach();
+    resolveStaleHealth({
+      state: "ready",
+      runtimeId: "runtime_test",
+      sessionId: null,
+      detail: null,
+      checkedAt: new Date().toISOString(),
+    });
+    // Flush microtasks so the detached health continuation runs to completion.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(messages).toHaveLength(countBefore);
+  } finally {
+    relay.detach();
+  }
+});
