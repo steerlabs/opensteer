@@ -557,6 +557,7 @@ export interface HostRuntimeOptions {
     scope: import("@opensteer/protocol/personal-sync").PersonalScope,
   ) => Promise<void>;
   readonly onPersonalReaction?: (reaction: PersonalCommitReaction) => void;
+  readonly onPersonalCommit?: () => void;
   readonly executionClock?: import("@opensteer/shared/clock").Clock;
   /** The release interface builds are judged by; tests change it to start an update. */
   readonly uiRelease?: import("../ui/ui-updates.js").UiRelease;
@@ -877,6 +878,7 @@ export async function createHostRuntime(
         ) {
           void deviceAskReconciler?.pruneSettledPushedAsks().catch(reportMutationFailure);
         }
+        options.onPersonalCommit?.();
       },
       suspend: (scopes) => realtime.suspendAuthority(scopes),
       react: (reaction) => {

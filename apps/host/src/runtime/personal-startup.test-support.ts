@@ -209,6 +209,9 @@ export async function startPersonalRuntime(input: {
         for (const listener of events) listener();
         for (const notify of changes) notify();
       },
+      onPersonalCommit: () => {
+        for (const notify of changes) notify();
+      },
     });
     if (runtime.kind !== "personal")
       throw new Error("Personal fixture constructed another kind of Host");
@@ -530,6 +533,7 @@ export async function startPersonalRuntime(input: {
       try {
         for (;;) {
           signal.throwIfAborted();
+          wake = Promise.withResolvers<void>();
           const changed = wake.promise;
           const result = await read();
           if (result !== undefined) return result;
@@ -537,7 +541,6 @@ export async function startPersonalRuntime(input: {
             signal,
             timeoutError: () => new Error(label),
           });
-          wake = Promise.withResolvers<void>();
         }
       } finally {
         changes.delete(listener);
@@ -661,6 +664,10 @@ export async function startPersonalRuntime(input: {
           await delay(outage.downForMs, undefined, { signal: lifetime.signal });
         lifetime.signal.throwIfAborted();
         await startHost();
+        // A quick Host restart without a simulated outage falls inside the Runner's
+        // `servedMs < reconnectCeiling` window; wake it once the new Host is listening
+        // so it reconnects immediately instead of sleeping through exponential backoff.
+        if (!outage) connection?.wake();
         await withTimeout(catalogs.promise, 15000, {
           timeoutError: () => new Error("Runner did not reattach after Host restart"),
         });

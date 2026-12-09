@@ -21,22 +21,35 @@ export const stockAsset = "assets/stock-12345678.js";
 export const oldAsset = "assets/old-12345678.js";
 export const stockExtension = "stock extension";
 
-/** A Home with a stock web release, its Runner and a fake engine, signed in as its owner. */
-export async function withHome(
-  run: (host: PersonalRuntime, home: string) => Promise<void>,
-  options: {
-    readonly stockDist?: string | undefined;
-    /** Read at each Host start: a test changes the release, then restarts the Host. */
-    readonly uiRelease?: UiRelease;
-    readonly engineArguments?: readonly string[];
-  } = {},
-) {
+export interface UiHomeOptions {
+  readonly stockDist?: string | undefined;
+  /** Read at each Host start: a test changes the release, then restarts the Host. */
+  readonly uiRelease?: UiRelease;
+  readonly engineArguments?: readonly string[];
+}
+
+export interface StartedUiHome {
+  readonly host: PersonalRuntime;
+  readonly home: string;
+  close(): Promise<void>;
+}
+
+/** Starts a Home with a stock web release, its Runner and a fake engine, signed in as its owner. */
+export async function startHome(options: UiHomeOptions = {}): Promise<StartedUiHome> {
   const { stockDist, uiRelease, engineArguments } = options;
   const database = await cloneTestDatabase("host");
   const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-ui-test-")));
   const home = join(directory, "agent-home");
   const stock = join(directory, "stock");
   let runtime: PersonalRuntime | undefined;
+  const close = async () => {
+    try {
+      await runtime?.close();
+    } finally {
+      await database.drop();
+      await rm(directory, { force: true, recursive: true });
+    }
+  };
   try {
     if (stockDist) {
       await cp(stockDist, stock, { recursive: true });
@@ -72,14 +85,23 @@ export async function withHome(
       return { runtime, close: () => runtime.close() };
     });
     runtime = owned.runtime;
-    await run(runtime, home);
+    return { host: runtime, home, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+/** A Home with a stock web release, its Runner and a fake engine, signed in as its owner. */
+export async function withHome(
+  run: (host: PersonalRuntime, home: string) => Promise<void>,
+  options: UiHomeOptions = {},
+) {
+  const started = await startHome(options);
+  try {
+    await run(started.host, started.home);
   } finally {
-    try {
-      await runtime?.close();
-    } finally {
-      await database.drop();
-      await rm(directory, { force: true, recursive: true });
-    }
+    await started.close();
   }
 }
 
