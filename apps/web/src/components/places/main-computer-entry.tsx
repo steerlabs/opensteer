@@ -1,10 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
-import {
-  mainComputerRestoreConsequence,
-  mainComputerWords,
-  moveHereProblemLine,
-} from "@opensteer/client/computers";
+import { mainComputerWords, moveHereProblemLine } from "@opensteer/client/computers";
 import type {
   DeploymentAccessSnapshot,
   DesktopMainComputerStanding,
@@ -36,7 +32,7 @@ export type EntryGate =
       /** This Mac has its own Opensteer without an account, which this replaces. */
       readonly replacing: boolean;
     }
-  /** Opensteer is moving onto this Mac: a Change aimed here, or a Restore. */
+  /** Opensteer is moving onto this Mac: a Change aimed here. */
   | { readonly kind: "moving" }
   /** Signed in, and the account's list isn't read yet: nothing to choose from yet. */
   | { readonly kind: "checking" };
@@ -51,12 +47,12 @@ export function entryGate(snapshot: DeploymentAccessSnapshot): EntryGate | null 
     // A move onto this Mac stands in front of everything, whatever was open before it began.
     if (main.move) return { kind: "moving" };
     if (main.here === "other-account") return { kind: "other-account" };
-    if (main.here === "unlinked" && (main.elsewhere || main.restore))
+    if (main.here === "unlinked" && (main.elsewhere || main.startNew))
       return { kind: "add-this-mac", replacing: true };
     if (snapshot.selectedDeploymentId !== null) return null;
     // Already one of its devices (its main computer until Opensteer moved away): never asked again.
-    if (main.here === "none" && main.joined === true && !main.restore) return null;
-    if (main.here === "none" && (main.elsewhere || main.restore))
+    if (main.here === "none" && main.joined === true && !main.startNew) return null;
+    if (main.here === "none" && (main.elsewhere || main.startNew))
       return { kind: "add-this-mac", replacing: false };
     if (
       main.here === "none" &&
@@ -245,10 +241,10 @@ export function AddThisMacScreen({
 }) {
   const { bridge, snapshot } = places;
   const main = snapshot.mainComputer as DesktopMainComputerStanding;
-  const restore = main.restore ?? null;
+  const startNew = main.startNew ?? null;
   const elsewhere = main.elsewhere ?? {
-    deploymentId: restore?.deploymentId ?? null,
-    name: restore?.computerName ?? "Opensteer",
+    deploymentId: startNew?.deploymentId ?? null,
+    name: startNew?.computerName ?? "Opensteer",
   };
   const account = snapshot.account;
   const wish = addThisMacWish(account);
@@ -389,7 +385,7 @@ export function AddThisMacScreen({
       >
         {pending ? "Adding…" : "Add this Mac"}
       </button>
-      {restore ? <RestoreHere bridge={bridge} offer={restore} /> : null}
+      {startNew ? <StartNewHere bridge={bridge} offer={startNew} /> : null}
       {useAnotherAccount}
     </OnboardingCard>
   );
@@ -398,7 +394,7 @@ export function AddThisMacScreen({
 /**
  * A different account signed in on a Mac that has someone's Opensteer. Two ways on: erase that
  * Opensteer from this Mac (Start fresh, confirmed first), or sign in as the account it belongs
- * to. Whether its own account backed it up isn't known here, so the screen promises nothing.
+ * to. Only its owner can export a copy of it first, so erasing says so.
  */
 export function OtherAccountScreen({ places }: { readonly places: DesktopPlaces }) {
   const { bridge, snapshot } = places;
@@ -535,8 +531,8 @@ function EraseDialog({
     >
       <p>
         Its tasks, files and settings leave Opensteer on this Mac for good. Opensteer moves them
-        into a folder on this Mac and never opens them again. Only a backup in its own account can
-        bring them back.
+        into a folder on this Mac and never opens them again. To keep a copy, sign in as its owner
+        and download it with Export first.
       </p>
       {plan ? (
         <details className="start-fresh__moves">
@@ -561,88 +557,104 @@ const timeOfDay = (iso: string) =>
 const dayOf = (iso: string) =>
   new Date(iso).toLocaleDateString([], { month: "long", day: "numeric" });
 
-/** "3 hours ago", "yesterday": how long ago, in the words a person says it. */
-export function howLongAgo(iso: string, now = Date.now()): string {
-  const seconds = Math.round((new Date(iso).getTime() - now) / 1000);
-  const words = new Intl.RelativeTimeFormat([], { numeric: "auto" });
-  const steps: readonly [Intl.RelativeTimeFormatUnit, number][] = [
-    ["second", 60],
-    ["minute", 60],
-    ["hour", 24],
-    ["day", 30],
-    ["month", 12],
-  ];
-  let value = seconds;
-  for (const [unit, size] of steps) {
-    if (Math.abs(value) < size) return words.format(unit === "second" ? 0 : value, unit);
-    value = Math.round(value / size);
-  }
-  return words.format(value, "year");
-}
-
 /**
- * The account's main computer stopped answering long enough ago that Opensteer can be restored
- * here from its newest backup. Restoring asks for Touch ID, then goes on by itself; with no
- * backup there is nothing to restore, and the one way on is a new Opensteer on this Mac.
+ * The account's main computer hasn't renewed its lease in time, which an hour asleep or off is
+ * enough for. Waking it is the way back, so that is what the card says; starting a new, empty
+ * Opensteer here deletes the account's Opensteer for good, so it sits behind a quiet button and is
+ * confirmed first. The Account still answers `lease-active` when that computer was heard from
+ * after all, and then says when to ask again.
  */
-function RestoreHere({
+function StartNewHere({
   bridge,
   offer,
 }: {
   readonly bridge: DesktopPlaces["bridge"];
-  readonly offer: NonNullable<DesktopMainComputerStanding["restore"]>;
+  readonly offer: NonNullable<DesktopMainComputerStanding["startNew"]>;
 }) {
-  const { error, pending, run, setError } = useRun();
-  const deploymentId = offer.deploymentId;
-  const question = `${offer.computerName} was last seen ${dayOf(offer.lastSeenAt)}.`;
-  if (!offer.lastBackupAt) {
-    return (
-      <div className="place-card place-card--attention">
-        <p className="place-card__title">{question}</p>
-        <p className="place-card__body">
-          There’s no backup of its Opensteer, so it can’t be restored here. You can start a new,
-          empty Opensteer on this Mac instead.
-        </p>
-        <ErrorNotice message={error} />
-        <button
-          className="btn btn--small"
-          disabled={pending || !bridge.startNewHere}
-          onClick={() =>
-            run(async () => {
-              const result = await bridge.startNewHere!({ deploymentId });
-              if (result.outcome === "lease-active")
-                setError(`You can start new at ${timeOfDay(result.leaseEndsAt)}.`);
-            })
-          }
-          type="button"
-        >
-          Start new on this Mac
-        </button>
-      </div>
-    );
-  }
+  const [confirming, setConfirming] = useState(false);
+  const cloud = offer.computerKind === "cloud-computer";
   return (
-    <div className="place-card place-card--attention">
-      <p className="place-card__title">{question} Restore Opensteer here?</p>
-      <p className="place-card__body">
-        Work done after its last backup, {howLongAgo(offer.lastBackupAt)}, is lost.
-      </p>
-      <p className="place-card__body">
-        {mainComputerRestoreConsequence({
-          from: offer.computerName,
-          fromCloudComputer: offer.computerKind === "cloud-computer",
-        })}
-      </p>
-      <ErrorNotice message={error} />
+    <>
+      <div className="place-card place-card--attention">
+        <p className="place-card__title">
+          {offer.computerName} was last seen {dayOf(offer.lastSeenAt)}.
+        </p>
+        <p className="place-card__body">
+          {cloud
+            ? "If it’s only suspended or restarting, everything comes back once it runs again."
+            : `If it’s only asleep or off, open Opensteer on ${offer.computerName} and everything comes back.`}
+        </p>
+      </div>
       <button
-        className="btn btn--small"
-        disabled={pending || !bridge.restoreHere}
-        onClick={() => run(() => bridge.restoreHere!({ deploymentId }))}
+        className="btn btn--ghost onboarding__back onboarding__danger"
+        disabled={!bridge.startNewHere}
+        onClick={() => setConfirming(true)}
         type="button"
       >
-        Restore here
+        Start new on this Mac…
       </button>
-    </div>
+      {confirming ? (
+        <StartNewDialog bridge={bridge} offer={offer} onClose={() => setConfirming(false)} />
+      ) : null}
+    </>
+  );
+}
+
+function StartNewDialog({
+  bridge,
+  offer,
+  onClose,
+}: {
+  readonly bridge: DesktopPlaces["bridge"];
+  readonly offer: NonNullable<DesktopMainComputerStanding["startNew"]>;
+  readonly onClose: () => void;
+}) {
+  const titleId = useId();
+  const { error, pending, run, setError } = useRun();
+  const cloud = offer.computerKind === "cloud-computer";
+  const name = cloud ? "your Cloud Computer" : offer.computerName;
+  return (
+    <Dialog
+      footer={
+        <>
+          <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
+            Cancel
+          </button>
+          <button
+            className="btn btn--danger"
+            disabled={pending || !bridge.startNewHere}
+            onClick={() =>
+              run(async () => {
+                const result = await bridge.startNewHere!({ deploymentId: offer.deploymentId });
+                if (result.outcome === "lease-active")
+                  setError(`You can start new at ${timeOfDay(result.leaseEndsAt)}.`);
+              })
+            }
+            type="button"
+          >
+            {pending ? "Starting…" : "Start new"}
+          </button>
+        </>
+      }
+      labelledBy={titleId}
+      onClose={pending ? () => undefined : onClose}
+      title={<span id={titleId}>Start a new, empty Opensteer on this Mac?</span>}
+    >
+      <p>
+        The Opensteer on {name} is deleted from your account. Its tasks, automations and files don’t
+        come to this Mac, and it can’t be opened with this account again.
+      </p>
+      <p>
+        {cloud
+          ? "The Cloud Computer itself isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings."
+          : `They stay on ${name}’s disk, but Opensteer won’t show them anymore.`}
+      </p>
+      <p>
+        To keep a copy, open Opensteer on {name} and download it with Export first, if you still
+        can.
+      </p>
+      <ErrorNotice message={error} />
+    </Dialog>
   );
 }
 
@@ -661,49 +673,6 @@ export function MovingHereScreen({ places }: { readonly places: DesktopPlaces })
   const move = snapshot.mainComputer?.move;
   const { error, pending, run } = useRun();
   if (!move) return <CheckingAccount />;
-
-  if (move.step === "waiting") {
-    // The lease ended, and the Account wants a recent sign-in before it restores: the restore
-    // goes on by itself right after one.
-    const signIn = move.problem === "sign-in";
-    return (
-      <OnboardingCard
-        bare
-        description={
-          signIn ? undefined : "This continues by itself then, while this window is open."
-        }
-        live
-        title={
-          move.until && !signIn
-            ? `You can restore at ${timeOfDay(move.until)}`
-            : "Restore Opensteer here"
-        }
-      >
-        {signIn ? (
-          <div className="place-card place-card--attention" role="status">
-            <p className="place-card__title">{mainComputerWords("moveHere.signIn")}</p>
-            <button
-              className="btn btn--small"
-              disabled={pending}
-              onClick={() => run(() => bridge.reauthorize())}
-              type="button"
-            >
-              Sign in again
-            </button>
-          </div>
-        ) : null}
-        <ErrorNotice message={error} />
-        <button
-          className="btn btn--ghost onboarding__back"
-          disabled={pending || !bridge.cancelRestoreWait}
-          onClick={() => run(() => bridge.cancelRestoreWait!())}
-          type="button"
-        >
-          Cancel
-        </button>
-      </OnboardingCard>
-    );
-  }
 
   const current = moveSteps.findIndex(({ step }) => step === move.step);
   return (
@@ -786,14 +755,12 @@ export function mainComputerNoticeWords(
       return mainComputerWords("moved.title", {
         target: notice.computerName ?? mainComputerWords("target.unknown"),
       });
+    // The `restore-*` kinds come only from an older app; nothing moved onto this Mac.
     case "move-stopped":
-      return mainComputerWords("notice.moveStopped");
     case "restore-stopped":
-      return mainComputerWords("notice.restoreStopped");
     case "restore-failed":
-      return mainComputerWords("notice.restoreFailed");
     case "restore-blocked":
-      return mainComputerWords("notice.restoreBlocked");
+      return mainComputerWords("notice.moveStopped");
     case "start-new-later":
       return notice.until
         ? `You can start new on this Mac at ${timeOfDay(notice.until)}.`

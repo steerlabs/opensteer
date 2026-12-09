@@ -69,7 +69,8 @@ export interface CloudComputerDetail {
   readonly region: string | null;
   readonly browserAddress: string | null;
   readonly renews: string | null;
-  readonly lastBackup: string | null;
+  /** When its billing lapsed: the day it is deleted, with all on it, unless billing recovers. */
+  readonly lapse: string | null;
   /** The Account's setup steps while preparing; null when it reports none. */
   readonly steps: readonly CloudComputerStepView[] | null;
   readonly canSuspend: boolean;
@@ -159,10 +160,8 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
     region: view.region?.label ?? null,
     browserAddress: view.egressAddress ?? null,
     renews: view.renewsAt ? cloudWords("cloud.renews", { date: day(view.renewsAt, locale) }) : null,
-    lastBackup: view.lastBackupAt
-      ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(
-          new Date(view.lastBackupAt),
-        )
+    lapse: view.lapseDeletesAt
+      ? cloudWords("cloud.lapse.deletes", { date: day(view.lapseDeletesAt, locale) })
       : null,
     steps:
       view.status === "preparing" && view.steps && view.steps.length > 0

@@ -3293,7 +3293,7 @@ describe("the main computer", () => {
   it("holds a move onto this Mac for the whole of Sign out, as it holds the main computer", async () => {
     const order: string[] = [];
     const moves: NonNullable<DeploymentAccessPorts["moves"]> = {
-      restoreOffer: () => null,
+      startNewOffer: () => null,
       move: () => null,
       notice: () => null,
       subscribe: () => () => undefined,
@@ -3415,18 +3415,18 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
-  it("offers Restore only to a Mac that isn't the main computer, and not while Opensteer moves here", async () => {
+  it("offers Start new only to a Mac that isn't the main computer, and not while Opensteer moves here", async () => {
     const cloud = deployment({ name: "Cloud Computer", source: "account" });
     const listeners = new Set<() => void>();
     let move: ReturnType<NonNullable<DeploymentAccessPorts["moves"]>["move"]> = null;
     const offer = {
       deploymentId: cloud.id,
       computerName: "Studio Mac",
+      computerKind: "mac" as const,
       lastSeenAt: "2026-12-01T09:00:00.000Z",
-      lastBackupAt: "2026-12-01T08:30:00.000Z",
     };
     const moves: NonNullable<DeploymentAccessPorts["moves"]> = {
-      restoreOffer: () => offer,
+      startNewOffer: () => offer,
       move: () => move,
       notice: () => ({ kind: "moved-away", computerName: "Studio Mac" }),
       subscribe: (listener) => {
@@ -3438,33 +3438,33 @@ describe("the main computer", () => {
     await mac.start();
     expect(mac.service.snapshot().mainComputer).toMatchObject({
       here: "unlinked",
-      restore: offer,
+      startNew: offer,
       move: null,
       notice: { kind: "moved-away", computerName: "Studio Mac" },
     });
 
-    move = { kind: "restore", step: "fetching", until: null, problem: null };
+    move = { kind: "change", step: "fetching", until: null, problem: null };
     for (const listener of listeners) listener();
-    expect(mac.service.snapshot().mainComputer).toMatchObject({ restore: null, move });
+    expect(mac.service.snapshot().mainComputer).toMatchObject({ startNew: null, move });
+    expect(mac.service.snapshot().mainComputer?.restore).toBeUndefined();
     mac.service.dispose();
 
     const main = mainComputer({ moves: { ...moves, move: () => null } });
     await main.start();
-    expect(main.service.snapshot().mainComputer).toMatchObject({ here: "main", restore: null });
+    expect(main.service.snapshot().mainComputer).toMatchObject({ here: "main", startNew: null });
     main.service.dispose();
   });
 
   it("sets up a new Opensteer after Start new exactly as on a first Mac, leaving the old one's things", async () => {
     const cloud = deployment({ name: "Cloud Computer", source: "account" });
     const listeners = new Set<() => void>();
-    let offer: ReturnType<NonNullable<DeploymentAccessPorts["moves"]>["restoreOffer"]> = {
+    let offer: ReturnType<NonNullable<DeploymentAccessPorts["moves"]>["startNewOffer"]> = {
       deploymentId: cloud.id,
       computerName: "Studio Mac",
       lastSeenAt: "2026-12-01T09:00:00.000Z",
-      lastBackupAt: null,
     };
     const moves: NonNullable<DeploymentAccessPorts["moves"]> = {
-      restoreOffer: () => offer,
+      startNewOffer: () => offer,
       move: () => null,
       notice: () => null,
       subscribe: (listener) => {
@@ -3481,7 +3481,7 @@ describe("the main computer", () => {
       here: "none",
       elsewhere: { deploymentId: cloud.id },
       joined: true,
-      restore: offer,
+      startNew: offer,
     });
 
     // Start new: the account forgets the old Opensteer, and its list says so.
@@ -3490,7 +3490,7 @@ describe("the main computer", () => {
     for (const listener of listeners) listener();
     await settle();
     const after = mac.service.snapshot();
-    expect(after.mainComputer).toMatchObject({ here: "none", elsewhere: null, restore: null });
+    expect(after.mainComputer).toMatchObject({ here: "none", elsewhere: null, startNew: null });
     expect(after.mainComputer?.joined).toBeUndefined();
     expect(after.personalSetup).toMatchObject({
       canStart: true,

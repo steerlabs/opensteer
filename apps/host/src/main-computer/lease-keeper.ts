@@ -87,7 +87,7 @@ export interface LeaseKeeperOptions {
  *
  * The Account issues the lease generation: a start's first renewal asks for a new one, and this
  * process sends it with every renewal and with the release. An authenticated refusal that says
- * work must not go on (signed out, a restore open, another epoch, a generation no longer current)
+ * work must not go on (signed out, another epoch, a generation no longer current)
  * clears the lease at once. A generation no longer current means a newer start of this same
  * Opensteer (a copy of this computer's disk) took the lease: this process never asks for a new one,
  * so the two copies never take it from each other; it waits until it is started again, which takes
@@ -101,7 +101,6 @@ export interface LeaseKeeperOptions {
 /** Authenticated refusals of a renewal that mean this Host may not work now. */
 const leaseEndingRefusals: ReadonlySet<MainComputerRefusalReason> = new Set([
   "main-computer-signed-out",
-  "main-computer-restore-open",
   "main-computer-epoch-moved",
   "main-computer-lease-ended",
 ]);
@@ -307,7 +306,7 @@ export class MainComputerLeaseKeeper {
   }
 
   /**
-   * Completes an adopted move/restore at the Account before this Host may start any work, and
+   * Completes an adopted move at the Account before this Host may start any work, and
    * stores the credential it answers. Retrying is safe whenever the answer is unknown or refused
    * for a reason that may pass; only the Account's authenticated answer that another Host is
    * pinned (the move completed elsewhere or was cancelled) marks this Home `moved` for good.

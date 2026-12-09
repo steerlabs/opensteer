@@ -49,7 +49,7 @@ export async function deploymentTakeover(
  * Whether this Deployment keeps a lease with the Account at all, by the kind of main computer
  * recorded for it: a Cloud Computer's from its claim or a move onto it, a Mac's from its Host's
  * first lease renewal. A Home on the owner's own server never records one, so the Account never
- * restores, abandons or moves it as a lost main computer.
+ * abandons or moves it as a lost main computer.
  */
 export function keepsLease(deployment: {
   readonly mainComputerKind: "mac" | "cloud-computer" | null;
@@ -97,7 +97,7 @@ export type LeaseTransferLookup = (
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   deploymentId: DeploymentId,
   epoch: number,
-) => Promise<{ readonly view: TransferView | null; readonly restoreOpen: boolean }>;
+) => Promise<TransferView | null>;
 
 export class MainComputerLeaseStore {
   readonly #database: Kysely<ControlPlaneDatabaseSchema>;
@@ -113,7 +113,7 @@ export class MainComputerLeaseStore {
   ) {
     this.#database = database;
     this.#now = options.now ?? (() => new Date());
-    this.#openTransfer = options.openTransfer ?? (async () => ({ view: null, restoreOpen: false }));
+    this.#openTransfer = options.openTransfer ?? (async () => null);
   }
 
   /**
@@ -211,11 +211,6 @@ export class MainComputerLeaseStore {
           reason: "main-computer-signed-out",
         });
       const transfer = await this.#openTransfer(transaction, deployment.id, deployment.epoch);
-      // An open restore means the lease already ran out and another computer may adopt now.
-      if (transfer.restoreOpen)
-        throw new ControlPlaneError("conflict", "A restore of this Opensteer is open", {
-          reason: "main-computer-restore-open",
-        });
       const now = this.#now();
       const granted = await transaction
         .updateTable("deployments")
@@ -264,8 +259,7 @@ export class MainComputerLeaseStore {
           )
           .execute();
       const transferOpen =
-        transfer.view !== null &&
-        (transfer.view.state === "preparing" || transfer.view.state === "ready");
+        transfer !== null && (transfer.state === "preparing" || transfer.state === "ready");
       const waitingCloudComputer = !transferOpen
         ? await waitingCloudComputerFor(transaction, deployment.ownerAccountId, deployment.id)
         : undefined;
@@ -274,7 +268,7 @@ export class MainComputerLeaseStore {
         epoch: deployment.epoch,
         leaseSeconds: hostLeaseSeconds,
         leaseGeneration: granted.mainComputerLeaseGeneration,
-        transfer: transfer.view,
+        transfer,
         ...(waitingCloudComputer ? { waitingCloudComputer } : {}),
       });
     });
@@ -282,9 +276,9 @@ export class MainComputerLeaseStore {
 
   /**
    * Ends the current main computer's lease immediately when the person signs out there, and
-   * records that it signed out so other devices say so and Restore opens at once. Only the current
-   * generation is released, and it never renews again: only a Host started since, asking for a new
-   * generation, takes a lease.
+   * records that it signed out so other devices say so and "Start new" is offered at once. Only
+   * the current generation is released, and it never renews again: only a Host started since,
+   * asking for a new generation, takes a lease.
    */
   async release(
     authorization: string | undefined,
@@ -384,13 +378,13 @@ export class MainComputerLeaseStore {
  * How long after a flip the Account still counts the new main computer as running before its first
  * renewal: the adopted Host renews right after it completes, so this only covers a few failed
  * tries. Nobody holds a lease meanwhile (the completion hands over a credential, never a lease);
- * it only keeps Restore from being offered over a healthy computer that has not renewed yet.
+ * it only keeps "Start new" from being offered over a healthy computer that has not renewed yet.
  */
 export const flipSettleMilliseconds = 10 * 60 * 1_000;
 
 /**
  * The record a flip leaves: no Host holds a lease at the new epoch until its first renewal, and
- * Restore waits only `flipSettleMilliseconds` for that renewal, never a full lease.
+ * "Start new" waits only `flipSettleMilliseconds` for that renewal, never a full lease.
  */
 export function flippedLease(now: Date) {
   return {

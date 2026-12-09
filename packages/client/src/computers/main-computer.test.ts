@@ -4,19 +4,14 @@ import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { describe, expect, it } from "vitest";
 import { mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
-  backupTimeAgo,
-  mainComputerBackupDetail,
-  mainComputerBackupLine,
   mainComputerChangeConsequences,
   mainComputerChoices,
   mainComputerCopy,
   mainComputerHold,
   mainComputerMovedLine,
-  mainComputerRestoreConsequence,
   moveHereProblemLine,
 } from "./main-computer.js";
 
-const now = new Date("2026-12-07T12:00:00.000Z");
 const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
 
 function machine(id: string, patch: Partial<MachineSummary> = {}): MachineSummary {
@@ -40,29 +35,7 @@ function machine(id: string, patch: Partial<MachineSummary> = {}): MachineSummar
 }
 
 const status = (scene: Parameters<typeof mockMainComputerStatus>[0]): MainComputerStatus =>
-  mockMainComputerStatus(scene, now.getTime());
-
-describe("the main computer's backup line", () => {
-  it("says when it was backed up, that it is backing up, or that it never was", () => {
-    expect(mainComputerBackupLine(status("ok"), now)).toBe("Backed up 2 hours ago");
-    expect(mainComputerBackupLine(status("backing-up"), now)).toBe("Backing up…");
-    expect(mainComputerBackupLine(status("never"), now)).toBe("Not backed up yet");
-  });
-
-  it("counts in words, never in letters", () => {
-    const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
-    expect(backupTimeAgo(ago(0), now)).toBe("just now");
-    expect(backupTimeAgo(ago(1), now)).toBe("1 minute ago");
-    expect(backupTimeAgo(ago(90), now)).toBe("1 hour ago");
-    expect(backupTimeAgo(ago(3 * 24 * 60), now)).toBe("3 days ago");
-  });
-
-  it("says where backups go in Settings", () => {
-    expect(mainComputerBackupDetail(status("ok"), now)).toBe(
-      "Backed up 2 hours ago to Opensteer. Encrypted. Kept so you can restore on a new computer.",
-    );
-  });
-});
+  mockMainComputerStatus(scene);
 
 describe("Opensteer moving or paused", () => {
   it("runs as usual with nothing to say", () => {
@@ -78,12 +51,14 @@ describe("Opensteer moving or paused", () => {
       canStop: true,
       held: "Sends when the move finishes",
     });
-    expect(mainComputerHold(status("moving-backup"))).toMatchObject({
-      step: "Backing up · 40%",
+    // The step the Home calls `backing-up` is the copy being written on its own disk.
+    expect(mainComputerHold(status("moving-packing"))).toMatchObject({
+      step: "Packing up · 40%",
       canStop: true,
     });
+    // The other computer copies it from this one, so both stay on until it's done.
     expect(mainComputerHold(status("moving-waiting"))).toMatchObject({
-      step: "Waiting for Alex's MacBook Pro",
+      step: "Waiting for Alex's MacBook Pro · keep both on",
     });
     expect(mainComputerHold(status("stopping"))).toMatchObject({
       step: "Stopping…",
@@ -191,7 +166,7 @@ describe("Change main computer", () => {
         to: "MacBook Air",
       }),
     ).toEqual([
-      "Agents pause and running tasks stop while Opensteer moves.",
+      "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
       "Studio Mac becomes one of your devices and keeps its own saved passwords and cards.",
       "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on MacBook Air.",
       "Tasks from before the move stay as history.",
@@ -207,6 +182,14 @@ describe("the words people see", () => {
       expect(words, id).not.toMatch(banned);
       expect(words, id).not.toContain("!");
     }
+  });
+
+  it("offer no backup and no restore: Export is the copy a person keeps", () => {
+    for (const [id, words] of Object.entries(mainComputerCopy)) {
+      expect(words, id).not.toMatch(/back(ed|ing)? ?up|restor/iu);
+      expect(id).not.toMatch(/^(backup|restore)\./u);
+    }
+    expect(mainComputerCopy["export.title"]).toBe("Export");
   });
 });
 
@@ -226,13 +209,13 @@ describe("Opensteer held while moving onto this Mac", () => {
       "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
     );
     expect(moveHereProblemLine("account")).toBe(
-      "Can’t reach your account right now. Opensteer keeps trying.",
+      "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
     );
   });
 });
 
 describe("what happens to the computer Opensteer leaves", () => {
-  it("says a Cloud Computer is deleted and its subscription ends, on Change and on Restore", () => {
+  it("says a Cloud Computer is deleted and its subscription ends", () => {
     expect(
       mainComputerChangeConsequences({
         from: "Cloud Computer",
@@ -240,13 +223,5 @@ describe("what happens to the computer Opensteer leaves", () => {
         to: "Studio Mac",
       })[1],
     ).toBe("Your Cloud Computer is deleted and its subscription ends.");
-    expect(
-      mainComputerRestoreConsequence({ from: "Cloud Computer", fromCloudComputer: true }),
-    ).toBe(
-      "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
-    );
-    expect(mainComputerRestoreConsequence({ from: "Studio Mac", fromCloudComputer: false })).toBe(
-      "Saved passwords and cards stay on Studio Mac.",
-    );
   });
 });

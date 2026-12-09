@@ -1,30 +1,46 @@
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import {
   DeploymentIdSchema,
   HostInstanceIdSchema,
   OpensteerError,
   type DeviceId,
 } from "@opensteer/core";
-import type { ArchiveManifest } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { commandTable } from "@opensteer/protocol/command-table";
-import type { TransferTarget } from "@opensteer/control-plane-protocol/main-computer";
+import type {
+  ArchiveManifestSummary,
+  TransferTarget,
+} from "@opensteer/control-plane-protocol/main-computer";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
-import { BackupScheduler, statePendingBackups, writeBackup } from "./backups.js";
+import { MainComputerAccountError } from "./main-computer-account-client.js";
 import { MainComputerChange, type MainComputerChangePorts } from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
 const mac = { kind: "device", deviceId: "dev_other" as DeviceId } as const;
+const manifest: ArchiveManifestSummary = {
+  archiveId: "arc_00000000-0000-4000-8000-000000000000",
+  createdAt: "2026-12-07T12:00:00.000Z",
+  quiesced: true,
+  sourceEpoch: 1,
+  hostVersion: "1.2.3",
+  postgresMajor: 17,
+  latestMigration: "0159_main_computer",
+};
+
+/** What the move wrote with: its archive id and key, and the token it stored beside them. */
+interface ArchiveWrite {
+  readonly transferId: string;
+  readonly archiveId: string;
+  readonly dataKey: string;
+}
 
 async function harness(
   input: {
     readonly managed?: boolean;
     readonly seal?: (transferId: string, signal?: AbortSignal) => Promise<void>;
-    readonly backup?: (signal?: AbortSignal) => Promise<void>;
+    readonly write?: (signal?: AbortSignal) => Promise<void>;
     readonly state?: MemoryMainComputerState;
     readonly account?: FakeMainComputerAccount;
   } = {},
@@ -37,6 +53,8 @@ async function harness(
   }
   const account = input.account ?? new FakeMainComputerAccount();
   const steps: string[] = [];
+  const writes: ArchiveWrite[] = [];
+  const removed: string[] = [];
   const audits: { readonly computerId: string; readonly name: string }[] = [];
   let renewals = 0;
   const ports: MainComputerChangePorts = {
@@ -55,13 +73,17 @@ async function harness(
         await state.unseal(transferId);
       },
     },
-    backups: {
-      writeQuiesced: async (onProgress, signal) => {
-        steps.push("backup");
+    archive: {
+      write: async ({ transferId, archiveId, dataKey, onProgress, signal }) => {
+        steps.push("write");
+        writes.push({ transferId, archiveId, dataKey: dataKey.toString("base64") });
         onProgress?.(50);
-        await input.backup?.(signal);
+        await input.write?.(signal);
         onProgress?.(100);
-        return { backupId: "bkp_moving", completedAt: new Date(now), sizeBytes: 100 };
+        return { sizeBytes: 100, manifest: { ...manifest, archiveId } };
+      },
+      remove: async (transferId) => {
+        removed.push(transferId);
       },
     },
     resolveTarget: async (target): Promise<TransferTarget> => {
@@ -91,6 +113,8 @@ async function harness(
     state,
     account,
     steps,
+    writes,
+    removed,
     audits,
     renewals: () => renewals,
     advance: (ms: number) => {
@@ -101,11 +125,22 @@ async function harness(
 }
 
 describe("MainComputerChange", () => {
-  it("begins the transfer, seals, writes the quiesced backup, attaches it and waits", async () => {
-    const { change, state, account, steps } = await harness();
+  it("begins the transfer, seals, writes the quiesced archive here, tells the Account and waits", async () => {
+    const { change, state, account, steps, writes, removed } = await harness();
     const status = await change.start(mac);
     expect(status.change).toEqual({ step: "preparing" });
     await change.idle();
+    const stored = state.row!.change as Record<string, unknown>;
+    // Made here after sealing, and kept with the move so a rewrite makes the same archive.
+    expect(stored).toMatchObject({
+      archiveId: expect.stringMatching(/^arc_[0-9a-f-]{36}$/u),
+      dataKey: expect.stringMatching(/^[A-Za-z0-9+/]{43}=$/u),
+      downloadToken: expect.stringMatching(/^otd_[A-Za-z0-9_-]{43}$/u),
+      sizeBytes: 100,
+    });
+    expect(writes).toEqual([
+      { transferId: "trf_1", archiveId: stored.archiveId, dataKey: stored.dataKey },
+    ]);
     expect(account.transfers).toEqual([
       {
         request: {
@@ -113,12 +148,19 @@ describe("MainComputerChange", () => {
           hostInstanceId,
           epoch: 1,
           target: { kind: "device", deviceId: "dev_other", name: "Studio Mac" },
+          archive: "source",
         },
-        backupId: "bkp_moving",
+        archive: {
+          dataKey: stored.dataKey,
+          downloadToken: stored.downloadToken,
+          sizeBytes: 100,
+          manifest: { ...manifest, archiveId: stored.archiveId },
+        },
       },
     ]);
     expect(account.transfer?.state).toBe("ready");
-    expect(steps).toEqual(["seal:trf_1", "backup"]);
+    expect(steps).toEqual(["seal:trf_1", "write"]);
+    expect(removed).toEqual([]);
     expect(state.row!.sealedTransferId).toBe("trf_1");
     expect(change.status(await state.read())?.change).toEqual({
       step: "waiting-for-other-computer",
@@ -126,6 +168,7 @@ describe("MainComputerChange", () => {
     expect(state.writes.filter((write) => write.startsWith("change:"))).toEqual([
       "change:beginning",
       "change:sealing",
+      "change:backing-up",
       "change:backing-up",
       "change:backing-up",
       "change:attaching",
@@ -156,8 +199,8 @@ describe("MainComputerChange", () => {
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("cancels at the Account before it unseals, and clears the move", async () => {
-    const { change, state, account, steps } = await harness();
+  it("cancels at the Account before it unseals, and clears the move and its archive", async () => {
+    const { change, state, account, steps, removed } = await harness();
     await change.start(mac);
     await change.idle();
     const status = await change.cancel();
@@ -169,6 +212,7 @@ describe("MainComputerChange", () => {
     expect(steps.at(-1)).toBe("unseal:trf_1");
     expect(state.row!.sealedTransferId).toBeNull();
     expect(state.row!.change).toBeNull();
+    expect(removed).toEqual(["trf_1"]);
   });
 
   it("ends a move the person narrowed authority during: an automatic one starts again, a chosen one stays stopped", async () => {
@@ -327,45 +371,54 @@ describe("MainComputerChange", () => {
     expect(state.row!.change).toBeNull();
   });
 
-  it("resumes a move a restart interrupted from its recorded step", async () => {
+  it("resumes a move a restart interrupted, writing the same archive with the same key and token", async () => {
     const first = await harness({
-      backup: async () => {
+      write: async () => {
         throw new Error("the computer went to sleep");
       },
     });
     await first.change.start(mac);
     await first.change.idle({ attempts: 1 });
     first.change.close();
-    expect(first.state.row!.change).toMatchObject({ step: "backing-up", transferId: "trf_1" });
+    const interrupted = first.state.row!.change as Record<string, unknown>;
+    expect(interrupted).toMatchObject({ step: "backing-up", transferId: "trf_1" });
 
     const second = await harness({ state: first.state, account: first.account });
     await second.change.resume();
     await second.change.idle();
     expect(first.account.transfer?.state).toBe("ready");
-    expect(second.steps).toEqual(["backup"]);
-    expect(first.state.row!.change).toMatchObject({ step: "waiting" });
+    expect(second.steps).toEqual(["write"]);
+    expect(second.writes).toEqual(first.writes);
+    expect(first.state.row!.change).toMatchObject({
+      step: "waiting",
+      archiveId: interrupted.archiveId,
+      dataKey: interrupted.dataKey,
+      downloadToken: interrupted.downloadToken,
+    });
+    expect(first.account.transfers[0]!.archive?.downloadToken).toBe(interrupted.downloadToken);
   });
 
-  it("stops the move's backup when the person cancels during it", async () => {
+  it("stops writing the move's archive when the person cancels during it", async () => {
     let started!: () => void;
-    const backupStarted = new Promise<void>((resolve) => (started = resolve));
-    const { change, state, account } = await harness({
-      backup: (signal) =>
+    const writeStarted = new Promise<void>((resolve) => (started = resolve));
+    const { change, state, account, removed } = await harness({
+      write: (signal) =>
         new Promise((_, reject) => {
           started();
           signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
         }),
     });
     await change.start(mac);
-    await withTimeout(backupStarted, 5_000, {
-      timeoutError: () => new Error("Timed out waiting for backup to start"),
+    await withTimeout(writeStarted, 5_000, {
+      timeoutError: () => new Error("Timed out waiting for the archive to start"),
     });
     await change.cancel();
     await change.idle();
-    expect(account.transfers[0]!.backupId).toBeUndefined();
+    expect(account.transfers[0]!.archive).toBeUndefined();
     expect(account.transfer?.state).toBe("cancelled");
     expect(state.row!.sealedTransferId).toBeNull();
     expect(state.row!.change).toBeNull();
+    expect(removed).toEqual(["trf_1"]);
   });
 
   it("aborts sealing immediately when the person cancels, cancels at the Account, and unseals", async () => {
@@ -409,8 +462,9 @@ describe("MainComputerChange", () => {
           hostInstanceId,
           epoch: 1,
           target: { kind: "cloud-computer", computerId: "cc_bought" },
+          archive: "source",
         },
-        backupId: "bkp_moving",
+        archive: expect.objectContaining({ sizeBytes: 100 }),
       },
     ]);
     expect(account.transfer?.state).toBe("ready");
@@ -500,104 +554,179 @@ describe("MainComputerChange", () => {
     ]);
   });
 
-  it("resolves an ambiguous move backup completion across retry and restart without creating a second backup", async () => {
-    const state = new MemoryMainComputerState();
-    await state.ensure();
-    const now = Date.parse("2026-12-07T12:00:00.000Z");
-    state.row!.leaseUntil = new Date(now + 3_600_000);
-    const account = new FakeMainComputerAccount();
-    account.partSizeBytes = 64 * 1024;
-    account.loseCompleteResponses = 1;
-    const pending = statePendingBackups(state);
-    let exports = 0;
+  it("ends the move cleanly when this computer's disk is full: cancelled, unsealed, never retried", async () => {
+    const errors: unknown[] = [];
+    const { change, state, account, steps, writes, removed, ports } = await harness({
+      write: async () => {
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      },
+    });
+    const full = new MainComputerChange({ ...ports, onError: (error) => errors.push(error) });
+    await full.startAutomaticCloudComputerMove({ computerId: "cc_bought", name: "Cloud" });
+    await full.idle();
+    expect(writes).toHaveLength(1);
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(steps.at(-1)).toBe("unseal:trf_1");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+    expect(removed).toEqual(["trf_1"]);
+    // An automatic move is not started again for that computer.
+    expect(state.row!.declinedCloudComputerIds).toEqual(["cc_bought"]);
+    expect(errors).toEqual([
+      expect.objectContaining({
+        code: "conflict",
+        message: expect.stringMatching(/^This computer's disk is full/u),
+      }),
+    ]);
+    expect(state.writes).toContain("change:cancelling");
+    void change;
+  });
 
-    const makeServices = () => {
-      const backups = new BackupScheduler({
-        state,
-        write: async ({ quiesced, scope, onProgress, signal }) =>
-          writeBackup({
-            account,
-            deploymentId,
-            hostInstanceId,
-            epoch: await state.epoch(),
-            quiesced,
-            pending,
-            scope,
-            clearPendingOnComplete: false,
-            completeAttempts: 1,
-            sleep: async () => undefined,
-            exportArchive: async (output, options) => {
-              exports += 1;
-              await pipeline(Readable.from([Buffer.from("quiesced-archive")]), output);
-              return {
-                manifest: {
-                  format: 1,
-                  deploymentId,
-                  archiveId: options.archiveId,
-                  createdAt: "2026-12-07T12:00:00.000Z",
-                  quiesced: options.quiesced,
-                  source: {
-                    hostInstanceId,
-                    epoch: 1,
-                    shape: { kind: "personal" },
-                    hostVersion: "1.2.3",
-                    verificationKeys: [],
-                  },
-                  database: { postgresMajor: 17, latestMigration: "0159_main_computer" },
-                } as unknown as ArchiveManifest,
-              };
-            },
-            ...(onProgress ? { onProgress } : {}),
-            ...(signal ? { signal } : {}),
-          }),
-      });
-      const change = new MainComputerChange({
-        state,
-        account,
-        deploymentId,
-        hostInstanceId,
-        seal: {
-          seal: async (transferId) => {
-            await state.seal({ transferId, at: new Date(now) });
-          },
-          unseal: async (transferId) => {
-            await state.unseal(transferId);
-          },
-        },
-        backups,
-        resolveTarget: async () => ({ kind: "device", deviceId: "dev_other", name: "Studio Mac" }),
-        renewLease: async () => undefined,
-        retryBaseMs: 1,
-        sleep: () => new Promise((resolve) => setImmediate(resolve)),
-        now: () => now,
-      });
-      return { backups, change };
-    };
+  it("ends the move once writing the archive failed five times, never sealed for good", async () => {
+    const { change, state, account, writes } = await harness({
+      write: async () => {
+        throw new Error("pg_dump exited 1");
+      },
+    });
+    await change.start(mac);
+    await change.idle();
+    expect(writes).toHaveLength(5);
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
 
-    // First run: completeBackup succeeds on the Account, then the response is lost.
-    const first = makeServices();
-    await first.change.start(mac);
-    await first.change.idle({ attempts: 1 });
-    first.change.close();
-    first.backups.close();
-    expect(account.backups.size).toBe(1);
-    expect(account.backups.get("bkp_1")?.state).toBe("completed");
-    expect(state.row!.change).toMatchObject({ step: "backing-up", transferId: "trf_1" });
-    expect(await pending.read("transfer:trf_1")).toMatchObject({
-      completion: { backupId: "bkp_1" },
+  it.each([
+    [
+      "a request it cannot accept",
+      new AccountRequestError({ request: "Transfer archive API returned HTTP 400", status: 400 }),
+    ],
+    [
+      "another archive already attached to the open transfer",
+      new MainComputerAccountError({
+        request: "Transfer archive API returned HTTP 409",
+        status: 409,
+        refusal: "main-computer-transfer-not-ready",
+      }),
+    ],
+  ])(
+    "ends the move when the Account refuses its archive for good (%s): cancelled, unsealed, removed",
+    async (_name, refusal) => {
+      const errors: unknown[] = [];
+      const { state, account, removed, renewals, ports } = await harness();
+      let attempts = 0;
+      account.attachTransferArchive = async () => {
+        attempts += 1;
+        throw refusal;
+      };
+      const change = new MainComputerChange({ ...ports, onError: (error) => errors.push(error) });
+      await change.start(mac);
+      await change.idle();
+      expect(attempts).toBe(1);
+      // The lease was asked first: it did not say the transfer is over.
+      expect(renewals()).toBe(1);
+      expect(account.calls).toContain("transfer.cancel");
+      expect(account.transfer?.state).toBe("cancelled");
+      expect(state.row!.sealedTransferId).toBeNull();
+      expect(state.row!.change).toBeNull();
+      expect(removed).toEqual(["trf_1"]);
+      expect(errors).toEqual([
+        expect.objectContaining({
+          code: "conflict",
+          retryable: false,
+          message: expect.stringMatching(/^Your Opensteer account couldn't take/u),
+        }),
+      ]);
+    },
+  );
+
+  it("leaves a refused archive for a transfer that is over to the lease's answer", async () => {
+    const notReady = new MainComputerAccountError({
+      request: "Transfer archive API returned HTTP 409",
+      status: 409,
+      refusal: "main-computer-transfer-not-ready",
     });
 
-    // Simulated restart: resumes from the persisted pending completion, attaches bkp_1, no second backup.
-    const second = makeServices();
-    await second.change.resume();
-    await second.change.idle();
-    second.change.close();
-    second.backups.close();
-    expect(exports).toBe(1);
-    expect(account.backups.size).toBe(1);
-    expect(account.transfers[0]?.backupId).toBe("bkp_1");
+    // Cancelled at the Account meanwhile: the lease says so, and it unseals with no cancel sent.
+    const cancelled = await harness();
+    cancelled.account.attachTransferArchive = async () => {
+      cancelled.account.transfer = { ...cancelled.account.transfer!, state: "cancelled" };
+      throw notReady;
+    };
+    const ended: MainComputerChange = new MainComputerChange({
+      ...cancelled.ports,
+      renewLease: async () => {
+        ended.onTransfer(cancelled.account.transfer, new Date("2026-12-07T12:05:00.000Z"));
+      },
+    });
+    await ended.start(mac);
+    await ended.idle();
+    expect(cancelled.account.calls).not.toContain("transfer.cancel");
+    expect(cancelled.state.row!.sealedTransferId).toBeNull();
+    expect(cancelled.state.row!.change).toBeNull();
+    expect(cancelled.removed).toEqual(["trf_1"]);
+
+    // Completed: the lease answers superseded, and nothing is cancelled or unsealed.
+    const completed = await harness();
+    completed.account.attachTransferArchive = async () => {
+      throw notReady;
+    };
+    const moved = new MainComputerChange({
+      ...completed.ports,
+      renewLease: async () => {
+        await completed.state.recordSuperseded({ epoch: 2, at: new Date() });
+      },
+    });
+    await moved.start(mac);
+    await moved.idle({ attempts: 2 });
+    moved.close();
+    expect(completed.account.calls).not.toContain("transfer.cancel");
+    expect(completed.state.row!.sealedTransferId).toBe("trf_1");
+    expect(completed.state.row!.change).toMatchObject({ step: "attaching" });
+    expect(completed.removed).toEqual([]);
+
+    // Refused for a reason that may pass (here, the credential): sealed, asking again.
+    const unauthorized = await harness();
+    let attempts = 0;
+    unauthorized.account.attachTransferArchive = async () => {
+      attempts += 1;
+      throw new AccountRequestError({
+        request: "Transfer archive API returned HTTP 401",
+        status: 401,
+      });
+    };
+    await unauthorized.change.start(mac);
+    await unauthorized.change.idle({ attempts: 3 });
+    unauthorized.change.close();
+    expect(attempts).toBeGreaterThanOrEqual(3);
+    expect(unauthorized.account.calls).not.toContain("transfer.cancel");
+    expect(unauthorized.state.row!.sealedTransferId).toBe("trf_1");
+    expect(unauthorized.state.row!.change).toMatchObject({ step: "attaching" });
+  });
+
+  it("writes the archive here for a move an earlier release had begun keeping it with the Account", async () => {
+    const { change, state, account, writes } = await harness();
+    await account.beginTransfer({
+      deploymentId,
+      hostInstanceId,
+      epoch: 1,
+      target: { kind: "device", deviceId: "dev_other", name: "Studio Mac" },
+    });
+    await state.seal({ transferId: "trf_1", at: new Date() });
+    await state.writeChange({
+      step: "attaching",
+      target: { kind: "device", deviceId: "dev_other", name: "Studio Mac" },
+      transferId: "trf_1",
+      transferRecordedAt: "2026-12-07T12:00:00.000Z",
+      backupId: "bkp_old",
+      fraction: 1,
+      startedAt: "2026-12-07T12:00:00.000Z",
+    });
+    await change.resume();
+    await change.idle();
+    expect(writes).toHaveLength(1);
     expect(account.transfer?.state).toBe("ready");
-    expect(state.row!.change).toMatchObject({ step: "waiting", backupId: "bkp_1" });
-    expect(await pending.read("transfer:trf_1")).toBeNull();
+    expect(account.transfers[0]!.archive).toMatchObject({ sizeBytes: 100 });
+    expect(state.row!.change).toMatchObject({ step: "waiting" });
   });
 });

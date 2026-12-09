@@ -4,15 +4,12 @@ import {
   ConnectOperationIdSchema,
   ControlPlaneAccountIdSchema,
   accountDeploymentAbandonPath,
-  hostBackupCompletePath,
-  hostBackupPartsPath,
-  hostBackupsPath,
   hostLeasePath,
   hostTransfersPath,
   type ControlPlaneAccountId,
-  type HostBackupCompleteRequest,
 } from "@opensteer/control-plane-protocol";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { sql } from "kysely";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
@@ -27,18 +24,16 @@ import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
 import { createControlPlaneServer } from "../server/server.js";
-import { MemoryBackupStorage } from "./backup-storage.js";
-import { DeploymentBackupService } from "./backups.js";
-import { LocalBackupKeyring } from "./keyring.js";
 import { MainComputerLeaseStore } from "./lease.js";
 import {
   bearer,
   endLease,
   insertMacDeployment,
+  publishConnectRoute,
   resetDatabase,
   testHost,
 } from "./main-computer.test-support.js";
-import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
+import { DeploymentTransferService, leaseTransfer } from "./transfers.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 // The focused integration launcher supplies a disposable Account database.
@@ -47,27 +42,18 @@ const publicOrigin = new URL("https://account.abandon.test.invalid");
 const portalOrigin = new URL("https://portal.abandon.test.invalid");
 const authSecret = "test-auth-secret-for-deployment-abandon-32";
 
-integration("abandoning a lost Opensteer with no completed backup", () => {
+integration("Start new: abandoning a lost Opensteer", () => {
   const database = createControlPlaneDatabase({
     connectionString: databaseUrl ?? "postgresql://unconfigured",
     maxConnections: 6,
   });
   let clock = new Date();
   const now = () => clock;
-  const storage = new MemoryBackupStorage();
   const provider = new MemoryConnectProvider();
   const connectLifecycle = new ConnectLifecycleService(database, provider, {
     managedConnectDomain: "connect.abandon.test.invalid",
   });
-  const backups = new DeploymentBackupService(database, {
-    keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
-    storage,
-    prefix: "deployment-backups",
-    now,
-    protectedBackups: transferProtectedBackups,
-  });
   const transfers = new DeploymentTransferService(database, {
-    backups,
     operationKey: randomBytes(32).toString("base64url"),
     issuer: publicOrigin,
     now,
@@ -81,7 +67,6 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     googleClientId: "google-client-id",
     googleClientSecret: "google-client-secret",
   });
-  const kickBackupSweep = vi.fn();
   let app: Awaited<ReturnType<typeof createControlPlaneServer>>;
   let listener: URL;
 
@@ -93,9 +78,7 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
       connectLifecycle,
       mainComputer: {
         lease,
-        backups,
         transfers,
-        kickBackupSweep,
       },
       portalOrigin,
       publicOrigin,
@@ -106,10 +89,7 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
 
   beforeEach(async () => {
     clock = new Date();
-    storage.objects.clear();
-    storage.uploads.clear();
     provider.calls.length = 0;
-    kickBackupSweep.mockClear();
     // Other files share this database and leave Cloud Computers behind, with rows that point at them.
     await resetManagedCloudTables(database);
     await resetDatabase(database);
@@ -173,56 +153,6 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     return { id, headers };
   }
 
-  async function completeBackup(
-    credential: string,
-    host: ReturnType<typeof testHost>,
-  ): Promise<string> {
-    const archiveId = crypto.randomUUID();
-    const begun = await http({
-      method: "POST",
-      url: hostBackupsPath,
-      headers: { authorization: bearer(credential) },
-      payload: {
-        deploymentId: host.deploymentId,
-        hostInstanceId: host.hostInstanceId,
-        epoch: 1,
-        archiveId,
-        quiesced: false,
-      },
-    });
-    expect(begun.statusCode).toBe(200);
-    const { backupId } = begun.json() as { backupId: string };
-    const part = await http({
-      method: "POST",
-      url: hostBackupPartsPath(backupId),
-      headers: { authorization: bearer(credential) },
-      payload: { partNumber: 1 },
-    });
-    const bytes = randomBytes(48);
-    const etag = storage.put((part.json() as { url: string }).url, bytes);
-    const manifest: HostBackupCompleteRequest["manifest"] = {
-      archiveId,
-      createdAt: clock.toISOString(),
-      quiesced: false,
-      sourceEpoch: 1,
-      hostVersion: "1.0.0",
-      postgresMajor: 17,
-      latestMigration: "0001_baseline",
-    };
-    const completed = await http({
-      method: "POST",
-      url: hostBackupCompletePath(backupId),
-      headers: { authorization: bearer(credential) },
-      payload: {
-        parts: [{ partNumber: 1, etag }],
-        sizeBytes: bytes.byteLength,
-        manifest,
-      },
-    });
-    expect(completed.statusCode).toBe(200);
-    return backupId;
-  }
-
   async function slots(accountId: ControlPlaneAccountId) {
     return database.transaction().execute((tx) => accountOpensteerSlots(tx, accountId));
   }
@@ -264,7 +194,7 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     expect(missingRes.statusCode).toBe(404);
     expect(missingRes.json()).toMatchObject({ error: { code: "not_found" } });
 
-    // Stale sign-in is refused just like restore.
+    // A stale sign-in is refused.
     const staleRes = await http({
       method: "POST",
       url: accountDeploymentAbandonPath(staleDeployment.host.deploymentId),
@@ -273,7 +203,7 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     expect(staleRes.statusCode).toBe(401);
   });
 
-  it("answers lease-active while the lease runs and refuses when a transfer is open or a completed backup exists", async () => {
+  it("answers lease-active while the lease runs and refuses while a transfer is open", async () => {
     const owner = await createSessionAccount();
     const { host, credential } = await insertMacDeployment(database, owner.id);
 
@@ -290,6 +220,7 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     });
 
     // Open change transfer -> 409 main-computer-transfer-open (even after lease lapses).
+    await publishConnectRoute(database, host.deploymentId);
     const begun = await http({
       method: "POST",
       url: hostTransfersPath,
@@ -299,6 +230,7 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
         hostInstanceId: host.hostInstanceId,
         epoch: 1,
         target: { kind: "device", deviceId: "dev_other", name: "Other Mac" },
+        archive: "source",
       },
     });
     expect(begun.statusCode).toBe(200);
@@ -315,37 +247,46 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
       error: { code: "conflict", reason: "main-computer-transfer-open" },
     });
 
-    // Cancel the change, complete a backup, then check completed backup refusal and open restore refusal.
-    await transfers.cancelByOwner(owner.id, transferId);
-    await completeBackup(credential, host);
-
-    const hasBackupRes = await http({
-      method: "POST",
-      url: accountDeploymentAbandonPath(host.deploymentId),
-      headers: owner.headers,
-    });
-    expect(hasBackupRes.statusCode).toBe(409);
-    expect(hasBackupRes.json()).toMatchObject({ error: { code: "conflict" } });
-
-    // Open a restore -> 409 main-computer-restore-open.
-    const openedRestore = await transfers.restore(owner.id, host.deploymentId);
-    expect(openedRestore.status).toBe("opened");
-    const openRestoreRes = await http({
-      method: "POST",
-      url: accountDeploymentAbandonPath(host.deploymentId),
-      headers: owner.headers,
-    });
-    expect(openRestoreRes.statusCode).toBe(409);
-    expect(openRestoreRes.json()).toMatchObject({
-      error: { code: "conflict", reason: "main-computer-restore-open" },
-    });
-
     // Deployment is still intact.
     expect(await store.listDeployments(owner.id)).toHaveLength(1);
-    expect(kickBackupSweep).not.toHaveBeenCalled();
+
+    // Once the move is cancelled, Start new goes ahead.
+    await transfers.cancelByOwner(owner.id, transferId);
+    const abandoned = await http({
+      method: "POST",
+      url: accountDeploymentAbandonPath(host.deploymentId),
+      headers: owner.headers,
+    });
+    expect(abandoned.statusCode).toBe(200);
+    expect(abandoned.json()).toEqual({ status: "abandoned" });
   });
 
-  it("never abandons or restores a self-hosted Home, which keeps no lease", async () => {
+  it("goes ahead whatever backups an earlier release left behind", async () => {
+    const owner = await createSessionAccount();
+    const { host } = await insertMacDeployment(database, owner.id);
+    // A completed backup written while the Account still kept them.
+    await sql`
+      insert into deployment_backups (
+        id, deployment_id, account_id, epoch, archive_id, quiesced, state, object_key, upload_id,
+        wrapped_key, manifest, size_bytes, created_at, completed_at
+      ) values (
+        ${`dbk_${crypto.randomUUID()}`}, ${host.deploymentId}, ${owner.id}, 1,
+        ${crypto.randomUUID()}, false, 'completed', ${`deployment-backups/${crypto.randomUUID()}`},
+        null, 'wrapped', '{}'::jsonb, 48, now(), now()
+      )
+    `.execute(database);
+    await endLease(database, host.deploymentId, clock);
+    const abandoned = await http({
+      method: "POST",
+      url: accountDeploymentAbandonPath(host.deploymentId),
+      headers: owner.headers,
+    });
+    expect(abandoned.statusCode).toBe(200);
+    expect(abandoned.json()).toEqual({ status: "abandoned" });
+    expect(await store.listDeployments(owner.id)).toEqual([]);
+  });
+
+  it("never abandons a self-hosted Home, which keeps no lease", async () => {
     const owner = await createSessionAccount();
     // Linked, never renewed: a Home on the owner's own server keeps no lease.
     const { host } = await insertMacDeployment(database, owner.id, undefined, { renewed: false });
@@ -356,9 +297,6 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
       headers: owner.headers,
     });
     expect(refused.statusCode).toBe(409);
-    await expect(transfers.restore(owner.id, host.deploymentId)).rejects.toMatchObject({
-      code: "conflict",
-    });
     expect(await store.listDeployments(owner.id)).toHaveLength(1);
   });
 
@@ -431,7 +369,7 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     expect(provisioned.tunnelToken).toBeTruthy();
     expect(provider.calls).toContainEqual({ call: "ensure", deploymentId: host.deploymentId });
 
-    // Add an activated personal link challenge, a former instance row, and an incomplete uploading backup.
+    // Add an activated personal link challenge and a former instance row.
     await database
       .insertInto("personalHostAccountLinkChallenges")
       .values({
@@ -463,24 +401,6 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
         supersededAt: clock,
       })
       .execute();
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: hostBackupsPath,
-          headers: { authorization: bearer(credential) },
-          payload: {
-            deploymentId: host.deploymentId,
-            hostInstanceId: host.hostInstanceId,
-            epoch: 1,
-            archiveId: crypto.randomUUID(),
-            quiesced: false,
-          },
-        })
-      ).statusCode,
-    ).toBe(200);
-    expect(storage.uploads.size).toBe(1);
-
     // Add a Cloud Computer and checkout both pointing at this Deployment via adopt_deployment_id.
     const requestId = crypto.randomUUID();
     const computerId = `cc_${crypto.randomUUID()}`;
@@ -540,10 +460,9 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     expect(AccountDeploymentAbandonResponseSchema.parse(abandoned.json())).toEqual({
       status: "abandoned",
     });
-    expect(kickBackupSweep).toHaveBeenCalledTimes(1);
 
     // Deployment and all its rows are gone; Connect tunnel was revoked; challenge is unlinked;
-    // adoption pointer was cleared; uploading backup is purged by sweep.
+    // adoption pointer was cleared.
     expect(await store.listDeployments(owner.id)).toEqual([]);
     expect(provider.calls).toContainEqual({ call: "delete", deploymentId: host.deploymentId });
     expect(
@@ -560,13 +479,6 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
         .where("id", "=", computerId as never)
         .executeTakeFirst(),
     ).toEqual({ adoptDeploymentId: null });
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("deploymentId", "=", host.deploymentId)
-        .execute(),
-    ).toEqual([]);
     expect(
       await database
         .selectFrom("deploymentFormerInstances")
@@ -588,9 +500,6 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
         .where("requestId", "=", requestId)
         .executeTakeFirst(),
     ).toEqual({ adoptDeploymentId: null });
-
-    await backups.sweep();
-    expect(storage.uploads.size).toBe(0);
 
     // The account's slot is free again and a new Opensteer can be set up.
     expect(await slots(owner.id)).toBe(0);

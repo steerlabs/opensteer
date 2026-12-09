@@ -34,14 +34,14 @@ type Decision =
   | { readonly step: "deleted"; readonly waitingComputers: readonly string[] };
 
 /**
- * Removes an Opensteer whose main computer is gone for good and has no completed backup to
- * restore from, so the account is not stranded by one-Opensteer-per-account.
+ * Removes an Opensteer whose main computer is gone for good ("Start new"), so the account is not
+ * stranded by one-Opensteer-per-account.
  *
- * Refuses an Opensteer that keeps no lease (a self-hosted Home), while a transfer is open, or
- * when any completed backup exists; answers `lease-active` while the old main computer's lease
- * still runs. All of that is decided in one locked transaction, which also takes the Host's
- * credential away so it can never renew, and records the Connect revoke it owes; only then does
- * the provider cleanup run, and the Deployment row goes once nothing is owed.
+ * Refuses an Opensteer that keeps no lease (a self-hosted Home) or while a transfer is open;
+ * answers `lease-active` while the old main computer's lease still runs, so a computer that is
+ * merely in use is never left behind. All of that is decided in one locked transaction, which
+ * also takes the Host's credential away so it can never renew, and records the Connect revoke it
+ * owes; only then does the provider cleanup run, and the Deployment row goes once nothing is owed.
  */
 export async function abandonDeployment(
   database: Kysely<ControlPlaneDatabaseSchema>,
@@ -103,11 +103,14 @@ async function decideAbandon(
 
   const open = await tx
     .selectFrom("deploymentTransfers")
-    .select("kind")
+    .select("id")
     .where("deploymentId", "=", deploymentId)
     .where("state", "in", ["preparing", "ready"])
     .executeTakeFirst();
-  if (open) throw openTransferRefusal(open.kind);
+  if (open)
+    throw new ControlPlaneError("conflict", "A move of this Opensteer is open", {
+      reason: "main-computer-transfer-open",
+    });
 
   if (!leaseRunOut(deployment.leaseExpiresAt, now))
     return {
@@ -118,17 +121,8 @@ async function decideAbandon(
       }),
     };
 
-  const completedBackup = await tx
-    .selectFrom("deploymentBackups")
-    .select("id")
-    .where("deploymentId", "=", deploymentId)
-    .where("state", "=", "completed")
-    .limit(1)
-    .executeTakeFirst();
-  if (completedBackup) throw completedBackupRefusal();
-
-  // Decided. The old Host's credential stops here, so it can never renew, back up or start a
-  // move again; asking, it is refused and waits.
+  // Decided. The old Host's credential stops here, so it can never renew or start a move again;
+  // asking, it is refused and waits.
   await tx
     .updateTable("deploymentCredentials")
     .set({ tokenHash: hashCredential(createHostCredential()), rotatedAt: now })
@@ -170,8 +164,8 @@ async function decideAbandon(
     .forNoKeyUpdate()
     .execute();
 
-  // Deleting the Deployment cascades to its credentials, Connect state/resources, backups (whose
-  // delete trigger queues storage erasure), transfers, former instances, and sets
+  // Deleting the Deployment cascades to its credentials, Connect state/resources, transfers,
+  // former instances, and sets
   // `adopt_deployment_id = null` on any Cloud Computer or checkout waiting to adopt it.
   await tx.deleteFrom("deployments").where("id", "=", deploymentId).executeTakeFirstOrThrow();
 
@@ -220,18 +214,4 @@ function connectActiveRefusal(): ControlPlaneError {
   return new ControlPlaneError("conflict", "Revoke Connect before abandoning this Opensteer", {
     reason: "connect-resource-active",
   });
-}
-
-function openTransferRefusal(kind: "change" | "restore"): ControlPlaneError {
-  return kind === "restore"
-    ? new ControlPlaneError("conflict", "A restore of this Opensteer is open", {
-        reason: "main-computer-restore-open",
-      })
-    : new ControlPlaneError("conflict", "A move of this Opensteer is open", {
-        reason: "main-computer-transfer-open",
-      });
-}
-
-function completedBackupRefusal(): ControlPlaneError {
-  return new ControlPlaneError("conflict", "This Opensteer has a backup; restore it instead");
 }

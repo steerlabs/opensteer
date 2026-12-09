@@ -1,6 +1,5 @@
 import {
   DesktopMainComputerChoiceInputSchema,
-  DesktopRestoreHereResultSchema,
   DesktopStartNewHereResultSchema,
 } from "@opensteer/protocol/desktop";
 import {
@@ -17,18 +16,7 @@ function moves(context: DesktopBridgeContext, event: Electron.IpcMainInvokeEvent
   return service;
 }
 
-/** "Restore Opensteer here?": Touch ID in main, then the restore goes on by itself. */
-export const handleRestoreHere =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const { deploymentId } = DesktopMainComputerChoiceInputSchema.parse(envelope.input);
-    return DesktopRestoreHereResultSchema.parse({
-      outcome: await moves(context, event).restoreHere(deploymentId),
-    });
-  };
-
-/** "Start new on this Mac": only once the account abandons its Opensteer without a backup. */
+/** "Start new on this Mac": only once the account's main computer hasn't renewed its lease. */
 export const handleStartNewHere =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
@@ -37,14 +25,6 @@ export const handleStartNewHere =
     return DesktopStartNewHereResultSchema.parse(
       await moves(context, event).startNewHere(deploymentId),
     );
-  };
-
-export const handleCancelRestoreWait =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    moves(context, event).cancelRestoreWait();
-    return undefined;
   };
 
 /** After downloads that never authenticated: download Opensteer again. */

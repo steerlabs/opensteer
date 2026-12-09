@@ -3005,7 +3005,7 @@ export function hostSpec(
         OPENSTEER_HOST_RELEASE_VERSION: release.assets.webDistribution.hostVersion,
         OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
         // This Mac's own Opensteer is always a managed main computer: once signed in it works
-        // only under the account's lease, and it writes its backups with the bundled tools.
+        // only under the account's lease, and it writes its archives with the bundled tools.
         OPENSTEER_MAIN_COMPUTER: "mac",
         OPENSTEER_POSTGRES_BIN_DIR: personalRuntimePostgresBinDirectory(release),
         OPENSTEER_PASSKEYS: passkeys ? "1" : "0",
@@ -3519,7 +3519,6 @@ async function waitForRunnerBoot(file: string): Promise<boolean> {
 
 /** What adopting an archive onto this Mac needs, from the move that claimed it. */
 export interface PersonalAdoption {
-  readonly kind: "change" | "restore";
   readonly deploymentId: string;
   readonly name: string;
   readonly hostInstanceId: string;
@@ -3579,8 +3578,6 @@ function adoptSpec(
       "adopt",
       "--input",
       input.archivePath,
-      "--kind",
-      input.kind,
       "--data-key-file",
       input.dataKeyPath,
       "--transfer-id",

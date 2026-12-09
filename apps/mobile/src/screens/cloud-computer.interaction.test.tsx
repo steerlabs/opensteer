@@ -131,7 +131,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
     expect(section("points")?.rows.map((candidate) => candidate.label)).toEqual([
       "Works while your Mac sleeps",
       "A browser with a steady address",
-      "Encrypted backups",
+      "A snapshot every day",
       "Your Mac can join it",
     ]);
     // The stores' rules decide whether a phone may show a price; until then it shows none.
@@ -265,6 +265,13 @@ describe("Opensteer Cloud Computer on the phone", () => {
     expect(section("status")?.footer?.text).toBe("Suspended by you.");
     await press(row("power", "resume"));
     expect(acted).toHaveBeenLastCalledWith({ action: "resume", id: mockCloudComputerId });
+  });
+
+  it("says the day a computer whose payment failed is deleted", async () => {
+    await open("lapsed");
+    expect(section("status")?.footer?.text).toMatch(
+      /^Your subscription needs attention\. Unless the payment is fixed, it’s deleted on .*2027 with its disk and snapshots, and nothing on it can be brought back\.$/u,
+    );
   });
 
   it("deletes only once the word is typed, in a sheet that works on both phones", async () => {

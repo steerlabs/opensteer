@@ -1273,12 +1273,10 @@ describe("the main computer's entry screens", () => {
     const bridge = {
       addThisMac: vi.fn(async () => ({ opened: false })),
       cancel: vi.fn(async () => undefined),
-      cancelRestoreWait: vi.fn(async () => undefined),
       retryMoveHere: vi.fn(async () => undefined),
       cancelMoveHere: vi.fn(async () => undefined),
       dismissMainComputerNotice: vi.fn(async () => undefined),
       reauthorize: vi.fn(async () => undefined),
-      restoreHere: vi.fn(async () => ({ outcome: "started" as const })),
       startNewHere: vi.fn(
         async (): Promise<
           { outcome: "started" | "cancelled" } | { outcome: "lease-active"; leaseEndsAt: string }
@@ -1455,58 +1453,7 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
-  it("offers to restore the account's Opensteer here once its main computer is gone, in plain words", async () => {
-    const cloud = cloudRow();
-    const lastBackupAt = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
-    const mac = await app(
-      snapshot({
-        account: ada as never,
-        deployments: [cloud],
-        mainComputer: standing({
-          elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
-          restore: {
-            deploymentId: cloud.id,
-            computerName: "Studio Mac",
-            lastSeenAt: "2026-12-01T12:00:00.000Z",
-            lastBackupAt,
-          },
-        }),
-      }),
-    );
-    expect(mac.text()).toContain("Add this Mac to Opensteer");
-    expect(mac.text()).toContain("Studio Mac was last seen December 1. Restore Opensteer here?");
-    expect(mac.text()).toContain("Work done after its last backup, 3 hours ago, is lost.");
-    expect(mac.text()).toContain("Saved passwords and cards stay on Studio Mac.");
-    expect(mac.text()).not.toContain("Start new on this Mac");
-    await act(async () => mac.button("Restore here").click());
-    expect(mac.bridge.restoreHere).toHaveBeenCalledExactlyOnceWith({ deploymentId: cloud.id });
-    expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
-    // Restoring from a Cloud Computer says what happens to it.
-    await mac.emit(
-      snapshot({
-        account: ada as never,
-        deployments: [cloud],
-        mainComputer: standing({
-          elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
-          restore: {
-            deploymentId: cloud.id,
-            computerName: "Cloud Computer",
-            computerKind: "cloud-computer",
-            lastSeenAt: "2026-12-01T12:00:00.000Z",
-            lastBackupAt,
-          },
-        }),
-        revision: 6,
-      }),
-    );
-    expect(mac.text()).toContain(
-      "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
-    );
-    expect(mac.text()).not.toContain("old Mac");
-    await mac.close();
-  });
-
-  it("says plainly when there is no backup, and offers only a new Opensteer here", async () => {
+  it("offers a new Opensteer here once the main computer hasn't been heard from in time, confirmed first", async () => {
     const cloud = cloudRow();
     const leaseEndsAt = "2026-12-07T15:42:00.000Z";
     const mac = await app(
@@ -1514,48 +1461,118 @@ describe("the main computer's entry screens", () => {
         account: ada as never,
         deployments: [cloud],
         mainComputer: standing({
-          restore: {
+          startNew: {
             deploymentId: cloud.id,
             computerName: "Studio Mac",
+            computerKind: "mac",
             lastSeenAt: "2026-12-01T12:00:00.000Z",
-            lastBackupAt: null,
           },
         }),
       }),
     );
+    expect(mac.text()).toContain("Add this Mac to Opensteer");
     expect(mac.text()).toContain("Studio Mac was last seen December 1.");
+    // Waking it is the way back; starting new is there, but never looks like the way on.
     expect(mac.text()).toContain(
-      "There’s no backup of its Opensteer, so it can’t be restored here.",
+      "If it’s only asleep or off, open Opensteer on Studio Mac and everything comes back.",
     );
-    expect(mac.text()).not.toContain("Restore here");
+    expect(mac.text()).not.toMatch(/restor|back(ed)? ?up/iu);
+    expect(mac.button("Add this Mac").className).toContain("btn--primary");
+    const opener = mac.button("Start new on this Mac…");
+    expect(opener.className).not.toContain("btn--primary");
+    expect(opener.className).toContain("onboarding__danger");
+    await act(async () => opener.click());
+    expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
+    expect(mac.text()).toContain("Start a new, empty Opensteer on this Mac?");
+    expect(mac.text()).toContain(
+      "The Opensteer on Studio Mac is deleted from your account. Its tasks, automations and files don’t come to this Mac, and it can’t be opened with this account again.",
+    );
+    expect(mac.text()).toContain(
+      "They stay on Studio Mac’s disk, but Opensteer won’t show them anymore.",
+    );
+    expect(mac.text()).toContain(
+      "To keep a copy, open Opensteer on Studio Mac and download it with Export first, if you still can.",
+    );
+    expect(mac.text()).not.toContain("subscription");
+    // Cancelled: nothing is asked of the Account.
+    await act(async () => mac.button("Cancel").click());
+    expect(mac.text()).not.toContain("Start a new, empty Opensteer on this Mac?");
+    expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
+    // Heard from after all: the Account says when it can be asked again.
     mac.bridge.startNewHere.mockResolvedValueOnce({ outcome: "lease-active", leaseEndsAt });
-    await act(async () => mac.button("Start new on this Mac").click());
+    await act(async () => mac.button("Start new on this Mac…").click());
+    await act(async () => mac.button("Start new").click());
     await vi.waitFor(() =>
       expect(mac.text()).toContain(
         `You can start new at ${new Date(leaseEndsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`,
       ),
     );
     expect(mac.bridge.startNewHere).toHaveBeenCalledExactlyOnceWith({ deploymentId: cloud.id });
+    expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
     await mac.close();
   });
 
-  it("shows Opensteer moving here step by step, waiting for a restore, and what only the person can fix", async () => {
-    const until = "2026-12-07T15:42:00.000Z";
+  it("says a Cloud Computer and its subscription stay when a new Opensteer starts here", async () => {
+    const cloud = cloudRow();
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({
+          startNew: {
+            deploymentId: cloud.id,
+            computerName: "k7q2",
+            computerKind: "cloud-computer",
+            lastSeenAt: "2026-12-01T12:00:00.000Z",
+          },
+        }),
+      }),
+    );
+    expect(mac.text()).toContain(
+      "If it’s only suspended or restarting, everything comes back once it runs again.",
+    );
+    expect(mac.text()).toContain("k7q2 was last seen December 1.");
+    await act(async () => mac.button("Start new on this Mac…").click());
+    expect(mac.text()).toContain(
+      "The Opensteer on your Cloud Computer is deleted from your account. Its tasks, automations and files don’t come to this Mac, and it can’t be opened with this account again.",
+    );
+    expect(mac.text()).toContain(
+      "To keep a copy, open Opensteer on your Cloud Computer and download it with Export first, if you still can.",
+    );
+    expect(mac.text()).toContain(
+      "The Cloud Computer itself isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings.",
+    );
+    expect(mac.text()).not.toContain("disk");
+    expect(mac.bridge.startNewHere).not.toHaveBeenCalled();
+    await mac.close();
+  });
+
+  it("offers no Start new while the main computer is only asleep or away", async () => {
+    const cloud = cloudRow();
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({
+          elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
+          startNew: null,
+        }),
+      }),
+    );
+    expect(mac.text()).toContain("Add this Mac to Opensteer");
+    expect(mac.text()).not.toContain("Start new on this Mac");
+    await mac.close();
+  });
+
+  it("shows Opensteer moving here step by step, and what only the person can fix", async () => {
     let revision = 1;
     const moving = (move: NonNullable<Standing["move"]>) =>
       snapshot({ account: ada as never, mainComputer: standing({ move }), revision: revision++ });
-    const mac = await app(moving({ kind: "restore", step: "waiting", until, problem: null }));
-    expect(mac.text()).toContain(
-      `You can restore at ${new Date(until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`,
-    );
-    expect(mac.text()).toContain("This continues by itself then, while this window is open.");
-    await act(async () => mac.button("Cancel").click());
-    expect(mac.bridge.cancelRestoreWait).toHaveBeenCalledTimes(1);
-
-    await mac.emit(moving({ kind: "change", step: "adopting", until: null, problem: null }));
+    const mac = await app(moving({ kind: "change", step: "adopting", until: null, problem: null }));
     expect(mac.text()).toContain("Moving to this Mac…");
+    // This Mac copies Opensteer straight from the computer it is leaving, so both stay on.
     expect(mac.text()).toContain(
-      "Keep this Mac on. If it sleeps or Opensteer quits, this continues when it’s back.",
+      "Keep both computers on while Opensteer copies. If one sleeps or Opensteer quits, this continues when it’s back.",
     );
     const now = mac.container.querySelector('[aria-current="step"]');
     expect(now?.textContent).toBe("Setting it up here");
@@ -1566,7 +1583,9 @@ describe("the main computer's entry screens", () => {
     expect(mac.bridge.reauthorize).toHaveBeenCalledTimes(1);
 
     await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "account" }));
-    expect(mac.text()).toContain("Can’t reach your account right now. Opensteer keeps trying.");
+    expect(mac.text()).toContain(
+      "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
+    );
     await mac.emit(
       moving({
         kind: "change",
@@ -1615,13 +1634,13 @@ describe("the main computer's entry screens", () => {
     await mac.emit(
       snapshot({
         account: ada as never,
-        mainComputer: standing({ notice: { kind: "restore-stopped", computerName: null } }),
+        mainComputer: standing({
+          notice: { kind: "start-new-later", computerName: null, until: null },
+        }),
         revision: 10,
       }),
     );
-    expect(mac.text()).toContain(
-      "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.",
-    );
+    expect(mac.text()).toContain("You can start new on this Mac soon.");
     // Start new, asked before a sign-in it needed, came back after it: what came of it is said.
     await mac.emit(
       snapshot({
@@ -1688,7 +1707,7 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
-  it("offers erasing another account's Opensteer, or signing in as its owner, and says erasing has no backup", async () => {
+  it("offers erasing another account's Opensteer, or signing in as its owner, and says how to keep a copy", async () => {
     const mac = await app(
       snapshot({
         account: bea as never,
@@ -1716,7 +1735,9 @@ describe("the main computer's entry screens", () => {
       expect(mac.bridge.personalDataReset.prepareErase).toHaveBeenCalledTimes(2),
     );
     expect(mac.text()).toContain("Erase ada@example.test’s Opensteer from this Mac?");
-    expect(mac.text()).toContain("Only a backup in its own account can bring them back.");
+    expect(mac.text()).toContain(
+      "To keep a copy, sign in as its owner and download it with Export first.",
+    );
     await act(async () => mac.button("Erase").click());
     expect(mac.bridge.personalDataReset.startFresh).toHaveBeenCalledTimes(1);
     await act(async () => mac.button("Cancel").click());
@@ -1806,6 +1827,41 @@ describe("which entry screen stands in front", () => {
     });
     expect(
       entryGate(snapshot({ account: signedIn, mainComputer: main({ ...moved, joined: true }) })),
+    ).toBeNull();
+  });
+
+  it("puts Start new in front once the account's main computer hasn't been heard from in time", () => {
+    const startNew = {
+      deploymentId: createId("deployment"),
+      computerName: "Office Mac",
+      lastSeenAt: "2026-12-01T12:00:00.000Z",
+    };
+    const gone = { here: "none", hereName: null, joined: true, startNew };
+    expect(entryGate(snapshot({ account: signedIn, mainComputer: main(gone) }))).toEqual({
+      kind: "add-this-mac",
+      replacing: false,
+    });
+    expect(
+      entryGate(
+        snapshot({
+          account: signedIn,
+          mainComputer: main({ here: "unlinked", hereName: "Studio Mac", startNew }),
+        }),
+      ),
+    ).toEqual({ kind: "add-this-mac", replacing: true });
+    // An older app's Restore offer is not a Start new one.
+    expect(
+      entryGate(
+        snapshot({
+          account: signedIn,
+          mainComputer: main({
+            here: "none",
+            hereName: null,
+            joined: true,
+            restore: { ...startNew, lastBackupAt: null },
+          }),
+        }),
+      ),
     ).toBeNull();
   });
 

@@ -8,20 +8,17 @@ import {
 } from "./index.js";
 import { commandRow, type CommandRow } from "@opensteer/protocol/command-table";
 import {
-  clearPendingBackup,
   ensureMainComputerRow,
   endLease,
   mainComputerStatus,
   readMainComputer,
-  readPendingBackup,
-  recordBackupCompleted,
   recordClockWrong,
   recordLeaseRenewed,
   recordSuperseded,
   recordTransferCompleted,
   sealMainComputer,
   unsealMainComputer,
-  writePendingBackup,
+  writeMainComputerChange,
 } from "./main-computer-store.js";
 import {
   describeStore,
@@ -174,28 +171,59 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     ).toBeUndefined();
   });
 
-  it("keeps the backup in flight beside the row and clears the daily one with its completion", async ({
+  it("forgets the move's archive key and download token once moved, and still names where it went", async ({
     storeFixture,
   }) => {
     const { database } = storeFixture;
     await ensureMainComputerRow(database);
-    await writePendingBackup(database, "scheduled", { archiveId: "arc_daily" });
-    await writePendingBackup(database, "transfer:trf_1", { archiveId: "arc_move_1" });
-    // A newer move's replaces an older move's; the daily one stays.
-    await writePendingBackup(database, "transfer:trf_2", { archiveId: "arc_move_2" });
-    expect((await readMainComputer(database))?.pendingBackups).toEqual({
-      scheduled: { archiveId: "arc_daily" },
-      "transfer:trf_2": { archiveId: "arc_move_2" },
+    await sealMainComputer(database, { transferId: "transfer-1", at: new Date() });
+    await writeMainComputerChange(database, {
+      step: "waiting",
+      target: { kind: "device", deviceId: "device-1", name: "Studio Mac" },
+      transferId: "transfer-1",
+      archiveId: "archive-1",
+      dataKey: Buffer.alloc(32, 7).toString("base64"),
+      downloadToken: `otd_${"D".repeat(43)}`,
+      sizeBytes: 1024,
+      fraction: 1,
     });
-    expect(await readPendingBackup(database, "transfer:trf_1")).toBeNull();
 
-    const completedAt = new Date();
-    await recordBackupCompleted(database, completedAt, "scheduled");
-    const recorded = await readMainComputer(database);
-    expect(recorded?.lastBackupAt).toEqual(completedAt);
-    expect(recorded?.pendingBackups).toEqual({ "transfer:trf_2": { archiveId: "arc_move_2" } });
-    await clearPendingBackup(database, "transfer:trf_2");
-    expect((await readMainComputer(database))?.pendingBackups).toEqual({});
+    await recordSuperseded(database, { epoch: 2, at: new Date() });
+    const moved = await readMainComputer(database);
+    expect(moved?.change).toEqual({
+      step: "waiting",
+      target: { kind: "device", deviceId: "device-1", name: "Studio Mac" },
+      transferId: "transfer-1",
+      archiveId: "archive-1",
+      sizeBytes: 1024,
+      fraction: 1,
+    });
+    expect(mainComputerStatus(moved, new Date())).toMatchObject({
+      state: "moved",
+      target: { kind: "mac", name: "Studio Mac" },
+    });
+
+    // Recorded again (another lease answer): nothing to forget, nothing breaks.
+    await recordSuperseded(database, { epoch: 3, at: new Date() });
+    expect((await readMainComputer(database))?.supersededEpoch).toBe(2);
+  });
+
+  it("reports no backup, whatever an earlier release recorded", async ({ storeFixture }) => {
+    const { database } = storeFixture;
+    await ensureMainComputerRow(database);
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + hour),
+      renewedAt: new Date(),
+    });
+    await database
+      .updateTable("mainComputer")
+      .set({ lastBackupAt: new Date(), backupStartedAt: new Date() })
+      .execute();
+    expect(mainComputerStatus(await readMainComputer(database), new Date())).toMatchObject({
+      state: "ok",
+      lastBackupAt: null,
+      backingUp: false,
+    });
   });
 
   it("fires no schedule while the Home may not start work, and fires it once it may", async ({

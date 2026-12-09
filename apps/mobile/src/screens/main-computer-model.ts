@@ -1,8 +1,4 @@
-import {
-  mainComputerBackupDetail,
-  mainComputerHold,
-  mainComputerWords,
-} from "@opensteer/client/computers";
+import { mainComputerHold, mainComputerWords } from "@opensteer/client/computers";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
@@ -65,37 +61,12 @@ export function mainComputerRows(input: {
   ];
 }
 
-/**
- * Backups on the phone's Account: when Opensteer was last backed up, and Back up now. Export
- * needs a computer, so the phone says where to do it.
- */
-export function backupSections(input: {
-  readonly status: MainComputerStatus | undefined;
-  readonly running: boolean;
-  readonly onBackUp: () => void;
-  readonly now?: Date;
-}): readonly NativeSettingsSection[] {
-  if (!input.status) return [];
-  const running = input.running || input.status.backingUp;
-  return [
-    {
-      key: "backups",
-      title: mainComputerWords("backup.title"),
-      rows: [
-        {
-          key: "backups-when",
-          kind: "text",
-          label: mainComputerBackupDetail({ ...input.status, backingUp: running }, input.now),
-        },
-        {
-          key: "backups-now",
-          kind: "button",
-          label: running ? mainComputerWords("backup.running") : mainComputerWords("backup.now"),
-          disabled: running,
-          onPress: input.onBackUp,
-        },
-      ],
-      footer: { text: mainComputerWords("export.phone") },
-    },
-  ];
+/** Export on the phone's Account: it needs a computer, so the phone says where to do it. */
+export function exportSection(): NativeSettingsSection {
+  return {
+    key: "export",
+    title: mainComputerWords("export.title"),
+    rows: [{ key: "export-what", kind: "text", label: mainComputerWords("export.detail") }],
+    footer: { text: mainComputerWords("export.phone") },
+  };
 }

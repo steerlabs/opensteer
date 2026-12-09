@@ -1,12 +1,6 @@
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { OpensteerError } from "@opensteer/core";
 import {
-  HostBackupBeginRequestSchema,
-  HostBackupBeginResponseSchema,
-  HostBackupCompleteRequestSchema,
-  HostBackupCompleteResponseSchema,
-  HostBackupPartRequestSchema,
-  HostBackupPartResponseSchema,
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
   HostLeaseRequestSchema,
@@ -14,21 +8,14 @@ import {
   HostTransferArchiveRequestSchema,
   HostTransferBeginRequestSchema,
   HostTransferBeginResponseSchema,
-  hostBackupCompletePath,
-  hostBackupPartsPath,
-  hostBackupPath,
-  hostBackupsPath,
   hostLeasePath,
   hostTransferArchivePath,
   hostTransferPath,
   hostTransfersPath,
-  type HostBackupBeginRequest,
-  type HostBackupBeginResponse,
-  type HostBackupCompleteRequest,
-  type HostBackupPartResponse,
   type HostLeaseReleaseRequest,
   type HostLeaseRequest,
   type HostLeaseResponse,
+  type HostTransferArchiveRequest,
   type HostTransferBeginRequest,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
@@ -49,26 +36,18 @@ export interface MainComputerAccountLink {
   readonly hostCredential: string;
 }
 
-/** The Account's side of the main computer's lease, backups and moves (`main-computer.ts`). */
+/** The Account's side of the main computer's lease and moves (`main-computer.ts`). */
 export interface MainComputerAccount {
   lease(request: HostLeaseRequest): Promise<HostLeaseResponse>;
   releaseLease(
     request: HostLeaseReleaseRequest,
     options?: { readonly timeoutMs?: number },
   ): Promise<void>;
-  beginBackup(request: HostBackupBeginRequest): Promise<HostBackupBeginResponse>;
-  backupPart(backupId: string, partNumber: number): Promise<HostBackupPartResponse>;
-  /** `PUT`s one part to the URL the Account signed and returns its `ETag`. */
-  uploadPart(target: HostBackupPartResponse, body: Uint8Array): Promise<string>;
-  completeBackup(
-    backupId: string,
-    request: HostBackupCompleteRequest,
-  ): Promise<{ readonly backupId: string; readonly completedAt: string }>;
-  abortBackup(backupId: string): Promise<void>;
   beginTransfer(
     request: HostTransferBeginRequest,
   ): Promise<{ readonly transferId: string; readonly state: string }>;
-  attachTransferArchive(transferId: string, backupId: string): Promise<void>;
+  /** The source's archive is written: the transfer becomes `ready`. */
+  attachTransferArchive(transferId: string, request: HostTransferArchiveRequest): Promise<void>;
   cancelTransfer(transferId: string): Promise<void>;
   completeTransfer(
     transferId: string,
@@ -91,11 +70,9 @@ export class MainComputerAccountUnreachable extends OpensteerError {
 
 const maximumResponseBytes = 32 * 1024;
 const requestTimeoutMs = 20_000;
-const partUploadTimeoutMs = 10 * 60 * 1_000;
 
 /**
- * The Host's adapter for the Account's `/v1/host/lease`, `/v1/host/backups` and
- * `/v1/host/transfers`, signed in with the Host credential of its active Account link, as every
+ * The Host's adapter for the Account's `/v1/host/lease` and `/v1/host/transfers`, signed in with the Host credential of its active Account link, as every
  * other `/v1/host/*` call is.
  */
 export class MainComputerAccountClient implements MainComputerAccount {
@@ -137,70 +114,6 @@ export class MainComputerAccountClient implements MainComputerAccount {
     );
   }
 
-  async beginBackup(request: HostBackupBeginRequest): Promise<HostBackupBeginResponse> {
-    return HostBackupBeginResponseSchema.parse(
-      await this.#json(
-        "POST",
-        hostBackupsPath,
-        HostBackupBeginRequestSchema.parse(request),
-        "Backup begin",
-      ),
-    );
-  }
-
-  async backupPart(backupId: string, partNumber: number): Promise<HostBackupPartResponse> {
-    return HostBackupPartResponseSchema.parse(
-      await this.#json(
-        "POST",
-        hostBackupPartsPath(backupId),
-        HostBackupPartRequestSchema.parse({ partNumber }),
-        "Backup part",
-      ),
-    );
-  }
-
-  async uploadPart(target: HostBackupPartResponse, body: Uint8Array): Promise<string> {
-    const url = new URL(target.url);
-    if (url.protocol !== "https:" && url.protocol !== "http:")
-      throw new Error("A backup part URL must be HTTP(S)");
-    let response: Response;
-    try {
-      response = await this.#fetch(url, {
-        body: body as unknown as BodyInit,
-        headers: target.headers,
-        method: "PUT",
-        redirect: "manual",
-        signal: AbortSignal.timeout(partUploadTimeoutMs),
-      });
-    } catch (error) {
-      throw new MainComputerAccountUnreachable(error);
-    }
-    await response.body?.cancel();
-    if (!response.ok)
-      throw new AccountRequestError({
-        request: `Backup part upload returned HTTP ${response.status}`,
-        status: response.status,
-      });
-    const etag = response.headers.get("etag");
-    if (!etag) throw new Error("Backup storage did not return the part's ETag");
-    return etag;
-  }
-
-  async completeBackup(backupId: string, request: HostBackupCompleteRequest) {
-    return HostBackupCompleteResponseSchema.parse(
-      await this.#json(
-        "POST",
-        hostBackupCompletePath(backupId),
-        HostBackupCompleteRequestSchema.parse(request),
-        "Backup complete",
-      ),
-    );
-  }
-
-  async abortBackup(backupId: string): Promise<void> {
-    await this.#json("DELETE", hostBackupPath(backupId), null, "Backup abort", true);
-  }
-
   async beginTransfer(request: HostTransferBeginRequest) {
     return HostTransferBeginResponseSchema.parse(
       await this.#json(
@@ -212,11 +125,14 @@ export class MainComputerAccountClient implements MainComputerAccount {
     );
   }
 
-  async attachTransferArchive(transferId: string, backupId: string): Promise<void> {
+  async attachTransferArchive(
+    transferId: string,
+    request: HostTransferArchiveRequest,
+  ): Promise<void> {
     await this.#json(
       "POST",
       hostTransferArchivePath(transferId),
-      HostTransferArchiveRequestSchema.parse({ backupId }),
+      HostTransferArchiveRequestSchema.parse(request),
       "Transfer archive",
       true,
     );

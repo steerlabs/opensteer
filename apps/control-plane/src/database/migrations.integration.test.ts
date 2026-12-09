@@ -1593,3 +1593,88 @@ integration("control-plane hosted app operations migration (0043)", () => {
     expect(remaining.rows[0]).toEqual({ hosted: null, access: null });
   });
 });
+
+integration("moves served by their source (0064_deployment_transfer_archive)", () => {
+  const databaseName = `opensteer_control_move_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  let maintenance: Pool;
+  let database: Kysely<ControlPlaneDatabaseSchema>;
+  const urlForDatabase = (name: string) => {
+    const url = new URL(databaseUrl ?? "postgres://unconfigured");
+    url.pathname = `/${name}`;
+    return url.toString();
+  };
+  const uuid = (digit: string) =>
+    `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+
+  beforeAll(async () => {
+    maintenance = new Pool({ connectionString: urlForDatabase("postgres") });
+    await maintenance.query(`drop database if exists ${databaseName}`);
+    await maintenance.query(`create database ${databaseName}`);
+    database = createControlPlaneDatabase({
+      connectionString: urlForDatabase(databaseName),
+      maxConnections: 2,
+    });
+    await migrateControlPlaneTo(database, "0063_main_computer_lease_start");
+  });
+
+  afterAll(async () => {
+    await database?.destroy();
+    await maintenance?.query(`drop database if exists ${databaseName}`);
+    await maintenance?.end();
+  });
+
+  it("cancels every move still waiting on an archive in Account storage, and nothing else", async () => {
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${`acct_${uuid("a")}`}, 'Person', 'a@example.test')
+    `.execute(database);
+    // One Opensteer per open move: a change being prepared, a ready one, a ready restore, and a
+    // finished one.
+    const moves = [
+      { digit: "1", kind: "change", state: "preparing" },
+      { digit: "2", kind: "change", state: "ready" },
+      { digit: "3", kind: "restore", state: "ready" },
+      { digit: "4", kind: "change", state: "completed" },
+    ] as const;
+    for (const { digit, kind, state } of moves) {
+      await sql`
+        insert into public.deployments(
+          id, owner_account_id, name, reachability, active_host_instance_id, canonical_origin,
+          host_key_fingerprint, created_at, updated_at
+        ) values (
+          ${`dep_${uuid(digit)}`}, ${`acct_${uuid("a")}`}, ${`Home ${digit}`}, 'canonical',
+          ${`hst_${uuid(digit)}`}, ${`https://home-${digit}.example.test`},
+          ${`sha256:${digit.repeat(43)}`}, now(), now()
+        )
+      `.execute(database);
+      await sql`
+        insert into public.deployment_transfers(
+          id, deployment_id, kind, from_epoch, state, target, created_at, ready_at, completed_at
+        ) values (
+          ${`dtr_${uuid(digit)}`}, ${`dep_${uuid(digit)}`}, ${kind}, 1, ${state},
+          ${kind === "change" ? JSON.stringify({ kind: "device", deviceId: "d", name: "Mac" }) : null}::jsonb,
+          now(), ${state === "preparing" ? null : new Date()},
+          ${state === "completed" ? new Date() : null}
+        )
+      `.execute(database);
+    }
+
+    await migrateControlPlaneToLatest(database);
+
+    const rows = await sql<{
+      readonly id: string;
+      readonly state: string;
+      readonly cancelled: boolean;
+      readonly sealedArchive: string | null;
+    }>`
+      select id, state, cancelled_at is not null as cancelled, sealed_archive as "sealedArchive"
+      from public.deployment_transfers order by id
+    `.execute(database);
+    expect(rows.rows).toEqual([
+      { id: `dtr_${uuid("1")}`, state: "cancelled", cancelled: true, sealedArchive: null },
+      { id: `dtr_${uuid("2")}`, state: "cancelled", cancelled: true, sealedArchive: null },
+      { id: `dtr_${uuid("3")}`, state: "cancelled", cancelled: true, sealedArchive: null },
+      { id: `dtr_${uuid("4")}`, state: "completed", cancelled: false, sealedArchive: null },
+    ]);
+  });
+});

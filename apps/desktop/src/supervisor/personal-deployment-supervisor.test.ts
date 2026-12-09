@@ -3007,7 +3007,6 @@ describe("this Mac's own Opensteer moving", () => {
         return result;
       };
       const input = {
-        kind: "change" as const,
         deploymentId: createId("deployment"),
         name: "Tim’s Opensteer",
         hostInstanceId: createId("hostInstance"),
@@ -3042,8 +3041,6 @@ describe("this Mac's own Opensteer moving", () => {
         "adopt",
         "--input",
         "/move/archive",
-        "--kind",
-        "change",
         "--data-key-file",
         "/move/data-key",
         "--transfer-id",
@@ -3106,7 +3103,6 @@ describe("this Mac's own Opensteer moving", () => {
         : run(spec);
     await expect(
       fixture.supervisor.adopt({
-        kind: "restore",
         deploymentId: createId("deployment"),
         name: "Opensteer",
         hostInstanceId: createId("hostInstance"),
@@ -3131,7 +3127,6 @@ describe("this Mac's own Opensteer moving", () => {
         : run(spec);
     await expect(
       fixture.supervisor.adopt({
-        kind: "restore",
         deploymentId: createId("deployment"),
         name: "Opensteer",
         hostInstanceId: createId("hostInstance"),

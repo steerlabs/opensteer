@@ -10,17 +10,12 @@ import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { BrowserSourceStore } from "./browser-source-store.js";
 import { createDatabase } from "./connection.js";
 import {
   completeDeploymentAdoption,
   deploymentTokenDerivationSalt,
 } from "./deployment-adoption.js";
-import {
-  ensureMainComputerRow,
-  recordBackupCompleted,
-  writePendingBackup,
-} from "./main-computer-store.js";
+import { ensureMainComputerRow } from "./main-computer-store.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
@@ -36,7 +31,6 @@ import {
  */
 async function adopt(
   f: StoreFixture,
-  kind: "change" | "restore",
   options: {
     readonly archiveCreatedAt?: Date;
     readonly now?: Date;
@@ -63,7 +57,6 @@ async function adopt(
       {
         deploymentId: deployment.id,
         archiveCreatedAt: options.archiveCreatedAt ?? new Date(),
-        kind,
         source: {
           hostInstanceId: deployment.activeHostInstanceId,
           epoch: deployment.epoch,
@@ -240,7 +233,7 @@ describeStore("adopting a Deployment", (test) => {
     const stopped = await f.startRunFixture("adopt-stopped");
     await stop(f, stopped.threadId, stopped.userId);
 
-    await adopt(f, "change");
+    await adopt(f);
 
     for (const fixture of [running, stopped]) {
       const run = await f.database
@@ -269,96 +262,42 @@ describeStore("adopting a Deployment", (test) => {
     }
   });
 
-  test("a restore settles a queued Run and its pending execute as unknown; a change leaves it queued", async ({
-    storeFixture: f,
-  }) => {
-    const task = await f.createRunFixture("adopt-queued");
-    const queued = await f.enqueueHumanTrigger({
-      requestedBy: task.userId,
-      threadId: task.threadId,
-      content: [{ type: "text", text: "Queued" }],
-      idempotencyKey: "adopt-queued",
+  test("a change keeps a question whose answer acts", async ({ storeFixture: f }) => {
+    const run = await f.startRunFixture("adopt-question-change");
+    const created = await f.store.requests.create({
+      callId: "question-change",
+      kind: "person.question",
+      mode: "durable",
+      originatingThreadId: run.thread.id,
+      originatingRunId: run.run.id,
+      payload: { kind: "person.question" },
+      presentation: {
+        kind: "form",
+        title: "Which one?",
+        fields: [{ id: "pick", prompt: "Pick", custom: true, multiSelect: false, secret: false }],
+      },
+      requestedBy: run.userId,
+      requiredActor: "requester",
     });
-    expect(queued.run.status).toBe("queued");
+    const id = created.request.id;
 
-    await adopt(f, "restore");
+    await adopt(f);
 
     expect(
       await f.database
-        .selectFrom("runs")
-        .select(["status", "failure"])
-        .where("id", "=", queued.run.id)
+        .selectFrom("requests")
+        .select(["status", "cancellationReason"])
+        .where("id", "=", id)
         .executeTakeFirstOrThrow(),
-    ).toMatchObject({ status: "failed", failure: { code: runTerminationUnprovenCode } });
-    expect(
-      await f.database
-        .selectFrom("commands")
-        .select("status")
-        .where("id", "=", queued.command.id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ status: "unknown" });
-    // What it would have taken may have been taken: neither cancelled nor offered again.
-    expect(
-      await f.database
-        .selectFrom("threadInputs")
-        .select(["state", "cancelReason"])
-        .where("messageId", "=", queued.run.seedInputId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ state: "unknown", cancelReason: null });
-    // Nothing is left for a Runner to be sent.
-    expect(
-      await f.database
-        .selectFrom("commands")
-        .select("id")
-        .where("status", "in", ["pending", "dispatched"])
-        .execute(),
-    ).toEqual([]);
+    ).toEqual({ status: "pending", cancellationReason: null });
   });
 
-  for (const kind of ["restore", "change"] as const)
-    test(`a ${kind} ${kind === "restore" ? "closes" : "keeps"} a question whose answer acts`, async ({
-      storeFixture: f,
-    }) => {
-      const run = await f.startRunFixture(`adopt-question-${kind}`);
-      const created = await f.store.requests.create({
-        callId: `question-${kind}`,
-        kind: "person.question",
-        mode: "durable",
-        originatingThreadId: run.thread.id,
-        originatingRunId: run.run.id,
-        payload: { kind: "person.question" },
-        presentation: {
-          kind: "form",
-          title: "Which one?",
-          fields: [{ id: "pick", prompt: "Pick", custom: true, multiSelect: false, secret: false }],
-        },
-        requestedBy: run.userId,
-        requiredActor: "requester",
-      });
-      const id = created.request.id;
-
-      await adopt(f, kind);
-
-      expect(
-        await f.database
-          .selectFrom("requests")
-          .select(["status", "cancellationReason"])
-          .where("id", "=", id)
-          .executeTakeFirstOrThrow(),
-      ).toEqual(
-        kind === "restore"
-          ? { status: "cancelled", cancellationReason: "process-lost" }
-          : { status: "pending", cancellationReason: null },
-      );
-    });
-
-  test("a restore takes the epoch after the one the Account moves from, not after the archive's", async ({
+  test("a change takes the epoch after the one the Account moves from, not after the archive's", async ({
     storeFixture: f,
   }) => {
-    // The archive is from epoch 1; the Opensteer moved on to epoch 2 before its new computer was
-    // lost without a backup, so the Account restores it from epoch 2.
+    // The archive is from epoch 1; the Account names epoch 2 as the one it moves from.
     await f.createRunFixture("adopt-epoch-from-claim");
-    const report = await adopt(f, "restore", { completion: { fromEpoch: 2 } });
+    const report = await adopt(f, { completion: { fromEpoch: 2 } });
     expect(report.epoch).toBe(3);
     const deployment = await f.database
       .selectFrom("deployments")
@@ -367,30 +306,30 @@ describeStore("adopting a Deployment", (test) => {
     expect(deployment.epoch).toBe(3);
   });
 
-  test("adopting clears the source's backup in flight and keeps its last backup time", async ({
+  test("adopting clears the backup marks an earlier release left on the source", async ({
     storeFixture: f,
   }) => {
     await f.createRunFixture("adopt-pending-backup");
-    const lastBackupAt = new Date("2026-12-06T12:00:00.000Z");
     await ensureMainComputerRow(f.database);
-    await recordBackupCompleted(f.database, lastBackupAt);
-    // The source's own daily backup, and the move's, were in flight when the archive was made.
-    await writePendingBackup(f.database, "scheduled", { archiveId: "arc_source_daily" });
-    await writePendingBackup(f.database, "transfer:trf_1", { archiveId: "arc_source_move" });
-    await adopt(f, "change", { completion: { fromEpoch: 1 } });
+    await f.database
+      .updateTable("mainComputer")
+      .set({
+        backupStartedAt: new Date(),
+        pendingBackups: jsonValue({ scheduled: { archiveId: "arc_source_daily" } }),
+      })
+      .execute();
+    await adopt(f, { completion: { fromEpoch: 1 } });
     const row = await f.database
       .selectFrom("mainComputer")
-      .select(["pendingBackups", "lastBackupAt"])
+      .select(["pendingBackups", "backupStartedAt"])
       .executeTakeFirstOrThrow();
-    expect(row).toEqual({ pendingBackups: {}, lastBackupAt });
+    expect(row).toEqual({ pendingBackups: {}, backupStartedAt: null });
   });
 
   test("refuses a transfer from an epoch before the archive's own", async ({ storeFixture: f }) => {
     await f.createRunFixture("adopt-epoch-behind");
     await f.database.updateTable("deployments").set({ epoch: 2 }).execute();
-    await expect(adopt(f, "restore", { completion: { fromEpoch: 1 } })).rejects.toThrow(
-      "later epoch",
-    );
+    await expect(adopt(f, { completion: { fromEpoch: 1 } })).rejects.toThrow("later epoch");
   });
 
   test("a change runs a queued Run on the new computer", async ({ storeFixture: f }) => {
@@ -401,7 +340,7 @@ describeStore("adopting a Deployment", (test) => {
       content: [{ type: "text", text: "Queued" }],
       idempotencyKey: "adopt-queued-change",
     });
-    await adopt(f, "change");
+    await adopt(f);
     expect(
       await f.database
         .selectFrom("runs")
@@ -418,105 +357,33 @@ describeStore("adopting a Deployment", (test) => {
     ).toEqual({ status: "pending" });
   });
 
-  for (const kind of ["restore", "change"] as const)
-    test(`settles a chat's outgoing messages for a ${kind}`, async ({ storeFixture: f }) => {
-      const { configured, conversationId } = await f.createChannelDeliveryFixture(`adopt-${kind}`);
-      const delivery = (status: "pending" | "leased" | "attempt-started" | "retryable-failed") =>
-        f.insertChannelDelivery({ accountId: configured.account.id, conversationId, status });
-      const ids = {
-        pending: await delivery("pending"),
-        leased: await delivery("leased"),
-        started: await delivery("attempt-started"),
-        retrying: await delivery("retryable-failed"),
-      };
+  test("settles a chat's outgoing messages", async ({ storeFixture: f }) => {
+    const { configured, conversationId } = await f.createChannelDeliveryFixture("adopt-change");
+    const delivery = (status: "pending" | "leased" | "attempt-started" | "retryable-failed") =>
+      f.insertChannelDelivery({ accountId: configured.account.id, conversationId, status });
+    const ids = {
+      pending: await delivery("pending"),
+      leased: await delivery("leased"),
+      started: await delivery("attempt-started"),
+      retrying: await delivery("retryable-failed"),
+    };
 
-      await adopt(f, kind);
+    await adopt(f);
 
-      const rows = new Map(
-        (
-          await f.database
-            .selectFrom("bridgeDeliveries")
-            .select(["id", "status", "claimOwner", "claimTokenHash", "claimExpiresAt"])
-            .execute()
-        ).map((row) => [row.id, row]),
-      );
-      const unclaimed = { claimOwner: null, claimTokenHash: null, claimExpiresAt: null };
-      if (kind === "restore")
-        // Each may have been sent by the old computer after the backup.
-        for (const id of Object.values(ids))
-          expect(rows.get(id)).toMatchObject({ status: "unknown", ...unclaimed });
-      else {
-        expect(rows.get(ids.pending)).toMatchObject({ status: "pending" });
-        expect(rows.get(ids.retrying)).toMatchObject({ status: "retryable-failed" });
-        // A lease precedes the attempt: the sealed source never started it.
-        expect(rows.get(ids.leased)).toMatchObject({ status: "pending", ...unclaimed });
-        expect(rows.get(ids.started)).toMatchObject({ status: "unknown", ...unclaimed });
-      }
-    });
-
-  test("a restore settles a waiting automation firing as unknown and its schedule goes on from its next time", async ({
-    storeFixture: f,
-  }) => {
-    const task = await f.createRunFixture("adopt-occurrence");
-    const created = await f.triggers.create({
-      actorThreadId: null,
-      anchorThreadId: task.threadId,
-      createdBy: task.userId,
-      idempotencyKey: "trigger-adopt-occurrence",
-      name: "Morning",
-      script: { interpreter: null, text: "console.log('ok')" },
-      source: {
-        kind: "schedule",
-        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
-      },
-    });
-    const occurrence = await f.triggers.enqueueManual({
-      actorThreadId: null,
-      ownerId: task.userId,
-      triggerId: created.trigger.id,
-    });
-    const archiveCreatedAt = new Date(Date.now() - 3_600_000);
-    await f.database
-      .updateTable("triggers")
-      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
-      .where("id", "=", created.trigger.id)
-      .execute();
-    const now = new Date();
-
-    const report = await adopt(f, "restore", { archiveCreatedAt, now });
-
-    expect(report.automationsSkipped).toEqual([created.trigger.id]);
-    expect(
-      await f.database
-        .selectFrom("triggerOccurrences")
-        .select("status")
-        .where("id", "=", occurrence.id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ status: "unknown" });
-    expect(
-      await f.database
-        .selectFrom("commands")
-        .select("status")
-        .where("id", "=", occurrence.commandId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ status: "unknown" });
-    const trigger = await f.database
-      .selectFrom("triggers")
-      .select(["status", "nextFireAt"])
-      .where("id", "=", created.trigger.id)
-      .executeTakeFirstOrThrow();
-    expect(trigger.status).toBe("active");
-    expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
-    expect(
+    const rows = new Map(
       (
         await f.database
-          .selectFrom("automationFailureNotices")
-          .select("reason")
-          .where("triggerId", "=", created.trigger.id)
-          .orderBy("reason")
+          .selectFrom("bridgeDeliveries")
+          .select(["id", "status", "claimOwner", "claimTokenHash", "claimExpiresAt"])
           .execute()
-      ).map(({ reason }) => reason),
-    ).toEqual(["skipped-after-restore", "started-unknown"]);
+      ).map((row) => [row.id, row]),
+    );
+    const unclaimed = { claimOwner: null, claimTokenHash: null, claimExpiresAt: null };
+    expect(rows.get(ids.pending)).toMatchObject({ status: "pending" });
+    expect(rows.get(ids.retrying)).toMatchObject({ status: "retryable-failed" });
+    // A lease precedes the attempt: the sealed source never started it.
+    expect(rows.get(ids.leased)).toMatchObject({ status: "pending", ...unclaimed });
+    expect(rows.get(ids.started)).toMatchObject({ status: "unknown", ...unclaimed });
   });
 
   test("a change does not fire on the new computer what was due before the archive", async ({
@@ -543,7 +410,7 @@ describeStore("adopting a Deployment", (test) => {
       .execute();
     const now = new Date();
 
-    const report = await adopt(f, "change", { archiveCreatedAt, now });
+    const report = await adopt(f, { archiveCreatedAt, now });
 
     expect(report.automationsSkipped).toEqual([created.trigger.id]);
     const trigger = await f.database
@@ -561,85 +428,35 @@ describeStore("adopting a Deployment", (test) => {
     ).toEqual([{ reason: "skipped-after-move" }]);
   });
 
-  for (const kind of ["change", "restore"] as const)
-    test(`after a ${kind}, what signs in from outside ${kind === "restore" ? "signs in again" : "keeps working"}`, async ({
-      storeFixture: f,
-    }) => {
-      const task = await f.createRunFixture(`adopt-sign-in-${kind}`);
-      await f.enablePersonalRemoteAccess();
-      const connections = new AgentConnectionStore(f.database);
-      const tokenHash = `sha256:agent-${kind}`;
-      const { connection } = await connections.createToken({
-        userId: task.userId,
-        connectionId: `mcn_${randomUUID()}`,
-        label: "Script",
-        accessMode: "approval-required",
-        grant: { scope: "everything" },
-        tokenHash,
-      });
-      expect(await connections.authenticate(tokenHash)).not.toBeNull();
-      const personSession = await session(f, task.userId);
-      const device = await ownersDevice(f, task.userId);
-
-      await adopt(f, kind);
-
-      if (kind === "change") {
-        expect(await connections.authenticate(tokenHash)).not.toBeNull();
-        expect(
-          await f.database
-            .selectFrom("authSessions")
-            .select("id")
-            .where("id", "=", personSession)
-            .execute(),
-        ).toHaveLength(1);
-        await expect(
-          f.store.authenticateRunnerConnection(device.descriptor),
-        ).resolves.toBeDefined();
-        return;
-      }
-      // The agent's tokens end; its connection, name and grant stay, needing a new sign-in.
-      expect(await connections.authenticate(tokenHash)).toBeNull();
-      expect(
-        await f.database
-          .selectFrom("agentConnections")
-          .select(["label", "revokedAt", "cleanupReason", "grant"])
-          .where("id", "=", connection.id)
-          .executeTakeFirstOrThrow(),
-      ).toEqual({
-        label: "Script",
-        revokedAt: null,
-        cleanupReason: "expired",
-        grant: { scope: "everything" },
-      });
-      expect(
-        await f.database.selectFrom("agentConnectionTokens").select("tokenHash").execute(),
-      ).toEqual([]);
-      // Every person signs in again.
-      expect(await f.database.selectFrom("authSessions").select("id").execute()).toEqual([]);
-      // The device stays, with its name and switches, but its Runner is refused until the
-      // owner, signed in again, binds a new session to it with the device's own key.
-      expect(
-        await f.database
-          .selectFrom("runners")
-          .select(["name", "revokedAt"])
-          .where("id", "=", device.runnerId)
-          .executeTakeFirstOrThrow(),
-      ).toEqual({ name: "Laptop", revokedAt: null });
-      expect(
-        await f.database
-          .selectFrom("devices")
-          .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
-          .select("devices.removedAt")
-          .where("deviceDrivers.runnerId", "=", device.runnerId)
-          .where("deviceDrivers.role", "=", "self")
-          .executeTakeFirstOrThrow(),
-      ).toEqual({ removedAt: null });
-      await expect(f.store.authenticateRunnerConnection(device.descriptor)).rejects.toMatchObject({
-        reason: "runner-sign-in-required",
-      });
-      await device.bind(await session(f, task.userId));
-      await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
+  test("after a change, what signs in from outside keeps working", async ({ storeFixture: f }) => {
+    const task = await f.createRunFixture("adopt-sign-in-change");
+    await f.enablePersonalRemoteAccess();
+    const connections = new AgentConnectionStore(f.database);
+    const tokenHash = "sha256:agent-change";
+    await connections.createToken({
+      userId: task.userId,
+      connectionId: `mcn_${randomUUID()}`,
+      label: "Script",
+      accessMode: "approval-required",
+      grant: { scope: "everything" },
+      tokenHash,
     });
+    expect(await connections.authenticate(tokenHash)).not.toBeNull();
+    const personSession = await session(f, task.userId);
+    const device = await ownersDevice(f, task.userId);
+
+    await adopt(f);
+
+    expect(await connections.authenticate(tokenHash)).not.toBeNull();
+    expect(
+      await f.database
+        .selectFrom("authSessions")
+        .select("id")
+        .where("id", "=", personSession)
+        .execute(),
+    ).toHaveLength(1);
+    await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
+  });
 
   test("after a change, the old main computer connects as the same device, with its own key, switches and allowed list", async ({
     storeFixture: f,
@@ -648,7 +465,7 @@ describeStore("adopting a Deployment", (test) => {
     const main = await mainComputer(f);
     const before = await selfDevice(f, main.runnerId);
 
-    const report = await adopt(f, "change");
+    const report = await adopt(f);
 
     expect(report.formerMainRunnerIds).toEqual([main.runnerId]);
     // The Mac app connects it as a device of this Opensteer with the identity it already has.
@@ -691,7 +508,7 @@ describeStore("adopting a Deployment", (test) => {
     const device = await ownersDevice(f, task.userId);
     const deviceRow = await selfDevice(f, device.runnerId);
 
-    const report = await adopt(f, "change", {
+    const report = await adopt(f, {
       promote: { runnerId: device.runnerId, environmentId: device.environmentId },
     });
 
@@ -741,7 +558,7 @@ describeStore("adopting a Deployment", (test) => {
       .returning(["accessPolicyRevision"])
       .executeTakeFirstOrThrow();
 
-    await adopt(f, "change", {
+    await adopt(f, {
       promote: { runnerId: device.runnerId, environmentId: device.environmentId },
     });
 
@@ -758,67 +575,6 @@ describeStore("adopting a Deployment", (test) => {
       apps: false,
     });
     expect(promoted.accessPolicyRevision).toBe(before.accessPolicyRevision + 1);
-  });
-
-  test("after a restore, a device removed after the backup cannot come back by itself", async ({
-    storeFixture: f,
-  }) => {
-    const task = await f.createRunFixture("adopt-removed-device");
-    await f.enablePersonalRemoteAccess();
-    // Removed before the backup: the backup knows, and nothing brings it back.
-    const removedBefore = await ownersDevice(f, task.userId);
-    await f.store.revokeRunner(removedBefore.runnerId, task.userId as never);
-    // Removed after the backup: the backup does not know, but removing it erased its key on
-    // that Mac, so all it has is a new one.
-    const removedAfter = await ownersDevice(f, task.userId);
-
-    await adopt(f, "restore");
-
-    const signedIn = await session(f, task.userId);
-    await expect(removedBefore.bind(signedIn)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(
-      f.store.authenticateRunnerConnection(removedBefore.descriptor),
-    ).rejects.toMatchObject({ reason: "runner-identity-revoked" });
-    await expect(
-      removedAfter.bind(signedIn, generateKeyPairSync("ed25519").privateKey),
-    ).rejects.toMatchObject({ code: "forbidden" });
-    await expect(
-      f.store.authenticateRunnerConnection(removedAfter.descriptor),
-    ).rejects.toMatchObject({ reason: "runner-sign-in-required" });
-    // What its owner's Devices list reads: it needs to sign in again.
-    expect(
-      await f.store.listRunners({
-        ownerId: task.userId as never,
-        ids: [removedAfter.runnerId],
-        includeDeployment: false,
-        limit: 1,
-      }),
-    ).toMatchObject({ runners: [{ signInRequiredAt: expect.any(Date) }] });
-  });
-
-  test("after a restore, a device's saved connection generation is never ahead of the Home's", async ({
-    storeFixture: f,
-  }) => {
-    const task = await f.createRunFixture("adopt-restore-generation");
-    await f.enablePersonalRemoteAccess();
-    const device = await ownersDevice(f, task.userId);
-    const backedUp = await f.store.authenticateRunnerConnection(device.descriptor);
-    // After the backup, the device connected many more times and keeps the last generation.
-    let seen = backedUp.connectionGeneration;
-    for (let attempt = 0; attempt < 3; attempt += 1)
-      seen = (await f.store.authenticateRunnerConnection(device.descriptor)).connectionGeneration;
-    await f.database
-      .updateTable("runners")
-      .set({ connectionGeneration: backedUp.connectionGeneration })
-      .where("id", "=", device.runnerId)
-      .execute();
-
-    await adopt(f, "restore");
-    await device.bind(await session(f, task.userId));
-
-    expect(
-      (await f.store.authenticateRunnerConnection(device.descriptor)).connectionGeneration,
-    ).toBeGreaterThan(seen);
   });
 
   test("the new computer issues its own messaging service: the old one and its enrollment retire", async ({
@@ -855,7 +611,7 @@ describeStore("adopting a Deployment", (test) => {
     };
     await enroll("source-messaging", testMessagingRunnerId);
 
-    await adopt(f, "change");
+    await adopt(f);
 
     expect(
       await f.database
@@ -877,118 +633,18 @@ describeStore("adopting a Deployment", (test) => {
     ).toEqual([{ id: fresh }]);
   });
 
-  test("correcting a fast clock after Restore cannot revive unused browser pairings or runner enrollments", async ({
-    storeFixture: f,
-  }) => {
-    const task = await f.createRunFixture("adopt-fast-clock-codes");
-    await f.enablePersonalRemoteAccess();
-    const browserSources = new BrowserSourceStore(f.database);
-    const realNow = Date.now();
-    // Two browser pairings and two runner enrollments: one set expiring in 30 minutes (BEFORE a
-    // +2h fast clock) and one set expiring in 4 hours (AFTER a +2h fast clock). Both are still in
-    // the future once the clock is corrected back to realNow.
-    const pairingBeforeFastClock = `sha256:pair-before-${randomUUID()}`;
-    const pairingAfterFastClock = `sha256:pair-after-${randomUUID()}`;
-    await browserSources.createPairing({
-      codeHash: pairingBeforeFastClock,
-      ownerId: task.userId,
-      expiresAt: new Date(realNow + 30 * 60_000),
-      canonicalOrigin: "http://target.example.invalid:4310",
-      caller: { sessionId: null, onThisMac: true },
-      remoteOrigin: null,
-      remoteGeneration: null,
-    });
-    await browserSources.createPairing({
-      codeHash: pairingAfterFastClock,
-      ownerId: task.userId,
-      expiresAt: new Date(realNow + 4 * 60 * 60_000),
-      canonicalOrigin: "http://target.example.invalid:4310",
-      caller: { sessionId: null, onThisMac: true },
-      remoteOrigin: null,
-      remoteGeneration: null,
-    });
-
-    const enrollBeforeFastClock = `sha256:enroll-before-${randomUUID()}`;
-    const enrollAfterFastClock = `sha256:enroll-after-${randomUUID()}`;
-    await f.store.createRunnerEnrollment({
-      allowedModules: personalComputerGrant,
-      createdBy: task.userId,
-      expiresAt: new Date(realNow + 30 * 60_000),
-      id: `ren_${randomUUID()}`,
-      idempotencyKey: `before-${randomUUID()}`,
-      name: "Laptop before",
-      requestFingerprint: `sha256:req-before-${randomUUID()}`,
-      runnerKind: "local",
-      tokenHash: enrollBeforeFastClock,
-    });
-    await f.store.createRunnerEnrollment({
-      allowedModules: personalComputerGrant,
-      createdBy: task.userId,
-      expiresAt: new Date(realNow + 4 * 60 * 60_000),
-      id: `ren_${randomUUID()}`,
-      idempotencyKey: `after-${randomUUID()}`,
-      name: "Laptop after",
-      requestFingerprint: `sha256:req-after-${randomUUID()}`,
-      runnerKind: "local",
-      tokenHash: enrollAfterFastClock,
-    });
-
-    // Restore runs with a clock two hours ahead of real time.
-    await adopt(f, "restore", { now: new Date(realNow + 2 * 60 * 60_000) });
-
-    // Once the clock is corrected back to real time (new Date()), NONE of the outstanding codes
-    // can be redeemed because Restore invalidated them by state (deleted), not by timestamp.
-    for (const codeHash of [pairingBeforeFastClock, pairingAfterFastClock]) {
-      await expect(
-        browserSources.consumePairing({
-          codeHash,
-          tokenHash: `sha256:tok-${randomUUID()}`,
-          name: "Chrome",
-          origin: "http://target.example.invalid:4310",
-          routeGeneration: null,
-          replaces: null,
-        }),
-      ).rejects.toMatchObject({ code: "forbidden" });
-    }
-    for (const tokenHash of [enrollBeforeFastClock, enrollAfterFastClock]) {
-      const runnerId = createId("runner");
-      await expect(
-        f.store.enrollRunnerConnection({
-          descriptor: testRunnerDescriptor({
-            environmentId: createId("environment"),
-            name: "Revived laptop",
-            runnerId,
-            runnerKind: "local",
-          }),
-          enrollmentTokenHash: tokenHash,
-          publicKeyFingerprint: `sha256:key-${runnerId}`,
-          publicKeyPem: `-----BEGIN PUBLIC KEY-----\n${runnerId}\n-----END PUBLIC KEY-----\n`,
-        }),
-      ).rejects.toMatchObject({ code: "forbidden" });
-    }
-  });
-
-  test("Restore rotates tokenDerivationSalt while Change carries it unchanged", async ({
+  test("a change carries the token derivation salt an earlier restore set", async ({
     storeFixture: f,
   }) => {
     await f.createRunFixture("adopt-token-salt");
     expect(await deploymentTokenDerivationSalt(f.database)).toBeNull();
 
-    await adopt(f, "change");
+    await adopt(f);
     expect(await deploymentTokenDerivationSalt(f.database)).toBeNull();
 
-    await adopt(f, "restore");
-    const firstRestoreSalt = await deploymentTokenDerivationSalt(f.database);
-    expect(firstRestoreSalt).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-
-    // A Change after Restore preserves the Restore's salt so retries across a move still match.
-    await adopt(f, "change");
-    expect(await deploymentTokenDerivationSalt(f.database)).toBe(firstRestoreSalt);
-
-    // A second Restore rotates to a fresh salt.
-    await adopt(f, "restore");
-    const secondRestoreSalt = await deploymentTokenDerivationSalt(f.database);
-    expect(secondRestoreSalt).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-    expect(secondRestoreSalt).not.toBe(firstRestoreSalt);
+    const salt = "s".repeat(43);
+    await f.database.updateTable("deployments").set({ tokenDerivationSalt: salt }).execute();
+    await adopt(f);
+    expect(await deploymentTokenDerivationSalt(f.database)).toBe(salt);
   });
 });

@@ -16,17 +16,15 @@ shift || true
 
 case "$action" in
   adopt)
-    [[ $# == 6 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID KIND FROM_EPOCH"
+    [[ $# == 5 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID FROM_EPOCH"
     archive_path=$1
     data_key_file=$2
     token_file=$3
     transfer_id=$4
-    kind=$5
-    from_epoch=$6
+    from_epoch=$5
     [[ -f $archive_path && ! -L $archive_path ]] || fail "Missing archive file."
     [[ -f $data_key_file && ! -L $data_key_file ]] || fail "Missing data key file."
     [[ -f $token_file && ! -L $token_file ]] || fail "Missing completion token file."
-    [[ $kind == change || $kind == restore ]] || fail "Invalid adoption kind."
     [[ $from_epoch =~ ^[1-9][0-9]{0,8}$ ]] || fail "Invalid from-epoch."
 
     # Copies of the two secrets owned by uid 10001 (the Host container user), mode 0600, so the
@@ -44,7 +42,7 @@ case "$action" in
     compose up -d --wait --wait-timeout 240 --pull never postgres
     status=0
     # The sealed archive goes to the Host's own adopt tool, which places nothing until the whole
-    # archive has authenticated under the data key the account issued for it. It runs with no
+    # archive has authenticated under the data key the source sealed it with. It runs with no
     # network (compose.adopt.yaml): PostgreSQL is its socket volume, the archive its stdin.
     compose_adopt=true compose run --rm -T --no-deps \
       -v "$stage/data.key:/run/adopt/data.key:ro" \
@@ -52,7 +50,6 @@ case "$action" in
       host node dist/deployment-transfer.js adopt \
         --input - \
         --data-key-file /run/adopt/data.key \
-        --kind "$kind" \
         --transfer-id "$transfer_id" \
         --completion-token-file /run/adopt/completion.token \
         --from-epoch "$from_epoch" \

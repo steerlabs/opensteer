@@ -212,14 +212,6 @@ describe("Cloud Computer screen", () => {
     suspended.stop();
   });
 
-  it("never draws a fact the Account doesn't report", async () => {
-    const { store, stop } = await started(new MockCloudComputerAccount("ready"));
-    const screen = store.getSnapshot().screen;
-    if (screen.kind !== "computer") throw new Error("not ready");
-    expect(screen.computer.lastBackup).toBeNull();
-    stop();
-  });
-
   it("says signed out, unreachable and unavailable as failures, never as an empty offer", async () => {
     for (const scene of ["signed-out", "unreachable", "unavailable"] as const) {
       const { store, stop } = await started(new MockCloudComputerAccount(scene));
@@ -432,11 +424,26 @@ describe("what the Account reports about a Cloud Computer", () => {
       region: "Council Bluffs, Iowa",
       browserAddress: "203.0.113.24",
       renews: "Renews Dec 20, 2026",
-      lastBackup: new Intl.DateTimeFormat("en-US", {
-        dateStyle: "medium",
-        timeStyle: "short",
-      }).format(new Date("2026-12-19T12:00:00.000Z")),
     });
+    // An older Account still sends when it last backed up; nothing shows it.
+    expect(full).not.toHaveProperty("lastBackup");
+  });
+
+  it("says the day a computer whose billing lapsed is deleted, only when the Account gives it", () => {
+    const suspended = {
+      id,
+      egress: "assigned",
+      status: "suspended",
+      reason: "Your subscription needs attention.",
+      reasonCode: "cloud-computer-billing-problem",
+    } as const;
+    expect(cloudComputerDetail(suspended, "en-US").lapse).toBeNull();
+    expect(
+      cloudComputerDetail({ ...suspended, lapseDeletesAt: "2027-01-08T12:00:00.000Z" }, "en-US")
+        .lapse,
+    ).toBe(
+      "Unless the payment is fixed, it’s deleted on Jan 8, 2027 with its disk and snapshots, and nothing on it can be brought back.",
+    );
   });
 
   it("shows the real setup steps, or nothing more than the honest one when there are none", () => {
@@ -521,6 +528,8 @@ describe("what the Account reports about a Cloud Computer", () => {
           reason: "cloud-computer-billing-problem",
         }),
       ).message,
-    ).toBe("Your subscription ended. Fix the payment in Manage billing. Nothing on it is deleted.");
+    ).toBe(
+      "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back.",
+    );
   });
 });

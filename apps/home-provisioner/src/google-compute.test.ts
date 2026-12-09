@@ -12,6 +12,7 @@ import {
   computeIpv6,
   globalPath,
   regionPath,
+  snapshotSchedulePath,
   zonePath,
 } from "./google-compute.test-support.js";
 import { ProviderOutcomeUnknown, ProviderWriteRejected } from "./http.js";
@@ -80,6 +81,7 @@ it("creates a Shielded VM once, with the exact instance ID, one address, and gat
           sourceImage: computeCreate.image,
           diskType: `${zonePath}/diskTypes/pd-balanced`,
           diskSizeGb: "30",
+          resourcePolicies: [snapshotSchedulePath],
         },
       },
     ],
@@ -432,6 +434,7 @@ it("takes an ADC client from local test composition without looking for machine 
     subnet: "home-subnet",
     diskType: "pd-balanced",
     diskSizeGb: 30,
+    snapshotSchedule: "home-snapshots",
     timeoutMs: 2000,
     actionTimeoutMs: 5000,
     baseUrl: new URL("https://compute.test/compute/v1/"),
@@ -499,4 +502,154 @@ it("adopts an unlabelled address only when it is this generation's, reserved, un
     ).toHaveLength(0);
     expect(reqs(fake, "POST", `${zonePath}/instances`), why).toHaveLength(0);
   }
+});
+
+it("refuses to start without its snapshot schedule and says what to create", async () => {
+  const fake = new ComputeFake();
+  await expect(fake.adapter().verifySnapshotSchedule(signal)).resolves.toBeUndefined();
+  fake.resourcePolicies.clear();
+  await expect(fake.adapter().verifySnapshotSchedule(signal)).rejects.toThrow(
+    /home-snapshots does not exist: create it with `gcloud compute resource-policies create snapshot-schedule`.*OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE/u,
+  );
+});
+
+it("refuses to start, naming the permission, when its role cannot list snapshots", async () => {
+  const fake = new ComputeFake();
+  fake.refuseMatch = (method, path) => method === "GET" && path.endsWith("/global/snapshots");
+  await expect(fake.adapter().verifySnapshotSchedule(signal)).rejects.toThrow(
+    /add compute\.snapshots\.list/u,
+  );
+  const [probe] = reqs(fake, "GET", `${globalPath}/snapshots`);
+  expect(probe?.query.get("maxResults")).toBe("1");
+});
+
+it("leaves a boot disk that has another snapshot schedule, but not one with only a consistency group", async () => {
+  const fake = new ComputeFake();
+  const provider = fake.adapter();
+  await provider.create(computeCreate, signal);
+  const bootDisk = fake.disks.get(computeInstanceName)!;
+  const older = `${regionPath}/resourcePolicies/home-snapshots-1`;
+  const group = `${regionPath}/resourcePolicies/replication`;
+  fake.resourcePolicies.set(older, { name: "home-snapshots-1", snapshotSchedulePolicy: {} });
+  fake.resourcePolicies.set(group, { name: "replication", diskConsistencyGroupPolicy: {} });
+  const attach = () =>
+    reqs(fake, "POST", `${zonePath}/disks/${computeInstanceName}/addResourcePolicies`);
+  // A Home made while the setting named an older schedule keeps it.
+  bootDisk.resourcePolicies = [`https://www.googleapis.com/compute/v1/${older}`];
+  await fake.adapter().ensureSnapshotSchedule(ref, signal);
+  expect(attach()).toHaveLength(0);
+  expect(bootDisk.resourcePolicies).toHaveLength(1);
+  bootDisk.resourcePolicies = [`https://www.googleapis.com/compute/v1/${group}`];
+  await fake.adapter().ensureSnapshotSchedule(ref, signal);
+  expect(attach()).toHaveLength(1);
+  expect(bootDisk.resourcePolicies).toHaveLength(2);
+});
+
+it("lists every disk named after a Cloud Computer and deletes only one no instance uses", async () => {
+  const fake = new ComputeFake();
+  const provider = fake.adapter();
+  await provider.create(computeCreate, signal);
+  const restored = `${computeInstanceName}-r202612091530`;
+  const attached = `${computeInstanceName}-r202612091600`;
+  const other = "os-cc-00000000-0000-4000-8000-000000000002-3-r202612091530";
+  fake.addDisk(restored);
+  fake.addDisk(attached, { attachedTo: "debug-vm" });
+  fake.addDisk(other);
+  fake.addDisk(`${computeInstanceName}-r1`, {
+    labels: {
+      "opensteer-pool-host": "ph_11111111-1111-4111-8111-111111111111",
+      "opensteer-managed-by": "home-provisioner",
+    },
+  });
+  fake.addDisk("data-disk");
+  expect(await provider.listManagedDisks(signal)).toEqual([
+    { id: computeComputerId, name: computeInstanceName },
+    { id: computeComputerId, name: restored },
+    { id: computeComputerId, name: attached },
+    { id: "cc_00000000-0000-4000-8000-000000000002", name: other },
+  ]);
+  const check = vi.fn(async () => {});
+  expect(await provider.deleteDisk({ id: computeComputerId, name: restored }, signal, check)).toBe(
+    true,
+  );
+  expect(check).toHaveBeenCalledOnce();
+  expect(fake.disks.has(restored)).toBe(false);
+  // In use, by its Home or by any other machine: left alone.
+  for (const name of [computeInstanceName, attached])
+    expect(await provider.deleteDisk({ id: computeComputerId, name }, signal, check)).toBe(false);
+  await expect(provider.deleteDisk({ id: computeComputerId, name: other }, signal)).rejects.toThrow(
+    "belongs to a different Cloud Computer",
+  );
+  await expect(
+    provider.deleteDisk({ id: computeComputerId, name: `${computeInstanceName}-r1` }, signal),
+  ).rejects.toThrow("belongs to a different Cloud Computer");
+  expect(
+    fake.requests.filter(({ method, path }) => method === "DELETE" && path.includes("/disks/")),
+  ).toHaveLength(1);
+  expect(await provider.deleteDisk({ id: computeComputerId, name: restored }, signal)).toBe(true);
+});
+
+it("attaches the snapshot schedule once to a boot disk that lacks it, and reads it only once", async () => {
+  const fake = new ComputeFake();
+  const provider = fake.adapter();
+  await provider.create(computeCreate, signal);
+  const bootDisk = fake.disks.get(computeInstanceName)!;
+  expect(bootDisk.resourcePolicies).toEqual([
+    `https://www.googleapis.com/compute/v1/${snapshotSchedulePath}`,
+  ]);
+  // A Home created before its disks took the schedule.
+  bootDisk.resourcePolicies = [];
+  const check = vi.fn(async () => {});
+  await provider.ensureSnapshotSchedule(ref, signal, check);
+  await provider.ensureSnapshotSchedule(ref, signal, check);
+  const attach = reqs(fake, "POST", `${zonePath}/disks/${computeInstanceName}/addResourcePolicies`);
+  expect(attach).toHaveLength(1);
+  expect(attach[0]?.body).toEqual({ resourcePolicies: [snapshotSchedulePath] });
+  expect(check).toHaveBeenCalledOnce();
+  expect(bootDisk.resourcePolicies).toHaveLength(1);
+  expect(reqs(fake, "GET", `${zonePath}/disks/${computeInstanceName}`)).toHaveLength(2);
+  // A disk that has it already is read and left alone.
+  await fake.adapter().ensureSnapshotSchedule(ref, signal, check);
+  expect(
+    reqs(fake, "POST", `${zonePath}/disks/${computeInstanceName}/addResourcePolicies`),
+  ).toHaveLength(1);
+});
+
+it("traces each snapshot to its Cloud Computer by its source disk and deletes only that one's", async () => {
+  const fake = new ComputeFake();
+  const provider = fake.adapter();
+  const prefix = `os-${computeComputerId.replace("_", "-")}`;
+  const other = "os-cc-00000000-0000-4000-8000-000000000002";
+  const own = [
+    fake.addSnapshot(computeInstanceName),
+    fake.addSnapshot(`${prefix}-2`),
+    fake.addSnapshot(`${prefix}-3-r202612091530`),
+  ];
+  const taking = fake.addSnapshot(`${prefix}-3`, "CREATING");
+  for (const name of [`${other}-3`, `${prefix}-3x`, `${prefix}-3-ip-x`, "data-disk"])
+    fake.addSnapshot(name);
+  fake.addSnapshot(computeInstanceName, "READY", "projects/another-project/zones/us-central1-a");
+  expect(await provider.listManagedSnapshots(signal)).toEqual([
+    ...[...own, taking].map((name) => ({ id: computeComputerId, name })),
+    { id: other.replace("os-cc-", "cc_"), name: "snapshot-5" },
+  ]);
+  const check = vi.fn(async () => {});
+  for (const name of own)
+    expect(await provider.deleteSnapshot({ id: computeComputerId, name }, signal, check)).toBe(
+      true,
+    );
+  expect(await provider.deleteSnapshot({ id: computeComputerId, name: taking }, signal)).toBe(
+    false,
+  );
+  await expect(
+    provider.deleteSnapshot({ id: computeComputerId, name: "snapshot-5" }, signal),
+  ).rejects.toThrow("belongs to a different Cloud Computer");
+  expect(check).toHaveBeenCalledTimes(3);
+  expect(reqs(fake, "DELETE", `${globalPath}/snapshots/${own[0]}`)).toHaveLength(1);
+  expect([...fake.snapshots.keys()]).not.toContain(own[0]);
+  expect(fake.snapshots.size).toBe(6);
+  // A snapshot already gone is gone.
+  expect(await provider.deleteSnapshot({ id: computeComputerId, name: own[0]! }, signal)).toBe(
+    true,
+  );
 });

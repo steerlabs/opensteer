@@ -285,9 +285,9 @@ describe("Devices on the phone", () => {
     ]);
   });
 
-  it("says what kind of main computer it is, including backedUp when available", () => {
+  it("says what kind of main computer it is", () => {
     const now = new Date("2026-11-20T12:00:00.000Z");
-    const main = (fact: HomeKindFact, lastBackupAt?: string | null) =>
+    const main = (fact: HomeKindFact) =>
       deviceListSections({
         ...common,
         home: fact,
@@ -295,7 +295,6 @@ describe("Devices on the phone", () => {
         machines,
         noun: "iPhone",
         sessions: [],
-        lastBackupAt,
         now,
       })[0];
     expect(main({ kind: "mac", from: "exposure" })?.rows[0]).toMatchObject({
@@ -308,10 +307,10 @@ describe("Devices on the phone", () => {
       detail: "Online",
       symbol: "server.rack",
     });
-    const cloud = main({ kind: "cloud", from: "account" }, "2026-11-20T10:00:00.000Z");
+    const cloud = main({ kind: "cloud", from: "account" });
     expect(cloud?.rows[0]).toMatchObject({
       title: "Cloud Computer",
-      detail: "Always on · Backed up 2h ago",
+      detail: "Always on",
       symbol: "cloud",
     });
     expect(cloud?.footer).toContain("runs on your Cloud Computer.");

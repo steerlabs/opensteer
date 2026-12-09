@@ -1,4 +1,9 @@
-import type { TransferTarget, TransferView } from "@opensteer/control-plane-protocol/main-computer";
+import type {
+  ArchiveManifestSummary,
+  HostTransferArchiveRequest,
+  TransferTarget,
+  TransferView,
+} from "@opensteer/control-plane-protocol/main-computer";
 import {
   OpensteerError,
   opensteerMovedReason,
@@ -13,10 +18,19 @@ import {
 } from "@opensteer/database";
 import type { Command } from "@opensteer/protocol/command-table";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import type { BackupWritten } from "./backups.js";
-import { accountUnavailable, type MainComputerAccount } from "./main-computer-account-client.js";
+import { AccountRequestError } from "../access/account-directory-client.js";
+import {
+  accountUnavailable,
+  MainComputerAccountError,
+  type MainComputerAccount,
+} from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 import type { MainComputerSeal } from "./seal.js";
+import {
+  newTransferArchiveSecrets,
+  writeFailureLasts,
+  type TransferArchiveWritten,
+} from "./transfer-archive.js";
 
 /** Where the person asked to move Opensteer, as the command names it. */
 export type MainComputerChangeTarget = Extract<
@@ -34,13 +48,16 @@ export interface MainComputerChangePorts {
     "beginTransfer" | "attachTransferArchive" | "cancelTransfer"
   >;
   readonly seal: Pick<MainComputerSeal, "seal" | "unseal">;
-  readonly backups: {
-    writeQuiesced(
-      onProgress?: (bytes: number) => void,
-      signal?: AbortSignal,
-      transferId?: string,
-    ): Promise<BackupWritten>;
-    clearPendingBackup?(transferId: string): Promise<void>;
+  /** The move's sealed archive, in its private file on this computer (`transfer-archive.ts`). */
+  readonly archive: {
+    write(input: {
+      readonly transferId: string;
+      readonly archiveId: string;
+      readonly dataKey: Buffer;
+      readonly onProgress?: (bytes: number) => void;
+      readonly signal?: AbortSignal;
+    }): Promise<TransferArchiveWritten>;
+    remove(transferId: string): Promise<void>;
   };
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
@@ -49,7 +66,7 @@ export interface MainComputerChangePorts {
    * not a Mac of this Opensteer, removed, or this very computer.
    */
   readonly resolveTarget: (target: MainComputerChangeTarget) => Promise<TransferTarget>;
-  /** Roughly how many bytes the move's backup writes, for its progress; null when unknown. */
+  /** Roughly how many bytes the move's archive takes, for its progress; null when unknown. */
   readonly estimateBytes?: () => Promise<number | null>;
   /** Asks the Account for the lease now: its answer says whether the transfer is still open. */
   readonly renewLease: () => Promise<void>;
@@ -72,7 +89,19 @@ interface StoredChange {
   readonly transferId: string | null;
   /** When the Account's transfer id was recorded: a lease asked for before it cannot end it. */
   readonly transferRecordedAt: string | null;
-  readonly backupId: string | null;
+  /**
+   * Made once the Home is sealed and kept until the move ends, so writing the archive again after
+   * a restart makes the same one: the archive's id, the key it is sealed with (base64) and the
+   * token the other computer downloads it with.
+   */
+  readonly archiveId?: string;
+  readonly dataKey?: string;
+  readonly downloadToken?: string;
+  /** How many times writing the archive began; it ends the move once it has failed too often. */
+  readonly writeAttempts?: number;
+  /** The written archive, as the Account is told of it. */
+  readonly sizeBytes?: number;
+  readonly manifest?: ArchiveManifestSummary;
   readonly fraction: number;
   readonly startedAt: string;
   /** The Account already said the transfer is not open: unsealing needs no cancel there. */
@@ -81,10 +110,56 @@ interface StoredChange {
   readonly automatic?: true;
   /** Ended because the person took authority away while sealed: it starts again by itself. */
   readonly again?: true;
+  /** Ended because this computer could not write the archive, or the Account would not take it. */
+  readonly failure?: "disk-full" | "write-failed" | "archive-refused";
 }
 
 const retryMaximumMs = 5 * 60 * 1_000;
 const progressEveryMs = 1_000;
+/**
+ * How often writing the archive may fail for a reason that may pass before the move ends: never
+ * sealed for good.
+ */
+const writeAttemptsBeforeEnding = 5;
+
+/** Why the move ended, as the person reads it in this Home's log. */
+function couldNotWriteArchive(failure: "disk-full" | "write-failed", cause: unknown) {
+  return new OpensteerError({
+    code: "conflict",
+    message:
+      failure === "disk-full"
+        ? "This computer's disk is full, so Opensteer couldn't get ready to move and stays here. Free up space and start the move again."
+        : "Opensteer couldn't write its copy for the move on this computer, so it stays here. Start the move again.",
+    retryable: false,
+    cause,
+  });
+}
+
+/**
+ * The Account refused the archive in a way asking again cannot change while the transfer is open:
+ * a request it cannot accept (400), or the transfer is already `ready` with an archive sealed by
+ * another key (409 `main-computer-transfer-not-ready`). The same 409 also answers a transfer that
+ * is over; the lease's answer, applied first, ends the move for that.
+ */
+function archiveRefusalLasts(error: unknown): boolean {
+  if (!(error instanceof AccountRequestError)) return false;
+  if (error.status === 400) return true;
+  return (
+    error instanceof MainComputerAccountError &&
+    error.refusal === "main-computer-transfer-not-ready"
+  );
+}
+
+/** Why the move ended, as the person reads it in this Home's log. */
+function accountRefusedArchive(cause: unknown) {
+  return new OpensteerError({
+    code: "conflict",
+    message:
+      "Your Opensteer account couldn't take this computer's copy for the move, so Opensteer stays here. Start the move again.",
+    retryable: false,
+    cause,
+  });
+}
 
 function refused(message: string, retryable = false): OpensteerError {
   return new OpensteerError({ code: "conflict", message, retryable });
@@ -113,10 +188,13 @@ function couldNotStopTheMove(cause?: unknown): OpensteerError {
 /**
  * Moving Opensteer to another main computer, on the computer it moves from. Each step is recorded
  * before the next begins, and a restart resumes from the recorded step: begin the transfer at the
- * Account, seal, write one quiesced backup, attach it, then wait for the other computer (its
- * adoption arrives as `superseded` through the lease). Cancelling, or the Account reporting the
- * transfer cancelled, unseals only once the Account confirms it: an unreachable Account or a
- * refused cancel keeps Opensteer sealed, never unsealed on a guess.
+ * Account, seal, write one quiesced archive to a private file here, tell the Account it is ready
+ * (with the key and the download token the other computer needs), then wait for the other
+ * computer to download and adopt it (its adoption arrives as `superseded` through the lease). An
+ * archive that cannot be written, or that the Account refuses for good, ends the move as a cancel
+ * does. Cancelling, or the Account
+ * reporting the transfer cancelled, unseals only once the Account confirms it: an unreachable
+ * Account or a refused cancel keeps Opensteer sealed, never unsealed on a guess.
  */
 export class MainComputerChange {
   readonly #ports: MainComputerChangePorts;
@@ -210,7 +288,6 @@ export class MainComputerChange {
       target: resolved,
       transferId: null,
       transferRecordedAt: null,
-      backupId: null,
       fraction: 0,
       startedAt: new Date(this.#now()).toISOString(),
       ...(automaticCloudComputer ? { automatic: true as const } : {}),
@@ -439,6 +516,7 @@ export class MainComputerChange {
             hostInstanceId: this.#ports.hostInstanceId,
             epoch: await this.#ports.state.epoch(),
             target: change.target,
+            archive: "source",
           });
         } catch (error) {
           if (accountUnavailable(error)) throw error;
@@ -465,46 +543,117 @@ export class MainComputerChange {
       }
       case "sealing":
         await this.#ports.seal.seal(change.transferId!, signal);
-        await this.#transition(change, { step: "backing-up", fraction: 0 });
+        await this.#transition(change, {
+          step: "backing-up",
+          fraction: 0,
+          ...(change.dataKey ? {} : newTransferArchiveSecrets()),
+        });
         return;
       case "backing-up": {
+        const { archiveId, dataKey, downloadToken } = change;
+        if (!archiveId || !dataKey || !downloadToken) {
+          // Recorded by a release that kept its archive with the Account.
+          await this.#transition(change, newTransferArchiveSecrets());
+          return;
+        }
+        const attempts = (change.writeAttempts ?? 0) + 1;
+        await this.#transition(change, { writeAttempts: attempts });
         const estimate = await this.#ports.estimateBytes?.().catch(() => null);
         let reported = change.fraction;
         let reportedAt = 0;
-        const written = await this.#ports.backups.writeQuiesced(
-          (bytes) => {
-            if (!estimate || estimate <= 0) return;
-            const fraction = Math.min(bytes / estimate, 0.99);
-            const now = this.#now();
-            if (fraction - reported < 0.01 || now - reportedAt < progressEveryMs) return;
-            reported = fraction;
-            reportedAt = now;
-            void this.#transition(change, { fraction }).catch(() => undefined);
-          },
-          signal,
-          change.transferId!,
-        );
+        const key = Buffer.from(dataKey, "base64");
+        let written: TransferArchiveWritten;
+        try {
+          written = await this.#ports.archive.write({
+            transferId: change.transferId!,
+            archiveId,
+            dataKey: key,
+            onProgress: (bytes) => {
+              if (!estimate || estimate <= 0) return;
+              const fraction = Math.min(bytes / estimate, 0.99);
+              const now = this.#now();
+              if (fraction - reported < 0.01 || now - reportedAt < progressEveryMs) return;
+              reported = fraction;
+              reportedAt = now;
+              void this.#transition(change, { fraction }).catch(() => undefined);
+            },
+            signal,
+          });
+        } catch (error) {
+          if (signal.aborted) throw error;
+          const failure =
+            writeFailureLasts(error) ??
+            (attempts >= writeAttemptsBeforeEnding ? ("write-failed" as const) : null);
+          if (!failure) throw error;
+          this.#ports.onError?.(couldNotWriteArchive(failure, error));
+          await this.#endAfterFailure(change, failure);
+          return;
+        } finally {
+          key.fill(0);
+        }
         signal.throwIfAborted();
-        await this.#transition(change, { step: "attaching", backupId: written.backupId });
-        await this.#ports.backups.clearPendingBackup?.(change.transferId!).catch(() => undefined);
+        await this.#transition(change, {
+          step: "attaching",
+          sizeBytes: written.sizeBytes,
+          manifest: written.manifest,
+        });
         return;
       }
-      case "attaching":
+      case "attaching": {
+        const { dataKey, downloadToken, sizeBytes, manifest } = change;
+        if (!dataKey || !downloadToken || sizeBytes === undefined || !manifest) {
+          // A Home that moved has forgotten its key and token: there is nothing left to attach.
+          if (await this.#moved()) throw movedAway();
+          // Recorded by a release that kept its archive with the Account: write it here instead.
+          await this.#transition(change, {
+            step: "backing-up",
+            fraction: 0,
+            ...(dataKey ? {} : newTransferArchiveSecrets()),
+          });
+          return;
+        }
+        const request: HostTransferArchiveRequest = { dataKey, downloadToken, sizeBytes, manifest };
         try {
-          await this.#ports.account.attachTransferArchive(change.transferId!, change.backupId!);
+          await this.#ports.account.attachTransferArchive(change.transferId!, request);
         } catch (error) {
-          // Refused: the lease's answer says whether the transfer is still open.
-          if (!accountUnavailable(error)) await this.#ports.renewLease().catch(() => undefined);
-          throw error;
+          if (accountUnavailable(error)) throw error;
+          // Refused: the lease's answer says whether the transfer is still open, and ends the move
+          // if it is over (`onTransfer`, applied before the step below reads the move).
+          await this.#ports.renewLease().catch(() => undefined);
+          if (!archiveRefusalLasts(error) || (await this.#moved())) throw error;
+          // Still open, and refused for good: sealed and retrying would only wait for someone to
+          // stop it. It ends as a lasting write failure does.
+          this.#ports.onError?.(accountRefusedArchive(error));
+          await this.#endAfterFailure(change, "archive-refused");
+          return;
         }
         await this.#transition(change, { step: "waiting", fraction: 1 });
         return;
+      }
       case "cancelling":
         await this.#cancelAtAccount(change);
         return;
       case "waiting":
         return;
     }
+  }
+
+  /**
+   * The archive could not be written, or the Account will not take it: the move ends as the
+   * person's Stop ends it (cancelled at the Account, then unsealed), and an automatic one is not
+   * started again for that computer.
+   */
+  async #endAfterFailure(
+    from: StoredChange,
+    failure: NonNullable<StoredChange["failure"]>,
+  ): Promise<void> {
+    await this.#exclusive(async () => {
+      const current = await this.#read();
+      if (!current || current.step !== from.step || current.transferId !== from.transferId) return;
+      const { again: _again, ...stopped } = current;
+      await this.#ports.state.writeChange({ ...stopped, step: "cancelling", failure });
+      this.#ports.onChanged?.();
+    });
   }
 
   /** Unseals only on the Account's word: its cancel succeeded, or it said the transfer ended. */
@@ -520,6 +669,7 @@ export class MainComputerChange {
               hostInstanceId: this.#ports.hostInstanceId,
               epoch: await this.#ports.state.epoch(),
               target: change.target,
+              archive: "source",
             })
           ).transferId;
         } catch (error) {
@@ -547,12 +697,8 @@ export class MainComputerChange {
         await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
       }
       await this.#ports.state.writeChange(null);
-      if (transferId) {
-        await this.#ports.backups.clearPendingBackup?.(transferId).catch(() => undefined);
-      }
-      if (change.transferId && change.transferId !== transferId) {
-        await this.#ports.backups.clearPendingBackup?.(change.transferId).catch(() => undefined);
-      }
+      for (const id of new Set([transferId, change.transferId]))
+        if (id) await this.#ports.archive.remove(id).catch(() => undefined);
       this.#ports.onChanged?.();
       return current.again === true;
     });

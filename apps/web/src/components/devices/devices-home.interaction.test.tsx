@@ -50,7 +50,7 @@ async function render(
     readonly patch?: (snapshot: Snapshot) => Partial<Snapshot>;
     /** This Mac runs this Opensteer, which no account holds, and nobody is signed in. */
     readonly inviting?: boolean;
-    /** What the Home says about its main computer: backups, a move, a pause. */
+    /** What the Home says about its main computer: a move, a pause. */
     readonly main?: MockMainComputerScene;
   } = {},
 ) {
@@ -246,14 +246,10 @@ describe("Devices: the main computer card", () => {
   const button = (label: string) =>
     [...document.querySelectorAll("button")].find((item) => item.textContent === label);
 
-  it.each([
-    ["ok", "Backed up 2 hours ago"],
-    ["never", "Not backed up yet"],
-    ["backing-up", "Backing up…"],
-  ] as const)("says its backup in the %s state, with Change… always there", async (scene, line) => {
-    const { container } = await render(<DevicesSection />, { main: scene, onThisComputer: true });
-    await vi.waitFor(() => expect(card(container)?.textContent).toContain(line));
-    expect(card(container)?.textContent).toMatch(/^Main computer · /u);
+  it("names the main computer with Change…, and says nothing about backups", async () => {
+    const { container } = await render(<DevicesSection />, { main: "ok", onThisComputer: true });
+    await vi.waitFor(() => expect(card(container)?.textContent).toMatch(/^Main computer · /u));
+    expect(card(container)?.textContent).not.toMatch(/back(ed|ing)? ?up/iu);
     expect(button("Change…")).toBeDefined();
   });
 
@@ -307,7 +303,7 @@ describe("Devices: the main computer card", () => {
     expect(button("Move Opensteer")!.disabled).toBe(true);
     await act(async () => radios[0]!.click());
     expect(dialog.textContent).toContain(
-      "Agents pause and running tasks stop while Opensteer moves.",
+      "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
     );
     expect(dialog.querySelectorAll("li")).toHaveLength(4);
     await act(async () => button("Move Opensteer")!.click());
@@ -321,8 +317,8 @@ describe("Devices: the main computer card", () => {
 
   it.each([
     ["moving", "Getting ready"],
-    ["moving-backup", "Backing up · 40%"],
-    ["moving-waiting", "Waiting for Alex's MacBook Pro"],
+    ["moving-packing", "Packing up · 40%"],
+    ["moving-waiting", "Waiting for Alex's MacBook Pro · keep both on"],
   ] as const)(
     "says where Opensteer moves in the %s step, and Stop asks once",
     async (scene, step) => {
