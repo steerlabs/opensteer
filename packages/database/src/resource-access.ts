@@ -65,8 +65,10 @@ import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
+import { executionDate } from "./personal-transaction.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
+import { cancelledAssignmentLineage } from "./work-predicates.js";
 
 /**
  * Who an effect is for. A binding names an execution the Home issued (`run:`, `trigger:`,
@@ -993,14 +995,18 @@ interface BindingFacts {
   readonly threadId: ThreadId;
   readonly runId: RunId | null;
   readonly agentConnectionId: string | null;
-  /** The execution the binding names is still running (or queued, or active). */
+  /** The execution is still non-terminal and its own authority still stands. */
   readonly live: boolean;
+  /** The execution has not ended yet, even if its authority was taken away (for narrowing commands). */
+  readonly active: boolean;
   /** Its own lineage and its task's disagree: neither may be assumed. */
   readonly inconsistent: boolean;
   readonly createdBy: UserId;
   readonly taskMode: ThreadAccessMode;
   /** A Run binding's own snapshot, from the same read. */
   readonly runMode: ThreadAccessMode | null;
+  readonly admittedGrantRevision?: number | null;
+  readonly admittedAccessMode?: ThreadAccessMode | null;
 }
 
 /** Every fact a binding needs, in one read of the row that names it joined to its task. */
@@ -1011,6 +1017,7 @@ async function bindingFacts(
   const task = ["threads.createdBy", "threads.accessMode as taskMode"] as const;
   if (bindingId.startsWith("run:")) {
     const runId = RunIdSchema.parse(bindingId.slice(4));
+    const now = executionDate(database);
     const row = await database
       .selectFrom("runs")
       .innerJoin("threads", "threads.id", "runs.threadId")
@@ -1020,7 +1027,46 @@ async function bindingFacts(
         "runs.connectionId",
         "runs.status",
         "runs.accessMode",
+        "runs.admittedGrantRevision",
+        "runs.admittedAccessMode",
         "threads.originConnectionId",
+        sql<boolean>`(
+          runs.status in ('queued', 'starting', 'running', 'waiting')
+          and runs.finish_intent is null
+          and ${executionEnvironmentAdmitted(sql.ref("threads.environmentId"), sql.ref("threads.createdBy"))}
+          and (runs.assignment_id is null or not ${cancelledAssignmentLineage(sql.ref("runs.assignmentId"))})
+          and (
+            (runs.binding_generation is null and runs.status in ('queued', 'starting'))
+            or (
+              runs.binding_generation is not null
+              and exists (
+                select 1 from grants g
+                where g.run_id = runs.id
+                  and g.binding_generation = runs.binding_generation
+                  and g.status = 'active'
+                  and not exists (
+                    select 1 from run_attempts a
+                    where a.run_id = g.run_id
+                      and a.binding_generation = g.binding_generation
+                      and a.runner_id = g.runner_id
+                      and a.runner_boot_id = g.runner_boot_id
+                      and a.terminal_evidence_at is not null
+                  )
+              )
+              and exists (
+                select 1 from provider_sessions ps
+                join runners r on r.id = ps.runner_id
+                where ps.id = runs.provider_session_id
+                  and ps.active = true
+                  and ps.binding_generation = runs.binding_generation
+                  and ps.harness_instance_id = runs.harness_instance_id
+                  and ps.status not in ('stopped', 'broken')
+                  and ps.lease_expires_at > ${now}
+                  and r.revoked_at is null
+              )
+            )
+          )
+        )`.as("live"),
       ])
       .where("runs.id", "=", runId)
       .executeTakeFirst();
@@ -1029,13 +1075,16 @@ async function bindingFacts(
           threadId: row.threadId,
           runId,
           agentConnectionId: row.connectionId,
-          live: (activeRunStatuses as readonly string[]).includes(row.status),
+          live: row.live,
+          active: (activeRunStatuses as readonly string[]).includes(row.status),
           // A task in a lineage only ever runs work of that lineage.
           inconsistent:
             row.originConnectionId !== null && row.connectionId !== row.originConnectionId,
           createdBy: row.createdBy,
           taskMode: row.taskMode,
           runMode: row.accessMode,
+          admittedGrantRevision: row.admittedGrantRevision,
+          admittedAccessMode: row.admittedAccessMode,
         }
       : null;
   }
@@ -1057,6 +1106,7 @@ async function bindingFacts(
           runId: null,
           agentConnectionId: row.connectionId,
           live: row.status === "active",
+          active: row.status === "active",
           inconsistent: false,
           createdBy: row.createdBy,
           taskMode: row.taskMode,
@@ -1080,6 +1130,7 @@ async function bindingFacts(
       runId: null,
       agentConnectionId: row.originConnectionId,
       live: true,
+      active: true,
       inconsistent: runs.some(({ connectionId }) => connectionId !== row.originConnectionId),
       createdBy: row.createdBy,
       taskMode: row.taskMode,
@@ -1095,7 +1146,18 @@ async function bindingFacts(
           ...task,
           "triggers.anchorThreadId",
           "triggers.originConnectionId",
-          sql<boolean>`trigger_occurrences.status in ('pending', 'running')`.as("live"),
+          "triggerOccurrences.admittedGrantRevision",
+          "triggerOccurrences.admittedAccessMode",
+          sql<boolean>`trigger_occurrences.status in ('pending', 'running')`.as("active"),
+          sql<boolean>`(
+            trigger_occurrences.status in ('pending', 'running')
+            and trigger_occurrences.terminal_evidence_at is null
+            and triggers.status = 'active'
+            and threads.status <> 'archived'
+            and threads.done_at is null
+            and threads.removed_at is null
+            and ${executionEnvironmentAdmitted(sql.ref("threads.environmentId"), sql.ref("triggers.createdBy"))}
+          )`.as("live"),
         ])
         .where("triggerOccurrences.id", "=", TriggerOccurrenceIdSchema.parse(bindingId.slice(8)))
         .executeTakeFirst()
@@ -1108,8 +1170,22 @@ async function bindingFacts(
             ...task,
             "triggers.anchorThreadId",
             "triggers.originConnectionId",
+            "triggerWatchActivations.admittedGrantRevision",
+            "triggerWatchActivations.admittedAccessMode",
             sql<boolean>`trigger_watch_activations.desired = 'active'
-              and trigger_watch_activations.observed not in ('expired', 'stopped')`.as("live"),
+              and trigger_watch_activations.observed not in ('expired', 'stopped')`.as("active"),
+            sql<boolean>`(
+              trigger_watch_activations.desired = 'active'
+              and trigger_watch_activations.observed not in ('expired', 'stopped')
+              and trigger_watch_activations.terminal_evidence_at is null
+              and triggers.status = 'active'
+              and triggers.kind = 'watch'
+              and triggers.current_revision_id = trigger_watch_activations.revision_id
+              and threads.status <> 'archived'
+              and threads.done_at is null
+              and threads.removed_at is null
+              and ${executionEnvironmentAdmitted(sql.ref("threads.environmentId"), sql.ref("triggers.createdBy"))}
+            )`.as("live"),
           ])
           .where(
             "triggerWatchActivations.id",
@@ -1124,10 +1200,13 @@ async function bindingFacts(
         runId: null,
         agentConnectionId: row.originConnectionId,
         live: row.live,
+        active: row.active,
         inconsistent: false,
         createdBy: row.createdBy,
         taskMode: row.taskMode,
         runMode: null,
+        admittedGrantRevision: row.admittedGrantRevision,
+        admittedAccessMode: row.admittedAccessMode,
       }
     : null;
 }
@@ -1220,6 +1299,7 @@ async function admitExecutionWith(
   database: Kysely<DatabaseSchema>,
   input: Parameters<typeof admitExecution>[1],
   known: BindingFacts | null | undefined,
+  allowNarrowing = false,
 ): Promise<ExecutionAuthority> {
   await assertPersonalOwner(database, input.ownerUserId);
   const { subject, ownerUserId } = input;
@@ -1280,7 +1360,7 @@ async function admitExecutionWith(
   // Owner means a known owner: an unknown, ended or inconsistent execution is refused.
   if (
     !facts ||
-    !facts.live ||
+    !facts.active ||
     facts.inconsistent ||
     facts.createdBy !== ownerUserId ||
     (input.threadId && input.threadId !== facts.threadId)
@@ -1294,6 +1374,7 @@ async function admitExecutionWith(
     runMode: facts.runMode,
   };
   if (!facts.agentConnectionId) {
+    if (!allowNarrowing && !facts.live) throw forbidden("Task authority is no longer available");
     if (
       input.grantTarget?.kind === "browser-profile" &&
       !(await activeOwnedBrowserProfile(database, ownerUserId, input.grantTarget.profileId))
@@ -1315,6 +1396,18 @@ async function admitExecutionWith(
     : await liveDelegatingConnection(database, ownerUserId, facts.agentConnectionId, input);
   if (session && !directOperationsAllowed(connection))
     throw forbidden("This connected agent was approved before direct work.");
+  if (
+    !allowNarrowing &&
+    (!facts.live ||
+      (facts.admittedGrantRevision !== undefined &&
+        facts.admittedGrantRevision !== null &&
+        !meetsConnectionFloor(
+          connection,
+          facts.admittedGrantRevision,
+          facts.admittedAccessMode ?? null,
+        )))
+  )
+    throw forbidden("Task authority is no longer available");
   return {
     ...execution,
     actor: "agent",
@@ -2234,6 +2327,12 @@ export function commandSubject(callerKey: string): AuthoritySubject {
  * at commit before the store has looked, a command only the store can tell passes if some face of
  * it could be `now`; it must then be reported before it commits (`administrationCommand`).
  */
+function isNarrowFace(row: CommandRow, index: number | undefined): boolean {
+  if (index === undefined) return false;
+  const shape = row.faces[index];
+  return shape?.class === "narrow" && shape.also === undefined;
+}
+
 export async function admitCommand(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -2284,17 +2383,27 @@ export async function admitCommand(
         input.subject.agentConnectionId,
         input.subject.chat,
       );
+    const mayResolveNarrow =
+      isNarrowFace(row, face) ||
+      (face === undefined && !input.stored && input.command.type === "request.respond");
     const execution =
       reused ??
       (await admitExecutionWith(
         transaction,
         { ownerUserId: input.ownerUserId, subject: input.subject },
         binding,
+        mayResolveNarrow,
       ));
     if (!principalHoldsCommand(execution, input.command.type))
       return { execution, reach: outOfReach, unavailable: true };
     const governed = (row.governs as (command: Command) => CommandResource)(input.command);
     const reach = await commandReach(transaction, execution, row, governed, input.command, face);
+    // A command that can only narrow or remove authority (Stop of its own task, pausing its own
+    // automation, declining a Request) stays allowed while the execution is still non-terminal;
+    // every other face requires full live standing.
+    const resolved = face ?? (input.stored ? undefined : reach.face);
+    if (!reused && binding && !binding.live && !isNarrowFace(row, resolved))
+      throw forbidden("Task authority is no longer available");
     if (
       (input.command.type === "plugins.publish" ||
         input.command.type === "plugins.connection.set") &&
