@@ -130,7 +130,7 @@ import {
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
-import { StandardInterfaceNotice } from "./settings/sections/interface.js";
+import { StandardInterfaceNotice, WebInterfaceRefresh } from "./settings/sections/interface.js";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
 import {
   deviceNotificationsOn,
@@ -1146,6 +1146,7 @@ export function AppShell({
             </Dialog>
           ) : null}
           <DownloadFeedback />
+          <WebInterfaceRefresh />
           <AppIconProvider hostClient={hostClient}>
             <TabCloserProvider hostClient={hostClient}>
               <div

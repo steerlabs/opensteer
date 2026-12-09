@@ -2448,9 +2448,44 @@ async function runDesktop(
       const contents = window.webContents;
       workspaceContents = contents;
       appWindow = window;
+      // Chromium treats `loadURL` to an identical URL with a `#fragment` as a
+      // same-document scroll instead of a full navigation, which would skip
+      // reloading when switching custom builds on a hashed route.
+      const reloadContents = (): Promise<void> =>
+        new Promise<void>((resolve, reject) => {
+          const cleanup = () => {
+            contents.off("did-finish-load", onFinish);
+            contents.off("did-fail-load", onFail);
+            contents.off("destroyed", onDestroyed);
+          };
+          const onFinish = () => {
+            cleanup();
+            resolve();
+          };
+          const onFail = (
+            _event: Electron.Event,
+            errorCode: number,
+            errorDescription: string,
+            _validatedURL: string,
+            isMainFrame: boolean,
+          ) => {
+            if (!isMainFrame) return;
+            cleanup();
+            reject(new Error(`ERR_FAILED (${errorCode}): ${errorDescription}`));
+          };
+          const onDestroyed = () => {
+            cleanup();
+            reject(new Error("WebContents destroyed before reload finished."));
+          };
+          contents.on("did-finish-load", onFinish);
+          contents.on("did-fail-load", onFail);
+          contents.once("destroyed", onDestroyed);
+          contents.reload();
+        });
       const homeUiWindow = {
         url: () => contents.getURL(),
-        load: (url: string) => contents.loadURL(url),
+        load: (url: string) =>
+          url === contents.getURL() && url.includes("#") ? reloadContents() : contents.loadURL(url),
       };
       desktopHomeUi.setWindow(homeUiWindow);
       contents.once("destroyed", () => desktopHomeUi.releaseWindow(homeUiWindow));
@@ -2875,11 +2910,12 @@ async function runDesktop(
   const detachHomeUiMenu = desktopHomeUi.subscribe((state) =>
     showDesktopHomeUiMenu(Menu.getApplicationMenu(), state),
   );
-  // The Home the window is attached to: asked for its own UI when it is selected and when
-  // it connects, each a safe moment to switch the window. Attachment runs synchronously on
-  // change so any previous Home UI loses authority at once and `#restoring` starts before
-  // `entryUrl()`. Blocking system states (setup, sign-in, removal) are evaluated in parallel
-  // and keep or switch the window on Standard Opensteer from main.
+  // The Home the window is attached to: asked for its own UI when it is selected, when it
+  // connects, and whenever its `"settings"` resource changes over `/v1/realtime`, applying
+  // any new active build right away. Attachment runs synchronously on change so any previous
+  // Home UI loses authority at once and `#restoring` starts before `entryUrl()`. Blocking
+  // system states (setup, sign-in, removal) are evaluated in parallel and keep or switch the
+  // window on Standard Opensteer from main.
   let homeUiAttachment: string | null = null;
   let homeUiSyncGeneration = 0;
   const syncHomeUi = (): Promise<void> => {
@@ -2909,9 +2945,16 @@ async function runDesktop(
   firstHomeUiSystemCheck = syncHomeUi();
   const detachHomeUiAccess = access.subscribe(() => void syncHomeUi());
   const detachHomeUiRunner = localRunner.subscribe(() => void syncHomeUi());
+  const detachHomeUiResources = hostTransport.observeRealtimeResources((event) => {
+    if (!event.kinds.includes("settings")) return;
+    void desktopHomeUi
+      .homeChanged(event.deploymentId)
+      .catch((error: unknown) => reportNonFatal("desktop.home-ui.sync-failed", error));
+  });
   const detachHomeUi = () => {
     detachHomeUiAccess();
     detachHomeUiRunner();
+    detachHomeUiResources();
   };
   mainProcess = new DesktopMainProcess({
     onServiceError: (error) => reportNonFatal("desktop.local-services.failed", error),

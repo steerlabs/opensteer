@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { uiSafeModeCookie, type UiBuild, type UiPlatform } from "@opensteer/protocol";
+import { desktopBridge } from "../../../desktop/desktop-bridge.js";
 import { useShell } from "../../app-shell.js";
 import { Icon } from "../../icon.js";
 import { failureWords } from "../../use-action.js";
@@ -50,12 +51,55 @@ function useUiState(enabled = true) {
 }
 
 /**
+ * Refreshes a web browser tab immediately when the Home's served web interface
+ * changes (e.g. `ui.publish`, `ui.activate`, or Disconnect revert). Skipped in
+ * safe mode and in the Desktop app, where Desktop main owns switching origins.
+ */
+export function useWebInterfaceRefresh(onReload: () => void = () => window.location.reload()) {
+  const { hostClient } = useShell();
+  const safeMode = inSafeMode();
+  const served = /^https?:$/u.test(window.location.protocol) && desktopBridge() === null;
+  const read = useUiState(served && !safeMode);
+  const active = read.data?.platforms.web.active;
+  const servedBuildId = active?.compatible ? active.buildId : null;
+  const baselineRef = useRef<{
+    readonly hostClient: typeof hostClient;
+    readonly buildId: string | null;
+  } | null>(null);
+  const reloadingRef = useRef(false);
+  const reloadRef = useRef(onReload);
+  reloadRef.current = onReload;
+
+  useEffect(() => {
+    if (!served || safeMode || !read.data || reloadingRef.current) return;
+    const baseline = baselineRef.current;
+    if (baseline === null || baseline.hostClient !== hostClient) {
+      baselineRef.current = { hostClient, buildId: servedBuildId };
+      return;
+    }
+    if (baseline.buildId !== servedBuildId) {
+      reloadingRef.current = true;
+      reloadRef.current();
+    }
+  }, [hostClient, read.data, safeMode, served, servedBuildId]);
+}
+
+export function WebInterfaceRefresh({
+  onReload,
+}: {
+  readonly onReload?: () => void;
+} = {}) {
+  useWebInterfaceRefresh(onReload);
+  return null;
+}
+
+/**
  * Shown by the standard web interface wherever it is open when it stands in for a published one:
  * because this browser is in safe mode, or because the active build was made for an older Home.
  */
 export function StandardInterfaceNotice() {
   const safeMode = inSafeMode();
-  const served = /^https?:$/u.test(window.location.protocol);
+  const served = /^https?:$/u.test(window.location.protocol) && desktopBridge() === null;
   const read = useUiState(served && !safeMode);
   const [dismissed, setDismissed] = useState(false);
   const active = read.data?.platforms.web.active;
@@ -111,7 +155,12 @@ export function InterfaceGroup() {
         platform,
         buildId,
       });
-      if (platform === "web" && !safeMode && /^(http|https):$/u.test(window.location.protocol)) {
+      if (
+        platform === "web" &&
+        !safeMode &&
+        desktopBridge() === null &&
+        /^(http|https):$/u.test(window.location.protocol)
+      ) {
         window.location.reload();
       } else {
         read.reload();
