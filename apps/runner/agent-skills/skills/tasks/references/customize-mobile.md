@@ -1,6 +1,6 @@
 # Customizing the phone interface
 
-The phone app's frame is native and always stays: navigation, the Home switcher, tasks, threads,
+The phone app's frame is native and always stays: navigation, sign-in, tasks, threads,
 the composer, the live browser, Needs you and Settings. A phone interface adds to it, and is
 published from one folder in Agent home with nothing to build:
 
@@ -100,7 +100,7 @@ reaches the Home: its name must resolve there, and its certificate must be one t
 If it doesn't, screens and plugin pages say they couldn't load.
 
 `ui.activate` with an older `buildId` rolls back (its screens come back with it), and
-`buildId: null` is the standard interface; on the phone, the person taps the Home's name at the
+`buildId: null` is the standard interface; on the phone, the person taps their account at the
 bottom of the sidebar, then **Settings → General → Interface**, which shows what is active and
 offers **Use standard interface**. A phone app that does
 not read the layout's version shows the standard interface and says why in Settings.

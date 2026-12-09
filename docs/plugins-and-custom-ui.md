@@ -198,8 +198,8 @@ Access, computer use) are always stock.
 
 ### Mobile
 
-The phone's frame is native and the same for every Home: navigation and back swipe, the Home
-switcher and sign-in, tasks, the thread and composer, the live browser, Needs you and Settings. A
+The phone's frame is native and fixed: navigation and back swipe, sign-in, tasks, the thread and
+composer, the live browser, Needs you and Settings. A
 phone interface (`packages/protocol/src/phone-layout.ts`) adds two things to it.
 
 **Sections.** `layout.json` names up to eight sidebar sections, drawn natively below Tasks. Each
@@ -244,10 +244,10 @@ row's page there says it can't open. A networked Home's pages and screens are at
 whatever puts the Home at that port and name must put `*.<suffix>` there too, reachable from the
 phone with a certificate it trusts.
 
-**Several Homes.** Each Home's interface is read with `ui.get` through that Home's own client and
-again on its settings notice, so a change applies live; its sections show only while that Home
-is chosen, and every section and screen call goes through that Home. Screens of two Homes never
-share an origin. Settings → Interface on the phone shows what is active, or why the standard
+**One Home at a time.** The interface is read with `ui.get` through the signed-in Home's own
+client and again on its settings notice, so a change applies live; every section and screen call
+goes through that Home, and a screen's origin belongs to that Home and that build, so nothing
+carries over when the phone signs in to another. Settings → Interface on the phone shows what is active, or why the standard
 interface shows (a layout version the Home or the app does not read), and offers the standard
 interface.
 
