@@ -467,36 +467,67 @@ async function setUpParity() {
       return { id: record.id, token, client: await mcp(connectionUrl, token) };
     };
 
-    const full = await runIn("full-access", "parity-full");
-    const supervised = await runIn("approval-required", "parity-supervised");
-    const everything = await connect({ scope: "everything" });
-    const covering = await connect({ scope: "selected", tasks: true, resources: [] });
-    const not = await connect({ scope: "selected", tasks: false, resources: [] });
-    // The task each connection's work is in: its own lineage's.
-    const lineage = await task("Covered task");
-    await host.store.database
-      .updateTable("threads")
-      .set({ originConnectionId: covering.id })
-      .where("id", "=", lineage)
-      .execute();
+    const [
+      full,
+      supervised,
+      everything,
+      covering,
+      not,
+      lineage,
+      personsTask,
+      otherFull,
+      otherSupervised,
+      deviceId,
+      spareInstance,
+    ] = await Promise.all([
+      runIn("full-access", "parity-full"),
+      runIn("approval-required", "parity-supervised"),
+      connect({ scope: "everything" }),
+      connect({ scope: "selected", tasks: true, resources: [] }),
+      connect({ scope: "selected", tasks: false, resources: [] }),
+      // The task each connection's work is in: its own lineage's.
+      task("Covered task"),
+      task("Person's task"),
+      task("Another task"),
+      task("Another task", "approval-required"),
+      host.store.requireSelfDeviceId(machine.runnerId),
+      // An engine that runs nothing: one in use is not turned off or reconfigured, by anyone.
+      host.store.createHarnessInstance({
+        config: {},
+        driverKind: "codex" as never,
+        environmentId: machine.environmentId,
+        name: "Spare account",
+        sourceId: "openai",
+        stateKind: "isolated",
+      }),
+    ]);
+    const [fullClient, supervisedClient] = await Promise.all([
+      mcp(runUrl, full.toolsToken),
+      mcp(runUrl, supervised.toolsToken),
+      host.store.database
+        .updateTable("threads")
+        .set({ originConnectionId: covering.id })
+        .where("id", "=", lineage)
+        .execute(),
+    ]);
     const callers: Record<
       Caller,
       { readonly key: string; readonly client: Client; readonly task: ThreadId }
     > = {
       "own-full": {
         key: `run:${full.runId}`,
-        client: await mcp(runUrl, full.toolsToken),
+        client: fullClient,
         task: full.threadId,
       },
       "own-supervised": {
         key: `run:${supervised.runId}`,
-        client: await mcp(runUrl, supervised.toolsToken),
+        client: supervisedClient,
         task: supervised.threadId,
       },
       everything: {
         key: `connection:${everything.id}`,
         client: everything.client,
-        task: await task("Person's task"),
+        task: personsTask,
       },
       "selected-covering": {
         key: `connection:${covering.id}`,
@@ -505,17 +536,17 @@ async function setUpParity() {
       },
       "selected-not": { key: `connection:${not.id}`, client: not.client, task: lineage },
     };
-    const deviceId = await host.store.requireSelfDeviceId(machine.runnerId);
     const others: Record<Caller, ThreadId> = {
-      "own-full": await task("Another task"),
-      "own-supervised": await task("Another task", "approval-required"),
+      "own-full": otherFull,
+      "own-supervised": otherSupervised,
       everything: callers.everything.task,
       "selected-covering": lineage,
       "selected-not": lineage,
     };
 
     // A task with a Run in progress, per caller, where the person's messages wait their turn:
-    // what the queue tools act on. The covered connection's is in its lineage.
+    // what the queue tools act on. The covered connection's is in its lineage. Built on first use
+    // so set-up only starts the callers' own Runs.
     const busyTask = async (key: string, accessMode: ThreadAccessMode, origin?: string) => {
       const threadId = await task(key, accessMode);
       if (origin)
@@ -542,16 +573,25 @@ async function setUpParity() {
       idleStopTargets[caller] = id;
       return id;
     };
-    const busyFull = await busyTask("parity-busy", "full-access");
-    const busySupervised = await busyTask("parity-busy-supervised", "approval-required");
-    const busyLineage = await busyTask("parity-busy-lineage", "full-access", covering.id);
-    const busy: Record<Caller, { readonly threadId: ThreadId; readonly runId: string }> = {
-      "own-full": busyFull,
-      "own-supervised": busySupervised,
-      everything: busyFull,
-      "selected-covering": busyLineage,
-      "selected-not": busyLineage,
-    };
+    let busy: Record<Caller, { readonly threadId: ThreadId; readonly runId: string }> | undefined;
+    let busyPromise: Promise<
+      Record<Caller, { readonly threadId: ThreadId; readonly runId: string }>
+    > | null = null;
+    const ensureBusy = () =>
+      (busyPromise ??= Promise.all([
+        busyTask("parity-busy", "full-access"),
+        busyTask("parity-busy-supervised", "approval-required"),
+        busyTask("parity-busy-lineage", "full-access", covering.id),
+      ]).then(
+        ([busyFull, busySupervised, busyLineage]) =>
+          (busy = {
+            "own-full": busyFull,
+            "own-supervised": busySupervised,
+            everything: busyFull,
+            "selected-covering": busyLineage,
+            "selected-not": busyLineage,
+          }),
+      ));
 
     /** The person's own command, as the apps send it. */
     const asPerson = (command: Record<string, unknown>) =>
@@ -563,9 +603,10 @@ async function setUpParity() {
       );
     /** The person's message, waiting behind the busy task's Run. */
     const waiting = async (caller: Caller, text: string) => {
+      const busyCaller = (await ensureBusy())[caller];
       const sent = (await asPerson({
         type: "thread.sendMessage",
-        threadId: busy[caller].threadId,
+        threadId: busyCaller.threadId,
         content: [{ type: "text", text }],
         delivery: "queue",
       })) as { message: { id: string }; run: unknown };
@@ -603,7 +644,7 @@ async function setUpParity() {
             runId: caller === "own-full" ? full.runId : supervised.runId,
             threadId: callers[caller].task,
           }
-        : busy[caller];
+        : (await ensureBusy())[caller];
       const attempt = await host.store.database
         .selectFrom("runAttempts")
         .select("id")
@@ -660,6 +701,7 @@ async function setUpParity() {
     /** A page app the Full agent published, fresh for each caller: what sharing acts on. */
     const pages = {} as Record<Caller, string>;
     const page = async (caller: Caller) => {
+      const computer = await ensureAppsComputer();
       const id = `app_${randomUUID()}` as never;
       const now = new Date();
       await host.store.database.transaction().execute(async (tx) => {
@@ -667,7 +709,7 @@ async function setUpParity() {
           .insertInto("plugins")
           .values({
             id,
-            source: { kind: "app", computerId: appsComputer.runnerId },
+            source: { kind: "app", computerId: computer.runnerId },
             namespace: null,
             description: null,
             originConnectionId: null,
@@ -769,15 +811,27 @@ export default defineApp({}, { tools: router({ tick }),
       versionNumbers.set(published.deploymentId, published.version);
       return { pluginId: published.pluginId, versionId: published.deploymentId };
     };
-    const featured = await installed("Parity features");
-    const firstVersion = await installed("Parity versions", 1);
-    const secondVersion = await installed("Parity versions", 2, firstVersion.pluginId);
+    type InstalledPlugin = { pluginId: string; versionId: string };
+    let featured: InstalledPlugin | undefined;
+    let featuredPromise: Promise<InstalledPlugin> | null = null;
+    const ensureFeatured = () =>
+      (featuredPromise ??= installed("Parity features").then((built) => (featured = built)));
+    let versioned: { first: InstalledPlugin; second: InstalledPlugin } | undefined;
+    let versionedPromise: Promise<{ first: InstalledPlugin; second: InstalledPlugin }> | null =
+      null;
+    const ensureVersioned = () =>
+      (versionedPromise ??= (async () => {
+        const first = await installed("Parity versions", 1);
+        const second = await installed("Parity versions", 2, first.pluginId);
+        return (versioned = { first, second });
+      })());
     const removable = {} as Record<Caller, string>;
     const workflowRuns = {} as Record<Caller, string>;
     const personStarts = async (caller: Caller) => {
+      const built = await ensureFeatured();
       const started = (await plugins.resourcesUpdate(
         {
-          pluginId: featured.pluginId,
+          pluginId: built.pluginId,
           change: {
             action: "workflow.start",
             workflow: "hold",
@@ -792,67 +846,95 @@ export default defineApp({}, { tools: router({ tick }),
     /** The messages each caller's queue scenario acts on, made as its arguments are. */
     const queued = {} as Record<Caller, { first: string; second?: string }>;
     const callerNames = Object.keys(callers) as Caller[];
+    // What removing acts on is one thing per caller: a computer, a session on it and a profile.
+    // Other computers connect only with remote access on. Each group is built on first use so
+    // set-up does not enroll extra computers or build plugins before the scenarios begin.
     const each = async <T>(make: (caller: Caller) => Promise<T>) => {
       const made = {} as Record<Caller, T>;
-      for (const caller of callerNames) made[caller] = await make(caller);
+      await Promise.all(
+        callerNames.map(async (caller) => {
+          made[caller] = await make(caller);
+        }),
+      );
       return made;
     };
-    // What removing acts on is one thing per caller: a computer, a session on it and a profile.
-    // Other computers connect only with remote access on.
-    await configurePersonalRemoteAccess(host, {
-      schemaVersion: 1,
-      mode: "private",
-      routeOrigin: "https://personal.tool-parity.test",
-    });
-    const targets = await each(async (caller) => {
-      const name = `Parity target ${caller}`;
-      const target = await connectTargetMachine(host, {
-        name,
-        token: await enrollmentToken(host, {
-          allowedModules: ["shell"],
-          idempotencyKey: `parity-target-${caller}`,
-          name,
-        }),
-      });
-      close.unshift(() => target.close());
-      const sessionId = `shs_${randomUUID()}` as ShellSessionId;
-      await host.store.reserveShellSession({
-        callerMachineName: "Parity computer",
-        callerRunnerId: machine.runnerId,
-        policyRevision: 1,
-        requestedBy: owner,
-        runId: full.runId,
-        runnerId: target.runnerId,
-        sessionId,
-        startedAt: new Date(),
-        threadId: full.threadId,
-        threadTitle: "parity-full",
-      });
-      return {
-        deviceId: await host.store.requireSelfDeviceId(target.runnerId),
-        sessionId,
-      };
-    });
+    let remoteAccessPromise: Promise<unknown> | null = null;
+    const ensureRemoteAccess = () =>
+      (remoteAccessPromise ??= configurePersonalRemoteAccess(host, {
+        schemaVersion: 1,
+        mode: "private",
+        routeOrigin: "https://personal.tool-parity.test",
+      }));
+    let targets: Record<Caller, { deviceId: string; sessionId: ShellSessionId }> | undefined;
+    let targetsPromise: Promise<
+      Record<Caller, { deviceId: string; sessionId: ShellSessionId }>
+    > | null = null;
+    const ensureTargets = () =>
+      (targetsPromise ??= (async () => {
+        await ensureRemoteAccess();
+        return (targets = await each(async (caller) => {
+          const name = `Parity target ${caller}`;
+          const target = await connectTargetMachine(host, {
+            name,
+            token: await enrollmentToken(host, {
+              allowedModules: ["shell"],
+              idempotencyKey: `parity-target-${caller}`,
+              name,
+            }),
+          });
+          close.unshift(() => target.close());
+          const sessionId = `shs_${randomUUID()}` as ShellSessionId;
+          await host.store.reserveShellSession({
+            callerMachineName: "Parity computer",
+            callerRunnerId: machine.runnerId,
+            policyRevision: 1,
+            requestedBy: owner,
+            runId: full.runId,
+            runnerId: target.runnerId,
+            sessionId,
+            startedAt: new Date(),
+            threadId: full.threadId,
+            threadTitle: "parity-full",
+          });
+          return {
+            deviceId: await host.store.requireSelfDeviceId(target.runnerId),
+            sessionId,
+          };
+        }));
+      })());
     // The computer the apps below were published on, now offline: stopping or deleting an app
     // asks nothing of it, so what is recorded is who may, not a computer's answer.
-    const appsComputer = await connectTargetMachine(host, {
-      name: "Parity apps computer",
-      token: await enrollmentToken(host, {
-        allowedModules: ["shell"],
-        idempotencyKey: "parity-apps-computer",
-        name: "Parity apps computer",
-      }),
-    });
-    close.unshift(() => appsComputer.close());
-    await appsComputer.disconnect();
-    const profiles = await each(async (caller) =>
-      host.store.createBrowserProfile({
-        name: `Parity profile ${caller}`,
-        ownerId: owner,
-        homeRunnerId: machine.runnerId,
-        idempotencyKey: `parity-profile-${caller}`,
-      }),
-    );
+    let appsComputerPromise: Promise<Awaited<ReturnType<typeof connectTargetMachine>>> | null =
+      null;
+    const ensureAppsComputer = () =>
+      (appsComputerPromise ??= (async () => {
+        await ensureRemoteAccess();
+        const computer = await connectTargetMachine(host, {
+          name: "Parity apps computer",
+          token: await enrollmentToken(host, {
+            allowedModules: ["shell"],
+            idempotencyKey: "parity-apps-computer",
+            name: "Parity apps computer",
+          }),
+        });
+        close.unshift(() => computer.close());
+        await computer.disconnect();
+        return computer;
+      })());
+    let profiles:
+      Record<Caller, Awaited<ReturnType<typeof host.store.createBrowserProfile>>> | undefined;
+    let profilesPromise: Promise<
+      Record<Caller, Awaited<ReturnType<typeof host.store.createBrowserProfile>>>
+    > | null = null;
+    const ensureProfiles = () =>
+      (profilesPromise ??= each((caller) =>
+        host.store.createBrowserProfile({
+          name: `Parity profile ${caller}`,
+          ownerId: owner,
+          homeRunnerId: machine.runnerId,
+          idempotencyKey: `parity-profile-${caller}`,
+        }),
+      ).then((made) => (profiles = made)));
     /** A tab the person opened, one per caller: what the tab tools act on that is not theirs. */
     const personTabs = {} as Record<Caller, string>;
     const personTab = async (caller: Caller) => {
@@ -877,15 +959,6 @@ export default defineApp({}, { tools: router({ tick }),
       environmentId: machine.environmentId,
       harnessInstanceId: machine.harnessInstanceId,
     };
-    // An engine that runs nothing: one in use is not turned off or reconfigured, by anyone.
-    const spareInstance = await host.store.createHarnessInstance({
-      config: {},
-      driverKind: "codex" as never,
-      environmentId: machine.environmentId,
-      name: "Spare account",
-      sourceId: "openai",
-      stateKind: "isolated",
-    });
     const spare = { environmentId: machine.environmentId, harnessInstanceId: spareInstance.id };
     // Its catalog lists the model whose limits are set, as a refreshed one would; recorded again
     // before that scenario, since a Runner's new descriptor (its browser) re-reads engines.
@@ -949,12 +1022,13 @@ export default defineApp({}, { tools: router({ tick }),
         name: "thread.input.cancel",
         tool: "opensteer_task_queue",
         args: async (c) => {
+          const busyCaller = (await ensureBusy())[c];
           queued[c] = { first: await waiting(c, `Cancel me ${c}`) };
-          return { taskId: busy[c].threadId, action: "cancel", messageId: queued[c].first };
+          return { taskId: busyCaller.threadId, action: "cancel", messageId: queued[c].first };
         },
         command: (c) => ({
           type: "thread.input.cancel",
-          threadId: busy[c].threadId,
+          threadId: busy?.[c].threadId,
           messageId: queued[c]?.first,
         }),
       },
@@ -962,12 +1036,13 @@ export default defineApp({}, { tools: router({ tick }),
         name: "thread.input.move",
         tool: "opensteer_task_queue",
         args: async (c) => {
+          const busyCaller = (await ensureBusy())[c];
           queued[c] = {
             first: await waiting(c, `Waiting first ${c}`),
             second: await waiting(c, `Moved ahead ${c}`),
           };
           return {
-            taskId: busy[c].threadId,
+            taskId: busyCaller.threadId,
             action: "move",
             messageId: queued[c].second,
             beforeMessageId: queued[c].first,
@@ -975,7 +1050,7 @@ export default defineApp({}, { tools: router({ tick }),
         },
         command: (c) => ({
           type: "thread.input.move",
-          threadId: busy[c].threadId,
+          threadId: busy?.[c].threadId,
           messageId: queued[c]?.second,
           beforeMessageId: queued[c]?.first,
         }),
@@ -984,19 +1059,20 @@ export default defineApp({}, { tools: router({ tick }),
         name: "thread.input.steer",
         tool: "opensteer_task_queue",
         args: async (c) => {
+          const busyCaller = (await ensureBusy())[c];
           queued[c] = { first: await waiting(c, `Steer with me ${c}`) };
           return {
-            taskId: busy[c].threadId,
+            taskId: busyCaller.threadId,
             action: "steer",
             messageId: queued[c].first,
-            expectedRunId: busy[c].runId,
+            expectedRunId: busyCaller.runId,
           };
         },
         command: (c) => ({
           type: "thread.input.steer",
-          threadId: busy[c].threadId,
+          threadId: busy?.[c].threadId,
           messageId: queued[c]?.first,
-          expectedRunId: busy[c].runId,
+          expectedRunId: busy?.[c].runId,
         }),
       },
       {
@@ -1090,23 +1166,25 @@ export default defineApp({}, { tools: router({ tick }),
         name: "plugins.version.activate",
         tool: "opensteer_plugin_activate",
         // The person puts the second version back, so each caller's activation is a change.
-        before: () =>
-          testRpcData(
+        before: async () => {
+          const { second } = await ensureVersioned();
+          return testRpcData(
             host.origin,
             "commands.dispatch",
             {
               type: "plugins.version.activate",
               idempotencyKey: randomUUID(),
-              pluginId: secondVersion.pluginId,
+              pluginId: second.pluginId,
               version: 2,
             },
             { headers: host.ownerHeaders },
-          ),
+          );
+        },
         // An agent names the version by its number: the first install is version 1.
-        args: () => ({ pluginId: firstVersion.pluginId, version: 1 }),
+        args: async () => ({ pluginId: (await ensureVersioned()).first.pluginId, version: 1 }),
         command: () => ({
           type: "plugins.version.activate",
-          pluginId: firstVersion.pluginId,
+          pluginId: versioned?.first.pluginId,
           version: 1,
         }),
       },
@@ -1121,23 +1199,26 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "plugins.schedule.configure",
         tool: "opensteer_plugin_resource_update",
-        before: askAtOnce,
+        before: async () => {
+          await ensureFeatured();
+          await askAtOnce();
+        },
         after: async () => {
           await settleAsks("plugins.schedule.configure");
           await asPerson({
             type: "plugins.schedule.configure",
-            pluginId: featured.pluginId,
+            pluginId: (await ensureFeatured()).pluginId,
             schedule: "tick",
             enabled: false,
           });
         },
-        args: () => ({
-          pluginId: featured.pluginId,
+        args: async () => ({
+          pluginId: (await ensureFeatured()).pluginId,
           change: { action: "schedule.configure", schedule: "tick", enabled: true },
         }),
         command: () => ({
           type: "plugins.schedule.configure",
-          pluginId: featured.pluginId,
+          pluginId: featured?.pluginId,
           schedule: "tick",
           enabled: true,
         }),
@@ -1147,16 +1228,17 @@ export default defineApp({}, { tools: router({ tick }),
         tool: "opensteer_plugin_resource_update",
         // A schedule runs once now only while the person has it on: its copy is what runs.
         before: async () => {
+          const built = await ensureFeatured();
           await asPerson({
             type: "plugins.schedule.configure",
-            pluginId: featured.pluginId,
+            pluginId: built.pluginId,
             schedule: "tick",
             enabled: true,
           });
           const detail = (await testRpcData(
             host.origin,
             "plugins.get",
-            { pluginId: featured.pluginId } as never,
+            { pluginId: built.pluginId } as never,
             { headers: host.ownerHeaders },
           )) as { schedules: readonly { name: string; settings: { id: string } | null }[] };
           tickCopy = detail.schedules.find(({ name }) => name === "tick")!.settings!.id;
@@ -1166,18 +1248,18 @@ export default defineApp({}, { tools: router({ tick }),
           await settleAsks("plugins.schedule.run");
           await asPerson({
             type: "plugins.schedule.configure",
-            pluginId: featured.pluginId,
+            pluginId: (await ensureFeatured()).pluginId,
             schedule: "tick",
             enabled: false,
           });
         },
-        args: () => ({
-          pluginId: featured.pluginId,
+        args: async () => ({
+          pluginId: (await ensureFeatured()).pluginId,
           change: { action: "schedule.run", schedule: "tick", scheduleId: tickCopy },
         }),
         command: () => ({
           type: "plugins.schedule.run",
-          pluginId: featured.pluginId,
+          pluginId: featured?.pluginId,
           schedule: "tick",
           scheduleId: tickCopy,
         }),
@@ -1187,13 +1269,13 @@ export default defineApp({}, { tools: router({ tick }),
         // Asked below Full access: the person declines, so the Run's asks do not pile up.
         after: () => settleAsks("plugins.workflow.%"),
         tool: "opensteer_plugin_resource_update",
-        args: (c) => ({
-          pluginId: featured.pluginId,
+        args: async (c) => ({
+          pluginId: (await ensureFeatured()).pluginId,
           change: { action: "workflow.start", workflow: "hold", input: {}, key: `parity-${c}` },
         }),
         command: () => ({
           type: "plugins.workflow.start",
-          pluginId: featured.pluginId,
+          pluginId: featured?.pluginId,
           workflow: "hold",
           input: {},
         }),
@@ -1204,12 +1286,12 @@ export default defineApp({}, { tools: router({ tick }),
         after: () => settleAsks("plugins.workflow.%"),
         tool: "opensteer_plugin_resource_update",
         args: async (c) => ({
-          pluginId: featured.pluginId,
+          pluginId: (await ensureFeatured()).pluginId,
           change: { action: "workflow.stop", runId: await personStarts(c) },
         }),
         command: (c) => ({
           type: "plugins.workflow.stop",
-          pluginId: featured.pluginId,
+          pluginId: featured?.pluginId,
           runId: workflowRuns[c],
         }),
       },
@@ -1514,44 +1596,53 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "machine.access.session.stop",
         tool: "computer_remove",
-        args: (c) => ({ target: "session", sessionId: targets[c].sessionId }),
-        command: (c) => ({ type: "machine.access.session.stop", sessionId: targets[c].sessionId }),
+        args: async (c) => ({ target: "session", sessionId: (await ensureTargets())[c].sessionId }),
+        command: (c) => ({
+          type: "machine.access.session.stop",
+          sessionId: targets?.[c].sessionId,
+        }),
       },
       {
         name: "machine.revoke",
         tool: "computer_remove",
-        args: (c) => ({ target: "computer", computerId: targets[c].deviceId }),
-        command: (c) => ({ type: "machine.revoke", machineId: targets[c].deviceId }),
+        args: async (c) => ({
+          target: "computer",
+          computerId: (await ensureTargets())[c].deviceId,
+        }),
+        command: (c) => ({ type: "machine.revoke", machineId: targets?.[c].deviceId }),
       },
       {
         name: "browser.profile.rename",
         tool: "browser_profile_update",
-        args: (c) => ({ profileId: profiles[c].id, name: "Renamed profile" }),
+        args: async (c) => ({
+          profileId: (await ensureProfiles())[c].id,
+          name: "Renamed profile",
+        }),
         command: (c) => ({
           type: "browser.profile.rename",
-          profileId: profiles[c].id,
+          profileId: profiles?.[c].id,
           name: "Renamed profile",
         }),
       },
       {
         name: "browser.history.remove",
         tool: "browser_profile_remove",
-        args: (c) => ({
+        args: async (c) => ({
           target: "history_url",
-          profileId: profiles[c].id,
+          profileId: (await ensureProfiles())[c].id,
           url: "https://parity.example/",
         }),
         command: (c) => ({
           type: "browser.history.remove",
-          profileId: profiles[c].id,
+          profileId: profiles?.[c].id,
           url: "https://parity.example/",
         }),
       },
       {
         name: "browser.history.clear",
         tool: "browser_profile_remove",
-        args: (c) => ({ target: "history", profileId: profiles[c].id }),
-        command: (c) => ({ type: "browser.history.clear", profileId: profiles[c].id }),
+        args: async (c) => ({ target: "history", profileId: (await ensureProfiles())[c].id }),
+        command: (c) => ({ type: "browser.history.clear", profileId: profiles?.[c].id }),
       },
       {
         name: "browser.site.remove",
@@ -1576,12 +1667,12 @@ export default defineApp({}, { tools: router({ tick }),
         // Asked below Full access: the person declines, so the Run's asks do not pile up.
         after: () => settleAsks("tab.%"),
         tool: "tab_open",
-        args: (c) => ({
-          target: { kind: "page", profileId: profiles[c].id, url: "about:blank" },
+        args: async (c) => ({
+          target: { kind: "page", profileId: (await ensureProfiles())[c].id, url: "about:blank" },
         }),
         command: (c) => ({
           type: "tab.open",
-          target: { kind: "page", profileId: profiles[c].id, url: "about:blank" },
+          target: { kind: "page", profileId: profiles?.[c].id, url: "about:blank" },
         }),
       },
       {
@@ -1617,8 +1708,8 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "browser.profile.delete",
         tool: "browser_profile_remove",
-        args: (c) => ({ target: "profile", profileId: profiles[c].id }),
-        command: (c) => ({ type: "browser.profile.delete", profileId: profiles[c].id }),
+        args: async (c) => ({ target: "profile", profileId: (await ensureProfiles())[c].id }),
+        command: (c) => ({ type: "browser.profile.delete", profileId: profiles?.[c].id }),
       },
       // Sharing a plugin's page by link has no tool of its own: every caller sends it with the
       // door's own tool, opensteer_command. This Home has no address other people can reach, so a grant the
@@ -1678,12 +1769,16 @@ export default defineApp({}, { tools: router({ tick }),
         tool: "opensteer_command",
         before: askAtOnce,
         after: () => settleAsks("plugins.rename"),
-        args: () => ({
-          command: { type: "plugins.rename", pluginId: featured.pluginId, name: "Parity features" },
+        args: async () => ({
+          command: {
+            type: "plugins.rename",
+            pluginId: (await ensureFeatured()).pluginId,
+            name: "Parity features",
+          },
         }),
         command: () => ({
           type: "plugins.rename",
-          pluginId: featured.pluginId,
+          pluginId: featured?.pluginId,
           name: "Parity features",
         }),
       },
@@ -2120,9 +2215,9 @@ const frozenOrder = existsSync(fixturePath)
 
 describe("parity with today's tools: what each caller may do, and the door answers the same", () => {
   let parity: Awaited<ReturnType<typeof setUpParity>>;
-  // A Home, its computer and browser, the callers' Runs and connections, and the person's plugins.
-  // Sized on the spare Linux machine: set-up 5.9 s, the slowest scenario 2.9 s (the file's bound
-  // is 30 s for each).
+  // A Home, its computer and browser, and the callers' Runs and connections; scenario-specific
+  // fixtures (plugins, extra computers, browser profiles, busy Runs) are built lazily on first use
+  // so this hook stays well under the 30 s bound even on a loaded CI runner.
   beforeAll(async () => {
     parity = await setUpParity();
   });
