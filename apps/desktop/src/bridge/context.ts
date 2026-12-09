@@ -271,7 +271,6 @@ export interface DesktopBridgeOptions {
     | "setUpDevice"
     | "prepareDeviceSetup"
     | "accountSignOutPreview"
-    | "bindDeviceSession"
     | "presenceSigner"
     | "leaveDeployment"
     | "retryDeviceConnection"

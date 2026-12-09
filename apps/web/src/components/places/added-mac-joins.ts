@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { desktopHomeUi } from "../../desktop/desktop-bridge.js";
 import type { ThisDevice } from "../devices/this-device.js";
 import { addThisMacAccess, addThisMacWish, forgetAddThisMac } from "./add-this-mac.js";
 
@@ -16,7 +17,7 @@ export function useAddedMacJoins(
 ): boolean {
   const taken = useRef<string | null>(null);
   const [joining, setJoining] = useState<string | null>(null);
-  const wish = device && !device.hosting ? addThisMacWish(account) : null;
+  const wish = !desktopHomeUi && device && !device.hosting ? addThisMacWish(account) : null;
   const ours = wish !== null && device !== null && wish.deploymentId === device.deploymentId;
   const step = device?.step ?? null;
   const stage = device?.stage ?? null;

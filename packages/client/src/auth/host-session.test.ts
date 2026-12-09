@@ -410,12 +410,39 @@ describe("HostSession", () => {
     expect(fixture.accountCredentialRejected).toHaveBeenCalledOnce();
     expect(fixture.oauth.beginHostSignIn).not.toHaveBeenCalled();
   });
+
+  it("notifies onSessionEstablished when a session becomes ready or recovers, without blocking establishment", async () => {
+    const connection = remotePersonalConnection("connect", 8);
+    const established: string[] = [];
+    const onSessionEstablished = vi.fn(async (attachment: SelectedAttachment) => {
+      established.push(attachment.resolved.deploymentId);
+      throw new Error("bind failed transiently");
+    });
+    const fixture = hostSessionFixture(connection, null, { onSessionEstablished });
+
+    await expect(
+      fixture.sessions.establish(connection.authority.document.deploymentId),
+    ).resolves.toMatchObject({ outcome: "ready" });
+    await vi.waitFor(() => expect(established).toHaveLength(1));
+
+    await expect(fixture.sessions.recoverUnauthorized(fixture.attachment)).resolves.toBe(
+      "recovered",
+    );
+    await vi.waitFor(() => expect(established).toHaveLength(2));
+    expect(established).toEqual([
+      connection.authority.document.deploymentId,
+      connection.authority.document.deploymentId,
+    ]);
+  });
 });
 
 function hostSessionFixture(
   selected: DeploymentConnection,
   localRuntime: LocalHostRuntime | null = null,
-  options: { readonly onSessionEnded?: (attachment: SelectedAttachment) => Promise<void> } = {},
+  options: {
+    readonly onSessionEnded?: (attachment: SelectedAttachment) => Promise<void>;
+    readonly onSessionEstablished?: (attachment: SelectedAttachment) => Promise<void> | void;
+  } = {},
 ) {
   const selection = { current: attachmentFor(selected, localRuntime) };
   // `supports` is the real arm selection so the fixture cannot claim an

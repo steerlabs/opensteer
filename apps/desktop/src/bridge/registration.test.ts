@@ -70,31 +70,12 @@ const computerAppSetupUnused = {
 };
 
 describe("desktop bridge", () => {
-  it("authorizes device intents, rejects renderer origins, and never lets the renderer name the session to bind", async () => {
+  it("authorizes device intents and rejects foreign renderer origins", async () => {
     const runner = runnerController();
     const handlers = registerWith(passwordsPort(), {}, undefined, { runner });
     const event = ipcEvent("app://opensteer/");
     const deploymentId = createId("deployment");
-    const envelope = { bridgeToken: "b".repeat(43), input: { deploymentId } };
     try {
-      await expect(
-        handlers.invoke(desktopBridgeChannels.bindDeviceSession, event, envelope),
-      ).resolves.toBe("bound");
-      expect(runner.bindDeviceSession).toHaveBeenCalledWith(deploymentId);
-      await expect(
-        handlers.invoke(desktopBridgeChannels.bindDeviceSession, event, {
-          ...envelope,
-          input: { deploymentId, sessionId: createId("authSession") },
-        }),
-      ).rejects.toThrow();
-      await expect(
-        handlers.invoke(
-          desktopBridgeChannels.bindDeviceSession,
-          ipcEvent("https://attacker.test/"),
-          envelope,
-        ),
-      ).rejects.toThrow();
-      expect(runner.bindDeviceSession).toHaveBeenCalledTimes(1);
       await expect(
         handlers.invoke(desktopBridgeChannels.leaveDeployment, ipcEvent("https://attacker.test/"), {
           bridgeToken: "b".repeat(43),
@@ -936,7 +917,6 @@ function runnerController() {
     })),
     accountSignOutPreview: vi.fn(async () => []),
     setUpDevice: vi.fn(async (input) => status(input.deploymentId)),
-    bindDeviceSession: vi.fn(async () => "bound" as const),
     presenceSigner: vi.fn(async () => null),
     leaveDeployment: vi.fn(async () => undefined),
     retryDeviceConnection: vi.fn(async () => undefined),

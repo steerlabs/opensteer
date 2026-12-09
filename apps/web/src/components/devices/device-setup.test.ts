@@ -29,16 +29,13 @@ function ports(overrides: Partial<DeviceSetupPorts> = {}) {
     applyAccess: async (runnerId, chosen) => {
       calls.push(`apply:${runnerId}:${JSON.stringify(chosen)}`);
     },
-    bind: async (runnerId) => {
-      calls.push(`bind:${runnerId}`);
-    },
     ...overrides,
   };
   return { calls, value };
 }
 
 describe("setting up this Mac", () => {
-  it("mints with the chosen switches, starts the Runner, then binds this session", async () => {
+  it("mints with the chosen switches, starts the Runner, and applies device access", async () => {
     const { calls, value } = ports();
     await expect(
       setUpThisDevice(value, { name: "MBP", access, devicesAvailable: true, homeName: "Mac mini" }),
@@ -48,7 +45,6 @@ describe("setting up this Mac", () => {
       `mint:${JSON.stringify(access)}`,
       "setUp",
       `apply:rnr_1:${JSON.stringify(access)}`,
-      "bind:rnr_1",
     ]);
   });
 
@@ -75,11 +71,13 @@ describe("setting up this Mac", () => {
     expect(calls).toEqual([]);
   });
 
-  it("keeps the device it joined when only the binding failed", async () => {
+  it("keeps the device it joined when main reports session binding failed", async () => {
     const { value } = ports({
-      bind: async () => {
-        throw new Error("Session is already bound to another device");
-      },
+      setUp: async () => ({
+        runnerId: "rnr_1",
+        sessionState: "bind-failed",
+        sessionDetail: "Session is already bound to another device",
+      }),
     });
     await expect(
       setUpThisDevice(value, { name: "MBP", access, devicesAvailable: true, homeName: "Mac mini" }),
@@ -102,7 +100,7 @@ describe("setting up this Mac", () => {
         enrolledRunnerId: "rnr_existing",
       }),
     ).resolves.toEqual({ ok: true, runnerId: "rnr_existing" });
-    expect(calls).toEqual([`apply:rnr_existing:${JSON.stringify(access)}`, "bind:rnr_existing"]);
+    expect(calls).toEqual([`apply:rnr_existing:${JSON.stringify(access)}`]);
   });
 
   it("offers Reconnect when an enrolled Mac's background Runner stopped", () => {

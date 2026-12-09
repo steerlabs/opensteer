@@ -1411,7 +1411,6 @@ function bridgeOptions(
       },
       accountSignOutPreview: async () => [],
       setUpDevice: unavailable,
-      bindDeviceSession: unavailable,
       presenceSigner: unavailable,
       leaveDeployment: unavailable,
       retryDeviceConnection: unavailable,

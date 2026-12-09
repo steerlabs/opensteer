@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import {
   desktopComputerUseOffInTrial,
   desktopComputerUseUnsupported,
+  isDesktopSystemUiRequired,
   type DesktopComputerUsePermissionsResult,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
+import { desktopHomeUi } from "../../desktop/desktop-bridge.js";
 import { Icon } from "../icon.js";
 import { SetupRow } from "../first-run/setup-list.js";
 
@@ -75,15 +77,23 @@ export function useMacosGrants(bridge: OpensteerDesktopBridge | null): {
 }
 
 export async function readMacosGrants(bridge: OpensteerDesktopBridge): Promise<MacosGrants> {
+  if (desktopHomeUi) return null;
   let appsOff: string | undefined;
+  let appsSystemUiRequired = false;
+  let diskSystemUiRequired = false;
   const [apps, disk]: [DesktopComputerUsePermissionsResult | null, { granted: boolean } | null] =
     await Promise.all([
       bridge.computerUsePermissionsGet().catch((error: unknown) => {
-        appsOff = appsOffReason(error);
+        if (isDesktopSystemUiRequired(error)) appsSystemUiRequired = true;
+        else appsOff = appsOffReason(error);
         return null;
       }),
-      bridge.checkFullDiskAccess().catch(() => null),
+      bridge.checkFullDiskAccess().catch((error: unknown) => {
+        if (isDesktopSystemUiRequired(error)) diskSystemUiRequired = true;
+        return null;
+      }),
     ]);
+  if (appsSystemUiRequired && diskSystemUiRequired) return null;
   return {
     accessibility: apps?.accessibility === "granted",
     screenRecording: apps?.screenRecording === "granted",

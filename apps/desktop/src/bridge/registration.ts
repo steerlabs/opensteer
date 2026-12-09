@@ -133,7 +133,6 @@ import {
   handlePrepareDeviceSetup,
   handleAccountSignOutPreview,
   handleLeaveDeployment,
-  handleBindDeviceSession,
 } from "./methods/local-execution.js";
 import { handleGetPasswordsStatus, handleOpenPasswords } from "./methods/passwords.js";
 import {
@@ -595,7 +594,6 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.retryDeviceConnection, handleRetryDeviceConnection(context));
   register(desktopBridgeChannels.setUpDevice, handleSetUpDevice(context));
   register(desktopBridgeChannels.leaveDeployment, handleLeaveDeployment(context));
-  register(desktopBridgeChannels.bindDeviceSession, handleBindDeviceSession(context));
   register(desktopBridgeChannels.provePresence, handleProvePresence(context));
   register(desktopBridgeChannels.unlinkPersonal, handleUnlinkPersonal(context));
 

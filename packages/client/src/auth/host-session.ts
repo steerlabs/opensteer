@@ -172,10 +172,12 @@ export class HostSession implements HostSessionRecovery {
   readonly #blockedDeployments = new Set<string>();
   readonly #authorizationControllers = new Map<string, AbortController>();
   readonly #assertSessionAllowed: (deploymentId: string) => Promise<void>;
+  readonly #onSessionEstablished: (attachment: SelectedAttachment) => Promise<void> | void;
   readonly #onUnauthorized: (attachment: SelectedAttachment) => Promise<void>;
   readonly #onSessionEnded: (attachment: SelectedAttachment) => Promise<void>;
   readonly #endedSessions = new Map<string, Promise<void>>();
   readonly #abandonEpochs = new Map<string, number>();
+  #lastOAuthReadyKey: string | null = null;
   readonly #accountCredentialRejected: () => void | Promise<void>;
   readonly #onDispose: (() => void) | undefined;
   readonly #attachment: HostAttachment;
@@ -199,6 +201,7 @@ export class HostSession implements HostSessionRecovery {
 
   constructor(options: {
     readonly assertSessionAllowed?: (deploymentId: string) => Promise<void>;
+    readonly onSessionEstablished?: (attachment: SelectedAttachment) => Promise<void> | void;
     readonly onUnauthorized?: (attachment: SelectedAttachment) => Promise<void>;
     readonly onSessionEnded?: (attachment: SelectedAttachment) => Promise<void>;
     readonly accountCredentialRejected?: () => void | Promise<void>;
@@ -212,6 +215,7 @@ export class HostSession implements HostSessionRecovery {
     readonly recoveryCooldownMs?: number;
   }) {
     this.#assertSessionAllowed = options.assertSessionAllowed ?? (async () => undefined);
+    this.#onSessionEstablished = options.onSessionEstablished ?? (() => undefined);
     this.#onUnauthorized = options.onUnauthorized ?? (async () => undefined);
     this.#onSessionEnded = options.onSessionEnded ?? (async () => undefined);
     this.#accountCredentialRejected = options.accountCredentialRejected ?? (() => undefined);
@@ -337,7 +341,12 @@ export class HostSession implements HostSessionRecovery {
     ).then(async (observation) => {
       await this.#assertAuthorization(deploymentId, epoch);
       this.#assertCurrent(key);
-      if (this.#abandonEpoch(deploymentId) === epoch) this.#publish(observation);
+      if (this.#abandonEpoch(deploymentId) === epoch) {
+        if (!activeRecovery && observation.outcome === "ready") {
+          this.#notifySessionEstablished(attachment);
+        }
+        this.#publish(observation);
+      }
       return observation;
     });
     this.#establishments.set(key, establishment);
@@ -387,6 +396,7 @@ export class HostSession implements HostSessionRecovery {
     })().then((outcome) => {
       if (outcome === "recovered") {
         this.#recoveryFailures.delete(key);
+        this.#notifySessionEstablished(attachment);
       } else {
         this.#recoveryFailures.set(key, { at: this.#now(), outcome });
       }
@@ -581,7 +591,33 @@ export class HostSession implements HostSessionRecovery {
       !this.#isCurrent(state.key)
     )
       return;
-    this.#publish(oauthObservation(state));
+    const next = oauthObservation(state);
+    if (next.outcome === "ready") {
+      if (this.#lastOAuthReadyKey !== state.key) {
+        this.#lastOAuthReadyKey = state.key;
+        void this.#attachment
+          .current()
+          .then((attachment) => {
+            if (
+              !this.#disposed &&
+              attachment.resolved.key === state.key &&
+              !this.#blockedDeployments.has(attachment.resolved.deploymentId)
+            ) {
+              this.#notifySessionEstablished(attachment);
+            }
+          })
+          .catch(() => undefined);
+      }
+    } else if (this.#lastOAuthReadyKey === state.key) {
+      this.#lastOAuthReadyKey = null;
+    }
+    this.#publish(next);
+  }
+
+  #notifySessionEstablished(attachment: SelectedAttachment): void {
+    void Promise.resolve()
+      .then(() => this.#onSessionEstablished(attachment))
+      .catch(() => undefined);
   }
 
   #publish(observation: HostSessionObservation): void {

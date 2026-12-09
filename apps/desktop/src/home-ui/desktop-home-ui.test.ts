@@ -959,3 +959,30 @@ it("lets a closed window go without forgetting the window that replaced it", asy
   await ui.reload();
   expect(replacement.loads).toHaveLength(1);
 });
+
+it("immediately switches a served Home UI to Standard Opensteer when main requires a system screen, and returns at the next safe moment", async () => {
+  const { ui, home, window } = await setup();
+  const { deployment, origin } = newHome();
+  home.active = { n: 1, compatible: true };
+  await ui.attach(deployment);
+  await ui.focus();
+  expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+  expect(ui.admits(origin)).toBe(true);
+
+  await ui.setSystemRequired(true);
+  expect(ui.admits(origin)).toBe(false);
+  expect(ui.servedOrigin()).toBeNull();
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  expect(await ui.entryUrl()).toBe("app://opensteer/");
+
+  // Focus does not switch back while a blocking system state still holds.
+  await ui.focus();
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+
+  // Once cleared, the next safe moment switches back to the Home's UI.
+  await ui.setSystemRequired(false);
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  await ui.focus();
+  expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+  expect(ui.admits(origin)).toBe(true);
+});

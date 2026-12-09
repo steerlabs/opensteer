@@ -103,7 +103,8 @@ export const DesktopDeviceMembershipSchema = z.strictObject({
   generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   leaveUnconfirmed: z.boolean().optional(),
   enrolled: z.boolean().optional(),
-  sessionState: z.enum(["ready", "confirming", "sign-in-again"]).optional(),
+  sessionState: z.enum(["ready", "confirming", "sign-in-again", "bind-failed"]).optional(),
+  sessionDetail: z.string().min(1).max(2_000).optional(),
 });
 export type DesktopDeviceMembership = z.infer<typeof DesktopDeviceMembershipSchema>;
 
@@ -2510,8 +2511,6 @@ export interface OpensteerDesktopBridge {
   cancelMoveHere?(): Promise<void>;
   /** The person read the one sentence about the main computer. */
   dismissMainComputerNotice?(): Promise<void>;
-  /** Binds this Mac's own current session to its device; main reads, signs and submits it. */
-  bindDeviceSession(input: DesktopLocalExecutionInput): Promise<DesktopDeviceSessionBinding>;
   /**
    * Touch ID for one command, then this Mac's device key signs it for its own bound session.
    * Absent from an older app.

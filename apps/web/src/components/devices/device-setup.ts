@@ -1,5 +1,6 @@
 import { DeploymentIdSchema } from "@opensteer/core";
 import type { DevicePreparedIdentity, DeviceInitialAccess } from "@opensteer/protocol";
+import type { DesktopDeviceMembership } from "@opensteer/protocol/desktop";
 import { outcomeWords, runAction } from "../use-action.js";
 
 /**
@@ -44,16 +45,16 @@ export interface DeviceSetupPorts {
     readonly name: string;
     readonly access: DeviceInitialAccess | null;
   }) => Promise<{ readonly token: string }>;
-  readonly setUp: (input: {
-    readonly token: string;
-    readonly name: string;
-  }) => Promise<{ readonly runnerId: string | null }>;
+  readonly setUp: (input: { readonly token: string; readonly name: string }) => Promise<{
+    readonly runnerId: string | null;
+    readonly sessionState?: DesktopDeviceMembership["sessionState"] | undefined;
+    readonly sessionDetail?: string | undefined;
+  }>;
   /** A retry can reach an already-joined Runner whose enrollment applied older choices. */
   readonly applyAccess: (runnerId: string, access: DeviceInitialAccess) => Promise<void>;
-  readonly bind: (runnerId: string) => Promise<void>;
 }
 
-export type DeviceSetupStage = "checking" | "joining" | "binding";
+export type DeviceSetupStage = "checking" | "joining";
 
 type DeviceSetupResult =
   | { readonly ok: true; readonly runnerId: string }
@@ -73,6 +74,7 @@ export async function setUpThisDevice(
   onStage: (stage: DeviceSetupStage) => void = () => undefined,
 ): Promise<DeviceSetupResult> {
   let runnerId: string | null = input.enrolledRunnerId ?? null;
+  let bindFailure: string | null = null;
   if (runnerId === null) {
     onStage("checking");
     const mode = await ports.remoteAccessMode().catch(() => null);
@@ -97,7 +99,7 @@ export async function setUpThisDevice(
           name: input.name,
           access: input.devicesAvailable ? input.access : null,
         });
-        return (await ports.setUp({ token, name: input.name })).runnerId;
+        return ports.setUp({ token, name: input.name });
       },
     });
     if (joined.kind !== "confirmed")
@@ -106,7 +108,10 @@ export async function setUpThisDevice(
         cause: { kind: "failed", detail: outcomeWords(joined) ?? "" },
         runnerId: null,
       };
-    runnerId = joined.value;
+    runnerId = joined.value.runnerId;
+    if (joined.value.sessionState === "bind-failed") {
+      bindFailure = "Couldn't confirm this Mac connected.";
+    }
     if (runnerId === null)
       return {
         ok: false,
@@ -123,15 +128,8 @@ export async function setUpThisDevice(
   });
   if (applied.kind !== "confirmed")
     return { ok: false, cause: { kind: "failed", detail: outcomeWords(applied) ?? "" }, runnerId };
-  onStage("binding");
-  const bound = await runAction(null, {
-    label: "connect this Mac",
-    done: "connected",
-    happened: "this Mac connected",
-    execute: () => ports.bind(runnerId),
-  });
-  if (bound.kind !== "confirmed")
-    return { ok: false, cause: { kind: "bind", detail: outcomeWords(bound) ?? "" }, runnerId };
+  if (bindFailure !== null)
+    return { ok: false, cause: { kind: "bind", detail: bindFailure }, runnerId };
   return { ok: true, runnerId };
 }
 

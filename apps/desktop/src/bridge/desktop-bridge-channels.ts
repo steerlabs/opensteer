@@ -169,7 +169,6 @@ export const desktopBridgeChannels = {
   sendHostWebSocket: "opensteer.desktop.host.websocket.send",
   signIn: "opensteer.desktop.access.sign-in",
   signOut: "opensteer.desktop.access.sign-out",
-  bindDeviceSession: "opensteer.desktop.device.bind-session",
   provePresence: "opensteer.desktop.device.prove-presence",
   retryDeviceConnection: "opensteer.desktop.device.retry",
   leaveDeployment: "opensteer.desktop.device.leave",
