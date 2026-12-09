@@ -835,6 +835,114 @@ it.for(["available", "unavailable"] as const)(
   },
 );
 
+it.for(["revoked", "narrowed"] as const)(
+  "refuses a waiting plugin publish and writes nothing when its grant is %s before commit",
+  { timeout: 240_000 },
+  async (change, test) => {
+    const { host, db } = home;
+    const agent = await connectAgent(host, { scope: "everything" });
+    test.onTestFinished(() => agent.close());
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const install = host.runtime.plugins.install.bind(host.runtime.plugins);
+    vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...input) => {
+      waiting.resolve();
+      await release.promise;
+      return install(...input);
+    });
+    const name = `Waiting ${change}`;
+    const publishing = agent.call("opensteer_command", {
+      command: {
+        type: "plugins.publish",
+        name,
+        idempotencyKey: randomUUID(),
+        parts: home.parts({ sandbox: "plain" }),
+      },
+    });
+    try {
+      await Promise.race([waiting.promise, publishing]);
+      if (change === "revoked") {
+        expect(
+          await host.api["commands.dispatch"]({
+            type: "connection.revoke",
+            connectionId: agent.id,
+            idempotencyKey: randomUUID(),
+          }),
+        ).toMatchObject({ ok: true });
+      } else {
+        expect(
+          await host.api["commands.dispatch"]({
+            type: "connection.update",
+            connectionId: agent.id,
+            expectedRevision: 1,
+            grant: { scope: "selected", tasks: false, resources: [] },
+            idempotencyKey: randomUUID(),
+          }),
+        ).toMatchObject({ ok: true });
+      }
+      release.resolve();
+      const settled = await publishing.catch((error: unknown) => ({ transportError: error }));
+      if (!("transportError" in settled)) {
+        expect(settled.structuredContent).not.toMatchObject({ status: "done" });
+      }
+      // Wait for the engine commit refusal and draft abandonment to settle.
+      await expect.poll(() => home.rows(name), { timeout: 10_000 }).toEqual([]);
+      expect(
+        await db
+          .selectFrom("pluginVersions")
+          .innerJoin("plugins", "plugins.id", "pluginVersions.pluginId")
+          .select("pluginVersions.version")
+          .where("plugins.name", "=", name)
+          .execute(),
+      ).toEqual([]);
+    } finally {
+      release.resolve();
+    }
+  },
+);
+
+it("closes and refuses a waiting plugin publish approval when the proposer's grant is revoked", async (test) => {
+  const { host, db } = home;
+  const agent = await connectAgent(host, { scope: "everything" }, "approval-required");
+  test.onTestFinished(() => agent.close());
+  const name = "Waiting approval revoked";
+  const asked = await agent.call("opensteer_command", {
+    command: {
+      type: "plugins.publish",
+      name,
+      idempotencyKey: randomUUID(),
+      parts: home.parts({ pages: true }),
+    },
+  });
+  const { requestId } = z
+    .object({ status: z.literal("pending"), requestId: z.string() })
+    .parse(asked.structuredContent);
+  const revision = (await host.store.requests.revision(requestId as never))!;
+  expect(
+    await host.api["commands.dispatch"]({
+      type: "connection.revoke",
+      connectionId: agent.id,
+      idempotencyKey: randomUUID(),
+    }),
+  ).toMatchObject({ ok: true });
+  const approved = await host.api["commands.dispatch"]({
+    type: "request.command.approve",
+    requestId: requestId as never,
+    expectedRevision: revision,
+    idempotencyKey: randomUUID(),
+  });
+  expect(approved).toMatchObject({ ok: false });
+  expect(await home.rows(name)).toEqual([]);
+  expect(
+    await db
+      .selectFrom("pluginVersions")
+      .innerJoin("plugins", "plugins.id", "pluginVersions.pluginId")
+      .select("pluginVersions.version")
+      .where("plugins.name", "=", name)
+      .execute(),
+  ).toEqual([]);
+});
+
 it("lets a connection granted only the computer use a plugin's server tools, and nothing else of the plugin", async (test) => {
   const { host, device } = home;
   const { pluginId } = await home.published("Composite", { sandbox: "plain", server: "start" });

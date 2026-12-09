@@ -202,6 +202,54 @@ describeStore("computerId placement and live facts", (it) => {
     );
   });
 
+  it("refuses server placement when Let agents use, Run tasks, or Screen & apps is off on the target device", async ({
+    storeFixture,
+  }) => {
+    const home = await storeFixture.startRunFixture("server-placement-switches");
+    const { store, database } = storeFixture;
+    const laptop = await seedComputer(store, { name: "Switch laptop", ownerId: home.userId });
+    const execution = {
+      actor: "agent" as const,
+      ownerUserId: home.userId,
+      mode: "full-access" as const,
+      agentConnection: {
+        agentConnectionId: "server-placement-switches",
+        grant: { scope: "everything" as const },
+        grantRevision: 1,
+        consentVersion: 2,
+        accessMode: "full-access" as const,
+      },
+    };
+    const setPolicy = (overrides: Record<string, unknown>) =>
+      database
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, ...overrides })}::jsonb`,
+        })
+        .where("id", "=", laptop.deviceId)
+        .execute();
+
+    expect(await admitServerPlacement(database, execution, laptop.runnerId)).toEqual({
+      answer: "now",
+    });
+    for (const [label, overrides] of [
+      ["Let agents use", { use: false }],
+      ["Run tasks", { agents: false }],
+      ["Screen & apps", { apps: false }],
+    ] as const) {
+      await setPolicy(overrides);
+      expect(
+        await admitServerPlacement(database, execution, laptop.runnerId),
+        `${label} off refuses server placement`,
+      ).toEqual({ answer: "not_found" });
+      // Stopping an existing server stays reachable even while placement switches are off.
+      expect(
+        await admitServerPlacement(database, execution, laptop.runnerId, { purpose: "stop" }),
+        `${label} off still allows stop`,
+      ).toEqual({ answer: "now" });
+    }
+  });
+
   it("requires current plugin reach and source Files authority before proposing publication or placement", async ({
     storeFixture,
   }) => {
