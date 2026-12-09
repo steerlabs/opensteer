@@ -15,7 +15,7 @@ import { Link, useInRouterContext } from "react-router";
 import { act, toastFailure } from "../use-action.js";
 import { TranscriptHostClientContext } from "../attachments/message-attachments.js";
 import { Icon } from "../icon.js";
-import { pluginPath } from "../plugins/plugins-area.js";
+import { pluginPath } from "../plugins/plugin-paths.js";
 import { useToast } from "../toast.js";
 import { destinationPlaceKey } from "../workspace/navigation.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";

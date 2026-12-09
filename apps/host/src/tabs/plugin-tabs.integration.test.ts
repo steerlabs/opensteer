@@ -211,7 +211,7 @@ integration("a plugin's tab opens from its canonical page record", () => {
         assertOwner: async () => undefined,
         pages: { response: unused, errorResponse: unusedSync },
         server: { connect: unused },
-        sandbox: { page: unused, readStream: unusedSync, discardStream: unused },
+        sandbox: { page: unused, readStream: unusedSync, discardStream: unusedSync },
       });
       await expect(pages.view(f.ownerId, off, "dark")).rejects.toMatchObject({
         code: "not_found",
