@@ -517,7 +517,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     model !== null && list !== null && deploymentId !== null && model.loaded
       ? { deploymentId, list }
       : null;
-  const taskRow = (task: TaskRow, shelf: TaskShelf, menu?: readonly TaskMenuItem[]): ReactNode => (
+  const taskRow = (
+    task: TaskRow,
+    shelf: TaskShelf,
+    nested: boolean,
+    menu?: readonly TaskMenuItem[],
+  ): ReactNode => (
     <TaskRowView
       ask={task.tone === "needs-you" ? task.line : null}
       drafted={unsentReply(task.threadId)}
@@ -529,7 +534,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       origin={origins.get(task.originConnectionId ?? "")}
       onSetDone={moveTask}
       row={task}
-      rowWidth={rowWidth}
+      rowWidth={nested ? undefined : rowWidth}
       selected={task.threadId === selectedRowId}
       shelf={shelf}
       time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
@@ -556,7 +561,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       loaded === null || hostClient === null ? null : (
         <NeedsYouStrip client={hostClient} onOpen={openNeedsYou} />
       ),
-    tasks: (exclude) => {
+    tasks: (exclude, nested) => {
       if (loaded === null) return null;
       const rows =
         exclude === undefined ? shown : shown.filter((task) => !exclude.includes(task.threadId));
@@ -572,7 +577,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           ) : (
             rows.map((task) => (
               <Animated.View key={task.threadId} layout={move}>
-                {taskRow(task, "open")}
+                {taskRow(task, "open", nested)}
               </Animated.View>
             ))
           )}
@@ -610,7 +615,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
         />
       ),
-    task: (threadId, title, menu) => {
+    task: (threadId, title, menu, nested) => {
       if (loaded === null) return null;
       const open = shown.find((task) => task.threadId === threadId);
       // Done as the Done page holds it, on a Home that keeps one; else as the list does.
@@ -623,6 +628,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       return taskRow(
         title === undefined ? task : { ...task, title },
         open === undefined ? "done" : "open",
+        nested,
         menu,
       );
     },

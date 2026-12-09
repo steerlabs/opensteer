@@ -9,10 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type Dispatch,
   type ReactNode,
-  type RefObject,
-  type SetStateAction,
 } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
@@ -36,17 +33,13 @@ export interface PhoneTreeScope {
   readonly refresh: () => void;
 }
 
-/** One control's own part in its actions: whether its tool runs, and what the last came to. */
-interface Control {
-  readonly running: RefObject<boolean>;
-  readonly setBusy: Dispatch<SetStateAction<boolean>>;
-  readonly setLine: Dispatch<SetStateAction<ActionLineValue | null>>;
-}
-
 interface TreeActions {
   /** Whether pressing `action` does anything here: a screen needs the interface to have screens. */
   readonly performs: (action: PhoneAction | undefined) => boolean;
-  readonly perform: (action: PhoneAction, title: string, control: Control) => void;
+  readonly perform: (controlId: string, action: PhoneAction, title: string) => void;
+  readonly busyIds: ReadonlySet<string>;
+  readonly lines: ReadonlyMap<string, ActionLineValue>;
+  readonly dismiss: (controlId: string) => void;
 }
 
 const TreeActionsContext = createContext<TreeActions | null>(null);
@@ -86,14 +79,32 @@ export function TreeActionsHost(props: {
     readonly form: PhoneForm;
     readonly send: (answers: Readonly<Record<string, string>>) => void;
   } | null>(null);
+  // Pending calls and outcome lines are keyed by stable control identity so reordering or
+  // updating the tree keeps busy state, idempotency guards and errors on the right control.
+  const runningRef = useRef(new Set<string>());
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [lines, setLines] = useState<ReadonlyMap<string, ActionLineValue>>(() => new Map());
+
+  const dismiss = useCallback((controlId: string) => {
+    setLines((current) => {
+      if (!current.has(controlId)) return current;
+      const next = new Map(current);
+      next.delete(controlId);
+      return next;
+    });
+  }, []);
 
   // Every tool call goes through here, so a control's call runs once at a time, whatever asked.
   const call = useCallback(
-    async (tool: string, input: Readonly<Record<string, unknown>>, control: Control) => {
-      if (control.running.current) return;
-      control.running.current = true;
-      control.setBusy(true);
-      control.setLine(null);
+    async (controlId: string, tool: string, input: Readonly<Record<string, unknown>>) => {
+      if (runningRef.current.has(controlId)) return;
+      runningRef.current.add(controlId);
+      setBusyIds((current) => {
+        const next = new Set(current);
+        next.add(controlId);
+        return next;
+      });
+      dismiss(controlId);
       let answer: { readonly line: ActionLineValue | null; readonly refresh: boolean };
       try {
         const outcome = await actOnce(hostClient, toolWords, () =>
@@ -120,31 +131,45 @@ export function TreeActionsHost(props: {
                   : { line: said(result.reason, "danger"), refresh: false };
         }
       } finally {
-        control.running.current = false;
-        if (live.current) control.setBusy(false);
+        runningRef.current.delete(controlId);
+        if (live.current) {
+          setBusyIds((current) => {
+            if (!current.has(controlId)) return current;
+            const next = new Set(current);
+            next.delete(controlId);
+            return next;
+          });
+        }
       }
       if (!live.current) return;
-      control.setLine(answer.line);
+      if (answer.line !== null) {
+        const line = answer.line;
+        setLines((current) => {
+          const next = new Map(current);
+          next.set(controlId, line);
+          return next;
+        });
+      }
       if (answer.refresh) latest.current.refresh();
     },
-    [hostClient, pluginId],
+    [dismiss, hostClient, pluginId],
   );
 
   const perform = useCallback(
-    (action: PhoneAction, title: string, control: Control) => {
-      if (control.running.current) return;
+    (controlId: string, action: PhoneAction, title: string) => {
+      if (runningRef.current.has(controlId)) return;
       const { openPage, openTask, screens } = latest.current;
       if ("task" in action) openTask(action.task);
       else if ("screen" in action) {
         if (screens !== null) openPage(screens, action.screen, title);
       } else if ("page" in action) openPage(pluginId, action.page.path, title);
       else if ("url" in action) void Linking.openURL(action.url).catch(() => undefined);
-      else if (action.form === undefined) void call(action.tool, action.input ?? {}, control);
+      else if (action.form === undefined) void call(controlId, action.tool, action.input ?? {});
       else {
         const { input, tool } = action;
         setAsking({
           form: action.form,
-          send: (answers) => void call(tool, { ...input, ...answers }, control),
+          send: (answers) => void call(controlId, tool, { ...input, ...answers }),
         });
       }
     },
@@ -152,12 +177,20 @@ export function TreeActionsHost(props: {
   );
 
   const hasScreens = props.scope.screens !== null;
+  const performs = useCallback(
+    (action: PhoneAction | undefined) =>
+      action !== undefined && (!("screen" in action) || hasScreens),
+    [hasScreens],
+  );
   const actions = useMemo(
     (): TreeActions => ({
-      performs: (action) => action !== undefined && (!("screen" in action) || hasScreens),
+      performs,
       perform,
+      busyIds,
+      lines,
+      dismiss,
     }),
-    [hasScreens, perform],
+    [busyIds, dismiss, lines, perform, performs],
   );
   return (
     <TreeActionsContext value={actions}>
@@ -182,7 +215,10 @@ export function TreeActionsHost(props: {
  * came to when the person needs to hear it, until `dismiss`. `performs` says whether an action
  * does anything here, and `menu` is a menu's items that do, or nothing when none does.
  */
-export function useTreeAction(items?: readonly PhoneMenuItem[]): {
+export function useTreeAction(
+  controlId: string,
+  items?: readonly PhoneMenuItem[],
+): {
   readonly busy: boolean;
   readonly line: ActionLineValue | null;
   readonly dismiss: () => void;
@@ -190,16 +226,14 @@ export function useTreeAction(items?: readonly PhoneMenuItem[]): {
   readonly run: (action: PhoneAction, title: string) => void;
   readonly menu: readonly PhoneMenuItem[] | undefined;
 } {
-  const { perform, performs } = use(TreeActionsContext)!;
-  const [busy, setBusy] = useState(false);
-  const [line, setLine] = useState<ActionLineValue | null>(null);
-  const running = useRef(false);
-  const control = useMemo((): Control => ({ running, setBusy, setLine }), []);
+  const { busyIds, dismiss: dismissControl, lines, perform, performs } = use(TreeActionsContext)!;
+  const busy = busyIds.has(controlId);
+  const line = lines.get(controlId) ?? null;
   const run = useCallback(
-    (action: PhoneAction, title: string) => perform(action, title, control),
-    [control, perform],
+    (action: PhoneAction, title: string) => perform(controlId, action, title),
+    [controlId, perform],
   );
-  const dismiss = useCallback(() => setLine(null), []);
+  const dismiss = useCallback(() => dismissControl(controlId), [controlId, dismissControl]);
   // Built once per list, so a menu keeps its items (and their ids) until the tree changes.
   const menu = useMemo(() => {
     const usable = items?.filter((item) => performs(item.onPress));

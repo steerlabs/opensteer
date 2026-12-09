@@ -3,6 +3,7 @@ import { formatRelativeTime } from "@opensteer/client/host";
 import {
   isPhoneColorToken,
   phoneTextRoleDefault,
+  type PhoneAction,
   type PhoneColor,
   type PhoneDone,
   type PhoneMenuItem,
@@ -66,37 +67,53 @@ export const standardSidebar: readonly PhoneNode[] = [
 export interface SidebarBlocks {
   readonly tabs: ReactNode;
   readonly needsYou: ReactNode;
-  /** The open tasks, leaving out `exclude`. */
-  readonly tasks: (exclude: readonly string[] | undefined) => ReactNode;
+  /** The open tasks, leaving out `exclude`. `nested` measures width instead of using sidebar width. */
+  readonly tasks: (exclude: readonly string[] | undefined, nested: boolean) => ReactNode;
   readonly done: ReactNode;
   /** The live row of one task, or null when the drawer does not hold it. */
   readonly task: (
     threadId: string,
     title: string | undefined,
     menu: readonly TaskMenuItem[] | undefined,
+    nested: boolean,
   ) => ReactNode;
 }
 
 export const SidebarBlocksContext = createContext<SidebarBlocks | null>(null);
 
+interface KeyedNode {
+  readonly node: PhoneNode;
+  readonly baseId: string;
+  readonly reactKey: string;
+  readonly controlId: string;
+  readonly children: readonly KeyedNode[];
+}
+
 /** Draws again only for a new tree. */
 export const PhoneTreeView = memo(function PhoneTreeView(props: {
   readonly nodes: readonly PhoneNode[];
 }): ReactNode {
-  return <Nodes nodes={props.nodes} />;
+  const keyed = useMemo(() => keyTree(props.nodes), [props.nodes]);
+  return <Nodes nested={false} nodes={keyed} />;
 });
 
-function Nodes(props: { readonly nodes: readonly PhoneNode[] }): ReactNode {
-  return props.nodes.map((node, index) => <Node key={index} node={node} />);
+function Nodes(props: {
+  readonly nested: boolean;
+  readonly nodes: readonly KeyedNode[];
+}): ReactNode {
+  return props.nodes.map((entry) => (
+    <Node key={entry.reactKey} entry={entry} nested={props.nested} />
+  ));
 }
 
-function Node(props: { readonly node: PhoneNode }): ReactNode {
-  const { node } = props;
+function Node(props: { readonly entry: KeyedNode; readonly nested: boolean }): ReactNode {
+  const { entry, nested } = props;
+  const { node } = entry;
   switch (node.type) {
     case "View":
       return (
         <View style={nativeStyle(node.style)}>
-          <Nodes nodes={node.children} />
+          <Nodes nested nodes={entry.children} />
         </View>
       );
     case "Text":
@@ -118,38 +135,52 @@ function Node(props: { readonly node: PhoneNode }): ReactNode {
         />
       );
     case "Pressable":
-      return <TreePressable node={node} />;
+      return (
+        <TreePressable childrenNodes={entry.children} controlId={entry.controlId} node={node} />
+      );
     case "Section":
-      return <TreeSection node={node} />;
+      return (
+        <TreeSection
+          childrenNodes={entry.children}
+          controlId={entry.controlId}
+          nested={nested}
+          node={node}
+        />
+      );
     case "Row":
-      return <TreeRow node={node} />;
+      return <TreeRow controlId={entry.controlId} node={node} />;
     case "Task":
-      return <TreeTask node={node} />;
+      return <TreeTask controlId={entry.controlId} nested={nested} node={node} />;
     default:
-      return <Block node={node} />;
+      return <Block nested={nested} node={node} />;
   }
 }
 
 function Block(props: {
+  readonly nested: boolean;
   readonly node: PhoneTabs | PhoneNeedsYou | PhoneTasks | PhoneDone;
 }): ReactNode {
   const blocks = use(SidebarBlocksContext)!;
-  const { node } = props;
+  const { nested, node } = props;
   switch (node.type) {
     case "Tabs":
       return blocks.tabs;
     case "NeedsYou":
       return blocks.needsYou;
     case "Tasks":
-      return blocks.tasks(node.exclude);
+      return blocks.tasks(node.exclude, nested);
     case "Done":
       return blocks.done;
   }
 }
 
-function TreePressable(props: { readonly node: PhonePressable }): ReactNode {
-  const { node } = props;
-  const { busy, dismiss, line, menu: items, performs, run } = useTreeAction(node.menu);
+function TreePressable(props: {
+  readonly childrenNodes: readonly KeyedNode[];
+  readonly controlId: string;
+  readonly node: PhonePressable;
+}): ReactNode {
+  const { childrenNodes, controlId, node } = props;
+  const { busy, dismiss, line, menu: items, performs, run } = useTreeAction(controlId, node.menu);
   const menu = useRef<MenuComponentRef>(null);
   const press = performs(node.onPress) ? node.onPress : undefined;
   const title = node.accessibilityLabel ?? textOf(node.children);
@@ -177,7 +208,7 @@ function TreePressable(props: { readonly node: PhonePressable }): ReactNode {
               (pressed || busy) && styles.held,
             ]}
           >
-            <Nodes nodes={node.children} />
+            <Nodes nested nodes={childrenNodes} />
           </Pressable>
         )}
       </WithMenu>
@@ -187,9 +218,14 @@ function TreePressable(props: { readonly node: PhonePressable }): ReactNode {
 }
 
 /** The sidebar's own section head, with its one action as a small glyph button. */
-function TreeSection(props: { readonly node: PhoneSection }): ReactNode {
-  const { node } = props;
-  const { busy, dismiss, line, performs, run } = useTreeAction();
+function TreeSection(props: {
+  readonly childrenNodes: readonly KeyedNode[];
+  readonly controlId: string;
+  readonly nested: boolean;
+  readonly node: PhoneSection;
+}): ReactNode {
+  const { childrenNodes, controlId, nested, node } = props;
+  const { busy, dismiss, line, performs, run } = useTreeAction(controlId);
   const action = node.action !== undefined && performs(node.action.onPress) ? node.action : null;
   return (
     <View>
@@ -216,7 +252,7 @@ function TreeSection(props: { readonly node: PhoneSection }): ReactNode {
         )}
       </View>
       <Outcome dismiss={dismiss} line={line} />
-      <Nodes nodes={node.children} />
+      <Nodes nested={nested} nodes={childrenNodes} />
     </View>
   );
 }
@@ -230,9 +266,9 @@ const statusTone = {
 } as const;
 
 /** The sidebar's own list row. */
-function TreeRow(props: { readonly node: PhoneRow }): ReactNode {
-  const { node } = props;
-  const { busy, dismiss, line, menu: items, performs, run } = useTreeAction(node.menu);
+function TreeRow(props: { readonly controlId: string; readonly node: PhoneRow }): ReactNode {
+  const { controlId, node } = props;
+  const { busy, dismiss, line, menu: items, performs, run } = useTreeAction(controlId, node.menu);
   const menu = useRef<MenuComponentRef>(null);
   const press = performs(node.onPress) ? node.onPress : undefined;
   const time = node.time === undefined ? null : formatRelativeTime(node.time, new Date());
@@ -308,10 +344,14 @@ function TreeRow(props: { readonly node: PhoneRow }): ReactNode {
  * menu after the row's own Done or Reopen, held back while one of its tools runs; otherwise a
  * plain row that opens it.
  */
-function TreeTask(props: { readonly node: PhoneTask }): ReactNode {
-  const { node } = props;
+function TreeTask(props: {
+  readonly controlId: string;
+  readonly nested: boolean;
+  readonly node: PhoneTask;
+}): ReactNode {
+  const { controlId, nested, node } = props;
   const blocks = use(SidebarBlocksContext)!;
-  const { busy, dismiss, line, menu: items, run } = useTreeAction(node.menu);
+  const { busy, dismiss, line, menu: items, run } = useTreeAction(controlId, node.menu);
   const menu = useMemo(
     () =>
       items?.map((item): TaskMenuItem => ({
@@ -322,10 +362,11 @@ function TreeTask(props: { readonly node: PhoneTask }): ReactNode {
       })),
     [items, run],
   );
-  const live = blocks.task(node.thread, node.title, menu);
+  const live = blocks.task(node.thread, node.title, menu, nested);
   if (live === null)
     return (
       <TreeRow
+        controlId={controlId}
         node={{
           type: "Row",
           title: node.title ?? "Open task",
@@ -469,6 +510,95 @@ function textOf(nodes: readonly PhoneNode[]): string {
     )
     .filter(Boolean)
     .join(" ");
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  const record = value as Readonly<Record<string, unknown>>;
+  return `{${Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+    .join(",")}}`;
+}
+
+function actionKey(action: PhoneAction | undefined): string {
+  if (action === undefined) return "";
+  if ("task" in action) return `task:${action.task}`;
+  if ("screen" in action) return `screen:${action.screen}`;
+  if ("page" in action) return `page:${action.page.path}`;
+  if ("url" in action) return `url:${action.url}`;
+  return `tool:${action.tool}:${action.input === undefined ? "" : stableJson(action.input)}`;
+}
+
+function menuKey(menu: readonly PhoneMenuItem[] | undefined): string {
+  if (menu === undefined) return "";
+  return menu.map((item) => `${item.title}=${actionKey(item.onPress)}`).join("|");
+}
+
+function nextOccurrence(counts: Map<string, number>, base: string): string {
+  const n = counts.get(base) ?? 0;
+  counts.set(base, n + 1);
+  return `${base}#${n}`;
+}
+
+/**
+ * Assigns each node a stable sibling React key and each interactive control a stable whole-tree
+ * identity, so reordering rows or sections keeps in-flight calls and outcome lines on the right
+ * control.
+ */
+function keyTree(nodes: readonly PhoneNode[]): readonly KeyedNode[] {
+  const controlCounts = new Map<string, number>();
+  const walk = (list: readonly PhoneNode[]): readonly KeyedNode[] => {
+    const siblingCounts = new Map<string, number>();
+    return list.map((node): KeyedNode => {
+      const children =
+        "children" in node && typeof node.children !== "string" ? walk(node.children) : [];
+      let baseId: string;
+      let interactive = false;
+      switch (node.type) {
+        case "Task":
+          baseId = `Task:${node.thread}`;
+          interactive = true;
+          break;
+        case "Section":
+          baseId = `Section:${node.title}:${actionKey(node.action?.onPress)}`;
+          interactive = true;
+          break;
+        case "Row":
+          baseId = `Row:${node.title}:${
+            node.onPress !== undefined ? actionKey(node.onPress) : menuKey(node.menu)
+          }`;
+          interactive = true;
+          break;
+        case "Pressable":
+          baseId = `Pressable:${node.accessibilityLabel ?? textOf(node.children)}:${
+            node.onPress !== undefined ? actionKey(node.onPress) : menuKey(node.menu)
+          }`;
+          interactive = true;
+          break;
+        case "View":
+          baseId = `View:${children
+            .slice(0, 4)
+            .map((child) => child.baseId)
+            .join(",")}`;
+          break;
+        case "Text":
+          baseId = `Text:${node.children.slice(0, 80)}`;
+          break;
+        case "Icon":
+          baseId = `Icon:${node.name}`;
+          break;
+        default:
+          baseId = node.type;
+          break;
+      }
+      const reactKey = nextOccurrence(siblingCounts, baseId);
+      const controlId = interactive ? nextOccurrence(controlCounts, baseId) : reactKey;
+      return { node, baseId, reactKey, controlId, children };
+    });
+  };
+  return walk(nodes);
 }
 
 /** A tree's color: one of the phone's own by name, or the literal it is. */

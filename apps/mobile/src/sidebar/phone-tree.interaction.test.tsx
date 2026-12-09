@@ -231,10 +231,16 @@ vi.mock("../threads/task-row.js", () => ({
     menu?: readonly { title: string; onPress: () => void }[];
     onOpen: (threadId: string) => void;
     row: { threadId: string; title: string };
+    rowWidth?: number | undefined;
     shelf: string;
     time: string | null;
   }) => (
-    <div data-task={props.row.threadId} data-shelf={props.shelf} data-time={props.time ?? ""}>
+    <div
+      data-row-width={props.rowWidth === undefined ? "" : String(props.rowWidth)}
+      data-shelf={props.shelf}
+      data-task={props.row.threadId}
+      data-time={props.time ?? ""}
+    >
       <button
         aria-label={`Task ${props.row.title}`}
         onClick={() => props.onOpen(props.row.threadId)}
@@ -1356,5 +1362,110 @@ describe("a tree's tasks", () => {
     await vi.waitFor(() => expect(served.reads()).toBe(2));
     await act(async () => undefined);
     expect(harness.dots).toBe(drawn);
+  });
+
+  it("keeps busy state, duplicate-write guard and error on the right row when rows reorder", async () => {
+    const host = await home();
+    let reversed = false;
+    let finishA: (result: PluginCallResult) => void = () => undefined;
+    const rowA = { type: "Row", title: "Alpha", onPress: { tool: "write", input: { id: "a" } } };
+    const rowB = { type: "Row", title: "Beta", onPress: { tool: "write", input: { id: "b" } } };
+    const served = serve(host, {
+      sidebar: () => tree(reversed ? [rowB, rowA] : [rowA, rowB]),
+      write: (input) => {
+        if ((input as { id?: string }).id === "a")
+          return new Promise<PluginCallResult>((resolve) => (finishA = resolve));
+        return { status: "completed", value: {} };
+      },
+    });
+    const { container } = await panel(host);
+    await vi.waitFor(() => control(container, "Alpha"));
+    // Start Alpha's write.
+    act(() => control(container, "Alpha").click());
+    await vi.waitFor(() =>
+      expect(served.calls.filter((entry) => entry.tool === "write")).toHaveLength(1),
+    );
+    expect(control(container, "Alpha").getAttribute("aria-busy")).toBe("true");
+    expect(control(container, "Beta").getAttribute("aria-busy")).toBe("false");
+
+    // Plugin notice reorders [Alpha, Beta] -> [Beta, Alpha] while Alpha's call is still in flight.
+    reversed = true;
+    act(() => host.pluginsChanged({ dataPluginIds: [mockElsewherePluginId] }));
+    const order = () =>
+      [...container.querySelectorAll("button")]
+        .map((btn) => btn.getAttribute("aria-label") ?? "")
+        .filter((label) => label === "Alpha" || label === "Beta");
+    await vi.waitFor(() => expect(order()).toEqual(["Beta", "Alpha"]));
+
+    // Alpha stays busy and ignores a repeat press; Beta is free and clickable.
+    expect(control(container, "Beta").getAttribute("aria-busy")).toBe("false");
+    expect(control(container, "Alpha").getAttribute("aria-busy")).toBe("true");
+    expect(control(container, "Alpha").disabled).toBe(true);
+    act(() => control(container, "Alpha").click());
+    expect(served.calls.filter((entry) => entry.tool === "write")).toHaveLength(1);
+
+    // Alpha's failure appears immediately after Alpha, not under Beta.
+    await act(async () => finishA({ status: "failed", reason: "Alpha failed" }));
+    await vi.waitFor(() => expect(container.textContent).toContain("Alpha failed"));
+    expect(control(container, "Beta").nextElementSibling?.textContent ?? "").not.toContain(
+      "Alpha failed",
+    );
+    expect(control(container, "Alpha").nextElementSibling?.textContent ?? "").toContain(
+      "Alpha failed",
+    );
+  });
+
+  it("omits sidebar rowWidth for Task and Tasks nested inside a View so they measure their own width", async () => {
+    const host = await home();
+    const open = taskList(host.getSnapshot(), { personTasksOnly: true }).ready;
+    const [topTask, nestedTask] = open;
+    expect(topTask).toBeDefined();
+    expect(nestedTask).toBeDefined();
+    serve(host, {
+      sidebar: () =>
+        tree([
+          {
+            type: "Section",
+            title: "Top",
+            children: [{ type: "Task", thread: topTask!.threadId }],
+          },
+          {
+            type: "View",
+            style: { width: 200 },
+            children: [{ type: "Task", thread: nestedTask!.threadId }],
+          },
+          {
+            type: "View",
+            style: { width: 180 },
+            children: [{ type: "Tasks", exclude: [topTask!.threadId, nestedTask!.threadId] }],
+          },
+        ]),
+    });
+    const { container } = await panel(host);
+    await vi.waitFor(() =>
+      expect(container.querySelector(`[data-task="${topTask!.threadId}"]`)).not.toBeNull(),
+    );
+    // Top-level Section > Task keeps the sidebar's rowWidth.
+    expect(
+      Number(
+        container
+          .querySelector(`[data-task="${topTask!.threadId}"]`)
+          ?.getAttribute("data-row-width"),
+      ),
+    ).toBeGreaterThan(0);
+    // Task nested inside a narrower View omits rowWidth so TaskRowView measures its container.
+    expect(
+      container
+        .querySelector(`[data-task="${nestedTask!.threadId}"]`)
+        ?.getAttribute("data-row-width"),
+    ).toBe("");
+    // Tasks nested inside a narrower View also omit rowWidth.
+    const rest = [...container.querySelectorAll("[data-task]")].filter(
+      (el) =>
+        el.getAttribute("data-task") !== topTask!.threadId &&
+        el.getAttribute("data-task") !== nestedTask!.threadId,
+    );
+    expect(rest.length).toBeGreaterThan(0);
+    for (const el of rest) expect(el.getAttribute("data-row-width")).toBe("");
   });
 });
