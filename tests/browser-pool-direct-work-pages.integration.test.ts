@@ -805,7 +805,9 @@ it("lets a connected agent reach the page-handle limit with pages its scripts le
   } finally {
     await j.close();
   }
-});
+  // Seventeen real Chromium pages opened and sixteen closed: nine seconds alone on a fast Mac, and
+  // past the 30-second default on a shared CI runner running three other files.
+}, 90_000);
 
 it("ends the page of every tab the person closes while a connected agent's handle holds it: the handle ends in plain words and the agent opens a new page", async () => {
   const site = createServer((_request, response) => {
