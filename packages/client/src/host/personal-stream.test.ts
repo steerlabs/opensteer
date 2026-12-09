@@ -285,6 +285,107 @@ test("rejects details ahead of the cut and installs an entire mixed commit befor
   expect(f.sent.at(-1)).toMatchObject({ type: "client.ack", throughSequence: "2" });
 });
 
+test("keeps its session with a Home that sends a task, a row and an item it cannot read", () => {
+  const f = fixture();
+  const later = createId("thread");
+  const shell = f.shellSnapshot();
+  // A newer Home: a task in a status this app has no case for, named in a window too.
+  expect(
+    f.stream.receive({
+      ...shell,
+      snapshot: {
+        ...shell.snapshot,
+        tasks: [task, { ...task, id: later, status: "a-later-status" }],
+        activeTaskIds: [later, threadId],
+      },
+    }),
+  ).toBe(true);
+  expect(f.stream.receive({ ...f.shell, type: "host.synchronized", throughSequence: "1" })).toBe(
+    true,
+  );
+  expect([...f.stream.shell.getSnapshot().tasks.keys()]).toEqual([threadId]);
+
+  const read = f.detailSnapshot();
+  const detail = {
+    ...read,
+    snapshot: {
+      ...read.snapshot,
+      items: [item, { ...item, id: createId("message"), kind: "a-later-kind" }],
+    },
+  };
+  expect(f.stream.receive(detail)).toBe(true);
+  expect(f.stream.receive({ ...f.address, type: "host.synchronized", throughSequence: "1" })).toBe(
+    true,
+  );
+  expect([...f.detail.transcript.getSnapshot().items.keys()]).toEqual([item.id]);
+
+  // One commit: a row of a kind this app does not know, then one it does. The second still lands
+  // and the whole commit is acknowledged, so the Home keeps sending.
+  expect(
+    f.stream.receive({
+      ...f.address,
+      type: "host.changes",
+      fromSequence: "1",
+      throughSequence: "2",
+      changes: [
+        {
+          entityKind: "a-later-entity",
+          entityId: "later:1",
+          ordinal: 0,
+          sequence: "2",
+          operation: "upsert",
+          value: { anything: true },
+        },
+        {
+          entityKind: "thread",
+          entityId: threadId,
+          ordinal: 1,
+          sequence: "2",
+          operation: "upsert",
+          value: { ...detailThread(task), title: "Renamed", revision: "2" },
+        },
+      ],
+    }),
+  ).toBe(true);
+  const state = f.detail.transcript.getSnapshot();
+  expect(state.through).toBe("2");
+  expect(state.snapshot?.thread.title).toBe("Renamed");
+  expect(f.sent.at(-1)).toMatchObject({ type: "client.ack", throughSequence: "2" });
+});
+
+test("still refuses a frame whose own address, order or task it cannot read", () => {
+  const f = fixture();
+  f.syncShell();
+  const detail = f.detailSnapshot();
+  // The scope's own task is not a thing to leave out.
+  expect(
+    f.stream.receive({
+      ...detail,
+      snapshot: { ...detail.snapshot, thread: { ...detailThread(task), status: "a-later-status" } },
+    }),
+  ).toBe(false);
+  f.syncDetail();
+  const row = {
+    entityKind: "thread",
+    entityId: threadId,
+    ordinal: 0,
+    sequence: "2",
+    operation: "upsert",
+    value: { ...detailThread(task), revision: "2" },
+  };
+  const changes = { ...f.address, type: "host.changes", fromSequence: "1", changes: [row] };
+  expect(f.stream.receive({ ...changes, throughSequence: "not-a-sequence" })).toBe(false);
+  expect(f.stream.receive({ ...changes, throughSequence: "2", later: true })).toBe(false);
+  // A row this app can read but that belongs to another scope is a broken Home, not a newer one.
+  expect(
+    f.stream.receive({
+      ...changes,
+      throughSequence: "2",
+      changes: [{ ...row, entityKind: "task", value: { ...task, revision: "2" } }],
+    }),
+  ).toBe(false);
+});
+
 test("restores resource watches on shell repair and ignores revisions for an old generation", () => {
   const changed: PersonalResourceRevisions[] = [];
   const f = fixture(undefined, {
@@ -1724,7 +1825,7 @@ test("keeps the latest publication and distinct place markers across overlapping
   expect(state.items.get(revisited.id)).toEqual(revisited);
 });
 
-test("refuses raw tool text in a feed preview while keeping the stable tool identity", () => {
+test("leaves out an item with raw tool text in its feed preview while keeping the stable tool identity", () => {
   const f = fixture();
   f.syncShell();
   const tool = {
@@ -1736,7 +1837,8 @@ test("refuses raw tool text in a feed preview while keeping the stable tool iden
     view: { status: "done", preview: "synthetic-private-marker" },
   };
   const { messageId: _messageId, ...toolOnly } = tool;
-  expect(f.stream.receive(f.detailSnapshot([toolOnly]))).toBe(false);
+  // An item this app cannot read is left out, so the text never reaches the store.
+  expect(f.stream.receive(f.detailSnapshot([toolOnly]))).toBe(true);
   expect(f.detail.transcript.getSnapshot().items.size).toBe(0);
   const safe = { ...toolOnly, view: { status: "done" } };
   expect(f.stream.receive(f.detailSnapshot([safe]))).toBe(true);

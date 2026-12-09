@@ -667,6 +667,76 @@ export const ScopedHostMessageSchema = z
     );
   });
 
+const readable = (schema: z.ZodType, list: unknown) =>
+  Array.isArray(list) ? list.filter((entry) => schema.safeParse(entry).success) : list;
+
+/** `input` without the rows and items this build has no shape for. */
+function withoutUnreadable(input: unknown): unknown {
+  if (typeof input !== "object" || input === null) return input;
+  const frame = input as Record<string, unknown>;
+  if (frame.type === "host.changes")
+    return { ...frame, changes: readable(PersonalChangeSchema, frame.changes) };
+  if (
+    frame.type === "host.live" &&
+    !TranscriptItemSchema.optional().safeParse(frame.item).success
+  ) {
+    // The stream's text still arrives; only the item it would have drawn is left out.
+    const { item: _item, ...rest } = frame;
+    return rest;
+  }
+  if (frame.type !== "host.snapshot" || typeof frame.snapshot !== "object" || !frame.snapshot)
+    return input;
+  const snapshot = frame.snapshot as Record<string, unknown>;
+  const kept = (lists: Readonly<Record<string, z.ZodType>>) =>
+    Object.fromEntries(
+      Object.entries(lists)
+        .filter(([name]) => name in snapshot)
+        .map(([name, schema]) => [name, readable(schema, snapshot[name])]),
+    );
+  if (!("tasks" in snapshot))
+    return {
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        ...kept({
+          items: TranscriptItemSchema,
+          runs: TranscriptItemSchema,
+          activeItems: TranscriptItemSchema,
+          pendingRequests: PersonalRequestSummarySchema,
+          inputQueue: WaitingInputViewSchema,
+        }),
+      },
+    };
+  const lists = kept({ tasks: PersonalShellTaskSchema, visits: visit, attention });
+  const tasks = new Set(
+    Array.isArray(lists.tasks) ? lists.tasks.map((task: { id?: unknown }) => task.id) : [],
+  );
+  // The windows name tasks by ID, and every ID they name must be a task the frame carries.
+  const named = (ids: unknown) => (Array.isArray(ids) ? ids.filter((id) => tasks.has(id)) : ids);
+  return {
+    ...frame,
+    snapshot: {
+      ...snapshot,
+      ...lists,
+      recentTaskIds: named(snapshot.recentTaskIds),
+      activeTaskIds: named(snapshot.activeTaskIds),
+    },
+  };
+}
+
+/**
+ * A frame as an app reads it. A Home newer than the app may send a row, a task or a transcript
+ * item whose shape this build does not have: a new kind, or a new value of something it knows.
+ * That one thing is left out and the rest of the frame applies, so its sequence is acknowledged
+ * and the session stays; what was left out stays as this app last knew it until the app updates.
+ * Everything a frame is addressed and ordered by must still read, and so must a detail scope's
+ * own task: nothing is guessed. Writers use `ScopedHostMessageSchema`, which leaves nothing out.
+ */
+export function readScopedHostMessage(input: unknown) {
+  const whole = ScopedHostMessageSchema.safeParse(input);
+  return whole.success ? whole : ScopedHostMessageSchema.safeParse(withoutUnreadable(input));
+}
+
 /** Whether a change may appear in a scope's feed at a cut. */
 export function personalChangeFitsScope(
   scope: PersonalScope,

@@ -1,5 +1,6 @@
 import { utf8ByteLength, type AuthSessionId } from "@opensteer/core";
 import {
+  readScopedHostMessage,
   scopedPersonalApiVersion,
   ScopedHostMessageSchema,
   personalHostFrameMaxBytes,
@@ -454,7 +455,7 @@ export class ScopedPersonalStream {
    * a frame from the socket must also carry its shell's session.
    */
   receive(input: unknown, wireBytes?: number) {
-    const parsed = ScopedHostMessageSchema.safeParse(input);
+    const parsed = readScopedHostMessage(input);
     if (!parsed.success) return false;
     if (wireBytes !== undefined && wireBytes > personalHostFrameMaxBytes(parsed.data))
       throw new Error("Personal scope frame exceeds its encoded limit.");
