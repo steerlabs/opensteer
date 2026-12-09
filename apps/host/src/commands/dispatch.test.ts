@@ -466,6 +466,33 @@ describe("dispatchCommand", () => {
     ).rejects.toMatchObject({ code: "bad_request" });
   });
 
+  it("names what replaced a type 0.1.808 had, for every agent, touching nothing (kept for 0.1.808)", async () => {
+    const { registry, calls } = spyRegistry();
+    const door = {
+      registry,
+      admit: async () => {
+        throw new Error("A retired type was admitted");
+      },
+      scope: async () => {
+        throw new Error("A retired type was looked up in a grant");
+      },
+      secretDigestKey,
+    };
+    for (const [name, agent] of agents) {
+      const retired = { type: "app.host.deploy", appId: "app_x" } as unknown as HostApiCommand;
+      await expect(dispatchCommand(agent, retired, door), name).rejects.toMatchObject({
+        code: "bad_request",
+        message:
+          "app.host.deploy is now plugins.hosted.deploy. An app is now a plugin, and its ID is the same: pass it as pluginId.",
+      });
+      // Any other type it does not know still reads as nothing at all.
+      await expect(
+        dispatchCommand(agent, { type: "app.open" } as unknown as HostApiCommand, door),
+      ).rejects.toMatchObject({ code: "not_found", message: "That item is unavailable." });
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("answers not found before anything else is said, secrets included", async () => {
     const { registry, calls } = spyRegistry();
     const outside = async () => ({

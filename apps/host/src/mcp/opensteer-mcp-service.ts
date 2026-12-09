@@ -75,6 +75,7 @@ import {
   withAgentOperationReceipt,
 } from "../agent-sessions/agent-session-service.js";
 import { advertisedToolInputSchema } from "../agents/agent-tools-plan.js";
+import { retiredNameMessage } from "@opensteer/protocol";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -1025,7 +1026,7 @@ export class OpensteerMcpService {
   /** The Run relay's input check; it has no connected caller, so `discover` is unknown here. */
   validateToolInput(name: string, value: unknown): unknown {
     const tool = toolNamed(name);
-    if (!tool) throw unknownTool();
+    if (!tool) throw unknownTool(name);
     return tool.input.parse(value);
   }
 
@@ -1300,7 +1301,7 @@ export class OpensteerMcpService {
     identity: Parameters<OpensteerMcpService["callTool"]>[3],
     pluginHome = false,
   ): Promise<Record<string, unknown> | string> {
-    if (!toolNamed(name) && name !== "discover") throw unknownTool();
+    if (!toolNamed(name) && name !== "discover") throw unknownTool(name);
     let caller = identity.caller ?? (await authenticate());
     const found = toolNamed(name, caller);
     if (!found) throw unknownTool();
@@ -1919,7 +1920,10 @@ export class OpensteerMcpService {
 
 const unknownToolMessage = "Unknown Opensteer tool";
 
-function unknownTool() {
+function unknownTool(name?: string) {
+  // Kept for 0.1.808: a tool it retired names what replaced it. A tool's name reveals no target.
+  const retired = name === undefined ? undefined : retiredNameMessage(name);
+  if (retired) return new OpensteerError({ code: "bad_request", message: retired });
   return new OpensteerError({ code: "not_found", message: unknownToolMessage });
 }
 

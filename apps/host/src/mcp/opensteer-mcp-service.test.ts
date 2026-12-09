@@ -11,6 +11,7 @@ import {
   shortRequestHoldMs,
   requestHoldLimitMs,
 } from "@opensteer/core";
+import { retiredNameMessage } from "@opensteer/protocol";
 import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
 import { createServer, type Server } from "node:http";
 import Fastify from "fastify";
@@ -1254,6 +1255,44 @@ describe("Opensteer MCP spine", () => {
     }
     expect(f.handlers.computer_apps).not.toHaveBeenCalled();
     expect(f.personMessage).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("names what replaced a tool 0.1.808 had, for every caller (kept for 0.1.808)", async () => {
+    // What a saved automation script, a skill or a connected agent written against 0.1.808 calls.
+    const f = fixture();
+    for (const token of ["run", "program", "connection"]) {
+      const options = { operationKey: `retired-${token}` };
+      for (const [name, args] of [
+        ["app_start", { appId: "app_0b1c2d3e-4f50-4617-8899-aabbccddeeff" }],
+        ["app_list", {}],
+        ["local_server_remove", { name: "hue" }],
+      ] as const) {
+        const answered = await f.service.callToolResult(token, name, args, options);
+        // A connection is not told about tools it is not offered; none of the replacements are.
+        const message =
+          token === "connection"
+            ? expect.stringMatching(/^(?![\s\S]*opensteer_plugin_)[\s\S]+$/u)
+            : retiredNameMessage(name);
+        expect(answered, `${token} ${name}`).toMatchObject({
+          isError: true,
+          // A tool's bad_request reaches every caller as invalid_input: provably nothing happened.
+          structuredContent: { error: { code: "invalid_input", message } },
+        });
+      }
+      // Any other name it does not know still reads as one that never existed.
+      const unknown = await f.service.callToolResult(token, "never_existed", {}, options);
+      expect(unknown).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+      expect(JSON.stringify(await f.service.callToolResult(token, "app_open", {}, options))).toBe(
+        JSON.stringify(unknown),
+      );
+    }
+    expect(retiredNameMessage("app_start")).toBe(
+      "app_start is now opensteer_plugin_start. An app is now a plugin, and its ID is the same: pass it as pluginId.",
+    );
+    expect(() => f.service.validateToolInput("app_stop", {})).toThrow(
+      "app_stop is now opensteer_plugin_stop.",
+    );
     await f.service.close();
   });
 
