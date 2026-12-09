@@ -20,7 +20,7 @@ import { VoiceProvider } from "./voice/context.js";
 
 import { DictationProvider } from "./dictation/context.js";
 import * as Application from "expo-application";
-import { OAuthDeepLinkBroker, type NativeOAuthIdentity } from "@opensteer/client/auth";
+import type { NativeOAuthIdentity, OAuthDeepLinkBroker } from "@opensteer/client/auth";
 import { parseNativeIntegrationAuthorizationCallback } from "@opensteer/client/integrations";
 import { pluginSignInEnd } from "@opensteer/client/plugins";
 import { AccountNotificationDevicesClient } from "@opensteer/client/connections";
@@ -62,6 +62,7 @@ import { createNetworkHostPort } from "./client/host-port.js";
 import { createMockHostPort } from "./client/mock-host-port.js";
 import { OpenComputer } from "./screens/open-computer.js";
 import { MobileClient } from "./client/mobile-client.js";
+import { mobileOAuthCallbacks } from "./client/oauth-callbacks.js";
 import { forgetDraftFiles } from "./thread/draft-attachments.js";
 import {
   mockDeploymentConnections,
@@ -197,7 +198,8 @@ function mobileClient(): MobileRoot {
     // followed by one.
     replace: (sourceUri, targetUri) => new File(sourceUri).moveSync(new File(targetUri)),
   });
-  const broker = new OAuthDeepLinkBroker(oauthIdentity);
+  const callbacks = mobileOAuthCallbacks(oauthIdentity, configuration.refusal !== null);
+  const broker = callbacks.broker;
   // This iPhone's own apps. Mock mode's iPhone is the JS fake, joined to the
   // in-memory Host of the Deployment it is added to; a shipped build has only
   // the native module, which is a static unsupported stub where it is absent.
@@ -438,6 +440,7 @@ function mobileClient(): MobileRoot {
       });
     });
   };
+  callbacks.deliverTo(client);
   singleton = { broker, cleanupObsoleteFiles, client, iphone, notifications };
   return singleton;
 }
@@ -584,7 +587,6 @@ export function App(): ReactNode {
 
   useEffect(() => {
     if (startupRefusal !== null) return;
-    const detachBroker = broker.attach((url) => client.oauth.handleCallback(url));
     const accept = (url: string): Promise<void> => destinations.submit(url);
     const subscription = Linking.addEventListener("url", ({ url }) => {
       void accept(url).catch(() => undefined);
@@ -617,10 +619,9 @@ export function App(): ReactNode {
     return () => {
       subscription.remove();
       detachOpened();
-      detachBroker();
       notifications.stop();
     };
-  }, [broker, client, destinations, notifications]);
+  }, [client, destinations, notifications]);
 
   useEffect(() => {
     /**
