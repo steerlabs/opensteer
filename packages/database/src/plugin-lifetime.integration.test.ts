@@ -124,7 +124,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
     if (secondPage.kind !== "page") throw new Error("Expected app history");
     const projection = secondPage.items.find((item) => item.kind === "plugin");
     expect(projection).toMatchObject({
-      id: `app:${pluginId}`,
+      id: `app:${p.threadId}:${pluginId}`,
       version: 2,
       view: { title: "Notes as HTML" },
     });

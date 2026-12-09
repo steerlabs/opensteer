@@ -29,7 +29,7 @@ export function useAppView(
     key: object;
     view?: { title: string; url: string };
     failed?: boolean;
-    /** Why the Home refused the view, when it said (`app-address-unavailable`). */
+    /** Why the Home refused the view, when it said (`app-address-unavailable`, `plugin-off`, `plugin-no-page`). */
     reason?: string;
   } | null>(null);
   useEffect(() => {

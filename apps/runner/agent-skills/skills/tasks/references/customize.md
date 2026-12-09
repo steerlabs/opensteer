@@ -20,6 +20,8 @@ For example, to show T3 Code threads:
 
 ## Web interface
 
+A build takes minutes. Say in one line what you are changing before you start, and what is live after `ui.publish`. Say nothing in between unless a step fails or needs the person.
+
 1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision`.
 2. On the Home computer, clone `https://github.com/steerlabs/opensteer` into
    `<Agent home>/ui/opensteer`. Run `git switch -c custom <sourceRevision>` and

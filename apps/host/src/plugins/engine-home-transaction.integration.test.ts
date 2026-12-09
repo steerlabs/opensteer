@@ -1,5 +1,7 @@
+import { createId, ModelSelectionSchema } from "@opensteer/core";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { createDatabase, type DatabaseSchema } from "@opensteer/database";
+import { createDatabase, PluginStore, type DatabaseSchema } from "@opensteer/database";
+import { sql, type Kysely } from "kysely";
 import {
   commitPersonalMutation,
   deliverPersonalCommits,
@@ -11,7 +13,6 @@ import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { Effect, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
-import type { Kysely } from "kysely";
 import { beforeEach, expect, it } from "vitest";
 import { engineHomeTransaction, HomeCommits } from "./engine-home-transaction.js";
 import { EngineMessageSchema, parseIpcMessage } from "./engine-protocol.js";
@@ -20,6 +21,7 @@ import { EngineMessageSchema, parseIpcMessage } from "./engine-protocol.js";
 
 let database: Kysely<DatabaseSchema>;
 let engine: ManagedRuntime.ManagedRuntime<SqlClient.SqlClient, unknown>;
+let seeded: Awaited<ReturnType<typeof seedPersonalFixture>>;
 /** What the Host's own hooks were told. */
 let woken: CommitNotice[];
 
@@ -37,7 +39,7 @@ beforeEach(async (context) => {
       await clone.drop();
     }
   });
-  await seedPersonalFixture(database, "/tmp/engine-home-transaction");
+  seeded = await seedPersonalFixture(database, "/tmp/engine-home-transaction");
   woken = [];
   installPersonalMutationHooks(database, {
     wake: (notice) => woken.push(notice),
@@ -100,4 +102,141 @@ it("tells the Host nothing when the engine's transaction rolls back after the Ho
   ).rejects.toThrow("The engine's own write failed");
   expect(woken).toEqual([]);
   expect(await settingsRevision()).toEqual(before);
+});
+
+it("delivers transcript card changes from settlePageDeclaration on commit and nothing on rollback", async () => {
+  const threadId = createId("thread");
+  const harnessInstanceId = createId("harnessInstance");
+  const pluginId = `app_${crypto.randomUUID()}`;
+  const deploymentId = "dpl_settle_tx";
+  const cardId = `app:${pluginId}`;
+  const now = new Date();
+  const modelSelection = ModelSelectionSchema.parse({
+    modelId: "test-model",
+    nativeModelId: "test-model",
+    providerId: "test-provider",
+    options: {},
+  });
+  const { id: principalId } = await database
+    .selectFrom("principals")
+    .select("id")
+    .where("userId", "=", seeded.userId)
+    .executeTakeFirstOrThrow();
+  await database.transaction().execute(async (tx) => {
+    await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id) values(${harnessInstanceId},${seeded.environmentId},'codex','Codex','{}',1,'ready',true,true,'native')`.execute(
+      tx,
+    );
+    await sql`insert into threads(id,lineage_root_thread_id,purpose,parent_thread_id,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id) values(${threadId},${threadId},'task',null,'Settle thread','default','blue',${seeded.environmentId},${harnessInstanceId},${JSON.stringify(modelSelection)}::jsonb,${seeded.userId},${principalId})`.execute(
+      tx,
+    );
+    await tx
+      .insertInto("plugins")
+      .values({
+        id: pluginId,
+        ownerId: seeded.userId,
+        name: "Legacy Settle",
+        namespace: null,
+        description: null,
+        source: { origin: "files" },
+        originConnectionId: null,
+        creationKey: null,
+        runId: null,
+        threadId,
+        activeVersion: 1,
+        activeVersionBase: 1,
+        latestVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await tx
+      .insertInto("pluginVersions")
+      .values({
+        pluginId,
+        version: 1,
+        sandbox: {
+          deploymentId,
+          buildId: "build-settle",
+          sourceCommit: "0".repeat(40),
+          sourceRef: `deployments/${deploymentId}/source.json`,
+          hasPage: null,
+        } as never,
+        pages: null,
+        server: null,
+        pageSource: null,
+        packageDigest: null,
+        packageFormat: null,
+        packageManifest: null,
+        createdByRun: null,
+        publishCallerKey: null,
+        publishKey: null,
+        prunedAt: null,
+        createdAt: now,
+      })
+      .execute();
+    await tx
+      .insertInto("transcriptItems")
+      .values({
+        id: cardId,
+        threadId,
+        runId: null,
+        attemptId: null,
+        nodeId: null,
+        kind: "plugin",
+        position: "50",
+        revision: "1",
+        visible: true,
+        isTurnStart: false,
+        createdAt: now,
+        pluginId,
+        view: { title: "Legacy Settle", version: 1 },
+      })
+      .execute();
+  });
+
+  const runSettle = (afterHome: Effect.Effect<void, Error>) =>
+    engine.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* engineHomeTransaction(sql, (home) =>
+              new PluginStore(home).settlePageDeclaration(pluginId, deploymentId, false),
+            );
+            yield* afterHome;
+          }),
+        );
+      }).pipe(
+        Effect.provideService(HomeCommits, (commits: readonly PersonalCommit[]) => {
+          const message = parseIpcMessage(
+            EngineMessageSchema,
+            JSON.parse(JSON.stringify({ type: "homeCommitted", commits })),
+          );
+          if (message.type !== "homeCommitted") throw new Error("Not a Home commit");
+          deliverPersonalCommits(database, message.commits as readonly PersonalCommit[]);
+        }),
+      ),
+    );
+
+  // Rollback leaves the card visible and wakes nothing.
+  await expect(runSettle(Effect.fail(new Error("abort settle")))).rejects.toThrow("abort settle");
+  expect(woken).toEqual([]);
+  expect(
+    await database
+      .selectFrom("transcriptItems")
+      .select("visible")
+      .where("id", "=", cardId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ visible: true });
+
+  // Commit hides the card and delivers the PersonalCommit to the Host.
+  await runSettle(Effect.void);
+  expect(woken).toHaveLength(1);
+  expect(
+    await database
+      .selectFrom("transcriptItems")
+      .select("visible")
+      .where("id", "=", cardId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ visible: false });
 });

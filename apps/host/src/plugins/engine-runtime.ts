@@ -1,5 +1,6 @@
 import { ThreadIdSchema } from "@opensteer/core";
 import {
+  PluginStore,
   configurePluginSchedule,
   recordWorkflowRun,
   scheduledExecutionId,
@@ -32,7 +33,6 @@ import {
   previewOutput,
 } from "./engine-detail.js";
 import {
-  recordEnginePageDeclaration,
   engineDeploymentOfBuild,
   unknownEnginePageDeclarations,
   backgroundResourceChanges,
@@ -789,11 +789,14 @@ export async function startEngine(
                     .source({ app: AppId.make(id), owner, version: VersionId.make(deployment) })
                     .pipe(
                       Effect.flatMap(({ files }) =>
-                        recordEnginePageDeclaration(
-                          sql,
-                          id,
-                          deployment,
-                          files.some((file) => file.path === "ui/index.html"),
+                        sql.withTransaction(
+                          engineHomeTransaction(sql, (database) =>
+                            new PluginStore(database).settlePageDeclaration(
+                              id,
+                              deployment,
+                              files.some((file) => file.path === "ui/index.html"),
+                            ),
+                          ),
                         ),
                       ),
                       Effect.ignore,
@@ -1085,11 +1088,14 @@ export async function startEngine(
         const pending = yield* unknownEnginePageDeclarations(composed.sql, app, version);
         if (pending.length === 0) return;
         const source = yield* engine.apps.source({ app, version, owner });
-        yield* recordEnginePageDeclaration(
-          composed.sql,
-          app,
-          version,
-          source.files.some((file) => file.path === "ui/index.html"),
+        yield* composed.sql.withTransaction(
+          engineHomeTransaction(composed.sql, (database) =>
+            new PluginStore(database).settlePageDeclaration(
+              app,
+              version,
+              source.files.some((file) => file.path === "ui/index.html"),
+            ),
+          ),
         );
       }).pipe(Effect.ignore);
     const publishTools = (app: AppId) =>

@@ -39,6 +39,12 @@ export const appOriginTicketParameter = "opensteer-ticket";
 export const appOriginShareParameter = "opensteer-share";
 /** Set by the Connect edge, where the Host only sees its own hostname. */
 export const appOriginHeader = "x-opensteer-app-origin";
+/** Said when a Host has no address apart from its own to open an app on. */
+export const appAddressUnavailableReason = "app-address-unavailable";
+/** Said when `plugins.page.view` is asked for a plugin whose active version has no page. */
+export const pluginNoPageReason = "plugin-no-page";
+/** Said when `plugins.page.view` is asked for a plugin whose access is turned off. */
+export const pluginOffReason = "plugin-off";
 
 const appKeyAlphabet = "abcdefghijklmnopqrstuvwxyz234567";
 

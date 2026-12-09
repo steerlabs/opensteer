@@ -2,6 +2,11 @@ import { PluginAgentStore, PluginStore } from "@opensteer/database";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PluginCatalogue } from "../plugins/plugin-catalogue.js";
+import {
+  PluginPages,
+  pluginNoPageReason,
+  pluginOffReason,
+} from "../plugins/plugin-page-gateway.js";
 import type { TabActor } from "./ports.js";
 import {
   authorizeTabActor,
@@ -163,6 +168,63 @@ integration("a plugin's tab opens from its canonical page record", () => {
         "Sandbox page",
         "Stopped server",
       ]);
+
+      // Turning an already-open plugin Off projects `plugin-off`, distinct from `plugin-no-page`.
+      expect(await catalogue.pageState(f.ownerId, off)).toEqual({
+        name: "Turned off",
+        state: "off",
+      });
+      expect(await catalogue.pageState(f.ownerId, pageless)).toBeNull();
+      await new PluginAgentStore(f.database).setAccess(f.ownerId, sandbox, "off");
+      tabs.pluginsChanged([sandbox]);
+      expect(
+        (await tabs.list(actor, {})).tabs.find((tab) => tab.tabId === opened.tab.tabId),
+      ).toMatchObject({
+        state: "unavailable",
+        unavailableCode: "plugin-off",
+        unavailableReason: "This plugin is turned off.",
+      });
+
+      // Turning it back on and dropping its page projects `plugin-no-page`.
+      await new PluginAgentStore(f.database).setAccess(f.ownerId, sandbox, "all");
+      await f.database
+        .updateTable("pluginVersions")
+        .set({ pageSource: null })
+        .where("pluginId", "=", sandbox)
+        .execute();
+      tabs.pluginsChanged([sandbox]);
+      expect(
+        (await tabs.list(actor, {})).tabs.find((tab) => tab.tabId === opened.tab.tabId),
+      ).toMatchObject({
+        state: "unavailable",
+        unavailableCode: "plugin-no-page",
+        unavailableReason: "This plugin has no page now.",
+      });
+
+      // `PluginPages.view` refuses with typed 404 reasons distinguishing Off from pageless/missing.
+      const unusedSync = (): never => {
+        throw new Error("Unexpected native work");
+      };
+      const pages = new PluginPages({
+        catalogue,
+        plugins: new PluginStore(f.database),
+        assertOwner: async () => undefined,
+        pages: { response: unused, errorResponse: unusedSync },
+        server: { connect: unused },
+        sandbox: { page: unused, readStream: unusedSync, discardStream: unused },
+      });
+      await expect(pages.view(f.ownerId, off, "dark")).rejects.toMatchObject({
+        code: "not_found",
+        reason: pluginOffReason,
+      });
+      await expect(pages.view(f.ownerId, pageless, "dark")).rejects.toMatchObject({
+        code: "not_found",
+        reason: pluginNoPageReason,
+      });
+      await expect(pages.view(f.ownerId, `app_${randomUUID()}`, "dark")).rejects.toMatchObject({
+        code: "not_found",
+        reason: pluginNoPageReason,
+      });
     } finally {
       tabs.dispose();
     }

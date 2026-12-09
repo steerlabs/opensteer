@@ -1406,6 +1406,77 @@ describe("a plugin page's card and its tab", () => {
       f.client.dispose();
     }
   });
+
+  it("renders nothing for a pageless plugin and shows a muted Off notice without Open when turned off", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    const rpc = client.rpc;
+    const base = await rpc["plugins.get"]({ pluginId });
+    if (!base.ok) throw new Error("Missing mock plugin");
+    let state: { hasPage: boolean; access: "all" | "off" } = { hasPage: false, access: "all" };
+    Object.defineProperty(client, "rpc", {
+      value: new Proxy(rpc, {
+        get: (target, name) =>
+          name === "plugins.get"
+            ? async () => ({
+                ...base,
+                data: {
+                  ...base.data,
+                  plugin: { ...base.data.plugin, id: pluginId, name: "Budget", ...state },
+                },
+              })
+            : Reflect.get(target, name),
+      }),
+    });
+    const view = vi.spyOn(client, "viewPluginPage").mockResolvedValue({
+      title: "Budget",
+      url: `https://host.test/v1/plugin-pages/${pluginId}/dark/${"a".repeat(43)}/`,
+    });
+    const tabs: TranscriptAppTabs = { show: vi.fn() };
+    const renderCard = async (key: string) => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      await act(async () =>
+        root.render(
+          <TranscriptHostClientContext value={client}>
+            <TranscriptAppTabsContext value={tabs}>
+              <AppCard
+                key={key}
+                entry={{
+                  pluginId,
+                  id: `plugin:${key}`,
+                  createdAt: new Date().toISOString(),
+                  kind: "plugin",
+                  title: "Budget",
+                  version: 1,
+                  runId: createId("run"),
+                }}
+              />
+            </TranscriptAppTabsContext>
+          </TranscriptHostClientContext>,
+        ),
+      );
+      return container;
+    };
+    try {
+      const pageless = await renderCard("pageless");
+      expect(pageless.textContent).toBe("");
+      expect(frame(pageless)).toBeNull();
+
+      state = { hasPage: true, access: "off" };
+      view.mockClear();
+      const off = await renderCard("off");
+      expect(off.textContent).toContain("Budget");
+      expect(off.textContent).toContain(
+        "This plugin is turned off. Turn it on in Settings → Plugins.",
+      );
+      expect(off.textContent).not.toContain("Open");
+      expect(frame(off)).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
 });
 
 it.each([false, true])(

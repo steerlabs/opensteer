@@ -644,3 +644,109 @@ it("keeps the legacy document opaque when desktop rewrites its capability URL", 
   expect(frame.getAttribute("src")).toBe(`opensteer-app://view${new URL(appUrl).pathname}`);
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-popups");
 });
+
+it("renders nothing and skips viewPluginPage when the plugin has no page", async () => {
+  const client = new MockHostClient();
+  const rpc = client.rpc;
+  const detail = await rpc["plugins.get"]({ pluginId: "plg_linear" });
+  if (!detail.ok) throw new Error("Missing mock plugin");
+  const getPlugin = vi.fn(async () => ({
+    ...detail,
+    data: { ...detail.data, plugin: { ...detail.data.plugin, id: pluginId, hasPage: false } },
+  }));
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(rpc, {
+      get: (target, name) => (name === "plugins.get" ? getPlugin : Reflect.get(target, name)),
+    }),
+  });
+  const view = vi
+    .spyOn(client, "viewPluginPage")
+    .mockRejectedValue(
+      Object.assign(new Error("Plugin page is unavailable"), { reason: "plugin-no-page" }),
+    );
+  const container = await mount(client);
+  expect(container.querySelector("section.app-card")).toBeNull();
+  expect(container.textContent).toBe("");
+  expect(view.mock.calls.length).toBeLessThanOrEqual(1);
+});
+
+it("renders nothing when viewPluginPage refuses with plugin-no-page before plugin metadata loads", async () => {
+  const client = new MockHostClient();
+  const rpc = client.rpc;
+  const never = new Promise<never>(() => undefined);
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(rpc, {
+      get: (target, name) => (name === "plugins.get" ? () => never : Reflect.get(target, name)),
+    }),
+  });
+  vi.spyOn(client, "viewPluginPage").mockRejectedValue(
+    Object.assign(new Error("Plugin page is unavailable"), { reason: "plugin-no-page" }),
+  );
+  const container = await mount(client);
+  expect(container.querySelector("section.app-card")).toBeNull();
+  expect(container.textContent).toBe("");
+});
+
+it("shows a clean turned-off status with Settings link and no Open button when the plugin is off", async () => {
+  const client = new MockHostClient();
+  const { frame } = inWorkspace(client);
+  const rpc = client.rpc;
+  const detail = await rpc["plugins.get"]({ pluginId: "plg_linear" });
+  if (!detail.ok) throw new Error("Missing mock plugin");
+  const getPlugin = vi.fn(async () => ({
+    ...detail,
+    data: {
+      ...detail.data,
+      plugin: {
+        ...detail.data.plugin,
+        id: pluginId,
+        name: "Budget",
+        hasPage: true,
+        access: "off" as const,
+      },
+    },
+  }));
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(rpc, {
+      get: (target, name) => (name === "plugins.get" ? getPlugin : Reflect.get(target, name)),
+    }),
+  });
+  const view = vi
+    .spyOn(client, "viewPluginPage")
+    .mockRejectedValue(
+      Object.assign(new Error("Plugin page is unavailable"), { reason: "plugin-off" }),
+    );
+  const container = await mount(client, 1, frame);
+  expect(container.querySelector("section.app-card")).not.toBeNull();
+  expect(container.textContent).toContain("Budget");
+  expect(container.textContent).toContain(
+    "This plugin is turned off. Turn it on in Settings → Plugins.",
+  );
+  expect(container.textContent).not.toContain("Could not load this app");
+  expect(container.querySelector("button")).toBeNull();
+  expect(container.querySelector<HTMLAnchorElement>("a")?.getAttribute("href")).toBe(
+    `/settings/plugins/installed/${pluginId}`,
+  );
+  expect(view.mock.calls.length).toBeLessThanOrEqual(1);
+});
+
+it("shows the turned-off status when viewPluginPage refuses with plugin-off before plugin metadata loads", async () => {
+  const client = new MockHostClient();
+  const { frame } = inWorkspace(client);
+  const rpc = client.rpc;
+  const never = new Promise<never>(() => undefined);
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(rpc, {
+      get: (target, name) => (name === "plugins.get" ? () => never : Reflect.get(target, name)),
+    }),
+  });
+  vi.spyOn(client, "viewPluginPage").mockRejectedValue(
+    Object.assign(new Error("Plugin page is unavailable"), { reason: "plugin-off" }),
+  );
+  const container = await mount(client, 1, frame);
+  expect(container.textContent).toContain(
+    "This plugin is turned off. Turn it on in Settings → Plugins.",
+  );
+  expect(container.textContent).not.toContain("Could not load this app");
+  expect(container.querySelector("button")).toBeNull();
+});

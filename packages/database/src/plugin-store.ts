@@ -1,4 +1,3 @@
-import { itemView } from "./personal-sync-store.js";
 import { isDeepStrictEqual } from "node:util";
 import { commandNotFoundMessage } from "./resource-access.js";
 import { lockPersonalSyncState, withPersonalReadTransaction } from "./personal-transaction.js";
@@ -65,32 +64,7 @@ async function renamePluginRecord(
     })
     .where("id", "=", pluginId)
     .execute();
-  await tx
-    .selectFrom("transcriptItems")
-    .select("id")
-    .where("pluginId", "=", pluginId)
-    .where("visible", "=", true)
-    .orderBy("id")
-    .forNoKeyUpdate()
-    .execute();
-  const cards = await tx
-    .updateTable("transcriptItems")
-    .set({ view: transcriptPreview({ title: cleanName }), revision: mutation.sequence })
-    .where("pluginId", "=", pluginId)
-    .where("visible", "=", true)
-    .returningAll()
-    .execute();
-  for (const card of cards)
-    mutation.change(
-      {
-        scopeKey: `thread:${card.threadId}`,
-        entityKind: "item",
-        entityId: card.id,
-        operation: "upsert",
-      },
-      () => itemView(card),
-    );
-  mutation.bumpResource("tab");
+  await reconcilePluginCards(tx, mutation, pluginId);
 }
 
 export const pluginListLimit = 500;
@@ -468,55 +442,93 @@ export async function setPluginAuthor(
     .execute();
 }
 
-async function updateCards(
+/**
+ * Keeps a plugin's transcript cards aligned with its canonical state: a card is visible iff the
+ * plugin is not deleting and its active version has a page (`pageSource !== null`). Callers hold
+ * `lockCardThreads` and `lockPlugin` before calling.
+ */
+async function reconcilePluginCards(
   tx: Transaction<DatabaseSchema>,
   mutation: PersonalMutation,
   pluginId: string,
-  name: string,
-  version: number,
-  threadId?: ThreadId | null,
-  runId?: RunId | null,
-  publishingThreadId?: ThreadId | null,
-) {
+  publish?: { readonly threadId?: ThreadId | null; readonly runId?: RunId | null },
+): Promise<void> {
+  const plugin = await tx
+    .selectFrom("plugins as plugin")
+    .leftJoin("pluginVersions as version", (join) =>
+      join
+        .onRef("version.pluginId", "=", "plugin.id")
+        .onRef("version.version", "=", "plugin.activeVersion"),
+    )
+    .select(["plugin.name", "plugin.deleting", "plugin.activeVersion", "version.pageSource"])
+    .where("plugin.id", "=", pluginId)
+    .executeTakeFirst();
   const cards = await tx
     .selectFrom("transcriptItems")
-    .select(["id", "threadId", "runId", "createdAt"])
+    .select(["id", "threadId", "runId", "createdAt", "visible", "position"])
     .where("pluginId", "=", pluginId)
-    .where("visible", "=", true)
     .orderBy("id")
+    .forNoKeyUpdate()
     .execute();
-  const view = transcriptPreview({ title: name, version });
-  for (const card of cards) {
-    const move = card.threadId === publishingThreadId;
-    await publishThreadCard(
-      tx,
-      mutation,
-      {
-        ...card,
-        ...(move ? { runId: runId ?? null, createdAt: mutation.state.now } : {}),
+  const hasPage =
+    plugin !== undefined &&
+    !plugin.deleting &&
+    plugin.activeVersion !== null &&
+    plugin.pageSource !== null;
+  if (!hasPage) {
+    for (const card of cards) {
+      const placement = mutation.transcriptPlacement(card.id);
+      if (!(placement?.visible ?? card.visible)) continue;
+      const position = placement?.position ?? card.position;
+      mutation.stageTranscript(
+        card.id,
+        { position, visible: false, nodeId: null, isTurnStart: false },
+        async () => {
+          await tx
+            .updateTable("transcriptItems")
+            .set({ visible: false, revision: mutation.sequence })
+            .where("id", "=", card.id)
+            .execute();
+          mutation.change({
+            scopeKey: `thread:${card.threadId}`,
+            entityKind: "item",
+            entityId: card.id,
+            operation: "remove",
+          });
+        },
+      );
+    }
+  } else {
+    const view = transcriptPreview({ title: plugin.name, version: plugin.activeVersion! });
+    const publishingThreadId = publish?.threadId ?? null;
+    for (const card of cards) {
+      const move = publishingThreadId !== null && card.threadId === publishingThreadId;
+      await publishThreadCard(
+        tx,
+        mutation,
+        {
+          id: card.id,
+          threadId: card.threadId,
+          runId: move ? (publish?.runId ?? null) : card.runId,
+          createdAt: move ? mutation.state.now : card.createdAt,
+          kind: "plugin",
+          pluginId,
+          view,
+        },
+        move,
+      );
+    }
+    if (publishingThreadId && !cards.some((card) => card.threadId === publishingThreadId)) {
+      await publishThreadCard(tx, mutation, {
+        id: `app:${publishingThreadId}:${pluginId}`,
+        threadId: publishingThreadId,
+        runId: publish?.runId ?? null,
         kind: "plugin",
         pluginId,
+        createdAt: mutation.state.now,
         view,
-      },
-      move,
-    );
-  }
-  if (threadId && !cards.some((card) => card.threadId === threadId)) {
-    const prior = await tx
-      .selectFrom("transcriptItems")
-      .select("id")
-      .where("pluginId", "=", pluginId)
-      .where("threadId", "=", threadId)
-      .executeTakeFirst();
-    await publishThreadCard(tx, mutation, {
-      id: prior?.id ?? (cards.length ? `app:${threadId}:${pluginId}` : `app:${pluginId}`),
-      threadId,
-      runId: runId ?? null,
-      kind: "plugin",
-      pluginId,
-      createdAt: mutation.state.now,
-      view,
-    });
+      });
+    }
   }
   mutation.bumpResource("tab");
 }
@@ -715,13 +727,7 @@ export class PluginStore {
           message: "The plugin's server generation is not staged.",
         });
       const bind = await this.#prepareBinding(tx, input);
-      const before = await tx
-        .selectFrom("plugins")
-        .select("threadId")
-        .where("id", "=", input.pluginId)
-        .where("ownerId", "=", input.ownerId)
-        .executeTakeFirst();
-      await lockCardThreads(tx, input.pluginId, input.threadId ?? before?.threadId);
+      await lockCardThreads(tx, input.pluginId, input.threadId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
       if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
       if (!plugin.activeVersion && plugin.creationKey !== draftKey(input)) throw versionChanged();
@@ -811,16 +817,10 @@ export class PluginStore {
       await bind?.(plugin.id, version);
       const mutation = activePersonalMutation(tx);
       if (mutation)
-        await updateCards(
-          tx,
-          mutation,
-          plugin.id,
-          name,
-          version,
-          input.threadId ?? plugin.threadId,
-          input.runId ?? plugin.runId,
-          input.threadId,
-        );
+        await reconcilePluginCards(tx, mutation, plugin.id, {
+          threadId: input.threadId ?? null,
+          runId: input.runId ?? null,
+        });
       const receipt = {
         pluginId: plugin.id,
         version,
@@ -910,7 +910,7 @@ export class PluginStore {
       await setPluginAuthor(tx, input.ownerId, plugin.id, version.version);
       await bind?.(plugin.id, version.version);
       const mutation = activePersonalMutation(tx);
-      if (mutation) await updateCards(tx, mutation, plugin.id, plugin.name, version.version);
+      if (mutation) await reconcilePluginCards(tx, mutation, plugin.id);
       return {
         pluginId: plugin.id,
         version: version.version,
@@ -1250,28 +1250,123 @@ export class PluginStore {
           .values({ pluginId, deploymentId: hosted?.deploymentId ?? null, createdAt: new Date() })
           .onConflict((conflict) => conflict.column("pluginId").doNothing())
           .execute();
-      const cards = tx
-        .selectFrom("transcriptItems")
-        .select("id")
-        .where("pluginId", "=", pluginId)
-        .where("visible", "=", true);
-      await cards.orderBy("id").forNoKeyUpdate().execute();
-      const removed = await tx
-        .updateTable("transcriptItems")
-        .set({ visible: false, position: null, revision: mutation.sequence })
-        .where("id", "in", cards)
-        .returning(["id", "threadId"])
-        .execute();
-      for (const card of removed)
-        mutation.change({
-          scopeKey: `thread:${card.threadId}`,
-          entityKind: "item",
-          entityId: card.id,
-          operation: "remove",
-        });
-      mutation.bumpResource("tab");
+      await reconcilePluginCards(tx, mutation, pluginId);
       mutation.bumpResource("tab-layout");
     });
+  }
+
+  /**
+   * Records whether a migrated sandbox version has a page (`ui/index.html`) and reconciles its
+   * transcript cards in the same Personal mutation when it is the active version.
+   */
+  async settlePageDeclaration(
+    pluginId: string,
+    deploymentId: string,
+    hasPage: boolean,
+  ): Promise<boolean> {
+    const pending = await this.database
+      .selectFrom("pluginVersions")
+      .select("version")
+      .where("pluginId", "=", pluginId)
+      .where("sandbox", "is not", null)
+      .where(sql<boolean>`sandbox->>'deploymentId' = ${deploymentId}`)
+      .where(sql<boolean>`sandbox->'hasPage' = 'null'::jsonb`)
+      .executeTakeFirst();
+    if (!pending) return false;
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      await lockCardThreads(tx, pluginId);
+      const plugin = await tx
+        .selectFrom("plugins")
+        .select(["id", "activeVersion"])
+        .where("id", "=", pluginId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!plugin) return false;
+      const lockedVersions = await tx
+        .selectFrom("pluginVersions")
+        .select("version")
+        .where("pluginId", "=", pluginId)
+        .where("sandbox", "is not", null)
+        .where(sql<boolean>`sandbox->>'deploymentId' = ${deploymentId}`)
+        .where(sql<boolean>`sandbox->'hasPage' = 'null'::jsonb`)
+        .orderBy("version")
+        .forNoKeyUpdate()
+        .execute();
+      if (lockedVersions.length === 0) return false;
+      await tx
+        .updateTable("pluginVersions")
+        .set({
+          sandbox: sql`jsonb_set(sandbox, '{hasPage}', to_jsonb(${hasPage}::boolean))`,
+          pageSource: hasPage ? "sandbox" : null,
+        })
+        .where("pluginId", "=", pluginId)
+        .where(
+          "version",
+          "in",
+          lockedVersions.map(({ version }) => version),
+        )
+        .execute();
+      if (lockedVersions.some(({ version }) => version === plugin.activeVersion))
+        await reconcilePluginCards(tx, mutation, pluginId);
+      return true;
+    });
+  }
+
+  /**
+   * Brings existing transcript cards for `owner` in line with each plugin's active `pageSource`
+   * through normal Personal mutations so already-synced clients receive `remove` / `upsert` deltas.
+   * Legacy migrated versions whose `sandbox.hasPage` is still `null` are left for
+   * `settlePageDeclaration` so they do not flicker off before the engine probes their source.
+   */
+  async reconcileCards(owner: UserId): Promise<number> {
+    const mismatched = await this.database
+      .selectFrom("transcriptItems as item")
+      .innerJoin("plugins as plugin", "plugin.id", "item.pluginId")
+      .leftJoin("pluginVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .select("plugin.id")
+      .distinct()
+      .where("plugin.ownerId", "=", owner)
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb("item.visible", "=", true),
+            eb.or([
+              eb("plugin.deleting", "=", true),
+              eb("plugin.activeVersion", "is", null),
+              eb.and([
+                eb("version.pageSource", "is", null),
+                sql<boolean>`(version.sandbox is null or version.sandbox->'hasPage' is distinct from 'null'::jsonb)`,
+              ]),
+            ]),
+          ]),
+          eb.and([
+            eb("item.visible", "=", false),
+            eb("plugin.deleting", "=", false),
+            eb("plugin.activeVersion", "is not", null),
+            eb("version.pageSource", "is not", null),
+          ]),
+        ]),
+      )
+      .orderBy("plugin.id")
+      .execute();
+    for (const { id } of mismatched)
+      await commitPersonalMutation(this.database, async (tx, mutation) => {
+        await lockCardThreads(tx, id);
+        const plugin = await tx
+          .selectFrom("plugins")
+          .select("id")
+          .where("ownerId", "=", owner)
+          .where("id", "=", id)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        if (!plugin) return;
+        await reconcilePluginCards(tx, mutation, id);
+      });
+    return mismatched.length;
   }
 
   async remove(

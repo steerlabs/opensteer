@@ -117,6 +117,40 @@ export class PluginCatalogue {
   }
 
   /**
+   * Resolves a plugin's page in one statement: either its servable `PluginPage`, or why it cannot
+   * be served (`off` when turned off, `no-page` when missing or its active version has no page).
+   */
+  async pageView(
+    owner: UserId,
+    pluginId: string,
+    database?: PluginStore["database"],
+  ): Promise<
+    | { readonly kind: "page"; readonly page: PluginPage }
+    | { readonly kind: "off"; readonly name: string }
+    | { readonly kind: "no-page" }
+  > {
+    const { items } = await this.#options.plugins.inventoryPage(
+      owner,
+      { pluginIds: [pluginId], limit: 1 },
+      database,
+    );
+    const item = items[0];
+    if (!item || item.pageSource === null) return { kind: "no-page" };
+    if (item.access === "off") return { kind: "off", name: item.name };
+    return {
+      kind: "page",
+      page: {
+        name: item.name,
+        version: item.version,
+        generation: item.activationGeneration,
+        source: item.pageSource,
+        // Static pages and a sandbox's page are always open; a server's page follows the server.
+        state: item.pageSource === "server" ? this.#state(item.placement) : "running",
+      },
+    };
+  }
+
+  /**
    * A plugin's page as the gateway serves it: which activation, which part, and whether a server
    * behind it runs. Null when the plugin is Off or its active version has no page. One statement.
    */
@@ -125,32 +159,22 @@ export class PluginCatalogue {
     pluginId: string,
     database?: PluginStore["database"],
   ): Promise<PluginPage | null> {
-    const { items } = await this.#options.plugins.inventoryPage(
-      owner,
-      { pluginIds: [pluginId], limit: 1 },
-      database,
-    );
-    const item = items[0];
-    if (!item || item.access === "off" || item.pageSource === null) return null;
-    return {
-      name: item.name,
-      version: item.version,
-      generation: item.activationGeneration,
-      source: item.pageSource,
-      // Static pages and a sandbox's page are always open; a server's page follows the server.
-      state: item.pageSource === "server" ? this.#state(item.placement) : "running",
-    };
+    const resolved = await this.pageView(owner, pluginId, database);
+    return resolved.kind === "page" ? resolved.page : null;
   }
 
-  /** A plugin's page as its tab shows it: open unless a server serves it and is not running. */
+  /**
+   * A plugin's page as its tab shows it: null when the plugin is missing or its active version has
+   * no page; `off` when turned off; otherwise `open` or the server's non-running state. One statement.
+   */
   async pageState(owner: UserId, pluginId: string, database?: PluginStore["database"]) {
-    const page = await this.page(owner, pluginId, database);
-    return (
-      page && {
-        name: page.name,
-        state: page.state === "running" ? ("open" as const) : page.state,
-      }
-    );
+    const resolved = await this.pageView(owner, pluginId, database);
+    if (resolved.kind === "no-page") return null;
+    if (resolved.kind === "off") return { name: resolved.name, state: "off" as const };
+    return {
+      name: resolved.page.name,
+      state: resolved.page.state === "running" ? ("open" as const) : resolved.page.state,
+    };
   }
 
   /**
