@@ -134,8 +134,17 @@ function door(agent: AgentCaller, own: boolean): AgentCommandDoor {
         // As admission reaches it: a Home-wide thing reports no lineage (commandReach).
         ...(row.scope === "home" ? {} : { ownLineage: own }),
       });
-      return { ...rule, face, execution: standInExecution } as never;
+      return {
+        ...rule,
+        face,
+        execution: {
+          ...standInExecution,
+          agentConnection: grant ? { agentConnectionId: "conn_1", grant } : null,
+        },
+      } as never;
     },
+    // For connectionless callers, `own = true` stands for narrowing/unchanged and `own = false` for creating/widening.
+    pluginBindingWidens: async () => !own,
     propose: async () => ({ status: "pending", requestId: "req_1", existing: false }) as never,
     secretDigestKey: Buffer.alloc(32, 0x33),
   };
@@ -208,9 +217,13 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect({ waiting: waiting.length, byRule: byRule.length }).toMatchSnapshot();
   });
 
-  it("marks plugins.publish and plugins.connection.set as agent-runnable, not ask in person", () => {
+  it("marks plugins.publish and plugins.connection.set accurately for connected and connectionless callers", () => {
     for (const type of ["plugins.publish", "plugins.connection.set"] as const) {
+      // Connectionless caller: can narrow/remove or publish without a connection, while giving or
+      // widening a plugin's connection asks the person.
       expect(commandMark(type, { scope: null, mode: "full-access" }).answer).toBe("now or ask");
+      expect(commandMark(type, { scope: null, mode: "auto" }).answer).toBe("ask");
+      // Connected agent: delegates within its own grant on its own plugins.
       expect(commandMark(type, { scope: "everything", mode: "full-access" }).answer).toBe(
         "now or ask",
       );
@@ -219,6 +232,17 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
       );
       expect(commandMark(type, { scope: "everything", mode: "auto" }).answer).toBe("ask");
     }
+    // Removing a binding (`face = 0`, `connection: null`) runs now for both caller kinds at Full access,
+    // while setting a binding (`face = 1`) is "now or ask" (narrowing runs; creating/widening asks).
+    expect(
+      commandMark("plugins.connection.set", { scope: null, mode: "full-access" }, 0).answer,
+    ).toBe("now");
+    expect(
+      commandMark("plugins.connection.set", { scope: null, mode: "full-access" }, 1).answer,
+    ).toBe("now or ask");
+    expect(
+      commandMark("plugins.connection.set", { scope: "everything", mode: "full-access" }, 0).answer,
+    ).toBe("now");
     // Rows whose presence stops agents still read as "ask in person".
     expect(
       commandMark("connection.update", { scope: "everything", mode: "full-access" }).answer,

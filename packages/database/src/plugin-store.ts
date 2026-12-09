@@ -928,6 +928,7 @@ export class PluginStore {
     return new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
       originConnectionId: null,
       subject: { kind: "person" },
+      widening: "none",
       ...input.binding,
       userId: input.ownerId,
       pluginId: input.pluginId,

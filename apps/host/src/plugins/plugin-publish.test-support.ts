@@ -168,11 +168,19 @@ export class PagePlugins {
       originConnectionId: scope.originConnectionId ?? null,
     });
     if (reserved.kind !== "reserved") throw new Error("Expected a new version");
-    const binding = input.pluginBinding && {
-      originConnectionId: input.pluginBinding.originConnectionId,
-      subject: input.pluginBinding.subject,
-      connection: input.pluginBinding.connection,
-    };
+    const binding = input.pluginBinding
+      ? {
+          originConnectionId: input.pluginBinding.originConnectionId,
+          subject: input.pluginBinding.subject,
+          connection: input.pluginBinding.connection,
+          widening: input.pluginBinding.widening,
+          widens: input.pluginBinding.widens,
+        }
+      : {
+          originConnectionId: scope.originConnectionId ?? null,
+          subject: { kind: "person" as const },
+          widening: "none" as const,
+        };
     await commitPersonalMutation(this.#database, (tx) =>
       this.#plugins.commitVersion(tx, {
         ownerId: scope.userId,
@@ -184,7 +192,7 @@ export class PagePlugins {
         runId: scope.runId,
         pages: input.html,
         pageSource: "pages",
-        ...(binding ? { binding } : {}),
+        binding,
       }),
     );
     return { appId: reserved.pluginId, version: reserved.nextVersion };
@@ -200,6 +208,7 @@ export class PagePlugins {
         pluginId,
         version,
         expectedVersion,
+        binding: { originConnectionId: null, subject: { kind: "person" }, widening: "none" },
       }),
     );
   }

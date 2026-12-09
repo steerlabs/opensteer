@@ -52,6 +52,7 @@ import {
   agentCommandAdmission,
   agentCommandReadmission,
   agentCommandScope,
+  agentPluginBindingWidens,
   dispatchCommand,
   isCommandAuthority,
   type CommandAuthority,
@@ -151,6 +152,7 @@ describeStore("the door with the Home's own admission", (it) => {
       registry,
       admit: agentCommandAdmission(database),
       scope: agentCommandScope(database),
+      pluginBindingWidens: agentPluginBindingWidens(database),
       secretDigestKey: Buffer.alloc(32, 0x33),
     };
     // Each caller's commands at once: the Home's pool runs them side by side.
@@ -1287,6 +1289,7 @@ describeStore("the door with the Home's own admission", (it) => {
       registry,
       admit: agentCommandAdmission(database),
       scope: agentCommandScope(database),
+      pluginBindingWidens: agentPluginBindingWidens(database),
       secretDigestKey: Buffer.alloc(32, 0x33),
     };
     const wholeHome = {

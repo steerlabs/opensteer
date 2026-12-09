@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentGrant } from "@opensteer/core";
+import { presenceRequiredReason, type AgentGrant } from "@opensteer/core";
 import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
@@ -25,14 +25,19 @@ afterEach(async () => {
   await clone.drop();
 });
 
-async function seedPlugin(database: ReturnType<typeof createDatabase>, name = "Binding plugin") {
+async function seedPlugin(
+  database: ReturnType<typeof createDatabase>,
+  name = "Binding plugin",
+  originConnectionId: string | null = null,
+) {
   const plugins = new PluginStore(database);
   const publishKey = randomUUID();
   const reserved = await plugins.reserve({
     ownerId: owner,
     name,
-    callerKey: "person",
+    callerKey: originConnectionId ? `connection:${originConnectionId}` : "person",
     publishKey,
+    originConnectionId,
     source: { origin: "files" },
   });
   if (reserved.kind !== "reserved") throw new Error("Expected reserved plugin");
@@ -41,16 +46,41 @@ async function seedPlugin(database: ReturnType<typeof createDatabase>, name = "B
       ownerId: owner,
       pluginId: reserved.pluginId,
       nextVersion: reserved.nextVersion,
-      callerKey: "person",
+      callerKey: originConnectionId ? `connection:${originConnectionId}` : "person",
       publishKey,
       name,
       sandbox: null,
       pages: { sha256: "a".repeat(64), sizeBytes: 12 },
       server: null,
       pageSource: "pages",
+      binding: {
+        originConnectionId,
+        subject: originConnectionId
+          ? { kind: "connection", agentConnectionId: originConnectionId }
+          : { kind: "person" },
+        widening: "none",
+      },
     }),
   );
   return reserved.pluginId;
+}
+
+async function createConnectedAgent(
+  connections: AgentConnectionStore,
+  label: string,
+  grant: AgentGrant,
+  accessMode: "approval-required" | "auto" | "full-access" = "full-access",
+) {
+  const created = await connections.create({
+    userId: owner,
+    label,
+    clientName: label,
+    accessMode,
+    resource: "local",
+    grant,
+  });
+  await connections.connect(created.id, { accessHash: randomUUID() });
+  return created;
 }
 
 const everything: AgentGrant = { scope: "everything" };
@@ -147,6 +177,7 @@ it("decides a plugin connection widening under the binding lock against a concur
     pluginId,
     subject: { kind: "person" },
     connection: { grant: everything, accessMode: "full-access" },
+    widening: "presence-confirmed",
   });
 
   // TX1 locks the binding and narrows it to `tasksOnly` / `approval-required`, pausing before commit.
@@ -162,6 +193,7 @@ it("decides a plugin connection widening under the binding lock against a concur
         originConnectionId: null,
         subject: { kind: "person" },
         connection: { grant: tasksOnly, accessMode: "approval-required" },
+        widening: "none",
       });
       await commit?.(pluginId, 1);
       locked.resolve(rows[0]!.pid);
@@ -213,4 +245,161 @@ it("decides a plugin connection widening under the binding lock against a concur
     release.resolve();
     await other.destroy();
   }
+});
+
+it("counts effective authority through the parent chain and losing a parent as widening", async () => {
+  const connections = new AgentConnectionStore(db);
+  const wideParent = await createConnectedAgent(connections, "Wide agent", everything);
+  const narrowParent = await createConnectedAgent(connections, "Narrow agent", tasksOnly);
+  const pluginId = await seedPlugin(db, "Parented binding", wideParent.id);
+  const widens = vi.fn(async () => undefined);
+
+  // Initial binding under `wideParent` creates a binding (asks if `widens` is passed).
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "connection", agentConnectionId: wideParent.id },
+    connection: { grant: everything, accessMode: "full-access" },
+    widens,
+  });
+  expect(widens).toHaveBeenCalledTimes(1);
+
+  // Same parent, unchanged stored values: not asked.
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "connection", agentConnectionId: wideParent.id },
+    connection: { grant: everything, accessMode: "full-access" },
+    widens,
+  });
+  expect(widens).toHaveBeenCalledTimes(1);
+
+  // Parent to another connected agent whose grant is narrower: not asked.
+  await db
+    .updateTable("plugins")
+    .set({ originConnectionId: narrowParent.id })
+    .where("id", "=", pluginId)
+    .execute();
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "connection", agentConnectionId: narrowParent.id },
+    connection: { grant: tasksOnly, accessMode: "full-access" },
+    widens,
+  });
+  expect(widens).toHaveBeenCalledTimes(1);
+
+  // Parent to a wider connected agent (effective grant grows `tasksOnly` -> `everything`): asked.
+  await db
+    .updateTable("plugins")
+    .set({ originConnectionId: wideParent.id })
+    .where("id", "=", pluginId)
+    .execute();
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "connection", agentConnectionId: wideParent.id },
+    connection: { grant: everything, accessMode: "full-access" },
+    widens,
+  });
+  expect(widens).toHaveBeenCalledTimes(2);
+
+  // Narrow `wideParent` to `tasksOnly` while binding still stores `everything`; moving to a wider
+  // parent with the same stored grant widens effective authority (`tasksOnly` -> `everything`): asked.
+  await connections.update(owner, {
+    connectionId: wideParent.id,
+    expectedRevision: 1,
+    grant: tasksOnly,
+  });
+  const secondWide = await createConnectedAgent(connections, "Second wide", everything);
+  await db
+    .updateTable("plugins")
+    .set({ originConnectionId: secondWide.id })
+    .where("id", "=", pluginId)
+    .execute();
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "connection", agentConnectionId: secondWide.id },
+    connection: { grant: everything, accessMode: "full-access" },
+    widens,
+  });
+  expect(widens).toHaveBeenCalledTimes(3);
+
+  // Parent to none (even with a narrower grant `tasksOnly` than `secondWide`'s `everything`):
+  // losing the parent means Disconnect no longer ends it, so it asks.
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "person" },
+    connection: { grant: tasksOnly, accessMode: "full-access" },
+    widens,
+  });
+  expect(widens).toHaveBeenCalledTimes(4);
+});
+
+it("fails closed when a create or widening commits with neither widens nor explicit authorization", async () => {
+  const pluginId = await seedPlugin(db, "Fail closed binding");
+  const connections = new AgentConnectionStore(db);
+
+  // Creating with nothing passed is refused and writes nothing.
+  await expect(
+    connections.bindPlugin({
+      userId: owner,
+      pluginId,
+      subject: { kind: "person" },
+      connection: { grant: tasksOnly, accessMode: "approval-required" },
+    }),
+  ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+  expect(await connections.pluginBinding(owner, pluginId, 1)).toBeUndefined();
+
+  // `parent-delegation` with no parent connection (`originConnectionId: null`) is also refused.
+  await expect(
+    connections.bindPlugin({
+      userId: owner,
+      pluginId,
+      subject: { kind: "person" },
+      connection: { grant: tasksOnly, accessMode: "approval-required" },
+      widening: "parent-delegation",
+    }),
+  ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+  expect(await connections.pluginBinding(owner, pluginId, 1)).toBeUndefined();
+
+  // Confirm creation explicitly; then narrowing with `widening: "none"` succeeds.
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "person" },
+    connection: { grant: tasksOnly, accessMode: "auto" },
+    widening: "presence-confirmed",
+  });
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "person" },
+    connection: { grant: tasksOnly, accessMode: "approval-required" },
+    widening: "none",
+  });
+
+  // Direct `preparePluginBindingCommit` widening with nothing passed is refused and writes nothing.
+  await expect(
+    commitPersonalMutation(db, async (tx) => {
+      const commit = await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+        userId: owner,
+        pluginId,
+        originConnectionId: null,
+        subject: { kind: "person" },
+        connection: { grant: everything, accessMode: "full-access" },
+      });
+      await commit?.(pluginId, 1);
+    }),
+  ).rejects.toMatchObject({ code: "forbidden", reason: presenceRequiredReason });
+
+  const live = await db
+    .selectFrom("agentConnections")
+    .select(["grant", "accessMode"])
+    .where("pluginId", "=", pluginId)
+    .where("revokedAt", "is", null)
+    .executeTakeFirstOrThrow();
+  expect(live).toEqual({ grant: tasksOnly, accessMode: "approval-required" });
 });

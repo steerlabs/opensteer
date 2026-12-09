@@ -133,6 +133,7 @@ it("keeps the active plugin version distinct through rollback and retention prun
       version: 1,
       subject: { kind: "person" },
       connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
+      widening: "presence-confirmed",
     });
     const firstBinding = await connections.pluginBinding(publisher.userId, v1.pluginId, 1);
     expect(firstBinding?.id).toEqual(expect.any(String));
@@ -528,6 +529,7 @@ it("tells the Host a removed plugin's connection ended, in the commit that hides
       version: 1,
       subject: { kind: "person" },
       connection: { grant: { scope: "everything" }, accessMode: "full-access" },
+      widening: "presence-confirmed",
     });
     const binding = await connections.pluginBinding(publisher.userId, pluginId, 1);
     reactions.length = 0;

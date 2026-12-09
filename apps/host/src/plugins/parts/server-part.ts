@@ -337,6 +337,11 @@ export class ServerPart {
               pages: plugin.version!.pages,
               server: staged.descriptor,
               stagedServer: staged,
+              binding: {
+                originConnectionId: null,
+                subject: { kind: "person" },
+                widening: "none",
+              },
               admit,
               ...(input.authority ? { identity: input.authority.identity } : {}),
             });
