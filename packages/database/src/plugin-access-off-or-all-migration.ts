@@ -9,7 +9,7 @@ export const pluginAccessOffOrAllMigrationName = "0190_plugin_access_off_or_all"
  *
  * A plugin the person set to Read-only becomes All: its agents may call its writing tools again,
  * each still asked by the mode below Full access. A person who wants none turns it Off. A Request
- * proposing Read-only (the 0153 cutover wrote those for old Runner access Requests) proposes All,
+ * proposing Read-only (`0189_plugin_final_cutover_contract` wrote those for old Runner access Requests) proposes All,
  * which is what approving it now does; its arguments' digest follows.
  */
 export async function applyPluginAccessOffOrAll(database: Kysely<unknown>) {

@@ -1884,7 +1884,7 @@ it("retains Runner secrets and catalogue data, and migrates the schedule enabler
 });
 type FinalCutoverFixture = Awaited<ReturnType<typeof finalCutoverFixture>>;
 
-it("carries active Runner grants to plugin access, keeps Off, and turns Read-only into All (0154)", async () => {
+it("carries active Runner grants to plugin access, keeps Off, and turns Read-only into All (0190_plugin_access_off_or_all)", async () => {
   const { id, installationId, pluginId } = await finalCutoverFixture();
   await sql`insert into integration_grants
     (id, owner_user_id, installation_id, access, alias, is_default, status, created_by, revoked_at)
@@ -1898,7 +1898,8 @@ it("carries active Runner grants to plugin access, keeps Off, and turns Read-onl
   expect(
     await database.selectFrom("pluginAgentSettings").select(["pluginId", "access"]).execute(),
   ).toEqual(
-    // 0153 carried the read grant as Read-only; 0154 turns Read-only into All, and keeps Off.
+    // 0189_plugin_final_cutover_contract carried the read grant as Read-only;
+    // 0190_plugin_access_off_or_all turns Read-only into All, and keeps Off.
     expect.arrayContaining([
       { pluginId, access: "all" },
       { pluginId: id, access: "off" },
@@ -1908,7 +1909,7 @@ it("carries active Runner grants to plugin access, keeps Off, and turns Read-onl
   expect(await database.selectFrom("integrationInstallations").select("id").execute()).toEqual([]);
 });
 
-it("turns a plugin the person set to Read-only into All, and holds Off or All after (0154)", async () => {
+it("turns a plugin the person set to Read-only into All, and holds Off or All after (0190_plugin_access_off_or_all)", async () => {
   const { id } = await finalCutoverFixture();
   await migrateToLatest(database, {
     async getMigrations() {
@@ -2047,7 +2048,8 @@ it("retargets a pending Runner access Request and detaches the terminal Request'
     originatingRunId: home.runId,
     kind: "person.question",
     command: {
-      // 0153 proposed Read-only; 0154 proposes All, what approving it now does.
+      // 0189_plugin_final_cutover_contract proposed Read-only; 0190_plugin_access_off_or_all
+      // proposes All, what approving it now does.
       command: { type: "plugins.access.set", pluginId, access: "all" },
       governs: { kind: "plugin", id: pluginId },
     },

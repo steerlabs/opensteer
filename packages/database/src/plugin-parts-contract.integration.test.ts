@@ -332,7 +332,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
 
 it("moves a Stage 5 estate forward, boots again, and decrypts every retained server secret", async () => {
   const { estate, staging, vault } = await oldEstate();
-  // What 0153 left of a skills-only package: its installation, with no server. A built-in
+  // What 0189_plugin_final_cutover_contract left of a skills-only package: its installation, with no server. A built-in
   // installation has none either until a device reports an app.
   await sql`insert into integration_installations
     (id, name, title, description, source_kind, trust, manifest, provenance, status, revision)

@@ -35,12 +35,13 @@ import { cloneTestDatabase, type TestDatabase } from "./test-database.test-suppo
  * `@opensteer/triggers` `models.ts` and `script.ts`, `@opensteer/integration-core` `models.ts`), the
  * seed is parsed with it; the rest was read against the 0.1.808 source named beside it.
  *
- * Kept for 0.1.808. Every plugin migration test here starts from this
- * tree's own migrations filtered by name (`name < 0149_plugin_registry`), which runs this tree's
- * `0148_ui_builds_contract` first and Stable's 0149–0152 after the plugin registry: no Stable
- * Home has that ledger. This starts from the schema and ledger 0.1.808's own code made
- * (`fixtures/released-home-0.1.808.sql`, which says how), so its migrations run in the order a
- * Stable Home meets them, against the bodies 0.1.808 ran.
+ * Kept for 0.1.808. Every plugin migration test in `plugin-unification-migration.integration.test.ts`
+ * starts from this tree's own migrations filtered by name (`name < 0185_plugin_registry`), which
+ * already includes `0184_ui_builds_contract` and the post-0.1.808 migrations (`0153`–`0183`): no
+ * Stable 0.1.808 Home has that ledger (it stops at `0152_assignment_cancellation_scope`). This
+ * starts from the schema and ledger 0.1.808's own code made (`fixtures/released-home-0.1.808.sql`,
+ * which says how), so its migrations run in the order a Stable Home meets them, against the bodies
+ * 0.1.808 ran.
  */
 
 const owned: { clone: TestDatabase; database: Kysely<DatabaseSchema> }[] = [];

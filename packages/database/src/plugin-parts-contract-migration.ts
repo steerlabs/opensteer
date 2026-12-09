@@ -2,7 +2,7 @@ import { sql, type Kysely } from "kysely";
 
 export const pluginPartsContractMigrationName = "0191_plugin_parts_contract";
 
-/** Run in the migrator transaction after 0154 has converted plugin access to All or Off. */
+/** Run in the migrator transaction after `0190_plugin_access_off_or_all` has converted plugin access to All or Off. */
 export async function applyPluginPartsContract(database: Kysely<unknown>): Promise<void> {
   await sql.raw(gate).execute(database);
   await sql.raw(upgrade).execute(database);
@@ -72,7 +72,7 @@ set constraints all immediate;
 
 drop trigger plugin_servers_authority_update on plugin_servers;
 
--- In a composite, 0153 already translated the placement's version from the old server ID
+-- In a composite, 0189_plugin_final_cutover_contract already translated the placement's version from the old server ID
 -- to the parent plugin. The old runtime version only fills a placement with no version.
 with legacy as (
   select placement.plugin_id, coalesce(placement.version, old_version.version) as version,
@@ -302,7 +302,7 @@ begin
   return null;
 end $$;
 
--- 0153 moved every plugin's servers out of integration_installations and deleted the installation
+-- 0189_plugin_final_cutover_contract moved every plugin's servers out of integration_installations and deleted the installation
 -- with them. A package with no server (skills only) kept its row, which nothing reads.
 delete from integration_installations installation
 where installation.source_kind = 'plugin'
