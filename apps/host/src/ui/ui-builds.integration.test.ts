@@ -18,17 +18,21 @@ import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-
 import {
   hostApi,
   phoneScreensAppId,
+  readPhoneTree,
   UiBuildManifestSchema,
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   uiSafeModeCookie,
+  type PluginCallResult,
 } from "@opensteer/protocol";
 import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
+import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
 import {
   activate,
+  answerSidebar,
   installPagePlugin,
   oldAsset,
   page,
@@ -36,6 +40,8 @@ import {
   publish,
   publishLayout,
   sampleLayout,
+  sidebarTool,
+  standardTree,
   stockAsset,
   stockExtension,
   withHome,
@@ -70,18 +76,6 @@ async function unchecked(
   return (await response.json()) as unknown;
 }
 
-/** A layout whose section opens the interface's `/thread` screen, and the screens it needs. */
-const screenLayout = (plugin: string) => ({
-  version: 1,
-  sidebar: [
-    {
-      id: "threads",
-      title: "Threads",
-      rows: { plugin, tool: "listThreads" },
-      open: { screen: "/thread" },
-    },
-  ],
-});
 const screenFiles = {
   "index.html": "<!doctype html><title>Phone screens</title><script src=/app.js></script>",
   "app.js": "document.title = new URLSearchParams(location.search).get('row')",
@@ -369,14 +363,35 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
 it("publishes a phone interface from its folder, refuses a bad one with what to change, and rolls back", async () => {
   await withHome(async (host, home) => {
     const plugin = await installPagePlugin(host, home);
-    const refused = async (
+    const { ownerId } = await host.host.store.database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    let answer = (): PluginCallResult => ({ status: "completed", value: { tree: standardTree } });
+    const calls = answerSidebar(host, () => answer());
+    const sidebarCalls = () => calls.mock.calls.filter(([, input]) => input.tool === sidebarTool);
+    const refusal = async (
       layout: unknown,
-      words: RegExp,
       screens: Readonly<Record<string, string>> = {},
-    ) => {
+    ): Promise<string> => {
       await rm(join(home, "ui/phone"), { force: true, recursive: true });
       await writeLayout(home, "ui/phone", layout, screens);
-      await expect(publishLayout(host, "ui/phone")).rejects.toThrow(words);
+      const error: unknown = await publishLayout(host, "ui/phone").then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      if (!(error instanceof Error)) throw new Error("Expected the layout to be refused");
+      return error.message;
+    };
+    const refused = async (
+      layout: unknown,
+      words: RegExp | string,
+      screens: Readonly<Record<string, string>> = {},
+    ) => {
+      const message = await refusal(layout, screens);
+      if (typeof words === "string") expect(message).toContain(words);
+      else expect(message).toMatch(words);
+      return message;
     };
     await expect(publishLayout(host, "ui/phone")).rejects.toThrow(
       /No layout\.json is in ui\/phone in Agent home/u,
@@ -386,35 +401,98 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
     );
     await expect(publishLayout(host, "../phone")).rejects.toThrow(/Name the interface's folder/u);
     await refused("{ not json", /is not JSON/u);
-    await refused({ ...sampleLayout(plugin), version: 2 }, /reads layout version 1.*says 2/u);
-    await refused({ version: 1, sidebar: [] }, /not valid[\s\S]*sidebar/u);
-    await refused(
-      { ...sampleLayout(plugin), extra: true },
-      /not valid[\s\S]*customize-mobile\.md/u,
-    );
+    // A layout of the first version, of sections, says which this Home reads and where.
     await refused(
       {
         version: 1,
-        sidebar: [
-          { id: "a", title: "A", rows: { plugin, tool: "x" } },
-          { id: "a", title: "B", rows: { plugin, tool: "y" } },
-        ],
+        sidebar: [{ id: "threads", title: "Threads", rows: { plugin, tool: "listThreads" } }],
       },
-      /Each section has its own id/u,
+      "This Home reads layout version 2, and the layout says 1. Version 2 is described in references/phone.md of opensteer:interface.",
+    );
+    await refused({ version: 2, sidebar: [] }, /not valid[\s\S]*sidebar/u);
+    await refused(
+      { ...sampleLayout(plugin), extra: true },
+      /not valid[\s\S]*references\/phone\.md of opensteer:interface/u,
     );
     await refused(sampleLayout("app_missing"), /No plugin app_missing is on this Home/u);
     await refused(" ".repeat(17 * 1_024), /at most 16 KiB/u);
-    // A section that opens a screen needs the interface's screens, which need index.html.
-    await refused(screenLayout(plugin), /opens screen \/thread, and ui\/phone has no screens/u);
-    await refused(screenLayout(plugin), /need index\.html at the root of ui\/phone/u, {
+    // Screens need index.html.
+    await refused(sampleLayout(plugin), /need index\.html at the root of ui\/phone/u, {
       "thread.html": "<p>Thread</p>",
     });
+    // None of those called the plugin.
+    expect(sidebarCalls()).toEqual([]);
+
+    // The sidebar tool is read as the phone reads it: it must be a read tool of a plugin that is
+    // on, and answer a tree the phone draws whole.
+    const guide =
+      "\nThe sidebar's tree is described in references/phone.md of opensteer:interface.";
+    const tool = `The sidebar tool ${sidebarTool} of ${plugin}`;
+    expect(await refused(sampleLayout(plugin, "listThreads"), guide)).toBe(
+      `${plugin} has no tool listThreads, or is no longer on this Home. Name one of its read tools as the sidebar's tool.${guide}`,
+    );
+    // Turning a plugin on again asks the person to confirm it's them: another plugin is off.
+    const off = await installPagePlugin(host, home, "Off");
+    unwrapRpcResult(
+      await host.api["commands.dispatch"]({
+        type: "plugins.access.set",
+        pluginId: off,
+        access: "off",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect(await refused(sampleLayout(off, "listThreads"), guide)).toBe(
+      `${off} is off, so its sidebar tool was not called. Turn it on in Plugins, then publish again.${guide}`,
+    );
+    answer = () => ({ status: "refused", code: "not_read_only", reason: "Not a read." });
+    expect(await refused(sampleLayout(plugin), guide)).toBe(
+      `${tool} is not a read tool, and the phone calls it only as a read. Mark it read-only (readOnly, or readOnlyHint for an MCP tool).${guide}`,
+    );
+    answer = () => ({ status: "failed", reason: "The table threads is missing." });
+    expect(await refused(sampleLayout(plugin), guide)).toBe(
+      `${tool} failed: The table threads is missing.${guide}`,
+    );
+    answer = () => ({ status: "completed", value: { rows: [] } });
+    expect(await refused(sampleLayout(plugin), guide)).toBe(
+      `${tool} answered without a tree. It answers { "tree": <a node or a list of nodes> }: the standard sidebar is [{ "type": "Tabs" }, { "type": "NeedsYou" }, { "type": "Tasks" }, { "type": "Done" }].${guide}`,
+    );
+    // A tree with parts the phone leaves out lists each, so the agent can change them.
+    const partly = {
+      tree: [{ type: "Row" }, { type: "Marquee" }, { type: "Tasks" }, { type: "Icon", name: "x" }],
+    };
+    const dropped = readPhoneTree(partly)!.dropped;
+    expect(dropped.length).toBeGreaterThan(2);
+    answer = () => ({ status: "completed", value: partly });
+    expect(await refused(sampleLayout(plugin), guide)).toBe(
+      `${tool} answered a tree the phone does not draw whole. It leaves out:\n${dropped.map((line) => `- ${line}`).join("\n")}\nChange each and publish again.${guide}`,
+    );
+    // However much is left out, the refusal lists what fits and says how many more.
+    const many = { tree: Array.from({ length: 200 }, () => ({ type: "Marquee" })) };
+    answer = () => ({ status: "completed", value: many });
+    const long = await refused(sampleLayout(plugin), /- and \d+ more lines\nChange each/u);
+    expect(long.length).toBeLessThan(2_000);
+    expect(long).toContain(`- ${readPhoneTree(many)!.dropped[0]!}`);
+    // Each publication read the tool once, as the owner, as a read, with nothing asked of it.
+    expect(sidebarCalls()).toHaveLength(5);
+    for (const [owner, input] of sidebarCalls()) {
+      expect(owner).toBe(ownerId);
+      expect(input).toEqual({
+        pluginId: plugin,
+        tool: sidebarTool,
+        input: {},
+        readOnly: true,
+        idempotencyKey: expect.any(String),
+      });
+    }
     expect(await phoneLayout(host)).toBeUndefined();
+    answer = () => ({ status: "completed", value: { tree: standardTree } });
 
     // A good one is published and becomes what the phone draws, with nothing to build.
     await rm(join(home, "ui/phone"), { force: true, recursive: true });
     await writeLayout(home, "ui/phone", sampleLayout(plugin));
+    const read = sidebarCalls().length;
     const first = await publishLayout(host, "ui/phone");
+    expect(sidebarCalls()).toHaveLength(read + 1);
     expect(first).toMatchObject({
       platform: "mobile",
       compatible: true,
@@ -428,9 +506,10 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
     expect(await state()).not.toHaveProperty("screens");
 
     // The next replaces it; rolling back is activating the earlier one.
-    await writeLayout(home, "ui/phone", sampleLayout(plugin, "Elsewhere"));
+    const other = await installPagePlugin(host, home, "Other");
+    await writeLayout(home, "ui/phone", sampleLayout(other));
     const second = await publishLayout(host, "ui/phone");
-    expect((await phoneLayout(host))?.["sidebar"]).toMatchObject([{ title: "Elsewhere" }]);
+    expect(await phoneLayout(host)).toEqual(sampleLayout(other));
     expect((await state()).builds.map((build) => build.buildId)).toEqual([
       second.buildId,
       first.buildId,
@@ -454,7 +533,7 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
   });
 });
 
-it("opens a plugin page at the path a row names", async () => {
+it("opens a plugin page at the path an action names", async () => {
   await withHome(async (host, home) => {
     const plugin = await installPagePlugin(host, home);
     const view = async (path?: string) =>
@@ -490,11 +569,12 @@ it("opens a plugin page at the path a row names", async () => {
 it("serves the active interface's screens at their own origin, and ends them with their build", async () => {
   await withHome(async (host, home) => {
     const plugin = await installPagePlugin(host, home);
-    await writeLayout(home, "ui/phone", screenLayout(plugin), screenFiles);
+    answerSidebar(host);
+    await writeLayout(home, "ui/phone", sampleLayout(plugin), screenFiles);
     const first = await publishLayout(host, "ui/phone");
     const state = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
     expect(await state()).toMatchObject({ active: first, screens: true });
-    expect(first.sizeBytes).toBeGreaterThan(JSON.stringify(screenLayout(plugin)).length);
+    expect(first.sizeBytes).toBeGreaterThan(JSON.stringify(sampleLayout(plugin)).length);
 
     // A screen at a path: the folder's index.html answers it, with the bridge, at the build's origin.
     const opened = await openScreen(host, first.buildId);
@@ -539,7 +619,7 @@ it("serves the active interface's screens at their own origin, and ends them wit
     ).toMatchObject({ ok: true, result: { status: "refused", code: "plugin_off" } });
 
     // Another build active: the first build's cookie, token and page id are no page at all.
-    await writeLayout(home, "ui/phone", screenLayout(plugin), {
+    await writeLayout(home, "ui/phone", sampleLayout(plugin), {
       ...screenFiles,
       "index.html": "<title>Next</title>",
     });
@@ -625,7 +705,7 @@ it("lets no narrowly granted agent publish or choose an interface, on either pla
 it("refuses screens on a Home with no separate address for pages, and takes the layout alone", async () => {
   await withHome(async (host, home) => {
     const plugin = await installPagePlugin(host, home);
-    await writeLayout(home, "ui/phone", screenLayout(plugin), screenFiles);
+    await writeLayout(home, "ui/phone", sampleLayout(plugin), screenFiles);
     await writeLayout(home, "ui/plain", sampleLayout(plugin));
     const { ownerId } = await host.host.store.database
       .selectFrom("personalSettings")
@@ -634,11 +714,16 @@ it("refuses screens on a Home with no separate address for pages, and takes the 
     // This Home's own interface service, as a Home behind one address builds it.
     const directory = await mkdtemp(join(tmpdir(), "opensteer-ui-no-address-"));
     const prepare = vi.fn();
+    const callTool = vi.fn(async () => ({
+      version: 1,
+      result: { status: "completed" as const, value: { tree: standardTree } },
+    }));
     const service = new UiBuildService({
       database: host.host.store.database,
       dataDirectory: directory,
       files: host.host.files,
       pages: { prepare } as never,
+      ownerTools: { callTool },
       appAddresses: false,
     });
     const publishFolder = (path: string) =>
@@ -652,13 +737,123 @@ it("refuses screens on a Home with no separate address for pages, and takes the 
         "This Home has no separate address for pages, so a phone interface here can't have screens.",
       );
       expect(prepare).not.toHaveBeenCalled();
+      expect(callTool).not.toHaveBeenCalled();
       await expect(publishFolder("ui/plain")).resolves.toMatchObject({
         build: { platform: "mobile" },
       });
+      expect(callTool).toHaveBeenCalledOnce();
     } finally {
       await service.close();
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+it("refuses a layout whose sidebar tool does not answer in as long as the phone waits", async () => {
+  await withHome(async (host, home) => {
+    const plugin = await installPagePlugin(host, home);
+    await writeLayout(home, "ui/phone", sampleLayout(plugin));
+    const { ownerId } = await host.host.store.database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-ui-slow-sidebar-"));
+    // A tool that never answers, whatever its signal says.
+    const signals: AbortSignal[] = [];
+    const callTool = vi.fn((_owner: unknown, _input: unknown, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<never>(() => undefined);
+    });
+    const service = new UiBuildService({
+      database: host.host.store.database,
+      dataDirectory: directory,
+      files: host.host.files,
+      pages: { prepare: vi.fn() } as never,
+      ownerTools: { callTool },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const publishing = service.command(
+        { kind: "person", userId: ownerId } as never,
+        { type: "ui.publish", platform: "mobile", path: "ui/phone", idempotencyKey: randomUUID() },
+        null,
+      );
+      const outcome = publishing.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(15_000);
+      const error = await outcome;
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
+        `The sidebar tool sidebar of ${plugin} did not answer within 15 s, which is as long as the phone waits for it. Make it answer sooner.\nThe sidebar's tree is described in references/phone.md of opensteer:interface.`,
+      );
+      // Waiting no longer, the Home ends the call.
+      expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+      expect(unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile.builds).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await service.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+it("keeps a layout of the first version listed, and neither serves nor activates it", async () => {
+  await withHome(async (host, home) => {
+    const database = host.host.store.database;
+    // A layout of sections, active, as a Home that read the first version kept it.
+    const buildId = `uib_${randomUUID()}`;
+    await database
+      .insertInto("uiBuilds")
+      .values({
+        buildId,
+        platform: "mobile",
+        active: true,
+        createdAt: new Date(),
+        hostApiVersion: minimumHostApiVersion,
+        epoch: 1,
+        sourceRevision: null,
+        files: sql`'[]'::jsonb` as never,
+        sizeBytes: 1,
+        author: sql`${JSON.stringify({ kind: "person" })}::jsonb` as never,
+        layout: sql`${JSON.stringify({
+          version: 1,
+          sidebar: [{ id: "t", title: "T", rows: { plugin: "app_x", tool: "list" } }],
+        })}::jsonb` as never,
+        screens: sql`${JSON.stringify({ sizeBytes: 1, bundle: { files: {} } })}::jsonb` as never,
+      })
+      .execute();
+    const mobile = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
+    const listed = await mobile();
+    expect(listed.builds).toMatchObject([{ buildId, compatible: false, fileCount: 2 }]);
+    expect(listed.active).toMatchObject({ buildId, compatible: false });
+    // The phone gets no layout and no screens: it draws the standard interface and says why.
+    expect(listed).not.toHaveProperty("layout");
+    expect(listed).not.toHaveProperty("screens");
+    expect(
+      await unchecked(host, "plugins.page.view", {
+        pluginId: phoneScreensAppId(buildId),
+        theme: "dark",
+      }),
+    ).toMatchObject({ ok: false, error: { code: "not_found" } });
+    // The standard interface, and the old layout can't be made active again.
+    expect(await activate(host, null, "mobile")).toBeNull();
+    await expect(activate(host, buildId, "mobile")).rejects.toThrow(
+      "That layout has a version this Home does not read (it reads 2). Write it again and publish it.",
+    );
+    expect((await mobile()).active).toBeNull();
+    // A new layout replaces it as any build does.
+    const plugin = await installPagePlugin(host, home);
+    answerSidebar(host);
+    await writeLayout(home, "ui/phone", sampleLayout(plugin));
+    const published = await publishLayout(host, "ui/phone");
+    expect((await mobile()).builds.map((build) => build.buildId)).toEqual([
+      published.buildId,
+      buildId,
+    ]);
+    expect(await phoneLayout(host)).toEqual(sampleLayout(plugin));
   });
 });
 
@@ -774,6 +969,7 @@ it("puts the stock interface back on web and the phone when the connection behin
     };
     const state = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms;
     const plugin = await installPagePlugin(host, home);
+    answerSidebar(host);
 
     // The person's own interface, kept but not active.
     await writeStamp(join(home, "mine"));
@@ -786,7 +982,7 @@ it("puts the stock interface back on web and the phone when the connection behin
       await writeStamp(join(home, "theirs"));
       await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
       await command(agent, { type: "ui.publish", platform: "web", path: "theirs" });
-      await writeLayout(home, "ui/phone", screenLayout(plugin), screenFiles);
+      await writeLayout(home, "ui/phone", sampleLayout(plugin), screenFiles);
       await command(agent, { type: "ui.publish", platform: "mobile", path: "ui/phone" });
     } finally {
       await agent.close();
@@ -795,7 +991,7 @@ it("puts the stock interface back on web and the phone when the connection behin
     const theirs = published.web.active!;
     expect(theirs).toMatchObject({ author: { kind: "connection" } });
     expect(await (await page(host)).text()).toContain("Theirs");
-    expect(published.mobile.layout).toEqual(screenLayout(plugin));
+    expect(published.mobile.layout).toEqual(sampleLayout(plugin));
     // The person has its screen open, listening for its plugin's data, when the connection
     // behind it is disconnected.
     const opened = await openScreen(host, published.mobile.active!.buildId);

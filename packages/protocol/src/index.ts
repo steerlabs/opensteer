@@ -25,6 +25,7 @@ export * from "./files.js";
 export * from "./host-api.js";
 export * from "./ui-builds.js";
 export * from "./phone-layout.js";
+export * from "./phone-tree.js";
 export * from "./host-routes.js";
 export * from "./command-arguments.js";
 export * from "./local-bootstrap.js";

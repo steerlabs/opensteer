@@ -38,12 +38,7 @@ import {
 } from "@opensteer/protocol";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
 import { prepareAppHtml } from "@opensteer/shared/appFrame";
-import {
-  mockElsewherePage,
-  mockElsewherePlugin,
-  mockElsewherePluginId,
-  mockElsewhereRows,
-} from "./mock-phone-layout.js";
+import { MockElsewhere, mockElsewherePlugin, mockElsewherePluginId } from "./mock-phone-layout.js";
 import { z } from "zod";
 import { HostClientRequestError } from "../host/client.js";
 import {
@@ -954,6 +949,10 @@ export class MockPlugins {
   readonly #accountLinked: (target: PluginRequirementTarget) => void;
   readonly #onPluginRemoved: ((pluginId: string) => void) | undefined;
   readonly #suggestions: ReturnType<typeof mockSuggestions> | undefined;
+  /** "Threads from elsewhere": its tools, page and screen, listed only with `elsewhere`. */
+  readonly elsewhere = new MockElsewhere(() =>
+    this.#changed({ dataPluginIds: [mockElsewherePluginId] }),
+  );
   #started: Promise<void> | undefined;
   #nextId = 0;
   #shareAccessCount = 0;
@@ -1033,7 +1032,7 @@ export class MockPlugins {
     readonly onPluginRemoved?: (pluginId: string) => void;
     readonly scenario?: MockPluginScenario;
     readonly suggestions?: MockHostClientOptions["suggestions"];
-    /** Adds the plugin a mock phone layout reads ("Threads from elsewhere"). */
+    /** Adds the plugin whose tool is a mock phone layout's sidebar ("Threads from elsewhere"). */
     readonly elsewhere?: boolean;
   }) {
     this.#changed = options.changed;
@@ -1233,7 +1232,7 @@ export class MockPlugins {
   /** The page `plugins.page.view` opened for `pluginId`, as a `data:` URL. */
   pageUrl(pluginId: string, theme: "light" | "dark", path?: string): string {
     const plugin = this.#plugin(pluginId);
-    if (plugin.id === mockElsewherePluginId) return mockElsewherePage(path, theme);
+    if (plugin.id === mockElsewherePluginId) return this.elsewhere.page(path, theme);
     if (plugin.sandbox === false) {
       const active = this.versions(plugin).find((entry) => entry.active);
       return this.programmableApps.viewUrl(
@@ -1744,16 +1743,18 @@ export class MockPlugins {
           pluginId === mockSuggestionsPluginId
             ? this.#suggestions
             : pluginId === mockElsewherePluginId
-              ? (name: string) =>
-                  rpcSuccess({
-                    version: 1,
-                    result:
-                      name === "listThreads"
-                        ? { status: "completed", value: z.json().parse(mockElsewhereRows()) }
-                        : { status: "completed", value: {} },
-                  })
+              ? (name: string, args: unknown) => {
+                  try {
+                    const value = this.elsewhere.run(name, args);
+                    return rpcSuccess({ version: 1, result: { status: "completed", value } });
+                  } catch (error) {
+                    if (error instanceof z.ZodError)
+                      throw refusal("bad_request", "Invalid thread arguments.");
+                    throw error;
+                  }
+                }
               : undefined;
-        // As the Home: a section's read of an Off plugin says so.
+        // As the Home: the sidebar's read of an Off plugin says so.
         if (readOnly && plugin?.access === "off")
           return rpcSuccess({
             version: 1,

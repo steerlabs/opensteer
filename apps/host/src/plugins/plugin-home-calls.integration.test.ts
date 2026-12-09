@@ -70,6 +70,10 @@ const signal = mutation({ input: object({ count: number() }) }, async (ctx, { co
   return count;
 });
 const count = query({ input: object({}) }, async () => 7);
+// A phone layout's sidebar: the standard one, as a tree.
+const sidebar = query({ input: object({}) }, async () => ({
+  tree: [{ type: "Tabs" }, { type: "NeedsYou" }, { type: "Tasks" }, { type: "Done" }],
+}));
 const own = mutation({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("count", {})));
 // Waits until the Home stops answering this invocation, or its own connection is gone, then
 // tries one more call.
@@ -170,7 +174,7 @@ const start = mutation({ input: object({ title: string(), workflow: string() }) 
 const cascade = workflow({ input: object({ title: string() }) }, async (ctx, { title }) =>
   ctx.step.runMutation("start", start, { title: title + " child", workflow: "ownFlow" }));
 export default defineApp({}, {
-  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownFailure, broken, ownWrite, nestedWrite, ownWriteFromWrite, parallelReads, recurse }),
+  tools: router({ home, tools, signal, count, sidebar, own, linger, start, asking, nap, slow, ownRead, ownFailure, broken, ownWrite, nestedWrite, ownWriteFromWrite, parallelReads, recurse }),
   workflows: { flow, stepFlow, ownFlow, cascade },
   schedules: {
     asked: userInterval({ hours: 1 }, asking, { key: "scheduled-ask" }),
@@ -650,8 +654,8 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
           layout:
             platform === "mobile"
               ? (sql`${JSON.stringify({
-                  version: 1,
-                  sidebar: [{ id: "t", title: "T", rows: { plugin: "app_x", tool: "list" } }],
+                  version: 2,
+                  sidebar: { plugin: "app_x", tool: "sidebar" },
                 })}::jsonb` as never)
               : null,
         })
@@ -718,10 +722,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     await mkdir(join(host.agentHome.path, layout), { recursive: true });
     await writeFile(
       join(host.agentHome.path, layout, "layout.json"),
-      JSON.stringify({
-        version: 1,
-        sidebar: [{ id: "mine", title: name, rows: { plugin: pluginId, tool: "list" } }],
-      }),
+      JSON.stringify({ version: 2, sidebar: { plugin: pluginId, tool: "sidebar" } }),
     );
     const published = await dispatch({
       type: "ui.publish",

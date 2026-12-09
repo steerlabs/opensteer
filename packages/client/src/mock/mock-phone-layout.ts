@@ -2,32 +2,35 @@ import { prepareAppHtml, type AppTheme } from "@opensteer/shared/appFrame";
 import {
   phoneScreensAppId,
   type PhoneLayout,
-  type PhoneLayoutRows,
   type UiBuild,
   type UiPlatformState,
 } from "@opensteer/protocol";
+import { z } from "zod";
 import type { MockPlugin } from "./mock-plugins.js";
 
 /**
- * The phone interface a mock Home can hold (`MockHostClientOptions.phoneLayout`): one sidebar
- * section, "Threads from elsewhere", whose rows come from a plugin's read tool (`listThreads`)
- * and open the interface's own `/thread` screen, which reads the thread (`readThread`).
+ * The phone interface a mock Home can hold (`MockHostClientOptions.phoneLayout`): a sidebar whose
+ * tree comes from the "Threads from elsewhere" plugin's read tool (`sidebar`). The tree puts that
+ * plugin's threads in a section above the phone's own Tasks, each row opening the interface's own
+ * `/thread` screen and carrying a menu, and the section's head starts a thread through a form.
  */
 export const mockElsewherePluginId = "plg_elsewhere";
 
 export const mockPhoneLayout: PhoneLayout = {
-  version: 1,
-  sidebar: [
-    {
-      id: "elsewhere",
-      title: "Threads from elsewhere",
-      rows: { plugin: mockElsewherePluginId, tool: "listThreads" },
-      open: { screen: "/thread" },
-    },
-  ],
+  version: 2,
+  sidebar: { plugin: mockElsewherePluginId, tool: "sidebar" },
 };
 
-const threads = [
+interface Thread {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly status: "needs-you" | "working" | "done";
+  readonly badge?: string;
+  readonly minutes: number;
+}
+
+const threads: readonly Thread[] = [
   {
     id: "launch",
     title: "Launch checklist",
@@ -44,7 +47,7 @@ const threads = [
     minutes: 18,
   },
   { id: "offsite", title: "Offsite venues", subtitle: "Notes", status: "done", minutes: 160 },
-] as const;
+];
 
 export function mockElsewherePlugin(): MockPlugin {
   return {
@@ -57,12 +60,9 @@ export function mockElsewherePlugin(): MockPlugin {
     requirements: [],
     links: [],
     tools: [
-      {
-        name: "listThreads",
-        description: "Threads from other apps, newest first.",
-        readOnly: true,
-      },
+      { name: "sidebar", description: "The phone sidebar's tree.", readOnly: true },
       { name: "readThread", description: "One thread's messages.", readOnly: true },
+      { name: "startThread", description: "Start a thread.", readOnly: false },
       { name: "archiveThread", description: "Archive a thread.", readOnly: false },
     ],
     skills: [],
@@ -73,47 +73,171 @@ export function mockElsewherePlugin(): MockPlugin {
   };
 }
 
-/** `listThreads`: rows as a phone layout's section reads them. */
-export function mockElsewhereRows(now = Date.now()): PhoneLayoutRows {
+/** `sidebar`'s value for these threads: the standard sidebar with the threads' section above Tasks. */
+export function mockElsewhereTree(
+  now = Date.now(),
+  shown: readonly Thread[] = threads,
+): { readonly tree: z.core.util.JSONType } {
+  const rows = shown.map((thread) => ({
+    type: "Row",
+    title: thread.title,
+    subtitle: thread.subtitle,
+    status: thread.status,
+    ...(thread.badge ? { badge: thread.badge } : {}),
+    time: new Date(now - thread.minutes * 60_000).toISOString(),
+    icon: "bubble.left",
+    onPress: { screen: `/thread?row=${thread.id}` },
+    menu: [
+      {
+        title: "Open in Threads",
+        icon: "doc.text",
+        onPress: { page: { path: `/threads/${thread.id}` } },
+      },
+      {
+        title: "Archive",
+        icon: "archivebox",
+        destructive: true,
+        onPress: { tool: "archiveThread", input: { thread: thread.id } },
+      },
+    ],
+  }));
   return {
-    rows: threads.map(({ minutes, ...thread }) => ({
-      ...thread,
-      time: new Date(now - minutes * 60_000).toISOString(),
-      open: { page: { path: `/threads/${thread.id}` } },
-    })),
+    tree: [
+      { type: "Tabs" },
+      { type: "NeedsYou" },
+      {
+        type: "Section",
+        title: "Threads from elsewhere",
+        action: {
+          icon: "plus",
+          label: "Start a thread",
+          onPress: {
+            tool: "startThread",
+            form: {
+              title: "Start a thread",
+              submit: "Start",
+              fields: [
+                { name: "title", label: "Title", placeholder: "What is it about?" },
+                { name: "note", label: "Note", multiline: true },
+              ],
+            },
+          },
+        },
+        children: [
+          rows.length > 0
+            ? rows
+            : { type: "Text", role: "caption", style: { color: "muted" }, children: "No threads" },
+          {
+            type: "View",
+            style: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12 },
+            children: [
+              { type: "Icon", name: "arrow.clockwise", size: 12, color: "muted" },
+              {
+                type: "Text",
+                role: "caption",
+                style: { color: "muted" },
+                children: [shown.length, " from Slack, Email and Notes"],
+              },
+            ],
+          },
+        ],
+      },
+      { type: "Tasks" },
+      { type: "Done" },
+    ],
   };
 }
 
 /**
- * The interface's screen at `path`: `/thread?row=<id>` draws the thread a row opened, as a screen
- * calling `readThread` would; any other path is the interface's own start.
+ * The plugin as a mock Home runs it: its tools (`sidebar` reads the tree, `startThread` adds a
+ * thread, `archiveThread` takes one out, each write followed by the plugin's change notice), and
+ * its page and the interface's screen, which show the same threads.
  */
-export function mockElsewhereScreen(path: string | undefined, theme: AppTheme): string {
-  const url = new URL(path ?? "/", "https://screen.invalid");
-  const thread = threads.find((entry) => entry.id === url.searchParams.get("row"));
-  const body =
-    url.pathname === "/thread" && thread
-      ? `<h1>${thread.title}</h1><p>${thread.subtitle}</p><p>Read with readThread on this screen.</p>`
-      : `<h1>Threads from elsewhere</h1><p>Pick a thread in the sidebar.</p>`;
+export class MockElsewhere {
+  #threads: Thread[] = [...threads];
+  #started = 0;
+  readonly #changed: () => void;
+
+  constructor(changed: () => void) {
+    this.#changed = changed;
+  }
+
+  /** The tool's value; throws a `ZodError` on input the tool does not take. */
+  run(tool: string, input: unknown): z.core.util.JSONType {
+    switch (tool) {
+      case "sidebar":
+        return mockElsewhereTree(Date.now(), this.#threads);
+      case "startThread": {
+        const { title, note } = z
+          .object({ title: z.string().trim().min(1).max(200), note: z.string().optional() })
+          .parse(input);
+        this.#started += 1;
+        const id = `started-${this.#started}`;
+        this.#threads = [
+          {
+            id,
+            title,
+            subtitle: note?.trim() || "Started on the phone",
+            status: "working",
+            minutes: 0,
+          },
+          ...this.#threads,
+        ];
+        this.#changed();
+        return { thread: id };
+      }
+      case "archiveThread": {
+        const { thread } = z.object({ thread: z.string() }).parse(input);
+        this.#threads = this.#threads.filter(({ id }) => id !== thread);
+        this.#changed();
+        return { archived: thread };
+      }
+      default:
+        return {};
+    }
+  }
+
+  /**
+   * The interface's screen at `path`: `/thread?row=<id>` draws the thread a row opened, as a
+   * screen calling `readThread` would; any other path is the interface's own start.
+   */
+  screen(path: string | undefined, theme: AppTheme): string {
+    const url = new URL(path ?? "/", "https://screen.invalid");
+    const thread = this.#threads.find((entry) => entry.id === url.searchParams.get("row"));
+    return page(
+      "Thread",
+      url.pathname === "/thread" && thread
+        ? `<h1>${escape(thread.title)}</h1><p>${escape(thread.subtitle)}</p><p>Read with readThread on this screen.</p>`
+        : `<h1>Threads from elsewhere</h1><p>Pick a thread in the sidebar.</p>`,
+      theme,
+    );
+  }
+
+  /** The plugin's page at `path`: the thread it names, or the list at its root. */
+  page(path: string | undefined, theme: AppTheme): string {
+    const id = /^\/threads\/([a-z0-9-]+)/u.exec(path ?? "/")?.[1];
+    const thread = this.#threads.find((entry) => entry.id === id);
+    return page(
+      "Threads from elsewhere",
+      thread
+        ? `<h1>${escape(thread.title)}</h1><p>${escape(thread.subtitle)}</p><p data-path>${escape(path ?? "")}</p>`
+        : `<h1>Threads from elsewhere</h1><ul>${this.#threads.map((entry) => `<li>${escape(entry.title)}</li>`).join("")}</ul>`,
+      theme,
+    );
+  }
+}
+
+function page(title: string, body: string, theme: AppTheme): string {
   const document = prepareAppHtml(
-    `<!doctype html><html style="font:16px system-ui;padding:24px"><head><title>Thread</title></head><body>${body}</body></html>`,
+    `<!doctype html><html style="font:16px system-ui;padding:24px"><head><title>${title}</title></head><body>${body}</body></html>`,
     theme,
   );
   return `data:text/html,${encodeURIComponent(document)}`;
 }
 
-/** The plugin's page at `path`: the thread it names, or the list at its root. */
-export function mockElsewherePage(path: string | undefined, theme: AppTheme): string {
-  const id = /^\/threads\/([a-z]+)/u.exec(path ?? "/")?.[1];
-  const thread = threads.find((entry) => entry.id === id);
-  const body = thread
-    ? `<h1>${thread.title}</h1><p>${thread.subtitle}</p><p data-path>${path}</p>`
-    : `<h1>Threads from elsewhere</h1><ul>${threads.map((entry) => `<li>${entry.title}</li>`).join("")}</ul>`;
-  const document = prepareAppHtml(
-    `<!doctype html><html style="font:16px system-ui;padding:24px"><head><title>Threads from elsewhere</title></head><body>${body}</body></html>`,
-    theme,
-  );
-  return `data:text/html,${encodeURIComponent(document)}`;
+/** Text a person typed (a started thread's title), as HTML. */
+function escape(text: string): string {
+  return text.replace(/[&<>"]/gu, (character) => `&#${character.charCodeAt(0)};`);
 }
 
 /** The mock Home's phone interface: what `ui.get` says for mobile, and `ui.activate`. */
@@ -124,15 +248,20 @@ export class MockPhoneInterface {
 
   constructor(changed: () => void, layout?: PhoneLayout) {
     this.#changed = changed;
-    if (layout) this.publish(layout, "2026-11-20T09:00:00.000Z");
+    if (layout) this.publish(layout, { createdAt: "2026-11-20T09:00:00.000Z" });
   }
 
   /**
-   * A layout published and made active, as `ui.publish { platform: "mobile" }` does, with screens
-   * when one of its sections opens one.
+   * A layout published and made active, as `ui.publish { platform: "mobile" }` does: by default
+   * with its folder's screens beside it (every path draws the mock's one screen), or without.
    */
-  publish(layout: PhoneLayout, createdAt = new Date().toISOString()): UiBuild {
-    const screens = layout.sidebar.some(({ open }) => open);
+  publish(
+    layout: PhoneLayout,
+    {
+      screens = true,
+      createdAt = new Date().toISOString(),
+    }: { screens?: boolean; createdAt?: string } = {},
+  ): UiBuild {
     const build: UiBuild = {
       buildId: `uib_${crypto.randomUUID()}`,
       platform: "mobile",

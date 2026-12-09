@@ -61,8 +61,9 @@ export interface MobileConfiguration {
   /** The mock Account's Cloud Computer, as the web's `?mock-cloud=`; none by default. */
   readonly mockCloud: MockCloudComputerScene | null;
   /**
-   * The Homes' phone interface: `elsewhere` is the sample one, a "Threads from elsewhere"
-   * section opening its own thread screen; null for the standard interface.
+   * The Homes' phone interface: `elsewhere` is the sample one, a sidebar drawn from a "Threads
+   * from elsewhere" plugin's tree, its rows opening the interface's own thread screen and its
+   * menus and form calling the plugin's tools; null for the standard interface.
    */
   readonly mockPhoneLayout: "elsewhere" | null;
   /**
