@@ -208,7 +208,18 @@ class SessionConnectionController implements ConnectionController {
     };
   };
   setPresentation = (presentation: ConnectionPresentation): void => {
-    this.#publish(presentation);
+    const issue =
+      this.#state.issue?.code === "connection"
+        ? {
+            ...this.#state.issue,
+            ...(presentation.name ? { name: presentation.name } : {}),
+            ...(presentation.route ? { route: presentation.route } : {}),
+            ...(presentation.asleep !== undefined ? { asleep: presentation.asleep } : {}),
+            ...(presentation.signedOut !== undefined ? { signedOut: presentation.signedOut } : {}),
+            target: presentation.target,
+          }
+        : this.#state.issue;
+    this.#publish({ ...presentation, ...(issue !== this.#state.issue ? { issue } : {}) });
   };
   start = (): void => {
     if (this.#disposed || this.#desired) return;
@@ -434,7 +445,7 @@ class SessionConnectionController implements ConnectionController {
             : "reconnecting",
       ...(this.#state.name ? { name: this.#state.name } : {}),
       ...(this.#state.route ? { route: this.#state.route } : {}),
-      ...(this.#state.asleep ? { asleep: true } : {}),
+      ...(this.#state.asleep !== undefined ? { asleep: this.#state.asleep } : {}),
       ...(this.#state.signedOut ? { signedOut: true } : {}),
       target: this.#state.target,
     };

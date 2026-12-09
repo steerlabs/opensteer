@@ -19,6 +19,7 @@ import { AsleepStepLine, GateAsleepLine } from "../asleep-moment.js";
 import { ConnectionGateView } from "../connection-shell.js";
 import { DevicesSection } from "./devices-page.js";
 import { HomeFacts } from "./home-facts.js";
+import { createBrowserHostClient } from "../../host/browser-host-client.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -449,14 +450,10 @@ describe("the asleep moment on the gate", () => {
     return container;
   };
 
-  it("says the Mac Home is asleep with the offer under it, and nothing for a network outage, this computer, or offline", async () => {
+  it("says the Mac Home is asleep with the offer under it, and nothing when known not asleep, for this computer, or offline", async () => {
     const gate = await mountPlain(
       <ConnectionGateView
-        connection={connection({
-          ...unreachable,
-          asleep: true,
-          issue: { asleep: true, code: "connection", reason: "unreachable" },
-        })}
+        connection={connection(unreachable)}
         scope="app"
         unreachableAside={line("mac")}
       />,
@@ -469,7 +466,11 @@ describe("the asleep moment on the gate", () => {
     localStorage.clear();
     const outage = await mountPlain(
       <ConnectionGateView
-        connection={connection(unreachable)}
+        connection={connection({
+          ...unreachable,
+          asleep: false,
+          issue: { asleep: false, code: "connection", reason: "unreachable" },
+        })}
         scope="app"
         unreachableAside={line("mac")}
       />,
@@ -513,6 +514,44 @@ describe("the asleep moment on the gate", () => {
       act(() => root?.unmount());
     }
     expect(localStorage.getItem(cloudSuggestionStorageKey)).toBeNull();
+  });
+
+  it("keeps 'is asleep' and the Cloud Computer offer with the real browser client's omitted asleep flag", async () => {
+    vi.useFakeTimers();
+    const browserClient = createBrowserHostClient({
+      baseUrl: "https://studio.opensteer.test",
+      capabilities: null,
+      fetch: (async () => {
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch,
+      presentation: { name: "Studio Mac", route: "connect", target: "computer" },
+      webSocketFactory: () => {
+        throw new TypeError("Failed to connect");
+      },
+    });
+    try {
+      browserClient.connection.start();
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(browserClient.connection.getSnapshot().asleep).toBeUndefined();
+      expect(browserClient.connection.getSnapshot().issue).toMatchObject({
+        code: "connection",
+        reason: "unreachable",
+      });
+      const gate = await mountPlain(
+        <ConnectionGateView
+          connection={browserClient.connection}
+          scope="app"
+          unreachableAside={line("mac")}
+        />,
+      );
+      expect(gate.textContent).toContain("Studio Mac is asleep");
+      expect(gate.textContent).toContain("Opensteer continues when it wakes.");
+      expect(gate.textContent).toContain("Keep agents working while your Mac sleeps");
+      expect(gate.textContent).not.toContain("Try again");
+    } finally {
+      browserClient.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("goes with Not now and waits 14 days before another moment may show it", async () => {

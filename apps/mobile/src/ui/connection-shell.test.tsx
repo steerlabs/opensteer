@@ -84,6 +84,7 @@ it("says only a connection's own trying in a bar, with Retry only where asking a
   });
   expect(
     barConnectionStatus({
+      asleep: false,
       code: "connection",
       name: "Mac mini",
       reason: "unreachable",
@@ -137,8 +138,11 @@ it("leaves the connection's own trying to a focused bar that says it, and still 
     notice: { label: "Mac mini is asleep" },
   });
 
-  // A network outage without an asleep lease says Can't reach, not asleep.
-  const outage = connectionWith({ code: "connection", reason: "unreachable" }, "recovering");
+  // A network outage with asleep: false says Can't reach, not asleep.
+  const outage = connectionWith(
+    { asleep: false, code: "connection", reason: "unreachable" },
+    "recovering",
+  );
   harness.session = { connection: outage };
   act(() => root.render(<ConnectionPill />));
   expect(harness.pill.at(-1)).toMatchObject({

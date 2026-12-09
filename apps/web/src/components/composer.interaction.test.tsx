@@ -79,11 +79,10 @@ describe("composer connection transitions", () => {
     const stop = vi.fn(async () => undefined);
     const session = controlledClientSession();
     session.change({
-      asleep: true,
       name: "Studio Mac",
       phase: "recovering",
       showInterruption: true,
-      issue: { asleep: true, code: "connection", reason: "unreachable" },
+      issue: { code: "connection", reason: "unreachable" },
     });
     act(() =>
       root.render(

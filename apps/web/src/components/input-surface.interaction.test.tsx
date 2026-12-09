@@ -340,11 +340,10 @@ describe("request surface connectivity", () => {
     const client = shell.hostClient as unknown as HostClient;
     const control = controlledClientSession();
     control.change({
-      asleep: true,
       name: "Studio Mac",
       phase: "recovering",
       showInterruption: true,
-      issue: { asleep: true, code: "connection", reason: "unreachable" },
+      issue: { code: "connection", reason: "unreachable" },
     });
     const connection = vi
       .spyOn(client.connection, "getSnapshot")

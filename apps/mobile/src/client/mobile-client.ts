@@ -322,6 +322,16 @@ export class MobileClient {
     { readonly attemptId: string; readonly client: HostClient | null }
   >();
   #directoryGeneration = 0;
+  /** Incremented after each completed Account directory sync. */
+  #directoryReadRevision = 0;
+  /**
+   * Once a connection has come up, a stale `mainComputerAsleep` saved from an
+   * earlier directory read must not be re-applied until a newer read completes.
+   */
+  #asleepClearedAtDirectoryRevision: {
+    readonly deploymentId: DeploymentId;
+    readonly revision: number;
+  } | null = null;
   #directoryState: MobileDirectoryState = idleDirectoryState();
   #attachedDeploymentId: DeploymentId | null = null;
   /** The fence generation the open attachment was made against. */
@@ -1554,7 +1564,7 @@ export class MobileClient {
         name: this.#state.rows.find((row) => row.deploymentId === id)?.name ?? null,
         target: "computer",
         route: selected?.source.kind === "manual" ? "private-network" : "connect",
-        asleep: selected?.mainComputerAsleep === true,
+        asleep: this.#effectiveAsleep(id, selected),
         signedOut: selected?.mainComputerSignedOut === true,
       },
       driver: {
@@ -1595,7 +1605,14 @@ export class MobileClient {
     this.#connection = connection;
     let accessLost = false;
     connection.subscribe(() => {
-      const lost = connection.getSnapshot().issue?.code === "access-lost";
+      const snapshot = connection.getSnapshot();
+      if (snapshot.phase === "ready") {
+        this.#asleepClearedAtDirectoryRevision = {
+          deploymentId: id,
+          revision: this.#directoryReadRevision,
+        };
+      }
+      const lost = snapshot.issue?.code === "access-lost";
       const newlyLost = lost && !accessLost;
       accessLost = lost;
       if (newlyLost && this.#isCurrentSelection(id, selectionAttempt)) {
@@ -2835,9 +2852,9 @@ export class MobileClient {
         : (catalog.deployments.find(
             ({ authority }) => authority.document.deploymentId === attachedId,
           ) ?? null);
-    if (this.#connection && connection) {
+    if (this.#connection && connection && attachedId !== null) {
       const current = this.#connection.getSnapshot();
-      const asleep = connection.mainComputerAsleep === true;
+      const asleep = this.#effectiveAsleep(attachedId, connection);
       const signedOut = connection.mainComputerSignedOut === true;
       if (current.signedOut !== signedOut || current.asleep !== asleep) {
         this.#connection.setPresentation({
@@ -2869,6 +2886,17 @@ export class MobileClient {
       savedViewFailure: this.#savedViewCache.getFailure(),
     };
     for (const listener of this.#listeners) listener();
+  }
+
+  #effectiveAsleep(id: DeploymentId, connection: DeploymentConnection | undefined): boolean {
+    if (connection?.mainComputerAsleep !== true) return false;
+    if (
+      this.#asleepClearedAtDirectoryRevision?.deploymentId === id &&
+      this.#asleepClearedAtDirectoryRevision.revision === this.#directoryReadRevision
+    ) {
+      return false;
+    }
+    return true;
   }
 
   async #syncDirectory(): Promise<void> {
@@ -2903,6 +2931,7 @@ export class MobileClient {
       await this.#removeEntriesNotOwned();
       if (this.#disposed || generation !== this.#directoryGeneration) return;
       this.#directoryIds = result.syncedDeploymentIds;
+      this.#directoryReadRevision += 1;
       this.#directoryState = {
         detail: null,
         status: "ready",

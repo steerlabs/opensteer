@@ -52,8 +52,8 @@ export function headerActions(props: {
   readonly left?: HeaderActionSpec;
   readonly right?: HeaderActionSpec;
 }): NativeStackNavigationOptions {
-  const left = props.left === undefined ? null : <HeaderAction {...props.left} side="left" />;
-  const right = props.right === undefined ? null : <HeaderAction {...props.right} side="right" />;
+  const left = props.left === undefined ? null : <HeaderAction {...props.left} />;
+  const right = props.right === undefined ? null : <HeaderAction {...props.right} />;
   return {
     ...(left === null
       ? {}
@@ -213,7 +213,7 @@ function MenuHeaderButton(
   );
 }
 
-function HeaderAction(props: HeaderActionSpec & { readonly side: "left" | "right" }): ReactNode {
+function HeaderAction(props: HeaderActionSpec): ReactNode {
   return (
     <Pressable
       accessibilityHint={props.accessibilityHint}
@@ -222,10 +222,7 @@ function HeaderAction(props: HeaderActionSpec & { readonly side: "left" | "right
       disabled={props.disabled}
       hitSlop={space[8]}
       onPress={props.onPress}
-      style={[
-        styles.headerAction,
-        props.side === "left" && Platform.OS === "android" ? styles.androidLeftAction : null,
-      ]}
+      style={styles.headerAction}
     >
       {/* The native header is a fixed height and its side slots a fixed width,
           so its labels are the one place text stops growing before the control
@@ -243,7 +240,6 @@ function HeaderAction(props: HeaderActionSpec & { readonly side: "left" | "right
 }
 
 const styles = StyleSheet.create({
-  androidLeftAction: { marginRight: space[16] },
   headerAction: { justifyContent: "center", minHeight: touchTarget },
   // Material's own icon button: a 48-point target around a 24-point glyph.
   menu: {

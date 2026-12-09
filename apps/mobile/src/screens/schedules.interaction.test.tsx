@@ -798,12 +798,8 @@ describe("One schedule", () => {
     expect(screen.querySelector('[aria-label="Offline"]')).toBeNull();
     expect(button(screen, "Run now").disabled).toBe(false);
     press(button(screen, "Run now"));
-    // Disconnected without an asleep lease says the phone can't reach it, not that it is asleep.
-    await shown(
-      screen,
-      "Not started. Can't reach your computer.",
-      "the unsent run was never answered",
-    );
+    // The one sentence for a main computer that is away answers the tap.
+    await shown(screen, "Your computer is asleep", "the unsent run was never answered");
     expect(f.dispatch).not.toHaveBeenCalled();
     expect(screen.textContent).toContain("Active");
   });

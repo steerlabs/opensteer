@@ -122,13 +122,14 @@ it("respects presenter retry authority on the mobile route gate and connection s
     expect(host.querySelectorAll("button").length).toBe(0);
     expect(shellAction({ code: "connection", reason: "offline" }, session)).toBeNull();
 
-    // Network outage (not known asleep): says Can't reach with Try again, and omits the asleep footer.
+    // Network outage (asleep: false): says Can't reach with Try again, and omits the asleep footer.
     const outageConn = fakeConnection(
       {
         ...baseState,
+        asleep: false,
         phase: "recovering",
         trying: false,
-        issue: { code: "connection", reason: "unreachable", route: "connect" },
+        issue: { asleep: false, code: "connection", reason: "unreachable", route: "connect" },
       },
       retry,
     );
@@ -141,7 +142,9 @@ it("respects presenter retry authority on the mobile route gate and connection s
     expect(host.textContent).not.toContain("asleep");
     expect(host.textContent).not.toContain("Asleep footer");
     expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Try again"]);
-    expect(shellAction({ code: "connection", reason: "unreachable" }, session)?.kind).toBe("retry");
+    expect(
+      shellAction({ asleep: false, code: "connection", reason: "unreachable" }, session)?.kind,
+    ).toBe("retry");
 
     // Asleep says so with nothing to press: Opensteer continues when it wakes. Update-server keeps Try again.
     const asleepConn = fakeConnection(

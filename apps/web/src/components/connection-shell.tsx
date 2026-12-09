@@ -475,7 +475,7 @@ function GateFor({
     state.issue?.code === "connection" &&
     state.issue.reason === "unreachable" &&
     (state.route ?? state.issue.route) !== "same-computer" &&
-    (state.asleep === true || state.issue.asleep === true) &&
+    (state.asleep ?? state.issue.asleep) !== false &&
     state.signedOut !== true &&
     state.issue.signedOut !== true;
   const aside = needsUpdate ? (
@@ -490,7 +490,7 @@ function GateFor({
       primary={primary ?? back}
       scope={options.scope}
       secondary={options.secondary ?? (primary === null ? null : back)}
-      stateKey={`${state.phase}:${state.issue?.code ?? ""}:${state.issue?.reason ?? ""}:${state.signedOut ? "signed-out" : state.asleep ? "asleep" : ""}`}
+      stateKey={`${state.phase}:${state.issue?.code ?? ""}:${state.issue?.reason ?? ""}:${state.signedOut ? "signed-out" : state.asleep === false ? "cant-reach" : state.asleep === true ? "asleep" : ""}`}
       title={said.title}
     />
   );

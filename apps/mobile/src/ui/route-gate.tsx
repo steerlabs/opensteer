@@ -69,7 +69,7 @@ export function ConnectionRouteGate(props: {
   const asleep =
     issue.code === "connection" &&
     issue.reason === "unreachable" &&
-    (issue.asleep === true || state.asleep === true) &&
+    (state.asleep ?? issue.asleep) !== false &&
     issue.signedOut !== true &&
     state.signedOut !== true;
   return (

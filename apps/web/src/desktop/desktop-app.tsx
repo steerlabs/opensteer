@@ -353,15 +353,29 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
   const selectedAsleep = selectedConnection?.mainComputerAsleep === true;
   const selectedSignedOut = selectedConnection?.mainComputerSignedOut === true;
+  const appliedAsleepRef = useRef<{
+    readonly client: NonNullable<typeof hostClient>;
+    readonly asleep: boolean;
+  } | null>(null);
   useEffect(() => {
-    if (!hostClient) return;
+    if (!hostClient) {
+      appliedAsleepRef.current = null;
+      return;
+    }
     const current = hostClient.connection.getSnapshot();
-    if (current.signedOut === selectedSignedOut && current.asleep === selectedAsleep) return;
+    // Once the connection has come up, do not re-apply the same stale asleep flag
+    // from an earlier directory snapshot; wait until the projection changes.
+    const previous = appliedAsleepRef.current;
+    const asleepChanged =
+      previous !== null && previous.client === hostClient && previous.asleep !== selectedAsleep;
+    const asleep = asleepChanged ? selectedAsleep : current.asleep;
+    appliedAsleepRef.current = { client: hostClient, asleep: selectedAsleep };
+    if (current.signedOut === selectedSignedOut && current.asleep === asleep) return;
     hostClient.connection.setPresentation({
       name: current.name,
       target: current.target,
       route: current.route,
-      asleep: selectedAsleep,
+      ...(asleep !== undefined ? { asleep } : {}),
       signedOut: selectedSignedOut,
     });
   }, [hostClient, selectedAsleep, selectedSignedOut]);

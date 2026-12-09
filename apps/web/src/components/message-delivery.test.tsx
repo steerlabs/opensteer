@@ -72,10 +72,9 @@ it("says a waiting message sends when the main computer wakes, by its name", () 
   const body = render(<Waiting connection={host.value} />);
   expect(body.textContent).toContain("Waiting to send");
   host.move({
-    asleep: true,
     phase: "recovering",
     showInterruption: true,
-    issue: { asleep: true, code: "connection", reason: "unreachable", route: "connect" },
+    issue: { code: "connection", reason: "unreachable", route: "connect" },
   });
   expect(body.textContent).toContain("Sends when Studio Mac wakes");
   expect(body.textContent).not.toContain("Waiting to send");

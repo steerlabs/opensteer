@@ -145,7 +145,7 @@ describe("first Home sign-in vs real sign-out", () => {
     roots.push(root);
     await act(async () => root.render(<DeploymentGate deploymentId={deploymentId} />));
     expect(container.textContent).toContain("Sign in to Office");
-    expect(container.textContent).toContain("Sign in to Opensteer to see your work.");
+    expect(container.textContent).toContain("Sign in to see your work.");
     expect(container.textContent).not.toContain("You were signed out.");
   });
 

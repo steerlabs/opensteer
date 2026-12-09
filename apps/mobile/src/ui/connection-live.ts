@@ -72,7 +72,13 @@ export function shellIssue(state: ClientConnectionState, connection: ClientConne
 }
 
 export function connectionIssueKey(issue: ClientIssue): string {
-  const away = issue.signedOut ? ":signed-out" : issue.asleep ? ":asleep" : "";
+  const away = issue.signedOut
+    ? ":signed-out"
+    : issue.asleep === false
+      ? ":cant-reach"
+      : issue.asleep === true
+        ? ":asleep"
+        : "";
   return `${issue.code}:${issue.reason ?? ""}${away}`;
 }
 
@@ -103,7 +109,7 @@ export function notSentIssue(client: HostClient, done: string): ClientIssue | nu
   if (canRespondToRequests(snapshot)) return null;
   const connection = client.connection?.getSnapshot();
   return notSent(done, {
-    asleep: connection?.asleep === true,
+    ...(connection?.asleep !== undefined ? { asleep: connection.asleep } : {}),
     name: snapshot.identityConfig?.deployment.name ?? null,
     network: snapshot.network,
     signedOut: connection?.signedOut === true,
@@ -126,7 +132,7 @@ export function notSent(
     code: "not-sent",
     done,
     reason: state?.network === "offline" ? "offline" : "unreachable",
-    ...(state?.asleep ? { asleep: true } : {}),
+    ...(state?.asleep !== undefined ? { asleep: state.asleep } : {}),
     ...(state?.signedOut ? { signedOut: true } : {}),
     ...(state?.name ? { name: state.name } : {}),
     ...(state ? { target: state.target } : {}),
