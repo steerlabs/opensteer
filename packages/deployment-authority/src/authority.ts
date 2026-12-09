@@ -83,8 +83,13 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  *    custom interfaces.
  */
 export const hostApiVersion = 79;
-// Moves with hostApiVersion: the realtime client.attach frame names exactly this Home's version
-// (personal-sync.ts), so a build of 78 could not attach to a Home of 79.
+/**
+ * The oldest app this Home still serves. An app states its own `hostApiVersion`, and a Home serves
+ * it from this number to its own: an app a release behind its Home keeps working, and an app
+ * ahead of its Home asks for the Home to be updated. So this stays put when the wire only gains
+ * something, and moves when a served app could no longer read or be read
+ * (`personal-wire.test.ts` says which).
+ */
 export const minimumHostApiVersion = 79;
 /**
  * The interface epoch: each interface build records the one of the source it was made from, and
@@ -96,16 +101,15 @@ export const minimumHostApiVersion = 79;
  */
 export const interfaceEpoch = 1;
 /**
- * A personal caller states its minimum here: a Host from before the window
- * compares it for equality, which admits exactly the Hosts this tree still
- * serves. Its current version goes in `hostApiCurrentHeader`.
+ * A personal caller states its own version in both: it is served by a Host at or past it whose
+ * minimum it meets. The pair remains because a Host reads a window.
  */
 export const hostApiVersionHeader = "x-opensteer-api-version";
 export const hostApiCurrentHeader = "x-opensteer-api-current";
 /** What every caller that can set headers sends to a Host. */
 export function apiVersionHeaders(personalVersion?: number): Readonly<Record<string, string>> {
   return {
-    [hostApiVersionHeader]: String(personalVersion ?? minimumHostApiVersion),
+    [hostApiVersionHeader]: String(personalVersion ?? hostApiVersion),
     [hostApiCurrentHeader]: String(personalVersion ?? hostApiVersion),
   };
 }
@@ -122,11 +126,21 @@ function statedVersion(stated: unknown): number | null {
   return Number.isSafeInteger(version) ? version : null;
 }
 
+/** The app versions a Host serves: from the oldest it still reads, to its own. */
+export interface ServedApiVersions {
+  readonly minimum: number;
+  readonly current: number;
+}
+const served: ServedApiVersions = { minimum: minimumHostApiVersion, current: hostApiVersion };
+
 /**
- * The personal API version a caller is served, or null when the two windows
- * do not overlap. A caller from before the window states one exact version.
+ * The personal API version a caller is served, or null when the Host does not serve it: the
+ * caller is older than the Host's minimum, or newer than the Host itself.
  */
-export function negotiatedHostApiVersion(headers: Headers): number | null {
+export function negotiatedHostApiVersion(
+  headers: Headers,
+  serves: ServedApiVersions = served,
+): number | null {
   const minimum = statedVersion(headers[hostApiVersionHeader]);
   if (minimum === null) return null;
   const current =
@@ -134,8 +148,8 @@ export function negotiatedHostApiVersion(headers: Headers): number | null {
       ? minimum
       : statedVersion(headers[hostApiCurrentHeader]);
   if (current === null || current < minimum) return null;
-  if (minimum > hostApiVersion || current < minimumHostApiVersion) return null;
-  return Math.min(current, hostApiVersion);
+  if (minimum > serves.current || current < serves.minimum) return null;
+  return Math.min(current, serves.current);
 }
 
 /**
@@ -320,13 +334,17 @@ const NegotiatedDescriptorSchema = z.object({
   currentApiVersion: z.number().int().positive().optional(),
 });
 
-export function hostApiCompatibility(descriptor: unknown): HostApiCompatibility {
+export function hostApiCompatibility(
+  descriptor: unknown,
+  own: number = hostApiVersion,
+): HostApiCompatibility {
   const parsed = NegotiatedDescriptorSchema.safeParse(descriptor);
   // A Host from before the window advertises one exact version.
   const minimum = parsed.success ? parsed.data.apiVersion : undefined;
   const current = parsed.success ? (parsed.data.currentApiVersion ?? minimum) : undefined;
-  if (current === undefined || current < minimumHostApiVersion) return "host-too-old";
-  if (minimum === undefined || minimum > hostApiVersion) return "client-too-old";
+  // A Host behind this app would be asked for things it does not have.
+  if (current === undefined || current < own) return "host-too-old";
+  if (minimum === undefined || minimum > own) return "client-too-old";
   return "compatible";
 }
 
@@ -401,7 +419,7 @@ export const apiCurrentQueryParameter = "opensteer_api_current";
 
 /** A browser cannot set WebSocket headers, so a socket states its versions in its URL. */
 export function setApiVersionQuery(url: URL): URL {
-  url.searchParams.set(apiVersionQueryParameter, String(minimumHostApiVersion));
+  url.searchParams.set(apiVersionQueryParameter, String(hostApiVersion));
   url.searchParams.set(apiCurrentQueryParameter, String(hostApiVersion));
   return url;
 }

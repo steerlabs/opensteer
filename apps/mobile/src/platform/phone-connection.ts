@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from "expo";
 import { Platform } from "react-native";
 import type { HostClient } from "@opensteer/client/host";
-import { minimumHostApiVersion } from "@opensteer/deployment-authority";
+import { hostApiVersion } from "@opensteer/deployment-authority";
 import type { DeviceInitialAccess } from "@opensteer/protocol";
 import type {
   PhoneBrowserNativeEvent,
@@ -135,8 +135,8 @@ export async function enrollAndroidPhone(input: {
   const host = await phoneEnrollmentHost(input.hostClient, input.deploymentId);
   return connection().enrollFromHost({
     ...host,
-    // The native module states one version; a Host serves it as a caller at exactly that one.
-    apiVersion: minimumHostApiVersion,
+    // The native module states one version: this app's own, like every other caller.
+    apiVersion: hostApiVersion,
     devicesV1: input.hostClient.getSnapshot().devicesAvailable === true,
     deploymentId: input.deploymentId,
     name: input.name,

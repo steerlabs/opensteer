@@ -113,6 +113,16 @@ function personalWire(): PersonalWire {
   };
 }
 
+/**
+ * The version an app states when it attaches is what the window admits, so its bounds move with
+ * every release and are not a shape to hold still.
+ */
+function withoutStatedVersion(name: string, schema: JsonSchema): JsonSchema {
+  if (name !== "client frame client.attach") return schema;
+  const { apiVersion: _stated, ...properties } = schema.properties as Record<string, JsonSchema>;
+  return { ...schema, properties };
+}
+
 /** Where the current tree breaks a reader or sender still inside the window. */
 function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   const breaks: string[] = [];
@@ -120,7 +130,15 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
     for (const [name, schema] of Object.entries(baseline[surface])) {
       const next: JsonSchema | undefined = current[surface][name];
       if (!next) breaks.push(`${surface} ${name} was removed`);
-      else breaks.push(...surfaceBreaks(schema, next, surface, `${surface} ${name}`));
+      else
+        breaks.push(
+          ...surfaceBreaks(
+            withoutStatedVersion(name, schema),
+            withoutStatedVersion(name, next),
+            surface,
+            `${surface} ${name}`,
+          ),
+        );
     }
   }
   for (const name of Object.keys(current.output))
@@ -219,7 +237,7 @@ describe("personal wire compatibility", () => {
     ).toBe(minimumHostApiVersion);
     expect(
       windowBreaks(baseline, current),
-      "This breaks apps the Host still serves. Make it additive, send it only to callers that ask for it, or advance hostApiVersion and minimumHostApiVersion in packages/deployment-authority/src/authority.ts.",
+      "This breaks apps the Host still serves. Make it additive or send it only to callers that ask for it. If those apps must be left behind, move minimumHostApiVersion past them in packages/deployment-authority/src/authority.ts.",
     ).toEqual([]);
   });
 
