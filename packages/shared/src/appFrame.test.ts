@@ -1,5 +1,7 @@
-import { expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { expect, it, vi } from "vitest";
 import { appContentHeight, appThemeScript, prepareAppHtml } from "./appFrame.js";
+import { appBridgeRequestHeader, appBridgeTokenHeader, appSdkBootstrapSnippet } from "./appSdk.js";
 it("injects the size and theme bridge before an app's scripts while preserving its doctype", () => {
   const html =
     '<!doctype html><html><head><script src="https://cdn.test/chart.js"></script></head><body></body></html>';
@@ -21,6 +23,51 @@ it("bounds hostile or very tall height reports while ignoring unrelated messages
   for (const height of [-1, 0, NaN, Infinity, "500"])
     expect(appContentHeight({ type: "opensteer-app:size", height })).toBeNull();
   expect(appContentHeight({ type: "navigate", height: 500 })).toBeNull();
+});
+
+it("sends plugin tools through the page RPC with the frame token and operation key", async () => {
+  const result = { structuredContent: { status: "pending", requestId: "req_fixture" } };
+  const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, result }) }));
+  const window = { fetch } as {
+    fetch: typeof fetch;
+    opensteer: {
+      tools: {
+        call(
+          name: string,
+          input?: Record<string, unknown>,
+          options?: { idempotencyKey: string },
+        ): Promise<unknown>;
+      };
+    };
+  };
+  runInNewContext(appSdkBootstrapSnippet({ available: true, bridgeToken: "frame-capability" }), {
+    window,
+    addEventListener() {},
+  });
+  await expect(
+    window.opensteer.tools.call("greet", { name: "Ada" }, { idempotencyKey: "key" }),
+  ).resolves.toEqual(result);
+  expect(fetch).toHaveBeenCalledWith("/__opensteer/api/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "content-type": "application/json",
+      [appBridgeRequestHeader]: "1",
+      [appBridgeTokenHeader]: "frame-capability",
+    },
+    body: JSON.stringify({
+      method: "tools.call",
+      params: { name: "greet", input: { name: "Ada" } },
+      idempotencyKey: "key",
+    }),
+  });
+  await expect(window.opensteer.tools.call("greet")).resolves.toEqual(result);
+  expect(fetch).toHaveBeenLastCalledWith(
+    "/__opensteer/api/rpc",
+    expect.objectContaining({
+      body: JSON.stringify({ method: "tools.call", params: { name: "greet", input: {} } }),
+    }),
+  );
 });
 
 it.each(["<title>Chart</title><body>Hi", "<body>Hi"])(
@@ -76,6 +123,11 @@ it("matches a networked Home's app host exactly: its suffix, one canonical key, 
   expect(appIdFromAppHost(`${key}.${suffix}.`, suffix)).toBe(appId);
   // HTTPS's default port, as a proxy forwards a Host a client wrote with it.
   expect(appIdFromAppHost(`${key}.${suffix}:443`, suffix)).toBe(appId);
+  // A Home whose canonical origin names a port: that port and no other, named.
+  expect(appIdFromAppHost(`${key}.${suffix}:8443`, suffix, "8443")).toBe(appId);
+  for (const host of [`${key}.${suffix}`, `${key}.${suffix}:443`, `${key}.${suffix}:9443`])
+    expect(appIdFromAppHost(host, suffix, "8443")).toBeNull();
+  expect(appIdFromAppHost(`${key}.${suffix}:8443`, suffix)).toBeNull();
   expect(isAppOriginUrl(`https://${key}.${suffix}/?opensteer-ticket=x`)).toBe(true);
   const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
   const alias = key.slice(0, -1) + alphabet[alphabet.indexOf(key.at(-1)!) ^ 1];

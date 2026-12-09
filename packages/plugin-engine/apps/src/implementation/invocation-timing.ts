@@ -14,6 +14,8 @@ import { InvocationTimingSink } from "../contracts/host.ts";
 export const elicitationWaitSpan = "app.elicitation.wait";
 /** The span around each workflow control an app calls, which PluginEngine answers. */
 export const workflowControlSpan = "app.workflow.control";
+/** The span around each `ctx.opensteer` call, which the Home answers. */
+export const opensteerCallSpan = "app.opensteer.call";
 
 /**
  * Run a tool operation in its `app.<operation>` span and time it from the span's own start to its

@@ -172,6 +172,8 @@ export interface PluginOption {
   readonly name: string;
   readonly detail: string | null;
   readonly target: AgentGrantPluginTarget;
+  /** Whether the catalogue listed the option on a device, even if the device is unknown. */
+  readonly local: boolean;
   readonly writable: boolean;
   /** The device a data account or local server is on; null for an installed plugin. */
   readonly deviceId: string | null;
@@ -201,6 +203,7 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
             name: plugin.name,
             detail: null,
             target: { kind: "installed", pluginId: plugin.id },
+            local: false,
             writable: plugin.access === "all",
             deviceId: null,
             mark: { id: plugin.slug, iconRef: plugin.iconRef ?? null },
@@ -211,17 +214,15 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
     if (tool.access === "off") return [];
     const source = tool.id.startsWith("app_device_")
       ? { kind: "device-app" as const, connectionId: tool.id.slice("app_device_".length) }
-      : tool.id.startsWith("app_server_")
-        ? { kind: "local-server" as const, serverId: tool.id.slice("app_server_".length) }
-        : null;
+      : null;
     const target = AgentGrantResourceSchema.safeParse({
       kind: "plugin",
       access: "read",
       target:
         source?.kind === "device-app"
           ? { kind: "device-account", integrationConnectionId: source.connectionId }
-          : source?.kind === "local-server"
-            ? { kind: "local-server", serverId: source.serverId }
+          : tool.pluginId
+            ? { kind: "installed", pluginId: tool.pluginId }
             : null,
     });
     if (!target.success || target.data.kind !== "plugin") return [];
@@ -231,6 +232,7 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
         name: tool.title,
         detail: tool.computer?.name ?? null,
         target: target.data.target,
+        local: true,
         writable: tool.access === "all" && tool.readOnlyToolCount < tool.toolCount,
         deviceId: tool.computer?.id ?? null,
         mark: null,

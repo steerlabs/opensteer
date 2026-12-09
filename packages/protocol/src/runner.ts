@@ -9,11 +9,7 @@ import { RunMaintenanceSchema, isLoopbackHostname } from "@opensteer/core";
 import { DelegationModelChoiceSchema } from "@opensteer/core";
 import { ComputerFolderSchema, ThreadFolderSchema } from "@opensteer/core";
 import { RunnerSkillMetadataReportSchema } from "./runner-skill-metadata.js";
-import {
-  HostSetUiThemeSchema,
-  RunnerSetUiThemeResultSchema,
-  RunnerSettingsReportSchema,
-} from "./runner-agent-home-settings.js";
+import { RunnerSettingsReportSchema } from "./runner-agent-home-settings.js";
 
 import { HostRunFileRequestSchema, RunnerRunFileResultSchema } from "./run-files.js";
 import {
@@ -1346,10 +1342,22 @@ export const runnerAgentStopCapability = "runner-agent-stop-v1" as const;
 export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
 /** A Runner that accepts optional `folder` on `run.execute` to run tasks in a specific directory. */
 export const threadFoldersCapability = "thread-folders-v1" as const;
-/** A Runner that accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`. */
-export const uiThemesCapability = "ui-themes-v1" as const;
 /** A Runner that can warm its plugin cache outside of a Run. */
 export const pluginSyncCapability = "plugin-sync-v1" as const;
+/**
+ * Kept for 0.1.808: a Runner that runs the plugin servers this tree places and confirms an MCP
+ * session's close. The Home starts a plugin server, or opens any MCP session, only on a Runner
+ * that advertises it, and refuses to place or start one anywhere else with
+ * `pluginServersUpdateReason`: a 0.1.808 Runner's strict frames refuse a plugin server's frames,
+ * ending its connection, and it never confirms a close, so a session there could only end unknown.
+ *
+ * Removal order: a Runner keeps advertising this, and `RunnerCapabilitySchema` keeps the value,
+ * until no supported Home gates on it; a Home stops gating only once no supported Runner lacks it.
+ */
+export const pluginServersCapability = "plugin-servers-v1" as const;
+export const pluginServersUpdateReason = "Update this computer to run plugin servers.";
+/** Why a plugin server is refused on a phone, which runs none. */
+export const pluginServersPhoneReason = "Plugin servers can't run on a phone.";
 
 export const runExecuteRequiredCapabilities = [
   "execution-plane-v2",
@@ -1934,8 +1942,11 @@ export const RunnerChallengeSchema = z.object({
   runEventsVersion: z.number().int().positive().optional(),
   /** Advertised by Hosts whose strict catalog schema accepts `usage.windows[].providerIds`. */
   usageWindowProviderIds: z.literal(true).optional(),
-  /** Advertised by Hosts whose strict settings report schema accepts `themeState`. */
-  uiThemes: z.literal(true).optional(),
+  /**
+   * Kept for 0.1.808: advertised by Hosts that read `confirmed` on `runner.integrations.mcp.closed`.
+   * A Runner sends `confirmed` only to one of them; a 0.1.808 Home's strict schema refuses it.
+   */
+  mcpClosedConfirmed: z.literal(true).optional(),
   type: z.literal("host.challenge"),
 });
 export type RunnerChallenge = z.infer<typeof RunnerChallengeSchema>;
@@ -2129,7 +2140,6 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   RunnerSkillMetadataReportSchema,
   RunnerSettingsReportSchema,
   RunnerAgentInstructionsReportSchema,
-  RunnerSetUiThemeResultSchema,
   RunnerAgentHomeReportSchema,
   RunnerAppResultSchema,
   RunnerAppStateSchema,
@@ -2674,7 +2684,6 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     userId: UserIdSchema,
     command: RunnerVoiceCommandSchema,
   }),
-  HostSetUiThemeSchema,
   z.strictObject({
     type: z.literal("host.error"),
     error: ProtocolErrorSchema,

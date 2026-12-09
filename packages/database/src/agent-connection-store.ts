@@ -1,10 +1,13 @@
-import { closeLostConnectionProposals } from "./command-proposal-reach.js";
+import {
+  closeLostConnectionProposals,
+  pendingConnectionProposals,
+} from "./command-proposal-reach.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
-import { publishThreadSummary } from "./thread-status.js";
+import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import {
   AgentGrantSchema,
+  AppIdSchema,
   agentGrantAllowsTasks,
   chatAddRefusals,
   chatConsentRefusal,
@@ -16,6 +19,8 @@ import {
   agentGrantResourceKey,
   everythingAgentGrant,
   isAgentGrantCoveringResource,
+  minThreadAccessMode,
+  presenceRequiredReason,
   threadAccessModeAtMost,
   type AgentGrant,
   type AgentGrantCoveringResource,
@@ -54,18 +59,35 @@ import { databaseOperation } from "./operation-budget.js";
 import {
   connectionAttempts,
   latestConnectionUncertainty,
+  lockConnectionFamily,
+  closeEndedConnectionProposals,
+  markPluginChildrenRevoked,
   outstandingAttempts,
+  publishEndedConnections,
+  revokePluginChildren,
 } from "./connection-disconnect.js";
 import { jsonValue } from "./store-primitives.js";
-import { connectionGrantsAsHeld, grantAsHeld, grantCoverage } from "./resource-access.js";
+import { administrationCommand, type CommandIdentity } from "./administration-command.js";
+import {
+  admitExecution,
+  assertPluginDelegation,
+  connectionGrantsAsHeld,
+  intersectHeldGrants,
+  grantAsHeld,
+  grantCoverage,
+  type AuthoritySubject,
+} from "./resource-access.js";
 import { closeObsoleteAgentOperationRequests } from "./agent-session-store.js";
 import {
+  activePluginBinding,
   chatEndReason,
   chatEndedUnrevoked,
   connectionState,
   bridgeStoredExpiry,
   connectionActive,
   expiresByTime,
+  liveMcpParent,
+  pluginEndedUnrevoked,
 } from "./connection-liveness.js";
 import type { BridgeEndedBy, BridgeSenders } from "./schema.js";
 import {
@@ -116,6 +138,110 @@ export type AgentConnectionRefresh =
   | { readonly kind: "reused"; readonly userId: UserId; readonly connectionId: string }
   | { readonly kind: "invalid" };
 
+/**
+ * Why creating or widening a plugin's connection may commit under the binding's row lock:
+ * - `"presence-confirmed"`: the person confirmed presence for this command (approval or sandbox
+ *   pre-check).
+ * - `"parent-delegation"`: a connected agent delegating within its own grant (valid only when the
+ *   binding is parented to that live connection, so its grant is cut to the parent's and the
+ *   parent's Disconnect ends it).
+ * - `"none"`: narrowing, removing, inheriting, or an unchanged rebind only; any create or widening
+ *   is refused with `presence-required`.
+ */
+export type PluginBindingWidening = "presence-confirmed" | "parent-delegation" | "none";
+
+export interface PluginBindingRequest {
+  readonly userId: UserId;
+  readonly pluginId?: string | undefined;
+  readonly originConnectionId: string | null;
+  readonly subject: AuthoritySubject;
+  readonly connection?:
+    | { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] }
+    | null
+    | undefined;
+  /**
+   * Called under the binding's row lock, against what is effectively held, when creating or
+   * widening a plugin's connection (`!previous`, losing a parent, or `agentConnectionWidened`).
+   * Narrowing, removing, and an unchanged rebind with the same parent never call it.
+   */
+  readonly widens?: ((tx: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
+  /**
+   * Explicit authorization to commit a create or widening when `widens` is absent. Omitting both
+   * `widens` and `widening` fails closed with `presence-required`.
+   */
+  readonly widening?: PluginBindingWidening | undefined;
+}
+
+interface PluginBindingParentSnapshot {
+  readonly grant: AgentGrant;
+  readonly accessMode: AgentConnection["accessMode"];
+  /** True when `grant` already came from `readConnectionStanding` (`grantAsHeld`). */
+  readonly held?: boolean | undefined;
+}
+
+interface PluginBindingSnapshot {
+  readonly grant: AgentGrant;
+  readonly accessMode: AgentConnection["accessMode"];
+  readonly parentConnectionId: string | null;
+  readonly parent?: PluginBindingParentSnapshot | undefined;
+}
+
+async function pluginBindingWidened(
+  db: Kysely<DatabaseSchema>,
+  userId: UserId,
+  previous: PluginBindingSnapshot | undefined,
+  next: PluginBindingSnapshot,
+): Promise<boolean> {
+  if (!previous) return true;
+  // Losing a parent means the parent's Disconnect no longer ends this binding, even if the
+  // effective grant and mode do not grow.
+  if (previous.parentConnectionId !== null && next.parentConnectionId === null) return true;
+  const grantsToResolve: AgentGrant[] = [previous.grant, next.grant];
+  const previousParentIndex =
+    previous.parent && !previous.parent.held ? grantsToResolve.push(previous.parent.grant) - 1 : -1;
+  const nextParentIndex =
+    next.parent && !next.parent.held ? grantsToResolve.push(next.parent.grant) - 1 : -1;
+  const resolved = await connectionGrantsAsHeld(db, userId, grantsToResolve);
+  const heldPrevious = resolved[0]!;
+  const heldNext = resolved[1]!;
+  const heldPreviousParent = previous.parent
+    ? previousParentIndex >= 0
+      ? resolved[previousParentIndex]!
+      : previous.parent.grant
+    : undefined;
+  const heldNextParent = next.parent
+    ? nextParentIndex >= 0
+      ? resolved[nextParentIndex]!
+      : next.parent.grant
+    : undefined;
+  return agentConnectionWidened(
+    {
+      grant: heldPreviousParent
+        ? intersectHeldGrants(heldPrevious, heldPreviousParent)
+        : heldPrevious,
+      accessMode: previous.parent
+        ? minThreadAccessMode(previous.accessMode, previous.parent.accessMode)
+        : previous.accessMode,
+    },
+    {
+      grant: heldNextParent ? intersectHeldGrants(heldNext, heldNextParent) : heldNext,
+      accessMode: next.parent
+        ? minThreadAccessMode(next.accessMode, next.parent.accessMode)
+        : next.accessMode,
+    },
+  );
+}
+
+function pluginBindingRecord(database: Kysely<DatabaseSchema>, owner: UserId, pluginId: string) {
+  return database
+    .selectFrom("plugins")
+    .select(["id", "activeVersion", "activationGeneration", "originConnectionId", "name"])
+    .where("ownerId", "=", owner)
+    .where("id", "=", pluginId)
+    .where("deleting", "=", false)
+    .executeTakeFirst();
+}
+
 export class AgentConnectionStore {
   readonly database: Kysely<DatabaseSchema>;
   readonly now: () => Date;
@@ -127,6 +253,354 @@ export class AgentConnectionStore {
   requireOwner(userId: UserId): Promise<void> {
     return requirePersonalOwner(this.database, userId);
   }
+  pluginBinding(userId: UserId, pluginId: string, version: number, generation?: number) {
+    return this.database
+      .selectFrom("agentConnections")
+      .select("id")
+      .where("userId", "=", userId)
+      .where("pluginId", "=", pluginId)
+      .where("pluginVersion", "=", version)
+      .$if(generation !== undefined, (query) =>
+        query.where("pluginActivationGeneration", "=", generation!),
+      )
+      .where("revokedAt", "is", null)
+      .where(activePluginBinding())
+      .executeTakeFirst();
+  }
+
+  async #readActiveBinding(
+    userId: UserId,
+    plugin:
+      | Pick<
+          NonNullable<Awaited<ReturnType<typeof pluginBindingRecord>>>,
+          "id" | "activeVersion" | "activationGeneration"
+        >
+      | undefined,
+  ): Promise<PluginBindingSnapshot | undefined> {
+    if (plugin?.activeVersion == null) return undefined;
+    const current = await this.database
+      .selectFrom("agentConnections")
+      .leftJoin("agentConnections as parent", (join) =>
+        join
+          .onRef("parent.id", "=", "agentConnections.parentConnectionId")
+          .onRef("parent.userId", "=", "agentConnections.userId"),
+      )
+      .select([
+        "agentConnections.grant",
+        "agentConnections.accessMode",
+        "agentConnections.parentConnectionId",
+        "parent.grant as parentGrant",
+        "parent.accessMode as parentAccessMode",
+        sql<boolean>`(agent_connections.parent_connection_id is null or ${liveMcpParent(this.now())})`.as(
+          "parentLive",
+        ),
+      ])
+      .where("agentConnections.userId", "=", userId)
+      .where("agentConnections.pluginId", "=", plugin.id)
+      .where("agentConnections.pluginVersion", "=", plugin.activeVersion)
+      .where("agentConnections.pluginActivationGeneration", "=", plugin.activationGeneration)
+      .where("agentConnections.revokedAt", "is", null)
+      .where(activePluginBinding())
+      .executeTakeFirst();
+    if (!current || !current.parentLive) return undefined;
+    return {
+      grant: current.grant,
+      accessMode: current.accessMode,
+      parentConnectionId: current.parentConnectionId,
+      parent:
+        current.parentConnectionId && current.parentGrant && current.parentAccessMode
+          ? { grant: current.parentGrant, accessMode: current.parentAccessMode }
+          : undefined,
+    };
+  }
+
+  /**
+   * Advisory read for the door: whether setting `connection` on `pluginId` without a parent
+   * connection would create or widen the active binding. `preparePluginBindingCommit` still
+   * decides authoritatively under the binding's row lock.
+   */
+  async wouldPluginBindingWiden(input: {
+    readonly userId: UserId;
+    readonly pluginId?: string | undefined;
+    readonly connection: {
+      readonly grant: AgentGrant;
+      readonly accessMode: AgentConnection["accessMode"];
+    };
+  }): Promise<boolean> {
+    const plugin = input.pluginId
+      ? await pluginBindingRecord(this.database, input.userId, input.pluginId)
+      : undefined;
+    const current = await this.#readActiveBinding(input.userId, plugin);
+    return pluginBindingWidened(this.database, input.userId, current, {
+      grant: AgentGrantSchema.parse(input.connection.grant),
+      accessMode: input.connection.accessMode,
+      parentConnectionId: null,
+    });
+  }
+
+  async preparePluginBinding(input: {
+    readonly userId: UserId;
+    readonly pluginId?: string | undefined;
+    readonly subject: AuthoritySubject;
+    readonly connection?:
+      | { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] }
+      | null
+      | undefined;
+  }) {
+    const execution = await admitExecution(this.database, {
+      ownerUserId: input.userId,
+      subject: input.subject,
+    });
+    const originConnectionId = execution.agentConnection?.agentConnectionId ?? null;
+    const plugin = input.pluginId
+      ? await pluginBindingRecord(this.database, input.userId, input.pluginId)
+      : undefined;
+    if (
+      input.connection &&
+      plugin &&
+      execution.actor !== "person" &&
+      plugin.originConnectionId !== originConnectionId
+    )
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    if (!input.connection)
+      return { originConnectionId, connection: input.connection, widens: false };
+    const grant = AgentGrantSchema.parse(input.connection.grant);
+    assertConnectionMode("agent", input.connection.accessMode);
+    assertPluginDelegation(execution, grant, input.connection.accessMode);
+    await assertGrantable(this.database, input.userId, grant);
+    const current = await this.#readActiveBinding(input.userId, plugin);
+    const widens = await pluginBindingWidened(this.database, input.userId, current, {
+      grant,
+      accessMode: input.connection.accessMode,
+      parentConnectionId: originConnectionId,
+      parent: execution.agentConnection
+        ? {
+            grant: execution.agentConnection.grant,
+            accessMode: execution.agentConnection.accessMode,
+            held: true,
+          }
+        : undefined,
+    });
+    return {
+      originConnectionId,
+      connection: { grant, accessMode: input.connection.accessMode },
+      widens,
+    };
+  }
+
+  async bindPlugin(input: {
+    readonly userId: UserId;
+    readonly pluginId: string;
+    readonly version?: number;
+    readonly subject: AuthoritySubject;
+    readonly connection: Exclude<PluginBindingRequest["connection"], undefined>;
+    readonly identity?: CommandIdentity;
+    readonly widens?: PluginBindingRequest["widens"];
+    readonly widening?: PluginBindingRequest["widening"];
+  }): Promise<void> {
+    await commitPersonalMutation(this.database, (tx) =>
+      administrationCommand(tx, input.identity, async () => {
+        const plugin = await pluginBindingRecord(tx, input.userId, input.pluginId);
+        if (!plugin?.activeVersion)
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        const execution = await admitExecution(tx, {
+          ownerUserId: input.userId,
+          subject: input.subject,
+        });
+        const originConnectionId = execution.agentConnection?.agentConnectionId ?? null;
+        const bind = await this.preparePluginBindingCommit(tx, { ...input, originConnectionId });
+        await bind?.(input.pluginId, input.version ?? plugin.activeVersion);
+      }),
+    );
+  }
+
+  /** Lock the publisher and previous binding before the backend mutates its version. */
+  async preparePluginBindingCommit(tx: PersonalMutationTransaction, input: PluginBindingRequest) {
+    const discovered = input.pluginId
+      ? await pluginBindingRecord(tx, input.userId, input.pluginId)
+      : undefined;
+    if (input.connection === undefined && !discovered?.activeVersion) return;
+    const bindings = tx
+      .selectFrom("agentConnections")
+      .where("userId", "=", input.userId)
+      .where("pluginId", "=", input.pluginId ?? "")
+      .where("revokedAt", "is", null);
+    const parents = await tx
+      .selectFrom("agentConnections")
+      .selectAll()
+      .where("pluginId", "is", null)
+      .where((eb) =>
+        eb.or([
+          ...(input.pluginId ? [eb("id", "in", bindings.select("parentConnectionId"))] : []),
+          ...(input.originConnectionId ? [eb("id", "=", input.originConnectionId)] : []),
+          ...(discovered?.originConnectionId &&
+          discovered.originConnectionId !== input.originConnectionId
+            ? [eb("id", "=", discovered.originConnectionId)]
+            : []),
+        ]),
+      )
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    // Use fresh snapshots after a parent lock wait. Locking the old child in that
+    // same statement can retain its row lock even when the recheck drops the row.
+    // The personal mutation fence serializes handovers without a parent.
+    const before = input.pluginId
+      ? await pluginBindingRecord(tx, input.userId, input.pluginId)
+      : undefined;
+    const existing = input.pluginId
+      ? await bindings.selectAll().orderBy("id").forNoKeyUpdate().execute()
+      : [];
+    const previous = existing.find(
+      (row) =>
+        row.pluginVersion === before?.activeVersion &&
+        row.pluginActivationGeneration === before?.activationGeneration,
+    );
+    if (input.connection === undefined && !previous) return;
+    return async (pluginId: string, version: number) => {
+      const plugin = await pluginBindingRecord(tx, input.userId, pluginId);
+      if (!plugin || plugin.activeVersion !== version)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      const now = this.now();
+      const inherit = input.connection === undefined;
+      const parentConnectionId = inherit
+        ? (previous?.parentConnectionId ?? null)
+        : input.originConnectionId;
+      const chosen = inherit ? previous : input.connection;
+      if (inherit && previous?.pluginActivationGeneration === plugin.activationGeneration) return;
+      const parent = parents.find(({ id }) => id === parentConnectionId);
+      const publisher = inherit
+        ? undefined
+        : await admitExecution(tx, { ownerUserId: input.userId, subject: input.subject });
+      if (
+        publisher &&
+        ((publisher.agentConnection?.agentConnectionId ?? null) !== parentConnectionId ||
+          (publisher.actor !== "person" && parentConnectionId !== plugin.originConnectionId))
+      )
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      if (
+        !chosen ||
+        (inherit && parentConnectionId && (!parent || !connectionActive(parent, now)))
+      ) {
+        await revokePluginChildren(tx, existing, now);
+        if (existing.length) pluginBindingChanged(tx, input.userId);
+        return;
+      }
+      let accessMode = chosen.accessMode;
+      let grant = AgentGrantSchema.parse(chosen.grant);
+      const execution =
+        publisher ??
+        (parentConnectionId
+          ? await admitExecution(tx, {
+              ownerUserId: input.userId,
+              subject: { kind: "connection", agentConnectionId: parentConnectionId },
+            })
+          : undefined);
+      if (execution) {
+        if (inherit && execution.agentConnection) {
+          const [held] = await connectionGrantsAsHeld(tx, input.userId, [grant]);
+          grant = agentGrantNarrowed(grant, execution.agentConnection.grant)
+            ? intersectHeldGrants(held!, execution.agentConnection.grant)
+            : grant;
+          accessMode = minThreadAccessMode(accessMode, execution.mode);
+        } else {
+          await assertGrantable(tx, input.userId, grant);
+        }
+        assertConnectionMode("agent", accessMode);
+        assertPluginDelegation(execution, grant, accessMode);
+      }
+      if (!inherit) {
+        const previousParent = previous?.parentConnectionId
+          ? parents.find(
+              (row) => row.id === previous.parentConnectionId && connectionActive(row, now),
+            )
+          : undefined;
+        const livePrevious =
+          previous && (!previous.parentConnectionId || previousParent)
+            ? {
+                grant: previous.grant,
+                accessMode: previous.accessMode,
+                parentConnectionId: previous.parentConnectionId,
+                parent: previousParent
+                  ? { grant: previousParent.grant, accessMode: previousParent.accessMode }
+                  : undefined,
+              }
+            : undefined;
+        const nextParent =
+          parentConnectionId && parent && connectionActive(parent, now)
+            ? { grant: parent.grant, accessMode: parent.accessMode }
+            : undefined;
+        if (
+          await pluginBindingWidened(tx, input.userId, livePrevious, {
+            grant,
+            accessMode,
+            parentConnectionId,
+            parent: nextParent,
+          })
+        ) {
+          if (input.widens) {
+            await input.widens(tx);
+          } else if (
+            input.widening === "presence-confirmed" ||
+            (input.widening === "parent-delegation" && parentConnectionId !== null)
+          ) {
+            // Authorized: either the person confirmed presence for this command, or a live
+            // connected agent is delegating within its own grant (parented to its connection and
+            // checked above).
+          } else {
+            throw new OpensteerError({
+              code: "forbidden",
+              reason: presenceRequiredReason,
+              message: "Confirm it’s you to continue.",
+            });
+          }
+        }
+      }
+      const current = existing.find(
+        (row) =>
+          row.pluginVersion === version &&
+          row.pluginActivationGeneration === plugin.activationGeneration &&
+          row.parentConnectionId === parentConnectionId &&
+          row.accessMode === accessMode &&
+          isDeepStrictEqual(row.grant, grant),
+      );
+      // The old bindings end before the successor is written (one live binding per version),
+      // and what they held moves to it: a handover is not a Disconnect.
+      const ended = await markPluginChildrenRevoked(
+        tx,
+        existing.filter((row) => row.id !== current?.id),
+        now,
+      );
+      const successor = current?.id ?? `mcn_${randomUUID()}`;
+      if (!current)
+        await tx
+          .insertInto("agentConnections")
+          .values({
+            id: successor,
+            userId: input.userId,
+            label: outsideName(plugin.name, 120) || "Plugin",
+            clientName: "Plugin",
+            resource: "opensteer:plugin",
+            createdAt: now,
+            connectedAt: now,
+            expiresAt: bridgeStoredExpiry,
+            lastUsedAt: null,
+            revokedAt: null,
+            grant: jsonValue(grant),
+            consentVersion: 2,
+            pluginId: plugin.id,
+            pluginVersion: version,
+            pluginActivationGeneration: plugin.activationGeneration,
+            parentConnectionId,
+            accessMode,
+          })
+          .execute();
+      await publishEndedConnections(tx, ended, successor);
+      await closeEndedConnectionProposals(tx, ended);
+      if (ended.length || !current) pluginBindingChanged(tx, input.userId);
+    };
+  }
+
   /** A client that sent a grant made its consent on the grant screen (`consentVersion` 2). */
   async create(input: {
     userId: UserId;
@@ -282,10 +756,10 @@ export class AgentConnectionStore {
    * credential and no expiry, and holds `tasks` always.
    */
   async createBridge(input: BridgeConsent): Promise<AgentConnection> {
-    const grant = AgentGrantSchema.parse(input.grant);
-    assertBridgeGrant(input.senders, input.conversation !== undefined, grant);
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, input.userId);
+      const grant = AgentGrantSchema.parse(input.grant);
+      assertBridgeGrant(input.senders, input.conversation !== undefined, grant);
       const account = await tx
         .selectFrom("channelAccounts")
         .innerJoin(
@@ -425,6 +899,7 @@ export class AgentConnectionStore {
           select 1 from agent_connections
           where (cleanup_requested_at is not null and cleanup_completed_at is null)
             or (removed_at is null and ${chatEndedUnrevoked(this.now())})
+            or ${pluginEndedUnrevoked(this.now())}
         ))
       ) as next
     `.execute(this.database);
@@ -442,7 +917,7 @@ export class AgentConnectionStore {
         .selectFrom("agentConnections")
         .select("id")
         .where("id", "=", connectionId)
-        .where("bridgeAccountId", "is", null)
+        .where("principalKind", "=", "mcp")
         .where("connectedAt", "is", null)
         .where("revokedAt", "is", null)
         .where("expiresAt", ">", now)
@@ -483,6 +958,7 @@ export class AgentConnectionStore {
     if (!found) return { kind: "invalid" };
     return commitPersonalMutation(this.database, async (tx) => {
       const now = this.now();
+      const family = await lockConnectionFamily(tx, found.connectionId);
       // The connection first, then its tokens, as revoking and every refresh lock them.
       const connection = await tx
         .selectFrom("agentConnections")
@@ -497,7 +973,7 @@ export class AgentConnectionStore {
           "resource",
         ])
         .where("id", "=", found.connectionId)
-        .where("bridgeAccountId", "is", null)
+        .where("credential", "=", "oauth")
         .forNoKeyUpdate()
         .executeTakeFirst();
       const tokens = await tx
@@ -540,9 +1016,16 @@ export class AgentConnectionStore {
         )
           return (await bound()) ? ({ kind: "retried" } as const) : ({ kind: "invalid" } as const);
         // Reuse means the token was copied, whoever presents it: the connection ends either way.
-        await revokeHeldConnection(tx, connection.userId, connection, now, {
-          cause: "token-reuse",
-        });
+        await revokeHeldConnection(
+          tx,
+          connection.userId,
+          connection,
+          now,
+          {
+            cause: "token-reuse",
+          },
+          family,
+        );
         return { kind: "reused", userId: connection.userId, connectionId: connection.id } as const;
       }
       if (!(await bound())) return { kind: "invalid" } as const;
@@ -611,7 +1094,7 @@ export class AgentConnectionStore {
             ),
         ),
       )
-      .where("bridgeAccountId", "is", null)
+      .where("principalKind", "=", "mcp")
       .where("revokedAt", "is", null)
       .where("connectedAt", "is not", null)
       .where("expiresAt", ">", now)
@@ -691,7 +1174,10 @@ export class AgentConnectionStore {
         // A chat reads as what it is: live is active, waiting is paused, ended is stopping until
         // nothing in its lineage is outstanding, then stopped. It never reads as active once it
         // is not live.
-        const active = chat ? chatState === "live" : connectionActive(row, now);
+        const active =
+          chat || row.principalKind === "plugin"
+            ? chatState === "live"
+            : connectionActive(row, now);
         if (chat && chatState === "waiting") return view(row, "paused");
         if (active && row.cleanupRequestedAt === null) return view(row, "active");
         const attempts = await connectionAttempts(this.database, row.id);
@@ -736,15 +1222,36 @@ export class AgentConnectionStore {
     input: AgentConnectionEdit,
   ): Promise<{ readonly connection: AgentConnection; readonly narrowed: boolean }> {
     return commitPersonalMutation(this.database, async (tx) => {
+      const family = await lockConnectionFamily(tx, input.connectionId);
       const { changed, ...result } = await this.#writeUpdate(tx, userId, input);
       if (changed) {
-        await closeObsoleteAgentOperationRequests(tx, [input.connectionId], this.now());
+        const children = family.filter(
+          (row) => row.id !== input.connectionId && row.revokedAt === null,
+        );
+        const now = this.now();
+        for (const child of children) {
+          await tx
+            .updateTable("agentConnections")
+            .set({
+              grantRevision: child.grantRevision + 1,
+              ...(result.narrowed
+                ? {
+                    cleanupReason: "narrowed" as const,
+                    cleanupRequestedAt: now,
+                    cleanupMinimumGrantRevision: child.grantRevision + 1,
+                    cleanupMaximumMode: result.connection.accessMode,
+                    cleanupCompletedAt: null,
+                  }
+                : {}),
+            })
+            .where("id", "=", child.id)
+            .execute();
+        }
+        const affected = [input.connectionId, ...children.map((child) => child.id)];
+        await closeObsoleteAgentOperationRequests(tx, affected, now);
         // Its proposals it may no longer ask for close with the change (D5).
-        await closeLostConnectionProposals(tx, {
-          ownerUserId: userId,
-          connectionId: input.connectionId,
-          all: false,
-        });
+        for (const connectionId of affected)
+          await closeLostConnectionProposals(tx, { ownerUserId: userId, connectionId, all: false });
       }
       return result;
     });
@@ -763,7 +1270,7 @@ export class AgentConnectionStore {
     // A chat that ended is edited no more; a paused one may be.
     if (
       !found ||
-      (found.bridgeAccountId !== null
+      (found.principalKind !== "mcp"
         ? found.revokedAt !== null || found.connectionState === "ended"
         : !connectionActive(found, this.now()))
     )
@@ -798,6 +1305,12 @@ export class AgentConnectionStore {
     const [held, next] = await connectionGrantsAsHeld(tx, userId, [current.grant, grant]);
     const narrowed =
       agentGrantNarrowed(held!, next!) || !threadAccessModeAtMost(current.accessMode, accessMode);
+    if (
+      current.principalKind === "plugin" &&
+      (agentGrantNarrowed(grant, current.grant) ||
+        !threadAccessModeAtMost(accessMode, current.accessMode))
+    )
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     if (
       input.widens &&
       agentConnectionWidened(
@@ -860,18 +1373,20 @@ export class AgentConnectionStore {
   ): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, userId);
-      const row = await tx
-        .selectFrom("agentConnections")
-        .select(["id", "revokedAt", "grantRevision"])
-        .where("id", "=", id)
-        .where("userId", "=", userId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
+      const family = await lockConnectionFamily(tx, id);
+      const row = family.find((member) => member.id === id && member.userId === userId);
       if (!row || row.revokedAt !== null) return false;
-      await revokeHeldConnection(tx, userId, row, this.now(), {
-        cause: "person",
-        ...(options.endedBy ? { endedBy: options.endedBy } : {}),
-      });
+      await revokeHeldConnection(
+        tx,
+        userId,
+        row,
+        this.now(),
+        {
+          cause: "person",
+          ...(options.endedBy ? { endedBy: options.endedBy } : {}),
+        },
+        family,
+      );
       return true;
     });
   }
@@ -1067,6 +1582,7 @@ async function revokeHeldConnection(
   row: { readonly id: string; readonly grantRevision: number },
   now: Date,
   options: { readonly cause: "person" | "token-reuse"; readonly endedBy?: BridgeEndedBy },
+  family: Awaited<ReturnType<typeof lockConnectionFamily>>,
 ): Promise<void> {
   await tx
     .updateTable("agentConnections")
@@ -1088,20 +1604,40 @@ async function revokeHeldConnection(
     .where("id", "=", row.id)
     .execute();
   await dropConnectionTokens(tx, row.id);
-  const originated = await tx
+  const liveFamilyIds = family.filter((member) => member.revokedAt === null).map(({ id }) => id);
+  // Lock the tasks whose summaries or proposals change before removing schedule authority.
+  await tx
     .selectFrom("threads")
     .select("id")
-    .where("originConnectionId", "=", row.id)
-    .where("removedAt", "is", null)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("originConnectionId", "in", liveFamilyIds), eb("removedAt", "is", null)]),
+        eb(
+          "id",
+          "in",
+          pendingConnectionProposals(tx, userId, liveFamilyIds)
+            .clearSelect()
+            .select("originatingThreadId"),
+        ),
+      ]),
+    )
     .orderBy("id")
+    .forNoKeyUpdate()
     .execute();
-  for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
-  // Every proposal it made closes with the Disconnect (D5).
-  await closeLostConnectionProposals(tx, {
-    ownerUserId: userId,
-    connectionId: row.id,
-    all: true,
-  });
+  const children = await markPluginChildrenRevoked(
+    tx,
+    family.filter((child) => child.id !== row.id),
+    now,
+  );
+  // Its tasks and its plugins' are published again, and an interface any of them put in front
+  // of the person goes back to the stock one.
+  await publishEndedConnections(tx, [row, ...children]);
+  await tx
+    .deleteFrom("pluginScheduleAuthority")
+    .where("enablerConnectionId", "=", row.id)
+    .execute();
+  // Every proposal it made closes with the Disconnect (D5), and its plugins' with theirs.
+  await closeEndedConnectionProposals(tx, [...children, { id: row.id, userId }]);
 }
 
 function view(row: Selectable<AgentConnectionTable>, state: AgentConnectionState): AgentConnection {
@@ -1154,7 +1690,16 @@ function connectionView(
     ...(row.connectedAt ? { connectedAt: row.connectedAt.toISOString() } : {}),
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
     // A bridge does not expire; what its row stores there is never shown.
-    expiresAt: row.bridgeAccountId === null ? row.expiresAt.toISOString() : null,
+    expiresAt: row.bridgeAccountId === null && !row.pluginId ? row.expiresAt.toISOString() : null,
+    ...(row.pluginId && row.pluginVersion !== null
+      ? {
+          plugin: {
+            pluginId: AppIdSchema.parse(row.pluginId),
+            version: row.pluginVersion,
+            parentConnectionId: row.parentConnectionId,
+          },
+        }
+      : {}),
     ...(row.bridgeAccountId !== null && row.bridgeSenders !== null
       ? {
           bridge: {
@@ -1342,4 +1887,14 @@ function cleanIdentityNames<Identity extends object>(identity: Identity): Identi
         : value,
     ]),
   ) as Identity;
+}
+
+/**
+ * A plugin's own connection was replaced or ended in `tx`, by a binding commit or by what the
+ * plugin now is (removed): once it commits, the Host drives the old binding's Disconnect and
+ * tells the owner's clients, wherever the commit ran (the Host's own transaction, or the plugin
+ * engine's, whose notices reach the Host after it commits).
+ */
+export function pluginBindingChanged(tx: PersonalMutationTransaction, ownerUserId: UserId) {
+  activePersonalMutation(tx)?.react({ type: "pluginBindingChanged", ownerUserId });
 }

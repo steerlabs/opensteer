@@ -1,4 +1,4 @@
-import { AppIdSchema, createId, idleTaskWork, SequenceSchema, TabSchema } from "@opensteer/core";
+import { createId, idleTaskWork, SequenceSchema, TabSchema } from "@opensteer/core";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import {
   personalChangesFrameMaxBytes,
@@ -1672,12 +1672,12 @@ test.each(["message", "reasoning"] as const)(
 test("keeps the latest publication and distinct place markers across overlapping pages", () => {
   const f = fixture();
   const { messageId: _messageId, ...base } = item;
-  const appId = AppIdSchema.parse("app_11111111-1111-4111-8111-111111111111");
+  const pluginId = "app_11111111-1111-4111-8111-111111111111";
   const publication = {
     ...base,
-    kind: "app" as const,
-    id: `app:${appId}`,
-    appId,
+    kind: "plugin" as const,
+    id: `plugin:${pluginId}`,
+    pluginId,
     position: "4",
     view: { title: "Budget 3" },
   };

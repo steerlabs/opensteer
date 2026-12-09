@@ -130,6 +130,7 @@ import {
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
+import { StandardInterfaceNotice } from "./settings/sections/interface.js";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
 import {
   deviceNotificationsOn,
@@ -151,9 +152,6 @@ import {
 import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
-import { isSafeModeSearch, SurfaceFrame } from "./apps/surface-frame.js";
-import { UiThemeController } from "./theme/ui-theme-controller.js";
-import { useUiSurfaces } from "@opensteer/client/react";
 import { thisComputerRunnerId } from "./this-computer.js";
 import { useAddedMacJoins } from "./places/added-mac-joins.js";
 import { OnboardingCard } from "./onboarding-card.js";
@@ -1183,7 +1181,6 @@ export function AppShell({
                 ) : null}
                 <main className="app-shell__main" aria-hidden={overlayOpen} inert={overlayOpen}>
                   <ShellPill
-                    desktopBridge={localBridge}
                     hostClient={hostClient}
                     onThisComputer={desktopDeployment?.onThisComputer ?? false}
                   />
@@ -1191,6 +1188,7 @@ export function AppShell({
               it, because it outlives navigation and every mutating control on
               those pages is disabled while it runs. */}
                   <DeploymentOperationBanner bridge={localBridge} snapshot={deploymentAccess} />
+                  <StandardInterfaceNotice />
                   {accountSignIn && accountSignInAside ? (
                     <AccountSignInAside
                       flow={accountSignIn.flow}
@@ -1286,7 +1284,6 @@ export function AppShell({
   );
   return (
     <ShellContext value={shell}>
-      <UiThemeController hostClient={hostClient} />
       <ConnectionGateScope>{workspace}</ConnectionGateScope>
     </ShellContext>
   );
@@ -1294,11 +1291,9 @@ export function AppShell({
 
 /** The one pill, for the connection to this Opensteer. */
 function ShellPill({
-  desktopBridge,
   hostClient,
   onThisComputer,
 }: {
-  readonly desktopBridge: OpensteerDesktopBridge | null;
   readonly hostClient: HostClient;
   readonly onThisComputer: boolean;
 }) {
@@ -1309,11 +1304,8 @@ function ShellPill({
       mark: onThisComputer ? "desktop" : "server",
       // Asking again lands on this Opensteer's own sign-in when its session ended.
       onSignIn: () => void hostClient.refresh().catch(() => undefined),
-      onUpdate: desktopBridge?.updates
-        ? () => void desktopBridge.updates?.download().catch(() => undefined)
-        : () => window.location.reload(),
     }),
-    [desktopBridge, hostClient, onThisComputer],
+    [hostClient, onThisComputer],
   );
   return <ShellConnectionPill current={personal} others={[]} />;
 }
@@ -1336,7 +1328,6 @@ function ShellSidebar({
 }: Omit<SidebarProps, "onNewTab" | "onOpenSearch" | "onCloseSearch" | "search">) {
   const newTab = useNewTab();
   const { openDrawer, sidebar } = useWorkspace();
-  const location = useLocation();
   const [search, setSearch] = useState<SidebarProps["search"]>(null);
   const { collapsed, mobile, mobileOpen, onToggleCollapsed } = props;
   const openSearch = useCallback(() => {
@@ -1348,13 +1339,7 @@ function ShellSidebar({
     });
   }, [collapsed, mobile, mobileOpen, onToggleCollapsed, openDrawer]);
   useEffect(() => sidebar.registerSearch(openSearch), [sidebar, openSearch]);
-  const safeMode = isSafeModeSearch(location.search);
-  const surfaces = useUiSurfaces(hostClient, !safeMode && !props.collapsed);
-  const sidebarBinding =
-    safeMode || props.collapsed
-      ? undefined
-      : surfaces.surfaces.find((binding) => binding.slot === "sidebar");
-  const defaultSidebar = (
+  return (
     <Sidebar
       {...props}
       hostClient={hostClient}
@@ -1364,36 +1349,6 @@ function ShellSidebar({
       search={search}
     />
   );
-  if (sidebarBinding) {
-    const classes = ["sidebar", "sidebar--custom"];
-    if (props.mobileOpen) classes.push("sidebar--open");
-    const searchOpen = search !== null;
-    const hidden = searchOpen || (props.mobile && !props.mobileOpen);
-    // The built-in search can occupy the slot without reloading its custom surface.
-    return (
-      <>
-        <nav
-          aria-hidden={hidden}
-          aria-label="Main navigation"
-          className={classes.join(" ")}
-          hidden={searchOpen}
-          id={searchOpen ? undefined : "app-sidebar"}
-          inert={hidden}
-        >
-          <SurfaceFrame
-            binding={sidebarBinding}
-            fallback={searchOpen ? null : defaultSidebar}
-            hostClient={hostClient}
-            onReset={() => surfaces.reset("sidebar")}
-            resetPending={surfaces.pendingSlot === "sidebar"}
-            slot="sidebar"
-          />
-        </nav>
-        {searchOpen ? defaultSidebar : null}
-      </>
-    );
-  }
-  return defaultSidebar;
 }
 
 function WorkspaceKeys({

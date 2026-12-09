@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 
 const sealedPattern = /^has1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{22})$/u;
 
@@ -13,6 +13,7 @@ const sealedPattern = /^has1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]+)\.([A-Za-z0-9
  */
 export class HostedAppSecretCipher {
   readonly #key: Buffer;
+  readonly #digestKey: Buffer;
 
   constructor(encodedKey: string, purpose = "opensteer-hosted-app-secret-v1") {
     const key = Buffer.from(encodedKey, "base64url");
@@ -20,6 +21,18 @@ export class HostedAppSecretCipher {
       throw new TypeError("The secret key must be canonical base64url for 32 bytes");
     }
     this.#key = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), purpose, 32));
+    this.#digestKey = Buffer.from(
+      hkdfSync("sha256", key, Buffer.alloc(0), `${purpose}:digest`, 32),
+    );
+  }
+
+  /** A keyed digest: equal values compare equal, and the digest alone reveals nothing. */
+  digest(context: string, value: string): string {
+    return createHmac("sha256", this.#digestKey)
+      .update(context, "utf8")
+      .update("\0")
+      .update(value, "utf8")
+      .digest("base64url");
   }
 
   seal(context: string, value: string): string {

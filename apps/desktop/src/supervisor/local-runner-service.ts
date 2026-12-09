@@ -227,6 +227,7 @@ export interface LocalRunnerServiceDependencies {
    * modules rather than a second machine appearing beside it.
    */
   readonly browser?: (input: {
+    readonly deploymentId: DeploymentId;
     readonly logPath: string;
     readonly profileRoot: string;
     readonly runtimeId: string;
@@ -2011,6 +2012,7 @@ export class LocalRunnerService {
       slot.browser ??
       (this.#browser && !membership?.confirmingSession
         ? await this.#browser({
+            deploymentId: target.deploymentId,
             logPath: path.join(runnerDataDirectory, "browser.log"),
             profileRoot: desktopDeploymentPaths(this.#config.dataDirectory, target.deploymentId)
               .browserProfilesDirectory,

@@ -23,10 +23,6 @@ const notForARun: Readonly<Record<string, string>> = {
     "The Runner's own settings home, read for its engines' defaults, outside any Run.",
   "runtime/runtime.ts: await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(":
     "After a Run with personal context ends, the person's skill catalog is refreshed for the Home; nothing reaches the Run.",
-  "runtime/runtime.ts: await setAgentHomeTheme(workspace.path, theme);":
-    "Updates the person's UI theme selection in Agent home settings on a Settings RPC, never on a Run's behalf.",
-  "runtime/runtime.ts: await this.#readAgentHomeSettings(workspace.path);":
-    "Re-reads Agent home settings after a Settings UI theme update to publish the new snapshot, never on a Run's behalf.",
   "runtime/runtime.ts: ).path;":
     "The Runner's own settings home, prepared without personal context when no canonical folder is kept (`#ensureSettingsHome`).",
   'folders/agent-home.ts: if (!isAbsolute(agentHome.path) || agentHome.path.includes("\\0"))':
@@ -53,6 +49,8 @@ const notForARun: Readonly<Record<string, string>> = {
     "The same watch script's working folder.",
   "apps/app-server-manager.ts: left.agentHome.path === right.agentHome.path":
     "Whether two app servers share a home, compared; nothing is opened.",
+  "runtime/runtime.ts: spec.agentHome.path === spec.folder.path,":
+    "Confirms a device-owned app's exact folder independently of any Run's workspace.",
   "agent/script-executor.ts: workspacePath: input.workspace.path,":
     "An automation's script, which the Host launches only for a lineage with personal context (`triggerLaunchStanding`).",
   "agent/script-executor.ts: cwd: input.workspace.path,": "The same script's working folder.",

@@ -467,7 +467,7 @@ export async function autoPlacePart(
   hostClient: HostClient,
   place: PlaceItem | null,
 ): Promise<PlacePart | null> {
-  if (place?.availability !== "ready" || place.kind === "app") return null;
+  if (place?.availability !== "ready" || place.kind === "plugin") return null;
   if (place.kind !== "page") return namedPlacePart(place);
   const target = shownPage(hostClient, place);
   if (!target) return null;

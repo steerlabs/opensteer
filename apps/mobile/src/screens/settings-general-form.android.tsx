@@ -31,6 +31,7 @@ export function GeneralSettingsForm(
     | "onPreferenceChange"
     | "storageError"
     | "quietTasks"
+    | "interface"
     | "version"
   >,
 ): ReactNode {
@@ -38,6 +39,7 @@ export function GeneralSettingsForm(
   const preferences = notifications?.preferences ?? null;
   const update = props.desktopUpdate;
   const quietTasks = props.quietTasks ?? null;
+  const ui = props.interface ?? null;
   return (
     <>
       <Section title="Main computer">
@@ -108,6 +110,23 @@ export function GeneralSettingsForm(
               text={quietTasks.line.text}
               tone={quietTasks.line.tone}
             />
+          )}
+        </Section>
+      )}
+      {ui === null ? null : (
+        <Section title="Interface">
+          <ValueRow title="Interface" value={ui.title} />
+          <NoteRow text={ui.detail} />
+          {ui.actions.map((action) => (
+            <ActionRow
+              key={action.label}
+              disabled={action.disabled}
+              label={action.label}
+              onPress={action.onPress}
+            />
+          ))}
+          {ui.line === null ? null : (
+            <Footer link={ui.line.link ?? null} text={ui.line.text} tone={ui.line.tone} />
           )}
         </Section>
       )}

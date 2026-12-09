@@ -45,7 +45,8 @@ export class TabViewers {
   /** The same object while nothing it shows changed, so selectors stay still. */
   get(tabId: string, machines: readonly MachineSummary[]): TabViewer | null {
     const viewer = this.#bound.get(tabId);
-    if (!viewer || viewer.kind === "page" || viewer.kind === "app") return viewer ?? null;
+    if (!viewer || (viewer.kind !== "window" && viewer.kind !== "phone"))
+      return viewer?.kind === "page" || viewer?.kind === "plugin" ? viewer : null;
     const machine = machines.find((machine) => machine.id === viewer.view.machineId);
     if (
       viewer.kind === "phone" &&

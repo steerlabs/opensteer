@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import { createId } from "@opensteer/core";
 import { agentInstructionsMaxBytes } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
-import { withFolderPluginPackage } from "../local-servers/folder-plugin-package.js";
+import { withFolderPluginPackage } from "../plugins/folder-plugin-package.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { AgentHomeFiles, agentInstructionsUnusable } from "./agent-home-files.js";
 import { createInProcessHomeFilesTransport } from "./home-files.test-support.js";

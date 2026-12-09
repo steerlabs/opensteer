@@ -16,7 +16,7 @@ import { RunFileError, type RunFileAccess } from "../attachments/run-files.js";
 import { AppServerManager } from "../apps/app-server-manager.js";
 import { VoiceCalls } from "../voice/voice-calls.js";
 
-import { appHostingGuide } from "@opensteer/agent-tools";
+import { appHostingGuide, isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { hostCommandPlatform } from "@opensteer/shared/command";
@@ -135,14 +135,17 @@ import {
 import type { MachineFactsSource } from "../machine-facts.js";
 import { planAgentSkills, type AgentSkillBundle } from "../skills/agent-skills.js";
 import type { RunnerLogger } from "../host/host-connection.js";
-import { resolveCachedRunPlugins } from "../skills/plugin-cache.js";
+import {
+  launchPluginPackage,
+  readComputerPluginPackage,
+  resolveCachedRunPlugins,
+} from "../skills/plugin-cache.js";
 import type { PluginSyncPort } from "../skills/plugin-sync.js";
 import { resolveSkillPlan } from "../skills/skill-plan.js";
 import { type AgentHomeSkills, discoverAgentHomeSkills } from "../skills/agent-home-skills.js";
 import {
-  type AgentHomeSettingsSnapshot,
-  readAgentHomeSettingsSnapshot,
-  setAgentHomeTheme,
+  type AgentHomeSettingsRead,
+  readAgentHomeSettings,
   watchAgentHomeSettings,
 } from "../settings/agent-home-settings.js";
 import { syncMemoryPassPrompts } from "../settings/memory-pass-prompts.js";
@@ -754,7 +757,7 @@ export class RunnerRuntime {
       });
     });
   }
-  #settingsObserver: ((snapshot: AgentHomeSettingsSnapshot) => Promise<void>) | undefined;
+  #settingsObserver: ((snapshot: AgentHomeSettingsRead) => Promise<void>) | undefined;
   #settingsHome: string | undefined;
   #stopSettingsWatch: (() => void) | undefined;
   #settingsReports: Promise<void> = Promise.resolve();
@@ -788,7 +791,7 @@ export class RunnerRuntime {
    * Resolves once the first read is reported.
    */
   async observeAgentHomeSettings(
-    observer: ((snapshot: AgentHomeSettingsSnapshot) => Promise<void>) | undefined,
+    observer: ((snapshot: AgentHomeSettingsRead) => Promise<void>) | undefined,
     home?: { readonly agentHome: ComputerFolder; readonly signal: AbortSignal },
   ): Promise<void> {
     this.#settingsObserver = observer;
@@ -857,24 +860,9 @@ export class RunnerRuntime {
       const home = this.#settingsHome;
       const observer = this.#settingsObserver;
       if (!home || !observer) return;
-      await observer(await readAgentHomeSettingsSnapshot(home)).catch(() => undefined);
+      await observer(await readAgentHomeSettings(home)).catch(() => undefined);
     });
     return this.#settingsReports;
-  }
-
-  /** Atomically updates `"theme"` in `<Agent home>/settings.json` and reports the refreshed state. */
-  async setUiTheme(
-    agentHome: ComputerFolder,
-    theme: import("@opensteer/core").UiThemeId | null,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const workspace = await this.#agentHome.prepare({
-      workspace: { kind: "agent-home", folder: agentHome },
-      personalContext: false,
-      signal,
-    });
-    await setAgentHomeTheme(workspace.path, theme);
-    await this.#readAgentHomeSettings(workspace.path);
   }
 
   readonly #watchSupervisor: Pick<
@@ -960,7 +948,26 @@ export class RunnerRuntime {
       new ExecutionContainment({ bootId: options.bootId, dataDirectory: options.dataDirectory });
     this.appServers = new AppServerManager({
       privateDirectory: join(options.dataDirectory, "private", "app-servers"),
-      resolveRoot: (spec) => options.agentHome.folder(spec.folder, spec.agentHome),
+      pluginDataDirectory: join(options.dataDirectory, "plugin-data"),
+      resolveRoot: (spec, signal) =>
+        spec.snapshotDigest
+          ? launchPluginPackage({
+              stateDirectory: options.dataDirectory,
+              digest: spec.snapshotDigest,
+              fetchSnapshot: () =>
+                readComputerPluginPackage(
+                  this.#hostTransport,
+                  spec.snapshotDigest!,
+                  spec.packageSource,
+                  signal,
+                ),
+            })
+          : options.agentHome.folder(spec.folder, spec.agentHome, {
+              sourceOnTarget:
+                spec.targetRunnerId === spec.folder.computerId &&
+                spec.agentHome.computerId === spec.folder.computerId &&
+                spec.agentHome.path === spec.folder.path,
+            }),
       planLaunch: (id) => this.#planProgramLaunch(id),
       terminate: (id, stopEngine) => this.#containment.terminate(id, stopEngine),
     });
@@ -4451,7 +4458,7 @@ export class RunnerRuntime {
           bundled: planAgentSkills(
             this.#agentSkills,
             context.agentTools.skills.filter(
-              (skill) => context.personalContext || skill !== "opensteer:memory",
+              (skill) => context.personalContext || !isOpensteerPersonalContextSkill(skill),
             ),
           ),
           integration: runSkills.skills,

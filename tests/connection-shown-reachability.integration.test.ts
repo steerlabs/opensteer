@@ -70,8 +70,8 @@ integration("what a connection is shown", () => {
       ?.execution;
     return execution?.value?.error ?? result?.error;
   };
-  /** The person's own setting for an app in Plugins: everything, Read-only or Off. */
-  const setPluginAccess = (w: World, access: "all" | "read-only" | "off") =>
+  /** The person's own setting for an app in Plugins: On (all) or Off. */
+  const setPluginAccess = (w: World, access: "all" | "off") =>
     testRpcData(
       w.host.origin,
       "commands.dispatch",
@@ -105,15 +105,6 @@ integration("what a connection is shown", () => {
       },
     ],
     ["the helper is not running", (w) => w.computer.disconnectModule()],
-    // The person's setting comes before what keeps the device: a change says Read-only, a read
-    // says the permission, in the listing and the call alike.
-    [
-      "the person set it Read-only, and a macOS permission is missing",
-      async (w) => {
-        await setPluginAccess(w, "read-only");
-        w.helper.grants.calendars = "requestable";
-      },
-    ],
   ];
 
   it.each(states)(
@@ -297,7 +288,7 @@ integration("what a connection is shown", () => {
     expect(w.helper.invocations).toHaveLength(1);
   });
 
-  it("says the person's Read-only setting for a change, in the listing and the call, to a connected agent and a Run", async () => {
+  it("says the person's Off setting for every tool, in the listing and the call, to a connected agent and a Run", async () => {
     const w = await world();
     const agent = keep(await connectAgent(w.host, grantOf(w.profileId, { calendar: w.calendar })));
     const run = await dispatchCallerRun(w.host, w.caller, { key: "setting", title: "Plan" });
@@ -308,27 +299,32 @@ integration("what a connection is shown", () => {
       connectionId: w.calendar,
       integration: "apple-calendar",
     });
-    await setPluginAccess(w, "read-only");
+    await setPluginAccess(w, "off");
     const path = pathForms(namespaceOf(w.calendar), "create_event")[0]!;
-    const readOnly = {
+    const off = {
       code: "access_denied",
-      message: "This plugin is set to Read-only.",
+      message: "This plugin is Off for agents.",
       next: "The person can change this plugin’s access in Plugins. Continue with the tools you can use.",
     };
+    // The plugin list leaves an Off plugin out, so a connection's discover, built on it, reads it
+    // as not there; its call says Off.
     const page = (
       await agent.call("discover", { id: `tools[${JSON.stringify(namespaceOf(w.calendar))}]` })
-    ).structuredContent as { items?: { id: string; blocked?: unknown }[] };
-    expect(page.items?.find(({ id }) => id === path)?.blocked).toEqual(readOnly);
+    ).structuredContent as { error?: { code?: string } };
+    expect(page.error?.code).toBe("not_found");
     expect(callError(await agent.call("plugin_call", { calls: { path, input: dentist } }))).toEqual(
-      readOnly,
+      off,
     );
+    // Off keeps the whole app, so the Run's search says so once, on its namespace.
     const search = (await gateway.call("plugin_search", { query: "create_event" })) as {
       items: { path: string; blocked?: unknown }[];
+      namespaces: { blocked?: unknown }[];
     };
-    expect(search.items.find((item) => item.path === path)?.blocked).toEqual(readOnly);
+    expect(search.items.map((item) => item.path)).toContain(path);
+    expect(search.namespaces.find(({ blocked }) => blocked)?.blocked).toEqual(off);
     expect(
       callError(await gateway.callRaw("plugin_call", { calls: { path, input: dentist } })),
-    ).toEqual(readOnly);
+    ).toEqual(off);
     expect(w.helper.invocations).toEqual([]);
     expect(await w.waitingRequests()).toEqual([]);
   });

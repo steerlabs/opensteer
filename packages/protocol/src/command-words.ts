@@ -41,6 +41,9 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "attachment.upload.discard": "Discard an upload",
   "execution.preferences.remember": "Change the defaults for new tasks",
   "viewer.timeZone.update": "Change the time zone",
+  "ui.publish": "Publish an interface build",
+  "ui.activate": "Switch the active interface",
+  "ui.update": "Update the web interface to this Home",
   "viewer.quietTasks.update": "Change quiet days for tasks",
   "viewer.name.update": "Change your name",
   "settings.idleCompaction.set": "Change idle compaction for Claude",
@@ -81,8 +84,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "integration.grant.create": "Let an app use a device's data",
   "integration.grant.revoke": "Stop an app using a device's data",
   "integration.disconnect": "Disconnect a device app",
-  "plugin.remove": "Remove a local server",
-  "integration.server.secrets.set": "Enter a local server's secrets",
   "settings.plugin.enabled.set": "Turn a plugin, device app or skill on or off",
   "personal.remoteAccess.request": "Change whether your devices reach Opensteer",
   "personal.accountLink.approve": "Add Opensteer to an Opensteer account",
@@ -100,16 +101,28 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "connection.uncertain.acknowledge": "Mark a connected agent's last action checked",
   "connection.intent.create": "Start connecting an agent",
   "connection.token.create": "Create an access token for an agent",
+  "plugins.publish": "Publish a plugin",
+  "plugins.connection.set": "Change a plugin's connection",
   "plugins.install": "Install a plugin",
   "plugins.version.activate": "Switch a plugin's version",
   "plugins.remove": "Remove a plugin",
+  "plugins.rename": "Rename a plugin",
+  "plugins.share.grant": "Share a plugin's page with anyone who has the link",
+  "plugins.share.revoke": "Stop sharing a plugin's page",
+  "plugins.server.secrets.set": "Enter a plugin server's secrets",
+  "plugins.server.start": "Start a plugin server",
+  "plugins.server.place": "Move a plugin server",
+  "plugins.server.stop": "Stop a plugin server",
+  "plugins.hosted.deploy": "Publish a plugin to Opensteer's cloud",
+  "plugins.hosted.cancel": "Cancel a cloud plugin publish",
+  "plugins.hosted.remove": "Remove a plugin's cloud copy",
   "plugins.access.set": "Change what agents may do with a plugin",
   "plugins.account.create": "Add a plugin account",
   "plugins.account.remove": "Remove a plugin account",
   "plugins.account.link": "Link an account to a plugin",
   "plugins.account.unlink": "Unlink an account from a plugin",
   "plugins.schedule.configure": "Change a plugin's schedule",
-  "plugins.schedule.answer": "Answer a plugin's scheduled run",
+  "plugins.schedule.run": "Run a plugin schedule now",
   "plugins.workflow.start": "Run a plugin workflow",
   "plugins.workflow.stop": "Stop a plugin workflow",
   "plugins.webhook.remove": "Remove a plugin webhook",
@@ -152,15 +165,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "tab.group.update": "Change a tab group",
   "tab.group.delete": "Delete a tab group",
   "tab.group.close": "Close a tab group and its tabs",
-  "app.rename": "Rename an app",
-  "app.start": "Start an app",
-  "app.stop": "Stop an app",
-  "app.delete": "Delete an app",
-  "app.access.grant": "Share an app with anyone who has the link",
-  "app.access.revoke": "Stop sharing an app",
-  "app.host.deploy": "Publish an app to Opensteer's cloud",
-  "app.host.cancel": "Cancel a cloud app publish",
-  "app.host.remove": "Remove a hosted app",
   "trigger.create": "Create an automation",
   "trigger.update": "Change an automation",
   "trigger.status.set": "Pause, resume or archive an automation",
@@ -239,6 +243,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Add: "added",
   Answer: "answered",
   Approve: "approved",
+  Publish: "published",
   Archive: "archived",
   Arrange: "arranged",
   Ask: "asked",
@@ -267,9 +272,8 @@ const pastTense: Readonly<Record<string, string>> = {
   Let: "let",
   Link: "linked",
   Make: "made",
-  Move: "moved",
-  Publish: "published",
   Mark: "marked",
+  Move: "moved",
   Open: "opened",
   Pair: "paired",
   Pause: "paused",
@@ -461,10 +465,10 @@ export function commandGives(
       return "Agents could use this app on that device.";
     case "integration.grant.create":
       return "That app could use this device's data.";
-    case "app.access.grant":
-      return "Anyone who has the link could open this app, without an Opensteer account, until you turn the link off.";
-    case "app.host.deploy":
-      return "A snapshot of this app's folder would be built and run in Opensteer's cloud.";
+    case "plugins.share.grant":
+      return "Anyone who has the link could open this plugin's page, without an Opensteer account, until you turn the link off.";
+    case "plugins.hosted.deploy":
+      return "This plugin version would be built and run in Opensteer's cloud.";
     case "browser.session.sign-in":
       return "Your Chrome sign-in for this site would be copied into a browser your agents use.";
     case "plugins.account.link":

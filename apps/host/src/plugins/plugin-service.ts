@@ -1,3 +1,4 @@
+import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import { pluginEngineEntry, pluginEngineUnavailableReason } from "./engine-resources.js";
 import { firstToGoUnderMemoryPressure, memoryKills } from "./memory-pressure.js";
 import { PluginSkillCache } from "./plugin-skill-cache.js";
@@ -22,6 +23,7 @@ import {
   operations,
   callbackOperations,
   PluginServiceError,
+  PluginExecutionRefused,
   PluginBrokerError,
   checkPluginOutputSize,
   parseIpcMessage,
@@ -42,6 +44,8 @@ import {
   type PluginExecution,
   type PluginHostProvider,
   type HostToolResult,
+  type HomeCallInput,
+  type HomeCallResult,
   type PluginJson,
 } from "./engine-protocol.js";
 export { PluginServiceError } from "./engine-protocol.js";
@@ -90,6 +94,10 @@ export interface PluginServiceOptions {
     signal: AbortSignal,
     elicit: PluginElicit,
   ) => Promise<HostToolResult>;
+  /** `ctx.opensteer` from a plugin invocation, stamped by the engine (`PluginHomeCalls`). */
+  readonly homeCall?: (input: HomeCallInput, signal: AbortSignal) => Promise<HomeCallResult>;
+  /** `ctx.opensteer.changed()`: the plugin's data changed. */
+  readonly dataChanged?: (plugin: string) => Promise<void>;
   readonly oauthConfiguration?: (linked: boolean) => Promise<PluginOAuthConfiguration>;
   readonly oauthBroker?: <K extends PluginBrokerOperation>(
     operation: K,
@@ -99,12 +107,27 @@ export interface PluginServiceOptions {
   readonly onResourcesChanged?: (
     categories: import("@opensteer/protocol").PluginResourceCategory[],
   ) => void;
+  /** The Home's commit notices from an engine transaction that committed. */
+  readonly onHomeCommitted?: (commits: readonly PersonalCommit[]) => void;
   readonly onExecution?: (execution: PluginExecution) => void;
   readonly purgeAccountData?: (
     plugins: readonly { id: string; namespace: string }[],
   ) => Promise<void>;
   readonly scrubRemovedWorkspacePlugin?: (plugin: string) => Promise<void>;
-  readonly onDiagnostic?: (phase: string) => void;
+  readonly schedules?: {
+    readonly admit: (
+      input: z.infer<typeof callbackOperations.scheduleAdmit.input>,
+      process?: EngineProcess,
+    ) => Promise<z.infer<typeof callbackOperations.scheduleAdmit.output>>;
+    readonly decided: (
+      runs: z.infer<typeof callbackOperations.scheduleDecided.input>["runs"],
+    ) => Promise<string[]>;
+    readonly settled: (
+      input: z.infer<typeof callbackOperations.scheduleSettled.input>,
+    ) => Promise<void>;
+  };
+  /** A startup phase; with `detail`, a failure the engine could not say in its typed error. */
+  readonly onDiagnostic?: (phase: string, detail?: string) => void;
   readonly onState?: (state: PluginServiceState) => void;
 }
 export type PluginServiceState = {
@@ -190,7 +213,11 @@ export class PluginService {
   readonly #idleMs: number;
   constructor(options: PluginServiceOptions) {
     this.#options = options;
-    this.skillCache = new PluginSkillCache(options.dataDirectory, options.databaseUrl);
+    this.skillCache = new PluginSkillCache(
+      options.dataDirectory,
+      options.databaseUrl,
+      options.owner,
+    );
     this.#idleMs = options.idleMs ?? 300_000;
     const source = import.meta.url.endsWith(".ts");
     this.#config = {
@@ -437,8 +464,11 @@ export class PluginService {
       const message = parsed.data;
       if (message.type === "resourcesChanged") {
         this.#options.onResourcesChanged?.(message.categories);
+      } else if (message.type === "homeCommitted") {
+        // Reactions are the Home's own, written by its stores in the engine's transaction.
+        this.#options.onHomeCommitted?.(message.commits as readonly PersonalCommit[]);
       } else if (message.type === "diagnostic") {
-        this.#options.onDiagnostic?.(message.phase);
+        this.#options.onDiagnostic?.(message.phase, message.detail);
       } else if (message.type === "ready") {
         ready = true;
         this.#healthySince = Date.now();
@@ -496,7 +526,17 @@ export class PluginService {
         pending.cleanup();
         if (message.type === "error")
           pending.reject(
-            new PluginServiceError(message.error.code, message.error.message, message.error.tag),
+            message.beforeExecution
+              ? new PluginExecutionRefused(
+                  message.error.code,
+                  message.error.message,
+                  message.error.tag,
+                )
+              : new PluginServiceError(
+                  message.error.code,
+                  message.error.message,
+                  message.error.tag,
+                ),
           );
         else pending.resolve(message.result);
       }
@@ -593,6 +633,7 @@ export class PluginService {
       type: "init",
       config: {
         ...this.#config,
+        ...(this.#engine ? { process: this.#engine } : {}),
         ...(this.#options.agentWorkStopped
           ? { agentWorkStopped: this.#options.agentWorkStopped() }
           : {}),
@@ -628,6 +669,10 @@ export class PluginService {
   async #drainCallbacks(id: string): Promise<void> {
     await Promise.allSettled(this.#executionCallbacks.get(id) ?? []);
   }
+  /** The engine process serving plugins now, if one runs. */
+  currentEngine(): EngineProcess | null {
+    return this.#engine;
+  }
   async executionContactLost(id: string, engine: EngineProcess): Promise<boolean> {
     if (engine.launchId === this.#engine?.launchId) return false;
     const [namespace, machineId] = await Promise.all([
@@ -645,8 +690,12 @@ export class PluginService {
     id: string,
     context: PluginCaller,
     submitting: boolean,
+    scheduledProcess?: EngineProcess,
   ): Promise<PluginExecution | undefined> {
-    const generation = this.#executionChildren.get(id);
+    const generation =
+      scheduledProcess && scheduledProcess.launchId === this.#engine?.launchId
+        ? this.#state.generation
+        : this.#executionChildren.get(id);
     if (generation === undefined) {
       if (submitting)
         return { id, caller: context.caller, state: "cancelled", interaction: null, drained: true };
@@ -784,6 +833,29 @@ export class PluginService {
           callbackOperations.scrubRemovedWorkspacePlugin.input.parse(message.input).plugin,
         );
         result = null;
+      } else if (message.operation === "scheduleAdmit") {
+        result =
+          (await this.#options.schedules?.admit(
+            callbackOperations.scheduleAdmit.input.parse(message.input),
+            this.#engine ?? undefined,
+          )) ?? "decline";
+      } else if (message.operation === "scheduleDecided") {
+        const { runs } = callbackOperations.scheduleDecided.input.parse(message.input);
+        result = (await this.#options.schedules?.decided(runs)) ?? runs.map(({ id }) => id);
+      } else if (message.operation === "scheduleSettled") {
+        await this.#options.schedules?.settled(
+          callbackOperations.scheduleSettled.input.parse(message.input),
+        );
+        result = null;
+      } else if (message.operation === "homeCall") {
+        const input = callbackOperations.homeCall.input.parse(message.input);
+        result = this.#options.homeCall
+          ? await this.#options.homeCall(input, controller.signal)
+          : { ok: false, code: "not_found", message: "That item is unavailable." };
+      } else if (message.operation === "changed") {
+        const { plugin } = callbackOperations.changed.input.parse(message.input);
+        await this.#options.dataChanged?.(plugin);
+        result = null;
       } else if (message.operation === "providers")
         result =
           (await this.#options.providers?.(
@@ -857,7 +929,7 @@ export class PluginService {
   async reconcileSkills(plugins?: readonly string[], signal?: AbortSignal) {
     const targets = plugins ?? [
       ...new Set([
-        ...(await engineActiveVersions(this.#options.databaseUrl)).keys(),
+        ...(await engineActiveVersions(this.#options.databaseUrl, this.#options.owner)).keys(),
         ...(await this.skillCache.plugins()),
       ]),
     ];
@@ -865,7 +937,9 @@ export class PluginService {
   }
   /** The plugin's skill record, only while it names the active version; never wakes the engine. */
   async activeEntry(plugin: string) {
-    const version = (await engineActiveVersions(this.#options.databaseUrl)).get(plugin) ?? null;
+    const version =
+      (await engineActiveVersions(this.#options.databaseUrl, this.#options.owner)).get(plugin) ??
+      null;
     return this.skillCache.current(plugin, version);
   }
   /** One refresh at a time per plugin, each reading the active version when it starts. */
@@ -875,7 +949,7 @@ export class PluginService {
     const next = previous.then(async () => {
       try {
         const active = async () =>
-          (await engineActiveVersions(this.#options.databaseUrl)).get(plugin);
+          (await engineActiveVersions(this.#options.databaseUrl, this.#options.owner)).get(plugin);
         const version = await active();
         if (version === undefined) await this.skillCache.remove(plugin);
         else if ((await this.skillCache.get(plugin))?.version !== version) {
@@ -909,13 +983,19 @@ export class PluginService {
     context: PluginCaller,
     signal?: AbortSignal,
     beforeSend?: BeforeSend,
+    readyOnly = false,
   ): Promise<PluginOutput<K>> {
     signal?.throwIfAborted();
+    const parsedInput = operations[operation].input.parse(input);
     this.#touch();
-    const child = await this.#ready(signal);
+    const child = readyOnly
+      ? this.#state.status === "ready" && !this.#stopping
+        ? this.#child
+        : undefined
+      : await this.#ready(signal);
     if (beforeSend) await beforeSend(this.#engine);
     signal?.throwIfAborted();
-    if (!child.connected || this.#child !== child)
+    if (!child?.connected || this.#child !== child)
       throw new PluginServiceError(
         "unavailable",
         "Plugin engine changed before the request was sent",
@@ -939,11 +1019,10 @@ export class PluginService {
       });
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        const parsed = operations[operation].input.parse(input);
         if (operation === "call" || operation === "execute") {
           const executionId = z
             .object({ executionId: z.string().optional() })
-            .parse(parsed).executionId;
+            .parse(parsedInput).executionId;
           if (executionId && child.connected)
             this.#executionChildren.set(executionId, this.#state.generation);
         }
@@ -952,7 +1031,7 @@ export class PluginService {
           id,
           operation,
           context,
-          input: parsed,
+          input: parsedInput,
         });
       } catch (error) {
         this.#pending.delete(id);
@@ -1049,6 +1128,24 @@ export class PluginService {
   readonly icons = this.#method("icons");
   readonly list = this.#method("list", "apps");
   readonly installed = this.#method("installed", "apps");
+  /** An inventory may use account status from a running engine without waking it. */
+  async installedIfReady(
+    input: PluginInput<"installed">,
+    context: PluginCaller,
+    signal?: AbortSignal,
+  ): Promise<PluginOutput<"installed">> {
+    if (this.#state.status !== "ready") return [];
+    return this.#request("installed", input, context, signal, undefined, true).catch(
+      (error: unknown) => {
+        if (
+          error instanceof PluginServiceError &&
+          (error.code === "unavailable" || error.code === "interrupted")
+        )
+          return [];
+        throw error;
+      },
+    );
+  }
   readonly detail = this.#method("detail");
   readonly install = this.#method("install");
   readonly export = this.#method("export");

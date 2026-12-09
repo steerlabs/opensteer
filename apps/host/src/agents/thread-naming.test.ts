@@ -57,7 +57,6 @@ function fixture() {
     getAgentHomeSettings: vi.fn(async (): Promise<AgentHomeSettingsState> => ({
       settings: {},
       file: { status: "missing" },
-      uiTheme: { active: null, available: [] },
     })),
     environmentIsAvailableToUser: vi.fn(async () => true),
     applyGeneratedThreadName: vi.fn(async () => ({ events: [] })),
@@ -292,7 +291,6 @@ it.each(["excluded", "revoked"])(
           backgroundModels: { excludedAccounts: [first.harnessInstanceId as HarnessInstanceId] },
         },
         file: { status: "valid" },
-        uiTheme: { active: null, available: [] },
       });
     else f.store.environmentIsAvailableToUser.mockResolvedValue(false as never);
     releases.splice(0).forEach((release) => release());
@@ -325,7 +323,6 @@ describe("Task title instructions", () => {
         taskTitleInstructions: "Keep titles under 4 words in lowercase.",
       },
       file: { status: "valid" },
-      uiTheme: { active: null, available: [] },
     });
 
     await f.naming.request(f.threadId);

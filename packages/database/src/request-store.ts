@@ -4199,7 +4199,9 @@ async function lockRequestOrigin(
     environmentId: run.environmentId,
     requestedBy: run.requestedBy,
     runId: run.id,
-    running: run.status === "running",
+    // A Run already executing on its Runner may open a Request while `runs.status` is still
+    // `starting`: its first tool call can reach the Home before its `run.started` commits.
+    running: run.status === "starting" || run.status === "running",
     threadId: run.threadId,
     threadOriginConnectionId: run.originConnectionId,
   };

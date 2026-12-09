@@ -84,8 +84,7 @@ export function useComputerAppApproval(hostClient: HostClient) {
     pending.current = null;
     setReview(null);
   }
-  /** `secrets`: allowing a server, what was entered for the secrets it asks for. */
-  async function answer(decision: "allow" | "deny", secrets?: Readonly<Record<string, string>>) {
+  async function answer(decision: "allow" | "deny") {
     if (!review) return;
     const id = review.request.id;
     if (answering.has(id)) return;
@@ -94,7 +93,7 @@ export function useComputerAppApproval(hostClient: HostClient) {
     let reply: (decision: "allow" | "deny" | null) => void = () => undefined;
     answering.set(id, new Promise((resolve) => (reply = resolve)));
     try {
-      await respondComputerAppApproval(hostClient, id, decision, secrets);
+      await respondComputerAppApproval(hostClient, id, decision);
       answering.delete(id);
       reply(decision);
       if (shown.current !== id) return;

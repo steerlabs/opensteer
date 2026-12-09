@@ -97,7 +97,7 @@ describe("draft places", () => {
   it("offers only places a message can carry, narrowed by title, site or computer", () => {
     const places = [
       page("tab-a", "Hotel bookings", "2026-11-01T10:00:00.000Z"),
-      place("app-1", { appId: "app_00000000-0000-4000-8000-000000000001" as never, kind: "app" }),
+      place("plugin-1", { pluginId: "app_00000000-0000-4000-8000-000000000001", kind: "plugin" }),
       place("tab-gone", {
         kind: "page",
         profile: null,

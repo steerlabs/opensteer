@@ -37,6 +37,7 @@ import {
 } from "@opensteer/protocol/resources";
 import { z } from "zod";
 import { harnessView } from "../administration/authority.js";
+import { automaticallyEligible } from "../agents/new-task-selection.js";
 import type { HostServerDependencies } from "../server.js";
 
 type Detail = z.infer<typeof PersonalResourceDetailSchema>["data"];
@@ -453,12 +454,11 @@ export class PersonalResources {
           }),
           store.getAgentHomeSettings(ownerId),
         ]);
-        const excluded = new Set(excludedBackgroundAccounts(models.settings));
+        const excluded = excludedBackgroundAccounts(models.settings);
         return page(
           rows.map((harness) => ({
             ...harnessView(harness),
-            automaticEligible:
-              harness.sourceId !== "openai-compatible" && !excluded.has(harness.id),
+            automaticEligible: automaticallyEligible(harness, excluded),
           })),
           (harnesses) => ({ kind: "harness", harnesses }),
         );
@@ -523,18 +523,16 @@ export class PersonalResources {
     const ownerId = session.user.id;
     switch (kind) {
       case "settings": {
-        const [settings, executionPreferences, quietTaskDays, homeSettings] = await Promise.all([
+        const [settings, executionPreferences, quietTaskDays] = await Promise.all([
           findPersonalSettings(tx),
           store.getExecutionPreferences(ownerId),
           store.notificationState.quietTaskDaysFor(ownerId),
-          store.getAgentHomeSettings(ownerId),
         ]);
         return {
           kind,
           settings,
           executionPreferences,
           quietTaskDays,
-          uiTheme: homeSettings.uiTheme,
         };
       }
       case "owner-profile":

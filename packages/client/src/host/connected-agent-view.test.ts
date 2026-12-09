@@ -728,7 +728,6 @@ describe("consent option sources", () => {
       cursor: "next",
       plugins: [
         { id: "calendar", name: "Calendar", access: "all" },
-        { id: "docs", name: "Docs", access: "read-only" },
         { id: "off", name: "Off plugin", access: "off" },
       ],
       local: [
@@ -743,6 +742,7 @@ describe("consent option sources", () => {
         },
         {
           id: "app_server_isv_00000000-0000-4000-8000-0000000000e1",
+          pluginId: "app_00000000-0000-4000-8000-0000000000e1",
           kind: "local-server",
           title: "DNS server",
           computer: { id: "y", name: "MacBook Pro" },
@@ -756,10 +756,14 @@ describe("consent option sources", () => {
     expect(more).toBe(true);
     expect(options.map((option) => [option.name, option.writable, option.target.kind])).toEqual([
       ["Calendar", true, "installed"],
-      ["Docs", false, "installed"],
       ["Contacts", false, "device-account"],
-      ["DNS server", true, "local-server"],
+      ["DNS server", true, "installed"],
     ]);
+    expect(options.find(({ name }) => name === "DNS server")?.target).toEqual({
+      kind: "installed",
+      pluginId: "app_00000000-0000-4000-8000-0000000000e1",
+    });
+    expect(options.find(({ name }) => name === "DNS server")?.local).toBe(true);
   });
 });
 

@@ -1,6 +1,10 @@
 import { homeKindWords } from "@opensteer/client/computers";
 import { isNetworkedHome } from "@opensteer/client/connections";
-import { hostNeedsUpdateLabel, placeStatus } from "@opensteer/protocol/deployment-status";
+import {
+  clientNeedsUpdateLabel,
+  hostNeedsUpdateLabel,
+  placeStatus,
+} from "@opensteer/protocol/deployment-status";
 import type {
   DeploymentAccessDeployment,
   DeploymentAccessSnapshot,
@@ -28,6 +32,8 @@ export interface PlaceRow {
   /** Whether choosing the row opens the place; a row that cannot explains why. */
   readonly opens: boolean;
   readonly status: DeploymentStatusInfo;
+  /** This app is too old for the Host at this row, so updating this computer unblocks it. */
+  readonly appNeedsUpdate: boolean;
   /** Too old for this app, and listed here with a route to reach it for an update. */
   readonly updatable: boolean;
 }
@@ -98,6 +104,7 @@ function placeRow(
     name: deployment.name,
     opens: current || deployment.availableActions.includes("select"),
     status,
+    appNeedsUpdate: status.label === clientNeedsUpdateLabel,
     updatable: status.label === hostNeedsUpdateLabel,
   };
 }
@@ -158,6 +165,7 @@ function unavailableRow(entry: DeploymentAccessUnavailable, context: PlaceRowCon
     name: entry.name,
     opens: false,
     status: placeStatus.unavailable(entry.reason, entry.name),
+    appNeedsUpdate: entry.reason === "client-too-old",
     updatable: false,
   };
 }

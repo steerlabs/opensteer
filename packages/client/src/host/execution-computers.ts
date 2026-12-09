@@ -14,12 +14,9 @@ import {
   type ExecutionHistory,
   type ExecutionSelection,
 } from "./execution-preferences.js";
-import {
-  composerExecutionSelection,
-  executionSelectionForPlacement,
-  placementForSelection,
-  resolveExecutionSelection,
-} from "./model-catalog.js";
+import { composerExecutionSelection, placementForSelection } from "./model-catalog.js";
+
+export { selectionForExecutionComputer } from "@opensteer/core";
 import {
   automaticallyRunnable,
   threadPlacementOptions,
@@ -358,30 +355,6 @@ export function resolveComposerExecution(
     selectedPlacement,
     selection,
   };
-}
-
-/**
- * When a person picks a computer in the composer, re-resolve the engine and
- * model for it from the newest history entry for that environment, falling
- * back to that computer's default placement. Returns null when nothing on that
- * computer can run yet (for example before signing in), so the computer stays
- * selected and leads into the existing sign-in flow.
- */
-export function selectionForExecutionComputer(input: {
-  readonly environmentId: string;
-  readonly history: readonly ExecutionSelection[];
-  readonly placements: readonly ThreadPlacementOption[];
-}): ExecutionSelection | null {
-  const envPlacements = input.placements.filter(
-    (placement) => placement.environmentId === input.environmentId,
-  );
-  const remembered = input.history.find((entry) => entry.environmentId === input.environmentId);
-  const resolved = resolveExecutionSelection(remembered, envPlacements);
-  if (resolved) return resolved;
-  const fallback =
-    envPlacements.find((option) => automaticallyRunnable(option) && option.defaultAccount) ??
-    envPlacements.find((option) => automaticallyRunnable(option));
-  return fallback ? executionSelectionForPlacement(fallback) : null;
 }
 
 /**

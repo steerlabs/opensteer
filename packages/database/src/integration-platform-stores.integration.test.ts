@@ -38,7 +38,6 @@ import {
   listIntegrationConnections,
   OpensteerStore,
 } from "./index.js";
-import { DROP_STORED_DEFINITION_API_KEY_SQL } from "./migrations.js";
 import { jsonValue } from "./store-primitives.js";
 import {
   installIntegrationInTransaction,
@@ -136,70 +135,6 @@ integration.sequential("PostgreSQL integration uninstall", () => {
     },
   });
 
-  it("avoids a deadlock between integration uninstall and Request withdrawal", async ({
-    storeFixture,
-  }) => {
-    const { store, platform, stagedRequestRace } = storeFixture;
-    const fixture = await runningRunFixture(store, "uninstall-requests");
-    const installationId = createIntegrationId("installation");
-    const serverId = createIntegrationId("server");
-    await platform.install({
-      actorUserId: fixture.userId,
-      installation: localServerInstallation(installationId),
-      requestId: "install-records-for-requests",
-      servers: [
-        {
-          connectionRequirement: { kind: "none" },
-          id: serverId,
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          catalog: { definitions: {}, tools: [] },
-          transport: {
-            launch: { headers: {}, type: "streamable-http", url: "http://127.0.0.1:8123/mcp" },
-            runnerId: null,
-            type: "runner",
-          },
-        },
-      ],
-    });
-    const opened = await platform.integrationRequests.createIntegrationAccessRequest({
-      access: "read",
-      callId: "uninstall-pending-access",
-      installationId,
-      originatingRunId: fixture.runId,
-      originatingThreadId: fixture.threadId,
-
-      reason: "Read the records before the uninstall",
-      requestedBy: fixture.userId,
-      requestedServerId: serverId,
-    });
-
-    const results = await stagedRequestRace(
-      (transaction) =>
-        transaction
-          .selectFrom("requests")
-          .select("id")
-          .where("id", "=", opened.request.id)
-          .forUpdate()
-          .execute(),
-      () =>
-        platform.uninstall({
-          actorUserId: fixture.userId,
-          installationId,
-          requestId: "uninstall-race",
-        }),
-      () =>
-        store.requests.withdraw({
-          requestId: opened.request.id,
-          threadId: fixture.threadId,
-          withdrawnBy: fixture.userId,
-        }),
-    );
-    expect(results[0]!.status).toBe("fulfilled");
-    expect((await store.requests.get(opened.request.id))?.status).toBe("cancelled");
-  });
-
   it("reads every installation into the discovery inventory, however many there are", async ({
     storeFixture,
   }) => {
@@ -279,23 +214,15 @@ integration.sequential("PostgreSQL integration uninstall", () => {
   }) => {
     const { store, platform, database } = storeFixture;
     const fixture = await runningRunFixture(store, "disable-installation-request");
-    const installation = localServerInstallation(createIntegrationId("installation"));
+    const installation = computerRecordsInstallation(createIntegrationId("installation"));
     const server = {
-      connectionRequirement: { kind: "none" as const },
+      connectionRequirement: { kind: "computer" as const, definitionId: "fixture-records" },
       id: createIntegrationId("server"),
       name: "default",
       status: "active" as const,
       statusDetail: null,
       catalog: { definitions: {}, tools: [] },
-      transport: {
-        launch: {
-          headers: {},
-          type: "streamable-http" as const,
-          url: "http://127.0.0.1:8123/mcp",
-        },
-        runnerId: null,
-        type: "runner" as const,
-      },
+      transport: { type: "computer" as const, definitionId: "fixture-records" },
     };
     await platform.install({
       actorUserId: fixture.userId,
@@ -331,64 +258,6 @@ integration.sequential("PostgreSQL integration uninstall", () => {
         .where("requestId", "=", request.id)
         .executeTakeFirst(),
     ).resolves.toEqual({ status: "waiting" });
-  });
-
-  it("cancels pending access Requests and detaches resolved ones", async ({ storeFixture }) => {
-    const { store, platform, database } = storeFixture;
-    const fixture = await runningRunFixture(store, "uninstall-requests");
-    const installationId = createIntegrationId("installation");
-    const serverId = createIntegrationId("server");
-    await platform.install({
-      actorUserId: fixture.userId,
-      installation: localServerInstallation(installationId),
-      requestId: "install-records-for-requests",
-      servers: [
-        {
-          connectionRequirement: { kind: "none" },
-          id: serverId,
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          catalog: { definitions: {}, tools: [] },
-          transport: {
-            launch: { headers: {}, type: "streamable-http", url: "http://127.0.0.1:8123/mcp" },
-            runnerId: null,
-            type: "runner",
-          },
-        },
-      ],
-    });
-    const opened = await platform.integrationRequests.createIntegrationAccessRequest({
-      access: "read",
-      callId: "uninstall-pending-access",
-      installationId,
-      originatingRunId: fixture.runId,
-      originatingThreadId: fixture.threadId,
-
-      reason: "Read the records before the uninstall",
-      requestedBy: fixture.userId,
-      requestedServerId: serverId,
-    });
-
-    const mutation = await platform.uninstall({
-      actorUserId: fixture.userId,
-      installationId,
-      requestId: "uninstall-records-with-request",
-    });
-
-    expect(mutation.cancelledRequestIds).toEqual([opened.request.id]);
-    await expect(platform.requests.get(opened.request.id)).resolves.toMatchObject({
-      cancellationReason: "resource-deleted",
-      status: "cancelled",
-    });
-    // The Request keeps its history; only the binding to the removed rows goes.
-    await expect(
-      database
-        .selectFrom("integrationRequestDetails")
-        .select(["installationId", "requestedServerId"])
-        .where("requestId", "=", opened.request.id)
-        .executeTakeFirst(),
-    ).resolves.toEqual({ installationId: null, requestedServerId: null });
   });
 });
 
@@ -1706,9 +1575,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     ).toEqual(["read-write"]);
   });
 
-  it("scopes Request cancellation to removed computers until the installation is removed", async ({
-    storeFixture,
-  }) => {
+  it("scopes Request cancellation to removed computers", async ({ storeFixture }) => {
     const {
       store,
       fixture,
@@ -1775,17 +1642,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
     expect(secondRevocation.cancelledRequestIds).toEqual([pinnedToSecond.request.id]);
     await expect(platform.requests.get(unpinned.request.id)).resolves.toMatchObject({
       status: "pending",
-    });
-
-    const uninstall = await platform.uninstall({
-      actorUserId: run.userId,
-      installationId: setup.installationId,
-      requestId: "uninstall-after-request-targets-removed",
-    });
-    expect(uninstall.cancelledRequestIds).toEqual([unpinned.request.id]);
-    await expect(platform.requests.get(unpinned.request.id)).resolves.toMatchObject({
-      cancellationReason: "resource-deleted",
-      status: "cancelled",
     });
   });
 
@@ -1943,287 +1799,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
       barrier.release();
       await Promise.allSettled([peer, removal]);
     }
-  });
-
-  it("removes a live connection and waiting approval with a legacy computer installation", async ({
-    storeFixture,
-  }) => {
-    const { fixture, setApprovedComputerConnection, definition, platform, database } = storeFixture;
-    const setup = await fixture("uninstall");
-    const connected = await setApprovedComputerConnection({
-      access: "read",
-      actorUserId: setup.ownerUserId,
-      createIfMissing: true,
-      definitionId: definition.id,
-      requestId: "computer-uninstall-connect",
-      runnerId: setup.runnerId,
-      tools: setup.tools("read"),
-    });
-    const { request } = await platform.requestComputerAppSetup({
-      access: "read",
-      actorUserId: setup.ownerUserId,
-      app: null,
-      definitionDigest: integrationDefinitionDigest(definition),
-      definitionId: definition.id,
-      requiresApp: false,
-      runnerId: setup.runnerId,
-    });
-    await sql`
-      update integration_installations
-      set manifest = jsonb_set(manifest, '{definition,apiKey}', 'null'::jsonb)
-      where id = ${setup.installationId}
-    `.execute(database);
-    await sql.raw(DROP_STORED_DEFINITION_API_KEY_SQL).execute(database);
-    const mutation = await platform.uninstall({
-      actorUserId: setup.ownerUserId,
-      installationId: setup.installationId,
-      requestId: "computer-uninstall",
-    });
-    expect(mutation.removedConnectionIds).toEqual([connected.connection.id]);
-    expect(await platform.getComputerAppSetupRequest({ setupRequestId: request.id })).toBeNull();
-    await expect(
-      database
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where("id", "=", connected.connection.id)
-        .executeTakeFirst(),
-    ).resolves.toBeUndefined();
-  });
-
-  it("does not deadlock when uninstall races a computer connection edit", async ({
-    storeFixture,
-  }) => {
-    const {
-      fixture,
-      setApprovedComputerConnection,
-      definition,
-      database,
-      platform,
-      waitForLockWaiters,
-    } = storeFixture;
-    const setup = await fixture("uninstall-edit-race");
-    const connected = await setApprovedComputerConnection({
-      access: "read",
-      actorUserId: setup.ownerUserId,
-      createIfMissing: true,
-      definitionId: definition.id,
-      requestId: "uninstall-edit-race-create",
-      runnerId: setup.runnerId,
-      tools: setup.tools("read"),
-    });
-    // The edit holds the personal commit fence until its tool writes finish.
-    await sql`
-      create function public.opensteer_uninstall_edit_probe() returns trigger
-      language plpgsql as $$
-      begin
-        perform pg_advisory_xact_lock(794378203);
-        return new;
-      end;
-      $$;
-      create trigger opensteer_uninstall_edit_probe
-      before update on public.integration_tools
-      for each row when (new.connection_id = '${sql.raw(connected.connection.id)}')
-      execute function public.opensteer_uninstall_edit_probe();
-    `.execute(database);
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
-    let held!: () => void;
-    const holding = new Promise<void>((resolve) => (held = resolve));
-    const holder = database.transaction().execute(async (transaction) => {
-      await sql`select pg_advisory_xact_lock(794378203)`.execute(transaction);
-      held();
-      await released;
-    });
-    let edit: ReturnType<StoreFixture["platform"]["setComputerConnection"]> | null = null;
-    let uninstall: ReturnType<StoreFixture["platform"]["uninstall"]> | null = null;
-    let cleanupError: Error | null = null;
-    try {
-      await Promise.race([holding, holder]);
-      edit = platform.setComputerConnection({
-        access: "read",
-        actorUserId: setup.ownerUserId,
-        app: null,
-        createIfMissing: true,
-        definitionDigest: integrationDefinitionDigest(definition),
-        definitionId: definition.id,
-        requestId: "uninstall-edit-race-edit",
-        runnerId: setup.runnerId,
-        tools: setup.tools("read"),
-      });
-      await waitForLockWaiters(1);
-      uninstall = platform.uninstall({
-        actorUserId: setup.ownerUserId,
-        installationId: setup.installationId,
-        requestId: "uninstall-edit-race-remove",
-      });
-      await waitForLockWaiters(2);
-      const blockedOnFence = await sql<{ count: string }>`
-        select count(*)::text as count from pg_stat_activity
-        where datname = current_database()
-          and application_name = 'opensteer-computer-app-connections-test'
-          and wait_event_type = 'Lock'
-          and query ilike '%client_sync_state%'
-      `.execute(database);
-      expect(Number(blockedOnFence.rows[0]?.count)).toBeGreaterThanOrEqual(1);
-      release();
-      const outcomes = await Promise.allSettled([edit, uninstall, holder]);
-      expect(outcomes.map((outcome) => outcome.status)).toEqual([
-        "fulfilled",
-        "fulfilled",
-        "fulfilled",
-      ]);
-    } finally {
-      release();
-      const inFlight = Promise.allSettled([
-        holder,
-        ...(edit ? [edit] : []),
-        ...(uninstall ? [uninstall] : []),
-      ]);
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          inFlight,
-          new Promise<never>((_, reject) => {
-            timeout = setTimeout(
-              () => reject(new Error("Computer uninstall race did not settle")),
-              10_000,
-            );
-          }),
-        ]);
-      } catch (error) {
-        // Cancel the test's blocked statements so their transactions release
-        // pooled connections before the next case starts.
-        await sql`
-          select pg_cancel_backend(pid) from pg_stat_activity
-          where datname = current_database()
-            and application_name = 'opensteer-computer-app-connections-test'
-            and pid <> pg_backend_pid()
-            and state = 'active'
-        `.execute(database);
-        await inFlight;
-        cleanupError = new Error("Computer uninstall race cleanup timed out", { cause: error });
-      } finally {
-        if (timeout) clearTimeout(timeout);
-        await sql`drop trigger if exists opensteer_uninstall_edit_probe on public.integration_tools;
-          drop function if exists public.opensteer_uninstall_edit_probe();`.execute(database);
-      }
-    }
-    if (cleanupError) throw cleanupError;
-  });
-
-  it("removes a disconnected computer connection with its installation", async ({
-    storeFixture,
-  }) => {
-    const { fixture, setApprovedComputerConnection, definition, platform, database } = storeFixture;
-    const setup = await fixture("uninstall-disconnected");
-    const connected = await setApprovedComputerConnection({
-      access: "read",
-      actorUserId: setup.ownerUserId,
-      createIfMissing: true,
-      definitionId: definition.id,
-      requestId: "computer-uninstall-disconnected-connect",
-      runnerId: setup.runnerId,
-      tools: setup.tools("read"),
-    });
-    await platform.revokeComputerConnection({
-      connectionId: connected.connection.id,
-      ownerUserId: setup.ownerUserId,
-      requestId: "computer-uninstall-disconnected-revoke",
-    });
-
-    await expect(
-      platform.uninstall({
-        actorUserId: setup.ownerUserId,
-        installationId: setup.installationId,
-        requestId: "computer-uninstall-disconnected",
-      }),
-    ).resolves.toMatchObject({ removedConnectionIds: [connected.connection.id] });
-    await expect(
-      database
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where("integrationServerId", "=", setup.serverId)
-        .execute(),
-    ).resolves.toEqual([]);
-  });
-
-  it("removes a machine-revoked computer connection with its installation", async ({
-    storeFixture,
-  }) => {
-    const { fixture, setApprovedComputerConnection, definition, store, platform, database } =
-      storeFixture;
-    const setup = await fixture("uninstall-machine-revoked");
-    const connected = await setApprovedComputerConnection({
-      access: "read",
-      actorUserId: setup.ownerUserId,
-      createIfMissing: true,
-      definitionId: definition.id,
-      requestId: "computer-uninstall-machine-connect",
-      runnerId: setup.runnerId,
-      tools: setup.tools("read"),
-    });
-    await store.revokeRunner(setup.runnerId, setup.ownerUserId);
-
-    await expect(
-      platform.uninstall({
-        actorUserId: setup.ownerUserId,
-        installationId: setup.installationId,
-        requestId: "computer-uninstall-machine-revoked",
-      }),
-    ).resolves.toMatchObject({ removedConnectionIds: [connected.connection.id] });
-    await expect(
-      database
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where("integrationServerId", "=", setup.serverId)
-        .execute(),
-    ).resolves.toEqual([]);
-  });
-
-  it("removes both historical and recreated computer connections on uninstall", async ({
-    storeFixture,
-  }) => {
-    const { fixture, setApprovedComputerConnection, definition, platform, database } = storeFixture;
-    const setup = await fixture("uninstall-recreated");
-    const first = await setApprovedComputerConnection({
-      access: "read",
-      actorUserId: setup.ownerUserId,
-      createIfMissing: true,
-      definitionId: definition.id,
-      requestId: "computer-uninstall-recreated-first",
-      runnerId: setup.runnerId,
-      tools: setup.tools("read"),
-    });
-    await platform.revokeComputerConnection({
-      connectionId: first.connection.id,
-      ownerUserId: setup.ownerUserId,
-      requestId: "computer-uninstall-recreated-disconnect",
-    });
-    const second = await setApprovedComputerConnection({
-      access: "read",
-      actorUserId: setup.ownerUserId,
-      createIfMissing: true,
-      definitionId: definition.id,
-      requestId: "computer-uninstall-recreated-second",
-      runnerId: setup.runnerId,
-      tools: setup.tools("read"),
-    });
-
-    const mutation = await platform.uninstall({
-      actorUserId: setup.ownerUserId,
-      installationId: setup.installationId,
-      requestId: "computer-uninstall-recreated",
-    });
-    expect(new Set(mutation.removedConnectionIds)).toEqual(
-      new Set([first.connection.id, second.connection.id]),
-    );
-    await expect(
-      database
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where("integrationServerId", "=", setup.serverId)
-        .execute(),
-    ).resolves.toEqual([]);
   });
 
   it("fences Runner rename environment before its computer connections", async ({
@@ -2735,7 +2310,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     },
   );
 
-  for (const decision of ["automatic-policy", "policy-off", "mcp-allow", "mcp-deny"] as const) {
+  for (const decision of ["automatic-policy", "policy-off"] as const) {
     it(`rejects a ${decision} decision revoked while its transaction is held, without committing authority`, async ({
       storeFixture,
     }) => {
@@ -2757,37 +2332,14 @@ integration.sequential("PostgreSQL computer app connections", () => {
         updatedAt: now,
       };
       await database.insertInto("authSessions").values(session).execute();
-      let setupRequestId: string;
-      if (decision.startsWith("mcp-")) {
-        await database
-          .updateTable("integrationServers")
-          .set({
-            transport: jsonValue({
-              type: "runner",
-              runnerId: setup.runnerId,
-              launch: {
-                type: "stdio",
-                command: "sh",
-                args: ["-c", "true"],
-                cwd: "/tmp",
-                env: {},
-              },
-            }),
-          })
-          .where("id", "=", setup.gui.serverId)
-          .execute();
-        await platform.localMcp.requestApprovals();
-        setupRequestId = (await platform.listComputerAppSetupRequests(setup.ownerUserId))[0]!.id;
-      } else {
-        const pending = await platform.requestComputerAppSetup({
-          kind: "policy",
-          appApproval: "automatic",
-          actorUserId: setup.ownerUserId,
-          runnerId: setup.runnerId,
-          definitionDigest: guiDigest,
-        });
-        setupRequestId = pending.request.id;
-      }
+      const pending = await platform.requestComputerAppSetup({
+        kind: "policy",
+        appApproval: "automatic",
+        actorUserId: setup.ownerUserId,
+        runnerId: setup.runnerId,
+        definitionDigest: guiDigest,
+      });
+      const setupRequestId = pending.request.id;
       const before = await database
         .selectFrom("integrationServers")
         .selectAll()
@@ -2795,35 +2347,23 @@ integration.sequential("PostgreSQL computer app connections", () => {
         .executeTakeFirstOrThrow();
       const barrier = pauseAfterLock(
         database,
-        (node) =>
-          (decision.startsWith("mcp-") ? /"name":"runners"/u : /"name":"devices"/u).test(node) &&
-          node.includes("NoKeyUpdate"),
+        (node) => /"name":"devices"/u.test(node) && node.includes("NoKeyUpdate"),
       );
       const held = new IntegrationPlatformStore(barrier.database);
-      const input = {
-        actorUserId: setup.ownerUserId,
-        runnerId: setup.runnerId,
-        setupRequestId,
-        settlementSessionId: sessionId,
-      };
       const decide = () =>
-        decision === "mcp-allow"
-          ? held.localMcp.approve({ ...input, secrets: async () => null })
-          : decision === "mcp-deny"
-            ? held.localMcp.decline(input)
-            : held.setComputerUsePolicy({
-                ownerUserId: setup.ownerUserId,
-                runnerId: setup.runnerId,
-                requestId: `revoked-${decision}`,
-                settlementSessionId: sessionId,
-                ...(decision === "policy-off"
-                  ? { appApproval: "ask" as const }
-                  : {
-                      appApproval: "automatic" as const,
-                      setupRequestId,
-                      definitionDigest: guiDigest,
-                    }),
-              });
+        held.setComputerUsePolicy({
+          ownerUserId: setup.ownerUserId,
+          runnerId: setup.runnerId,
+          requestId: `revoked-${decision}`,
+          settlementSessionId: sessionId,
+          ...(decision === "policy-off"
+            ? { appApproval: "ask" as const }
+            : {
+                appApproval: "automatic" as const,
+                setupRequestId,
+                definitionDigest: guiDigest,
+              }),
+        });
       const outcome = decide().then(
         () => ({ ok: true as const }),
         (error: unknown) => ({ ok: false as const, error }),
@@ -2865,251 +2405,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
       }
     });
   }
-
-  it("changes a server's secrets only for its computer's owner, while it runs as approved", async ({
-    storeFixture,
-  }) => {
-    const { database, guiFixture, platform, store } = storeFixture;
-    const setup = await guiFixture("server-secrets");
-    const stranger = await store.createUser("Stranger");
-    const setLaunch = (env: Record<string, string>) =>
-      database
-        .updateTable("integrationServers")
-        .set({
-          transport: jsonValue({
-            launch: {
-              args: [],
-              command: "node",
-              cwd: "/tmp",
-              env,
-              secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
-              type: "stdio",
-            },
-            runnerId: setup.runnerId,
-            type: "runner",
-          }),
-        })
-        .where("id", "=", setup.gui.serverId)
-        .execute();
-    await setLaunch({});
-    await platform.localMcp.requestApprovals();
-    const asked = (await platform.listComputerAppSetupRequests(setup.ownerUserId)).find(
-      ({ kind }) => kind === "server",
-    );
-    if (!asked) throw new Error("The server's computer was not asked");
-    await setLaunch({ EDITION: "unreviewed" });
-    let sealedUnreviewedSecrets = false;
-    await expect(
-      platform.localMcp.approve({
-        actorUserId: setup.ownerUserId,
-        runnerId: setup.runnerId,
-        setupRequestId: asked.id,
-        secrets: async () => {
-          sealedUnreviewedSecrets = true;
-          return Buffer.from("unreviewed");
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: "This server changed since the computer was asked about it; it will be asked again.",
-    });
-    expect(sealedUnreviewedSecrets).toBe(false);
-    expect((await platform.localMcp.get(setup.gui.serverId))?.approvedLaunchDigest).toBeNull();
-    await setLaunch({});
-    await platform.localMcp.approve({
-      actorUserId: setup.ownerUserId,
-      runnerId: setup.runnerId,
-      secrets: async (current) => {
-        expect(current).toBeNull();
-        return Buffer.from("sealed");
-      },
-      setupRequestId: asked.id,
-    });
-    const server = await platform.localMcp.get(setup.gui.serverId);
-    if (!server) throw new Error("The server is installed");
-    const change = (
-      actorUserId: typeof setup.ownerUserId,
-      launchDigest: string = server.launchDigest,
-    ) =>
-      platform.localMcp.setSecrets({
-        actorUserId,
-        launchDigest,
-        secrets: async (current) => Buffer.concat([current ?? Buffer.alloc(0), Buffer.from("+")]),
-        serverId: server.id,
-      });
-    await expect(change(stranger)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(change(setup.ownerUserId, "another-launch")).rejects.toMatchObject({
-      code: "conflict",
-    });
-    await change(setup.ownerUserId);
-    expect(await platform.localMcp.secrets(server.id, setup.runnerId)).toEqual(
-      Buffer.from("sealed+"),
-    );
-
-    // Launched differently, it waits for approval, which takes its secrets.
-    await setLaunch({ EDITION: "2" });
-    const relaunched = await platform.localMcp.get(server.id);
-    await expect(change(setup.ownerUserId, relaunched?.launchDigest)).rejects.toMatchObject({
-      code: "conflict",
-      message: "It's waiting for approval. Enter its secrets when you approve it.",
-    });
-    expect(await platform.localMcp.secrets(server.id, setup.runnerId)).toEqual(
-      Buffer.from("sealed+"),
-    );
-  });
-
-  it("asks again about a declined server installed again as a launch it once approved", async ({
-    storeFixture,
-  }) => {
-    const { guiFixture, platform } = storeFixture;
-    const setup = await guiFixture("server-declined-revert");
-    const installationId = createIntegrationId("installation");
-    const serverId = createIntegrationId("server");
-    const installAs = (edition: string) =>
-      platform.install({
-        actorUserId: setup.ownerUserId,
-        installation: {
-          description: "",
-          id: installationId,
-          manifest: {},
-          name: "plugin-camera",
-          provenance: {},
-          sourceKind: "plugin",
-          status: "active",
-          title: "camera",
-          trust: "administrator-approved",
-          version: null,
-        },
-        requestId: `server-declined-revert-${edition}`,
-        servers: [
-          {
-            catalog: { definitions: {}, tools: [] },
-            connectionRequirement: { kind: "none" },
-            id: serverId,
-            name: "camera",
-            status: "needs-attention",
-            statusDetail: null,
-            transport: {
-              launch: {
-                args: [],
-                command: "node",
-                cwd: "/tmp",
-                env: { EDITION: edition },
-                type: "stdio" as const,
-              },
-              runnerId: setup.runnerId,
-              type: "runner",
-            },
-          },
-        ],
-      });
-    const ask = async () => {
-      await platform.localMcp.requestApprovals();
-      const asked = (await platform.listComputerAppSetupRequests(setup.ownerUserId)).find(
-        ({ kind }) => kind === "server",
-      );
-      if (!asked) throw new Error("Its computer was not asked");
-      return asked;
-    };
-    await installAs("approved");
-    await platform.localMcp.approve({
-      actorUserId: setup.ownerUserId,
-      runnerId: setup.runnerId,
-      secrets: async () => null,
-      setupRequestId: (await ask()).id,
-    });
-    await installAs("declined");
-    await platform.localMcp.decline({
-      actorUserId: setup.ownerUserId,
-      runnerId: setup.runnerId,
-      setupRequestId: (await ask()).id,
-    });
-
-    await installAs("approved");
-    expect(await platform.localMcp.get(serverId)).toMatchObject({ approvedLaunchDigest: null });
-    await ask();
-  });
-
-  it("asks the computer a server moves to, and keeps none of what was entered for the last", async ({
-    storeFixture,
-  }) => {
-    const { guiFixture, platform } = storeFixture;
-    const setup = await guiFixture("server-moves");
-    const other = await guiFixture("server-moves-other");
-    const launch = {
-      args: [],
-      command: "node",
-      cwd: "/tmp",
-      env: {},
-      secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
-      type: "stdio" as const,
-    };
-    const installationId = createIntegrationId("installation");
-    const serverId = createIntegrationId("server");
-    // A plugin installed again, its programs run on another computer this time.
-    const installOn = (runnerId: typeof setup.runnerId, key: string) =>
-      platform.install({
-        actorUserId: setup.ownerUserId,
-        installation: {
-          description: "",
-          id: installationId,
-          manifest: {},
-          name: "plugin-camera",
-          provenance: {},
-          sourceKind: "plugin",
-          status: "active",
-          title: "camera",
-          trust: "administrator-approved",
-          version: null,
-        },
-        requestId: key,
-        servers: [
-          {
-            catalog: { definitions: {}, tools: [] },
-            connectionRequirement: { kind: "none" },
-            id: serverId,
-            name: "camera",
-            status: "needs-attention",
-            statusDetail: null,
-            transport: { launch, runnerId, type: "runner" },
-          },
-        ],
-      });
-    await installOn(setup.runnerId, "server-moves-first");
-    await platform.localMcp.requestApprovals();
-    const asked = (await platform.listComputerAppSetupRequests(setup.ownerUserId)).find(
-      ({ kind }) => kind === "server",
-    );
-    if (!asked) throw new Error("The first computer was not asked");
-    await platform.localMcp.approve({
-      actorUserId: setup.ownerUserId,
-      runnerId: setup.runnerId,
-      secrets: async () => Buffer.from("entered-on-the-first"),
-      setupRequestId: asked.id,
-    });
-
-    await installOn(other.runnerId, "server-moves-second");
-    const moved = await platform.localMcp.get(serverId);
-    expect(moved).toMatchObject({ approvedLaunchDigest: null, runnerId: other.runnerId });
-    expect(await platform.localMcp.secrets(serverId, other.runnerId)).toBeNull();
-    await platform.localMcp.requestApprovals();
-    const askedOther = (await platform.listComputerAppSetupRequests(other.ownerUserId)).find(
-      ({ kind }) => kind === "server",
-    );
-    if (!askedOther) throw new Error("The computer it moved to was not asked");
-    await platform.localMcp.approve({
-      actorUserId: other.ownerUserId,
-      runnerId: other.runnerId,
-      secrets: async (current) => {
-        expect(current).toBeNull();
-        return Buffer.from("entered-on-the-second");
-      },
-      setupRequestId: askedOther.id,
-    });
-    expect(await platform.localMcp.secrets(serverId, other.runnerId)).toEqual(
-      Buffer.from("entered-on-the-second"),
-    );
-  });
 
   it("requires the pending policy request, consumes it once, and keeps connections when switched off", async ({
     storeFixture,
@@ -5201,6 +4496,41 @@ function localServerInstallation(
     title: "Records",
     trust: "administrator-approved" as const,
     version: null,
+  };
+}
+
+function computerRecordsInstallation(
+  installationId: ReturnType<typeof createIntegrationId<"installation">>,
+) {
+  const definition = IntegrationDefinitionSchema.parse({
+    adapter: "computer",
+    id: "fixture-records",
+    name: "Records",
+    provider: "fixture",
+    description: "Records for the team",
+    authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
+    config: {
+      accessLabels: { read: "Read only", readWrite: "Read and write" },
+      accessSummaries: {
+        read: "Agents can read records.",
+        readWrite: "Agents can read and write records.",
+      },
+      operations: [
+        {
+          description: "Read records",
+          effect: "read",
+          inputSchema: { type: "object" },
+          name: "read_records",
+          outputSchema: { type: "object" },
+          title: "Read records",
+        },
+      ],
+      platforms: ["darwin"],
+    },
+  });
+  return {
+    ...localServerInstallation(installationId),
+    manifest: { definition: integrationDefinitionSummary(definition) },
   };
 }
 

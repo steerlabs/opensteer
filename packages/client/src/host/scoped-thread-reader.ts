@@ -902,7 +902,8 @@ function matchesBody(item: TranscriptItem, body: NonNullable<TranscriptItemResul
     case "place":
       return body.kind === "place";
     case "request":
-    case "app":
+    case "plugin":
+    default:
       return false;
   }
 }

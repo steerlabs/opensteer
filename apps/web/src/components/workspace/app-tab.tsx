@@ -1,11 +1,10 @@
-import { useLocation } from "react-router";
+import { Link, useLocation } from "react-router";
 import type { ReactNode } from "react";
 import { threadMark, type HostClient, type PlaceItem } from "@opensteer/client/host";
-import { useApp, useAppView } from "@opensteer/client/react";
-import { AppControlsFor } from "../apps/app-access-controls.js";
+import { useAppView, usePlugin } from "@opensteer/client/react";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
-import { AppShareFor } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
+import { pluginPath } from "../plugins/plugins-area.js";
 import { useToastToolbar } from "../toast.js";
 import { useTabCloser } from "./tab-closer.js";
 import { conversationAt, type TaskDirectory } from "./task-directory.js";
@@ -27,13 +26,17 @@ export function AppTab({
   readonly selected: boolean;
   readonly trailing: ReactNode;
 }) {
-  const appId = place.tab.appId ?? "";
+  const pluginId = place.tab.pluginId ?? null;
   const theme = useAppTheme();
-  // The chat that published it, read from the app itself; gone once that chat is deleted.
-  const origin = useApp(hostClient, place.tab.appId ?? null)?.taskId ?? null;
+  const { plugin } = usePlugin(hostClient, pluginId);
   const unavailable = place.unavailableReason;
-  // A stopped or failed server is never started by viewing it; its tab says why.
-  const { view, failed, retry, reopen } = useAppView(hostClient, appId, theme, !unavailable);
+  const recovery = unavailableNext(place.tab.unavailableCode);
+  const { view, failed, retry, reopen } = useAppView(
+    hostClient,
+    pluginId ?? "",
+    theme,
+    pluginId !== null && !unavailable,
+  );
   return (
     <section
       aria-label={place.title}
@@ -44,9 +47,9 @@ export function AppTab({
       {selected ? (
         <AppTabBar
           directory={directory}
-          hostClient={hostClient}
           leading={leading}
-          originTaskId={origin}
+          originTaskId={plugin?.plugin.taskId ?? null}
+          pluginId={pluginId}
           place={place}
           trailing={trailing}
         />
@@ -54,11 +57,15 @@ export function AppTab({
       {unavailable ? (
         <div className="place-state" role="status">
           <p className="place-state__title">{unavailable}</p>
-          <p className="place-state__detail">Start it from Apps to use it here.</p>
+          {pluginId !== null && recovery ? (
+            <p className="place-state__detail">
+              {recovery} <Link to={pluginPath(pluginId)}>Settings → Plugins</Link>.
+            </p>
+          ) : null}
         </div>
-      ) : view ? (
+      ) : view && pluginId !== null ? (
         <AppFrame
-          appId={appId}
+          pluginId={pluginId}
           fill
           hostClient={hostClient}
           key={view.url}
@@ -77,18 +84,32 @@ export function AppTab({
   );
 }
 
+/** What the person can do about a plugin page that cannot show: only where something helps. */
+function unavailableNext(code: PlaceItem["tab"]["unavailableCode"]): string | null {
+  switch (code) {
+    case "plugin-off":
+      return "Turn it on in";
+    case "plugin-stopped":
+      return "Start the server in";
+    case "plugin-failed":
+      return "Check the server in";
+    default:
+      return null;
+  }
+}
+
 function AppTabBar({
   directory,
-  hostClient,
   leading,
   originTaskId,
   place,
+  pluginId,
   trailing,
 }: {
   readonly directory: TaskDirectory;
-  readonly hostClient: HostClient;
   readonly leading: ReactNode;
   readonly originTaskId: string | null;
+  readonly pluginId: string | null;
   readonly place: PlaceItem;
   readonly trailing: ReactNode;
 }) {
@@ -105,8 +126,15 @@ function AppTabBar({
       </span>
       <AppOrigin directory={directory} place={place} threadId={originTaskId} />
       <span className="computer-watch__spacer" />
-      {place.tab.appId ? <AppControlsFor appId={place.tab.appId} hostClient={hostClient} /> : null}
-      {place.tab.appId ? <AppShareFor appId={place.tab.appId} hostClient={hostClient} /> : null}
+      {pluginId ? (
+        <Link
+          aria-label={`Settings for ${place.title}`}
+          className="icon-btn"
+          to={pluginPath(pluginId)}
+        >
+          <Icon name="settings" />
+        </Link>
+      ) : null}
       <button
         aria-label="Close tab"
         className="icon-btn"

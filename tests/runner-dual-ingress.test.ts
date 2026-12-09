@@ -22,12 +22,13 @@ import {
   hostInternalRoutePatterns,
   hostInternalRoutePaths,
   HostPluginsSyncSchema,
+  RunnerConnectionIdSchema,
   type HostToRunnerMessage,
 } from "../packages/protocol/src/index.js";
 import { createHostTransport, type HostTransport } from "../packages/runner-client/src/index.js";
 import { RunFileRelay } from "../apps/host/src/agents/run-file-relay.js";
 import { SignedTokenService, signHostDiscovery } from "../apps/host/src/identity/host-keys.js";
-import { PluginPackageService } from "../apps/host/src/local-servers/plugin-package-service.js";
+import { ServerSources } from "../apps/host/src/plugins/parts/server-source.js";
 import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { connectionCredentialPrefix } from "../apps/host/src/mcp/connections/index.js";
 import { OpensteerMcpService } from "../apps/host/src/mcp/opensteer-mcp-service.js";
@@ -435,7 +436,7 @@ describe("Dual-ingress Runner <-> Host integration", () => {
       hostInstanceId,
     });
 
-    // Real verified plugin snapshot stored on disk and served by real PluginPackageService.
+    // Real verified plugin snapshot stored on disk and served by the canonical package store.
     const pluginFiles = [
       {
         path: "skills/dual-ingress-skill/SKILL.md",
@@ -452,11 +453,16 @@ describe("Dual-ingress Runner <-> Host integration", () => {
     }
     const runnerId = createId("runner");
     const runnerBootId = `rbt_${randomUUID()}`;
-    const pluginPackageService = new PluginPackageService({
+    const runnerConnectionId = RunnerConnectionIdSchema.parse("rcn_" + randomUUID());
+    const pluginPackageService = new ServerSources({
       snapshotDirectory: snapshotRoot,
-      tokens,
-      runnerConnected: (id, bootId) => id === runnerId && bootId === runnerBootId,
-      pluginVersions: async () => [{ digest: pluginDigest }],
+      runner: { tokens },
+      canFetchSnapshot: async () => false,
+      sync: {
+        isCurrent: ({ runnerId: id, bootId, connectionId }) =>
+          id === runnerId && bootId === runnerBootId && connectionId === runnerConnectionId,
+        versions: async () => [{ digest: pluginDigest }],
+      },
     });
 
     // Real OpensteerMcpService supporting both Run callers and Connected-agent callers.
@@ -639,6 +645,7 @@ describe("Dual-ingress Runner <-> Host integration", () => {
       runCaller,
       runFileRelay,
       runnerBootId,
+      runnerConnectionId,
       runnerId,
       sendToPerson,
       tempRoot,
@@ -663,10 +670,11 @@ describe("Dual-ingress Runner <-> Host integration", () => {
     }
 
     // 2. Background plugin sync through BOTH origins, then pure disk resolution via resolveCachedRunPlugins.
-    const syncToken = stack.pluginPackageService.issueRunnerSyncToken(
-      stack.runnerId,
-      stack.runnerBootId,
-    );
+    const syncToken = stack.pluginPackageService.issueRunnerSyncToken({
+      runnerId: stack.runnerId,
+      bootId: stack.runnerBootId,
+      connectionId: stack.runnerConnectionId,
+    });
     const syncFrame = HostPluginsSyncSchema.parse({
       type: "host.plugins.sync",
       manifestId: randomUUID(),
@@ -674,7 +682,7 @@ describe("Dual-ingress Runner <-> Host integration", () => {
       chunkCount: 1,
       bootId: stack.runnerBootId,
       connectionGeneration: 1,
-      connectionId: `rcn_${randomUUID()}`,
+      connectionId: stack.runnerConnectionId,
       connectionLeaseId: `rls_${randomUUID()}`,
       runnerId: stack.runnerId,
       versions: [{ digest: stack.pluginDigest, name: "dual", pluginId: "dual" }],

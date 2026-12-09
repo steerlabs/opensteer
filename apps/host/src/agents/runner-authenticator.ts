@@ -411,7 +411,11 @@ export class RunnerAuthenticator {
       runEventsVersion,
       proofFormatVersion: runnerProofFormatVersion,
       usageWindowProviderIds: true,
-      uiThemes: true,
+      // Kept for 0.1.808: tells a Runner of this tree it may send `confirmed`. Removal order: this
+      // goes last, once no supported Runner keeps the gate that drops `confirmed` without it
+      // (`module-handler.ts` `#send`); dropped earlier, those would stop confirming closes and
+      // every session would end unknown.
+      mcpClosedConfirmed: true,
     });
   }
 

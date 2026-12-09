@@ -3,6 +3,8 @@ import * as pluginCache from "../skills/plugin-cache.js";
 import { fetchPluginPackage, prunePluginCache } from "../skills/plugin-cache.js";
 import { createHostTransport, HostTransportError } from "@opensteer/runner-client";
 import { existsSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
@@ -127,6 +129,7 @@ const testAgentSkills = {
   paths: {
     "opensteer:skills": "/runner/agent-skills/skills/skills",
     "opensteer:memory": "/runner/agent-skills/skills/memory",
+    "opensteer:home-setup": "/runner/agent-skills/skills/home-setup",
     "opensteer:plugins": "/runner/agent-skills/skills/plugins",
     "opensteer:browser": "/runner/agent-skills/skills/browser",
     "opensteer:computer-use": "/runner/agent-skills/skills/computer-use",
@@ -859,8 +862,8 @@ describe("RunnerRuntime", () => {
         // Opensteer's own skills load on every computer; the person's Agent home is not here.
         expect(context.skills?.skills.map((skill) => skill.fullName)).toContain("opensteer:tasks");
         expect(scans).toEqual([]);
-        // Apps are published and run on the Home computer: no guide to this computer's shell.
-        expect(execute.context.agentTools.tools).toContain("app_publish");
+        // Away from the Home computer there is no guide to this computer's shell for plugin servers.
+        expect(execute.context.agentTools.tools).toContain("opensteer_plugin_publish");
         expect(context.platformGuide).toBe(execute.context.agentTools.instructions);
       } finally {
         await runtime.close();
@@ -1392,6 +1395,35 @@ describe("RunnerRuntime", () => {
       await runtime.close();
       await rm(temporaryRoot, { force: true, recursive: true });
     }
+  });
+
+  it("creates the voice directory during construction and allows immediate removal after close", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-voice-startup-"));
+    const privateStateDirectory = join(root, "private");
+    const voiceDirectory = join(privateStateDirectory, "voice");
+    const pending = Promise.withResolvers<void>();
+    const originalMkdir = fsPromises.mkdir;
+    const asyncMkdir = vi.spyOn(fsPromises, "mkdir").mockImplementation(async (path, options) => {
+      if (path === voiceDirectory) await pending.promise;
+      return originalMkdir(path, options);
+    });
+    syncBuiltinESMExports();
+    let runtime: RunnerRuntime | undefined;
+    try {
+      runtime = configuredRuntime({
+        environmentId: createId("environment"),
+        privateStateDirectory,
+        registry: new HarnessRegistry(),
+      });
+      expect(existsSync(voiceDirectory)).toBe(true);
+    } finally {
+      pending.resolve();
+      asyncMkdir.mockRestore();
+      syncBuiltinESMExports();
+      await runtime?.close();
+      await rm(root, { recursive: true, force: true });
+    }
+    expect(existsSync(privateStateDirectory)).toBe(false);
   });
 
   it("keeps native preparation alive across catalog callers and inspects only after it is ready", async () => {
@@ -6032,7 +6064,7 @@ describe("RunnerRuntime", () => {
     }
   });
 
-  it("scans no Agent home skills for a Run without personal context, before it or after it ends", async () => {
+  it("excludes personal skills from a Run without personal context", async () => {
     const temporaryRoot = await realpath(
       await mkdtemp(join(tmpdir(), "opensteer-skill-scan-none-test-")),
     );
@@ -6067,6 +6099,7 @@ describe("RunnerRuntime", () => {
     });
     try {
       const base = executeCommand(environmentId, "claude");
+      base.context.agentTools.skills.push("opensteer:memory");
       const command = {
         ...base,
         workspace: {
@@ -6080,7 +6113,10 @@ describe("RunnerRuntime", () => {
         runtime.handleCommand(command, { send: async () => undefined }),
       ).resolves.toEqual({ status: "accepted" });
       await waitUntil(() => runtime.activeRunIds().length === 0);
-      expect(driver.context).toBeDefined();
+      const skills = driver.context?.skills?.skills.map(({ fullName }) => fullName);
+      expect(skills).toContain("opensteer:skills");
+      expect(skills).not.toContain("opensteer:memory");
+      expect(skills).not.toContain("opensteer:home-setup");
       // The Run had no Agent home, so nothing of it was read for the Home's skill catalog.
       expect(scans).toEqual([]);
     } finally {
@@ -6231,6 +6267,12 @@ describe("RunnerRuntime", () => {
             localName: "automations",
             fullName: "opensteer:automations",
             path: "/runner/agent-skills/skills/automations",
+          },
+          {
+            plugin: "opensteer",
+            localName: "home-setup",
+            fullName: "opensteer:home-setup",
+            path: "/runner/agent-skills/skills/home-setup",
           },
           {
             plugin: "example",
@@ -9610,6 +9652,7 @@ function executeCommand(
           "opensteer:computers",
           "opensteer:tasks",
           "opensteer:automations",
+          "opensteer:home-setup",
         ],
       },
       runToken: "opaque-agent-tools-token",

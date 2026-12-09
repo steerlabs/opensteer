@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { withDatabaseTransaction } from "./connection.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
 import { databaseOperationOptions } from "./operation-budget.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
@@ -364,9 +365,16 @@ export class BrowserHistoryStore {
           ? null
           : createHash("sha256").update(`${input.profileId}\0${input.url}`).digest("base64url"),
     };
-    return withDatabaseTransaction(this.#database, async (tx) => {
+    // An agent's erasure is admitted where it commits (G3, K2), under the Personal commit fence
+    // Stop takes too, so its admission and its write are ordered with a Stop as one. The person's
+    // reads nothing more.
+    const commit = input.administration?.admit
+      ? (action: (tx: Transaction<DatabaseSchema>) => Promise<boolean>) =>
+          commitPersonalMutation(this.#database, action)
+      : (action: (tx: Transaction<DatabaseSchema>) => Promise<boolean>) =>
+          withDatabaseTransaction(this.#database, action);
+    return commit(async (tx) => {
       await lockCommandIdempotency(tx, input.ownerId, input.idempotencyKey);
-      // An agent's erasure is admitted where it commits (G3, K2), under its own key.
       await input.administration?.admit?.(tx);
       if (!(await this.#profile(tx, input.profileId, input.ownerId)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found" });

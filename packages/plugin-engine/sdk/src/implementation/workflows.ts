@@ -28,7 +28,7 @@ import {
 import { AccountScope, SelectedAccounts } from "../contracts/apps.ts";
 import { AppId, VersionId, OwnerId, StorageError, type Json } from "../contracts/shared.ts";
 import type { Credentials } from "../contracts/storage.ts";
-import type { Runtime } from "../contracts/runtime.ts";
+import { InvocationStep, type Runtime } from "../contracts/runtime.ts";
 import type { PluginEngineDatabase } from "./storage.ts";
 import type { PluginEngine } from "../contracts/pluginEngine.ts";
 import type { makeOAuth } from "./oauth.ts";
@@ -258,7 +258,7 @@ export const makeWorkflowRuns = (
           Effect.provideService(CurrentActor, state.actor),
         );
         if (lifecycle?.workflowContextResolved)
-          yield* lifecycle.workflowContextResolved(row.app, resolved);
+          yield* lifecycle.workflowContextResolved(row.app, resolved, run);
         return {
           ...resolved,
           hostApi: declarations.hostApi(state.version),
@@ -334,6 +334,7 @@ export const makeWorkflowRuns = (
               : {}),
           })
           .pipe(
+            Effect.provideService(InvocationStep, `${run}:${input.stepId}`),
             Effect.catchTags({
               HostToolApprovalRequired: () => Effect.fail(failure("approval")),
               HostToolBlocked: () => Effect.fail(failure("approval")),
@@ -546,7 +547,11 @@ export const makeWorkflowRuns = (
               yield* storedAccount(db, account);
             }
             if (lifecycle?.beforeResourceWrite)
-              yield* lifecycle.beforeResourceWrite(input.app, "workflow");
+              yield* lifecycle.beforeResourceWrite(input.app, "workflow", {
+                run: id,
+                key,
+                inherited: inherited !== undefined,
+              });
             yield* query(() =>
               db.create("workflowRuns", {
                 id,

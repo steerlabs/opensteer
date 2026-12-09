@@ -255,8 +255,9 @@ const HostEnvironmentSchema = z.object({
   ),
   OPENSTEER_PORTAL_ORIGIN: optionalUrl,
   /**
-   * A networked Home's app host suffix: each app it serves is at `https://<appkey>.<suffix>`.
-   * Empty or unset, a networked Home has no app addresses.
+   * A networked Home's app host suffix: each app it serves is at `https://<appkey>.<suffix>`, at
+   * the port `OPENSTEER_CANONICAL_ORIGIN` names (none for 443). Empty or unset, a networked Home
+   * has no app addresses.
    */
   OPENSTEER_HOME_APP_HOST_SUFFIX: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -414,7 +415,8 @@ export interface HostConfig {
   readonly exposure: HostExposure;
   /**
    * A networked Home's app host suffix (`OPENSTEER_HOME_APP_HOST_SUFFIX`): its apps open at
-   * `https://<appkey>.<suffix>`, served by this Home. Absent, a networked Home has no app address.
+   * `https://<appkey>.<suffix>`, at the canonical origin's port when it names one, served by this
+   * Home. Absent, a networked Home has no app address.
    */
   readonly appHostSuffix?: string;
   /** Absent means the default for the exposure: see `hostTrustedProxy`. */

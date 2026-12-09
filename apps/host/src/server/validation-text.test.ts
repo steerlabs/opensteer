@@ -16,17 +16,16 @@ const allowed: Readonly<Record<string, string>> = {
     "Tells a model which actions it sent wrong, never a person.",
   "computer-use/computer-repl/messages.ts":
     "Copies issues into another schema's issues; writes no text.",
-  "local-servers/local-mcp-secrets.ts":
+  "plugins/parts/server-secrets.ts":
     "A secret's field by its title and the schema's own sentence for it (a person's field entry).",
   "mcp/opensteer-mcp-service.ts": "Names the result fields an engine got wrong, to the engine.",
   "plugins/engine-protocol.ts": "Reads issues to decide; writes no text.",
   "server.ts": "Logs the paths of a reply that failed its schema; nothing is sent.",
   "channels/channel-service.ts":
     "A messaging provider's inspection issues (sentences for the person), not a validator's.",
-  "local-servers/local-server-registry.ts": "A plugin's own list of issues, not a validator's.",
   "commands/dispatch.ts":
     "An agent's command it sent wrong, told to that agent; the person's commands are run before it is read.",
-  "apps/app-bridge.ts":
+  "plugins/plugin-bridge.ts":
     "An app's App API RPC request it sent wrong, returned to the app over /__opensteer/api/rpc, never a person's screen.",
 };
 

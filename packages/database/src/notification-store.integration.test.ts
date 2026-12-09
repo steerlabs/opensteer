@@ -1039,6 +1039,96 @@ integration("notification decision boundary", () => {
         ).toHaveLength(outcome === "system" ? 0 : 1);
       },
     );
+    it.for(["reply", "failure"] as const)(
+      "a task the Home started on its own finishes quietly and still alerts when it fails (%s)",
+      async (outcome, { storeFixture }) => {
+        const {
+          createFixture,
+          startRequestRun,
+          store,
+          appendCompletedReply,
+          appendRunFailed,
+          text,
+          observedViews,
+          decideCommitted,
+        } = storeFixture;
+        const base = await createFixture(`home-started-${outcome}`);
+        // The person's own top-level task, whose first message is the Home's (an interface update).
+        const { thread } = await store.createThread({
+          createdBy: base.ownerId,
+          environmentId: base.environmentId,
+          harnessInstanceId: base.harnessInstance.id,
+          idempotencyKey: `home-started-${outcome}`,
+          modelSelection,
+          title: "Update the web interface",
+        });
+        const admitted = await store.enqueueThreadInput({
+          content: text("Opensteer started this task to update the custom web interface."),
+          idempotencyKey: randomUUID(),
+          policy: "queue",
+          requestedBy: base.ownerId,
+          threadId: thread.id,
+          source: { kind: "platform", cause: "interface-update", referenceId: "uiu_test" },
+        });
+        expect(admitted.run, JSON.stringify(admitted)).not.toBeNull();
+        const started = { ...base, runId: admitted.run!.id, threadId: thread.id };
+        await startRequestRun(started);
+        if (outcome === "reply") await appendCompletedReply(started, text("Updated."));
+        else await appendRunFailed(started);
+        await decideCommitted(started);
+        const decisions = await observedViews();
+        expect(decisions.filter((d) => d.kind === "reply-published")).toHaveLength(0);
+        expect(decisions.filter((d) => d.kind === "run-failed")).toHaveLength(
+          outcome === "failure" ? 1 : 0,
+        );
+      },
+    );
+    it("refuses a Home-started message anywhere but the owner's own top-level task", async ({
+      storeFixture,
+    }) => {
+      const { createFixture, store, text } = storeFixture;
+      // A worker under another task is not work the Home starts on its own.
+      const worker = await createFixture("home-started-worker", false, true);
+      await expect(
+        store.enqueueThreadInput({
+          content: text("Opensteer started this."),
+          idempotencyKey: randomUUID(),
+          policy: "queue",
+          requestedBy: worker.ownerId,
+          threadId: worker.threadId,
+          source: { kind: "platform", cause: "interface-update" },
+        }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    });
+    it("refuses a Home-started message after the first in the owner's own task", async ({
+      storeFixture,
+    }) => {
+      const { createFixture, store, text } = storeFixture;
+      const base = await createFixture("home-started-second");
+      const { thread } = await store.createThread({
+        createdBy: base.ownerId,
+        environmentId: base.environmentId,
+        harnessInstanceId: base.harnessInstance.id,
+        idempotencyKey: "home-started-second",
+        modelSelection,
+        title: "Update the web interface",
+      });
+      const first = {
+        content: text("Opensteer started this task to update the custom web interface."),
+        idempotencyKey: randomUUID(),
+        policy: "queue" as const,
+        requestedBy: base.ownerId,
+        threadId: thread.id,
+        source: { kind: "platform" as const, cause: "interface-update", referenceId: "uiu_test" },
+      };
+      const admitted = await store.enqueueThreadInput(first);
+      // The first message again is the same message: a start that stopped finds it.
+      expect((await store.enqueueThreadInput(first)).message.id).toBe(admitted.message.id);
+      // Any later one is not work the Home starts on its own.
+      await expect(
+        store.enqueueThreadInput({ ...first, idempotencyKey: randomUUID() }),
+      ).rejects.toMatchObject({ code: "forbidden", message: "Platform source is invalid" });
+    });
     it.for([true, false])(
       "a live Request answer joins an automatic Run (person: %s)",
       async (person, { storeFixture }) => {

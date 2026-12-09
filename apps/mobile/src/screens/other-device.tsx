@@ -1,11 +1,15 @@
-import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { presentClientIssue } from "@opensteer/client/feedback";
+import { usePlugin } from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ReactNode } from "react";
+import { confirmDestructive } from "./confirm.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { useOpenTask } from "./open-task.js";
-import { useLocalServerSections } from "./local-server-sections.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow } from "./native-settings-page.types.js";
+import { usePluginServerSections } from "./plugin-server-sections.js";
+import { usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
 type Params = StaticScreenProps<{ readonly deploymentId: string; readonly pluginId: string }>;
@@ -36,13 +40,22 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
     "devices",
   );
   const device = overview.data?.otherDevices?.find((each) => each.pluginId === pluginId) ?? null;
-  const server = useLocalServerSections({
+  // The plugin whose server reaches the device: its state, secrets and removal.
+  const { plugin, error, retry } = usePlugin(host, pluginId);
+  const name = device?.name ?? "this device";
+  const server = usePluginServerSections({
     host,
     deploymentId,
-    by: { pluginId },
-    name: device?.name ?? "this device",
-    onRemoved: () => navigation.goBack(),
+    pluginId,
+    name,
+    server: plugin?.server ?? null,
   });
+  const removal = usePluginAction(
+    host,
+    `other-device:${pluginId}`,
+    "remove this device",
+    "removed",
+  );
   if (!device)
     return (
       <NativeSettingsPage
@@ -70,6 +83,17 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
     : null;
   const rows: NativeSettingsRow[] = [
     { key: "name", kind: "text", label: device.name },
+    ...(error
+      ? [
+          {
+            key: "plugin-error",
+            kind: "status" as const,
+            tone: "bad" as const,
+            label: presentClientIssue(error).title,
+          },
+          { key: "plugin-retry", kind: "button" as const, label: "Try again", onPress: retry },
+        ]
+      : []),
     ...(device.issue
       ? [{ key: "issue", kind: "status" as const, tone: "attention" as const, label: device.issue }]
       : []),
@@ -101,7 +125,44 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
   return (
     <>
       <NativeSettingsPage
-        sections={[{ key: "device", title: "Device", rows }, ...server.sections]}
+        sections={[
+          { key: "device", title: "Device", rows },
+          ...server.sections,
+          ...(plugin
+            ? [
+                {
+                  key: "remove",
+                  title: "",
+                  rows: [
+                    {
+                      key: "remove",
+                      kind: "button" as const,
+                      label: `Remove ${device.name}`,
+                      destructive: true,
+                      disabled: removal.pending !== null,
+                      onPress: () =>
+                        confirmDestructive({
+                          title: `Remove ${device.name}?`,
+                          message:
+                            "Agents can no longer use it. What it saved on its computer, such as a sign-in, is deleted.",
+                          confirm: "Remove",
+                          onConfirm: () =>
+                            removal.run("remove", async () => {
+                              await host.dispatch({
+                                type: "plugins.remove",
+                                pluginId,
+                                idempotencyKey: mutationIdempotencyKey("plugins.remove"),
+                              });
+                              navigation.goBack();
+                            }),
+                        }),
+                    },
+                  ],
+                  ...(removal.footer ? { footer: removal.footer } : {}),
+                },
+              ]
+            : []),
+        ]}
       />
       {server.sheet}
     </>

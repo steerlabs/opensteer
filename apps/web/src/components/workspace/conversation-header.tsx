@@ -114,7 +114,7 @@ export function ConversationHeader({
   const taskMark = useTaskMark(hostClient, threadId);
   const requesterMark = useTaskMark(hostClient, requester?.threadId ?? null);
   return (
-    <header className="conv-header" data-slot="conversation-header">
+    <header className="conv-header">
       {requester ? (
         <nav aria-label="Task lineage" className="conv-header__trail">
           <AreaLink
@@ -597,7 +597,7 @@ export function AreaHeader({
   const docked = work && !phone;
   const hasMenu = docked || hostClient !== null;
   return (
-    <header className="conv-header conv-header--area" data-slot="conversation-header">
+    <header className="conv-header conv-header--area">
       <div className="conv-header__bar">
         {work ? null : drawer ? <DrawerButton /> : <SidebarRestoreButton />}
         {mark ? <span className="conv-header__mark">{mark}</span> : null}

@@ -573,6 +573,11 @@ export class CommandRequestService {
         });
       if (begun.closed) throw proposerGone();
       const connectionId = stored.command.proposer.connectionId;
+      const standing = standingSubject({ ...stored, connectionId });
+      const subject =
+        standing?.kind === "connection"
+          ? { ...standing, threadId: stored.originatingThreadId }
+          : standing;
       // The proposer once more, where the store makes the change in a transaction it shares (a
       // tab group's): a group that gained a tab it does not hold since is refused, nothing changes.
       const readmit = async (transaction: Kysely<DatabaseSchema>) => {
@@ -582,6 +587,7 @@ export class CommandRequestService {
         requestId: input.requestId,
         revision: input.expectedRevision,
         proposedBy: { ...stored.command.proposer },
+        ...(subject ? { subject } : {}),
         readmit,
       });
       let outcome: CommandRequestOutcome;
@@ -996,14 +1002,14 @@ export class CommandRequestService {
               .executeTakeFirst()
           )?.name,
         );
-      case "app":
-        // An app's name is its agent's words, marked as such.
+      case "plugin":
+        // A plugin's name is its agent's words, marked as such.
         return quoted(
           (
             await database
-              .selectFrom("apps")
+              .selectFrom("plugins")
               .select("name")
-              .where("id", "=", id as never)
+              .where("id", "=", id)
               .where("ownerId", "=", owner)
               .executeTakeFirst()
           )?.name,

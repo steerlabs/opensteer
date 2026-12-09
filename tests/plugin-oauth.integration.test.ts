@@ -44,6 +44,7 @@ import { registerIntegrationAuthorizationRoutes } from "../apps/host/src/access/
 import { PluginOAuthService } from "../apps/host/src/plugins/plugin-oauth-service.js";
 import { PluginOAuthStore } from "../apps/host/src/plugins/plugin-oauth-store.js";
 import { registerPluginOAuthRoutes } from "../apps/host/src/plugins/plugin-oauth-routes.js";
+import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
@@ -69,6 +70,7 @@ let directory: string;
 let database: ReturnType<typeof createDatabase>;
 let control: ReturnType<typeof createControlPlaneDatabase>;
 let personal: Awaited<ReturnType<typeof seedPersonalFixture>>;
+let home: EngineHome;
 let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
 let service: PluginService;
 let oauth: PluginOAuthService;
@@ -172,8 +174,12 @@ const files = (kind: Kind, extraSite = false) =>
     file.path === "index.ts" ? { ...file, content: source(kind, extraSite) } : file,
   );
 async function install(kind: Kind, sources = files(kind), requirement = "service") {
+  const name = `OAuth ${kind} ${randomUUID()}`;
   const result = await service
-    .install({ kind: "files", name: `OAuth ${kind} ${randomUUID()}`, files: sources }, ownerContext)
+    .install(
+      { kind: "files", name, files: sources, publication: await home.publication(name) },
+      ownerContext,
+    )
     .catch((error) => {
       throw new Error(
         "OAuth fixture failed: " +
@@ -378,6 +384,7 @@ beforeAll(async () => {
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => database.destroy() }));
   await ownTestDatabaseProducer(cp.url, async () => ({ close: () => control.destroy() }));
   personal = await seedPersonalFixture(database, directory);
+  home = new EngineHome(database, personal.userId);
   store = new OpensteerStore(database);
   records = new PluginAgentStore(database);
   authority = new PluginAuthority({ store, settings: records, owner: async () => personal.userId });
@@ -633,7 +640,7 @@ beforeAll(async () => {
     settings: records,
     authority,
     executions,
-    folder: async () => {
+    owner: () => {
       throw new Error("unused");
     },
     exportFiles: async () => {
@@ -1090,7 +1097,11 @@ test("forwarding a web launch cannot give another Deployment the consenting acco
   const pending = await launch(changed);
   const changedProof = await consent(pending);
   await service.install(
-    { kind: "files", plugin: target.plugin, files: files("managed", true) },
+    {
+      kind: "files",
+      files: files("managed", true),
+      publication: await home.publication("OAuth managed", target.plugin),
+    },
     ownerContext,
   );
   expect(await oauth.returned(changed.attemptId, changedProof!, personal.userId)).toMatchObject({
@@ -1268,14 +1279,24 @@ test("pkce: false signs in only with a client whose secret the Host holds, and s
   await database.deleteFrom("personalRemoteAccountLink").execute();
   // A declaration that drops PKCE without a client secret does not build.
   const unpinned = await service.install(
-    { kind: "files", name: `OAuth unpinned ${randomUUID()}`, files: files("unpinned") },
+    {
+      kind: "files",
+      name: `OAuth unpinned ${randomUUID()}`,
+      files: files("unpinned"),
+      publication: await home.publication("OAuth unpinned"),
+    },
     ownerContext,
   );
   expect(unpinned).toMatchObject({ status: "build-error" });
   expect(JSON.stringify(unpinned)).toContain("pkce: false needs a client secret");
   // Discovery always signs in with PKCE: a discovered declaration that turns it off does not build.
   const discovered = await service.install(
-    { kind: "files", name: `OAuth discovered ${randomUUID()}`, files: files("discovered") },
+    {
+      kind: "files",
+      name: `OAuth discovered ${randomUUID()}`,
+      files: files("discovered"),
+      publication: await home.publication("OAuth discovered"),
+    },
     ownerContext,
   );
   expect(discovered).toMatchObject({ status: "build-error" });

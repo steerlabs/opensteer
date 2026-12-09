@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, type KeyObject } from "node:crypto";
 import { expect, vi } from "vitest";
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
@@ -8,7 +8,12 @@ import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { createId, type EnvironmentId } from "@opensteer/core";
+import {
+  createId,
+  type EnvironmentId,
+  type RunnerCapability,
+  type RunnerId,
+} from "@opensteer/core";
 import type { ComputerAppSetupSummary } from "@opensteer/integration-core/computer-app-setup";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { MessagingModule } from "@opensteer/messaging-module";
@@ -21,6 +26,7 @@ import {
   RunnerAuxiliaryWelcomeSchema,
   RunnerBootIdSchema,
   RunnerDescriptorSchema,
+  pluginServersCapability,
   runnerIntegrationsProtocolVersion,
   type RunnerAuxiliaryModule,
   type RunnerMessagingModule,
@@ -71,17 +77,22 @@ export async function connectComputerAppMachine(
     readonly messaging?: RunnerMessagingModule;
     readonly integrations?: RunnerIntegrationsModule;
     readonly statusIntervalMs?: number;
+    /** What its Runner advertises: by default, what a Runner of this tree does for plugin servers. */
+    readonly capabilities?: readonly RunnerCapability[];
+    /** The same computer again, as an updated Runner reconnects: it proves the key it kept. */
+    readonly enrolled?: { readonly runnerId: RunnerId; readonly privateKey: KeyObject };
   } = {},
 ) {
   const providers = Array.isArray(provider) ? provider : [provider];
   const desktop = options.desktop ?? {};
-  const runnerId = createId("runner");
+  const runnerId = options.enrolled?.runnerId ?? createId("runner");
   const mainSocket = options.personalMain
     ? new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`)
     : undefined;
   const descriptor = RunnerDescriptorSchema.parse({
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-    capabilities: [],
+    // Kept for 0.1.808: a test Runner runs plugin servers unless it stands for a 0.1.808 one.
+    capabilities: options.capabilities ?? [pluginServersCapability],
     ...(options.device ? { device: options.device } : {}),
     modules: {
       ...(options.personalMain
@@ -106,15 +117,17 @@ export async function connectComputerAppMachine(
   const primary = await connectPrimary(
     host.hostPort,
     descriptor,
-    {
-      token:
-        options.personalMain?.enrollmentToken ??
-        (await enrollmentToken(host, {
-          allowedModules: options.allowedModules ?? ["integrations"],
-          idempotencyKey: `computer-app-target:${runnerId}`,
-          name: "Studio Mac",
-        })),
-    },
+    options.enrolled
+      ? { privateKey: options.enrolled.privateKey }
+      : {
+          token:
+            options.personalMain?.enrollmentToken ??
+            (await enrollmentToken(host, {
+              allowedModules: options.allowedModules ?? ["integrations"],
+              idempotencyKey: `computer-app-target:${runnerId}`,
+              name: "Studio Mac",
+            })),
+        },
     mainSocket,
   );
   if (options.personalMain) acknowledgeCommands(primary, () => true);
@@ -171,6 +184,9 @@ export async function connectComputerAppMachine(
     },
     get streamLeaseExpiresAt() {
       return module.streamLeaseExpiresAt;
+    },
+    get integrationsFrames(): readonly string[] {
+      return module.frames;
     },
     close,
     disconnectModule: async () => {
@@ -315,6 +331,8 @@ export async function attachIntegrations(
     providers,
     statusIntervalMs,
   });
+  // Kept for 0.1.808: as host-connection.ts does, from the challenge.
+  handler.hostReadsMcpConfirmed(primary.mcpClosedConfirmed === true);
   handler.attach({
     browserAttachPublicKeys: undefined,
     fence,
@@ -323,10 +341,12 @@ export async function attachIntegrations(
         socket.send(frame, { binary }, (error) => (error ? reject(error) : resolve()));
       }),
   });
+  const frames: string[] = [];
   socket.on("message", (raw: WebSocket.RawData, isBinary: boolean) => {
     const frame = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
     if (!isBinary) {
       const parsed = JSON.parse(frame.toString("utf8")) as { readonly type: string };
+      frames.push(parsed.type);
       if (parsed.type === "host.auxiliary.lease-renewed") return;
     }
     void handler.handleFrame(frame, isBinary);
@@ -334,6 +354,7 @@ export async function attachIntegrations(
   socket.once("close", () => handler.detach());
   return {
     auxiliaryStreamId: fence.auxiliaryStreamId,
+    frames,
     streamLeaseExpiresAt: welcome.streamLeaseExpiresAt,
     close: async () => {
       handler.detach();
@@ -772,25 +793,21 @@ export async function expectPluginSettingRefusal(
   namespace: string,
   path: string,
   input: Record<string, unknown>,
-  label: "Read-only" | "Off",
+  label: "Off",
 ) {
   const blocked = {
     code: "access_denied",
     message: expect.stringContaining(label),
     next: expect.stringMatching(/person.*Plugins/u),
   };
-  // Off keeps the whole app, so its namespace says so once; Read-only keeps each write.
+  // Off keeps the whole app, so its namespace says so once.
   const search = await gateway.call("plugin_search", { namespace });
   const describe = await gateway.call("plugin_describe", { paths: [path] });
   for (const found of [search, describe]) {
     const items = found.items as { path: string; blocked?: unknown }[];
     expect(items.map((item) => item.path)).toContain(path);
-    if (label === "Off") {
-      expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
-      expect(items.filter((item) => "blocked" in item)).toEqual([]);
-    } else {
-      expect(items.find((item) => item.path === path)).toMatchObject({ blocked });
-    }
+    expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
+    expect(items.filter((item) => "blocked" in item)).toEqual([]);
   }
   expect((await pluginCall(gateway, path, input)).raw).toMatchObject({
     isError: true,

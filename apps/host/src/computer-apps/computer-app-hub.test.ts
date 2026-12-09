@@ -1,10 +1,14 @@
 import { createId, type RunnerId } from "@opensteer/core";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
+import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core";
 import {
   agentSessionGuardsCapability,
   DisplayStreamIdSchema,
   macOwnerViewVersion,
   mintComputerUseSessionId,
+  pluginServersCapability,
+  pluginServersPhoneReason,
+  pluginServersUpdateReason,
   runnerIntegrationsProtocolVersion,
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
@@ -185,6 +189,217 @@ describe("ComputerAppHub", () => {
   afterEach(() => {
     hub.close();
     vi.useRealTimers();
+  });
+
+  it.each([
+    [true, false],
+    [false, false],
+    [false, true],
+  ])(
+    "uses Runner exit evidence for an MCP close (confirmed=%s, raced=%s)",
+    async (confirmed, raced) => {
+      const peer = controlPeer();
+      const base = integrationsStream({ runnerId });
+      const stream = {
+        ...base,
+        identity: {
+          ...base.identity,
+          capabilities: [pluginServersCapability],
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+      hub.attach(peer, stream);
+      const serverId = createIntegrationId("server");
+      const opening = hub.openMcpSession({
+        launch: { type: "streamable-http", url: "http://127.0.0.1:9000/mcp", headers: {} },
+        runnerId,
+        serverId,
+        onclose: () => undefined,
+        onmessage: () => undefined,
+        secrets: {},
+        signal: new AbortController().signal,
+      });
+      const request = peer.sent.find(({ type }) => type === "host.integrations.mcp.open")!;
+      if (request.type !== "host.integrations.mcp.open") throw new Error("Missing MCP open frame");
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.mcp.opened",
+        sessionId: request.sessionId,
+      });
+      const session = await opening;
+      const closing = raced ? undefined : session.close();
+      const concurrentClose = raced ? undefined : session.close();
+      const outcome = closing?.catch((error: unknown) => error);
+      const concurrentOutcome = concurrentClose?.catch((error: unknown) => error);
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.mcp.closed",
+        sessionId: request.sessionId,
+        confirmed,
+        error: { code: "failed", message: "Runner exit report" },
+      });
+      if (confirmed) {
+        await expect(outcome).resolves.toBeUndefined();
+        await expect(concurrentOutcome).resolves.toBeUndefined();
+      } else {
+        if (outcome) expect(await outcome).toMatchObject({ reason: "outcome_unknown" });
+        if (concurrentOutcome)
+          expect(await concurrentOutcome).toMatchObject({
+            name: "OpensteerError",
+            reason: "outcome_unknown",
+          });
+        await expect(hub.stopMcpServer(runnerId, serverId)).rejects.toMatchObject({
+          code: "outcome-unknown",
+        });
+      }
+    },
+  );
+
+  describe("a 0.1.808 Runner (kept for 0.1.808)", () => {
+    const released = (capabilities: readonly string[]) => {
+      const base = integrationsStream({ runnerId });
+      return {
+        ...base,
+        identity: {
+          ...base.identity,
+          capabilities,
+          modules: {
+            integrations: {
+              platform: "darwin",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+    };
+    const pluginId = "app_0b1c2d3e-4f50-4617-8899-aabbccddeeff";
+    const open = (serverId: string) =>
+      hub.openMcpSession({
+        launch: { type: "streamable-http", url: "http://127.0.0.1:9000/mcp", headers: {} },
+        runnerId,
+        serverId: serverId as IntegrationServerId,
+        onclose: () => undefined,
+        onmessage: () => undefined,
+        secrets: {},
+        signal: new AbortController().signal,
+      });
+
+    it("opens no MCP session on it, a migrated server's included, and says to update it", async () => {
+      const peer = controlPeer();
+      hub.attach(peer, released(releasedRunnerCapabilities));
+      // It never confirms a session's close (0.1.808 `local-mcp-servers.ts` `close` emits nothing),
+      // so a session opened there could only end unknown; and it ends its connection on a plugin's ID.
+      for (const serverId of [pluginId, createIntegrationId("server")])
+        await expect(open(serverId)).rejects.toMatchObject({
+          code: "failed",
+          message: pluginServersUpdateReason,
+        });
+      expect(peer.sent).toEqual([]);
+    });
+
+    it("settles a stale MCP stop as outcome-unknown immediately without sending close when plugin-servers-v1 is absent", async () => {
+      const peer = controlPeer();
+      const stream = released(releasedRunnerCapabilities);
+      hub.attach(peer, stream);
+      const fence = hub.mcpServerFence(runnerId);
+      expect(fence).toMatchObject({
+        runnerId,
+        runnerBootId: stream.fence.bootId,
+        runnerConnectionId: stream.fence.auxiliaryStreamId,
+        withoutPluginServers: pluginServersUpdateReason,
+      });
+      const attemptId = globalThis.crypto.randomUUID();
+      const serverId = createIntegrationId("server");
+      const stopFence = {
+        id: attemptId,
+        runnerConnectionId: stream.fence.auxiliaryStreamId,
+        runnerBootId: stream.fence.bootId,
+      };
+      await expect(hub.stopMcpServer(runnerId, serverId, stopFence)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+      // A second call on the same stream also settles immediately with no frame sent.
+      await expect(hub.stopMcpServer(runnerId, serverId, stopFence)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+      expect(peer.sent).toEqual([]);
+    });
+
+    it("opens a plugin's server by its ID on a Runner of this tree", () => {
+      const peer = controlPeer();
+      hub.attach(peer, released([...releasedRunnerCapabilities, pluginServersCapability]));
+      void open(pluginId).catch(() => undefined);
+      expect(peer.sent.map(({ type }) => type)).toEqual(["host.integrations.mcp.open"]);
+    });
+
+    it.each(["android", "ios"] as const)(
+      "opens nothing on a %s phone, which runs no plugin server",
+      async (platform) => {
+        const peer = controlPeer();
+        const base = integrationsStream({ runnerId });
+        hub.attach(peer, {
+          ...base,
+          identity: {
+            ...base.identity,
+            capabilities: [],
+            modules: { integrations: { platform, protocolVersion: 4 } },
+          },
+        } as RunnerAuxiliaryStream);
+        const fence = hub.mcpServerFence(runnerId);
+        expect(fence).toMatchObject({ phone: true });
+        expect(fence?.withoutPluginServers).toBeUndefined();
+        await expect(open(pluginId)).rejects.toMatchObject({
+          code: "failed",
+          message: pluginServersPhoneReason,
+        });
+        expect(peer.sent).toEqual([]);
+      },
+    );
+
+    it("reads a close without `confirmed` as unconfirmed, and a stray one as nothing", async () => {
+      const peer = controlPeer();
+      const stream = released([...releasedRunnerCapabilities, pluginServersCapability]);
+      hub.attach(peer, stream);
+      const serverId = createIntegrationId("server");
+      const opening = open(serverId);
+      const request = peer.sent.find(({ type }) => type === "host.integrations.mcp.open")!;
+      if (request.type !== "host.integrations.mcp.open") throw new Error("Missing MCP open frame");
+      // The shape 0.1.808's `module-handler.ts` `#refuseMcp` sends.
+      const closed = {
+        ...stream.fence,
+        module: "integrations" as const,
+        type: "runner.integrations.mcp.closed" as const,
+        error: {
+          code: "failed" as const,
+          message: "The selected computer does not offer an MCP executor.",
+        },
+      };
+      await hub.handleMessage(peer, stream, { ...closed, sessionId: request.sessionId });
+      await expect(opening).rejects.toMatchObject({
+        code: "outcome-unknown",
+        message: "The computer did not confirm the MCP session ended.",
+      });
+      // From an old peer, for no session this Home opened: read, and nothing ends.
+      const stray = released(releasedRunnerCapabilities);
+      const strayPeer = controlPeer();
+      hub.attach(strayPeer, stray);
+      await expect(
+        hub.handleMessage(strayPeer, stray, {
+          ...closed,
+          ...stray.fence,
+          module: "integrations",
+          sessionId: globalThis.crypto.randomUUID(),
+        }),
+      ).resolves.toBeUndefined();
+      expect(strayPeer.closes).toEqual([]);
+    });
   });
 
   function invokeInput(overrides: Partial<ComputerAppInvokeInput> = {}): ComputerAppInvokeInput {

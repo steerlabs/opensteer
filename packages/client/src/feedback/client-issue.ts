@@ -61,6 +61,17 @@ export function clientIssue(error: unknown, context: ClientIssueContext): Client
   return clientIssueFromFailure(classifyClientFailure(error), context);
 }
 
+/** Wire reasons that mean this client is too old for the Host's API window. */
+export const clientTooOldReasons = [
+  "client-too-old",
+  "api-version-mismatch",
+  "unsupported-version",
+] as const;
+
+export function isClientTooOldReason(reason: string | undefined): boolean {
+  return reason !== undefined && (clientTooOldReasons as readonly string[]).includes(reason);
+}
+
 export function clientIssueFromFailure(
   failure: ClientFailure,
   context: ClientIssueContext,
@@ -76,8 +87,7 @@ export function clientIssueFromFailure(
     return { code: "draft-limit", reason: failure.reason };
   if (failure.reason === "queue-full") return { code: "queue-full" };
   if (failure.code === "unauthorized") return { code: "sign-in" };
-  if (["client-too-old", "api-version-mismatch", "unsupported-version"].includes(failure.reason))
-    return { code: "update-app" };
+  if (isClientTooOldReason(failure.reason)) return { code: "update-app" };
   if (failure.reason === "host-too-old") return { code: "update-server" };
   if (failure.kind === "session") return { code: "access-lost" };
   if (context.operation !== "action" && isMissingClientResource(failure))

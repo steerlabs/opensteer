@@ -9,7 +9,9 @@ import {
   writePluginSnapshot,
 } from "@opensteer/agent-plugins";
 import type { HarnessSkill } from "@opensteer/harness";
-import type { RunPluginsPlan } from "@opensteer/protocol";
+import { hostInternalRoutePaths, hostRoute, type RunPluginsPlan } from "@opensteer/protocol";
+import type { HostTransport } from "@opensteer/runner-client";
+import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { z } from "zod";
 
 type PinnedPlugin = RunPluginsPlan["versions"][number];
@@ -38,6 +40,33 @@ const snapshotSchema = z
 const pending = new Map<string, Promise<string>>();
 const verified = new Map<string, { readonly device: number; readonly inode: number }>();
 const retentionMs = 30 * 24 * 60 * 60 * 1000;
+
+export async function readComputerPluginPackage(
+  transport: Pick<HostTransport, "fetch"> | undefined,
+  digest: string,
+  source: { readonly token: string } | undefined,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (!source) throw new Error("Package source is unavailable");
+  if (!transport) throw new Error("Host transport is unavailable");
+  const transferSignal = AbortSignal.any([
+    AbortSignal.timeout(30_000),
+    ...(signal ? [signal] : []),
+  ]);
+  const response = await transport.fetch(
+    hostRoute(hostInternalRoutePaths.computerPluginPackages, { digest }),
+    { headers: { authorization: "Bearer " + source.token }, signal: transferSignal },
+  );
+  return JSON.parse(
+    Buffer.from(
+      await readBoundedResponse(response, {
+        maximumBytes: 96 * 1024 * 1024,
+        sizeError: () => new Error("Package too large"),
+        signal: transferSignal,
+      }),
+    ).toString("utf8"),
+  ) as unknown;
+}
 
 /** Checks disk only. Packages are atomically published after snapshot verification. */
 async function isCachedPackage(root: string, digest: string): Promise<boolean> {

@@ -23,8 +23,14 @@ interface Connection {
 
 export class RealtimeHub {
   readonly #connections = new Set<Connection>();
-  readonly #observers = new Set<(notice: HostToClientMessage) => void>();
-  readonly #scopeObservers = new Set<{ scopes: readonly string[]; wake: () => void }>();
+  readonly #observers = new Set<{
+    listener: (notice: HostToClientMessage) => void;
+    userId?: UserId;
+  }>();
+  readonly #scopeObservers = new Set<{
+    scopes: readonly string[];
+    wake: (scopes: ReadonlySet<string>) => void;
+  }>();
   readonly #resourceObservers = new Set<(kinds: ReadonlySet<PersonalResourceKind>) => void>();
   readonly #sessionClosedObservers = new Set<(sessionId: AuthSessionId) => void>();
   readonly #reads = new Set<{ readonly scopes: readonly string[]; invalid: boolean }>();
@@ -34,12 +40,13 @@ export class RealtimeHub {
   >();
   #head = "0";
 
-  observe(listener: (notice: HostToClientMessage) => void): () => void {
-    this.#observers.add(listener);
-    return () => this.#observers.delete(listener);
+  observe(listener: (notice: HostToClientMessage) => void, userId?: UserId): () => void {
+    const observer = { listener, ...(userId ? { userId } : {}) };
+    this.#observers.add(observer);
+    return () => this.#observers.delete(observer);
   }
 
-  observeScopes(scopes: readonly string[], wake: () => void) {
+  observeScopes(scopes: readonly string[], wake: (scopes: ReadonlySet<string>) => void) {
     const listener = { scopes, wake };
     this.#scopeObservers.add(listener);
     return () => this.#scopeObservers.delete(listener);
@@ -78,12 +85,20 @@ export class RealtimeHub {
   wake(head: string, changedScopes: ReadonlySet<string> = new Set()): void {
     if (BigInt(head) > BigInt(this.#head)) this.#head = head;
     for (const { sync } of this.#connections) sync.wake(head, changedScopes);
+    this.#wakeObservedScopes(changedScopes);
+  }
+
+  #wakeObservedScopes(changedScopes: ReadonlySet<string>): void {
     for (const observer of this.#scopeObservers)
       if (
         changedScopes.has("deployment") ||
-        observer.scopes.some((scope) => changedScopes.has(scope))
+        observer.scopes.some((scope) =>
+          scope.endsWith("*")
+            ? [...changedScopes].some((change) => change.startsWith(scope.slice(0, -1)))
+            : changedScopes.has(scope),
+        )
       )
-        observer.wake();
+        observer.wake(changedScopes);
   }
 
   resourcesChanged(kinds: ReadonlySet<PersonalResourceKind>): void {
@@ -163,7 +178,8 @@ export class RealtimeHub {
   }
 
   #deliver(viewers: ReadonlySet<UserId> | null, message: HostToClientMessage): void {
-    for (const observer of this.#observers) observer(message);
+    for (const { listener, userId } of this.#observers)
+      if (!userId || !viewers || viewers.has(userId)) listener(message);
     for (const { sink, sync, userId } of this.#connections) {
       if (!sync.attached || (viewers && !viewers.has(userId))) continue;
       if (sync.notificationsOnly && message.type !== "host.notification") continue;
@@ -200,7 +216,8 @@ export class RealtimeHub {
     this.sendToUsers([userId], { type: "host.connections-changed" });
   }
 
-  publishTriggersChanged(): void {
+  publishTriggersChanged(triggerId?: string): void {
+    if (triggerId) this.#wakeObservedScopes(new Set([`automation:${triggerId}`]));
     this.broadcast({ type: "host.triggers-changed" });
   }
 

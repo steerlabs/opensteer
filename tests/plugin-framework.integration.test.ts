@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import {
   cloneTestDatabase,
@@ -148,6 +149,8 @@ test("builds every plugin against the Host's framework and checks other packages
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   context.onTestFinished(() => service.close());
+  const engineHome = await EngineHome.open(clone.url);
+  context.onTestFinished(() => engineHome.close());
 
   // The Host's own version, the catalog's version and one no registry has ever published.
   for (const [name, apps] of [
@@ -156,7 +159,12 @@ test("builds every plugin against the Host's framework and checks other packages
     ["gamma", "99.0.0"],
   ] as const) {
     const installed = await service.install(
-      { kind: "files", name, files: source(apps, "fixture-label") },
+      {
+        kind: "files",
+        name,
+        files: source(apps, "fixture-label"),
+        publication: await engineHome.publication(name),
+      },
       caller,
     );
     expect(installed, `apps ${apps}`).toMatchObject({ status: "installed" });
@@ -166,7 +174,12 @@ test("builds every plugin against the Host's framework and checks other packages
     });
   }
   const forgedInstall = await service.install(
-    { kind: "files", name: "Forged", files: source(framework.version, "fixture-forged") },
+    {
+      kind: "files",
+      name: "Forged",
+      files: source(framework.version, "fixture-forged"),
+      publication: await engineHome.publication("Forged"),
+    },
     caller,
   );
   expect(JSON.stringify(forgedInstall)).toContain("does not match its published sha512 integrity");
@@ -187,15 +200,18 @@ test("builds every plugin against the Host's framework and checks other packages
   // A package named by a tarball URL installs only with its integrity, checked like the registry's.
   registry.requests.length = 0;
   let installs = 0;
-  const install = (dependency: string, version: string) =>
-    service.install(
+  const install = async (dependency: string, version: string) => {
+    const name = `Pinned ${(installs += 1)}`;
+    return service.install(
       {
         kind: "files",
-        name: `Pinned ${(installs += 1)}`,
+        name,
         files: source(framework.version, dependency, version),
+        publication: await engineHome.publication(name),
       },
       caller,
     );
+  };
   const tarball = `${registry.origin}/fixture-label.tgz`;
   const unpinned = await install("fixture-label", tarball);
   expect(unpinned).toMatchObject({ status: "build-error" });

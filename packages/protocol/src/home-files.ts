@@ -13,6 +13,7 @@ import {
   localFilesMaximumReadBytes,
 } from "@opensteer/shared/files/models";
 import { z } from "zod";
+import { uiBuildMaximumBytes } from "./ui-builds.js";
 import { RunFileTransferSchema } from "./run-files.js";
 import { RunnerConnectionFenceSchema } from "./runner-identity.js";
 
@@ -112,7 +113,7 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     pathSegmentsBase64: z.array(LocalPathSegmentBase64Schema).min(1).max(256),
     root: HomeFileRootKindSchema.optional(),
     transfer: RunFileTransferSchema,
-    purpose: z.literal("app-html").optional(),
+    purpose: z.enum(["app-html", "ui-build"]).optional(),
     type: z.literal("host.home-files.download"),
   }),
   z.strictObject({
@@ -165,7 +166,7 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("download"),
-    length: z.number().int().nonnegative().max(homeFilesMaxBytes),
+    length: z.number().int().nonnegative().max(uiBuildMaximumBytes),
     metadata: LocalFileMetadataSchema,
     rootScope: LocalFileRevisionSchema,
   }),

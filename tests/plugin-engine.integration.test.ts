@@ -596,9 +596,22 @@ test.for(fixtureFlows)(
       if (approval.status !== "approval-required")
         throw new Error("The reviewed call did not ask for approval");
       const target = { app, owner, name: "reviewed", actor: owner };
-      await run(engine.schedules.configure({ ...target, enabled: true, approvalMode: "browser" }));
-      await run(engineSql`UPDATE plugin_engine_schedules
-        SET next_at = (now() AT TIME ZONE 'UTC') - interval '1 second' WHERE app = ${app}`);
+      const scheduled = await run(engine.schedules.configure({ ...target, enabled: true }));
+      const oldRun = `run_${crypto.randomUUID()}`;
+      const oldApproval = await call("reviewed", { amount: 7 });
+      if (oldApproval.status !== "approval-required") throw new Error("Expected fixture approval");
+      await run(
+        engineSql.withTransaction(
+          Effect.gen(function* () {
+            yield* engineSql`insert into plugin_engine_scheduled_runs
+          (id, schedule_id, app, owner, name, status, scheduled_at, started_at, request_id, expires_at, runner, revision)
+          values (${oldRun}, ${scheduled.id}, ${app}, ${owner}, ${target.name}, 'awaiting-approval',
+            now(), now(), ${oldApproval.requestId}, now() + interval '1 day', 'fixture', ${oldRun})`;
+            yield* engineSql`update plugin_engine_schedules set active_run = ${oldRun}, revision = ${oldRun}
+          where id = ${scheduled.id}`;
+          }),
+        ),
+      );
       const tick = () =>
         run(
           engine.scheduler.tick({
@@ -622,7 +635,7 @@ test.for(fixtureFlows)(
       holding = false;
       // A new version keeps the schedule as the person set it: not switched, its approval kept.
       expect(await schedules()).toEqual([
-        expect.objectContaining({ name: "reviewed", enabled: true, approvalMode: "browser" }),
+        expect.objectContaining({ name: "reviewed", enabled: true }),
       ]);
       expect(await finished(queued.id)).toMatchObject({ status: "errored", error: "stale" });
       expect(await stored(queued.id)).toMatchObject({
@@ -769,8 +782,7 @@ test.for(fixtureFlows)(
         }),
       );
       const target = { app, owner, name: "reviewed", actor: owner };
-      const configure = (approvalMode: "automatic" | "browser", enabled = true) =>
-        run(engine.schedules.configure({ ...target, enabled, approvalMode }));
+      const configure = (enabled = true) => run(engine.schedules.configure({ ...target, enabled }));
       const forceDue = () =>
         run(engineSql<{ next_at: Date }>`UPDATE plugin_engine_schedules
         SET next_at = (now() AT TIME ZONE 'UTC') - interval '1 second' WHERE app = ${app} RETURNING next_at`);
@@ -784,10 +796,43 @@ test.for(fixtureFlows)(
             authorize,
           }),
         );
+      const legacyPending = async () => {
+        const setting = await run(engine.schedules.copy(target));
+        const approval = await run(
+          engine.tools.call({
+            app,
+            kind: "mutation",
+            tool: ToolName.make("reviewed"),
+            input: { amount: 7 },
+          }),
+        );
+        if (approval.status !== "approval-required") throw new Error("Expected fixture approval");
+        const id = `run_${crypto.randomUUID()}`;
+        await run(
+          engineSql.withTransaction(
+            Effect.gen(function* () {
+              yield* engineSql`insert into plugin_engine_scheduled_runs
+            (id, schedule_id, app, owner, name, status, scheduled_at, started_at, request_id, expires_at, runner, revision)
+            values (${id}, ${setting.id}, ${app}, ${owner}, ${target.name}, 'awaiting-approval',
+              now(), now(), ${approval.requestId}, now() + interval '1 day', 'fixture', ${id})`;
+              yield* engineSql`update plugin_engine_schedules set active_run = ${id}, revision = ${id}
+            where id = ${setting.id}`;
+            }),
+          ),
+        );
+      };
       if (flow === "live schedule approvals") {
         for (const enabled of [true, false]) {
-          await configure("automatic");
-          await forceDue();
+          await configure();
+          await legacyPending();
+          const [awaiting] = await list();
+          expect(awaiting?.status).toBe("awaiting-approval");
+          await configure();
+          expect((await list())[0]).toMatchObject({
+            id: awaiting!.id,
+            status: "awaiting-approval",
+          });
+          await run(engine.schedules.answer({ owner, run: awaiting!.id, action: "decline" }));
           const entered = Promise.withResolvers<void>();
           const release = Promise.withResolvers<void>();
           const started = tick(({ phase }) =>
@@ -805,27 +850,22 @@ test.for(fixtureFlows)(
             await withTimeout(entered.promise, 5_000, {
               timeoutError: () => new Error("Schedule did not reach automatic approval"),
             });
-            await configure("browser", enabled);
+            await configure(enabled);
           } finally {
             release.resolve();
             await started;
           }
           const pending = (await list())[0]!;
-          expect(pending.status).toBe(enabled ? "awaiting-approval" : "cancelled");
-          if (enabled) {
-            await run(engine.schedules.answer({ owner, run: pending.id, action: "decline" }));
-            await tick(() => Effect.void);
-          }
+          expect(pending.status).toBe(enabled ? "denied" : "cancelled");
         }
       } else {
-        await configure("browser");
+        await configure();
         const [due] = await forceDue();
         const unavailable = () => Effect.fail(new Error("Host authorization query unavailable"));
         await tick(unavailable);
         expect.soft((await run(engine.schedules.copy(target))).nextAt).toEqual(due?.next_at);
         expect(await list()).toEqual([]);
-        await forceDue();
-        await tick(() => Effect.void);
+        await legacyPending();
         const [pending] = await list();
         expect(pending?.status).toBe("awaiting-approval");
         await run(engine.schedules.answer({ owner, run: pending!.id, action: "accept" }));

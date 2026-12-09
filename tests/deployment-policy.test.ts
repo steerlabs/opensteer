@@ -33,34 +33,28 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { kind: 1 },
     reason: "Setup overview maps the projected Home kind to its host form, not Deployment policy.",
   },
-  "packages/client/src/host/app-presentation.ts": {
-    counts: { "app.kind": 1 },
-    reason:
-      "The app content kind (a page or a server) that every client's app list asks through appIsServer, not Deployment policy.",
-  },
   "apps/hosted-apps/src/database/store.ts": {
-    counts: { "metadata.kind": 1, "row.kind": 2, "app.kind": 1 },
+    counts: { "metadata.kind": 2, "row.kind": 2, "app.kind": 1 },
     reason: "The published content type selects static files or a server runtime and its recovery.",
   },
-  "apps/web/src/components/apps/app-share.tsx": {
-    counts: { "share.kind": 2 },
+  "apps/host/src/plugins/plugin-hosting.ts": {
+    counts: { "pinned.source.kind": 1, "record.pageSource": 1 },
     reason:
-      "The hosted content type determines whether its Share panel shows server settings and logs.",
+      "A plugin's page source says which part serves its page (stored pages or its server), and a pinned hosted source's kind distinguishes HTML bundles from server apps; neither is Deployment policy.",
   },
-  "apps/web/src/components/apps/app-access-controls.tsx": {
-    counts: { "item.kind": 1 },
+  "apps/host/src/plugins/plugin-catalogue.ts": {
+    counts: { "item.pageSource": 1 },
     reason:
-      "The app content kind selects HTML or server copy for access controls, not Deployment policy.",
+      "A page served by the plugin's server follows that server's state, not Deployment policy.",
   },
-  "apps/host/src/apps/app-service.ts": {
-    counts: { kind: 1 },
-    reason:
-      "The app content kind distinguishes HTML bundles from server apps, not Deployment policy.",
+  "apps/host/src/plugins/plugin-page-gateway.ts": {
+    counts: { "admitted.page.source": 1, "page.source": 1 },
+    reason: "A page's source selects the part that answers it, not Deployment policy.",
   },
-  "packages/database/src/app-store.ts": {
-    counts: { kind: 1 },
+  "apps/host/src/plugins/plugin-publisher.ts": {
+    counts: { "target.pageSource": 1 },
     reason:
-      "The app content kind distinguishes HTML bundles from server apps, not Deployment policy.",
+      "Only a page served from stored pages or a server can stay shared, not Deployment policy.",
   },
   "apps/mobile/src/markdown/reference-link.tsx": {
     counts: { "navigation.context.kind": 2 },
@@ -70,6 +64,14 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   "apps/mobile/src/screens/devices-model.ts": {
     counts: { "machine.kind": 1 },
     reason: "Device presentation kind selects a hardware icon, not Deployment policy.",
+  },
+  "packages/database/src/plugin-hosting-store.ts": {
+    counts: { pageSource: 1 },
+    reason: "A plugin version's page source determines whether it can be shared.",
+  },
+  "packages/database/src/plugin-store.ts": {
+    counts: { "parts.pageSource": 1 },
+    reason: "A plugin version served by its start server must include that server part.",
   },
   "packages/database/src/migrations.ts": {
     counts: { kind: 1 },
@@ -103,7 +105,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   },
   "apps/host/src/devices/computer-app-approval-service.ts": {
     counts: {
-      "request.kind": 3,
+      "request.kind": 2,
     },
     reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },
@@ -169,25 +171,13 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "A saved catalog row or an Account directory row for a team server a previous release kept is left out by its retired kind before either parses.",
   },
-  "packages/client/src/integrations/computer-app-approval.ts": {
-    counts: {
-      "review.request.kind": 1,
-      "request.kind": 1,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
-  },
   "packages/client/src/mock/mock-host-client.ts": {
-    counts: {
-      kind: 2,
-      "request.kind": 1,
-    },
-    reason: "The mock uses the app content kind and distinguishes server approval requests.",
+    counts: { "request.kind": 1 },
+    reason: "The mock distinguishes server approval requests.",
   },
-  "packages/client/src/react/use-thread-server-approvals.ts": {
-    counts: {
-      "request.kind": 1,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
+  "packages/client/src/mock/mock-plugins.ts": {
+    counts: { kind: 2 },
+    reason: "The hosted plugin's content type selects persistent data and environment keys.",
   },
   "packages/database/src/deployment-store.ts": {
     counts: {

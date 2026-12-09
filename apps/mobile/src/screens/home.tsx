@@ -4,9 +4,9 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useClientConnectionEverReady, useUiSurfaces } from "@opensteer/client/react";
+import { useClientConnectionEverReady } from "@opensteer/client/react";
 import { normalizeThreadFolder } from "@opensteer/core";
-import { lazy, Suspense, useCallback, useLayoutEffect, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, type ReactNode } from "react";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
 import { ConnectionTitle } from "../ui/connection-title.js";
@@ -14,7 +14,6 @@ import { useHostValue, useMobileSelector, useSavedSurface } from "../ui/mobile-c
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
 
-const HomeSurfacePane = lazy(() => import("./home-surface.js"));
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHostOf } from "./deployment-gate.js";
 import { NeedsYouCard, needsYouShown } from "./needs-you.js";
@@ -58,7 +57,7 @@ const connectionTitle = () => <ConnectionTitle />;
 export function HomeScreen(props: HomeScreenProps): ReactNode {
   const { deploymentId, compose, folder: rawFolder } = props.route.params;
   const initialFolder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
-  const bypassHomeSurface = compose === true || initialFolder !== null;
+  const hasComposeParams = compose === true || initialFolder !== null;
   const navigation = useNavigation();
   const insets = useContentInsets();
   const noRow = useVerticalBar();
@@ -109,19 +108,17 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     (threadId: string): boolean => {
       if (!navigation.isFocused()) return false;
       void dismissKeyboard();
-      if (bypassHomeSurface) clearHomeParams({ compose: undefined, folder: undefined });
+      if (hasComposeParams) clearHomeParams({ compose: undefined, folder: undefined });
       navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
       return true;
     },
-    [bypassHomeSurface, clearHomeParams, deploymentId, navigation],
+    [hasComposeParams, clearHomeParams, deploymentId, navigation],
   );
   // Drawn only while a request waits: the stage and the dock make room for it then.
   const waiting =
     useHostValue(hostClient, needsYouShown, false) && hostClient !== null ? (
       <NeedsYouCard client={hostClient} deploymentId={deploymentId} />
     ) : null;
-  const surfaces = useUiSurfaces(live ? hostClient : null, live);
-  const homeBinding = surfaces.surfaces.find((binding) => binding.slot === "home");
   const defaultHome = live ? (
     <NewTaskPane
       autoFocus={false}
@@ -130,11 +127,6 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       folder={initialFolder}
       hostClient={hostClient}
       key={deploymentId}
-      onBackToHome={
-        homeBinding && bypassHomeSurface
-          ? () => clearHomeParams({ compose: undefined, folder: undefined })
-          : undefined
-      }
       onClearFolder={initialFolder ? () => clearHomeParams({ folder: undefined }) : undefined}
       onStarted={onStarted}
       savedUserId={savedUserId}
@@ -154,23 +146,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
         }
       >
         {live ? (
-          <Screen edgeToEdge>
-            {!bypassHomeSurface && homeBinding && hostClient ? (
-              <Suspense fallback={null}>
-                <HomeSurfacePane
-                  binding={homeBinding}
-                  deploymentId={deploymentId}
-                  fallback={defaultHome}
-                  hostClient={hostClient}
-                  onReset={() => void surfaces.reset("home")}
-                  resetPending={surfaces.pendingSlot === "home"}
-                  topInset={topInset}
-                />
-              </Suspense>
-            ) : (
-              defaultHome
-            )}
-          </Screen>
+          <Screen edgeToEdge>{defaultHome}</Screen>
         ) : held !== null ? (
           <Screen edgeToEdge>
             <HeldNewTaskPane

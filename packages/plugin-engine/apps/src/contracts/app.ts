@@ -87,6 +87,8 @@ export interface InvocationServices {
   readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
   /** Host cancellation for this invocation. Pass it to fetch and other interruptible APIs. */
   readonly signal: AbortSignal;
+  /** This plugin's own tools and the Home it runs on; see `OpensteerContext`. */
+  readonly opensteer: import("./opensteer.ts").OpensteerContext;
 }
 
 /** The app's own accounts, linked for everyone by its managers. Every invocation has them. */

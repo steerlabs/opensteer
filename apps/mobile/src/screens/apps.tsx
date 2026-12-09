@@ -1,12 +1,8 @@
 import {
-  appCloudStatus,
   appCover,
   appFacts,
-  appIsServer,
-  appNeedsApiApproval,
   appNoticeTitle,
   appOrigin,
-  appServerControls,
   appStatus,
   markColorPaint,
   resolveDeviceDisplayName,
@@ -14,46 +10,36 @@ import {
   type AppStatus,
   type HostClient,
   type HostSnapshot,
+  type PluginsList,
 } from "@opensteer/client/host";
-import type { AppAction, AppsList } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import {
-  useAppsList,
-  useHostSelector,
-  useMinuteClock,
-  useUiSurfaces,
-  type UiSurfacesHook,
-} from "@opensteer/client/react";
-import type { App } from "@opensteer/core";
+import { useHostSelector, useMinuteClock, usePluginsList } from "@opensteer/client/react";
+import type { PluginSummaryView } from "@opensteer/protocol";
 import {
   StackActions,
   useIsFocused,
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { memo, useCallback, useState, type ReactNode } from "react";
+import { memo, useCallback, type ReactNode } from "react";
 import { FlatList, Pressable, StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import { color, radius, space, touchTarget } from "../theme.js";
-import { NativeMenu } from "../thread/composer-menu.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { IconGlyph } from "../ui/icon-glyph.js";
-import { AppText, Field, SecondaryButton, StatusDot } from "../ui/primitives.js";
+import { AppText, SecondaryButton, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
-import { Symbol } from "../ui/symbol.js";
-import { confirmDestructive } from "./confirm.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type AppsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
 /**
- * Apps: what the person has published, whichever chat made it — still listed
- * after that chat is deleted. Each opens as its one tab; a server app starts
- * and stops here, and stays as it was left across reconnects. The list loads
- * when this screen opens, and reloads on a change only while it is in view,
- * so no other screen pays for it.
+ * Apps: a launcher of the plugins that have a page, whichever chat or agent published them. Each
+ * opens its page as its one tab and links to the same plugin in Settings → Plugins, where it is
+ * managed. The list loads when this screen opens, and rereads on a change only while it is in
+ * view, so no other screen pays for it.
  */
 export function AppsScreen(props: AppsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -89,11 +75,11 @@ function AppsForReader(props: {
   const foreground = useAppForeground();
   const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
+  const visible = focused && foreground;
   // Read while in view only: a change elsewhere rereads nothing until the screen is back.
-  const { list, state } = useAppsList(hostClient, focused && foreground);
-  const surfaces = useUiSurfaces(hostClient, focused && foreground);
+  const { list, state } = usePluginsList(hostClient, { hasPage: true, enabled: visible });
   // "Updated 5m ago" stays true while the screen is in front.
-  const now = useMinuteClock(focused && foreground);
+  const now = useMinuteClock(visible);
   const navigation = useNavigation();
   const openThread = useCallback(
     (threadId: string) =>
@@ -105,14 +91,19 @@ function AppsForReader(props: {
       navigation.dispatch(StackActions.push("WorkspaceBrowser", tabRoute(deploymentId, tabId))),
     [deploymentId, navigation],
   );
-  const apps = state.apps;
+  const openSettings = useCallback(
+    (pluginId: string) =>
+      navigation.dispatch(StackActions.push("PluginDetail", { deploymentId, pluginId })),
+    [deploymentId, navigation],
+  );
+  const apps = state.plugins;
   return (
     <Screen edgeToEdge>
       <FlatList
         contentContainerStyle={[styles.content, column, insets]}
         contentInsetAdjustmentBehavior="automatic"
         data={apps ?? []}
-        keyExtractor={(app) => app.appId}
+        keyExtractor={(app) => app.id}
         ListEmptyComponent={
           apps === null ? (
             state.error === null ? (
@@ -131,7 +122,7 @@ function AppsForReader(props: {
             <View style={styles.empty}>
               <AppText role="bodyMedium">No apps yet</AppText>
               <AppText role="secondary" style={styles.centred} tone="muted">
-                Apps your agent publishes appear here.
+                Plugins with a page appear here.
               </AppText>
             </View>
           )
@@ -139,18 +130,18 @@ function AppsForReader(props: {
         ListHeaderComponent={
           state.notices.length === 0 ? undefined : (
             <View style={styles.notices}>
-              {/* An app the Host stopped listing still says how its last action went. */}
+              {/* A plugin the Host stopped listing still says how its last action went. */}
               {state.notices.map((notice) =>
                 notice.message === null ? (
-                  <AppText key={notice.appId} role="caption" tone="muted">
+                  <AppText key={notice.pluginId} role="caption" tone="muted">
                     {appNoticeTitle(notice)}
                   </AppText>
                 ) : (
                   <ActionLine
-                    key={notice.appId}
-                    line={appActionLine(notice.name, notice.action, () => {
+                    key={notice.pluginId}
+                    line={failedLine(notice.name, () => {
                       void list.reload();
-                      list.dismissFailure(notice.appId);
+                      list.dismissFailure(notice.pluginId);
                     })}
                   />
                 ),
@@ -158,17 +149,33 @@ function AppsForReader(props: {
             </View>
           )
         }
+        ListFooterComponent={
+          state.cursor ? (
+            <View style={styles.more}>
+              <SecondaryButton
+                disabled={state.loadingMore}
+                label={state.loadingMore ? "Loading…" : "Show more apps"}
+                onPress={() => void list.more()}
+              />
+              {state.moreError ? (
+                <AppText role="caption" tone="danger">
+                  {presentClientIssue(state.moreError).title}
+                </AppText>
+              ) : null}
+            </View>
+          ) : undefined
+        }
         renderItem={({ item }) => (
-          <AppRow
+          <AppCard
             app={item}
-            failed={state.failures.get(item.appId)?.action ?? null}
+            failed={state.failures.has(item.id)}
             hostClient={hostClient}
             list={list}
             now={now}
+            onOpenSettings={openSettings}
             onOpenTab={openTab}
             onOpenThread={openThread}
-            pending={state.pending.get(item.appId) ?? null}
-            surfaces={surfaces}
+            opening={state.pending.has(item.id)}
           />
         )}
       />
@@ -176,28 +183,15 @@ function AppsForReader(props: {
   );
 }
 
-const doneWords: Record<AppAction, string> = {
-  rename: "renamed",
-  start: "started",
-  stop: "stopped",
-  delete: "deleted",
-  open: "opened",
-  "grant-api": "updated",
-  "revoke-api": "updated",
-  rollback: "rolled back",
-};
-
 /**
- * An app action that didn't come back as done. The list keeps no reason that
- * is safe to show, so it says only that it couldn't confirm; Check reads the
- * list again, which shows the app as it really is.
+ * When an open couldn't be confirmed, Check refreshes the list.
  */
-function appActionLine(name: string, action: AppAction, check: () => void): ActionLineValue {
+function failedLine(name: string, check: () => void): ActionLineValue {
   return {
-    key: `${action}:${name}`,
+    key: `open:${name}`,
     text: presentClientIssue({
       code: "unconfirmed",
-      happened: `“${name}” was ${doneWords[action]}`,
+      happened: `“${name}” was opened`,
     }).title,
     tone: "muted",
     link: { label: "Check", onPress: check },
@@ -214,82 +208,60 @@ const dotTone: Record<AppStatus["tone"], "green" | "amber" | "red" | "muted" | "
 };
 
 /**
- * One app: its face and name open it; one line says what it is doing and when it last changed,
- * and a stopped server offers Start beside it. Everything else waits behind its ⋯.
+ * One app: its face and name open its page; one line says what its server is doing and when it
+ * last changed. Under it, the chat that published it when there is one, and the plugin in
+ * Settings, where its server can be started. A plugin published without
+ * a chat, as a connected agent publishes, shows no chat line.
  */
-const AppRow = memo(function AppRow(props: {
-  readonly app: App;
-  /** The last action whose answer never came, kept until the next action or Check. */
-  readonly failed: AppAction | null;
+const AppCard = memo(function AppCard(props: {
+  readonly app: PluginSummaryView;
+  /** An open that couldn't be confirmed, kept until the next open or Check. */
+  readonly failed: boolean;
   readonly hostClient: HostClient;
-  readonly list: AppsList;
+  readonly list: PluginsList;
   /** The minute clock, so "Updated 5m ago" stays true. */
   readonly now: number;
+  readonly onOpenSettings: (pluginId: string) => void;
   readonly onOpenTab: (tabId: Parameters<typeof tabRoute>[1]) => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly pending: AppAction | null;
-  readonly surfaces: UiSurfacesHook;
+  readonly opening: boolean;
 }): ReactNode {
-  const { app, hostClient, list, surfaces } = props;
-  const busy = props.pending !== null;
-  const [naming, setNaming] = useState<string | null>(null);
+  const { app, hostClient, list, opening } = props;
+  const computerId = app.server?.computerId ?? null;
   // Which computer runs it is worth saying only once there is more than one, or if removed.
   const selectComputer = useCallback(
     (snapshot: HostSnapshot) => {
+      if (computerId === null) return null;
+      const deviceId =
+        snapshot.machines.find(
+          (machine) => machine.id === computerId || machine.selfRunnerId === computerId,
+        )?.id ?? computerId;
       const name = resolveDeviceDisplayName({
-        deviceId: app.computerId,
+        deviceId,
         machines: snapshot.machines,
         removedDevices: snapshot.removedDevices,
       });
       if (name && name.endsWith(" (removed)")) return name;
       return snapshot.machines.length > 1 ? (name ?? "Removed computer") : null;
     },
-    [app.computerId],
+    [computerId],
   );
   const computer = useHostSelector(hostClient, selectComputer);
+  const taskId = app.taskId;
   const selectOrigin = useCallback(
-    (snapshot: HostSnapshot) => appOrigin(snapshot, app.taskId),
-    [app.taskId],
+    (snapshot: HostSnapshot) => appOrigin(snapshot, taskId),
+    [taskId],
   );
-  // The chat that made this app, by its title; it lends the app its mark.
+  // The chat that published it, by its title; it lends the app its mark.
   const origin = useHostSelector(hostClient, selectOrigin, sameAppOrigin);
-  const server = appIsServer(app);
-  const status = appStatus(app, props.pending);
-  const cloud = appCloudStatus(app);
-  const run = appServerControls(app);
+  const status = appStatus(app, opening ? "open" : null);
   const cover = appCover(app, origin?.mark ?? null);
   const paint = markColorPaint[cover.color];
-  const grant = app.apiGrant ?? { access: "none" as const, approvedVersion: null, stale: false };
-  // The surfaces hook, not the list, so a bind shows the moment it is made.
-  const slots = surfaces.surfaces
-    .filter((binding) => binding.appId === app.appId)
-    .map((binding) => binding.slot);
-  const isHomeSurface = slots.includes("home");
-  const line = [
-    cloud?.label ?? null,
-    !server && surfaces.available && appNeedsApiApproval(app) ? "API approval needed" : null,
-    ...appFacts(app, { slots, computer, now: new Date(props.now) }),
-  ].filter((part): part is string => part !== null);
-  const rename = (name: string) => {
-    const trimmed = name.trim();
-    setNaming(null);
-    if (trimmed === "" || trimmed === app.name) return;
-    void list.rename(app.appId, trimmed);
-  };
+  const line = appFacts(app, { computer, now: new Date(props.now) });
   const open = () =>
-    void list.track(app.appId, "open", async () => {
-      const tab = await hostClient.openTab({ appId: app.appId, kind: "app" });
+    void list.track(app.id, "open", async () => {
+      const tab = await hostClient.openTab({ kind: "plugin", pluginId: app.id });
       props.onOpenTab(tab.tabId);
-    });
-  const start = () => void list.start(app.appId);
-  const stop = () => void list.stop(app.appId);
-  const remove = () =>
-    confirmDestructive({
-      confirm: "Delete app",
-      message:
-        "Its server stops, its tabs close and its link stops working. Its folder stays on the computer.",
-      onConfirm: () => void list.delete(app.appId),
-      title: `Delete “${app.name}”?`,
     });
   return (
     <View style={styles.row}>
@@ -297,8 +269,8 @@ const AppRow = memo(function AppRow(props: {
         <Pressable
           accessibilityLabel={`Open ${app.name}`}
           accessibilityRole="button"
-          accessibilityState={{ busy, disabled: busy }}
-          disabled={busy}
+          accessibilityState={{ busy: opening, disabled: opening }}
+          disabled={opening}
           onPress={open}
           style={({ pressed }) => [styles.opener, pressed ? styles.pressed : null]}
         >
@@ -326,166 +298,45 @@ const AppRow = memo(function AppRow(props: {
                 </View>
               ) : null}
               <AppText numberOfLines={1} role="caption" style={styles.rest} tone="muted">
-                {`${status ? "· " : ""}${line.join(" · ")}`}
+                {`${status && line.length ? "· " : ""}${line.join(" · ")}`}
               </AppText>
             </View>
           </View>
         </Pressable>
-        {run.start && !busy ? (
-          <SecondaryButton
-            accessibilityLabel={`Start ${app.name}`}
-            compact
-            label="Start"
-            onPress={start}
-          />
-        ) : null}
-        <NativeMenu
-          accessibilityLabel={`${app.name} actions`}
-          disabledReason={busy ? "Wait for the last change to finish." : null}
-          options={[
-            [
-              ...(run.start
-                ? [
-                    {
-                      icon: "arrow.clockwise" as const,
-                      id: "start",
-                      label: "Start server",
-                      onPress: start,
-                    },
-                  ]
-                : []),
-              ...(run.stop
-                ? [
-                    {
-                      icon: "stop.circle" as const,
-                      id: "stop",
-                      label: "Stop server",
-                      onPress: stop,
-                    },
-                  ]
-                : []),
-              { icon: "pencil", id: "rename", label: "Rename", onPress: () => setNaming(app.name) },
-            ],
-            ...(!server && surfaces.available
-              ? [
-                  [
-                    {
-                      icon: "lock" as const,
-                      id: "api-off",
-                      label: "API access: Off",
-                      selected: grant.access === "none",
-                      onPress: () => void list.revokeApiAccess(app.appId),
-                    },
-                    {
-                      icon: "lock" as const,
-                      id: "api-read",
-                      label: "API access: Read (data may leave app)",
-                      selected: grant.access === "read",
-                      onPress: () => void list.grantApiAccess(app.appId, app.version, "read"),
-                    },
-                    {
-                      icon: "lock" as const,
-                      id: "api-read-write",
-                      label: "API access: Read & work",
-                      selected: grant.access === "read-write",
-                      onPress: () => void list.grantApiAccess(app.appId, app.version, "read-write"),
-                    },
-                  ],
-                  [
-                    isHomeSurface
-                      ? {
-                          icon: "square.grid.2x2" as const,
-                          id: "surface-home-reset",
-                          label: "Reset default Home",
-                          onPress: () => void surfaces.reset("home"),
-                        }
-                      : {
-                          icon: "square.grid.2x2" as const,
-                          id: "surface-home-bind",
-                          label: "Use as Home",
-                          onPress: () => void surfaces.bind("home", app.appId),
-                        },
-                    ...(app.version > 1
-                      ? [
-                          {
-                            icon: "clock" as const,
-                            id: "rollback-prev",
-                            label: `Roll back to v${app.version - 1}`,
-                            onPress: () => void list.rollback(app.appId, app.version - 1),
-                          },
-                        ]
-                      : []),
-                  ],
-                ]
-              : []),
-            [
-              {
-                destructive: true,
-                icon: "xmark.circle",
-                id: "delete",
-                label: "Delete app",
-                onPress: remove,
-              },
-            ],
-          ]}
-          style={styles.menu}
-        >
-          <Symbol name="ellipsis" size={17} tint={color.muted} />
-        </NativeMenu>
       </View>
-      {app.taskId === null ? (
-        <AppText role="caption" style={styles.under} tone="muted">
-          Chat deleted
-        </AppText>
-      ) : (
+      <View style={[styles.links, styles.under]}>
+        {taskId === null ? null : (
+          <Pressable
+            accessibilityHint="Opens the chat that published this app"
+            accessibilityRole="link"
+            onPress={() => props.onOpenThread(taskId)}
+            style={styles.link}
+          >
+            <AppText numberOfLines={1} role="caption" tone="ember">
+              {origin?.title ? `From “${origin.title}”` : "Open its chat"}
+            </AppText>
+          </Pressable>
+        )}
         <Pressable
-          accessibilityHint="Opens the chat that made this app"
+          accessibilityHint="Opens this plugin in Settings"
+          accessibilityLabel={`${app.name} settings`}
           accessibilityRole="link"
-          onPress={() => props.onOpenThread(app.taskId!)}
-          style={[styles.origin, styles.under]}
+          onPress={() => props.onOpenSettings(app.id)}
+          style={styles.link}
         >
-          <AppText numberOfLines={1} role="caption" tone="ember">
-            {origin?.title ? `From “${origin.title}”` : "Open its chat"}
+          <AppText role="caption" tone="ember">
+            Plugin settings
           </AppText>
         </Pressable>
-      )}
-      {app.state === "failed" && app.server?.lastError ? (
-        <AppText role="caption" style={styles.under} tone="danger">
-          {app.server.lastError}
-        </AppText>
-      ) : null}
-      {naming === null ? null : (
-        <View style={styles.naming}>
-          <Field
-            input={{
-              autoFocus: true,
-              maxLength: 160,
-              onChangeText: setNaming,
-              onSubmitEditing: () => rename(naming),
-              returnKeyType: "done",
-              value: naming,
-            }}
-            label="Name"
-          />
-          <View style={styles.actions}>
-            <SecondaryButton
-              compact
-              disabled={naming.trim() === ""}
-              label="Save"
-              onPress={() => rename(naming)}
-            />
-            <SecondaryButton compact label="Cancel" onPress={() => setNaming(null)} />
-          </View>
-        </View>
-      )}
-      {props.failed === null ? null : (
+      </View>
+      {props.failed ? (
         <ActionLine
-          line={appActionLine(app.name, props.failed, () => {
+          line={failedLine(app.name, () => {
             void list.reload();
-            list.dismissFailure(app.appId);
+            list.dismissFailure(app.id);
           })}
         />
-      )}
+      ) : null}
     </View>
   );
 });
@@ -493,7 +344,6 @@ const AppRow = memo(function AppRow(props: {
 const coverSize = 44;
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: "row", gap: space[8] },
   centred: { textAlign: "center" },
   content: { gap: space[8], paddingTop: space[8] },
   cover: {
@@ -512,13 +362,9 @@ const styles = StyleSheet.create({
   },
   head: { alignItems: "center", flexDirection: "row", gap: space[8] },
   line: { alignItems: "center", flexDirection: "row", gap: space[4], minWidth: 0 },
-  menu: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: touchTarget,
-    minWidth: touchTarget,
-  },
-  naming: { gap: space[8] },
+  link: { justifyContent: "center", minHeight: touchTarget },
+  links: { columnGap: space[16], flexDirection: "row", flexWrap: "wrap" },
+  more: { gap: space[8], paddingTop: space[8] },
   notices: { gap: space[8], paddingBottom: space[8] },
   opener: {
     alignItems: "center",
@@ -528,7 +374,6 @@ const styles = StyleSheet.create({
     minHeight: touchTarget,
     minWidth: 0,
   },
-  origin: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
   pressed: { opacity: 0.6 },
   rest: { flexShrink: 1 },
   row: {

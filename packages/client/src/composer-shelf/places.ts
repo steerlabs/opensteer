@@ -28,7 +28,8 @@ export function placeItemKey(place: PlaceItem): string | null {
       return place.tab.bundleId
         ? `app:${place.device.machineId}:${place.tab.bundleId.toLowerCase()}`
         : null;
-    case "app":
+    case "plugin":
+    default:
       return null;
   }
 }
@@ -52,9 +53,11 @@ export function withoutPlace(
   return places.filter((item) => placePartKey(item) !== key);
 }
 
-/** What a draft can name: a published app has no place reference an agent could read. */
+/** What a draft can name: a plugin page has no place reference an agent could read. */
 export function attachablePlaces(places: readonly PlaceItem[]): readonly PlaceItem[] {
-  return places.filter((place) => place.kind !== "app");
+  return places.filter(
+    (place) => place.kind === "page" || place.kind === "window" || place.kind === "phone",
+  );
 }
 
 /**
@@ -65,7 +68,7 @@ export function pickablePlaces(places: readonly PlaceItem[], query: string): rea
   const needle = query.trim().toLocaleLowerCase();
   return places.filter(
     (place) =>
-      place.kind !== "app" &&
+      (place.kind === "page" || place.kind === "window" || place.kind === "phone") &&
       place.availability !== "unavailable" &&
       (!needle ||
         place.title.toLocaleLowerCase().includes(needle) ||

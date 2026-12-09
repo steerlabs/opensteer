@@ -92,6 +92,11 @@ export function hostedAppCancelPath(appId: string): string {
   return `${hostedAppByAppIdPath(appId)}/cancel`;
 }
 
+/** One exact deploy attempt, named by the Home's own operation ID. */
+export function hostedAppOperationPath(appId: string, operationId: string): string {
+  return `${hostedAppByAppIdPath(appId)}/operations/${encodeURIComponent(operationId)}`;
+}
+
 export function hostedAppLogsPath(appId: string): string {
   return `${hostedAppByAppIdPath(appId)}/logs`;
 }
@@ -123,6 +128,27 @@ export const HostedAppAccessSummarySchema = z.object({
 });
 export type HostedAppAccessSummary = z.infer<typeof HostedAppAccessSummarySchema>;
 
+/**
+ * The Home's identity for one deploy attempt. The Home mints it before anything leaves the Home,
+ * so a repeated request names the same attempt, and its status and cancellation are exact.
+ */
+export const HostedAppOperationIdSchema = z.uuid();
+export type HostedAppOperationId = z.infer<typeof HostedAppOperationIdSchema>;
+const HostedAppSourceSha256Schema = z.string().regex(/^[0-9a-f]{64}$/u);
+/** What links serve, with the exact attempt and archive it came from when they are known. */
+export const HostedAppLiveSchema = AppHostedLiveSchema.extend({
+  operationId: HostedAppOperationIdSchema.optional(),
+  sourceSha256: HostedAppSourceSha256Schema.optional(),
+});
+export const HostedAppOperationSchema = AppHostedOperationSchema.extend({
+  operationId: HostedAppOperationIdSchema.optional(),
+  sourceSha256: HostedAppSourceSha256Schema.optional(),
+});
+export const HostedAppFailureSchema = AppHostedFailureSchema.extend({
+  operationId: HostedAppOperationIdSchema.optional(),
+  sourceSha256: HostedAppSourceSha256Schema.optional(),
+});
+
 export const HostedAppSummarySchema = z.object({
   hostedAppId: HostedAppIdSchema,
   appId: AppIdSchema,
@@ -132,11 +158,11 @@ export const HostedAppSummarySchema = z.object({
   status: AppHostedStatusSchema,
   url: z.url().max(1_024),
   /** What links serve. Changes only once a new version answered a request (or static files landed in R2). */
-  live: AppHostedLiveSchema.nullable(),
+  live: HostedAppLiveSchema.nullable(),
   /** A deploy still running; the publishing service owns it, so the Host only follows it. */
-  operation: AppHostedOperationSchema.nullable(),
+  operation: HostedAppOperationSchema.nullable(),
   /** The last deploy that did not go live, until the next one starts. */
-  failure: AppHostedFailureSchema.nullable(),
+  failure: HostedAppFailureSchema.nullable(),
   persistentData: z.boolean(),
   envKeys: z.array(AppHostedEnvKeySchema).max(hostedAppMaxEnvVars),
   unsharedAt: IsoDateTimeSchema.nullable(),
@@ -162,6 +188,7 @@ export const DeployHostedAppMetadataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("static"),
     appId: AppIdSchema,
     expectedHostedAppId: HostedAppIdSchema.optional(),
+    operationId: HostedAppOperationIdSchema.optional(),
     name: AppNameSchema,
     sourceVersion: z.number().int().positive(),
     sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
@@ -170,6 +197,7 @@ export const DeployHostedAppMetadataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("server"),
     appId: AppIdSchema,
     expectedHostedAppId: HostedAppIdSchema.optional(),
+    operationId: HostedAppOperationIdSchema.optional(),
     name: AppNameSchema,
     sourceVersion: z.number().int().positive(),
     sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
@@ -183,6 +211,11 @@ export type DeployHostedAppMetadata = z.infer<typeof DeployHostedAppMetadataSche
 export const HostedAppUploadRequestSchema = z.strictObject({
   hostedAppId: HostedAppIdSchema,
   sizeBytes: z.number().int().positive().max(hostedAppMaxArchiveBytes),
+  /**
+   * The Home operation this upload is for. Its reservation may be made again for the same
+   * operation until the operation reaches the service, and is never released by another's cancel.
+   */
+  operationId: HostedAppOperationIdSchema.optional(),
 });
 export const HostedAppUploadResponseSchema = z.strictObject({
   uploadId: z.uuid(),
@@ -202,13 +235,63 @@ export type RegisterHostedAppRequest = z.infer<typeof RegisterHostedAppRequestSc
 export const CancelHostedAppRequestSchema = z.strictObject({
   /** When true and nothing has ever gone live, remove the cloud record immediately upon cancel. */
   removeIfNeverLive: z.boolean().optional(),
+  /**
+   * Cancels only this attempt. A different running attempt is left alone, and an attempt that has
+   * not reached the service yet is fenced: it can never start afterwards.
+   */
+  operationId: HostedAppOperationIdSchema.optional(),
 });
 export type CancelHostedAppRequest = z.infer<typeof CancelHostedAppRequestSchema>;
+
+export const HostedAppOperationStateSchema = z.enum([
+  "preparing",
+  "queued",
+  "building",
+  "starting",
+  "checking",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
+export type HostedAppOperationState = z.infer<typeof HostedAppOperationStateSchema>;
+
+/**
+ * One attempt as the service recorded it. `terminal` is evidence that the attempt can change
+ * nothing more: it went live, failed, was cancelled, or was fenced before it arrived. It never
+ * carries environment values.
+ */
+export const HostedAppOperationStatusSchema = z.object({
+  operationId: HostedAppOperationIdSchema,
+  state: HostedAppOperationStateSchema,
+  terminal: z.boolean(),
+  /** Whether links serve exactly what this attempt published. */
+  live: z.boolean(),
+  kind: AppHostedKindSchema.nullable(),
+  sourceVersion: z.number().int().positive().nullable(),
+  sourceSha256: HostedAppSourceSha256Schema.nullable(),
+  cancelling: z.boolean(),
+  failure: z
+    .object({
+      stage: AppHostedFailureSchema.shape.stage,
+      message: AppHostedFailureSchema.shape.message,
+    })
+    .nullable(),
+  createdAt: IsoDateTimeSchema,
+  finishedAt: IsoDateTimeSchema.nullable(),
+});
+export type HostedAppOperationStatus = z.infer<typeof HostedAppOperationStatusSchema>;
+
+export const GetHostedAppOperationResponseSchema = z.object({
+  operation: HostedAppOperationStatusSchema,
+});
+export type GetHostedAppOperationResponse = z.infer<typeof GetHostedAppOperationResponseSchema>;
 
 export const CancelHostedAppResponseSchema = z.object({
   cancelled: z.boolean(),
   removed: z.boolean(),
   hostedApp: HostedAppSummarySchema.nullable(),
+  /** The named attempt after the request, when the request named one. */
+  operation: HostedAppOperationStatusSchema.nullable().optional(),
 });
 export type CancelHostedAppResponse = z.infer<typeof CancelHostedAppResponseSchema>;
 

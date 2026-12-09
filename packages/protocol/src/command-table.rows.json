@@ -23,7 +23,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`tsvc:74`",
       "effect": {
         "where": "database",
@@ -48,7 +47,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "agent path `tsvc:470` (`write`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -72,7 +70,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "`commands.setThreadIcon` takes no authority (`server.ts:1893`)",
       "effect": {
         "where": "database",
@@ -96,7 +93,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`connection` with selected grant: own lineage only",
       "effect": {
         "where": "outside",
@@ -121,8 +117,7 @@
           }
         }
       ],
-      "step": "A",
-      "note": "step C splits by who paused (brief C7); X11: the inputs it releases run in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+      "note": "X11: the inputs it releases run in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
         "why": "thread-service.ts:412 → command-service.ts:229: one store write; what follows from it leaves after the commit, from the committed rows; the wake is in memory",
@@ -145,7 +140,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; X11: the input steers the running Run, in that Run's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -169,7 +163,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -193,7 +186,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -217,7 +209,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "person-only recheck button on an unconfirmed stop (`server.ts:1877-1885`)",
       "effect": {
         "where": "outside",
@@ -241,7 +232,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "a lease belongs to one signed-in editor (`server.ts:1836-1846`)",
       "effect": {
         "where": "database",
@@ -265,7 +255,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "database",
@@ -289,7 +278,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "database",
@@ -304,16 +292,15 @@
       "faces": [
         {
           "when": null,
-          "class": "widen-self",
+          "class": "identity",
           "answers": {
-            "a": "now",
-            "b": "now",
-            "c": "now",
-            "d": "now"
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "not_found"
           }
         }
       ],
-      "step": "B",
       "note": "refused today: \"Only the owner can edit waiting inputs.\" (`tsvc:344-347`); needs a lease-less edit",
       "effect": {
         "where": "database",
@@ -337,7 +324,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "an agent marking a task read would hide it from the person",
       "effect": {
         "where": "database",
@@ -371,7 +357,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -395,7 +380,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`tsvc:263`; X11: the task's later Runs use it, in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -429,7 +413,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "`server.ts:1906` owner-only",
       "effect": {
         "where": "outside",
@@ -453,7 +436,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`tsvc:507`",
       "effect": {
         "where": "database",
@@ -477,7 +459,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "Only reaches tasks within the caller's access and mode",
       "effect": {
         "where": "database",
@@ -501,7 +482,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`h/product.ts:908` passes `authority`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -525,7 +505,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`h/product.ts:927` passes `admission`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -546,8 +525,7 @@
             "b": "now",
             "c": "now",
             "d": "now"
-          },
-          "step": "A"
+          }
         },
         {
           "when": "allows a permission Request (points at that Request)",
@@ -557,22 +535,19 @@
             "b": "ask",
             "c": "ask",
             "d": "ask"
-          },
-          "step": "—"
+          }
         },
         {
           "when": "declines",
           "class": "narrow",
           "answers": {
-            "a": "now",
-            "b": "now",
-            "c": "now",
-            "d": "now"
-          },
-          "step": "B"
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
         }
       ],
-      "step": "A",
       "note": "answer face exists (`h/product.ts:964`); allow face \"asks\" = points at the same Request (no new one); decline face B; X11: the Run that asked goes on, in its lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -596,7 +571,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "A4: the person's answer to a command Request, on their own screen; to an agent it reads as a command that does not exist",
       "effect": {
         "where": "outside",
@@ -620,7 +594,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "(c)(d): its own session only; another connection's → nf",
       "effect": {
         "where": "outside",
@@ -644,7 +617,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "bytes arrive on the session-bound binary route; agents pass files by path",
       "effect": {
         "where": "database",
@@ -668,7 +640,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -699,11 +670,9 @@
             "b": "ask",
             "c": "ask",
             "d": "not_found"
-          },
-          "step": "—"
+          }
         }
       ],
-      "step": "A",
       "note": "`admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -727,7 +696,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "echoes only, stores nothing (`admin-svc:366-367`)",
       "effect": {
         "where": "database",
@@ -751,7 +719,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`admin-svc:342`",
       "effect": {
         "where": "database",
@@ -775,7 +742,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "refused today (`admin-svc:135-137`)",
       "effect": {
         "where": "outside",
@@ -799,7 +765,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "refused today (`admin-svc:130-134`) and its store write takes no identity (`admin-svc:334-340`)",
       "effect": {
         "where": "outside",
@@ -823,7 +788,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "device key of the person's own client",
       "effect": {
         "where": "outside",
@@ -854,11 +818,9 @@
             "b": "ask",
             "c": "ask",
             "d": "not_found"
-          },
-          "step": "—"
+          }
         }
       ],
-      "step": "B",
       "note": "`server.ts:2085`; sign-in that follows is its own secret command; lead decision 2: an endpoint elsewhere sends what tasks say to that server (`packages/harness/src/compatible-endpoint.ts:20-35`, `packages/harness-antigravity/src/config.ts:6-9`)",
       "effect": {
         "where": "database",
@@ -882,7 +844,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "`server.ts:2146`",
       "effect": {
         "where": "outside",
@@ -906,7 +867,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "always asks the person before running the vendor's official installer on the work location's Runner",
       "effect": {
         "where": "outside",
@@ -930,7 +890,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "ambient CLI: only its Mac's owner (`server.ts:1001-1014`) — stays ask",
       "effect": {
         "where": "outside",
@@ -954,7 +913,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`admin-svc:413`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -978,7 +936,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -1012,7 +969,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -1036,7 +992,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -1060,13 +1015,12 @@
           }
         }
       ],
-      "step": "—",
       "note": "collected on the person's screen",
       "effect": {
         "where": "outside",
         "why": "server.ts:2261: the engine's sign-in on the Runner",
         "ongoing": true,
-        "lineageWhy": "a sign-in only the person completes (step none)"
+        "lineageWhy": "a sign-in only the person completes"
       }
     },
     {
@@ -1085,7 +1039,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1109,7 +1062,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1133,7 +1085,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "redirect",
       "effect": {
         "where": "outside",
@@ -1157,7 +1108,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "ambient CLI rule stays (`server.ts:2313`)",
       "effect": {
         "where": "outside",
@@ -1191,7 +1141,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "`server.ts:2339`; store already computes `changed` (`packages/database/src/machine-store.ts:396-400`)",
       "effect": {
         "where": "outside",
@@ -1215,7 +1164,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`admin-svc:545`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "database",
@@ -1239,7 +1187,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -1263,7 +1210,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -1287,7 +1233,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "device-bound proof (`server.ts:2329`)",
       "effect": {
         "where": "database",
@@ -1311,7 +1256,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "person-only notice dismissal (`server.ts`)",
       "effect": {
         "where": "database",
@@ -1326,7 +1270,7 @@
       "faces": [
         {
           "when": null,
-          "class": "widen-self",
+          "class": "identity",
           "answers": {
             "a": "ask",
             "b": "ask",
@@ -1335,8 +1279,7 @@
           }
         }
       ],
-      "step": "—",
-      "note": "needs the owner's signed-in session (`admin-svc:558-562`); ask until that is understood",
+      "note": "the person's identity: every agent asks; approved, it pairs as the owner, as a detach does",
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:559: the device's driver",
@@ -1359,8 +1302,7 @@
           }
         }
       ],
-      "step": "B",
-      "note": "same refusal today; detach should not need the session",
+      "note": "ends what the screen driver could do; needs no session",
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:559: the device's driver",
@@ -1383,7 +1325,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1407,7 +1348,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1431,7 +1371,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "token is never returned to an agent",
       "effect": {
         "where": "outside",
@@ -1455,7 +1394,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1479,7 +1417,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "`server.ts:2495`",
       "effect": {
         "where": "database",
@@ -1503,7 +1440,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "today's `app_access_request` is this ask (`h/devices.ts:180`)",
       "effect": {
         "where": "outside",
@@ -1524,21 +1460,19 @@
             "b": "ask",
             "c": "ask",
             "d": "ask"
-          },
-          "step": "—"
+          }
         },
         {
           "when": "decision: decline",
           "class": "narrow",
           "answers": {
-            "a": "now",
-            "b": "now",
-            "c": "now",
-            "d": "now"
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
           }
         }
       ],
-      "step": "B",
       "note": "allow face points at the same Request; re-authenticates the session (`dev-routes:274-283`)",
       "effect": {
         "where": "outside",
@@ -1562,7 +1496,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1586,7 +1519,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1610,7 +1542,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "the person's app ends a session from its live view (AD10: was the RPC `integration.computer.session.stop`); `computerUse.stop` unchanged",
       "effect": {
         "where": "outside",
@@ -1634,7 +1565,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1658,7 +1588,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "store takes an identity already",
       "effect": {
         "where": "outside",
@@ -1682,7 +1611,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "today's `app_access_request {dataApp}`",
       "effect": {
         "where": "outside",
@@ -1706,11 +1634,7 @@
           }
         }
       ],
-      "step": "A",
       "note": "`dev-admin:42` takes an identity; only the tool whitelist (`h/administration.ts:43-53`) blocks it",
-      "stepFor": {
-        "d": "B"
-      },
       "effect": {
         "where": "outside",
         "why": "device-administration.ts:43: a device grant",
@@ -1733,62 +1657,10 @@
           }
         }
       ],
-      "step": "A",
       "note": "`dev-admin:50`",
-      "stepFor": {
-        "d": "B"
-      },
       "effect": {
         "where": "outside",
         "why": "device-administration.ts:60: the device's connection",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "plugin.remove",
-      "family": "device-apps",
-      "governs": "a local server ← `pluginId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "ask"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`dev-admin:39`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-      "effect": {
-        "where": "outside",
-        "why": "device-administration.ts:40: a local server's files and process",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.server.secrets.set",
-      "family": "device-apps",
-      "governs": "a local server's secrets ← `serverId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "secret",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        }
-      ],
-      "step": "—",
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:287: a local server's secrets",
         "ongoing": false
       }
     },
@@ -1818,12 +1690,81 @@
           }
         }
       ],
-      "step": "B",
       "note": "store takes an identity; handler does not pass it (`server.ts:1746`)",
       "effect": {
         "where": "outside",
         "why": "server.ts:1750: not shown to be one transaction",
         "ongoing": false
+      }
+    },
+    {
+      "type": "ui.publish",
+      "family": "home",
+      "governs": "interface ← `platform`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
+      "effect": {
+        "where": "outside",
+        "why": "ui-build-service.ts:427 reads the build through the hosting Runner and stores its blobs before the build row commits",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "ui.activate",
+      "family": "home",
+      "governs": "interface ← `platform`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
+      "effect": {
+        "where": "database",
+        "why": "ui-build-service.ts:369 makes the retained build active in one database transaction",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "ui.update",
+      "family": "home",
+      "governs": "interface ← `platform`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "It starts the person’s own task, which publishes as their Run. Full access applies to Runs and connections with everything. Whoever asks, the build it publishes keeps only the connections behind the build it replaces. Ask modes ask.",
+      "effect": {
+        "where": "database",
+        "why": "ui-build-service.ts:492 records the update, then creates its task and queues its first message, all in the Home’s database: a refusal is known",
+        "ongoing": true,
+        "lineageWhy": "the task is the person’s own, publishing as they do; the build it publishes keeps every connection behind the build it replaces, read as it publishes, so each of those Disconnects still reverts it (ui-build-service.ts:314)"
       }
     },
     {
@@ -1839,8 +1780,7 @@
             "b": "ask",
             "c": "ask",
             "d": "not_found"
-          },
-          "step": "—"
+          }
         },
         {
           "when": "intent: off",
@@ -1853,13 +1793,12 @@
           }
         }
       ],
-      "step": "B",
       "note": "session-bound service (`server.ts:2393`)",
       "effect": {
         "where": "outside",
         "why": "server.ts:2404: Remote access, through the Opensteer account",
         "ongoing": true,
-        "lineageWhy": "Remote access, the person's to turn on (widen-other, step none for connections)"
+        "lineageWhy": "Remote access, the person's to turn on (widen-other)"
       }
     },
     {
@@ -1878,7 +1817,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1902,7 +1840,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1926,7 +1863,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1950,7 +1886,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -1974,7 +1909,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
       "effect": {
         "where": "outside",
@@ -1999,7 +1933,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
       "effect": {
         "where": "outside",
@@ -2024,7 +1957,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
       "effect": {
         "where": "outside",
@@ -2048,7 +1980,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "`server.ts:2452`",
       "effect": {
         "where": "outside",
@@ -2075,14 +2006,13 @@
           "when": "decision deny",
           "class": "narrow",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
             "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "step": "—",
       "note": "the ask points at the consent screen itself; review G2: denying a consent ends the ask (`apps/host/src/mcp/connections/connection-oauth.ts:374-408`)",
       "effect": {
         "where": "outside",
@@ -2106,7 +2036,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "the person's own choice of what to connect; an agent must not mark its own sign-in expected",
       "effect": {
         "where": "outside",
@@ -2130,7 +2059,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "creates a direct access token shown once to the person; never available to agents or Runs",
       "effect": {
         "where": "database",
@@ -2161,11 +2089,9 @@
             "b": "ask",
             "c": "ask",
             "d": "ask"
-          },
-          "step": "—"
+          }
         }
       ],
-      "step": "B",
       "note": "on the branch a chat's grant and mode are edited here (`channel-handlers.ts:64-65` comment); (c)(d): own connection only — a chat is another principal, not_found",
       "effect": {
         "where": "outside",
@@ -2189,7 +2115,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "(c)(d): own connection only; a chat is another principal, not_found",
       "effect": {
         "where": "outside",
@@ -2213,7 +2138,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "database",
@@ -2237,11 +2161,296 @@
           }
         }
       ],
-      "step": "—",
       "note": "the person's acknowledgement of evidence; an agent must not clear it",
       "effect": {
         "where": "database",
         "why": "connection-routes.ts:401: one store write",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.publish",
+      "family": "plugins",
+      "governs": "a plugin ← its proposed parts",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "A held placement can publish in the caller’s own lineage. For the person’s own agents, that includes plugins published by a connection.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1114 publishes source and records a connected server before Runner handoff",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.connection.set",
+      "family": "plugins",
+      "governs": "a plugin ← `pluginId`",
+      "faces": [
+        {
+          "when": "connection is null",
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        },
+        {
+          "when": "connection supplies a grant and mode",
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "The publisher's live grant and effective mode bound the plugin connection.",
+      "effect": {
+        "where": "database",
+        "why": "agent-connection-store.ts:204 commits the credentialless binding and its command receipt together",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.rename",
+      "family": "plugins",
+      "governs": "a plugin ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Any plugin's name, whatever backs it; its package and tool names keep their slug",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:2446: renames the plugin's record, and an app's tab with it",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.share.grant",
+      "family": "plugins",
+      "governs": "a plugin ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
+        }
+      ],
+      "note": "Anyone with the hosted link can open the page. The link survives the publisher's Stop and Disconnect, so even the publishing connection asks (X11).",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1655: asks the publishing service to create a share link before the Home records it",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.share.revoke",
+      "family": "plugins",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "One entry, or every entry (make private); it only takes authority away",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1655: revokes access in the publishing service before the Home reflects it",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.server.secrets.set",
+      "family": "plugins",
+      "governs": "a plugin's server secrets ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "secret",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
+        }
+      ],
+      "note": "Values only the person types",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:2422: a plugin server's secrets",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.server.start",
+      "family": "plugins",
+      "governs": "a server ← `pluginId` and its placement",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Starts an exact registered generation on the held computer.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1091 starts a Runner process or loopback transport",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.server.place",
+      "family": "plugins",
+      "governs": "a server ← `pluginId`, `version`, `targetDeviceId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Fences the old generation and records the retained source on the named computer.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1195 stops the old transport and may start the retained launch on the target",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.server.stop",
+      "family": "plugins",
+      "governs": "a server ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Stops the generation and waits for Runner evidence when connected.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1091 stops a Runner process or closes a loopback transport",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.hosted.deploy",
+      "family": "plugins",
+      "governs": "a plugin's cloud copy ← `pluginId` and its exact version",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "`app-service.ts` `deployHosted`: pins the exact version's source, records the attempt for Disconnect, and ships it to Opensteer's hosted-apps service under one operation ID; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`)",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1194 publishes the pinned version to Opensteer's hosted-apps service",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.hosted.cancel",
+      "family": "plugins",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "`app-service.ts` `cancelHosted`: cancels the plugin's publish in flight by its exact operation ID, fencing it if it has not arrived",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1197 cancels the operation on Opensteer's hosted-apps service",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.hosted.remove",
+      "family": "plugins",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "destroy",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "ask"
+          }
+        }
+      ],
+      "note": "`app-service.ts` `removeHosted`: ends any publish in flight and destroys the plugin's cloud copy, its persistent volume and its share links",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1200 destroys the cloud copy on Opensteer's hosted-apps service",
         "ongoing": false
       }
     },
@@ -2261,8 +2470,7 @@
           }
         }
       ],
-      "step": "A",
-      "note": "`pauth:390`; (d): a new plugin is outside the grant, ask for more; X11: its code runs wherever the plugin is used, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d))",
+      "note": "An install creates a plugin in the installer's lineage, like a new publication. A selected grant asks because the new plugin is outside the grant.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1046: the plugin engine's own work",
@@ -2272,7 +2480,7 @@
     {
       "type": "plugins.version.activate",
       "family": "plugins",
-      "governs": "a plugin version ← `pluginId`,`versionId`",
+      "governs": "a plugin version ← `pluginId`,`version`",
       "faces": [
         {
           "when": null,
@@ -2285,8 +2493,7 @@
           }
         }
       ],
-      "step": "A",
-      "note": "(d): a new version is a changed target (architecture: \"A granted thing that changed is not granted\"); X11: what the plugin's schedules and workflows run from now on, so a connection asks unless that lineage is its own; G2: it names a plugin that exists, so a selected grant holding it reaches it as admission does (no longer a new thing)",
+      "note": "Changes the active version of an existing plugin. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11).",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1079: the plugin engine's own work",
@@ -2309,7 +2516,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -2340,11 +2546,9 @@
             "b": "ask",
             "c": "ask",
             "d": "ask"
-          },
-          "step": "—"
+          }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2368,7 +2572,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "today's `plugin_account_request`",
       "effect": {
         "where": "outside",
@@ -2392,7 +2595,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2416,7 +2618,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "today's `plugin_account_request`",
       "effect": {
         "where": "outside",
@@ -2440,7 +2641,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2454,7 +2654,7 @@
       "governs": "a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow",
       "faces": [
         {
-          "when": "enabled: true with approvalMode browser",
+          "when": "enabled: true",
           "class": "widen-self",
           "answers": {
             "a": "now",
@@ -2472,48 +2672,23 @@
             "c": "now",
             "d": "now"
           }
-        },
-        {
-          "when": "approvalMode automatic, or enabled with approvalMode left out",
-          "class": "approve",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
         }
       ],
-      "step": "A",
-      "note": "runs only; a connection lineage is refused today (`pauth:331`) → B for (c)(d); review G2: automatic approval lifts the browser approval (`apps/host/src/plugins/plugin-owner-api.ts:1150-1159`); review D5: left out, the store's default may be automatic; the lead's ruling on D0a: your own agent at Full access makes it now, with today's default, and below Full access and every connection ask",
-      "stepFor": {
-        "c": "B",
-        "d": "B"
-      },
+      "note": "A fresh schedule runs under its enabler. A connection asks before re-enabling a schedule from another lineage. Each firing uses the recorded enabler's authority, limited by the mode at configure time.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1150: the plugin engine's own work",
+        "why": "plugin-owner-api.ts:1818: persistent work under the enabler’s lineage",
         "ongoing": true
       }
     },
     {
-      "type": "plugins.schedule.answer",
+      "type": "plugins.schedule.run",
       "family": "plugins",
-      "governs": "a scheduled approval",
+      "governs": "a plugin scheduled run",
       "faces": [
         {
-          "when": "action accept",
-          "class": "approve",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        },
-        {
-          "when": "action decline",
-          "class": "narrow",
+          "when": null,
+          "class": "widen-self",
           "answers": {
             "a": "now",
             "b": "ask",
@@ -2522,12 +2697,11 @@
           }
         }
       ],
-      "step": "—",
-      "note": "the ask points at the approval itself; review G2: declining a scheduled run narrows (`packages/protocol/src/plugins.ts:607-612`)",
+      "note": "Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if another lineage enabled the schedule. A schedule nobody enabled lends no authority, so its firing is declined.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1160: the plugin engine's own work",
-        "ongoing": false
+        "why": "plugin-owner-api.ts:2583: the plugin engine's own work",
+        "ongoing": true
       }
     },
     {
@@ -2546,12 +2720,7 @@
           }
         }
       ],
-      "step": "A",
-      "note": "(d): read-write grant; lineage B (`pauth:331`); X11: the workflow run goes on in the plugin engine as the person's, so a connection asks unless that lineage is its own",
-      "stepFor": {
-        "c": "B",
-        "d": "B"
-      },
+      "note": "A connection needs write access. Workflow steps run under the recorded starter's authority, including on someone else's plugin.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1164: the plugin engine's own work",
@@ -2574,12 +2743,7 @@
           }
         }
       ],
-      "step": "A",
       "note": "lineage B",
-      "stepFor": {
-        "c": "B",
-        "d": "B"
-      },
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1176: the plugin engine's own work",
@@ -2602,12 +2766,7 @@
           }
         }
       ],
-      "step": "A",
       "note": "lineage B",
-      "stepFor": {
-        "c": "B",
-        "d": "B"
-      },
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1180: the plugin engine's own work",
@@ -2630,7 +2789,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2654,8 +2812,7 @@
           }
         }
       ],
-      "step": "B",
-      "note": "",
+      "note": "Completing setup enables delivery in the plugin engine. A connection asks when the plugin belongs to another lineage. The signing secret remains person-entered.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1188: the plugin engine's own work",
@@ -2678,7 +2835,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "redirect on the person's device",
       "effect": {
         "where": "outside",
@@ -2702,7 +2858,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2726,7 +2881,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2750,7 +2904,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2774,7 +2927,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2798,7 +2950,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -2822,7 +2973,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "; X13: a chat account and its chats are other connections, so not found for every connected agent",
       "effect": {
         "where": "outside",
@@ -2847,7 +2997,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "; X13: a chat account and its chats are other connections, so not found for every connected agent",
       "effect": {
         "where": "outside",
@@ -2871,7 +3020,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "; X13: a chat account and its chats are other connections, so not found for every connected agent",
       "effect": {
         "where": "outside",
@@ -2892,8 +3040,7 @@
             "b": "ask",
             "c": "not_found",
             "d": "not_found"
-          },
-          "step": "A"
+          }
         },
         {
           "when": "status: connected",
@@ -2903,11 +3050,9 @@
             "b": "ask",
             "c": "not_found",
             "d": "not_found"
-          },
-          "step": "—"
+          }
         }
       ],
-      "step": "A",
       "note": "branch `channel-handlers.ts:84-86`; agent path `administration-service.ts:314` still passes the identity; no tool builds it on the branch; chat states `packages/database/src/connection-liveness.ts:15-16,92-93`; X13: a chat account and its chats are other connections, so not found for every connected agent",
       "effect": {
         "where": "outside",
@@ -2931,7 +3076,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "branch `host-api.ts:1026-1044`, `channel-handlers.ts:66-77`; \"anyone\" senders only for a named channel, holding tasks and plugins only; X13: a chat account and its chats are other connections, so not found for every connected agent",
       "effect": {
         "where": "outside",
@@ -2956,7 +3100,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "branch `host-api.ts:1046-1054`, `channel-handlers.ts:80-83`; the code is never returned to an agent; X13: a chat account and its chats are other connections, so not found for every connected agent",
       "effect": {
         "where": "outside",
@@ -2980,7 +3123,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "owner-only `browser.start` (`server.ts:2504`); `tab_open` is the actor path; X11: the session goes on for the task it was started for, so a connection asks unless that lineage is its own",
       "effect": {
         "where": "outside",
@@ -3004,7 +3146,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -3028,7 +3169,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "the person's dismissal of an unconfirmed-close warning; an agent must not clear it",
       "effect": {
         "where": "database",
@@ -3052,7 +3192,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "its handler admits the agent where the profile is written (`browser-session-store.ts` createBrowserProfile)",
       "effect": {
         "where": "outside",
@@ -3076,11 +3215,7 @@
           }
         }
       ],
-      "step": "A",
       "note": "`admin-svc:613`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-      "stepFor": {
-        "d": "B"
-      },
       "effect": {
         "where": "outside",
         "why": "browser-service.ts:1528: tells the Runners after the write",
@@ -3103,7 +3238,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -3127,11 +3261,7 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2); destroy, as decided: it cannot be put back, so a connection removes it only at Full access and a selected grant asks",
-      "stepFor": {
-        "d": "B"
-      },
       "effect": {
         "where": "outside",
         "why": "browser-service.ts:2019: the profile's browser",
@@ -3154,7 +3284,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -3178,7 +3307,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "Home-wide, not a grant-nameable resource; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2); destroy, as decided: it cannot be put back, so a connection removes it only at Full access and a selected grant asks",
       "effect": {
         "where": "outside",
@@ -3202,13 +3330,12 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
         "why": "browser-source-registration.ts:101: pairs a Chrome",
         "ongoing": true,
-        "lineageWhy": "a pairing only the person completes (step none)"
+        "lineageWhy": "a pairing only the person completes"
       }
     },
     {
@@ -3227,7 +3354,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -3251,7 +3377,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -3275,7 +3400,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "today's `chrome_cookies_request`",
       "effect": {
         "where": "outside",
@@ -3296,22 +3420,19 @@
             "b": "ask",
             "c": "ask",
             "d": "ask"
-          },
-          "step": "—"
+          }
         },
         {
           "when": "decision: decline",
           "class": "narrow",
           "answers": {
-            "a": "now",
-            "b": "now",
-            "c": "now",
-            "d": "now"
-          },
-          "step": "B"
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
         }
       ],
-      "step": "B",
       "note": "allow face points at the same Request",
       "effect": {
         "where": "outside",
@@ -3332,21 +3453,19 @@
             "b": "ask",
             "c": "ask",
             "d": "ask"
-          },
-          "step": "—"
+          }
         },
         {
           "when": "decision decline",
           "class": "narrow",
           "answers": {
-            "a": "now",
-            "b": "now",
-            "c": "now",
-            "d": "now"
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
           }
         }
       ],
-      "step": "B",
       "note": "needs `context.session` (`bsr:150-154`); review G2: approve and approve-card release a saved login or a card (`apps/host/src/browser/password-sign-in-service.ts:815-927`); the allow face points at the same Request",
       "effect": {
         "where": "outside",
@@ -3370,7 +3489,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "",
       "effect": {
         "where": "outside",
@@ -3394,7 +3512,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "",
       "effect": {
         "where": "outside",
@@ -3419,7 +3536,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`TabActor` (`apps/host/src/tabs/ports.ts:45-49`); X12: today's tab_open refuses below the read-write ceiling (Full access or Auto), recorded in D0a, so the door asks there; approved C2 line: a connection opens tabs from Auto up and asks below it",
       "effect": {
         "where": "outside",
@@ -3443,7 +3559,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; approved C2 line: a connection closes tabs from Auto up and asks below it; your own agents as today's tab_close (D0a)",
       "effect": {
         "where": "outside",
@@ -3467,7 +3582,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "takes `TabActor` but its agent admission is unverified (`tab-service.ts:792-800`)",
       "effect": {
         "where": "outside",
@@ -3491,7 +3605,6 @@
           }
         }
       ],
-      "step": "—",
       "note": "the agent equivalent is `show_to_person`",
       "effect": {
         "where": "outside",
@@ -3515,7 +3628,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -3539,7 +3651,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
       "effect": {
         "where": "outside",
@@ -3563,7 +3674,6 @@
           }
         }
       ],
-      "step": "B",
       "note": "`deleteGroup(ownerId, …)` (`tab-service.ts:913`)",
       "effect": {
         "where": "outside",
@@ -3587,227 +3697,10 @@
           }
         }
       ],
-      "step": "B",
       "note": "`closeGroup(actor, …)` (`tab-service.ts:1208`): closes the tabs the group has, so it answers as `tab.close` of them (added with the Electron smokes branch's command)",
       "effect": {
         "where": "outside",
         "why": "server.ts:2606: the browser runtime",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.rename",
-      "family": "tabs-apps",
-      "governs": "a published app ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "preference",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "B",
-      "note": "`rename(ownerId, …)` (`app-service.ts:401`)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:59: not shown to be one transaction",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.start",
-      "family": "tabs-apps",
-      "governs": "an app server ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-self",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`AppActor` (`app-service.ts:51-53`); X11: an app server runs on, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:61: the app's process",
-        "ongoing": true
-      }
-    },
-    {
-      "type": "app.stop",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:63: the app's process",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.delete",
-      "family": "tabs-apps",
-      "governs": "an app ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:65: the app's process and files",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.access.grant",
-      "family": "tabs-apps",
-      "governs": "an app's access list ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-self",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
-      "effect": {
-        "where": "outside",
-        "why": "app-service.ts:890: asks the publishing service to create a share link before the Home records it",
-        "ongoing": true
-      }
-    },
-    {
-      "type": "app.access.revoke",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `revokeAccess`: one entry, or every entry (make private); it only takes authority away",
-      "effect": {
-        "where": "outside",
-        "why": "app-service.ts:947: revokes access in the publishing service before the Home reflects it",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.host.deploy",
-      "family": "tabs-apps",
-      "governs": "an app's hosted deployment ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-self",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `deployHosted`: snapshots the app (static HTML/bundle or server folder) and publishes it to Opensteer's standalone hosted-apps service; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:70: publishes the app to Opensteer's standalone hosted-apps service",
-        "ongoing": true
-      }
-    },
-    {
-      "type": "app.host.cancel",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `cancelHosted`: aborts an in-flight cloud publish and cleans up partial cloud resources",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:70: cancels an active deploy on Opensteer's hosted-apps service",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.host.remove",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `removeHosted`: destroys the hosted cloud container, its persistent volume, and all hosted share links",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:81: destroys the hosted cloud deployment via the Control Plane",
         "ongoing": false
       }
     },
@@ -3827,7 +3720,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "`TriggerService.manage` (`trigger-service.ts:272`); review D1: Full access, as today's tool (`packages/agent-tools/src/tools/triggers.ts:47`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2); X11: the automation takes its anchor task's lineage (trigger-store.ts:2437), so a connection asks unless that lineage is its own",
       "effect": {
         "where": "database",
@@ -3845,7 +3737,7 @@
           "class": "widen-self",
           "answers": {
             "a": "now",
-            "b": "ask",
+            "b": "now",
             "c": "now",
             "d": "now"
           }
@@ -3861,7 +3753,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "another lineage's program stays nf/refused (`h/triggers.ts:58-61`); a new program needs Full access, as today's tool (`packages/agent-tools/src/tools/triggers.ts:65`); D0a: today's tool refuses any change below Full access, a name included (opensteer_automation_update for a Supervised Run: access_denied); X11: a new program or source runs on in the automation's lineage, so a connection outside that lineage asks",
       "effect": {
         "where": "database",
@@ -3905,7 +3796,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "T2: pause, stopping a running firing and remove (archive) narrow: now below Full access for anyone with authority over the task; X11: resuming starts the automation again in its own lineage, so a connection asks unless that lineage is its own",
       "effect": {
         "where": "database",
@@ -3929,7 +3819,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "full access today; X11: the occurrence is the automation's lineage's (`trigger-store.ts:1879`), so a connection outside that lineage asks",
       "effect": {
         "where": "database",
@@ -3953,7 +3842,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "",
       "effect": {
         "where": "database",
@@ -3997,7 +3885,6 @@
           }
         }
       ],
-      "step": "A",
       "note": "removing or clearing secrets destroys person-entered data (`destroy`, like `app.delete`); setting values (`set`, in `agentMaySet`) needs Full access in the automation's own lineage (same admission as changing its script, trigger.update face 1); when the same name appears in both `remove` and `set`, `remove` runs first so `set` wins; proposing `names` without values always asks (`secret`) and the person enters values on the automation's Secrets screen (`editor: automation-secrets`), never on the Request card",
       "effect": {
         "where": "database",
@@ -4007,10 +3894,13 @@
     }
   ],
   "inputs": {
+    "ui.activate platform": "Selects the interface to switch.",
+    "ui.update platform": "Names the web interface, the only one with updates.",
+    "ui.publish activate": "Selects whether the build also becomes active.",
+    "ui.publish platform": "Selects the interface: a web build, or a phone interface folder.",
     "machine.access.update policy.browser": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.apps": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.agents": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
-    "machine.access.update policy.use": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed` from what is usable, use included, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
     "machine.access.update policy.keepAwakeWhilePluggedIn": "same class (preference/power setting on the device, never widens agent switches); omitted: keeps the stored value (machine-store.ts:371-376)",
     "machine.access.update policy.reach": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
     "machine.access.update policy.commands": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
@@ -4031,6 +3921,40 @@
     "tab.group.close tabIds": "same class: only the members the card listed close, and a group whose shown members changed is refused; omitted: every member now (tab-store.ts closeGroup)",
     "settings.plugin.enabled.set target.kind": "same class: which kind of thing is turned on or off",
     "settings.plugin.enabled.set enabled": "face: false narrow, true approve",
+    "plugins.connection.set connection.accessMode": "Sets the highest mode the plugin may use.",
+    "plugins.connection.set connection.grant.resources.[].access": "Sets the access level of a named plugin.",
+    "plugins.connection.set connection.grant.resources.[].app.definitionId": "Identifies the approved computer app.",
+    "plugins.connection.set connection.grant.resources.[].app.kind": "Selects the kind of approved computer app.",
+    "plugins.connection.set connection.grant.resources.[].kind": "Selects a resource in the plugin grant.",
+    "plugins.connection.set connection.grant.resources.[].target.kind": "Selects the kind of plugin tool provider.",
+    "plugins.connection.set connection.grant.scope": "Chooses all eligible resources or selected resources.",
+    "plugins.connection.set connection.grant.tasks": "Lends the plugin task authority.",
+    "plugins.publish connection.accessMode": "Sets the highest mode the plugin may use.",
+    "plugins.publish connection.grant.resources.[].access": "Sets the access level of a named plugin.",
+    "plugins.publish connection.grant.resources.[].app.definitionId": "Identifies the approved computer app.",
+    "plugins.publish connection.grant.resources.[].app.kind": "Selects the kind of approved computer app.",
+    "plugins.publish connection.grant.resources.[].kind": "Selects a resource in the plugin grant.",
+    "plugins.publish connection.grant.resources.[].target.kind": "Selects the kind of plugin tool provider.",
+    "plugins.publish connection.grant.scope": "Chooses all eligible resources or selected resources.",
+    "plugins.publish connection.grant.tasks": "Lends the plugin task authority.",
+    "plugins.publish connection": "Binds the page to a separate plugin connection.",
+    "plugins.publish pageSource": "Choose the page source when several parts serve pages.",
+    "plugins.publish parts.sandbox": "Build a sandbox plugin from Agent home.",
+    "plugins.publish parts.pages": "Publish static page files.",
+    "plugins.publish parts.server": "Publish the selected server part.",
+    "plugins.publish parts.server.kind": "Select HTTP start, stdio launch or loopback attach.",
+    "plugins.publish parts.server.launch.args": "Pass arguments to the program.",
+    "plugins.publish parts.server.launch.cwd": "Choose the program working directory.",
+    "plugins.publish parts.server.launch.env": "Supply the launch environment.",
+    "plugins.publish parts.server.launch.secrets": "Declare secret fields without values.",
+    "plugins.publish parts.server.launch.secrets.[].description": "Describe an input field.",
+    "plugins.publish parts.server.page": "Declare whether the HTTP server serves pages.",
+    "plugins.publish parts.server.mcpPath": "Declare the MCP path on the same server port.",
+    "plugins.publish parts.server.prepare": "Prepare portable dependencies on the target computer before first start.",
+    "plugins.publish parts.server.sourceOnTarget": "Read an in-place source folder on the target computer.",
+    "plugins.publish parts.server.source": "Read source files from Agent home.",
+    "plugins.publish parts.server.url": "Reach a loopback MCP server.",
+    "plugins.publish pluginId": "Update the named plugin.",
     "plugins.install source.kind": "same class (widen-self): a new plugin, catalog or by address; lead decision D10; folder: a folder inside Agent home, your own agents only, as today's tool reads it (the lead's ruling); under a connection's grant the kind is not in the schema",
     "plugins.install source.url": "same class (widen-self): the plugin's server receives only what an agent sends it in a call (lead decision D10)",
     "plugins.access.set access": "face: off narrow; otherwise the store decides against the stored access",
@@ -4041,9 +3965,7 @@
     "plugins.account.link scope": "same class",
     "plugins.account.link consent.credential": "same class",
     "plugins.account.unlink scope": "same class",
-    "plugins.schedule.configure enabled": "face: true widen-self (only with approvalMode browser), false narrow",
-    "plugins.schedule.configure approvalMode": "face: automatic approve; omitted while enabled: approve, since the store's default on the person's path is automatic (apps/host/src/plugins/engine-runtime.ts:480-484, plugin-owner-api.ts:1150-1159)",
-    "plugins.schedule.answer action": "face: accept approve (points at the approval), decline narrow",
+    "plugins.schedule.configure enabled": "face: true widen-self with lineage, false narrow",
     "plugins.workflow.start input": "same class",
     "plugins.webhook.setup.complete state": "same class",
     "plugins.webhook.setup.complete secret": "secret path, the person's to type; omitted: same class, the engine's saved signing secret is used (packages/plugin-engine/sdk/src/implementation/webhooks.ts:1273)",
@@ -4139,8 +4061,6 @@
     "runner.enrollment.createLocal access.apps": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createLocal access.files": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createLocal access.agents": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: tasks run there",
-    "runner.enrollment.createLocal access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
-    "runner.enrollment.createLocal access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "runner.enrollment.createLocal preparedIdentity": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: the device makes its own identity",
     "runner.enrollment.createLocal ephemeral": "same class (widen-other + secret): a temporary computer, removed once its Runner has been gone past a grace; omitted: it stays until removed",
     "runner.enrollment.createPhone profile": "same class; omitted: an Android phone",
@@ -4149,8 +4069,6 @@
     "runner.enrollment.createPhone access.apps": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createPhone access.files": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createPhone access.agents": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: tasks run there",
-    "runner.enrollment.createPhone access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
-    "runner.enrollment.createPhone access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "runner.enrollment.createPhone preparedIdentity": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: the device makes its own identity",
     "plugin.authorization.prepare input.scope": "same class",
     "plugin.authorization.begin input.consent.credential": "same class (secret): the person's sign-in on their device",
@@ -4220,14 +4138,18 @@
     "trigger.secrets.set remove": "face 0 (`destroy`): remove only (without non-empty set or names) asks below Full access and on selected grants; omitted: clearAll (face 0), set (face 1) or secret ask (face 2)",
     "trigger.secrets.set set": "face 1 (`widen-self`, Full access, own lineage, `agentMaySet`): widens in the automation's lineage (same admission as changing the script, trigger.update face 1); stripped from stored Requests and refused when the call asks",
     "personal.accountLink.unlink step": "same class: identity whatever the step, the Mac app's two unlink steps (lead's AD10 ruling)",
-    "plugins.install source.name": "same class; omitted: the folder's own plugin name",
-    "plugins.install source.pluginId": "same class (widen-self): a new version of that plugin from your own agent's folder, as today's tool deploys one",
-    "app.access.grant kind": "same class (widen-self): today only `link`, anyone who has the link (packages/protocol/src/apps.ts)",
-    "app.access.grant expiresAt": "same class; omitted: the link works until it is revoked (app-store.ts grantAccess)",
-    "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)",
-    "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: uses app version's persistentData declaration or keeps existing persistent volume setting",
-    "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env",
-    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
+    "plugins.share.grant kind": "same class (widen-self): today only `link`, anyone who has the link",
+    "plugins.share.grant expiresAt": "same class; omitted: the link works until it is revoked",
+    "plugins.share.revoke accessId": "same class (narrow); omitted: every entry ends, the page is private",
+    "plugins.hosted.deploy version": "same class (widen-self, Full access); omitted: the plugin's active version",
+    "plugins.hosted.deploy persistentData": "same class (widen-self, Full access); omitted: uses the version's persistentData declaration or keeps the existing persistent volume setting",
+    "plugins.hosted.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps the existing hosted runtime env",
+    "plugins.hosted.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
+    "machine.access.update policy.use": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed` from what is usable, use included, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
+    "runner.enrollment.createLocal access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
+    "runner.enrollment.createLocal access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
+    "runner.enrollment.createPhone access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
+    "runner.enrollment.createPhone access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)"
   }
 }

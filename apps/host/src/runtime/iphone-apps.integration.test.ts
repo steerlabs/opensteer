@@ -21,6 +21,7 @@ import {
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
   hostApi,
+  pluginServersPhoneReason,
   runEventsCapability,
   type RunnerDescriptor,
   type ComputerAppStatusEntry,
@@ -1646,21 +1647,36 @@ integration.sequential("iPhone integrations Host contract", () => {
         message: expect.stringContaining("Automatic approval is only for apps on a Mac."),
       },
     });
-    const pluginDirectory = join(directory, "refused-plugin");
-    await mkdir(pluginDirectory, { recursive: true });
-
-    await expect(
-      host.runtime.localServers.installPackage({
-        actorUserId: host.ownerId,
-        directory: pluginDirectory,
-        registration: { name: "iphone-refusal-fixture", launch: { command: "node", args: [] } },
-        requestId: "iphone-local-server-refused",
-        runnerId: phone.runnerId,
-      }),
-    ).rejects.toMatchObject({
-      code: "forbidden",
-      message: "Local servers can't run on an iPhone.",
+    // A plugin's server never runs on a phone: the computer hub refuses the launch, and the
+    // publish leaves no plugin and no placement behind.
+    const refused = await command(host, {
+      type: "plugins.publish",
+      idempotencyKey: "iphone-plugin-server-refused",
+      name: "iPhone refusal fixture",
+      parts: {
+        server: {
+          kind: "launch",
+          launch: { command: "node", args: [] },
+          targetDeviceId: await host.store.requireSelfDeviceId(phone.runnerId),
+        },
+      },
     });
+    expect(await refused.json()).toEqual({
+      ok: false,
+      error: {
+        code: "conflict",
+        message: pluginServersPhoneReason,
+        retryable: false,
+      },
+    });
+    expect(await host.store.database.selectFrom("pluginServers").selectAll().execute()).toEqual([]);
+    expect(
+      await host.store.database
+        .selectFrom("plugins")
+        .select("id")
+        .where("name", "=", "iPhone refusal fixture")
+        .execute(),
+    ).toEqual([]);
     const connection = await host.store.database
       .selectFrom("integrationConnections")
       .select("id")

@@ -104,7 +104,7 @@ it("counts a change admitted before the seal until its response is sent", async 
   app.addHook("onSend", async () => {
     during = sealedHome.running();
   });
-  await app.inject({ method: "POST", url: "/v1/rpc/ui.theme.set", payload: {} });
+  await app.inject({ method: "POST", url: "/v1/rpc/harness.catalog.refresh", payload: {} });
   expect(during).toBe(1);
   expect(sealedHome.running()).toBe(0);
 });

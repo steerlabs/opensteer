@@ -6,6 +6,8 @@ import {
 import type { DesktopHostTransport } from "../connections/host-transport.js";
 import { desktopAppOrigin, type DesktopProtocolRegistrar } from "./app-protocol.js";
 
+const pluginPagePrefix = "/v1/plugin-pages/";
+
 export function isPublishedAppUrl(value: string): boolean {
   try {
     return appPath(new URL(value)) !== null;
@@ -23,8 +25,8 @@ function appPath(url: URL): string | null {
     url.password
   )
     return null;
-  const path = `${url.pathname}${url.search}`;
-  if (!/^\/v1\/apps\/app_[0-9a-f-]{36}\/(light|dark)\/[A-Za-z0-9_-]{43}\//u.test(path)) return null;
+  if (!/^\/v1\/plugin-pages\/[^/]{1,200}\/(light|dark)\/[A-Za-z0-9_-]{43}\//u.test(url.pathname))
+    return null;
   for (const part of url.pathname.split("/")) {
     let decoded: string;
     try {
@@ -34,11 +36,13 @@ function appPath(url: URL): string | null {
     }
     if (decoded === "." || decoded === ".." || /[\\/\0\r\n]/u.test(decoded)) return null;
   }
-  return path;
+  return `${url.pathname}${url.search}`;
 }
 
 export function createPublishedAppProtocolHandler(
   transport: Pick<DesktopHostTransport, "streamApp">,
+  /** The Home's own UI origin the window may show now, which may frame the Home's apps too. */
+  homeUiOrigin: () => string | null = () => null,
 ) {
   return async (request: Request): Promise<Response> => {
     let path: string | null = null;
@@ -75,14 +79,15 @@ export function createPublishedAppProtocolHandler(
       const responseHeaders = new Headers(result.headers);
       for (const [name, value] of Object.entries(appFrameHeaders()))
         if (name !== "content-type") responseHeaders.set(name, value);
-      // Here the Mac app frames it, and only the Mac app may (M3): its own origin, no other.
+      // Here the Mac app frames it, and only the Mac app may (M3): its window UI's origins, no other.
+      const ancestors = [desktopAppOrigin, homeUiOrigin()].filter(Boolean).join(" ");
       responseHeaders.set(
         "content-security-policy",
-        `${appFrameContentSecurityPolicy}; frame-ancestors ${desktopAppOrigin}`,
+        `${appFrameContentSecurityPolicy}; frame-ancestors ${ancestors}`,
       );
       responseHeaders.delete("x-frame-options");
       const location = responseHeaders.get("location");
-      if (location && location.startsWith("/v1/apps/"))
+      if (location && location.startsWith(pluginPagePrefix))
         responseHeaders.set("location", `${appFrameScheme}://view${location}`);
       return new Response(
         [204, 205, 304].includes(result.status) || request.method === "HEAD" ? null : result.body,
@@ -97,7 +102,8 @@ export function createPublishedAppProtocolHandler(
 export function installPublishedAppProtocol(
   protocol: DesktopProtocolRegistrar,
   transport: Pick<DesktopHostTransport, "streamApp">,
+  homeUiOrigin?: () => string | null,
 ): () => void {
-  protocol.handle(appFrameScheme, createPublishedAppProtocolHandler(transport));
+  protocol.handle(appFrameScheme, createPublishedAppProtocolHandler(transport, homeUiOrigin));
   return () => protocol.unhandle(appFrameScheme);
 }

@@ -27,6 +27,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { AppUpdateAside, useAppUpdate, type ResolvedAppUpdate } from "./app-update.js";
 import { ConnectionGate, type ConnectionGateButton } from "./connection-gate.js";
 import {
   ConnectionAnnouncement,
@@ -48,7 +49,6 @@ export interface ShellConnectionSource {
   readonly connection: ClientConnection;
   readonly mark: "desktop" | "server" | "users";
   readonly onSignIn?: (() => void) | undefined;
-  readonly onUpdate?: (() => void) | undefined;
 }
 
 const amberCodes = new Set<ClientIssue["code"]>([
@@ -63,6 +63,7 @@ const amberCodes = new Set<ClientIssue["code"]>([
 function pillNotice(
   state: ClientConnectionState,
   source: ShellConnectionSource,
+  appUpdate: ResolvedAppUpdate,
 ): ConnectionPillNotice | null {
   const issue = connectionNotice(state);
   if (issue === null) return null;
@@ -72,7 +73,7 @@ function pillNotice(
     label: said.title,
     tone: amberCodes.has(issue.code) ? "amber" : "muted",
     trying: state.trying,
-    action: pillAction(said.action, source, "pill"),
+    action: pillAction(said.action, source, "pill", appUpdate),
   };
 }
 
@@ -80,6 +81,7 @@ function pillAction(
   action: ReturnType<typeof presentClientIssue>["action"],
   source: ShellConnectionSource,
   where: "pill" | "details",
+  appUpdate: ResolvedAppUpdate,
 ): ConnectionPillNotice["action"] {
   switch (action) {
     case "retry":
@@ -95,9 +97,7 @@ function pillAction(
         ? { label: clientIssueActions.signIn, onPress: source.onSignIn }
         : null;
     case "update":
-      return source.onUpdate
-        ? { label: clientIssueActions.update, onPress: source.onUpdate }
-        : null;
+      return appUpdate.primary;
     case "reload":
       return { label: clientIssueActions.reload, onPress: () => window.location.reload() };
     default:
@@ -129,15 +129,22 @@ function details(
   state: ClientConnectionState,
   source: ShellConnectionSource,
   others: ConnectionDetailsProps["others"],
+  appUpdate: ResolvedAppUpdate,
 ): ConnectionDetailsProps | null {
   const issue = connectionNotice(state);
   if (issue === null) return null;
   const said = presentConnectionDetail(issue, "device");
-  const action = pillAction(said.action, source, "details");
+  const action = pillAction(said.action, source, "details", appUpdate);
   const meta = [
     lastConnected(state.lastConnectedAt, new Date()),
     state.route ? routeWords[state.route] : null,
   ].filter((part): part is string => part !== null);
+  const explanation =
+    said.action === "update" && appUpdate.detail
+      ? said.detail
+        ? `${said.detail} ${appUpdate.detail}`
+        : appUpdate.detail
+      : (said.detail ?? "");
   return {
     mark: (
       <span className="connection-details__mark">
@@ -146,8 +153,8 @@ function details(
     ),
     name: clientDisplayName(state.name, state.target),
     state: said.title,
-    explanation: said.detail ?? "",
-    action: action === null ? null : { ...action, busy: state.trying },
+    explanation,
+    action: action === null ? null : { ...action, busy: action.busy === true || state.trying },
     meta: meta.length === 0 ? null : meta.join(" · "),
     others,
   };
@@ -195,7 +202,12 @@ export function ShellConnectionPill({
   const sources = useMemo(() => [current, ...others], [current, others]);
   const states = useConnectionStates(sources);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const notice = pillNotice(states[0]!, current);
+  const needsUpdate = states.some((state) => {
+    const issue = connectionNotice(state);
+    return issue !== null && presentClientIssue(issue).action === "update";
+  });
+  const appUpdate = useAppUpdate({ active: needsUpdate });
+  const notice = pillNotice(states[0]!, current, appUpdate);
   // The details follow a listed connection once picked, back to this one when it recovers.
   const focusedIndex = Math.max(
     0,
@@ -220,6 +232,7 @@ export function ShellConnectionPill({
             },
           ];
     }),
+    appUpdate,
   );
   const { host, returnFocus, slot } = useContext(PillSlotContext);
   const [inline, setInline] = useState<HTMLElement | null>(null);
@@ -392,7 +405,6 @@ export function useConnectionGate(
     readonly ready: boolean;
     readonly onBack?: (() => void) | undefined;
     readonly onSignIn?: (() => void) | undefined;
-    readonly onUpdate?: (() => void) | undefined;
     readonly secondary?: ConnectionGateButton | null | undefined;
     /**
      * The route's primary read gave up while the connection itself is fine:
@@ -419,6 +431,8 @@ function GateFor({
   const state = useClientConnection(connection);
   const said = presentConnectionGate(state);
   const trouble = state.showInterruption && state.issue !== null && state.phase !== "ready";
+  const needsUpdate = trouble && said.action === "update";
+  const appUpdate = useAppUpdate({ active: needsUpdate });
   const back = options.onBack === undefined ? null : { label: "Back", onPress: options.onBack };
   if (!trouble && options.failed && state.phase === "ready") {
     const failed = presentClientIssue({ code: "read-failed", resource: options.failed.resource });
@@ -454,8 +468,8 @@ function GateFor({
         }
       : said.action === "sign-in" && options.onSignIn
         ? { label: clientIssueActions.signIn, onPress: options.onSignIn }
-        : said.action === "update" && options.onUpdate
-          ? { label: clientIssueActions.update, onPress: options.onUpdate }
+        : said.action === "update"
+          ? appUpdate.primary
           : null;
   const asleep =
     state.issue?.code === "connection" &&
@@ -464,9 +478,14 @@ function GateFor({
     (state.asleep === true || state.issue.asleep === true) &&
     state.signedOut !== true &&
     state.issue.signedOut !== true;
+  const aside = needsUpdate ? (
+    <AppUpdateAside detail={appUpdate.detail} fallback={appUpdate.fallback} />
+  ) : asleep ? (
+    options.unreachableAside
+  ) : null;
   return (
     <ConnectionGate
-      aside={asleep ? options.unreachableAside : null}
+      aside={aside}
       detail={said.detail ?? ""}
       primary={primary ?? back}
       scope={options.scope}

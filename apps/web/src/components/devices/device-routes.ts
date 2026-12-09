@@ -9,6 +9,10 @@ export function deviceRoute(machineId: string): string {
   return `${devicesRoute}/${encodeURIComponent(machineId)}`;
 }
 
+export function deviceDataToolsRoute(deviceId: string, connectionId: string): string {
+  return `${deviceRoute(deviceId)}/tools/${encodeURIComponent(connectionId)}`;
+}
+
 /** A device reached through a local server, by the plugin record that registered it. */
 export function otherDeviceRoute(pluginId: string): string {
   return `${devicesRoute}/other/${encodeURIComponent(pluginId)}`;

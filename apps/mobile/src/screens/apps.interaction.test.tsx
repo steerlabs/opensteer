@@ -2,25 +2,22 @@
 
 import type { HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import type { App } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
- * The Apps page on a phone: what the person published, wherever it came from,
- * over the mock Host's seeded apps (an HTML app and two servers from one chat,
- * one running and one stopped, and an HTML app whose chat is gone).
+ * The Apps page on a phone: a launcher of the plugins that have a page, read
+ * from the one plugin catalogue with `hasPage`, over the mock Host.
  *
  * What can go wrong:
- * - the list is read before anyone opens the page, or on an apps change while
- *   it is out of view, costing a round trip on cellular;
- * - an answer read before a newer change overwrites the newer list, or each
- *   change while a read is out sends another;
- * - an app whose chat was deleted vanishes or links to nothing;
- * - Open publishes nothing but also opens nothing, or opens another tab;
- * - Start/Stop/Rename/Delete hide their pending state or their failure, or a
- *   failed Start shows the app running.
+ * - the list is read before anyone opens the page, or on a plugins change
+ *   while it is out of view, costing a round trip on cellular;
+ * - it asks for every plugin, not only those with a page;
+ * - a plugin a connected agent published with no chat says "Chat deleted";
+ * - Open opens nothing, or opens an app tab rather than the plugin's;
+ * - a card has its own settings or removal instead of leading to the plugin
+ *   in Settings → Plugins.
  */
 
 const harness = vi.hoisted(() => ({
@@ -87,12 +84,25 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+const ferry = "app_10000000-0000-4000-8000-000000000002";
+const inventory = "app_10000000-0000-4000-8000-000000000003";
+
 async function mount() {
   const host = new MockHostClient({ automations: "absent", latencyMs: 0 });
   hosts.push(host);
   await host.load();
-  const changed = host.appsChanged;
-  const listApps = vi.spyOn(host, "listApps");
+  // The mock's own list, filter and all; counted to see when and what the screen asks.
+  const read = host.rpc["plugins.installed.list"];
+  const list = vi.fn((filter: Parameters<typeof read>[0]) => read(filter));
+  Object.defineProperty(host.rpc, "plugins.installed.list", { value: list });
+  /** A change to one plugin's record, as the Host announces it. */
+  const changed = (name: string) =>
+    host.dispatch({
+      type: "plugins.rename",
+      pluginId: ferry,
+      name,
+      idempotencyKey: `rename-${name}`,
+    } as never);
   harness.client = host;
   const container = document.createElement("div");
   document.body.append(container);
@@ -102,15 +112,10 @@ async function mount() {
     act(async () => root.render(<AppsScreen route={{ params: { deploymentId } } as never} />));
   await render();
   await waitFor(() => container.textContent?.includes("Ferry tracker") === true, "the list loaded");
-  const apps = await host.listApps();
-  listApps.mockClear();
-  // The first read, which mount waited for.
-  const reads = () => listApps.mock.calls.length + 1;
-  const app = (name: string): App => apps.find((value) => value.name === name)!;
-  return { app, changed, container, host, listApps, reads, render };
+  return { changed, container, host, list, render };
 }
 
-/** Everything one app's row says. */
+/** Everything one app's card says. */
 function rowText(container: HTMLElement, name: string): string {
   return button(container, `Open ${name}`).closest("main > div > div")?.textContent ?? "";
 }
@@ -120,13 +125,6 @@ function button(container: HTMLElement, label: string): HTMLButtonElement {
       candidate.getAttribute("aria-label") === label || candidate.textContent === label,
   );
   if (!found) throw new Error(`No button ${label}`);
-  return found;
-}
-function menuChoice(container: HTMLElement, menu: string, label: string): HTMLButtonElement {
-  const found = [
-    ...(container.querySelector(`[aria-label="${menu}"]`)?.querySelectorAll("button") ?? []),
-  ].find((candidate) => candidate.textContent === label);
-  if (!found) throw new Error(`No ${label} in ${menu}`);
   return found;
 }
 async function press(target: HTMLElement): Promise<void> {
@@ -141,71 +139,62 @@ async function waitFor(condition: () => boolean, what: string): Promise<void> {
   );
 }
 describe("the Apps page", () => {
-  it("reads the list when opened and on an apps change only while in view", async () => {
-    const { changed, reads, render } = await mount();
-    expect(reads()).toBe(1);
-    await act(async () => changed());
-    await waitFor(() => reads() === 2, "a reread on change");
+  it("asks only for plugins with a page, when opened and on a change only while in view", async () => {
+    const { changed, container, list, render } = await mount();
+    const reads = () => list.mock.calls.length;
+    const first = reads();
+    expect(list.mock.calls.every(([filter]) => JSON.stringify(filter) === '{"hasPage":true}')).toBe(
+      true,
+    );
+    // Plugins without a page are managed in Settings → Plugins, never launched from here.
+    expect(container.textContent).not.toContain("Linear");
+    await act(async () => void (await changed("Ferry times")));
+    await waitFor(() => container.textContent?.includes("Ferry times") === true, "a reread");
+    const seen = reads();
+    expect(seen).toBeGreaterThan(first);
     harness.focused = false;
     await render();
-    await act(async () => changed());
-    expect(reads()).toBe(2);
+    await act(async () => void (await changed("Ferry hours")));
+    expect(reads()).toBe(seen);
     harness.focused = true;
     await render();
-    await waitFor(() => reads() === 3, "a read on returning");
-  });
-
-  it("drops an answer read before a newer change", async () => {
-    const { app, changed, container, host, listApps, reads } = await mount();
-    const stale = await host.listApps();
-    listApps.mockClear();
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    listApps.mockImplementationOnce(async () => {
-      await held;
-      return stale;
-    });
-    await act(async () => changed());
-    await waitFor(() => reads() === 2, "the held read began");
-    await host.renameApp(app("Ferry tracker").appId, "Renamed elsewhere");
-    await act(async () => changed());
-    // Changes while a read is out queue one more read behind it, not one each.
-    expect(reads()).toBe(2);
-    await act(async () => release());
     await waitFor(
-      () => container.textContent?.includes("Renamed elsewhere") === true,
-      "the newest read showed",
+      () => container.textContent?.includes("Ferry hours") === true,
+      "a read on return",
     );
-    expect(reads()).toBe(3);
-    expect(container.textContent).not.toContain("Ferry tracker");
   });
 
-  it("links each app to the chat that made it, or says that chat was deleted", async () => {
-    const { app, container } = await mount();
-    expect(rowText(container, "Reading list")).toContain("Chat deleted");
-    await press(button(container, "From “Build the new architecture”"));
+  it("links a plugin to the chat that published it, and says nothing for one published without", async () => {
+    const { container, host } = await mount();
+    expect(rowText(container, "Reading list")).not.toContain("Chat deleted");
+    expect(rowText(container, "Reading list")).not.toContain("chat");
+    const link = [...container.querySelectorAll("button")].find((each) =>
+      each.textContent?.startsWith("From “"),
+    )!;
+    await press(link);
     expect(harness.dispatch).toEqual([
       {
-        payload: { name: "Thread", params: { deploymentId, threadId: app("Trip budget").taskId } },
+        payload: {
+          name: "Thread",
+          params: { deploymentId, threadId: expect.stringMatching(/./u) },
+        },
         type: "PUSH",
       },
     ]);
-    expect(() => button(container, "Start Trip budget")).toThrow();
-    // An HTML app has no server, so it never says it is running; a server does.
-    expect(rowText(container, "Trip budget")).not.toContain("Running");
-    expect(rowText(container, "Ferry tracker")).toContain("Running");
+    expect(host.getSnapshot().threads.length).toBeGreaterThan(0);
   });
 
-  it("opens an app as its one tab, then shows that tab", async () => {
-    const { app, container, host } = await mount();
+  it("opens a plugin's page as its plugin tab, then shows that tab", async () => {
+    const { container, host } = await mount();
     const open = vi.spyOn(host, "openTab");
-    const ferry = app("Ferry tracker").appId;
-    const tab = [...host.getSnapshot().tabs.rows.values()].find(
-      (row) => row.kind === "app" && row.appId === ferry,
-    )!;
     await press(button(container, "Open Ferry tracker"));
     await waitFor(() => harness.dispatch.length === 1, "the tab was shown");
-    expect(open.mock.calls).toEqual([[{ appId: ferry, kind: "app" }]]);
+    expect(open.mock.calls).toEqual([[{ kind: "plugin", pluginId: ferry }]]);
+    const tab = await open.mock.results[0]!.value;
+    expect(host.getSnapshot().tabs.get(tab.tabId)).toMatchObject({
+      kind: "plugin",
+      pluginId: ferry,
+    });
     expect(harness.dispatch).toEqual([
       {
         payload: { name: "WorkspaceBrowser", params: { deploymentId, tabId: tab.tabId } },
@@ -214,76 +203,33 @@ describe("the Apps page", () => {
     ]);
   });
 
-  it("stops and starts a server app, holding other actions while one is pending", async () => {
-    const { container, host, reads } = await mount();
-    const stop = host.stopApp.bind(host);
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    vi.spyOn(host, "stopApp").mockImplementationOnce(async (id) => {
-      await held;
-      return stop(id);
-    });
-    // A running server offers Stop behind its ⋯, and no Start beside it.
-    expect(() => button(container, "Start Ferry tracker")).toThrow();
-    await press(menuChoice(container, "Ferry tracker actions", "Stop server"));
-    expect(button(container, "Open Ferry tracker").disabled).toBe(true);
-    expect(button(container, "Open Trip budget").disabled).toBe(false);
-    await act(async () => release());
-    await waitFor(() => rowText(container, "Ferry tracker").includes("Stopped"), "the app stopped");
-    // The Host's change notice for the stop rereads the list; the stopped state stands.
-    await waitFor(() => reads() === 2, "the reread");
-    expect(rowText(container, "Ferry tracker")).toContain("Stopped");
-    vi.spyOn(host, "startApp").mockRejectedValueOnce(
-      new Error("Port 51034 is in use by another program."),
-    );
-    await press(button(container, "Start Ferry tracker"));
+  it("shows a stopped server and links to its plugin in Settings", async () => {
+    const { container } = await mount();
+    expect(rowText(container, "Inventory sync")).toContain("Stopped");
+    expect(container.querySelector('[aria-label="Start Inventory sync"]')).toBeNull();
+    await press(button(container, "Inventory sync settings"));
+    expect(harness.dispatch).toEqual([
+      {
+        payload: { name: "PluginDetail", params: { deploymentId, pluginId: inventory } },
+        type: "PUSH",
+      },
+    ]);
+    expect(container.querySelector('[aria-label="Inventory sync actions"]')).toBeNull();
+    expect(container.textContent).not.toMatch(/\bStart\b|Delete|Rename|Roll back/u);
+  });
+
+  it("says when it couldn't confirm an open", async () => {
+    const { container, host } = await mount();
+    const open = vi.spyOn(host, "openTab").mockRejectedValueOnce(new Error("Port in use"));
+    await press(button(container, "Open Inventory sync"));
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "plugin", pluginId: inventory });
     await waitFor(
       () =>
-        rowText(container, "Ferry tracker").includes(
-          "Couldn't confirm “Ferry tracker” was started.",
+        rowText(container, "Inventory sync").includes(
+          "Couldn't confirm “Inventory sync” was opened.",
         ),
       "the failure was shown",
     );
-    expect(container.textContent).not.toContain("Port 51034");
-    expect(rowText(container, "Ferry tracker")).toContain("Stopped");
-  });
-
-  it("renames and deletes an app, and says when a delete fails", async () => {
-    const { container, host } = await mount();
-    await press(menuChoice(container, "Ferry tracker actions", "Rename"));
-    const field = container.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        field,
-        "Groceries",
-      );
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await press(button(container, "Save"));
-    await waitFor(() => container.textContent?.includes("Groceries") === true, "the new name");
-    vi.spyOn(host, "deleteApp").mockRejectedValueOnce(new Error("The computer is offline."));
-    await press(menuChoice(container, "Groceries actions", "Delete app"));
-    await waitFor(
-      () => rowText(container, "Groceries").includes("Couldn't confirm “Groceries” was deleted."),
-      "the failure was shown",
-    );
-    expect(container.textContent).not.toContain("The computer is offline.");
-    // The Host withdraws the app before it can say its server stopped.
-    const withdraw = host.deleteApp;
-    vi.spyOn(host, "deleteApp").mockImplementationOnce(async (appId) => {
-      await withdraw(appId);
-      throw new Error("Its computer did not confirm the server stopped.");
-    });
-    await press(menuChoice(container, "Groceries actions", "Delete app"));
-    await waitFor(
-      () => container.textContent?.includes("Couldn't confirm “Groceries” was deleted.") === true,
-      "the outcome was shown",
-    );
-    expect(() => button(container, "Open Groceries")).toThrow();
-    expect(container.textContent).not.toContain("Its computer did not confirm");
-    expect((await host.listApps()).map(({ name }) => name)).not.toContain("Groceries");
-    // Check rereads the list, which no longer has it.
-    await press(button(container, "Check"));
-    expect(container.textContent).not.toContain("Groceries");
+    expect(container.textContent).not.toContain("Port in use");
   });
 });

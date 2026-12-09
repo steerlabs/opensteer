@@ -84,7 +84,11 @@ object RunnerWire {
                         hostSessionId = fields.string("hostSessionId", pattern = Ids.nonce),
                         nonce = fields.string("nonce", pattern = Ids.nonce),
                     ),
-                )
+                ).also {
+                    // A challenge is where a Home advertises what it can do, and a Home adds to it
+                    // before its phones update: a field this phone does not know ends nothing.
+                    fields.skipUnread()
+                }
             }
             "host.welcome" -> {
                 // A phone serves no environment, but the welcome is read whole.

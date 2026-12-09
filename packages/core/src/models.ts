@@ -202,10 +202,14 @@ export const RunnerCapabilitySchema = z.enum([
   "runner-device-facts-v1",
   // Accepts `folder` on `run.execute` to run a task in a subfolder or directory.
   "thread-folders-v1",
-  // Accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`.
-  "ui-themes-v1",
   // Syncs pinned plugin packages off the Run path via `host.plugins.sync` / `runner.plugins.sync-request`.
   "plugin-sync-v1",
+  // Kept for 0.1.808: runs the plugin servers this tree places and confirms an MCP session's
+  // close, which a 0.1.808 Runner does not (its strict frames refuse `host.app.start` naming
+  // `targetRunnerId`, `snapshotDigest`, `packageSource` or `prepare`, and `host.integrations.mcp.open`
+  // naming a plugin ID). Removal order: this value, and the Runner's advert, stay until no supported
+  // Home gates on it; the Home's gates go first, once no supported Runner lacks it.
+  "plugin-servers-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 

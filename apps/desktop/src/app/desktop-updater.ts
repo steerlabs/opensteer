@@ -5,7 +5,9 @@ import { autoUpdater } from "electron-updater";
 import {
   DesktopUpdateChannelSchema,
   type DesktopUpdateChannel,
+  type DesktopUpdateMode,
   type DesktopUpdateState,
+  type DesktopUpdateUnavailableReason,
 } from "@opensteer/protocol/desktop";
 import type { DesktopUpdates } from "../config.js";
 import type { DesktopUpdateHandoffControls, ShutdownLog } from "./desktop-shutdown.js";
@@ -213,14 +215,21 @@ export class DesktopUpdater {
   }) {
     this.#log = options.log;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
-    this.#enabled =
+    const supportedPlatform =
       app.isPackaged &&
       process.platform === "darwin" &&
       process.arch === "arm64" &&
-      options.updates !== undefined &&
-      app.isInApplicationsFolder();
+      options.updates !== undefined;
+    const inApplications = supportedPlatform && app.isInApplicationsFolder();
+    this.#enabled = supportedPlatform && inApplications;
+    const unavailableReason: DesktopUpdateUnavailableReason | null = this.#enabled
+      ? null
+      : supportedPlatform
+        ? "outside-applications"
+        : "unsupported";
     this.#state = {
       status: this.#enabled ? "idle" : "unavailable",
+      unavailableReason,
       channel: this.#preference.channel,
       latestVersion: null,
       currentVersion: app.getVersion(),
@@ -653,19 +662,79 @@ export class DesktopUpdater {
     return this.#reserve("local", () => this.#setChannel(channel));
   }
 
+  async #downloadWithFloor(refresh: boolean): Promise<void> {
+    const minimumVersion =
+      this.#recoveryFloor?.channel === this.#state.channel
+        ? this.#recoveryFloor.version
+        : undefined;
+    await this.#download(minimumVersion ? { refresh, minimumVersion } : { refresh });
+  }
+
   async download(): Promise<void> {
     await this.#reserve("local", async () => {
       if (!this.#state.availableVersion) return;
-      const minimumVersion =
-        this.#recoveryFloor?.channel === this.#state.channel
-          ? this.#recoveryFloor.version
-          : undefined;
-      await this.#download(minimumVersion ? { refresh: true, minimumVersion } : { refresh: true });
+      await this.#downloadWithFloor(true);
     });
   }
 
   restart(install: () => Promise<void>): Promise<void> {
     return this.#reserve("local", () => this.#restart(install, { refresh: true }));
+  }
+
+  /**
+   * Drives local updates to the requested target state:
+   * - `"check"`: refreshes the feed without starting a download.
+   * - `"stage"`: checks if needed and downloads an available update, stopping before restart.
+   * - `"install"`: checks if needed, downloads an available update, and restarts to install it.
+   */
+  update(mode: DesktopUpdateMode, install: () => Promise<void>): Promise<DesktopUpdateState> {
+    return this.#reserve("local", async () => {
+      if (!this.#enabled) return this.#state;
+      if (this.#stopped) {
+        if (mode === "install") throw new Error("The desktop update is no longer ready.");
+        return this.#state;
+      }
+      if (mode === "check") return this.#requestedCheck();
+      while (this.#operation) await this.#operation;
+      if (this.#stopped) {
+        if (mode === "install") throw new Error("The desktop update is no longer ready.");
+        return this.#state;
+      }
+      if (mode === "install" && this.#state.status === "downloaded") {
+        await this.#restart(install, { refresh: true });
+        return this.#state;
+      }
+      if (this.#state.status === "downloaded") {
+        const retained = await this.#retainedDownloadStatus();
+        if (retained.status === "ready") return this.#state;
+        const minimumVersion =
+          retained.status === "missing" ? retained.version : this.#state.availableVersion;
+        if (minimumVersion) {
+          this.#recordRecoveryFloor(minimumVersion);
+          this.#set({ status: "available", downloadPercent: null, failed: null });
+          await this.#download({ refresh: true, minimumVersion });
+        }
+        return this.#state;
+      }
+      const hadOffer =
+        this.#state.status === "available" ||
+        (this.#state.status === "error" && this.#state.failed === "download");
+      if (!hadOffer) {
+        await this.#requestedCheck();
+      }
+      const afterCheck = this.state();
+      if (
+        !this.#stopped &&
+        (afterCheck.status === "available" ||
+          (afterCheck.status === "error" && afterCheck.failed === "download"))
+      ) {
+        await this.#downloadWithFloor(hadOffer);
+      }
+      if (mode === "install" && !this.#stopped && this.state().status === "downloaded") {
+        await this.#restart(install, { refresh: false });
+      }
+      return this.state();
+    });
   }
 
   remoteAction<T>(run: (action: DesktopUpdateAction) => Promise<T>): Promise<T> {

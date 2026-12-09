@@ -1,3 +1,4 @@
+import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import {
   applyDeviceUseSwitch,
   deviceUseSwitchMigrationName,
@@ -60,6 +61,57 @@ import {
   appUnifiedHostedPublishingMigrationName,
 } from "./app-unified-hosted-migration.js";
 export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
+import { applyPluginRegistry, pluginRegistryMigrationName } from "./plugin-registry-migration.js";
+import {
+  applyPluginConnections,
+  pluginConnectionsMigrationName,
+} from "./plugin-connections-migration.js";
+import {
+  applyPluginServerCutover,
+  pluginServerCutoverMigrationName,
+} from "./plugin-server-cutover-migration.js";
+import {
+  applyPluginHostedVersions,
+  pluginHostedVersionsMigrationName,
+} from "./plugin-hosted-versions-migration.js";
+import {
+  applyPluginFinalCutover,
+  pluginFinalCutoverMigrationName,
+} from "./plugin-final-cutover-migration.js";
+import {
+  applyPluginAccessOffOrAll,
+  pluginAccessOffOrAllMigrationName,
+} from "./plugin-access-off-or-all-migration.js";
+import {
+  applyPluginPartsContract,
+  pluginPartsContractMigrationName,
+} from "./plugin-parts-contract-migration.js";
+import {
+  applyPluginWorkflowAuthority,
+  pluginWorkflowAuthorityMigrationName,
+} from "./plugin-workflow-authority-migration.js";
+import {
+  applyUiBuildConnections,
+  uiBuildConnectionsMigrationName,
+} from "./ui-build-connections-migration.js";
+import {
+  applyPluginServerAdmission,
+  pluginServerAdmissionMigrationName,
+} from "./plugin-server-admission-migration.js";
+import { applyDefaultPlugins, defaultPluginsMigrationName } from "./default-plugins-migration.js";
+import { applyUiUpdates, uiUpdatesMigrationName } from "./ui-updates-migration.js";
+export { uiUpdatesMigrationName } from "./ui-updates-migration.js";
+import { applyPhoneLayouts, phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
+export { phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
+export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
+export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
+export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
+export { pluginHostedVersionsMigrationName } from "./plugin-hosted-versions-migration.js";
+export { pluginFinalCutoverMigrationName } from "./plugin-final-cutover-migration.js";
+export { pluginAccessOffOrAllMigrationName } from "./plugin-access-off-or-all-migration.js";
+export { pluginPartsContractMigrationName } from "./plugin-parts-contract-migration.js";
+export { pluginWorkflowAuthorityMigrationName } from "./plugin-workflow-authority-migration.js";
+export { uiBuildConnectionsMigrationName } from "./ui-build-connections-migration.js";
 import { TAB_PREVIEWS_SQL, tabPreviewsMigrationName } from "./tab-previews-migration.js";
 export { tabPreviewsMigrationName } from "./tab-previews-migration.js";
 import {
@@ -128,6 +180,8 @@ import {
 } from "./main-computer-lease-taken-migration.js";
 export { mainComputerLeaseTakenMigrationName } from "./main-computer-lease-taken-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
+export { pluginServerAdmissionMigrationName } from "./plugin-server-admission-migration.js";
+export { defaultPluginsMigrationName } from "./default-plugins-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
   DEPLOYMENT_TRANSFER_SQL,
@@ -1474,6 +1528,27 @@ export function migrationProvider(options?: {
                 up: applyDeploymentTokenDerivationSalt,
               },
               [mainComputerLeaseTakenMigrationName]: { up: applyMainComputerLeaseTaken },
+              [uiBuildsMigrationName]: {
+                async up(database) {
+                  await sql.raw(UI_BUILDS_SQL).execute(database);
+                },
+              },
+              [pluginRegistryMigrationName]: { up: applyPluginRegistry },
+              [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
+              [pluginConnectionsMigrationName]: { up: applyPluginConnections },
+              [pluginHostedVersionsMigrationName]: { up: applyPluginHostedVersions },
+              [pluginFinalCutoverMigrationName]: { up: applyPluginFinalCutover },
+              [pluginAccessOffOrAllMigrationName]: { up: applyPluginAccessOffOrAll },
+              [pluginPartsContractMigrationName]: { up: applyPluginPartsContract },
+              [pluginWorkflowAuthorityMigrationName]: { up: applyPluginWorkflowAuthority },
+              [uiBuildConnectionsMigrationName]: { up: applyUiBuildConnections },
+              [pluginServerAdmissionMigrationName]: { up: applyPluginServerAdmission },
+              [defaultPluginsMigrationName]: { up: applyDefaultPlugins },
+              // Until the first release a migration may still change in place, as 0196 has; from
+              // the first release on they are expand-only: a released one never changes, and a
+              // new one adds tables and columns without altering or dropping any.
+              [uiUpdatesMigrationName]: { up: applyUiUpdates },
+              [phoneLayoutsMigrationName]: { up: applyPhoneLayouts },
             }
           : {}),
       };
@@ -1541,7 +1616,7 @@ async function migrateRegisteredLineage(
     const known = new Set(migrationNames);
     const applied = await sql<{
       name: string;
-    }>`select name from public.kysely_migration order by name`.execute(database);
+    }>`select name from public.kysely_migration`.execute(database);
     hasAppliedMigrations = applied.rows.length > 0;
     for (const { name } of applied.rows) appliedNames.add(name);
     const unknown = applied.rows.map((row) => row.name).filter((name) => !known.has(name));
@@ -1567,7 +1642,7 @@ async function migrateRegisteredLineage(
     if (existing.rows.length) throw new MigrationLineageError(["unversioned-database"]);
   }
   // Kysely has no hook as a migration starts: each pending one says so before its own body.
-  const pending = migrationNames.filter((name) => !appliedNames.has(name));
+  const pending = migrationNames.filter((name) => !appliedNames.has(name)).sort();
   const migrations = await provider.getMigrations();
   const announced: MigrationProvider = beforeMigration
     ? {
@@ -1585,7 +1660,14 @@ async function migrateRegisteredLineage(
           ),
       }
     : provider;
-  const result = await new Migrator({ db: database, provider: announced }).migrateToLatest();
+  const result = await new Migrator({
+    db: database,
+    provider: announced,
+    // The parent upgrade tests prove these migrations converge in either order and on a fresh
+    // database. A real build applies every migration it registers, so gaps in the combined
+    // ledger only represent migrations that the earlier build did not know about.
+    allowUnorderedMigrations: true,
+  }).migrateToLatest();
   const failure = result.results?.find((entry) => entry.status === "Error");
   if (result.error || failure)
     throw new Error(`Database migration failed${failure ? ` at ${failure.migrationName}` : ""}`, {

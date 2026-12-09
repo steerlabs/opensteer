@@ -516,7 +516,7 @@ export class NativeMediaProvider
       kind: "window",
       computerId: window.route?.deviceId ?? (window.runnerId as DeviceId),
       windowId: window.windowId,
-      appId: null,
+      pluginId: null,
     });
     return isWindowTab(tab) ? tab : null;
   }

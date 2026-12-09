@@ -61,7 +61,7 @@ it("shows a foreground window before its page loads and keeps a login launch hid
 });
 
 it("hands only HTTP(S) links from the focused published-app frame back to the page, never to the system", () => {
-  const appUrl = `opensteer-app://view/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/#chart`;
+  const appUrl = `opensteer-app://view/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/#chart`;
   const contents = {
     focusedFrame: { url: appUrl },
     setWindowOpenHandler: vi.fn(),
@@ -105,7 +105,7 @@ it("hands only HTTP(S) links from the focused published-app frame back to the pa
 });
 
 it("keeps only same-prefix app frame navigations inside the renderer", () => {
-  const prefix = `opensteer-app://view/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
+  const prefix = `opensteer-app://view/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
   const contents = {
     focusedFrame: { url: prefix },
     setWindowOpenHandler: vi.fn(),
@@ -302,4 +302,31 @@ it("keeps real-origin redirects inside the app and opens departures externally",
     source: origin,
   });
   expect(shell.openExternal).not.toHaveBeenCalled();
+});
+
+it("leaves a superseded Home UI entry load alone when entry.failed returns null", async () => {
+  pageLoad.next = Promise.reject(new Error("ERR_ABORTED (-3)"));
+  const failed = vi.fn(() => null);
+  const factory = new ElectronWindowFactory(
+    { mode: "production" } as unknown as DesktopConfiguration,
+    {
+      bridgeToken: "token",
+      preloadPath: "/preload.cjs",
+      quit: vi.fn(),
+      entry: {
+        url: async () => "app://home-ui-00000000-0000-4000-8000-00000000000a/",
+        failed,
+      },
+    },
+  );
+  const created = factory.create(() => undefined, { show: false });
+  // Attach isDestroyed/destroy on mock window so ElectronWindowFactory can inspect it.
+  Object.assign(created.window, { isDestroyed: () => false, destroy: vi.fn() });
+  await expect(created.loaded).resolves.toBeUndefined();
+  expect(failed).toHaveBeenCalledOnce();
+  expect(vi.mocked(created.window.webContents.loadURL)).toHaveBeenCalledOnce();
+  expect(
+    (created.window as unknown as { destroy: ReturnType<typeof vi.fn> }).destroy,
+  ).not.toHaveBeenCalled();
+  pageLoad.next = Promise.resolve();
 });

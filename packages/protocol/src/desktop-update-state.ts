@@ -3,6 +3,12 @@ import { z } from "zod";
 export const DesktopUpdateChannelSchema = z.enum(["stable", "beta"]);
 export type DesktopUpdateChannel = z.infer<typeof DesktopUpdateChannelSchema>;
 
+export const DesktopUpdateModeSchema = z.enum(["check", "stage", "install"]);
+export type DesktopUpdateMode = z.infer<typeof DesktopUpdateModeSchema>;
+
+export const DesktopUpdateUnavailableReasonSchema = z.enum(["outside-applications", "unsupported"]);
+export type DesktopUpdateUnavailableReason = z.infer<typeof DesktopUpdateUnavailableReasonSchema>;
+
 export const DesktopUpdateStateSchema = z.object({
   /** `unavailable`: this copy cannot update itself, as outside Applications. */
   status: z.enum([
@@ -17,6 +23,8 @@ export const DesktopUpdateStateSchema = z.object({
     "error",
   ]),
   reservedBy: z.enum(["local", "remote"]).nullable().optional(),
+  /** Why automatic updates are unavailable when `status === "unavailable"`. */
+  unavailableReason: DesktopUpdateUnavailableReasonSchema.nullable().optional(),
   channel: DesktopUpdateChannelSchema,
   latestVersion: z.string().min(1).max(64).nullable(),
   currentVersion: z.string().min(1).max(64),

@@ -10,7 +10,6 @@ import {
   createId,
   nextMarkColor,
   formatRequestOperationDetail,
-  type AgentGrantTarget,
   type AgentOperationDecision,
   type AgentOperationEnding,
   type AgentOperationId,
@@ -51,6 +50,7 @@ import {
   assertRequestOriginMayContinue,
   lineageEndedMessage,
   readLiveAgentConnectionRow,
+  type ExecutionGrantTarget,
 } from "./resource-access.js";
 import type { AgentOperationTable, AgentSessionTable, DatabaseSchema } from "./schema.js";
 import { jsonValue, principalIdForUser } from "./store-primitives.js";
@@ -153,7 +153,7 @@ async function lockLiveConnection(
   tx: Tx,
   userId: UserId,
   agentConnectionId: string,
-  grantTarget?: AgentGrantTarget,
+  grantTarget?: ExecutionGrantTarget,
 ) {
   const row = await readLiveAgentConnectionRow(tx, userId, agentConnectionId, true, {
     grantTarget,
@@ -216,6 +216,56 @@ async function sessionPlacement(tx: Tx) {
   return { environmentId: environment.id, harnessInstanceId: harness.id as HarnessInstanceId };
 }
 
+/** Work recorded on the Home without starting an AI Run. */
+export async function createExternalWorkTask(
+  tx: Tx,
+  userId: UserId,
+  connectionId: string | null,
+  mode: ThreadAccessMode,
+  title: string,
+) {
+  const placement = await sessionPlacement(tx);
+  const recent = await tx
+    .selectFrom("threads")
+    .select("color")
+    .where("createdBy", "=", userId)
+    .orderBy("createdAt", "desc")
+    .orderBy("id", "desc")
+    .limit(6)
+    .execute();
+  const threadId = createId("thread");
+  const now = new Date();
+  await tx
+    .insertInto("threads")
+    .values({
+      id: threadId,
+      ...placement,
+      createdBy: userId,
+      createdByPrincipalId: await principalIdForUser(tx, userId),
+      accessMode: mode,
+      originConnectionId: connectionId,
+      worker: "external",
+      lineageRootThreadId: threadId,
+      modelSelection: jsonValue(externalAgentModel),
+      parentThreadId: null,
+      purpose: "task",
+      teamId: null,
+      channelId: null,
+      threadRootId: null,
+      status: "idle",
+      title,
+      titleSource: "chosen",
+      icon: null,
+      iconSource: "provisional",
+      color: nextMarkColor(recent.map((row) => row.color)),
+      createdAt: now,
+      askedAt: now,
+      updatedAt: now,
+    } as never)
+    .execute();
+  return threadId;
+}
+
 /**
  * The session was at work until now outside any operation (a raw browser connection just
  * closed): its idle limit counts from here. An ended session is left as it ended.
@@ -244,7 +294,7 @@ async function touch(tx: Tx, session: AgentSessionRow): Promise<AgentSessionRow>
 export interface BeginAgentSessionInput {
   readonly userId: UserId;
   readonly agentConnectionId: string;
-  readonly grantTarget?: AgentGrantTarget | undefined;
+  readonly grantTarget?: ExecutionGrantTarget | undefined;
   /** A session task the caller names; it must be this connection's active session. */
   readonly taskId?: ThreadId | undefined;
   /** A short purpose the agent gave, for a new task's title. */
@@ -316,48 +366,16 @@ async function beginInTransaction(
     .returning("id")
     .execute();
   if (stopped.length) return { notice: true };
-  const placement = await sessionPlacement(tx);
-  const recent = await tx
-    .selectFrom("threads")
-    .select("color")
-    .where("createdBy", "=", input.userId)
-    .orderBy("createdAt", "desc")
-    .orderBy("id", "desc")
-    .limit(6)
-    .execute();
-  const threadId = createId("thread");
-  const now = new Date();
   const purpose = input.purpose ? outsideName(input.purpose, 200) : "";
   const title =
     outsideName(purpose ? `${connection.label}: ${purpose}` : connection.label, 200) || "Agent";
-  await tx
-    .insertInto("threads")
-    .values({
-      id: threadId,
-      ...placement,
-      createdBy: input.userId,
-      createdByPrincipalId: await principalIdForUser(tx, input.userId),
-      accessMode: connection.accessMode,
-      originConnectionId: connection.id,
-      worker: "external",
-      lineageRootThreadId: threadId,
-      modelSelection: jsonValue(externalAgentModel),
-      parentThreadId: null,
-      purpose: "task",
-      teamId: null,
-      channelId: null,
-      threadRootId: null,
-      status: "idle",
-      title,
-      titleSource: "chosen",
-      icon: null,
-      iconSource: "provisional",
-      color: nextMarkColor(recent.map((row) => row.color)),
-      createdAt: now,
-      askedAt: now,
-      updatedAt: now,
-    } as never)
-    .execute();
+  const threadId = await createExternalWorkTask(
+    tx,
+    input.userId,
+    connection.id,
+    connection.accessMode,
+    title,
+  );
   const session = await tx
     .insertInto("agentSessions")
     .values({
@@ -376,7 +394,7 @@ async function beginInTransaction(
     .returningAll()
     .executeTakeFirst();
   if (!session) throw new SessionRace();
-  await projectThreadState(tx, threadId, now, true);
+  await projectThreadState(tx, threadId, new Date(), true);
   return { session, created: true };
 }
 
@@ -693,7 +711,7 @@ export interface AdmitOperationInput {
   readonly tool: string;
   readonly argumentDigest: string;
   readonly target: AgentOperationTarget;
-  readonly grantTarget?: AgentGrantTarget | undefined;
+  readonly grantTarget?: ExecutionGrantTarget | undefined;
   readonly targetGeneration: string | null;
   readonly grantRevision: number;
   readonly mode: ThreadAccessMode;
@@ -862,7 +880,7 @@ export async function askForAgentOperation(
   input: {
     readonly operation: AgentOperationRow;
     readonly threadId: ThreadId;
-    readonly grantTarget?: AgentGrantTarget | undefined;
+    readonly grantTarget?: ExecutionGrantTarget | undefined;
     readonly copy: (agent: string) => { readonly title: string; readonly summary: string };
     readonly presentation?: Extract<
       import("@opensteer/core").RequestPresentation,
@@ -1159,7 +1177,7 @@ export async function handOffAgentOperation(
     readonly userId: UserId;
     readonly agentConnectionId: string;
     readonly reviewed: ReviewedOperation;
-    readonly grantTarget?: AgentGrantTarget | undefined;
+    readonly grantTarget?: ExecutionGrantTarget | undefined;
     readonly pool?:
       | {
           readonly target: BrowserPoolTargetIdentity;

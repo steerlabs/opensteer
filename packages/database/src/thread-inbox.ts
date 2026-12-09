@@ -168,7 +168,6 @@ import {
   threadsAbove,
   topLevelThread,
 } from "./thread-lineage.js";
-import { isSidebarTask } from "./sidebar-task.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -2527,7 +2526,7 @@ function normalizedThreadInputSource(source: ThreadInputSource): ThreadInputSour
               referenceId: source.referenceId,
             }
           : {}),
-        sourceRunId: source.sourceRunId,
+        ...(source.sourceRunId ? { sourceRunId: source.sourceRunId } : {}),
       };
     case "automation":
       return {
@@ -2700,16 +2699,6 @@ export async function enqueueThreadInputInTransaction(
               requireUnassigned: true,
             }
           : {}),
-        ...(request.requireAccessMode
-          ? {
-              requireAccessMode: request.requireAccessMode,
-            }
-          : {}),
-        ...(request.requireListed
-          ? {
-              requireListed: true,
-            }
-          : {}),
         ...(request.quotedMessageId
           ? {
               quotedMessageId: request.quotedMessageId,
@@ -2735,18 +2724,6 @@ export async function enqueueThreadInputInTransaction(
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
-  if (request.requireListed && !isSidebarTask(thread)) {
-    throw new OpensteerError({ code: "not_found", message: "Task not found." });
-  }
-  if (request.requireAccessMode && thread.accessMode !== request.requireAccessMode) {
-    throw new OpensteerError({
-      code: "forbidden",
-      reason: "task-requires-person-send",
-      message:
-        "Apps can only send directly to approval-required tasks. Ask the person to review and send this message.",
-      next: "Use window.opensteer.ui.draftMessage({ taskId, text }) to prefill Opensteer's composer.",
-    });
-  }
   if (
     request.maintenance &&
     !(await compactionIsEligible(
@@ -3734,6 +3711,35 @@ async function resolveThreadInputFacts(
       replyTarget: null,
     };
   }
+  const platformAuthor = MessageAuthorSchema.parse({
+    cause: source.cause,
+    kind: "platform",
+    ...(source.referenceId ? { referenceId: source.referenceId } : {}),
+  });
+  if (!source.sourceRunId) {
+    // Work the Home starts on its own is only the first message of the owner's own top-level task.
+    const target = input.targetThread;
+    if (
+      target.createdBy !== input.requestedBy ||
+      target.parentThreadId !== null ||
+      target.originConnectionId !== null ||
+      BigInt(target.nextMessageSequence) !== 0n
+    )
+      throw new OpensteerError({ code: "forbidden", message: "Platform source is invalid" });
+    return {
+      actorPrincipalId: systemPrincipalId,
+      author: platformAuthor,
+      authoritySource: {
+        cause: source.cause,
+        kind: "platform",
+        ...(source.referenceId ? { referenceId: source.referenceId } : {}),
+        userId: input.requestedBy,
+      },
+      causalChainId: null,
+      kind: "continuation",
+      replyTarget: null,
+    };
+  }
   const sourceRun = await transaction
     .selectFrom("runs")
     .select(["causalChainId", "replyTarget", "requestedBy"])
@@ -3747,15 +3753,7 @@ async function resolveThreadInputFacts(
   }
   return {
     actorPrincipalId: systemPrincipalId,
-    author: MessageAuthorSchema.parse({
-      cause: source.cause,
-      kind: "platform",
-      ...(source.referenceId
-        ? {
-            referenceId: source.referenceId,
-          }
-        : {}),
-    }),
+    author: platformAuthor,
     authoritySource: {
       cause: source.cause,
       kind: "platform",

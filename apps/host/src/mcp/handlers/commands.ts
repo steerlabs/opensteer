@@ -18,6 +18,7 @@ import {
   commandRule,
   commandSubject,
   connectionRequests,
+  connectionDirectoryScope,
   grantedDeviceApprovals,
   listAgentOperations,
   requestFromRow,
@@ -27,12 +28,17 @@ import {
   type CommandRequestOrigin,
   type DatabaseSchema,
 } from "@opensteer/database";
-import { PluginCommandResultSchema, type HostApiCommand } from "@opensteer/protocol";
+import {
+  commandSchemaVariants,
+  PluginCommandResultSchema,
+  type HostApiCommand,
+} from "@opensteer/protocol";
 import { commandActivity, reconcileCommandActivity } from "../../commands/activity.js";
 import {
   commandFamilies,
   commandRow,
   commandTable,
+  presenceStopsAgent,
   type CommandRow,
   type CommandType,
 } from "@opensteer/protocol/command-table";
@@ -42,8 +48,6 @@ import { z } from "zod";
 import { agentCommandDoor } from "../../commands/agent-door.js";
 import {
   agentCommandScope,
-  agentRunsNow,
-  commandVariants,
   dispatchCommand,
   type AgentCommandDoor,
   type AgentCommandOutcome,
@@ -56,7 +60,8 @@ import {
   type CommandProposer,
   type CommandRequestService,
 } from "../../commands/requests.js";
-import { callerLineage, type AgentCaller } from "../agent-caller.js";
+import type { AgentCaller } from "../agent-caller.js";
+import { readConnectionDirectory } from "../connection-directory.js";
 import { operationId } from "../operations.js";
 import type { AdministrationToolHandlers } from "./administration.js";
 import { lentDevice, lentNow, lentMachineView } from "../lent-now.js";
@@ -84,7 +89,6 @@ export class CommandTools {
     readonly database: Kysely<DatabaseSchema>;
     readonly registry: CommandRegistry;
     readonly requests: () => CommandRequestService | undefined;
-    readonly sessions?: unknown;
     readonly administration: AdministrationToolHandlers;
     readonly secretDigestKey: Buffer;
     /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
@@ -109,7 +113,7 @@ export class CommandTools {
     return (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
       const row = commandRow(type) as CommandRow;
       if (!commandHolds(type, holder)) return [];
-      const { answer } = commandMark(type, { scope, mode }, this.#registry);
+      const { answer } = commandMark(type, { scope, mode });
       return [{ type, family: row.family, title: commandTitles[type], answer, mode, scope }];
     });
   }
@@ -133,15 +137,10 @@ export class CommandTools {
             reach: true,
             ownWork: true,
             ownLineage: true,
-          }).answer === "now" &&
-          agentRunsNow(row, setFaceIndex, this.#registry[found.type], found.scope);
+          }).answer === "now";
         if (canRunInOwnLineage) allowedSecretPaths = row.agentMaySet;
       }
-      const schemas = commandInputSchemas(
-        found.type,
-        callerLineage(caller) !== null,
-        allowedSecretPaths,
-      );
+      const schemas = commandInputSchemas(found.type, allowedSecretPaths);
       return {
         type: found.type,
         title: found.title,
@@ -256,7 +255,13 @@ export class CommandTools {
     });
   }
 
-  async opensteer_command({ caller, input, operationKey }: ToolCall<"opensteer_command">) {
+  async opensteer_command({
+    caller,
+    input,
+    operationKey,
+    signal,
+    observeCommandEffect,
+  }: ToolCall<"opensteer_command">) {
     const requests = this.#requests();
     if ((input.command === undefined) === (input.withdraw === undefined))
       throw new OpensteerError({
@@ -291,14 +296,22 @@ export class CommandTools {
             : { occurrenceId: caller.program.occurrenceId };
       const task = caller.kind === "run" ? caller.thread : caller.anchor;
       return tooled(
-        await dispatchCommand(caller, command, this.#door(caller, origin, task.id, reason)),
+        await dispatchCommand(caller, command, {
+          ...this.#door(caller, origin, task.id, reason),
+          observeEffect: observeCommandEffect,
+          signal,
+        }),
       );
     }
     // A connected agent's command goes through the door as the connection, like any agent's:
     // admitted by the one rule in the statement that admits it and again at commit, asked by
     // the door's own Request, recorded by the store as the connection's.
     return tooled(
-      await dispatchCommand(caller, command, this.#connectionDoor(caller, input.taskId, reason)),
+      await dispatchCommand(caller, command, {
+        ...this.#connectionDoor(caller, input.taskId, reason),
+        observeEffect: observeCommandEffect,
+        signal,
+      }),
     );
   }
 
@@ -341,7 +354,21 @@ export class CommandTools {
     });
   }
 
-  async opensteer_state({ caller, input }: ToolCall<"opensteer_state">) {
+  /** The Agents directory, admitted like every other area and cut by who reads it (X13). */
+  async #readConnections({ caller, input }: ToolCall<"opensteer_state">) {
+    const holder = await agentCommandScope(this.#database)(caller);
+    if (holder === "gone") throw notFound();
+    const execution = holder.execution;
+    const connectionId = execution?.agentConnection?.agentConnectionId;
+    const visible =
+      connectionDirectoryScope(execution) === "all" ? "all" : connectionId ? [connectionId] : [];
+    return readConnectionDirectory(this.#database, caller.userId, visible, input);
+  }
+
+  async opensteer_state(call: ToolCall<"opensteer_state">) {
+    const { caller, input } = call;
+    if (input.area === "connections")
+      return { area: input.area, view: await this.#readConnections(call) };
     // Admitted like a command: the live grant from the same read the door makes (AD2). An ended
     // connection reads nothing; a chat anyone may speak in counts as selected.
     const holder = await agentCommandScope(this.#database)(caller);
@@ -375,19 +402,12 @@ export class CommandTools {
       >;
     };
     switch (input.area) {
+      case "ui":
+        if (scope === "selected") throw notFound();
+        return { area: input.area, view: await read("ui.get", {}) };
       case "settings":
         if (scope === "selected") throw notFound();
         return { area: input.area, view: await this.#administration.settingsView(caller) };
-      case "connections": {
-        const view = await read("connections.list", {});
-        const all = (view.connections ?? []) as readonly { readonly id: string }[];
-        // A connected agent sees itself only: other connections are other principals (X13).
-        if (!connectionId) return { area: input.area, view };
-        return {
-          area: input.area,
-          view: { connections: all.filter(({ id }) => id === connectionId), endedConnections: [] },
-        };
-      }
       case "chats":
         // A chat account and its chats are other connections (X13).
         if (connectionId) throw notFound();
@@ -748,12 +768,11 @@ export class CommandTools {
  */
 export function commandInputSchemas(
   type: CommandType,
-  underConnection = false,
   allowedSecretPaths: readonly string[] = [],
 ): Record<string, unknown>[] {
   const row = commandRow(type) as CommandRow;
   const allowed = new Set(allowedSecretPaths);
-  return commandVariants(type, underConnection).map((variant) => {
+  return commandSchemaVariants(type).map((variant) => {
     const schema = z.toJSONSchema(variant, {
       io: "input",
       unrepresentable: "any",
@@ -791,24 +810,18 @@ function dropPath(node: unknown, path: readonly string[]): void {
   dropPath(properties[path[0]!], path.slice(1));
 }
 
-/** Why a listed command asks the person: by the rule, or because no agent handler exists yet. */
-export type CommandAskReason = "by rule" | "no agent handler yet" | "needs the person present";
-
 /**
  * How the listing marks one command for a caller: what dispatch will do, over its faces and over
- * a thing in and outside its own lineage. A `now` of the rule whose handler is still the
- * person's asks too, for its own reason, so a later step that adds the handler flips only that.
+ * a thing in and outside its own lineage. The rule alone decides; every `now` has its handler.
  */
 export function commandMark(
   type: CommandType,
   caller: { readonly scope: "everything" | "selected" | null; readonly mode: ThreadAccessMode },
-  registry: CommandRegistry,
   face?: number,
-): { readonly answer: Answer; readonly asks: readonly CommandAskReason[] } {
+): { readonly answer: Answer } {
   const row = commandRow(type) as CommandRow;
   const connection = caller.scope ? { grant: caller.scope } : null;
   const answers = new Set<"now" | "ask">();
-  const asks = new Set<CommandAskReason>();
   row.faces.forEach((_, index) => {
     if (face !== undefined && index !== face) return;
     for (const own of [true, false]) {
@@ -821,27 +834,21 @@ export function commandMark(
         // the rule takes the caller's own (your own agents' yes, a connection's no).
         ...(row.scope === "home" ? {} : { ownLineage: own }),
       });
-      if (rule.answer === "not_found") continue;
-      if (rule.answer === "ask") {
-        answers.add("ask");
-        asks.add("by rule");
-        continue;
-      }
-      // The one predicate dispatch uses: a rule's `now` runs at once only where agents can.
-      if (agentRunsNow(row, index, registry[type], caller.scope)) answers.add("now");
-      else {
-        answers.add("ask");
-        asks.add("no agent handler yet");
-      }
+      if (rule.answer !== "not_found") answers.add(rule.answer);
     }
   });
   // The one door puts every such command to the person, whose approval proves them present.
-  if (row.presence !== undefined && answers.size > 0)
-    return { answer: "ask in person", asks: ["needs the person present"] };
-  return {
-    answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask",
-    asks: [...asks],
-  };
+  if (presenceStopsAgent(row.presence) && answers.size > 0) return { answer: "ask in person" };
+  // A connectionless caller can still narrow/remove or publish without a connection, but giving or
+  // widening a plugin's connection asks the person; a connected agent delegates within its grant.
+  if (
+    row.presence === "person-if-the-change-needs-it" &&
+    connection === null &&
+    answers.has("now") &&
+    (face === undefined || row.faces[face]?.class !== "narrow")
+  )
+    answers.add("ask");
+  return { answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask" };
 }
 
 /** What the door's answer reads as to the tool's caller. */
@@ -853,17 +860,19 @@ function tooled(outcome: AgentCommandOutcome) {
       return {
         status: "pending" as const,
         requestId: outcome.requestId as RequestId,
-        // A tool every caller holds: a connection has no opensteer_request_read (G6).
-        next: "The person decides in Opensteer: they approve exactly this, or decline it. See it with opensteer_state, area requests.",
+        // A tool every caller holds: a connection has no opensteer_request_read (G6). A command
+        // that answers a Request the person has opens nothing for them to approve.
+        next: `${
+          outcome.answers
+            ? "This waits for the person in Opensteer."
+            : "The person decides in Opensteer: they approve exactly this, or decline it."
+        } See it with opensteer_state, area requests.`,
       };
     case "ask":
       throw new OpensteerError({
         code: "conflict",
         reason: "asks-person",
-        message:
-          outcome.answers?.kind === "request"
-            ? "That answers a Request the person has. They answer it in Opensteer."
-            : "This waits for the person in Opensteer.",
+        message: "This waits for the person in Opensteer.",
       });
     case "answered":
       return {

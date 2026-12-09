@@ -1236,6 +1236,9 @@ export class OpensteerStore {
               else if (options.stopper?.stopDirectOperation)
                 await step(() => options.stopper!.stopDirectOperation!(attempt, cleanup));
               break;
+            case "plugin-connection":
+              // Its own cleanup claim proves when every effect in the child has settled.
+              break;
             default:
               await stop();
               break;
@@ -1445,7 +1448,7 @@ export class OpensteerStore {
   async listThreadsForOwner(
     ownerId: UserId,
     limit = 10_000,
-    options?: { readonly nativeOnly?: boolean },
+    options?: Parameters<typeof threadStore.listThreadsForOwner>[3],
   ): Promise<readonly Thread[]> {
     return threadStore.listThreadsForOwner(this.#database, ownerId, limit, options);
   }
@@ -1518,6 +1521,8 @@ export class OpensteerStore {
     readonly maxItems?: number;
     readonly ownerId: UserId;
     readonly query?: string;
+    readonly folder?: string;
+    readonly listedOnly?: boolean;
     readonly scope: AgentThreadListScope;
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;

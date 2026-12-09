@@ -16,7 +16,11 @@ import {
 } from "../devices/device-routes.js";
 import { handlePluginOAuthCommand, isPluginOAuthCommand } from "../plugins/plugin-oauth-routes.js";
 import type { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
-import { isPluginCommand, type PluginOwnerApi } from "../plugins/plugin-owner-api.js";
+import {
+  isPluginCommand,
+  pluginCommandsAdmittedAtEffect,
+  type PluginOwnerApi,
+} from "../plugins/plugin-owner-api.js";
 import {
   handleBrowserSourceCommand,
   isBrowserSourceCommand,
@@ -26,6 +30,7 @@ import {
 import { requireSession } from "../server/rpc-context.js";
 import { handleTriggerCommand } from "../triggers/trigger-routes.js";
 import type { TriggerService } from "../triggers/trigger-service.js";
+import type { UiBuildService, UiCommand } from "../ui/ui-build-service.js";
 import type { Actor, CommandProposal, PersonActor } from "./actor.js";
 import type { CommandAuthority } from "./dispatch.js";
 import { presenceFor, type PresenceCheck } from "./presence.js";
@@ -49,12 +54,19 @@ export interface PersonCommandHandler<K extends CommandType> {
  */
 export interface ActorCommandHandler<K extends CommandType> {
   readonly accepts: "any";
+  /**
+   * Its store does not admit the agent again in the effect's own transaction: the door records
+   * the attempt under its last admission before it acts, whatever its effect, so a Disconnect
+   * meanwhile waits for it and nothing runs for a caller that may no longer act.
+   */
+  readonly record?: true;
   run(
     actor: Actor,
     command: Command<K>,
     on: {
       readonly context: HostApiServerContext | null;
       readonly authority: CommandAuthority | null;
+      readonly replaying?: boolean;
     },
   ): Promise<HostApiCommandOutput>;
 }
@@ -71,6 +83,7 @@ export type CoreCommand = Exclude<
   | ChannelCommand
   | BrowserSourceCommand
   | PluginCommand
+  | UiCommand
 >;
 
 /** The families the person's commands reach, as the Host wires them. */
@@ -94,16 +107,62 @@ export interface CommandFamilies {
   readonly plugins?: PluginOwnerApi | undefined;
   readonly pluginOAuth?: PluginOAuthService | undefined;
   readonly secretDigestKey: Buffer;
+  readonly ui?: Pick<UiBuildService, "command"> | undefined;
   /** The one presence check, for a handler that asks only when its change widens. */
   readonly presence?: PresenceCheck;
 }
 
 /** One entry per command type: the family handler the person's `commands.dispatch` used. */
 export function createCommandRegistry(families: CommandFamilies): CommandRegistry {
-  const registry: Partial<Record<CommandType, PersonCommandHandler<CommandType>>> = {};
+  const registry: Partial<Record<CommandType, CommandHandler<CommandType>>> = {};
   for (const type of Object.keys(commandTable) as CommandType[])
-    registry[type] = { accepts: "person", run: familyHandler(type, families) };
+    registry[type] = uiCommandHandler(type, families.ui) ??
+      pluginCommandHandler(type, families.plugins, families.presence) ?? {
+        accepts: "person",
+        run: familyHandler(type, families),
+      };
   return registry as CommandRegistry;
+}
+
+/** Every plugin command, for the person and for agents the door admitted. */
+export function pluginCommandHandler(
+  type: CommandType,
+  plugins: PluginOwnerApi | undefined,
+  presence?: PresenceCheck,
+): ActorCommandHandler<CommandType> | undefined {
+  if (!isPluginCommand({ type })) return;
+  return {
+    accepts: "any",
+    ...(pluginCommandsAdmittedAtEffect.has(type) ? {} : { record: true as const }),
+    run(actor, command, { authority, context }) {
+      if (!plugins)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      const plugin = command as PluginCommand;
+      return authority
+        ? plugins.agentCommand(plugin, authority)
+        : plugins.command(
+            plugin,
+            context!,
+            actor.kind === "person" ? actor.proposal : undefined,
+            context?.session ? presenceFor(presence, context.session, command, context) : undefined,
+          );
+    },
+  };
+}
+
+export function uiCommandHandler(
+  type: CommandType,
+  ui: Pick<UiBuildService, "command"> | undefined,
+): ActorCommandHandler<CommandType> | undefined {
+  if (!type.startsWith("ui.")) return;
+  return {
+    accepts: "any",
+    run(actor, command, { authority, context }) {
+      if (!ui)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      return ui.command(actor, command as UiCommand, authority, context?.signal);
+    },
+  };
 }
 
 /** The family a command type goes to, in the order the person's dispatch has always tried them. */
@@ -140,18 +199,6 @@ function familyHandler(
         ),
       } as HostApiCommandOutput;
     };
-  if (isPluginCommand(probe))
-    return async (_actor, command, context) => {
-      if (!families.plugins)
-        throw new OpensteerError({ code: "not_found", message: "Plugins are unavailable." });
-      return families.plugins.command(
-        command as PluginCommand,
-        context,
-        context.session
-          ? presenceFor(families.presence, context.session, command, context)
-          : undefined,
-      );
-    };
   if (isBrowserSourceCommand(probe))
     return (_actor, command, context) =>
       handleBrowserSourceCommand(families.browserSources, command as BrowserSourceCommand, context);
@@ -184,7 +231,6 @@ function familyHandler(
 
 function isDeviceCommand(type: CommandType): boolean {
   switch (type) {
-    case "plugin.remove":
     case "integration.disconnect":
     case "integration.computer.setup.request":
     case "integration.computer.setup.cancel":
@@ -195,7 +241,6 @@ function isDeviceCommand(type: CommandType): boolean {
     case "integration.computer.app.block":
     case "integration.grant.create":
     case "integration.grant.revoke":
-    case "integration.server.secrets.set":
       return true;
     default:
       return false;

@@ -144,9 +144,13 @@ it("stops a move for a narrowing change only once its caller is authenticated", 
     }
     const revoke = await app.inject({
       method: "POST",
-      url: "/v1/rpc/apps.api.revoke",
+      url: "/v1/rpc/commands.dispatch",
       headers: signedOut,
-      payload: { appId: "app_00000000000000000000000000" },
+      payload: {
+        type: "plugins.connection.set",
+        pluginId: "app_00000000-0000-4000-8000-000000000000",
+        enabled: false,
+      },
     });
     expect(revoke.statusCode, revoke.body).toBe(401);
     // Signed by a key that is not the device's.

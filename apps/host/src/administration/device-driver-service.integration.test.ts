@@ -184,7 +184,7 @@ it("attaches with no grants, replays once, and detaches without removing its pho
   ).rejects.toMatchObject({ code: "conflict" });
 });
 
-it("requires confirmed negotiation and an owner person session, then removes only the screen Device", async () => {
+it("requires confirmed negotiation, pairs an approved agent's attach as the owner, then removes only the screen Device", async () => {
   const f = await setup();
   const admin = new AdministrationService(
     {
@@ -203,13 +203,21 @@ it("requires confirmed negotiation and an owner person session, then removes onl
     } as unknown as AdministrationDependencies,
     () => {},
   );
-  await expect(
-    admin.authorize({ kind: "run", userId: f.actor.userId } as AgentCaller, f.command),
-  ).rejects.toMatchObject({ code: "forbidden" });
-  await expect(
-    admin.execute({ kind: "person", userId: f.actor.userId }, f.command),
-  ).rejects.toMatchObject({ code: "forbidden" });
-  const attached = await f.service.execute(f.actor, f.command);
+  // What an agent may change is the command rule's, which asks the person for every agent's
+  // attach; the service checks only the owner, and an agent reaches it only through the door.
+  const agent = { kind: "run", userId: f.actor.userId } as AgentCaller;
+  await expect(admin.authorize(agent, f.command)).resolves.toBeUndefined();
+  await expect(admin.execute(agent, f.command)).rejects.toMatchObject({ code: "internal" });
+  // The attach the person approved pairs as the owner with no session, as a detach does.
+  const attached = await f.service.execute({ userId: f.actor.userId, sessionId: null }, f.command);
+  expect(
+    await fixture.database
+      .selectFrom("securityAudit")
+      .select(["actorUserId", "actorSessionId"])
+      .where("action", "=", "device.screen.attached")
+      .where("targetId", "=", attached.deviceId)
+      .execute(),
+  ).toEqual([{ actorUserId: f.actor.userId, actorSessionId: null }]);
   await admin.execute(
     { kind: "person", userId: f.actor.userId },
     {

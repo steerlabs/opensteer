@@ -64,18 +64,24 @@ it.each([false, true])(
     const { work, close, own, person } = await heldPersonTab("covered-click");
     try {
       const clicks = await installClickTarget(person, true);
+      // Timed in the script, so the bound is the click's own, not opening the page or the call.
       const click =
-        'await p.locator("#click-target").click(' + (caught ? "{timeout:800}" : "") + ");";
+        'const started = performance.now(); try { await p.locator("#click-target").click(' +
+        (caught ? "{timeout:800}" : "") +
+        "); } finally { print({ clickMs: performance.now() - started }); }";
       const code = caught ? `try { ${click} } catch(e) { print(e.message); }` : click;
-      const start = performance.now();
       const result = await work.use(`
       const p = await openPage(${JSON.stringify(own.id)});
       print("before click");
       ${code}
     `);
-      const elapsed = Math.round(performance.now() - start);
+      const timed = (result.content as { type: string; text: string }[]).find(
+        ({ type, text }) => type === "text" && text.startsWith('{"clickMs":'),
+      );
+      expect(timed, text(result)).toBeDefined();
+      const clickMs = Math.round(JSON.parse(timed!.text).clickMs);
       expect(await clicks()).toBe(0);
-      expect(result.structuredContent, `${elapsed} ms: ${text(result)}`).toMatchObject(
+      expect(result.structuredContent, `${clickMs} ms: ${text(result)}`).toMatchObject(
         caught
           ? { status: "completed" }
           : {
@@ -89,7 +95,8 @@ it.each([false, true])(
       );
       expect(text(result)).toContain("before click");
       expect(text(result)).toContain("intercepts pointer events");
-      if (!caught) expect(elapsed).toBeLessThan(10_500);
+      // Its own 10 s timeout, never the call's two-minute bound it runs under.
+      if (!caught) expect(clickMs).toBeLessThan(10_500);
     } finally {
       await close();
     }

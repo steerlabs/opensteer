@@ -16,6 +16,7 @@ import {
 import {
   agentTools,
   agentToolFamilies,
+  grantOffersTool,
   toolsFor,
   agentToolAnnotations,
   connectionInstructionsFor,
@@ -41,6 +42,8 @@ import {
   agentOperationEndingWords,
   agentWithheldNext,
   type AgentAccessChange,
+  type AgentGrant,
+  type AgentOperationTarget,
   type Thread,
   type UserId,
   requestHoldLimitMs,
@@ -49,12 +52,14 @@ import {
 } from "@opensteer/core";
 import {
   admitExecution,
+  agentOperationGrantTarget,
   connectionAfterChange,
   findAgentOperation,
   liveAgentConnection,
   grantedDeviceApprovals,
   readLiveAgentConnectionRow,
   lineageAllowsPersonalContext,
+  coveredPluginServers,
   reachesTarget,
   type OpensteerStore,
 } from "@opensteer/database";
@@ -65,10 +70,12 @@ import {
   operationArgumentDigest,
   failedScriptNext,
   storedScriptError,
+  storedUnknownWords,
   unknownOperationNext,
   withAgentOperationReceipt,
 } from "../agent-sessions/agent-session-service.js";
 import { advertisedToolInputSchema } from "../agents/agent-tools-plan.js";
+import { retiredTool } from "@opensteer/protocol";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -105,6 +112,7 @@ import {
 } from "./tool-exposure.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { AgentToolHandlers, ToolCall } from "./handlers/types.js";
+import type { ObserveCommandEffect } from "../commands/dispatch.js";
 
 /**
  * The tool a name resolves to for this caller. `discover` exists only for a connected agent;
@@ -113,6 +121,27 @@ import type { AgentToolHandlers, ToolCall } from "./handlers/types.js";
 function toolNamed(name: string, caller?: AgentCaller): AgentTool | undefined {
   if (name === "discover") return caller?.kind === "connection" ? discover : undefined;
   return agentTools.find((spec) => spec.name === name);
+}
+
+const pluginHomeReads = new Set([
+  "opensteer_task_list",
+  "opensteer_request_list",
+  "tab_list",
+  "opensteer_plugin_list",
+  "opensteer_automation_list",
+]);
+
+function pluginHomeReadOffered(caller: AgentCaller, name: AgentTool["name"]): boolean {
+  return (
+    caller.kind === "connection" &&
+    caller.agentConnection?.principalKind === "plugin" &&
+    pluginHomeReads.has(name) &&
+    grantOffersTool(
+      caller.grant,
+      name === "opensteer_plugin_list" ? "plugin_search" : name,
+      caller.accessMode,
+    )
+  );
 }
 /**
  * A connected agent learns of a task's pending Requests only from `pendingRequest`, which the
@@ -163,6 +192,7 @@ const retiringRefusalGraceMs = 1_000;
 interface McpCall {
   readonly stop: AbortController;
   operationKey?: string;
+  commandEffect?: Parameters<ObserveCommandEffect>;
   ended?: Promise<AgentAccessChange>;
 }
 
@@ -173,16 +203,27 @@ interface McpCall {
  * script output, result body, diagnostics or target names. A call with no operation (a read, a
  * wait, discover) gets the Home's words alone.
  */
-function receiptAfterAccessChange(
+async function receiptAfterAccessChange(
   result: Awaited<ReturnType<OpensteerMcpService["callToolResult"]>>,
   change: AgentAccessChange,
+  commandEffect?: McpCall["commandEffect"],
 ) {
+  if (commandEffect) {
+    const [type, readStatus] = commandEffect;
+    const status = await readStatus();
+    if (status === "done") return agentToolRecordResult({ status, result: { type } });
+    if (status === "unknown")
+      return agentToolRecordResult({
+        status,
+        next: "Opensteer could not confirm whether the command ran.",
+      });
+  }
   const words = agentAccessChangeWords[change];
   const receipt = result.structuredContent as Record<string, unknown> | undefined;
   const taskId = ThreadIdSchema.safeParse(receipt?.taskId).data;
   const operationId = AgentOperationIdSchema.safeParse(receipt?.operationId).data;
   const status = receipt?.status;
-  if (!taskId || !operationId)
+  if (commandEffect || !taskId || !operationId)
     return agentToolFailureResult({
       code: "access_changed",
       message: words.message,
@@ -305,7 +346,8 @@ export class OpensteerMcpService {
   >();
   readonly #detachObserve: (() => void) | undefined;
   readonly options: {
-    readonly callers: Pick<AgentCallerResolver, "authenticate">;
+    readonly callers: Pick<AgentCallerResolver, "authenticate"> &
+      Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
     readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
     readonly pluginExecutions?: Pick<PluginExecutions, "hold"> &
@@ -321,7 +363,8 @@ export class OpensteerMcpService {
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
   constructor(options: {
-    readonly callers: Pick<AgentCallerResolver, "authenticate">;
+    readonly callers: Pick<AgentCallerResolver, "authenticate"> &
+      Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
     readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
     readonly pluginExecutions?: Pick<PluginExecutions, "hold"> &
@@ -715,7 +758,14 @@ export class OpensteerMcpService {
           cleanedArgs,
           {
             operationKey,
-            ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
+            ...(call
+              ? {
+                  keyed: (key: string) => (call.operationKey = key),
+                  observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
+                    call.commandEffect = effect;
+                  },
+                }
+              : {}),
             signal:
               disconnected instanceof AbortSignal
                 ? AbortSignal.any([extra.signal, disconnected])
@@ -726,17 +776,16 @@ export class OpensteerMcpService {
               : {}),
           },
         );
-        // The one place a result is written: once the session's authority has ended, only an
-        // ending goes out (a stopped operation's unknown, or a refusal), never a result. A
-        // result that completed in the meantime stays true in its operation's record.
-        return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+        return call?.ended
+          ? receiptAfterAccessChange(result, await call.ended, call.commandEffect)
+          : result;
       });
     };
 
     if (caller.kind === "connection") {
       // The grant as the Home holds it is part of the key: what a device covers there (a profile
       // or an app approved since) can change at one revision.
-      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${JSON.stringify(caller.grant)}`;
+      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${coveredServerAccess(caller.grant) ?? ""}:${JSON.stringify(caller.grant)}`;
       let compiled = this.#connectionToolCache.get(cacheKey);
       if (!compiled) {
         const offered = await this.#toolsFor(caller);
@@ -988,7 +1037,71 @@ export class OpensteerMcpService {
       readonly longRequestHold?: boolean;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
+      readonly observeCommandEffect?: ObserveCommandEffect;
+      /** `false`: return `pending` at once rather than wait for the person's answer. */
+      readonly hold?: false;
     },
+  ) {
+    return this.#callToolResult(
+      name,
+      args,
+      bearer ? identity : { operationKey: identity.operationKey },
+      () => {
+        if (!bearer) throw new Error("MCP authorization is missing");
+        return this.options.callers.authenticate(bearer);
+      },
+    );
+  }
+
+  pluginCaller(userId: UserId, connectionId: string) {
+    if (!this.options.callers.plugin) throw unknownTool();
+    return this.options.callers.plugin(userId, connectionId);
+  }
+
+  async listInternalTools(caller: AgentCaller) {
+    const offered = await this.#toolsFor(caller);
+    const names = new Set(offered.map(({ name }) => name));
+    const tools = [
+      ...offered,
+      ...agentTools.filter(({ name }) => !names.has(name) && pluginHomeReadOffered(caller, name)),
+    ];
+    return tools.map((tool) => ({
+      name: tool.name,
+      title: tool.title,
+      description:
+        caller.kind === "connection"
+          ? connectionToolDescription(tool, caller.grant)
+          : tool.description,
+      inputSchema:
+        caller.kind === "connection"
+          ? advertisedToolInputSchema({
+              input: tool.input,
+              advertisedInputSchema: connectionToolSchema(tool, caller.grant),
+            })
+          : advertisedToolInputSchema(tool),
+    }));
+  }
+
+  callInternalToolResult(
+    caller: AgentCaller,
+    resolveCaller: () => Promise<AgentCaller>,
+    name: string,
+    args: unknown,
+    identity: {
+      readonly operationKey: string;
+      readonly signal?: AbortSignal;
+      readonly hold?: false;
+    },
+  ) {
+    return this.#callToolResult(name, args, { ...identity, caller }, resolveCaller, true);
+  }
+
+  async #callToolResult(
+    name: string,
+    args: unknown,
+    identity: Parameters<OpensteerMcpService["callToolResult"]>[3],
+    resolveCaller: () => Promise<AgentCaller>,
+    pluginHome = false,
   ) {
     let tool = toolNamed(name);
     const present =
@@ -999,9 +1112,7 @@ export class OpensteerMcpService {
     const signal = identity.signal ?? new AbortController().signal;
     let failureCaller: AgentCaller | undefined;
     try {
-      const token = bearer;
-      if (!token) throw new Error("MCP authorization is missing");
-      const currentCaller = identity.caller ?? (await this.options.callers.authenticate(token));
+      const currentCaller = identity.caller ?? (await resolveCaller());
       failureCaller = currentCaller;
       tool = toolNamed(name, currentCaller);
       const pluginHold =
@@ -1023,12 +1134,23 @@ export class OpensteerMcpService {
             }
           : null;
       const answered = await abortableToolResult(
-        this.callTool(token, name, args, {
-          caller: currentCaller,
-          operationKey: identity.operationKey,
-          signal,
-          ...(identity.keyed ? { keyed: identity.keyed } : {}),
-        }),
+        this.#callTool(
+          resolveCaller,
+          name,
+          args,
+          {
+            caller: currentCaller,
+            operationKey: identity.operationKey,
+            signal,
+            ...(identity.keyed ? { keyed: identity.keyed } : {}),
+            ...(identity.observeCommandEffect
+              ? { observeCommandEffect: identity.observeCommandEffect }
+              : {}),
+            ...(pluginHome ? { resolveCaller } : {}),
+            ...(identity.hold === false ? { hold: false as const } : {}),
+          },
+          pluginHome,
+        ),
         signal,
       );
       // What Opensteer wrote for its own agents never names a tool this connection lacks.
@@ -1155,16 +1277,36 @@ export class OpensteerMcpService {
       readonly resolveCaller?: () => Promise<AgentCaller>;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
+      readonly observeCommandEffect?: ObserveCommandEffect;
+      /** `false`: return `pending` at once rather than wait for the person's answer. */
+      readonly hold?: false;
     },
   ): Promise<Record<string, unknown> | string> {
-    if (!toolNamed(name) && name !== "discover") throw unknownTool();
-    const authenticate = () =>
-      identity.resolveCaller ? identity.resolveCaller() : this.options.callers.authenticate(bearer);
+    return this.#callTool(
+      identity.resolveCaller ?? (() => this.options.callers.authenticate(bearer)),
+      name,
+      value,
+      identity,
+    );
+  }
+
+  async #callTool(
+    authenticate: () => Promise<AgentCaller>,
+    name: string,
+    value: unknown,
+    identity: Parameters<OpensteerMcpService["callTool"]>[3],
+    pluginHome = false,
+  ): Promise<Record<string, unknown> | string> {
     let caller = identity.caller ?? (await authenticate());
     const found = toolNamed(name, caller);
-    if (!found) throw unknownTool();
+    if (!found) throw await this.#unknownToolFor(caller, name);
     const tool = found;
-    if (caller.kind === "connection") await this.assertToolOffered(caller, name);
+    const checkOffering = () => {
+      if (caller.kind !== "connection") return;
+      if (pluginHome && pluginHomeReadOffered(caller, tool.name)) return;
+      return this.assertToolOffered(caller, name);
+    };
+    await checkOffering();
     const input = parseToolInput(tool, caller, value);
     if (!this.options.handlers[tool.name])
       throw new OpensteerError({
@@ -1237,7 +1379,7 @@ export class OpensteerMcpService {
                   ...(grant.kind === "browser-profile" ? { profileId: grant.profileId } : {}),
                   next:
                     status === "unknown"
-                      ? unknownOperationNext(row.ending)
+                      ? unknownOperationNext(row.ending, storedUnknownWords(row))
                       : failedScriptNext(row.resultSummary, error),
                 },
                 error,
@@ -1292,7 +1434,7 @@ export class OpensteerMcpService {
                       ? "It failed. Check the current state."
                       : name === "computer_use" && row.effect === "read" && !row.ending
                         ? "Opensteer lost the result of this read, which could not send input to the device."
-                        : unknownOperationNext(row.ending),
+                        : unknownOperationNext(row.ending, storedUnknownWords(row)),
                 }),
           };
           if (tool.output === ComputerUseOutputSchema)
@@ -1312,7 +1454,7 @@ export class OpensteerMcpService {
     const check = async () => {
       identity.signal?.throwIfAborted();
       if (caller.kind === "connection") {
-        await this.assertToolOffered(caller, name);
+        await checkOffering();
         await this.#assertConnectionTaskKind(caller, name, input);
       }
       const access = "readsOnly" in tool && tool.readsOnly?.(input as never) ? "read" : tool.access;
@@ -1358,6 +1500,10 @@ export class OpensteerMcpService {
         input,
         operationKey: key,
         ...(identity.signal ? { signal: identity.signal } : {}),
+        ...(identity.observeCommandEffect
+          ? { observeCommandEffect: identity.observeCommandEffect }
+          : {}),
+        ...(identity.hold === false ? { hold: false as const } : {}),
       };
       // A registry key fixes both schemas and the handler. Parsing above supplies
       // the corresponding member of the input union to the exhaustive map.
@@ -1386,7 +1532,9 @@ export class OpensteerMcpService {
           ].join(", ")}`,
         );
       return (
-        caller.kind === "connection" && name.startsWith("opensteer_task_")
+        caller.kind === "connection" &&
+        caller.agentConnection?.principalKind !== "plugin" &&
+        name.startsWith("opensteer_task_")
           ? withoutRequestCounts(output.data)
           : output.data
       ) as Record<string, unknown> | string;
@@ -1408,7 +1556,7 @@ export class OpensteerMcpService {
    */
   async authorizeReplay(caller: AgentCaller, name: string, value: unknown): Promise<void> {
     const found = toolNamed(name, caller);
-    if (!found) throw unknownTool();
+    if (!found) throw await this.#unknownToolFor(caller, name);
     const tool = found;
     if (caller.kind === "connection") await this.assertToolOffered(caller, name);
     const input = parseToolInput(tool, caller, value);
@@ -1435,6 +1583,20 @@ export class OpensteerMcpService {
     if (!(await this.#toolsFor(caller)).some((spec) => spec.name === name))
       throw caller.kind === "connection" ? unknownTool() : unavailableTool(caller, name);
   }
+  async #unknownToolFor(caller: AgentCaller, name: string): Promise<OpensteerError> {
+    // Kept for 0.1.808: a tool it retired names what replaced it only when this caller is offered
+    // that replacement; otherwise it reads identically to a name that never existed.
+    const retired = retiredTool(name);
+    if (retired) {
+      const replacement = toolNamed(retired.now, caller);
+      if (
+        replacement &&
+        (await this.#toolsFor(caller)).some((spec) => spec.name === replacement.name)
+      )
+        return new OpensteerError({ code: "bad_request", message: retired.message });
+    }
+    return unknownTool();
+  }
   /**
    * The person's Devices a failure may name to this caller: of what its connection lineage is lent
    * now. Without the Home's database to read the rule, a selected grant learns of none.
@@ -1449,10 +1611,14 @@ export class OpensteerMcpService {
   }
 
   async #toolsFor(caller: AgentCaller) {
+    const grant =
+      callerLineage(caller)?.grant ?? (caller.kind === "connection" ? caller.grant : undefined);
+    const coveredPluginAccess = coveredServerAccess(grant);
     const offered = toolsFor({
       ...caller,
-      // The same grant-derived set and driver capabilities a Run's dispatch plan carries.
-      ...(callerLineage(caller) ? { grant: callerLineage(caller)!.grant } : {}),
+      // The same grant-derived set a lineage Run's dispatch plan carries.
+      ...(grant ? { grant } : {}),
+      ...(coveredPluginAccess ? { coveredPluginAccess } : {}),
       ...(caller.kind === "run" && caller.claims?.capabilities
         ? { capabilities: caller.claims.capabilities }
         : {}),
@@ -1655,9 +1821,9 @@ export class OpensteerMcpService {
   /** Whether a connection may still reach a stored operation's target, under its grant now. */
   async #reachable(
     caller: Extract<AgentCaller, { kind: "connection" }>,
-    row: { readonly target: { readonly grant: import("@opensteer/core").AgentGrantTarget } },
+    row: { readonly target: AgentOperationTarget },
   ): Promise<boolean> {
-    const grantTarget = row.target.grant;
+    const grantTarget = agentOperationGrantTarget(row.target);
     if (grantTarget.kind === "device") return true;
     const database = this.options.store.database;
     if (!database) return false;
@@ -1830,6 +1996,16 @@ const revalidationFrames: ReadonlySet<string> = new Set(["host.connections-chang
 function sessionAuthority(caller: AgentCaller): string {
   const lineage = callerLineage(caller);
   return lineage ? `${lineage.agentConnectionId}:${lineage.revision}:${caller.accessMode}` : "";
+}
+
+function coveredServerAccess(grant: AgentGrant | undefined) {
+  if (!grant) return;
+  const servers = coveredPluginServers(grant);
+  return servers.some(({ access }) => access === "read-write")
+    ? "read-write"
+    : servers.length
+      ? "read"
+      : undefined;
 }
 
 function responseEnded(response: ServerResponse): Promise<void> {

@@ -56,6 +56,9 @@ export async function engineDemand(databaseUrl: string): Promise<EngineDemand> {
   });
 }
 
+/** The Host registry, read beside each engine table check in the same round trip. */
+const registryPresent = "to_regclass('public.plugins') IS NOT NULL AS registry";
+
 const inventoryTables = {
   apps: "plugin_engine.plugin_engine_apps",
   accounts: "plugin_engine.plugin_engine_accounts",
@@ -69,11 +72,20 @@ export function engineInventoryEmpty(
 ): Promise<boolean> {
   const table = inventoryTables[kind];
   return readEngineState(databaseUrl, async (client) => {
-    const relation = await client.query<{ present: boolean }>(
-      "SELECT to_regclass($1) IS NOT NULL AS present",
+    const relation = await client.query<{ present: boolean; registry: boolean }>(
+      `SELECT to_regclass($1) IS NOT NULL AS present, ${registryPresent}`,
       [table],
     );
     if (relation.rows[0]?.present === false) return true;
+    if (kind === "apps" && owner === pluginOwnerId && relation.rows[0]?.registry) {
+      const { rows } = await client.query<{ empty: boolean }>(
+        `select not exists (select 1 from public.plugins plugin
+          join public.plugin_versions version
+            on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+          where version.sandbox is not null and not plugin.deleting) as empty`,
+      );
+      return rows[0]?.empty === true;
+    }
     const result = await client.query<{ empty: boolean }>(
       `SELECT NOT EXISTS (SELECT 1 FROM ${table} WHERE owner = $1) AS empty`,
       [owner],
@@ -95,35 +107,38 @@ export async function hasUnfinishedPluginWorkflows(
   return result.rows[0]?.unfinished !== false;
 }
 
-/** The database, rather than a cache commit, decides which skill version a Run may pin. */
+/**
+ * The database, rather than a cache commit, decides which skill version a Run may pin. The
+ * registry projects the Home's own engine owner; another owner, and an embedded engine without a
+ * Host schema, read the engine's catalogue.
+ */
 export async function engineActiveVersions(
   databaseUrl: string,
+  owner: string,
 ): Promise<ReadonlyMap<string, string>> {
   return readEngineState(databaseUrl, async (client) => {
-    if (!(await client.query<{ present: boolean }>(present)).rows[0]?.present) return new Map();
-    const rows = await client.query<{ id: string; active_deployment: string | null }>(
-      "SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps WHERE active_deployment IS NOT NULL",
-    );
+    const schema = (
+      await client.query<{ present: boolean; registry: boolean }>(`${present}, ${registryPresent}`)
+    ).rows[0];
+    if (!schema?.present) return new Map();
+    const rows =
+      schema.registry && owner === pluginOwnerId
+        ? await client.query<{ id: string; active_deployment: string | null }>(
+            `select plugin.id, version.sandbox->>'deploymentId' as active_deployment
+             from public.plugins plugin
+             join public.plugin_versions version
+               on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+             where version.sandbox is not null and not plugin.deleting`,
+          )
+        : await client.query<{ id: string; active_deployment: string | null }>(
+            `SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps
+             WHERE owner = $1 AND active_deployment IS NOT NULL`,
+            [owner],
+          );
     return new Map(
       rows.rows.flatMap((row) => (row.active_deployment ? [[row.id, row.active_deployment]] : [])),
     );
   });
-}
-
-/** A completed install's saved result for this key, or null; read before any source is gathered. */
-export async function engineInstallReceipt(database: Kysely<DatabaseSchema>, key: string) {
-  const present = await sql<{
-    present: boolean;
-  }>`select to_regclass('plugin_engine.opensteer_resource_creations') is not null as present`.execute(
-    database,
-  );
-  if (!present.rows[0]?.present) return null;
-  const { rows } = await sql<{
-    result: unknown;
-  }>`select result from plugin_engine.opensteer_resource_creations where owner = ${pluginOwnerId} and key = ${key} and kind = 'plugin'`.execute(
-    database,
-  );
-  return rows[0]?.result ?? null;
 }
 
 export const engineOAuthAttempt = (sql: SqlClient.SqlClient, connection: string) =>
@@ -131,6 +146,10 @@ export const engineOAuthAttempt = (sql: SqlClient.SqlClient, connection: string)
     id: string;
     encrypted: Uint8Array;
   }>`select attempt.id, attempt.encrypted from plugin_engine_oauth_attempts attempt join plugin_engine_account_connections connection on connection.oauth_attempt = attempt.id where connection.id = ${connection}`;
+
+/** Every address (`tools.<address>`) the owner's apps hold. */
+export const engineAppAddresses = (sql: SqlClient.SqlClient, owner: string) =>
+  sql<{ slug: string }>`select slug from plugin_engine_apps where owner = ${owner}`;
 
 export const lockEngineApp = (sql: SqlClient.SqlClient, app: string) =>
   sql`select id from plugin_engine_apps where id = ${app} for no key update`;
@@ -294,10 +313,42 @@ export const migrateEngineProduct = (sql: SqlClient.SqlClient) =>
       ),
     );
 
+export const unknownEnginePageDeclarations = (
+  sql: SqlClient.SqlClient,
+  plugin?: string,
+  deployment?: string,
+) =>
+  Effect.gen(function* () {
+    const [schema] = yield* sql<{ present: boolean }>`
+      select to_regclass('public.plugin_versions') is not null as present`;
+    if (!schema?.present) return [];
+    return yield* sql<{ id: string; deployment: string }>`
+      select version.plugin_id as id, version.sandbox->>'deploymentId' as deployment
+      from public.plugin_versions version
+      join public.plugins plugin
+        on (plugin.id, plugin.active_version) = (version.plugin_id, version.version)
+      where version.sandbox->'hasPage' = 'null'::jsonb
+        and (${plugin ?? null}::text is null or version.plugin_id = ${plugin ?? null})
+        and (${deployment ?? null}::text is null or version.sandbox->>'deploymentId' = ${deployment ?? null})`;
+  });
+
+export const recordEnginePageDeclaration = (
+  sql: SqlClient.SqlClient,
+  plugin: string,
+  deployment: string,
+  hasPage: boolean,
+) => sql`
+  update public.plugin_versions version
+    set sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${hasPage}::boolean)),
+      page_source = (case when ${hasPage}::boolean then 'sandbox' else null end)
+  where version.plugin_id = ${plugin} and version.sandbox is not null
+    and version.sandbox->>'deploymentId' = ${deployment}
+    and version.sandbox->'hasPage' = 'null'::jsonb`;
+
 const engineStorageColumns = {
   plugin_engine_apps: ["id", "active_deployment"],
   plugin_engine_accounts: ["id"],
-  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at", "approval_mode"],
+  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at"],
   plugin_engine_scheduled_runs: [
     "id",
     "schedule_id",
@@ -350,3 +401,16 @@ export function qualifyEngineStorage(sql: SqlClient.SqlClient) {
     { discard: true },
   );
 }
+
+/**
+ * The engine deployment a running build belongs to, for stamping its Home calls. The active one
+ * when two deployments share a build; the Host decides whether it may still call.
+ */
+export const engineDeploymentOfBuild = (sql: SqlClient.SqlClient, app: string, build: string) =>
+  sql<{ deployment: string }>`
+    select deployment.id as deployment
+    from plugin_engine_deployments deployment
+    join plugin_engine_apps app on app.code = deployment.code
+    where app.id = ${app} and deployment.build = ${build}
+    order by (deployment.id = app.active_deployment) desc
+    limit 1`.pipe(Effect.map(([row]) => row?.deployment));

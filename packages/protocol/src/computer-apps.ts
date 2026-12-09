@@ -15,6 +15,7 @@ import {
   ComputerViewNativeResultSchema,
 } from "./computer-view.js";
 import {
+  AppIdSchema,
   DeviceIdSchema,
   DeviceDriverGenerationSchema,
   PhoneDisplayDefinitionIdSchema,
@@ -462,7 +463,7 @@ export const HostIntegrationsMcpOpenSchema = z.strictObject({
   packageSource: z.strictObject({ token: z.string().max(4096) }).optional(),
   ...integrationsFrameBase,
   launch: LocalMcpLaunchSchema,
-  serverId: IntegrationServerIdSchema,
+  serverId: z.union([AppIdSchema, IntegrationServerIdSchema]),
   sessionId: McpSessionIdSchema,
   type: z.literal("host.integrations.mcp.open"),
 });
@@ -603,6 +604,12 @@ export type McpSessionCloseCode = z.infer<typeof McpSessionCloseCodeSchema>;
 
 export const RunnerIntegrationsMcpClosedSchema = z.strictObject({
   ...integrationsFrameBase,
+  /**
+   * Whether the session's program is known to have ended. Kept for 0.1.808: optional, because a
+   * 0.1.808 Runner or Agent Phone never sends it, and the Home reads it as unconfirmed when absent.
+   * A Runner sends it only to a Home whose challenge advertises `mcpClosedConfirmed`.
+   */
+  confirmed: z.boolean().optional(),
   error: z
     .strictObject({ code: McpSessionCloseCodeSchema, message: z.string().min(1).max(4_096) })
     .nullable(),

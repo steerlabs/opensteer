@@ -7,6 +7,7 @@ import {
   OpensteerError,
   ToolBlockedError,
   agentOperationEndingSentence,
+  agentOperationEndingWords,
   agentSessionIdleMs,
   createId,
   ThreadIdSchema,
@@ -205,12 +206,13 @@ async function setUp(
     updateGroup: unexpectedTabOperation,
     deleteGroup: unexpectedTabOperation,
     closeGroup: unexpectedTabOperation,
+    executeCommand: unexpectedTabOperation,
     get: unexpectedTabOperation,
     bootstrap: unexpectedTabOperation,
     requireOpenPage: unexpectedTabOperation,
     authorizeShow: unexpectedTabOperation,
     authorizeBind: unexpectedTabOperation,
-    appsChanged: unexpectedTabOperation,
+    pluginsChanged: unexpectedTabOperation,
   };
   const home = { runnerId: createId("runner"), name: "Mac" };
   const url = await serveMcp(storeFixture, {
@@ -3950,6 +3952,100 @@ describeStore("an external agent's direct work through sessions", (it) => {
       .where("operationKey", "=", input.operationKey)
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ state: "unknown", outcome: "unknown" });
+  });
+
+  it("says in the executor's own words what was lost, the same on every replay, and keeps an ending's sentence as it was", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "session-worded-unknown");
+    const contactLost = agentOperationEndingWords["contact-lost"].next;
+    const words =
+      "No answer came back from call 2 of 2 (tools.notes.write), so it may have taken effect.";
+    const operation = (operationKey: string, error: Error) =>
+      ({
+        ownerUserId: s.f.userId,
+        agentConnectionId: s.agent.id,
+        operationKey,
+        tool: "tab_open",
+        input: { target: page(profile) },
+        target: {
+          grant: { kind: "browser-profile", profileId: profile },
+          name: "Work",
+          device: null,
+        },
+        effect: "write",
+        calls: "Open a tab in Work",
+        execute: vi.fn(async () => {
+          throw error;
+        }),
+      }) as const;
+    const stored = (operationKey: string) =>
+      storeFixture.database
+        .selectFrom("agentOperations")
+        .select(["state", "ending", "resultSummary"])
+        .where("connectionId", "=", s.agent.id)
+        .where("operationKey", "=", operationKey)
+        .executeTakeFirstOrThrow();
+    const cases = [
+      {
+        key: "worded",
+        error: new OperationOutcomeUnknown(words),
+        next: `${words} ${contactLost}`,
+        row: { state: "unknown", ending: null, resultSummary: { unknown: words } },
+      },
+      {
+        // Bounded on the row, and the first answer says exactly what the row keeps.
+        key: "long",
+        error: new OperationOutcomeUnknown("x".repeat(2_000)),
+        next: `${"x".repeat(500)} ${contactLost}`,
+        row: { state: "unknown", ending: null, resultSummary: { unknown: "x".repeat(500) } },
+      },
+      {
+        // A cause the Home knows keeps its own sentence, and no words are stored.
+        key: "ending",
+        error: new OperationOutcomeUnknown(agentOperationEndingSentence("tab-closed")),
+        next: agentOperationEndingSentence("tab-closed"),
+        row: { state: "unknown", ending: "tab-closed", resultSummary: null },
+      },
+      {
+        key: "wordless",
+        error: new OperationOutcomeUnknown(),
+        next: agentOperationEndingSentence("contact-lost"),
+        row: { state: "unknown", ending: null, resultSummary: null },
+      },
+    ] as const;
+    for (const entry of cases) {
+      const work = operation(entry.key, entry.error);
+      const first = await s.sessions.run(work);
+      expect(first, entry.key).toEqual({
+        status: "unknown",
+        taskId: expect.any(String),
+        operationId: expect.any(String),
+        next: entry.next,
+      });
+      expect(await stored(entry.key), entry.key).toEqual(entry.row);
+      // The same key reads the same answer and runs nothing.
+      expect(await s.sessions.run(work), entry.key).toEqual(first);
+      expect(work.execute, entry.key).toHaveBeenCalledOnce();
+    }
+
+    // Through the tool: the first answer, the replay by key and the replay by operation ID.
+    s.runBrowserScript.mockRejectedValueOnce(new OperationOutcomeUnknown(words));
+    const input = { ...script, operationKey: "worded-tool" };
+    const receipt = await s.ok("browser_use", input);
+    // (browser_use's first answer also names its profile; its replays never did.)
+    const answer = {
+      status: "unknown",
+      operationId: receipt.operationId,
+      taskId: receipt.taskId,
+      next: `${words} ${contactLost}`,
+    };
+    expect(receipt).toMatchObject(answer);
+    expect(await s.ok("browser_use", input)).toEqual(answer);
+    expect(await s.ok("browser_use", { ...input, operationId: receipt.operationId })).toEqual(
+      answer,
+    );
+    expect(s.runBrowserScript).toHaveBeenCalledOnce();
   });
 
   it("keeps a completed effect when its activity summary cannot be built", async ({

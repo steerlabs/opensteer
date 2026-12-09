@@ -63,13 +63,13 @@ import { assertThreadCaller } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { HostApiCommand, PersonShowMessage } from "@opensteer/protocol";
 import type { CommandAuthority } from "../../commands/dispatch.js";
+import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
   answeredQuestionPreviewBytes,
   agentDelegationMaxDepth,
   causalChainMaxDelegations,
   causalChainMaxAutonomousRuns,
-  catalogDefaultCandidate,
   catalogDefaultModelSelection,
   isPlaceContentPart,
   personQuestionRecord,
@@ -99,7 +99,6 @@ import {
   type Message,
   type ThreadId,
   type Thread,
-  excludedBackgroundAccounts,
 } from "@opensteer/core";
 import type {
   BrowserUsageCredit,
@@ -119,6 +118,7 @@ import type { ComputerUseService } from "../../computer-use/computer-use-service
 
 import type { MachineFullDiskAccessService } from "../../shell/machine-full-disk-access-service.js";
 import { delegationPlacement } from "../../agents/delegation-placement.js";
+import { automaticTaskDefault } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
 
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
@@ -159,6 +159,16 @@ const unknownEnvironment = "Selected execution environment does not exist";
 const chooseExecutionNext = "See the current choices with opensteer_ai_account_list.";
 const computerUnavailable = () =>
   new OpensteerError({ code: "not_found", message: "That computer is not available" });
+
+function taskDetail(caller: AgentCaller, thread: Thread) {
+  const { folder, icon, color, listed, ...task } = thread;
+  const plugin = caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
+  return {
+    ...task,
+    ...(plugin ? { folder, icon, color, listed } : {}),
+    link: formatReferenceLink(thread.id, thread.title),
+  };
+}
 
 export class ProductToolHandlers {
   /** Home commands through the one door (rule 2, A3), set by the handler table that has it. */
@@ -611,6 +621,9 @@ export class ProductToolHandlers {
         throw forbidden("Parent task is unavailable");
     }
     const connectionAuthority = connectionAuthorityForLineage(caller);
+    const plugin =
+      caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
+    const folder = input.folder ? normalizeThreadFolder(input.folder) : undefined;
     const page = await this.#store.agentThreadPageForOwner({
       ...(parentThreadId ? { parentThreadId } : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
@@ -619,13 +632,15 @@ export class ProductToolHandlers {
       maxItems: input.limit,
       ownerId: claims.requestedBy,
       ...(input.query ? { query: input.query } : {}),
+      ...(folder ? { folder } : {}),
+      ...(plugin && !parentThreadId ? { listedOnly: true } : {}),
       ...(input.changedSince ? { changedSince: new Date(input.changedSince) } : {}),
       ...(input.done === undefined ? {} : { done: input.done }),
       ...(input.hasPendingRequests === undefined
         ? {}
         : { hasPendingRequests: input.hasPendingRequests }),
       ...(connectionAuthority ? { connectionAuthority } : {}),
-      ...(caller.kind === "connection" ? { omitPendingRequests: true } : {}),
+      ...(caller.kind === "connection" && !plugin ? { omitPendingRequests: true } : {}),
       scope,
       ...(caller.kind === "connection" ? { nativeOnly: true } : {}),
       reader: callerReader(caller),
@@ -644,6 +659,15 @@ export class ProductToolHandlers {
         environmentConnected: this.#isEnvironmentConnected(summary.environmentId),
         environmentId: summary.environmentId,
         id: summary.id,
+        ...(plugin
+          ? {
+              accessMode: summary.accessMode,
+              color: summary.color,
+              createdAt: summary.createdAt,
+              folder: summary.folder ?? undefined,
+              icon: summary.icon ?? undefined,
+            }
+          : {}),
         work: work?.get(summary.id) ?? idleTaskWork,
         link: formatReferenceLink(summary.id, summary.title ?? "Task"),
         parentThreadId: summary.parentThreadId,
@@ -724,12 +748,11 @@ export class ProductToolHandlers {
     const work = await this.#readTaskWork(caller, [thread.id]);
     const context = {
       thread: {
-        ...thread,
+        ...taskDetail(caller, thread),
         work: work.get(thread.id) ?? idleTaskWork,
         ...(connectionAuthority && recent.pendingRequestCount !== undefined
           ? { pendingRequests: recent.pendingRequestCount }
           : {}),
-        link: formatReferenceLink(thread.id, thread.title),
       },
       recentRuns: recent.runs.map(({ modelSelection, ...run }) => ({
         ...run,
@@ -810,10 +833,7 @@ export class ProductToolHandlers {
     if (!thread) throw missing();
     const { node: subagent, ...activity } = await this.#activity(caller, thread.id, input, node.id);
     return {
-      thread: {
-        ...thread,
-        link: formatReferenceLink(thread.id, thread.title),
-      },
+      thread: taskDetail(caller, thread),
       subagent,
       recentRuns: [],
       recentPlaces: [],
@@ -955,13 +975,17 @@ export class ProductToolHandlers {
             .limit(1)
             .executeTakeFirst()
         )?.id;
-      if (runId)
-        await this.#threads.interrupt(caller, {
+      if (runId) {
+        const command = {
           type: "run.interrupt",
           threadId,
           runId,
           idempotencyKey: interruptKey,
-        });
+        } as const;
+        await this.#through(caller, command, (door) =>
+          this.#threads.interrupt(caller, command, door),
+        );
+      }
       return { interruptedRunId: runId ?? null, link };
     }
 
@@ -1218,6 +1242,56 @@ export class ProductToolHandlers {
     return taskItem(read.assignment, read.result);
   }
 
+  /**
+   * An agent's answer to a Request it may answer (an engine's question its own Run asked), as
+   * the door admitted it: admitted again where the answer is recorded (A3). A Request only the
+   * person answers is refused here; the door already asked the person about those.
+   */
+  async answerRequest(
+    caller: AgentCaller,
+    command: Command<"request.respond">,
+    door: CommandAuthority,
+  ): Promise<{ readonly type: "request.respond" }> {
+    if (caller.kind === "connection") requireRun(caller);
+    const { request } = await readAgentRequest(
+      this.#store.database,
+      threadCallerAuthority(caller),
+      command.requestId,
+    );
+    if (!requestIsAgentAnswerable(request))
+      throw forbidden("This Request needs the person to answer");
+    if (!this.#requestResponseVault) throw conflict("Request answers are unavailable on this Host");
+    if (!request.originatingRunId) throw conflict("This Request has no waiting Run");
+    const parsedResponder = AgentRequestResponderSchema.parse({
+      authority: threadCallerAuthority(caller),
+      expectedRevision: command.expectedRevision,
+    });
+    const agentResponder = {
+      ...parsedResponder,
+      authority: {
+        ...parsedResponder.authority,
+        ...(door.identity.admit && callerLineage(caller) ? { admit: door.identity.admit } : {}),
+      },
+    };
+    const sealedResponse = await sealRequestResponse(this.#requestResponseVault, command.response, {
+      requestId: request.id,
+      runId: request.originatingRunId,
+      threadId: request.originatingThreadId,
+    });
+    await this.#commands.sendControl({
+      type: "request.respond",
+      requestId: request.id,
+      expectedRevision: agentResponder.expectedRevision,
+      response: command.response,
+      sealedResponse,
+      requestedBy: caller.userId,
+      runId: request.originatingRunId,
+      threadId: request.originatingThreadId,
+      idempotencyKey: command.idempotencyKey,
+      agentResponder,
+    });
+    return { type: "request.respond" };
+  }
   async opensteer_request_answer({
     caller,
     input,
@@ -1236,68 +1310,20 @@ export class ProductToolHandlers {
   }) {
     if (input.action === "respond") {
       if (caller.kind === "connection") requireRun(caller);
-      const { request } = await readAgentRequest(
-        this.#store.database,
-        threadCallerAuthority(caller),
-        input.requestId!,
-      );
-      if (!requestIsAgentAnswerable(request))
-        throw forbidden("This Request needs the person to answer");
-      if (!this.#requestResponseVault)
-        throw conflict("Request answers are unavailable on this Host");
-      if (!request.originatingRunId) throw conflict("This Request has no waiting Run");
-      const parsedResponder = AgentRequestResponderSchema.parse({
-        authority: threadCallerAuthority(caller),
-        expectedRevision: input.expectedRevision,
-      });
-      const response = input.response!;
-      const vault = this.#requestResponseVault;
-      const originatingRunId = request.originatingRunId;
-      const respondKey = idempotencyKey(
-        caller,
-        operationId(caller, operationKey, "opensteer_request_answer"),
-        "respond",
-      );
-      await this.#through(
-        caller,
-        {
-          type: "request.respond",
-          requestId: request.id,
-          response,
-          ...(input.expectedRevision ? { expectedRevision: input.expectedRevision } : {}),
-          idempotencyKey: respondKey,
-        },
-        async (door) => {
-          // The answer is admitted again where it is recorded (A3).
-          const agentResponder = {
-            ...parsedResponder,
-            authority: {
-              ...parsedResponder.authority,
-              ...(door.identity.admit && callerLineage(caller)
-                ? { admit: door.identity.admit }
-                : {}),
-            },
-          };
-          const sealedResponse = await sealRequestResponse(vault, response, {
-            requestId: request.id,
-            runId: originatingRunId,
-            threadId: request.originatingThreadId,
-          });
-          return this.#commands.sendControl({
-            type: "request.respond",
-            requestId: request.id,
-            expectedRevision: agentResponder.expectedRevision,
-            response,
-            sealedResponse,
-            requestedBy: caller.userId,
-            runId: originatingRunId,
-            threadId: request.originatingThreadId,
-            idempotencyKey: respondKey,
-            agentResponder,
-          });
-        },
-      );
-      return { request: agentRequest((await this.#store.requests.get(request.id))!, "full") };
+      const respond = {
+        type: "request.respond" as const,
+        requestId: input.requestId!,
+        response: input.response!,
+        ...(input.expectedRevision ? { expectedRevision: input.expectedRevision } : {}),
+        idempotencyKey: idempotencyKey(
+          caller,
+          operationId(caller, operationKey, "opensteer_request_answer"),
+          "respond",
+        ),
+      };
+      await this.#through(caller, respond, (door) => this.answerRequest(caller, respond, door));
+      const request = await this.#store.requests.get(respond.requestId);
+      return { request: agentRequest(request!, "full") };
     }
     if (input.action === "read") {
       const { request, revision } = await readAgentRequest(
@@ -1340,7 +1366,32 @@ export class ProductToolHandlers {
     const reached: Request[] = [];
     for (const request of page.requests)
       if (await this.#reaches(caller, request)) reached.push(request);
-    const projected = reached.map((request) => agentRequest(request, "list"));
+    const sessionIds = reached.flatMap((request) =>
+      request.originatingAgentSessionId ? [request.originatingAgentSessionId] : [],
+    );
+    const pluginConnectionId =
+      caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin"
+        ? caller.connectionId
+        : undefined;
+    const ownSessions = new Set(
+      pluginConnectionId && sessionIds.length
+        ? (
+            await this.#store.database
+              .selectFrom("agentSessions")
+              .select("id")
+              .where("userId", "=", caller.userId)
+              .where("connectionId", "=", pluginConnectionId)
+              .where("id", "in", sessionIds)
+              .execute()
+          ).map(({ id }) => id)
+        : [],
+    );
+    const projected = reached.map((request) => ({
+      ...agentRequest(request, "list"),
+      ...(request.originatingAgentSessionId && ownSessions.has(request.originatingAgentSessionId)
+        ? { connectionId: pluginConnectionId, originatingThreadId: null }
+        : {}),
+    }));
     return {
       requests: projected,
       window: {
@@ -2071,7 +2122,9 @@ export class ProductToolHandlers {
     const preferences = await this.#store.getExecutionPreferences(caller.userId);
     const preferred = preferences.history.find((entry) => entry.environmentId === environmentId);
     const named = existing?.harnessInstanceId ?? input.aiAccountId ?? preferred?.harnessInstanceId;
-    const automatic = named ? null : await this.#automaticDefault(caller.userId, environmentId);
+    const automatic = named
+      ? null
+      : await automaticTaskDefault(this.#store, caller.userId, environmentId);
     const harnessInstanceId = named ?? automatic?.harnessInstanceId;
     if (!harnessInstanceId)
       throw badRequest(
@@ -2096,34 +2149,6 @@ export class ProductToolHandlers {
       harnessRevision: undefined,
       modelSelection,
     };
-  }
-  async #automaticDefault(userId: UserId, environmentId: EnvironmentId) {
-    const [{ settings }, harnesses, catalogs] = await Promise.all([
-      this.#store.getAgentHomeSettings(userId),
-      this.#store.listHarnessInstances({ environmentIds: [environmentId] }),
-      this.#store.listHarnessCatalogs([environmentId]),
-    ]);
-    const chosen = catalogDefaultCandidate({
-      accounts: harnesses.map((harness) => ({
-        harnessInstanceId: harness.id,
-        isDefault: harness.isDefault,
-        sourceId: harness.sourceId,
-        enabled: harness.enabled,
-        removed: harness.removedAt !== null,
-        // A new task waits for its computer like any other.
-        available: true,
-        catalog:
-          catalogs.find((record) => record.harnessInstanceId === harness.id)?.catalog ?? null,
-      })),
-      excludedAccounts: excludedBackgroundAccounts(settings),
-      canRun: () => ({ ok: true }),
-    });
-    return chosen
-      ? {
-          harnessInstanceId: chosen.account.harnessInstanceId,
-          modelSelection: chosen.modelSelection,
-        }
-      : null;
   }
   async opensteer_task_configure({
     caller,

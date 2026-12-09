@@ -1,4 +1,8 @@
-import { DesktopUpdateChannelSchema, DesktopUpdateStateSchema } from "@opensteer/protocol/desktop";
+import {
+  DesktopUpdateChannelSchema,
+  DesktopUpdateModeSchema,
+  DesktopUpdateStateSchema,
+} from "@opensteer/protocol/desktop";
 import { z } from "zod";
 import { desktopBridgeChannels } from "../desktop-bridge-channels.js";
 import {
@@ -34,19 +38,12 @@ export function updatesHandlers(
       },
     ],
     [
-      desktopBridgeChannels.downloadUpdate,
-      (event, envelope) => {
+      desktopBridgeChannels.runUpdate,
+      async (event, envelope) => {
         assertAuthorizedRenderer(context, event, envelope);
-        z.undefined().parse(envelope.input);
-        return updates.download();
-      },
-    ],
-    [
-      desktopBridgeChannels.restartToUpdate,
-      (event, envelope) => {
-        assertAuthorizedRenderer(context, event, envelope);
-        z.undefined().parse(envelope.input);
-        return updates.restart();
+        return DesktopUpdateStateSchema.parse(
+          await updates.update(DesktopUpdateModeSchema.parse(envelope.input)),
+        );
       },
     ],
   ];

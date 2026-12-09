@@ -12,6 +12,7 @@ export * from "./events.js";
 export * from "./execution-preferences.js";
 export * from "./harness-catalog.js";
 export * from "./ids.js";
+export * from "./plugin-id.js";
 export * from "./identity.js";
 export * from "./live.js";
 export * from "./model-registry.js";
@@ -39,10 +40,10 @@ export * from "./agent-sessions.js";
 export * from "./agent-operation-endings.js";
 
 export * from "./background-models.js";
-export * from "./ui-theme.js";
 
 export * from "./model-selection.js";
 export * from "./model-candidates.js";
+export * from "./task-selection.js";
 export * from "./personal.js";
 
 export * from "./idle-compaction.js";

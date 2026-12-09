@@ -2,6 +2,7 @@
  * Declared acquisition order, including UPDATE, DELETE and conflict UPDATE.
  * Reusing a held row does not acquire a new lock; new rows in a transaction are private.
  * Acquire multiple existing rows in one ORDER BY primary-key query or ascending IDs.
+ * Within agent_connections, acquire non-plugin rows before plugin rows, each in ID order.
  * Use NO KEY UPDATE for exclusive state fences, SHARE for live-parent checks.
  * FOR UPDATE needs an adjacent deletion/referenced-key reason (source guard enforced).
  * The integration pg-client checker observes actual row identities and this rank list.
@@ -133,8 +134,8 @@ export const databaseLockOrder = [
   "advisory:browser-site-grants",
   "advisory:integration-catalog-definition",
   // Plugin updates reconcile their MCP installation while holding the package row.
-  "plugins",
-  "plugin_versions",
+  "legacy:plugins",
+  "legacy:plugin_versions",
   "advisory:integration-installation",
   // Enrollment and Runner ownership precede integration and execution authority.
   "runner_enrollments",
@@ -201,13 +202,27 @@ export const databaseLockOrder = [
   "attachments",
   "apps",
   "app_versions",
+  // Historical and current catalogue tables share the same place in the order.
+  "plugin_registry_plugins",
+  "plugin_registry_versions",
+  "plugins",
+  "plugin_versions",
+  "ui_builds",
+  // An update is recorded and started under its platform's builds.
+  "ui_updates",
   "app_servers",
+  "plugin_servers",
+  "plugin_server_secrets",
+  "plugin_schedule_authority",
+  "plugin_workflow_authority",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
+  "plugin_access",
   "app_kv",
-  "ui_surfaces",
-  "app_hosted_deployments",
-  "app_hosted_cleanup_queue",
+  "plugin_kv",
+  "plugin_hosted_deployments",
+  "plugin_hosted_cleanup_queue",
+  "plugin_hosted_sources",
   "bridge_deliveries",
   "bridge_link_codes",
   // Computer approvals and integration Grants precede Request settlement.
@@ -236,6 +251,8 @@ export const databaseLockOrder = [
   "integration_request_details",
   // Tool/skill projections follow complete authority and Request settlement.
   "integration_tools",
+  "plugin_server_tools",
+  "plugin_server_tool_definitions",
   "integration_tool_definitions",
   "integration_skills",
   // Erasure acknowledgements follow profile archival, history cleanup and grant revocation.
@@ -286,8 +303,14 @@ export const databaseLockOrder = [
   "runner_event_receipts",
   "personal_attention",
   "client_changes",
+  "plugin_server_attempts",
+  // Queue cleanup after fencing the placement and confirming its last Runner attempt.
+  "runner_plugin_data_removals",
   // The deferred integration trigger writes generations at COMMIT, after Personal projections.
   "integration_authority_generations",
+  "plugin_registry_ids",
+  "plugin_registry_version_ids",
+  "plugin_server_components",
   // Account-service tables are separate physical resources from identically named Host tables.
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",
@@ -340,6 +363,7 @@ export const databaseLockOrder = [
   "published_app_account_revocations",
   "published_apps",
   "published_app_deploys",
+  "published_app_operation_fences",
   "published_app_access",
 ] as const;
 

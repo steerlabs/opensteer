@@ -8,7 +8,7 @@ import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-const appPrefix = `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
+const appPrefix = `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
 let browser: Browser | undefined;
 let browserServer: BrowserServer | undefined;
 let page: Page;
@@ -32,12 +32,12 @@ it("runs a server-style app with relative JSON POST, assets, incremental SSE and
       import {createRoot} from 'react-dom/client';
       import {AppCard} from './src/components/apps/app-card.tsx';
       import {TranscriptHostClientContext} from './src/components/attachments/message-attachments.tsx';
-      const snapshot = {connection:'connected',session:'authenticated',appVersions:{},tabs:{rows:new Map()}};
-      const client = {subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewApp:async()=>({title:'Chart',url:location.origin+'${appPrefix}'})};
+      const snapshot = {connection:'connected',session:'authenticated',pluginViewVersions:{},tabs:{rows:new Map()}};
+      const client = {subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewPluginPage:async()=>({title:'Chart',url:location.origin+'${appPrefix}'})};
       localStorage.setItem('session','secret');window.appHeights=[];window.appReady=false;
       addEventListener('message',e=>{if(e.data.type==='isolation-result')window.appResult=e.data.result;if(e.data.type==='opensteer-app:size')window.appHeights.push(e.data.height);if(e.data.type==='opensteer-app:ready')window.appReady=true});
       document.addEventListener('load',e=>{if(e.target.tagName==='IFRAME')window.appReadyAtLoad=window.appReady},true);
-      createRoot(document.getElementById('root')).render(React.createElement(TranscriptHostClientContext,{value:client},React.createElement(AppCard,{entry:{appId:'app_test',title:'Chart'}})));
+      createRoot(document.getElementById('root')).render(React.createElement(TranscriptHostClientContext,{value:client},React.createElement(AppCard,{entry:{kind:'plugin',pluginId:'app_test',title:'Chart'}})));
     `,
       resolveDir: process.cwd() + "/apps/web",
       loader: "tsx",
@@ -236,10 +236,10 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
       import {WorkspaceProvider} from './src/components/workspace/workspace-context.tsx';
       import {TranscriptHostClientContext} from './src/components/attachments/message-attachments.tsx';
       import {ToastProvider} from './src/components/toast.tsx';
-      const snapshot = {connection:'connected',session:'authenticated',appVersions:{},tabs:{rows:new Map()}};
-      const client = {subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewApp:async()=>({title:'Leads',url:location.origin+'${appPrefix}'})};
+      const snapshot = {connection:'connected',session:'authenticated',pluginViewVersions:{},tabs:{rows:new Map()}};
+      const client = {subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewPluginPage:async()=>({title:'Leads',url:location.origin+'${appPrefix}'})};
       window.opened=[];
-      const card=React.createElement(TranscriptHostClientContext,{value:client},React.createElement(AppCard,{entry:{appId:'app_test',title:'Leads'}}));
+      const card=React.createElement(TranscriptHostClientContext,{value:client},React.createElement(AppCard,{entry:{kind:'plugin',pluginId:'app_test',title:'Leads'}}));
       createRoot(document.getElementById('root')).render(React.createElement(MemoryRouter,null,React.createElement(ToastProvider,null,
         React.createElement(WorkspaceProvider,{attention:0,nav:{},openDrawer(){},openWebLink:a=>window.opened.push(a)},card))));
     `,

@@ -1,5 +1,6 @@
 import { DeploymentAccessRefusal } from "../../connections/deployment-access-service.js";
 import {
+  type DeploymentAccessSnapshot,
   DeploymentAccessSnapshotSchema,
   DesktopAccessRefusedSchema,
   DesktopAddDirectRouteInputSchema,
@@ -9,6 +10,7 @@ import {
   DesktopCreatePersonalDeploymentInputSchema,
   DesktopSelectDeploymentInputSchema,
 } from "@opensteer/protocol/desktop";
+import type { DesktopUiAuthority } from "../../app/app-protocol.js";
 import {
   assertAuthorizedRenderer,
   type DesktopBridgeContext,
@@ -20,9 +22,42 @@ export function handleGetDeploymentAccessSnapshot(
   context: DesktopBridgeContext,
 ): DesktopBridgeHandler {
   return (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
     trackRenderer(context.accessSenders, event.sender);
-    return DeploymentAccessSnapshotSchema.parse(context.options.access.snapshot());
+    return accessSnapshotFor(
+      caller,
+      DeploymentAccessSnapshotSchema.parse(context.options.access.snapshot()),
+    );
+  };
+}
+
+/**
+ * What a window UI sees of this app's places. Opensteer's own UI sees them all;
+ * a Home's own UI sees only that Home, and nothing of the account, other Homes,
+ * or setting this computer up.
+ */
+export function accessSnapshotFor(
+  caller: DesktopUiAuthority,
+  snapshot: DeploymentAccessSnapshot,
+): DeploymentAccessSnapshot {
+  if (caller.kind === "stock") return snapshot;
+  const home = caller.deploymentId;
+  const selected = snapshot.selectedDeploymentId === home ? home : null;
+  return {
+    account: { available: snapshot.account.available, status: snapshot.account.status },
+    deployments: snapshot.deployments.filter(({ id }) => id === home),
+    directoryFailure: null,
+    personalSetup: null,
+    personalAccountLink: {
+      account: null,
+      deploymentId: null,
+      displayName: null,
+      status: "unavailable",
+      unlinkStep: null,
+    },
+    revision: snapshot.revision,
+    selectedDeploymentId: selected,
+    unavailable: [],
   };
 }
 

@@ -209,7 +209,7 @@ export class SessionPersonTools {
   }
 
   async question(call: ToolCall<"ask_person"> & { readonly caller: ConnectionCaller }) {
-    const { caller, input, operationKey } = call;
+    const { caller, input, operationKey, hold } = call;
     const question = input.questions[0];
     if (input.questions.length !== 1 || !question || question.multiSelect)
       throw refused("bad_request", "Ask one question with a single answer.");
@@ -234,6 +234,7 @@ export class SessionPersonTools {
         agentConnectionId: caller.connectionId,
         taskId: input.taskId,
         operationKey,
+        ...(hold === false ? { hold } : {}),
         tool: "ask_person",
         input: argumentsForOperation,
         target: null,

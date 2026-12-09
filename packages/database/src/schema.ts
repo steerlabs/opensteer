@@ -150,6 +150,14 @@ export type NullableTimestamp = ColumnType<
 >;
 export type JsonColumn<T> = ColumnType<T, T, T>;
 
+/**
+ * Why the Home started an interface update: a new interface epoch, a Host API minimum past the
+ * active build, or phones on a runtime version the active mobile build was not made for.
+ */
+export type UiUpdateCause =
+  | { readonly kind: "epoch"; readonly epoch: number }
+  | { readonly kind: "minimum"; readonly minimumHostApiVersion: number };
+
 export interface DeploymentTable {
   id: DeploymentId;
   singletonKey: "primary";
@@ -1800,13 +1808,11 @@ export interface IntegrationServerTable {
   status: "active" | "disabled" | "needs-attention";
   statusDetail: string | null;
   toolGeneration: number;
-  /** For a server a computer runs, the launch its owner approved on it; null until then. */
-  approvedLaunchDigest: Generated<string | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
 
-/** One server's secrets, as its computer's owner entered them; see `LocalMcpServerStore`. */
+/** One server's secrets, sealed for the computer that holds the server. */
 export interface IntegrationServerSecretTable {
   serverId: IntegrationServerId;
   /** The computer they were entered for. */
@@ -1923,6 +1929,8 @@ interface ComputerUseStopTable {
 }
 
 interface ComputerAppSetupRequestTable {
+  withdrawnAt: Generated<Date | null>;
+  withdrawalReason: Generated<string | null>;
   kind: "app" | "policy" | "server";
   policyAppApproval: "automatic" | null;
   threadId: ThreadId | null;
@@ -1946,13 +1954,62 @@ interface ComputerAppSetupRequestTable {
   expiresAt: Timestamp;
 }
 
+export interface PluginTable {
+  id: string;
+  ownerId: UserId;
+  name: string;
+  namespace: string | null;
+  description: string | null;
+  source: JsonColumn<Readonly<Record<string, unknown>>>;
+  threadId: ThreadId | null;
+  runId: RunId | null;
+  creationKey: string | null;
+  originConnectionId: string | null;
+  latestVersion: Generated<number>;
+  activeVersion: number | null;
+  activeVersionBase: number | null;
+  activationGeneration: Generated<number>;
+  deleting: Generated<boolean>;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface PluginStaticPages {
+  readonly sha256?: string;
+  readonly bundle?: import("@opensteer/core").AppBundleManifest;
+  readonly sizeBytes: number;
+}
+
+export interface PluginVersionTable {
+  pluginId: string;
+  version: number;
+  sandbox: JsonColumn<{
+    readonly deploymentId: string;
+    readonly buildId: string;
+    readonly sourceRef: string;
+    readonly sourceCommit: string | null;
+    readonly hasPage: boolean | null;
+  } | null>;
+  pages: JsonColumn<PluginStaticPages | null>;
+  server: JsonColumn<import("./plugin-server-store.js").PluginServerDescriptor | null>;
+  pageSource: "sandbox" | "pages" | "server" | null;
+  packageDigest: string | null;
+  packageFormat: string | null;
+  packageManifest: JsonColumn<Readonly<Record<string, unknown>> | null>;
+  createdByRun: RunId | null;
+  publishCallerKey: string | null;
+  publishKey: string | null;
+  publishReceipt: Generated<import("./plugin-store.js").PluginCommitReceipt | null>;
+  prunedAt: NullableTimestamp;
+  createdAt: Timestamp;
+}
+
 export interface AppVersionTable {
   appId: string;
   version: number;
   sha256: string | null;
   sizeBytes: number | null;
   bundle: JsonColumn<import("@opensteer/core").AppBundleManifest | null>;
-  apiAccess: Generated<import("@opensteer/core").AppApiGrantAccess | null>;
   server: JsonColumn<import("@opensteer/core").AppServerSpec | null>;
   createdByRun: RunId | null;
   publishKey: string;
@@ -1967,7 +2024,12 @@ export interface AgentConnectionTable {
   clientName: string;
   accessMode: ThreadAccessMode;
 
-  /** How this connected agent authenticates over MCP; null for a messaging bridge. */
+  principalKind: ColumnType<"mcp" | "chat" | "plugin", never, never>;
+  pluginId: Generated<string | null>;
+  pluginVersion: Generated<number | null>;
+  pluginActivationGeneration: Generated<number | null>;
+  parentConnectionId: Generated<string | null>;
+  /** How this connected agent authenticates over MCP; internal principals have no credential. */
   credential: Generated<"oauth" | "token" | null>;
   resource: string;
   createdAt: Timestamp;
@@ -2164,7 +2226,7 @@ export interface DatabaseSchema {
   pluginAgentSettings: {
     ownerUserId: UserId;
     pluginId: string;
-    access: "all" | "read-only" | "off";
+    access: "all" | "off";
     author: "catalog" | "agent";
     versionAuthors: JsonColumn<Record<string, "catalog" | "agent">>;
   };
@@ -2183,7 +2245,11 @@ export interface DatabaseSchema {
     contactLostAt: Generated<Date | null>;
     id: string;
     ownerUserId: UserId;
-    threadId: ThreadId;
+    threadId: ThreadId | null;
+    ownerCallDigest: Generated<string | null>;
+    ownerCallVersion: Generated<number | null>;
+    scheduledRunId: Generated<string | null>;
+    scheduledVersion: Generated<number | null>;
     runId: RunId | null;
     occurrenceId: TriggerOccurrenceId | null;
     watchActivationId: import("@opensteer/core").TriggerWatchActivationId | null;
@@ -2224,6 +2290,66 @@ export interface DatabaseSchema {
     scanStatus: "complete" | "failed";
     metadata: JsonColumn<readonly { fullName: string; description: string; digest: string }[]>;
   };
+  uiBuilds: {
+    active: Generated<boolean>;
+    buildId: string;
+    platform: import("@opensteer/protocol").UiPlatform;
+    createdAt: Timestamp;
+    /**
+     * The Host API version of the source it was made from (its stamp; the Home's without one, and
+     * for a layout).
+     */
+    hostApiVersion: number;
+    /** A web build's files; a layout has none. */
+    files: JsonColumn<import("@opensteer/protocol").UiBuildFile[]>;
+    sizeBytes: number;
+    author: JsonColumn<import("@opensteer/protocol").UiBuild["author"]>;
+    /** A mobile build: the phone layout, exactly as it was published. Null for web. */
+    layout: JsonColumn<import("@opensteer/protocol").PhoneLayout> | null;
+    /**
+     * A mobile build's own web screens: static files in the plugin pages' blob store, served at
+     * the build's own page origin. Null when the layout has none, and for web.
+     */
+    screens: JsonColumn<PluginStaticPages> | null;
+    /**
+     * How many times it was made active. Its screens' sessions hold the count they were opened
+     * under, so making it active again ends every earlier one.
+     */
+    activations: Generated<number>;
+    /** The connection that published it; null for the person's own or a Run's of theirs. */
+    publisherConnectionId: string | null;
+    /** While active, the connection that made it active; null for the person or their Run. */
+    activatorConnectionId: string | null;
+    /**
+     * The interface epoch of the source it was made from (its stamp; the first without one): a web
+     * build is served only in that epoch. A layout records the Home's and is not held to it.
+     */
+    epoch: number;
+    /** The upstream revision its source is based on (its stamp); null when unknown. */
+    sourceRevision: string | null;
+    /**
+     * The other connections whose Disconnect reverts it: those behind the build an update
+     * replaced.
+     */
+    carriedConnectionIds: Generated<string[]>;
+  };
+  uiUpdates: {
+    id: string;
+    /** Only a web build has updates: a phone layout depends on no source. */
+    platform: "web";
+    /** Why the Home started it, once per platform and cause; null when someone asked for it. */
+    cause: JsonColumn<UiUpdateCause> | null;
+    /**
+     * The build it replaces: the build the update publishes keeps every connection behind it,
+     * read as it publishes.
+     */
+    buildId: string;
+    /** Its task, once started; the Home starts the update while this and `refusal` are null. */
+    threadId: ThreadId | null;
+    /** Why its task could not start, when that will not clear by itself: it is not tried again. */
+    refusal: string | null;
+    createdAt: Timestamp;
+  };
   agentHomeSettings: {
     computerId: RunnerId;
     environmentId: EnvironmentId;
@@ -2236,10 +2362,6 @@ export interface DatabaseSchema {
     fileStatus: "valid" | "missing" | "invalid";
     fileError: JsonColumn<import("@opensteer/protocol").AgentHomeSettingsError> | null;
     settings: JsonColumn<import("@opensteer/core").AgentHomeSettings>;
-    uiTheme: JsonColumn<import("@opensteer/core").ActiveUiTheme> | null;
-    uiThemeError: JsonColumn<import("@opensteer/core").UiThemeError> | null;
-    availableThemes: JsonColumn<import("@opensteer/core").UiThemeSummary[]> | null;
-    uiThemeApprovedCssRevision: string | null;
   };
   agentHomeInstructions: {
     computerId: RunnerId;
@@ -2267,14 +2389,114 @@ export interface DatabaseSchema {
   agentConnections: AgentConnectionTable;
   agentConnectionTokens: AgentConnectionTokenTable;
   agentDirectoryCache: AgentDirectoryCacheTable;
-  apps: AppTable;
-  appAccess: AppAccessTable;
-  appKv: AppKvTable;
-  uiSurfaces: UiSurfaceTable;
-  appHostedDeployments: AppHostedDeploymentTable;
-  appHostedCleanupQueue: AppHostedCleanupQueueTable;
-  appServers: AppServerTable;
-  appVersions: AppVersionTable;
+  plugins: PluginTable;
+  pluginVersions: PluginVersionTable;
+  pluginServers: Omit<AppServerTable, "appId" | "port"> & {
+    pluginId: string;
+    version: Generated<number | null>;
+    port: number | null;
+    retired: Generated<boolean>;
+    generationFloor: Generated<number>;
+    staged: ColumnType<
+      import("./plugin-server-store.js").PluginServerStage | null,
+      import("./plugin-server-store.js").PluginServerStage | null | undefined,
+      import("./plugin-server-store.js").PluginServerStage | null
+    >;
+    updatedAt: Generated<Date>;
+  };
+  pluginScheduleAuthority: {
+    pluginId: string;
+    scheduleName: string;
+    enablerThreadId: ThreadId | null;
+    enablerConnectionId: string | null;
+    modeCeiling: ThreadAccessMode;
+    admittedGrantRevision: number | null;
+    updatedAt: Timestamp;
+  };
+  /** Who started an agent-started workflow run; each step is admitted under them as they stand. */
+  pluginWorkflowAuthority: {
+    id: string;
+    pluginId: string;
+    /** The start's key as the engine stores it on the run; null for a start plugin code made. */
+    startKey: string | null;
+    /** The engine's run, once its first check binds it. */
+    runId: string | null;
+    starterConnectionId: string | null;
+    admittedGrantRevision: number | null;
+    starterThreadId: ThreadId | null;
+    modeCeiling: ThreadAccessMode;
+    createdAt: Timestamp;
+  };
+  /**
+   * A plugin server's or hosted publish's durable attempt. Runner attempts carry their exact
+   * stream and the agent's admitted mode. Native Runs record their task and mode without a
+   * connection. A hosted attempt (`backend: "hosted"`) is named by its operation ID, plugin and
+   * version.
+   */
+  pluginServerAttempts: {
+    id: string;
+    connectionId: string | null;
+    admittedGrantRevision: number | null;
+    admittedAccessMode: ThreadAccessMode | null;
+    threadId: ThreadId | null;
+    backend: "http" | "mcp" | "http-mcp" | "hosted";
+    resourceId: string;
+    transportResourceId: Generated<string | null>;
+    generation: number;
+    runnerId: RunnerId | null;
+    runnerBootId: string | null;
+    runnerConnectionId: string | null;
+    sourceDigest: ColumnType<string | null, string | null | undefined, string | null>;
+    outcome: ColumnType<
+      "live" | "failed" | "cancelled" | null,
+      "live" | "failed" | "cancelled" | null | undefined,
+      "live" | "failed" | "cancelled" | null
+    >;
+    terminalEvidenceAt: NullableTimestamp;
+    contactLostAt: NullableTimestamp;
+    createdAt: Timestamp;
+  };
+  pluginServerSecrets: Omit<IntegrationServerSecretTable, "serverId" | "runnerId"> & {
+    pluginId: string;
+    computerId: RunnerId;
+    sealedRecordId: string;
+  };
+  pluginServerTools: Omit<IntegrationToolTable, "serverId" | "connectionId" | "id"> & {
+    id: string;
+    pluginId: string;
+    version: number;
+    generation: number;
+  };
+  pluginServerToolDefinitions: Omit<
+    IntegrationToolDefinitionsTable,
+    "serverId" | "connectionId"
+  > & {
+    pluginId: string;
+    version: number;
+    generation: number;
+  };
+  pluginAccess: Omit<AppAccessTable, "appId"> & { pluginId: string };
+  pluginKv: Omit<AppKvTable, "appId"> & { pluginId: string };
+  pluginHostedDeployments: Omit<AppHostedDeploymentTable, "appId"> & {
+    pluginId: string;
+    liveSourceDigest: string | null;
+    operationSourceDigest: string | null;
+    operationId: string | null;
+    failureSourceDigest: string | null;
+  };
+  /** The exact source each hosted version ships, taken once per version. */
+  pluginHostedSources: {
+    pluginId: string;
+    version: number;
+    kind: import("@opensteer/core").AppHostedKind;
+    snapshotDigest: string;
+    archiveSha256: string;
+    createdAt: Generated<Timestamp>;
+  };
+  pluginHostedCleanupQueue: Omit<AppHostedCleanupQueueTable, "appId"> & {
+    pluginId: string;
+    deploymentId: string | null;
+  };
   attachments: AttachmentTable;
   computerUsePolicies: ComputerUsePolicyTable;
   computerUseStops: ComputerUseStopTable;
@@ -2508,7 +2730,6 @@ export interface DatabaseSchema {
   integrationConnections: IntegrationConnectionTable;
   integrationInstallations: IntegrationInstallationTable;
   integrationServers: IntegrationServerTable;
-  integrationServerSecrets: IntegrationServerSecretTable;
   integrationTools: IntegrationToolTable;
   integrationToolDefinitions: IntegrationToolDefinitionsTable;
   pluginOwnerSettings: {
@@ -2519,31 +2740,9 @@ export interface DatabaseSchema {
 
     revision: number;
   };
-  plugins: {
-    id: string;
-    name: string;
-    scope: "deployment";
-
-    source: JsonColumn<Readonly<Record<string, unknown>>>;
-    installedBy: UserId | null;
-    currentVersionId: string | null;
-    /** The task whose agent last installed it; null for a person's install. */
-    setupThreadId: Generated<ThreadId | null>;
-    createdAt: Timestamp;
-    updatedAt: Timestamp;
-  };
   runnerPluginDataRemovals: {
     runnerId: RunnerId;
     pluginId: string;
-    createdAt: Timestamp;
-  };
-  pluginVersions: {
-    id: string;
-    pluginId: string;
-    digest: string;
-    manifest: JsonColumn<Readonly<Record<string, unknown>>>;
-    /** The definition `digest` follows; null for a version stored before it was recorded. */
-    packageFormat: string | null;
     createdAt: Timestamp;
   };
 
@@ -2567,7 +2766,16 @@ export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
 };
 
+/** What the Home last installed of a default plugin: which plugin, its version and its source. */
+export interface DefaultPluginRecord {
+  readonly pluginId: string;
+  readonly version: number;
+  /** The SHA-256 of the shipped source that version was built from. */
+  readonly digest: string;
+}
+
 export interface PersonalSettingsTable {
+  defaultPlugins: Generated<Record<string, DefaultPluginRecord>>;
   idleCompactionPolicy: Generated<import("@opensteer/core").IdleCompactionPolicy>;
   singletonKey: "personal";
   ownerId: UserId;
@@ -2599,7 +2807,7 @@ export interface PersonalTabTable {
   url: string | null;
   profileId: BrowserProfileId | null;
   profileName: string | null;
-  appId: import("@opensteer/core").AppId | null;
+  pluginId: string | null;
   windowId: import("@opensteer/core").WindowId | null;
   windowApp: JsonColumn<ComputerAppIdentity | null>;
   pageBinding: JsonColumn<import("@opensteer/core").PageBinding | null>;
@@ -2627,6 +2835,7 @@ export interface AppTable {
   computerId: RunnerId;
   threadId: ThreadId | null;
   runId: RunId | null;
+  originConnectionId: Generated<string | null>;
   name: string;
   creationKey: string | null;
   latestVersion: Generated<number>;
@@ -2685,18 +2894,14 @@ export interface AppKvTable {
   sizeBytes: number;
   updatedAt: Timestamp;
 }
-export interface UiSurfaceTable {
-  ownerId: UserId;
-  slot: import("@opensteer/core").AppUiSlot;
-  appId: import("@opensteer/core").AppId;
-  updatedAt: Timestamp;
-}
 export interface AppServerTable {
   appId: import("@opensteer/core").AppId;
   computerId: RunnerId;
   port: number;
   desiredState: "running" | "stopped";
   generation: Generated<number>;
+  launchPending: Generated<boolean>;
+  launchDigest: Generated<string | null>;
   lastError: string | null;
 }
 

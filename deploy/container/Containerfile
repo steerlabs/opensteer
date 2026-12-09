@@ -177,12 +177,13 @@ COPY packages ./packages
 COPY scripts ./scripts
 
 FROM sources AS host-build
+ARG OPENSTEER_SOURCE_REVISION
 COPY apps/desktop ./apps/desktop
 COPY apps/host ./apps/host
 COPY apps/runner ./apps/runner
 COPY apps/channel-runtime ./apps/channel-runtime
 RUN pnpm --filter apps build && \
-    pnpm --filter @opensteer/host build && \
+    OPENSTEER_SOURCE_REVISION="${OPENSTEER_SOURCE_REVISION}" pnpm --filter @opensteer/host build && \
     pnpm --filter @opensteer/host deploy --legacy --prod /output/host && \
     node scripts/verify-deployed-package.cjs apps/host/package.json /output/host/package.json && \
     pnpm exec tsx scripts/plugin-engine/stage-container-host.ts /output/host && \
@@ -674,7 +675,6 @@ USER 10001:10001
 
 FROM ${CADDY_IMAGE} AS gateway
 COPY deploy/gateway/Caddyfile /etc/caddy/Caddyfile
-COPY --from=web-build /source/apps/web/dist /srv/opensteer-web
 COPY --from=opensteer-release-record --chmod=0755 /release/release.json /usr/local/share/opensteer/release.json
 COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/local/share/opensteer/release.json
 ENV OPENSTEER_RELEASE_RECORD=/usr/local/share/opensteer/release.json

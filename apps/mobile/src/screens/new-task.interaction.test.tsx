@@ -2,14 +2,21 @@
 import {
   createMessageOutboxStorage,
   disposeMessageOutbox,
+  homeSetupStarter,
   initializeMessageOutbox,
+  pageStarters,
+  readHomeSuggestions,
+  unwrapRpcResult,
 } from "@opensteer/client/host";
+import { DictationController } from "@opensteer/client/dictation";
 import {
+  BrowserPageContentPartSchema,
   EnvironmentIdSchema,
   ExecutionSelectionSchema,
   HarnessInstanceIdSchema,
+  type BrowserPageContentPart,
 } from "@opensteer/core";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, type MockHostClientOptions } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -25,6 +32,7 @@ import type { FirstMessageComposer } from "../thread/first-message.js";
 
 const harness = vi.hoisted(() => ({
   actionLines: [] as unknown[],
+  autoPage: null as BrowserPageContentPart | null,
   composerProps: null as ComponentProps<typeof FirstMessageComposer> | null,
   contextLineProps: null as ComponentProps<typeof HomeContextLine> | null,
   deploymentId: "",
@@ -32,26 +40,18 @@ const harness = vi.hoisted(() => ({
   hostClient: null as MockHostClient | null,
 }));
 
-vi.mock("react-native", () => ({
-  ActivityIndicator: () => null,
-  Platform: {
-    OS: "ios",
-    Version: "18.0",
-    select: <T,>(values: { readonly ios?: T; readonly default?: T }): T | undefined =>
-      values.ios ?? values.default,
-  },
-  StyleSheet: {
-    create: <T extends Record<string, unknown>>(styles: T): T => styles,
-    hairlineWidth: 1,
-  },
-  View: ({ children }: { readonly children?: unknown }) => children ?? null,
-}));
-vi.mock("react-native-reanimated", () => {
+vi.mock(
+  "react-native",
+  async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
+);
+vi.mock("react-native-reanimated", async () => {
+  const { layoutReanimated } = await import("../../test-support/yoga-frames.js");
   const transition: object = new Proxy({}, { get: () => () => transition });
   return {
+    ...layoutReanimated,
     default: {
+      ...layoutReanimated.default,
       createAnimatedComponent: (component: unknown) => component,
-      View: ({ children }: { readonly children?: ReactNode }) => children ?? null,
     },
     Easing: {
       bezier: () => (value: number) => value,
@@ -97,16 +97,8 @@ vi.mock("../voice/use-voice-value.js", () => ({
   useVoiceOn: () => false,
   useVoiceValue: () => false,
 }));
-vi.mock("../dictation/context.js", () => ({ useDictation: () => null }));
-vi.mock("../dictation/composer-dictation.js", () => ({
-  DictationRecovery: () => null,
-  useComposerDictation: () => ({
-    dictating: false,
-    displayedText: "",
-    owner: null,
-    voiceOn: false,
-  }),
-}));
+const dictation = new DictationController({ port: null, createId: () => crypto.randomUUID() });
+vi.mock("../dictation/context.js", () => ({ useDictation: () => dictation }));
 vi.mock("../dictation/controls.js", () => ({
   DictationBar: () => null,
   DictationMic: () => null,
@@ -114,15 +106,9 @@ vi.mock("../dictation/controls.js", () => ({
 }));
 vi.mock("../thread/composer-bar.js", () => ({
   ComposerAction: () => null,
-  ComposerBar: () => null,
+  ComposerBar: ({ field }: { readonly field: ReactNode }) => field,
   ComposerGlyph: () => null,
   composerLaneHeight: 48,
-}));
-vi.mock("../thread/composer-dock.js", () => ({
-  ComposerDockLayout: () => null,
-  DockScrollView: () => null,
-  dockOffset: () => 0,
-  useDockKeyboard: () => ({}),
 }));
 vi.mock("../thread/composer-pills.js", () => ({ ComposerPills: () => null }));
 vi.mock("../thread/usage-notice.js", () => ({ UsageNotice: () => null }));
@@ -153,6 +139,8 @@ vi.mock("../platform/attachment-draft-files.js", () => ({
   shareChatAttachment: async () => undefined,
 }));
 vi.mock("@react-navigation/native", () => ({
+  useFocusEffect: () => undefined,
+  useIsFocused: () => true,
   useNavigation: () => ({
     addListener: () => () => undefined,
     navigate: vi.fn(),
@@ -166,16 +154,13 @@ vi.mock("../ui/ai-sharing.js", () => ({
   authorizeAiSharing: async () => true,
   useAiSharing: () => null,
 }));
-vi.mock("../ui/composer-editor.js", () => ({
-  dismissKeyboard: async () => undefined,
-}));
+vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("../ui/action-line.js", () => ({
   ActionLine: (props: { readonly line: unknown }) => {
     harness.actionLines.push(props.line);
     return null;
   },
 }));
-vi.mock("../ui/primitives.js", () => ({ Notice: () => null }));
 vi.mock("../home/home-context-line.js", () => ({
   HomeContextLine: (props: ComponentProps<typeof HomeContextLine>) => {
     harness.contextLineProps = props;
@@ -190,9 +175,14 @@ vi.mock("../thread/draft-attachments.js", () => ({
   sameDraftAttachmentKeys: () => true,
   useDraftAttachments: () => ({ items: [], release: () => undefined }),
 }));
-vi.mock("../thread/shelf/use-composer-shelf.js", () => ({
-  useDraftPlaces: () => ({ carried: () => [], reading: false, shown: [] }),
-}));
+vi.mock("../thread/shelf/use-composer-shelf.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../thread/shelf/use-composer-shelf.js")>();
+  return {
+    ...actual,
+    useDraftPlaces: (input: Parameters<typeof actual.useDraftPlaces>[0]) =>
+      actual.useDraftPlaces({ ...input, offered: harness.autoPage }),
+  };
+});
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({
     drafts: harness.drafts!,
@@ -213,13 +203,13 @@ vi.mock("../thread/first-message.js", async () => {
     ...actual,
     FirstMessageComposer: (props: ComponentProps<typeof FirstMessageComposer>) => {
       harness.composerProps = props;
-      return props.children ?? null;
+      return <actual.FirstMessageComposer {...props} />;
     },
     FirstMessageInvitation: (props: { readonly context?: ReactNode }) => props.context ?? null,
   };
 });
 
-const { NewTaskPane } = await import("./new-task.js");
+const { HeldNewTaskPane, NewTaskPane } = await import("./new-task.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -233,6 +223,7 @@ afterEach(() => {
   client?.dispose();
   client = null;
   harness.actionLines = [];
+  harness.autoPage = null;
   harness.composerProps = null;
   harness.contextLineProps = null;
   harness.drafts = null;
@@ -241,12 +232,47 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
+  const host = new MockHostClient({
+    latencyMs: 0,
+    ...(suggestions === undefined ? {} : { suggestions }),
+  });
+  client = host;
+  const drafts = createThreadDraftStore({
+    filePath: "/private/drafts.json",
+    now: () => new Date("2026-11-11T10:00:00Z"),
+    privateFiles: new MemoryPrivateFilesystem(),
+  });
+  await Promise.all([host.load(), drafts.load()]);
+  const snapshot = host.getSnapshot();
+  const deploymentId = snapshot.deploymentId!;
+  harness.deploymentId = deploymentId;
+  harness.drafts = drafts;
+  harness.hostClient = host;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const view = createRoot(container);
+  root = view;
+  const render = (waiting?: ReactNode) =>
+    act(async () => {
+      view.render(
+        <NewTaskPane
+          autoFocus={false}
+          avoidKeyboard={false}
+          deploymentId={deploymentId}
+          hostClient={host}
+          onStarted={() => true}
+          waiting={waiting}
+        />,
+      );
+    });
+
+  return { container, deploymentId, drafts, host, render, snapshot, view };
+}
+
 describe("NewTaskPane computer selection", () => {
   it("creates the task on the computer the context line shows even when Send runs before rememberExecution resolves", async () => {
-    client = new MockHostClient({ latencyMs: 0 });
-    await client.load();
-    const snapshot = client.getSnapshot();
-    const deploymentId = snapshot.deploymentId!;
+    const { deploymentId, drafts, host, render, snapshot } = await loadHome();
     const homeEnv = snapshot.environments.find((env) => env.kind === "main")!;
     const macBookEnv = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
     const homeHarness = snapshot.harnesses.find((h) => h.environmentId === homeEnv.id)!;
@@ -256,7 +282,7 @@ describe("NewTaskPane computer selection", () => {
     const homeModel = homeCatalog.models[0]!;
 
     // Start with Home remembered in executionPreferences.
-    await client.rememberExecution({
+    await host.rememberExecution({
       selection: ExecutionSelectionSchema.parse({
         environmentId: EnvironmentIdSchema.parse(homeEnv.id),
         harnessInstanceId: HarnessInstanceIdSchema.parse(homeHarness.id),
@@ -268,14 +294,8 @@ describe("NewTaskPane computer selection", () => {
       }),
     });
 
-    const drafts = createThreadDraftStore({
-      filePath: "/private/drafts.json",
-      now: () => new Date("2026-11-11T10:00:00Z"),
-      privateFiles: new MemoryPrivateFilesystem(),
-    });
-    await drafts.load();
     const outboxRecords = new Map<string, string>();
-    initializeMessageOutbox(client, {
+    initializeMessageOutbox(host, {
       storage: createMessageOutboxStorage({
         read: async (key) => outboxRecords.get(key) ?? null,
         write: async (key, value) => {
@@ -288,30 +308,13 @@ describe("NewTaskPane computer selection", () => {
       drafts: { restore: (scope, entry) => drafts.restoreMessage(scope, entry) },
       legacy: drafts.legacyMessages,
     });
-    harness.deploymentId = deploymentId;
-    harness.drafts = drafts;
-    harness.hostClient = client;
-
-    const createThreadSpy = vi.spyOn(client, "createThread");
+    const createThreadSpy = vi.spyOn(host, "createThread");
     // Hold rememberExecution so the live snapshot still remembers Home when Send runs.
-    vi.spyOn(client, "rememberExecution").mockImplementation(
+    vi.spyOn(host, "rememberExecution").mockImplementation(
       () => new Promise<never>(() => undefined),
     );
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-      root!.render(
-        <NewTaskPane
-          autoFocus={false}
-          avoidKeyboard={false}
-          deploymentId={deploymentId}
-          hostClient={client!}
-          onStarted={() => true}
-        />,
-      );
-    });
+    await render();
 
     expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(homeEnv.id);
 
@@ -334,8 +337,8 @@ describe("NewTaskPane computer selection", () => {
     });
     expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(macBookEnv.id);
     expect(harness.composerProps?.execution.selection?.environmentId).toBe(macBookEnv.id);
-    expect(client.connection.getSnapshot().phase).toBe("ready");
-    expect(client.connection.getSnapshot().scope).not.toBeNull();
+    expect(host.connection.getSnapshot().phase).toBe("ready");
+    expect(host.connection.getSnapshot().scope).not.toBeNull();
 
     // Person taps Send before rememberExecution updates the live snapshot.
     await act(async () => {
@@ -352,5 +355,206 @@ describe("NewTaskPane computer selection", () => {
       expect.objectContaining({ environmentId: macBookEnv.id }),
       expect.anything(),
     );
+  });
+});
+
+const pluginId = "plg_suggestions";
+const items = [
+  { id: "week", title: "Plan the week", detail: "Use my calendar", text: "Plan my week" },
+  { id: "notes", title: "Review notes", detail: "Find follow-ups", text: "Review my notes" },
+  { id: "slides", title: "Draft slides", detail: "Outline a deck", text: "Draft some slides" },
+  { id: "budget", title: "Review budget", detail: "Check spending", text: "Review my budget" },
+];
+const setupLabel = `${homeSetupStarter.title}, ${homeSetupStarter.detail}`;
+
+function starterLabels(container: HTMLElement): string[] {
+  return Array.from(
+    container.querySelectorAll('[data-testid="starters"] [role="button"]'),
+    (button) => button.getAttribute("aria-label")!,
+  );
+}
+
+async function tapStarter(container: HTMLElement, label: string): Promise<void> {
+  const button = container.querySelector<HTMLElement>(
+    `[data-testid="starters"] [aria-label="${label}"]`,
+  );
+  if (!button) throw new Error(`Missing starter button: ${label}`);
+  await act(async () => button.click());
+}
+
+describe("NewTaskPane Home suggestions", () => {
+  it("offers only setup until Suggestions access is turned off", async () => {
+    const { container, host, render } = await loadHome({ setup: "offered", items });
+    await render();
+    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up my Home"]);
+
+    await act(async () => {
+      await host.dispatch({
+        access: "off",
+        idempotencyKey: crypto.randomUUID(),
+        pluginId,
+        type: "plugins.access.set",
+      });
+    });
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+  });
+
+  it("leaves the empty composer without starters when Suggestions is absent", async () => {
+    const { container, render } = await loadHome();
+    await render();
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+  });
+
+  it("fills and focuses the draft on the Home computer when setup is tapped", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome({
+      setup: "offered",
+      items,
+    });
+    const home = snapshot.environments.find((environment) => environment.kind === "main")!;
+    const other = snapshot.environments.find(
+      (environment) => environment.name === "Alex's MacBook Pro",
+    )!;
+    const createThread = vi.spyOn(host, "createThread");
+    const rememberExecution = vi.spyOn(host, "rememberExecution");
+    await render();
+    await act(async () => harness.contextLineProps!.choice!.onSelect(other.id));
+    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(other.id);
+    const focus = vi.spyOn(harness.composerProps!.inputRef.current!, "focus");
+
+    await tapStarter(container, setupLabel);
+
+    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(home.id);
+    expect(rememberExecution).toHaveBeenLastCalledWith({
+      selection: expect.objectContaining({ environmentId: home.id }),
+    });
+    expect(container.querySelector("textarea")?.value).toBe(homeSetupStarter.text);
+    expect(
+      drafts.readDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId))?.text,
+    ).toBe(homeSetupStarter.text);
+    expect(focus).toHaveBeenCalledOnce();
+    expect(createThread).not.toHaveBeenCalled();
+  });
+
+  it("dismisses setup through the plugin without filling the draft", async () => {
+    const { container, host, render } = await loadHome({ setup: "offered" });
+    await render();
+    await tapStarter(container, "Dismiss Set up my Home");
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+    expect(container.querySelector("textarea")?.value).toBe("");
+    expect(await readHomeSuggestions(host, pluginId)).toEqual({ setup: "dismissed", items: [] });
+  });
+
+  it("dismisses one suggestion through the plugin and shows the next eligible row", async () => {
+    const { container, host, render } = await loadHome({ setup: "done", items });
+    await render();
+    expect(starterLabels(container)).not.toContain("Dismiss Review budget");
+    await tapStarter(container, "Dismiss Review notes");
+
+    expect(starterLabels(container)).toEqual([
+      "Plan the week, Use my calendar",
+      "Dismiss Plan the week",
+      "Draft slides, Outline a deck",
+      "Dismiss Draft slides",
+      "Review budget, Check spending",
+      "Dismiss Review budget",
+    ]);
+    expect(container.querySelector("textarea")?.value).toBe("");
+    expect((await readHomeSuggestions(host, pluginId)).items.map(({ id }) => id)).toEqual([
+      "week",
+      "slides",
+      "budget",
+    ]);
+  });
+
+  it("refreshes on plugin data changes and hides rows while writing or answering a request", async () => {
+    const expired = {
+      ...items[0]!,
+      id: "expired",
+      title: "Expired",
+      expiresAt: "2000-01-01T00:00:00Z",
+    };
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome({
+      setup: "done",
+      items: [expired, ...items],
+    });
+    await render();
+    expect(starterLabels(container)).toEqual([
+      "Plan the week, Use my calendar",
+      "Dismiss Plan the week",
+      "Review notes, Find follow-ups",
+      "Dismiss Review notes",
+      "Draft slides, Outline a deck",
+      "Dismiss Draft slides",
+    ]);
+    const upsert = async (detail: string) => {
+      await act(async () => {
+        unwrapRpcResult(
+          await host.rpc["plugins.call"]({
+            idempotencyKey: crypto.randomUUID(),
+            input: { items: [{ ...items[0]!, detail }] },
+            pluginId,
+            tool: "upsert",
+          }),
+        );
+      });
+    };
+    await upsert("Review my meetings");
+    expect(starterLabels(container)[0]).toBe("Plan the week, Review my meetings");
+
+    const field = container.querySelector("textarea")!;
+    await act(async () => field.focus());
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+    await upsert("See this week's agenda");
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+    await act(async () => field.blur());
+    expect(starterLabels(container)[0]).toBe("Plan the week, See this week's agenda");
+
+    const write = (text: string) =>
+      act(async () => {
+        await drafts.writeDraft(
+          deploymentId,
+          snapshot.user!.id,
+          newTaskDraftKey(homeDraftId),
+          text,
+        );
+      });
+    await write("An unsent draft");
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+    await write("");
+    expect(starterLabels(container)).toHaveLength(6);
+    await render(<span>A request waits</span>);
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+  });
+
+  it("leaves the offline draft without starters", async () => {
+    const { container, deploymentId, snapshot, view } = await loadHome({ setup: "offered" });
+    await act(async () => {
+      view.render(
+        <HeldNewTaskPane
+          avoidKeyboard={false}
+          connection={null}
+          deploymentId={deploymentId}
+          name="Mac mini"
+          userId={snapshot.user!.id}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+  });
+
+  it("offers the auto-attached page's own starters without dismiss controls", async () => {
+    harness.autoPage = BrowserPageContentPartSchema.parse({
+      sessionId: "bsn_00000000-0000-4000-8000-000000000010",
+      tabId: "tab_page",
+      title: "Project plan",
+      type: "browser-page",
+      url: "https://example.com/plan",
+    });
+    const { container, render } = await loadHome({ setup: "offered", items });
+    await render();
+    const labels = pageStarters.map(({ title, detail }) => `${title}, ${detail}`);
+    expect(starterLabels(container)).toEqual(labels);
+    await tapStarter(container, labels[0]!);
+    expect(container.querySelector("textarea")?.value).toBe(pageStarters[0]!.text);
   });
 });

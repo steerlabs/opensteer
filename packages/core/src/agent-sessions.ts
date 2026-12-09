@@ -56,6 +56,8 @@ export const AgentGrantTargetSchema = z.discriminatedUnion("kind", [
 /** The target and the names the Home resolved to describe it to a person. */
 export const AgentOperationTargetSchema = z.strictObject({
   grant: AgentGrantTargetSchema,
+  /** The canonical plugin ID when this operation uses its Runner server. */
+  serverId: z.string().min(1).max(255).optional(),
   name: z.string().min(1).max(255),
   untrustedTitle: z.string().max(1024).optional(),
   device: z.strictObject({ id: DeviceIdSchema, name: z.string().min(1).max(255) }).nullable(),

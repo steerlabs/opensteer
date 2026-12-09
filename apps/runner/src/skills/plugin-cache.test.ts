@@ -3,6 +3,27 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchPluginPackage, prunePluginCache, resolveCachedRunPlugins } from "./plugin-cache.js";
 import { fixture, fixtureDirectories, launchFixture } from "./plugin-cache.test-support.js";
+
+it("fences an MCP open stopped while its package is arriving", async () => {
+  const f = await launchFixture();
+  const fetching = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  f.fetchSnapshot.mockImplementation(() => {
+    fetching.resolve();
+    return response.promise;
+  });
+  const opened = f.open("pending");
+  try {
+    await fetching.promise;
+    const closed = f.mcp.close({ sessionId: "pending" });
+    response.resolve(new Response(JSON.stringify(f.snapshot)));
+    await Promise.all([opened, closed]);
+    expect(f.frames).toEqual([]);
+    await expect(readFile(join(f.data, "observed.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    f.mcp.detach();
+  }
+});
 afterEach(async () => {
   vi.unstubAllGlobals();
   await Promise.all(

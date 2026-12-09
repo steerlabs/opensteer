@@ -108,7 +108,11 @@ export interface AgentHomeAccess {
     readonly signal: AbortSignal;
   }): Promise<AgentHomeWorkspace>;
   /** A folder that must resolve inside Agent home, such as an app server's. */
-  folder(folder: ComputerFolder, agentHome: ComputerFolder): Promise<string>;
+  folder(
+    folder: ComputerFolder,
+    agentHome: ComputerFolder,
+    options?: { readonly sourceOnTarget: boolean },
+  ): Promise<string>;
 }
 
 /**
@@ -247,7 +251,12 @@ export class AgentHomeManager implements AgentHomeAccess {
     return canonical;
   }
 
-  async folder(folder: ComputerFolder, agentHome: ComputerFolder): Promise<string> {
+  async folder(
+    folder: ComputerFolder,
+    agentHome: ComputerFolder,
+    options?: { readonly sourceOnTarget: boolean },
+  ): Promise<string> {
+    if (options?.sourceOnTarget) return this.#directory(folder);
     const home = await this.#home(agentHome);
     const path = await this.#directory(folder);
     const inside = relative(home, path);

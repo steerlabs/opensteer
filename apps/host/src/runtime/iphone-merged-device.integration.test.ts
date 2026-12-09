@@ -550,7 +550,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
       calls: { path: calendarPath, input: {} },
     });
     expect(calCall.isError, JSON.stringify(calCall)).not.toBe(true);
-    expect(phoneInvocations).toHaveLength(1);
+    expect(phoneInvocations, JSON.stringify(calCall)).toHaveLength(1);
     expect(phoneInvocations[0]).toMatchObject({
       definitionId: "apple-calendar",
       operation: "list_calendars",

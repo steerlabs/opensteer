@@ -18,11 +18,15 @@ import {
   HostRequirementsError,
   HostResponse,
   HostAccounts,
+  OpensteerCallFailed,
+  OpensteerReply,
   WorkflowRunId,
   WorkflowFailure,
   WorkflowRpcResult,
   WorkflowValue,
   type HostContext,
+  type OpensteerCommand,
+  type OpensteerHostControls,
   type WorkflowExecution,
   type WorkflowRpc,
   type WorkflowStepOptions,
@@ -65,7 +69,7 @@ import { HostApiCheck } from "../contracts/host-api.ts";
 import { describeBuildCause, RuntimeBuildFailed } from "../contracts/runtime.ts";
 import {
   decodeWorkflowFailure,
-  workflowFailureDetail,
+  workflowFailureFinish,
   workflowFailureMessage,
 } from "../contracts/workflow-errors.ts";
 
@@ -210,6 +214,49 @@ const hostRequest = (env: Environment, command: WorkflowHostCommand) =>
     Effect.mapError(failure),
     Effect.flatMap((reply) => (reply.ok ? Effect.succeed(reply.value) : Effect.fail(reply.error))),
   );
+
+const unanswered = (command: OpensteerCommand) =>
+  command.method === "home.tools.list" || command.method === "changed"
+    ? new OpensteerCallFailed({
+        code: "unavailable",
+        message: "The Home did not answer. Nothing changed; try again.",
+        retryable: true,
+      })
+    : new OpensteerCallFailed({
+        code: "outcome_unknown",
+        message:
+          command.method === "home.tools.call"
+            ? "The Home did not answer, so the call may have happened. It was not repeated: call again with the same idempotencyKey to read its receipt."
+            : "The Home did not answer, so the call may have happened. It was not repeated.",
+      });
+
+/**
+ * One `step.do` attempt's `ctx.opensteer`. It counts the attempt's calls that may act, as the
+ * engine counts an invocation's, so a retried attempt makes the same calls under the same names.
+ */
+const stepHomeControls = (
+  env: Environment,
+  run: WorkflowRunId,
+  step: string,
+): OpensteerHostControls => {
+  let seq = 0;
+  return {
+    request: (command) =>
+      hostRequest(env, {
+        operation: "opensteer",
+        run,
+        step,
+        seq: command.method === "home.tools.list" || command.method === "changed" ? 0 : seq++,
+        command: json(command),
+      }).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(OpensteerReply)),
+        Effect.mapError(() => unanswered(command)),
+        Effect.flatMap((reply) =>
+          reply.ok ? Effect.succeed(reply.value) : Effect.fail(reply.error),
+        ),
+      ),
+  };
+};
 
 /**
  * workerd keeps this isolate, and every app Worker it loads, for the life of the process. One
@@ -486,10 +533,21 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
     try {
       return await Effect.runPromise(
         Effect.gen({ self: this }, function* () {
-          const prepared = yield* hostRequest(this.env, {
-            operation: "prepare",
-            run: Schema.decodeUnknownSync(WorkflowRunId)(event.payload.run),
-          }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(PreparedWorkflow)));
+          const run = Schema.decodeUnknownSync(WorkflowRunId)(event.payload.run);
+          /** Ends the run with its failure, as the product reads it, then fails this attempt. */
+          const fail = (error: WorkflowFailure) =>
+            Effect.gen({ self: this }, function* () {
+              const finish = workflowFailureFinish(error);
+              if (finish !== undefined)
+                yield* hostRequest(this.env, { operation: "finish", run, result: finish });
+              return yield* error;
+            });
+          // Preparing reads the run's context as each step does: a refusal there ends the run
+          // with that failure, not a bare engine error.
+          const prepared = yield* hostRequest(this.env, { operation: "prepare", run }).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PreparedWorkflow)),
+            Effect.catch((error) => fail(decodeWorkflowFailure(error))),
+          );
           if (prepared.state === "complete") return prepared.output;
           const { seed, accounts } = prepared;
           const native = <A>(work: () => Promise<A>) =>
@@ -529,6 +587,7 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
               ),
             invoke: (input) =>
               hostRequest(this.env, { operation: "invoke", run: seed.runId, ...input }),
+            opensteer: (step) => stepHomeControls(this.env, seed.runId, step),
           };
           const controls: WorkflowRpc = (input) =>
             Effect.runPromise(
@@ -579,20 +638,7 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
                 }),
               }),
             );
-          if (!result.ok) {
-            const detail = workflowFailureDetail(result.error);
-            if (result.error.reason !== "engine" || !result.error.retryable)
-              yield* hostRequest(this.env, {
-                operation: "finish",
-                run: seed.runId,
-                result: {
-                  ok: false,
-                  error: result.error.reason,
-                  ...(detail === undefined ? {} : { detail }),
-                },
-              });
-            return yield* result.error;
-          }
+          if (!result.ok) return yield* fail(result.error);
           yield* hostRequest(this.env, { operation: "finish", run: seed.runId, result });
           return result.output;
         }),

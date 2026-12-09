@@ -7,7 +7,8 @@ import { preparePendingCancellation } from "./request-cancellation.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
 import { jsonValue } from "./store-primitives.js";
 
-export type PluginAgentAccess = "all" | "read-only" | "off";
+/** The person's switch on a plugin for agents: Off, or All (the grant and the mode decide). */
+export type PluginAgentAccess = "all" | "off";
 export type PluginExecutionRecord = Selectable<DatabaseSchema["pluginExecutions"]>;
 export const pluginAccountDisconnected =
   "Plugin account disconnected. Reconnect it before starting new work.";
@@ -80,19 +81,25 @@ export class PluginAgentStore {
       .where("ownerUserId", "=", owner)
       .execute();
   }
-  /** Who wrote each named version, keyed `plugin\u0000version`; unnamed versions are not read. */
+  /**
+   * Who wrote each named version, keyed `plugin\u0000version` by the name the reader gave; unnamed
+   * versions are not read. An author is recorded under the plugin's version number. A reader that
+   * holds the engine's deployment ID instead has it resolved to that number in the same statement.
+   */
   async versionAuthors(
     owner: UserId,
-    versions: readonly { pluginId: string; version: string }[],
+    versions: readonly { pluginId: string; version: string | number }[],
   ): Promise<ReadonlyMap<string, "catalog" | "agent">> {
     await requirePersonalOwner(this.database, owner);
     if (!versions.length) return new Map();
+    const named = versions.map(({ pluginId, version }) => ({ pluginId, version: String(version) }));
     const { rows } = await sql<{ pluginId: string; version: string; author: string | null }>`
-      select v."pluginId", v.version, s.version_authors ->> v.version as author
-      from jsonb_to_recordset(${JSON.stringify(versions)}::jsonb) as v("pluginId" text, version text)
-      join plugin_agent_settings s on s.plugin_id = v."pluginId" and s.owner_user_id = ${owner}`.execute(
-      this.database,
-    );
+      select v."pluginId", v.version,
+        s.version_authors ->> coalesce(deployed.version::text, v.version) as author
+      from jsonb_to_recordset(${JSON.stringify(named)}::jsonb) as v("pluginId" text, version text)
+      join plugin_agent_settings s on s.plugin_id = v."pluginId" and s.owner_user_id = ${owner}
+      left join plugin_versions deployed on deployed.plugin_id = v."pluginId"
+        and deployed.sandbox->>'deploymentId' = v.version`.execute(this.database);
     return new Map(
       rows.flatMap((row) =>
         row.author === "catalog" || row.author === "agent"
@@ -111,8 +118,8 @@ export class PluginAgentStore {
     access: PluginAgentAccess,
     widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>,
   ) {
-    if (!["all", "read-only", "off"].includes(access))
-      throw new OpensteerError({ code: "bad_request", message: "Choose all, read-only or off." });
+    if (!["all", "off"].includes(access))
+      throw new OpensteerError({ code: "bad_request", message: "Choose all or off." });
     await commitPersonalMutation(this.database, async (tx, mutation) => {
       await requirePersonalOwner(tx, owner);
       if (widens) {
@@ -412,11 +419,12 @@ export class PluginAgentStore {
       .executeTakeFirst();
   }
   async insert(input: Insertable<DatabaseSchema["pluginExecutions"]>) {
-    await this.database
+    return this.database
       .insertInto("pluginExecutions")
       .values(input)
       .onConflict((c) => c.column("id").doNothing())
-      .execute();
+      .returning("id")
+      .executeTakeFirst();
   }
   attachInteraction(
     transaction: Transaction<DatabaseSchema>,
@@ -439,7 +447,14 @@ export class PluginAgentStore {
     input: Partial<
       Pick<
         PluginExecutionRecord,
-        "state" | "requestId" | "interactionId" | "handoff" | "result" | "reason"
+        | "state"
+        | "requestId"
+        | "interactionId"
+        | "handoff"
+        | "result"
+        | "reason"
+        | "terminalEvidenceAt"
+        | "contactLostAt"
       >
     >,
     runId?: import("@opensteer/core").RunId | null,

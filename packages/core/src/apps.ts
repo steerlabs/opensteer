@@ -131,14 +131,6 @@ export const AppHostedViewSchema = z.object({
 });
 export type AppHostedView = z.infer<typeof AppHostedViewSchema>;
 
-export const AppApiAccessSchema = z.enum(["none", "read", "read-write"]);
-export type AppApiAccess = z.infer<typeof AppApiAccessSchema>;
-export const AppApiGrantAccessSchema = z.enum(["read", "read-write"]);
-export type AppApiGrantAccess = z.infer<typeof AppApiGrantAccessSchema>;
-
-export const AppUiSlotSchema = z.enum(["home", "sidebar"]);
-export type AppUiSlot = z.infer<typeof AppUiSlotSchema>;
-
 export const AppBundleFileSchema = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/u),
   sizeBytes: z.number().int().nonnegative().max(appBundleMaxFileBytes),
@@ -148,13 +140,6 @@ export type AppBundleFile = z.infer<typeof AppBundleFileSchema>;
 export const AppBundleManifestSchema = z.record(z.string().min(1).max(512), AppBundleFileSchema);
 export type AppBundleManifest = z.infer<typeof AppBundleManifestSchema>;
 
-export const AppApiGrantViewSchema = z.object({
-  access: AppApiAccessSchema,
-  approvedVersion: z.number().int().positive().nullable(),
-  stale: z.boolean(),
-});
-export type AppApiGrantView = z.infer<typeof AppApiGrantViewSchema>;
-
 export const AppVersionSummarySchema = z.object({
   version: z.number().int().positive(),
   kind: z.enum(["html", "server"]),
@@ -162,21 +147,28 @@ export const AppVersionSummarySchema = z.object({
   sizeBytes: z.number().int().nonnegative().nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   active: z.boolean(),
-  approvedAccess: AppApiAccessSchema,
 });
 export type AppVersionSummary = z.infer<typeof AppVersionSummarySchema>;
 
-export const UiSurfaceBindingSchema = z.object({
-  slot: AppUiSlotSchema,
-  appId: AppIdSchema,
-  appName: z.string().trim().min(1).max(160),
-  updatedAt: z.iso.datetime({ offset: true }),
-});
-export type UiSurfaceBinding = z.infer<typeof UiSurfaceBindingSchema>;
+export const AppServerPrepareSchema = z.string().trim().min(1).max(16_384);
+export const AppMcpPathSchema = z
+  .string()
+  .max(4096)
+  .regex(/^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/?)?$/u)
+  .refine((path) => !path.split("/").some((part) => part === "." || part === ".."));
 
 export const AppServerSpecSchema = z.strictObject({
   folder: ComputerFolderSchema,
   command: z.string().min(1).max(16_384),
+  prepare: AppServerPrepareSchema.optional(),
+  mcpPath: AppMcpPathSchema.optional(),
+  page: z.literal(false).optional(),
+  pageSource: z.literal("pages").optional(),
+  snapshotDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
+  sourceOnTarget: z.literal(true).optional(),
   persistentData: z.boolean().optional(),
 });
 export type AppServerSpec = z.infer<typeof AppServerSpecSchema>;
@@ -280,10 +272,6 @@ export const AppSchema = z.strictObject({
   latestVersion: z.number().int().positive().optional(),
   /** Number of files in a static bundle version; omitted for single-file HTML and servers. */
   bundleFileCount: z.number().int().positive().optional(),
-  /** Opensteer App Bridge API grant status for the owner's own reads. */
-  apiGrant: AppApiGrantViewSchema.optional(),
-  /** UI surface slots (`home`, `sidebar`) currently bound to this app. */
-  boundSlots: z.array(AppUiSlotSchema).max(2).optional(),
   server: AppServerSchema.nullable(),
   /** Cloud-hosted deployment of a server app, when deployed to Opensteer's cloud. */
   hosted: AppHostedViewSchema.nullable().optional(),
@@ -302,7 +290,5 @@ export const AppListItemSchema = AppSchema.omit({
   server: true,
   createdAt: true,
   access: true,
-  apiGrant: true,
-  boundSlots: true,
 });
 export type AppListItem = z.infer<typeof AppListItemSchema>;

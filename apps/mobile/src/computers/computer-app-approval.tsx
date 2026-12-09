@@ -4,22 +4,13 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { AppText, CodeBlock, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
-import {
-  useComputerAppApproval as useOwnerComputerAppApproval,
-  useThreadServerApprovals,
-} from "@opensteer/client/react";
-import {
-  computerAppApprovalSecretFields,
-  localMcpSecretsToSend,
-  type ComputerAppApprovalReview,
-  type ComputerAppApprovalView,
-} from "@opensteer/client/integrations";
+import { useComputerAppApproval as useOwnerComputerAppApproval } from "@opensteer/client/react";
+import type { ComputerAppApprovalView } from "@opensteer/client/integrations";
 import type { HostClient } from "@opensteer/client/host";
 import { useState, type ReactNode } from "react";
 
 import { color, controlFontScaleLimit, material, radius, space } from "../theme.js";
 import { MacAppIcon } from "./app-mark.js";
-import { LocalMcpSecretFields } from "./local-mcp-secret-fields.js";
 
 /**
  * `content` is the review itself, named `title`; `dialog` puts it in its own sheet, over a page.
@@ -31,13 +22,12 @@ export function useComputerAppApproval(hostClient: HostClient) {
   const content =
     review && view ? (
       <ApprovalReview
-        // A new review starts with empty fields.
+        // A new review starts closed.
         key={review.request.id}
         answer={answer}
         busy={busy}
         error={error}
         hostClient={hostClient}
-        review={review}
         view={view}
       />
     ) : null;
@@ -51,31 +41,15 @@ export function useComputerAppApproval(hostClient: HostClient) {
 }
 
 function ApprovalReview(props: {
-  readonly answer: (
-    decision: "allow" | "deny",
-    secrets?: Readonly<Record<string, string>>,
-  ) => Promise<void>;
+  readonly answer: (decision: "allow" | "deny") => Promise<void>;
   readonly busy: boolean;
   readonly error: string | null;
   readonly hostClient: HostClient;
-  readonly review: ComputerAppApprovalReview;
   readonly view: ComputerAppApprovalView;
 }) {
   const { view } = props;
-  const fields = computerAppApprovalSecretFields(props.review);
-  const [values, setValues] = useState<Readonly<Record<string, string>>>({});
-  const [invalid, setInvalid] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const allow = () => {
-    const entered = localMcpSecretsToSend(fields, values);
-    if (!entered.ok) {
-      setInvalid(entered.message);
-      return;
-    }
-    setInvalid(null);
-    void props.answer("allow", entered.secrets);
-  };
-  const error = invalid ?? props.error;
+  const error = props.error;
   return (
     <View style={styles.review}>
       <View style={styles.identity}>
@@ -116,12 +90,6 @@ function ApprovalReview(props: {
           </AppText>
         </View>
       ) : null}
-      <LocalMcpSecretFields
-        disabled={props.busy}
-        fields={fields}
-        onChange={(name, value) => setValues((current) => ({ ...current, [name]: value }))}
-        values={values}
-      />
       {view.details ? (
         <View style={styles.details}>
           <Pressable
@@ -158,7 +126,11 @@ function ApprovalReview(props: {
           />
         </View>
         <View style={styles.answer}>
-          <PrimaryButton disabled={props.busy} label={agentAskAnswers.allow} onPress={allow} />
+          <PrimaryButton
+            disabled={props.busy}
+            label={agentAskAnswers.allow}
+            onPress={() => void props.answer("allow")}
+          />
         </View>
       </View>
     </View>
@@ -180,11 +152,7 @@ function ApprovalMark(props: {
     );
   return (
     <View style={styles.glyph}>
-      <Symbol
-        name={props.view.mark === "plugin" ? "puzzlepiece.extension" : "square.grid.2x2"}
-        size={20}
-        tint={color.textSoft}
-      />
+      <Symbol name="square.grid.2x2" size={20} tint={color.textSoft} />
     </View>
   );
 }
@@ -218,8 +186,7 @@ export function ComputerSetupApprovals(props: {
       {props.requests.map((request) => (
         <View key={request.id}>
           <AppText role="body">
-            {request.server?.name ??
-              request.app?.displayName ??
+            {request.app?.displayName ??
               (request.kind === "policy" ? "Automatic app approval" : request.definitionId)}
           </AppText>
           <SecondaryButton
@@ -230,27 +197,6 @@ export function ComputerSetupApprovals(props: {
         </View>
       ))}
       {error ? <AppText role="body">{error}</AppText> : null}
-    </View>
-  );
-}
-
-/** Plugin servers an agent in this Thread installed, waiting for the owner to allow them to start. */
-export function ThreadServerApprovals(props: {
-  readonly hostClient: HostClient;
-  readonly threadId: string;
-}) {
-  const { requests, reload } = useThreadServerApprovals(props.hostClient, props.threadId);
-  if (requests.length === 0) return null;
-  return (
-    <View style={styles.threadCard}>
-      <AppText role="caption" tone="ember">
-        Needs you
-      </AppText>
-      <ComputerSetupApprovals
-        hostClient={props.hostClient}
-        onChanged={reload}
-        requests={requests}
-      />
     </View>
   );
 }
@@ -280,13 +226,6 @@ const styles = StyleSheet.create({
   identity: { alignItems: "center", flexDirection: "row", gap: space[12] },
   identityText: { flex: 1, gap: space[2] },
   review: { gap: space[16] },
-  threadCard: {
-    ...material.attention,
-    borderRadius: radius.lg,
-    gap: space[6],
-    paddingHorizontal: space[12],
-    paddingVertical: space[10],
-  },
   warning: {
     alignItems: "flex-start",
     backgroundColor: color.amberWash,

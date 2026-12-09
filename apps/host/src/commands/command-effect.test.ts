@@ -34,12 +34,6 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "channel.connection.create": "The connection was created. Provider readiness is separate.",
   "channel.connection.computer.create":
     "The connection was created. Computer readiness is separate.",
-  "app.rename": "The app name was saved. The returned cloud status has its own lifecycle.",
-  "app.start": "The Home started its copy. The returned cloud status has its own lifecycle.",
-  "app.stop": "The Home stopped its copy. The returned cloud status has its own lifecycle.",
-  "app.host.deploy": "Publishing was accepted. The cloud copy has its own progress and outcome.",
-  "app.host.cancel": "The cancellation was recorded. The cloud copy reports its progress.",
-  "app.host.remove": "Cloud removal was accepted and the app returned is the Home's copy.",
   "trigger.create": "The automation was created. Its status is the automation's lifecycle.",
   "trigger.update": "The automation was updated. Its status is the automation's lifecycle.",
   "trigger.status.set": "The automation status was changed to the requested value.",
@@ -67,7 +61,8 @@ it("requires an explicit receipt rule for command outputs that carry a status or
     if (
       typeof type === "string" &&
       Object.hasOwn(commandTable, type) &&
-      hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" }))
+      (hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" })) ||
+        type === "plugins.server.place")
     )
       commands.add(type);
   }
@@ -151,7 +146,7 @@ describe("the one way a command acts (G4)", () => {
     expect(states.size).toBe(0);
   });
 
-  it("keeps an install receipt with the effect, including the version that became active", async () => {
+  it("keeps an install receipt with the effect, its warnings cut", async () => {
     const { attempts } = recorded();
     const settle = vi.spyOn(attempts, "settle");
     const output = {
@@ -159,7 +154,6 @@ describe("the one way a command acts (G4)", () => {
       result: {
         status: "installed",
         pluginId: "pets",
-        versionId: "v1",
         warnings: ["x".repeat(199) + "😀", ...Array.from({ length: 16 }, () => "x".repeat(204))],
       },
     };
@@ -176,7 +170,6 @@ describe("the one way a command acts (G4)", () => {
         result: {
           status: "installed",
           pluginId: "pets",
-          versionId: "v1",
           warnings: ["x".repeat(199) + "�", ...Array.from({ length: 15 }, () => "x".repeat(200))],
         },
       },
@@ -289,5 +282,23 @@ describe("the one way a command acts (G4)", () => {
       }),
     ).toEqual({ status: "done", output: "replayed" });
     expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("replays the recorded placement version without consulting the current placement", async () => {
+    const act = vi.fn();
+    const result = { type: "plugins.server.place", version: 2 };
+    const receipt = { status: "done", result } as const;
+    expect(
+      await runCommandEffect({
+        row: commandTable["plugins.server.place"] as CommandRow,
+        attempt: { ...attempt, type: result.type },
+        attempts: {
+          begin: async () => ({ kind: "prior", state: "done", outcome: receipt }),
+          settle: vi.fn(),
+        },
+        act,
+      }),
+    ).toEqual({ status: "done", output: result, receipt });
+    expect(act).not.toHaveBeenCalled();
   });
 });

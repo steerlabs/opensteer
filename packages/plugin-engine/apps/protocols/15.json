@@ -644,6 +644,677 @@
         }
       ]
     },
+    "workflowStep": {
+      "_tag": "Union",
+      "types": [
+        {
+          "_tag": "Objects",
+          "propertySignatures": [
+            {
+              "name": "operation",
+              "type": {
+                "_tag": "Literal",
+                "literal": "do"
+              },
+              "isOptional": false
+            },
+            {
+              "name": "name",
+              "type": {
+                "_tag": "String",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMinLength",
+                      "payload": {
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMaxLength",
+                      "payload": {
+                        "maxLength": 200
+                      }
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            },
+            {
+              "name": "options",
+              "type": {
+                "_tag": "Objects",
+                "propertySignatures": [
+                  {
+                    "name": "retries",
+                    "type": {
+                      "_tag": "Objects",
+                      "propertySignatures": [
+                        {
+                          "name": "limit",
+                          "type": {
+                            "_tag": "Number",
+                            "checks": [
+                              {
+                                "_tag": "Filter",
+                                "representation": {
+                                  "id": "effect/schema/isInt",
+                                  "payload": null
+                                }
+                              },
+                              {
+                                "_tag": "Filter",
+                                "representation": {
+                                  "id": "effect/schema/isGreaterThanOrEqualTo",
+                                  "payload": {
+                                    "minimum": 0
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "isOptional": false
+                        },
+                        {
+                          "name": "delay",
+                          "type": {
+                            "_tag": "Union",
+                            "types": [
+                              {
+                                "_tag": "Number",
+                                "checks": [
+                                  {
+                                    "_tag": "Filter",
+                                    "representation": {
+                                      "id": "effect/schema/isFinite",
+                                      "payload": null
+                                    }
+                                  },
+                                  {
+                                    "_tag": "Filter",
+                                    "representation": {
+                                      "id": "effect/schema/isGreaterThanOrEqualTo",
+                                      "payload": {
+                                        "minimum": 0
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              {
+                                "_tag": "String",
+                                "checks": [
+                                  {
+                                    "_tag": "Filter",
+                                    "representation": {
+                                      "id": "effect/schema/isMinLength",
+                                      "payload": {
+                                        "minLength": 1
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            ],
+                            "checks": [
+                              {
+                                "_tag": "Filter"
+                              }
+                            ]
+                          },
+                          "isOptional": false
+                        },
+                        {
+                          "name": "backoff",
+                          "type": {
+                            "_tag": "Union",
+                            "types": [
+                              {
+                                "_tag": "Literal",
+                                "literal": "constant"
+                              },
+                              {
+                                "_tag": "Literal",
+                                "literal": "linear"
+                              },
+                              {
+                                "_tag": "Literal",
+                                "literal": "exponential"
+                              }
+                            ]
+                          },
+                          "isOptional": true
+                        }
+                      ]
+                    },
+                    "isOptional": true
+                  },
+                  {
+                    "name": "timeout",
+                    "type": {
+                      "_tag": "Union",
+                      "types": [
+                        {
+                          "_tag": "Number",
+                          "checks": [
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isFinite",
+                                "payload": null
+                              }
+                            },
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isGreaterThanOrEqualTo",
+                                "payload": {
+                                  "minimum": 0
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "_tag": "String",
+                          "checks": [
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isMinLength",
+                                "payload": {
+                                  "minLength": 1
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ],
+                      "checks": [
+                        {
+                          "_tag": "Filter"
+                        }
+                      ]
+                    },
+                    "isOptional": true
+                  }
+                ]
+              },
+              "isOptional": false
+            }
+          ]
+        },
+        {
+          "_tag": "Objects",
+          "propertySignatures": [
+            {
+              "name": "operation",
+              "type": {
+                "_tag": "Literal",
+                "literal": "sleep"
+              },
+              "isOptional": false
+            },
+            {
+              "name": "name",
+              "type": {
+                "_tag": "String",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMinLength",
+                      "payload": {
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMaxLength",
+                      "payload": {
+                        "maxLength": 200
+                      }
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            },
+            {
+              "name": "duration",
+              "type": {
+                "_tag": "Union",
+                "types": [
+                  {
+                    "_tag": "Number",
+                    "checks": [
+                      {
+                        "_tag": "Filter",
+                        "representation": {
+                          "id": "effect/schema/isFinite",
+                          "payload": null
+                        }
+                      },
+                      {
+                        "_tag": "Filter",
+                        "representation": {
+                          "id": "effect/schema/isGreaterThanOrEqualTo",
+                          "payload": {
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "_tag": "String",
+                    "checks": [
+                      {
+                        "_tag": "Filter",
+                        "representation": {
+                          "id": "effect/schema/isMinLength",
+                          "payload": {
+                            "minLength": 1
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "checks": [
+                  {
+                    "_tag": "Filter"
+                  }
+                ]
+              },
+              "isOptional": false
+            }
+          ]
+        },
+        {
+          "_tag": "Objects",
+          "propertySignatures": [
+            {
+              "name": "operation",
+              "type": {
+                "_tag": "Literal",
+                "literal": "until"
+              },
+              "isOptional": false
+            },
+            {
+              "name": "name",
+              "type": {
+                "_tag": "String",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMinLength",
+                      "payload": {
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMaxLength",
+                      "payload": {
+                        "maxLength": 200
+                      }
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            },
+            {
+              "name": "timestamp",
+              "type": {
+                "_tag": "Number",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isFinite",
+                      "payload": null
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            }
+          ]
+        },
+        {
+          "_tag": "Objects",
+          "propertySignatures": [
+            {
+              "name": "operation",
+              "type": {
+                "_tag": "Literal",
+                "literal": "context"
+              },
+              "isOptional": false
+            }
+          ]
+        },
+        {
+          "_tag": "Objects",
+          "propertySignatures": [
+            {
+              "name": "operation",
+              "type": {
+                "_tag": "Literal",
+                "literal": "opensteer"
+              },
+              "isOptional": false
+            },
+            {
+              "name": "step",
+              "type": {
+                "_tag": "String",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMinLength",
+                      "payload": {
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMaxLength",
+                      "payload": {
+                        "maxLength": 200
+                      }
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            },
+            {
+              "name": "command",
+              "type": {
+                "_tag": "Union",
+                "types": [
+                  {
+                    "_tag": "Objects",
+                    "propertySignatures": [
+                      {
+                        "name": "method",
+                        "type": {
+                          "_tag": "Literal",
+                          "literal": "tools.call"
+                        },
+                        "isOptional": false
+                      },
+                      {
+                        "name": "name",
+                        "type": {
+                          "_tag": "String",
+                          "checks": [
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isMinLength",
+                                "payload": {
+                                  "minLength": 1
+                                }
+                              }
+                            },
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isMaxLength",
+                                "payload": {
+                                  "maxLength": 200
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        "isOptional": false
+                      },
+                      {
+                        "name": "input",
+                        "type": {
+                          "_tag": "Declaration",
+                          "representation": {
+                            "id": "effect/schema/Json",
+                            "payload": null
+                          }
+                        },
+                        "isOptional": true
+                      }
+                    ]
+                  },
+                  {
+                    "_tag": "Objects",
+                    "propertySignatures": [
+                      {
+                        "name": "method",
+                        "type": {
+                          "_tag": "Literal",
+                          "literal": "home.tools.list"
+                        },
+                        "isOptional": false
+                      }
+                    ]
+                  },
+                  {
+                    "_tag": "Objects",
+                    "propertySignatures": [
+                      {
+                        "name": "method",
+                        "type": {
+                          "_tag": "Literal",
+                          "literal": "home.tools.call"
+                        },
+                        "isOptional": false
+                      },
+                      {
+                        "name": "name",
+                        "type": {
+                          "_tag": "String",
+                          "checks": [
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isMinLength",
+                                "payload": {
+                                  "minLength": 1
+                                }
+                              }
+                            },
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isMaxLength",
+                                "payload": {
+                                  "maxLength": 200
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        "isOptional": false
+                      },
+                      {
+                        "name": "input",
+                        "type": {
+                          "_tag": "Declaration",
+                          "representation": {
+                            "id": "effect/schema/Json",
+                            "payload": null
+                          }
+                        },
+                        "isOptional": true
+                      },
+                      {
+                        "name": "idempotencyKey",
+                        "type": {
+                          "_tag": "String",
+                          "checks": [
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isMinLength",
+                                "payload": {
+                                  "minLength": 1
+                                }
+                              }
+                            },
+                            {
+                              "_tag": "Filter",
+                              "representation": {
+                                "id": "effect/schema/isMaxLength",
+                                "payload": {
+                                  "maxLength": 200
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        "isOptional": true
+                      }
+                    ]
+                  },
+                  {
+                    "_tag": "Objects",
+                    "propertySignatures": [
+                      {
+                        "name": "method",
+                        "type": {
+                          "_tag": "Literal",
+                          "literal": "changed"
+                        },
+                        "isOptional": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              "isOptional": false
+            }
+          ]
+        },
+        {
+          "_tag": "Objects",
+          "propertySignatures": [
+            {
+              "name": "operation",
+              "type": {
+                "_tag": "Literal",
+                "literal": "invoke"
+              },
+              "isOptional": false
+            },
+            {
+              "name": "kind",
+              "type": {
+                "_tag": "Union",
+                "types": [
+                  {
+                    "_tag": "Literal",
+                    "literal": "query"
+                  },
+                  {
+                    "_tag": "Literal",
+                    "literal": "mutation"
+                  }
+                ]
+              },
+              "isOptional": false
+            },
+            {
+              "name": "name",
+              "type": {
+                "_tag": "String",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMinLength",
+                      "payload": {
+                        "minLength": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            },
+            {
+              "name": "input",
+              "type": {
+                "_tag": "Declaration",
+                "representation": {
+                  "id": "effect/schema/Json",
+                  "payload": null
+                }
+              },
+              "isOptional": false
+            },
+            {
+              "name": "stepId",
+              "type": {
+                "_tag": "String",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isMinLength",
+                      "payload": {
+                        "minLength": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            },
+            {
+              "name": "timeout",
+              "type": {
+                "_tag": "Number",
+                "checks": [
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isFinite",
+                      "payload": null
+                    }
+                  },
+                  {
+                    "_tag": "Filter",
+                    "representation": {
+                      "id": "effect/schema/isGreaterThanOrEqualTo",
+                      "payload": {
+                        "minimum": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "isOptional": false
+            }
+          ]
+        }
+      ]
+    },
     "accounts": {
       "_tag": "Objects",
       "propertySignatures": [
@@ -673,7 +1344,6 @@
     "skills",
     "elicitationRequest",
     "elicitationReply",
-    "workflowStep",
     "workflowStepReply",
     "workflowControl",
     "cacheCommand",

@@ -15,7 +15,7 @@ import {
   createId,
 } from "@opensteer/core";
 import { TabCommandSchema, TabStreamSchema, HostTabsSchema } from "./tabs.js";
-import { AppCommandSchema, HostAppRequestSchema, HostAppsSyncSchema } from "./apps.js";
+import { HostAppRequestSchema, HostAppsSyncSchema } from "./apps.js";
 import { BrowserResumeTabResultSchema } from "./browser-actions.js";
 import { PageAgentBindingSchema } from "./browser-agent.js";
 import { PersonShowMessageSchema } from "./places.js";
@@ -122,12 +122,7 @@ it("declares bounded strict commands, personal reads and explicit Show targets",
       idempotencyKey: "update",
     }).success,
   ).toBe(false);
-  for (const name of ["tabs.get", "tabs.state", "apps.list", "apps.get"] as const)
-    expect(hostApi[name].method).toBe("GET");
-  expect(
-    AppCommandSchema.safeParse({ type: "app.stop", appId: runtime.appId, idempotencyKey: "stop" })
-      .success,
-  ).toBe(true);
+  for (const name of ["tabs.get", "tabs.state"] as const) expect(hostApi[name].method).toBe("GET");
   const show = {
     type: "host.show",
     threadId: createId("thread"),

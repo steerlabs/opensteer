@@ -803,10 +803,9 @@ describe("a chat on the phone", () => {
     const labels = (state.page?.sections ?? []).flatMap((s) => s.rows.map((r) => r.label));
     expect(labels).not.toContain(agentWords("consent.scope.everything.label"));
     expect(state.page?.sections.map(({ key }) => key)).toContain("accounts");
-    // A device holds only its data for it: no whole device, no profiles, no apps.
-    await press(row("devices", macMini));
-    expect(state.sheet?.sections.map(({ key }) => key)).toEqual(["data"]);
-    await act(async () => state.sheet!.sheet!.onClose());
+    // A device holds only its data for it: no whole device, no profiles, no apps. The Mac mini
+    // has no device data now that its local server is a plugin, so it isn't offered at all.
+    expect(section("devices")?.rows.some(({ key }) => key === macMini) ?? false).toBe(false);
     expect(row("tasks", "tasks")).toMatchObject({ value: true, disabled: true });
     // A chat for you alone that can do everything is limited with Tasks kept, never refused.
     const scene = mockConnectedAgents("chats");
@@ -1127,7 +1126,7 @@ describe("what a connected agent may use on the phone, device by device", () => 
       "Included in Everything on Mac mini. Turn it off to choose things one by one. The device’s switches and the apps approved there still apply.",
     );
     await turn(sheetRow("master", "Everything on this computer"), false);
-    expect(sheetKeys()).toEqual(["master", "profiles", "apps", "data"]);
+    expect(sheetKeys()).toEqual(["master", "profiles", "apps"]);
     expect(sheetRow("profiles", "Guest browser")).toMatchObject({ value: false });
     // Saved as the phone saves any list: when its sheet closes, against the revision it was on.
     expect(dispatch).not.toHaveBeenCalled();
@@ -1180,7 +1179,7 @@ describe("what a connected agent may use on the phone, device by device", () => 
     });
   });
 
-  it("shares an account at its widest level with the level as a menu under it, and Read only where limited", async () => {
+  it("shares an account at its widest level with the level as a menu under it", async () => {
     const client = await open(helper, covering());
     const dispatch = vi.spyOn(client, "dispatch");
     await vi.waitFor(
@@ -1189,7 +1188,9 @@ describe("what a connected agent may use on the phone, device by device", () => 
     );
     const account = (label: string) =>
       section("accounts")!.rows.find((candidate) => candidate.label === label)!;
-    expect(account("Stripe")).toMatchObject({ kind: "toggle", detail: "Read only" });
+    // Its owner set it to All (a plugin is Off, and not offered, or All): no limit to say.
+    expect(account("Stripe")).toMatchObject({ kind: "toggle" });
+    expect(account("Stripe")).not.toHaveProperty("detail");
     expect(section("accounts")!.rows.some(({ kind }) => kind === "chips")).toBe(false);
     await turn(account("GitHub"), true);
     expect(dispatch.mock.lastCall![0]).toMatchObject({

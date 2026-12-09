@@ -109,6 +109,17 @@ export const WorkflowHostCommand = Schema.Union([
     timeout: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   }),
   Schema.Struct({ operation: Schema.Literal("control"), run: WorkflowRunId, command: Schema.Json }),
+  /**
+   * A `step.do` body's `ctx.opensteer` call. The run's Worker counts the attempt's calls (`seq`), so
+   * a retried attempt makes the same calls; the host names who is calling from the run.
+   */
+  Schema.Struct({
+    operation: Schema.Literal("opensteer"),
+    run: WorkflowRunId,
+    step: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+    seq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    command: Schema.Json,
+  }),
   Schema.Struct({
     operation: Schema.Literal("finish"),
     run: WorkflowRunId,

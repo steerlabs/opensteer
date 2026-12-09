@@ -258,10 +258,7 @@ export class ThreadService {
     actor: ThreadActor,
     command: Command<"thread.sendMessage">,
     clientSessionId?: string,
-    options?: {
-      readonly requireAccessMode?: import("@opensteer/core").ThreadAccessMode;
-      readonly requireListed?: true;
-    },
+    door?: CommandAuthority,
   ) {
     return this.options.commands.withInputAdmission(
       actor.userId,
@@ -287,41 +284,44 @@ export class ThreadService {
             threadId: thread.id,
           });
         }
-        const result = await this.sendInput(actor, {
-          ...(command.quotedMessageId
-            ? {
-                quotedMessageId: command.quotedMessageId,
-              }
-            : {}),
-          ...(command.compaction ? { compaction: command.compaction } : {}),
-          content: command.content,
-          idempotencyKey: command.idempotencyKey,
-          policy: command.delivery ?? "queue",
-          ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
-          ...(options?.requireAccessMode ? { requireAccessMode: options.requireAccessMode } : {}),
-          ...(options?.requireListed ? { requireListed: true } : {}),
-          requestedBy: actor.userId,
-          source:
-            actor.kind === "person"
+        const result = await this.sendInput(
+          actor,
+          {
+            ...(command.quotedMessageId
               ? {
-                  kind: "human",
-                  ...(clientSessionId ? { clientSessionId } : {}),
-                  ...(command.origin ? { origin: command.origin } : {}),
+                  quotedMessageId: command.quotedMessageId,
                 }
-              : messageSource(actor, command.idempotencyKey),
-          threadId: command.threadId,
-          validateNewAttachmentInput: (selection) => {
-            const failure = this.options.runners.attachmentInputFailure({
-              content: command.content,
-              ...selection,
-            });
-            if (failure)
-              throw new OpensteerError({
-                code: "conflict",
-                message: failure,
+              : {}),
+            ...(command.compaction ? { compaction: command.compaction } : {}),
+            content: command.content,
+            idempotencyKey: command.idempotencyKey,
+            policy: command.delivery ?? "queue",
+            ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
+            requestedBy: actor.userId,
+            source:
+              actor.kind === "person"
+                ? {
+                    kind: "human",
+                    ...(clientSessionId ? { clientSessionId } : {}),
+                    ...(command.origin ? { origin: command.origin } : {}),
+                  }
+                : messageSource(actor, command.idempotencyKey),
+            threadId: command.threadId,
+            validateNewAttachmentInput: (selection) => {
+              const failure = this.options.runners.attachmentInputFailure({
+                content: command.content,
+                ...selection,
               });
+              if (failure)
+                throw new OpensteerError({
+                  code: "conflict",
+                  message: failure,
+                });
+            },
           },
-        });
+          undefined,
+          door,
+        );
         // The message's transaction credited its pages to the conversation.
         if (result.browserUsage) this.options.browser.announceUsage(result.browserUsage);
         return {
@@ -582,6 +582,7 @@ export class ThreadService {
     actor: ThreadActor,
     command: Command<"thread.input.cancel">,
     sessionId?: AuthSessionId,
+    door?: CommandAuthority,
   ) {
     if (actor.kind !== "person") await this.assertTarget(actor, command.threadId);
     const result = await this.options.commands.cancelThreadInput({
@@ -591,7 +592,7 @@ export class ThreadService {
       ...(actor.kind === "person"
         ? {}
         : {
-            authority: threadCallerAuthority(actor),
+            authority: door ? doorAuthority(actor, door) : threadCallerAuthority(actor),
           }),
     });
     return {
@@ -671,12 +672,14 @@ export class ThreadService {
       },
     });
   }
-  async interrupt(actor: ThreadActor, command: Command<"run.interrupt">) {
+  async interrupt(actor: ThreadActor, command: Command<"run.interrupt">, door?: CommandAuthority) {
     if (actor.kind !== "person") await this.assertTarget(actor, command.threadId);
     const result = await this.options.commands.sendControl({
       ...command,
       requestedBy: actor.userId,
-      ...(actor.kind === "person" ? {} : { authority: threadCallerAuthority(actor) }),
+      ...(actor.kind === "person"
+        ? {}
+        : { authority: door ? doorAuthority(actor, door) : threadCallerAuthority(actor) }),
     });
     return {
       wasDuplicate: result.wasDuplicate,

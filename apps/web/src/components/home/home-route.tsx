@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useNavigate, useSearchParams } from "react-router";
 import {
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
@@ -16,11 +16,15 @@ import {
   type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { useClientConnection, useUiSurfaces } from "@opensteer/client/react";
+import { useClientConnection, useHomeSuggestions } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { useShell } from "../app-shell.js";
-import { isSafeModeSearch, SurfaceFrame } from "../apps/surface-frame.js";
-import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
+import {
+  composerDraftKeyFor,
+  composerDrafts,
+  holdsContent,
+  homeDraftId,
+} from "../composer-drafts.js";
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
 import { ExecutionControls } from "../execution-controls.js";
@@ -38,26 +42,27 @@ import { TasksHome } from "./tasks-home.js";
 import { belongsToPreviousLogin, heldTaskStart } from "./task-start.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
 
+type ComposerSuggestion = { readonly key: number; readonly text: string; readonly home?: boolean };
+
 /** Home: what should your agent do, and the composer that starts it. */
 export function HomeRoute() {
   const { hostClient, snapshot } = useShell();
-  const location = useLocation();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const draftId = params.get("draft") ?? homeDraftId;
+  const draftKey = composerDraftKeyFor(snapshot.deploymentId, snapshot.user?.id ?? null, {
+    kind: "task",
+    draftId,
+  });
+  const hasDraftContent = useSyncExternalStore(composerDrafts.subscribeContent, () => {
+    const draft = draftKey && composerDrafts.read(draftKey);
+    return Boolean(draft && holdsContent(draft));
+  });
+  const { starters, dismiss } = useHomeSuggestions(hostClient);
   const rawFolderParam = params.get("folder");
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
-  const safeMode = isSafeModeSearch(location.search);
-  const bypassHomeSurface =
-    safeMode || params.has("draft") || params.get("compose") === "1" || initialFolder !== null;
-  const surfaces = useUiSurfaces(hostClient, !bypassHomeSurface);
-  const homeBinding = bypassHomeSurface
-    ? undefined
-    : surfaces.surfaces.find((binding) => binding.slot === "home");
-  const [suggestion, setSuggestion] = useState<{
-    readonly key: number;
-    readonly text: string;
-  } | null>(null);
+  const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(null);
+  const [suggestionDraftKey, setSuggestionDraftKey] = useState<string | null>(null);
   const clearFolderParam = () => {
     const next = new URLSearchParams(params);
     next.delete("folder");
@@ -68,9 +73,10 @@ export function HomeRoute() {
     "home" | "name"
   > | null>(null);
   const firstRun =
-    !(snapshot.tasks?.entries.some(({ thread }) => !isConnectedAgentTask(thread)) ?? false) &&
+    snapshot.tasks !== null &&
+    !snapshot.tasks.entries.some(({ thread }) => !isConnectedAgentTask(thread)) &&
     !snapshot.activeTasks.some(({ thread }) => !isConnectedAgentTask(thread));
-  const defaultHome = (
+  return (
     <TasksHome
       agentHome={snapshot.personalSettings?.agentHome.path ?? null}
       computer={selectedComputer}
@@ -83,7 +89,10 @@ export function HomeRoute() {
             key={draftId}
             onClearFolder={clearFolderParam}
             onComputerChange={setSelectedComputer}
-            suggestion={suggestion}
+            onSuggestionApplied={(key) =>
+              setSuggestion((current) => (current?.key === key ? null : current))
+            }
+            suggestion={suggestionDraftKey === draftKey ? suggestion : null}
           />
         </>
       }
@@ -92,22 +101,19 @@ export function HomeRoute() {
       // Unknown until the first accounts read lands; none connected only after it says so.
       needsAccount={snapshot.loadedResources.includes("harness") && snapshot.harnesses.length === 0}
       onConnectAccount={() => void navigate("/settings/ai")}
-      onSuggestion={(text) => setSuggestion((current) => ({ key: (current?.key ?? 0) + 1, text }))}
+      onDismiss={dismiss}
+      onSuggestion={(starter) => {
+        setSuggestionDraftKey(draftKey);
+        setSuggestion((current) => ({
+          key: (current?.key ?? 0) + 1,
+          text: starter.text,
+          ...(starter.home ? { home: true } : {}),
+        }));
+      }}
+      starters={starters}
+      startersHidden={hasDraftContent}
     />
   );
-  if (homeBinding) {
-    return (
-      <SurfaceFrame
-        binding={homeBinding}
-        fallback={defaultHome}
-        hostClient={hostClient}
-        onReset={() => surfaces.reset("home")}
-        resetPending={surfaces.pendingSlot === "home"}
-        slot="home"
-      />
-    );
-  }
-  return defaultHome;
 }
 
 function placeholderFor(
@@ -129,13 +135,15 @@ function NewTaskComposer({
   folder,
   onClearFolder,
   onComputerChange,
+  onSuggestionApplied,
   suggestion,
 }: {
   readonly draftId: string;
   readonly folder: string | null;
   readonly onClearFolder: () => void;
   readonly onComputerChange?: (computer: Pick<ExecutionComputer, "home" | "name"> | null) => void;
-  readonly suggestion: { readonly key: number; readonly text: string } | null;
+  readonly onSuggestionApplied: (key: number) => void;
+  readonly suggestion: ComposerSuggestion | null;
 }) {
   const { nav } = useWorkspace();
   const {
@@ -289,11 +297,37 @@ function NewTaskComposer({
     : presentClientIssue({ code: "storage-unavailable" }).title;
   const attachmentTarget =
     draftKey && deploymentId ? { client: hostClient, scope: draftKey, deploymentId } : null;
+  const finishSuggestion = useEffectEvent((suggestion: ComposerSuggestion, applied: boolean) => {
+    onSuggestionApplied(suggestion.key);
+    if (!applied) return;
+    if (suggestion.home) {
+      const homeComputer = computers.find((computer) => computer.home === true);
+      if (homeComputer && activeEnvironmentId !== homeComputer.environmentId)
+        selectComputer(homeComputer.environmentId);
+    }
+    // The editor reads its initial text on mount. Reload it after saving the suggestion.
+    setEditorVersion((version) => version + 1);
+    inputRef.current?.focus();
+  });
   // A suggestion fills the draft; the person sends it.
   useEffect(() => {
     if (!suggestion || !draftKey) return;
-    void composerDrafts.update(draftKey, { text: suggestion.text });
-    inputRef.current?.focus();
+    let active = true;
+    const finish = (applied: boolean) => {
+      if (active) finishSuggestion(suggestion, applied);
+    };
+    void composerDrafts
+      .transaction((store) => {
+        if (!active) return false;
+        const draft = store.read(draftKey);
+        if (draft && holdsContent(draft)) return false;
+        store.update(draftKey, { text: suggestion.text });
+        return true;
+      })
+      .then(finish, () => finish(false));
+    return () => {
+      active = false;
+    };
   }, [draftKey, suggestion]);
 
   // Not started offline or refused: the composer keeps the draft and says why.
@@ -431,7 +465,7 @@ function NewTaskComposer({
               />
             }
             inputRef={inputRef}
-            key={`${editorVersion}/${suggestion?.key ?? 0}`}
+            key={editorVersion}
             onReloadDraft={() => {
               if (draftKey) setAsideStagedFiles(draftKey).forget();
               context.reset();

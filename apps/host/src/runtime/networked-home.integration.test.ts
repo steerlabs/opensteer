@@ -93,6 +93,21 @@ async function rpc(
   });
 }
 
+/** A read, as the web app sends one: a GET with its input in the query. */
+async function read(
+  host: PersonalHostRuntime,
+  name: string,
+  input: object,
+  cookie = "",
+  origin: string = home,
+): Promise<Awaited<ReturnType<PersonalHostRuntime["app"]["inject"]>>> {
+  return host.app.inject({
+    method: "GET",
+    url: `/v1/rpc/${name}?input=${encodeURIComponent(JSON.stringify(input))}`,
+    headers: { ...throughProxy, origin, ...(cookie ? { cookie } : {}) },
+  });
+}
+
 function mainDescriptor(environmentId: string) {
   return RunnerDescriptorSchema.parse({
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
@@ -336,12 +351,7 @@ it("boots unclaimed, is claimed once through its setup link, and enrolls its com
       expect((await asWebApp(headers)).json()).toMatchObject({
         session: { user: { id: owner.id } },
       });
-    const change = await rpc(
-      host,
-      "apps.view",
-      { appId: `app_${randomUUID()}`, theme: "light" },
-      ownerCookie,
-    );
+    const change = await rpc(host, "commands.dispatch", {}, ownerCookie);
     expect(change.statusCode).not.toBe(403);
     const socket = await asWebApp(
       { ...throughProxy, "sec-fetch-site": "same-origin" },
@@ -357,10 +367,10 @@ it("boots unclaimed, is claimed once through its setup link, and enrolls its com
     }
 
     // Apps never open on the signed-in Home origin.
-    const app = await rpc(
+    const app = await read(
       host,
-      "apps.view",
-      { appId: `app_${randomUUID()}`, theme: "light" },
+      "plugins.page.view",
+      { pluginId: `app_${randomUUID()}`, theme: "light" },
       ownerCookie,
     );
     expect(app.statusCode).toBe(409);
@@ -613,8 +623,13 @@ it("serves its apps under the app host suffix it is told, and keeps them out of 
     const appOrigin = `https://${appName}`;
     const { origin: _origin, ...withoutOrigin } = throughProxy;
 
-    // `apps.view` is no longer refused for want of an address: this app does not exist.
-    const view = await rpc(host, "apps.view", { appId, theme: "light" }, ownerCookie);
+    // `plugins.page.view` is no longer refused for want of an address: this plugin does not exist.
+    const view = await read(
+      host,
+      "plugins.page.view",
+      { pluginId: appId, theme: "light" },
+      ownerCookie,
+    );
     expect(view.json()).not.toMatchObject({ error: { reason: "app-address-unavailable" } });
     expect(view.statusCode).toBe(404);
 
@@ -664,7 +679,15 @@ it("serves its apps under the app host suffix it is told, and keeps them out of 
       expect((await fromApp(headers, "/v1/realtime")).statusCode).toBe(403);
     }
     expect(
-      (await rpc(host, "apps.view", { appId, theme: "light" }, ownerCookie, appOrigin)).statusCode,
+      (
+        await read(
+          host,
+          "plugins.page.view",
+          { pluginId: appId, theme: "light" },
+          ownerCookie,
+          appOrigin,
+        )
+      ).statusCode,
     ).toBe(403);
     const preflight = await fromApp(
       {
@@ -672,7 +695,7 @@ it("serves its apps under the app host suffix it is told, and keeps them out of 
         "access-control-request-method": "POST",
         "access-control-request-headers": "content-type",
       },
-      "/v1/rpc/apps.view",
+      "/v1/rpc/plugins.page.view",
       "OPTIONS",
     );
     expect(preflight.headers["access-control-allow-origin"]).toBeUndefined();

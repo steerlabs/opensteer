@@ -295,8 +295,8 @@ describe("agent consent on the phone", () => {
       "tasks",
       "mode",
     ]);
-    // A local server on a computer this Home doesn't list is offered apart, on no device.
-    expect(section("unplaced").rows.map(({ label }) => label)).toContain("Notes search");
+    // A local server is a plugin now, granted as one: none is offered here as device data.
+    expect(section("unplaced").rows.map(({ label }) => label)).not.toContain("Notes search");
     expect(row("scope", "selected")).toMatchObject({ kind: "choice", selected: true });
     expect(section("scope").footer?.text).toBe("Shared: New dedicated profile");
     // Each device opens as a sheet of what is on it, the Home's computer first.

@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { presentPluginToolResult, projectDirectPluginTools } from "./local-tool-results.js";
+import {
+  directOutcomeUnknown,
+  presentPluginToolResult,
+  projectDirectPluginTools,
+} from "./local-tool-results.js";
 
 it("reports a refused batch call as failed and retains its attachment", () => {
   const failedPath = 'tools["local-server"].write';
@@ -96,4 +100,30 @@ it.each([
     ],
   });
   expect(JSON.stringify(result)).not.toContain("private details");
+});
+
+it("reads a lost answer only from the Host's own envelope, alone or in a batch", () => {
+  const blocked = (code: string) => ({
+    kind: "blocked",
+    blocked: { code, message: "No answer", next: "Check current state." },
+  });
+  const direct = (value: unknown) => ({ execution: { ok: true, value } });
+  const lost = { path: 'tools["local-server"].write', ok: true, value: blocked("outcome_unknown") };
+  const read = { path: 'tools["local-server"].read', ok: true, value: { kind: "value", value: 1 } };
+  expect(directOutcomeUnknown(direct(lost))).toBe(
+    'No answer came back from tools["local-server"].write, so it may have taken effect.',
+  );
+  expect(directOutcomeUnknown(direct([read, lost, lost]))).toBe(
+    'No answer came back from call 2 of 3 (tools["local-server"].write) and call 3 of 3 (tools["local-server"].write), so it may have taken effect.',
+  );
+  // A refusal the Host knows is an answer.
+  expect(directOutcomeUnknown(direct({ ...lost, value: blocked("offline") }))).toBeUndefined();
+  // A sandbox tool's value arrives wrapped, so its own data cannot claim a lost answer.
+  expect(
+    directOutcomeUnknown(
+      direct({ ...read, value: { kind: "value", value: blocked("outcome_unknown") } }),
+    ),
+  ).toBeUndefined();
+  expect(directOutcomeUnknown(direct([read]))).toBeUndefined();
+  expect(directOutcomeUnknown({ status: "approval-required" })).toBeUndefined();
 });

@@ -566,7 +566,6 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       "opensteer_ai_account_list",
       "opensteer_request_list",
       "opensteer_automation_list",
-      "app_list",
       "computer_apps",
     ]) {
       await expectUnknownTool(agent.client, name);
@@ -1220,11 +1219,14 @@ describeStore("connection grants and lineage", (it) => {
       accessMode: "full-access",
       grant: { scope: "selected", tasks: false, resources: [] },
     });
-    expect((await agent.client.listTools()).tools).toEqual([]);
-    // With nothing granted the session serves no tool at all.
-    await expect(
-      agent.client.callTool({ name: "opensteer_task_list", arguments: {} }),
-    ).rejects.toThrow("Method not found");
+    // With nothing granted the session serves only the read of its own directory entry (X13).
+    expect((await agent.client.listTools()).tools.map(({ name }) => name)).toEqual([
+      "opensteer_state",
+    ]);
+    // Any other name is not registered for this session, the same as for any grant without it.
+    const unlisted = await agent.client.callTool({ name: "opensteer_task_list", arguments: {} });
+    expect(unlisted.isError).toBe(true);
+    expect(JSON.stringify(unlisted.content)).toMatch(/not found/iu);
     const plugins = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "full-access",
@@ -1765,8 +1767,11 @@ describeStore("connection grants and lineage", (it) => {
         .where("type", "=", "run.interrupt")
         .execute(),
     ).toEqual([{ type: "run.interrupt" }]);
-    // The open session advertised the old grant: its next request is served under the new one.
-    expect((await agent.client.listTools()).tools).toEqual([]);
+    // The open session advertised the old grant: its next request is served under the new one,
+    // which holds only the read of its own directory entry.
+    expect((await agent.client.listTools()).tools.map(({ name }) => name)).toEqual([
+      "opensteer_state",
+    ]);
     await expect(
       storeFixture.store.admitExecution({
         ownerUserId: f.userId,
