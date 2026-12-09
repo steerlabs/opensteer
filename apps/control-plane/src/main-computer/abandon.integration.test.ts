@@ -22,6 +22,7 @@ import {
   freshAccountSessionMilliseconds,
 } from "../auth/auth.js";
 import { hashCredential } from "../auth/credentials.js";
+import { resetManagedCloudTables } from "../cloud-computers/reset.test-support.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
@@ -109,7 +110,8 @@ integration("abandoning a lost Opensteer with no completed backup", () => {
     storage.uploads.clear();
     provider.calls.length = 0;
     kickBackupSweep.mockClear();
-    await database.deleteFrom("cloudComputers").execute();
+    // Other files share this database and leave Cloud Computers behind, with rows that point at them.
+    await resetManagedCloudTables(database);
     await resetDatabase(database);
   });
 
