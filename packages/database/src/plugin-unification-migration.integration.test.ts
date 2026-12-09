@@ -7,7 +7,7 @@ import { AgentGrantSchema, AppIdSchema, createId, type AppBundleManifest } from 
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { sql, type Kysely } from "kysely";
-import { beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
@@ -39,7 +39,8 @@ import { enrollTestRunner } from "./store.integration.test-support.js";
 import { OpensteerStore, personalComputerGrant } from "./store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
-import { cloneTestDatabase } from "./test-database.test-support.js";
+import { templateDatabasePool } from "./test-database-admin.test-support.js";
+import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
 const appId = () => AppIdSchema.parse(`app_${randomUUID()}`);
 const sha = "a".repeat(64);
@@ -47,30 +48,77 @@ const otherSha = "b".repeat(64);
 const archivedAt = new Date("2026-10-02T00:00:00Z");
 const publishedAt = new Date("2026-10-03T00:00:00Z");
 
+// Two starting points migrated once per file: before 0185_plugin_registry (for Stage 4 and full
+// cutover tests) and Stage 4 with the shared final-cutover fixture already seeded (for the 31
+// Stage 5 / final-cutover tests). Each test starts from its own Postgres copy of the snapshot it
+// needs, instead of re-applying 116–120 migrations on every case.
+let beforeRegistry: TestDatabase;
+let atFinalCutover: TestDatabase;
+let snapshotHome: Awaited<ReturnType<typeof seedPrivatePublisher>>;
+let stage4Fixture: FinalCutoverFixture;
+let activeClone: TestDatabase | undefined;
+let activeDatabase: Kysely<DatabaseSchema> | undefined;
 let database: Kysely<DatabaseSchema>;
 let home: Awaited<ReturnType<typeof seedPrivatePublisher>>;
 
-beforeEach(async (context) => {
-  const clone = await cloneTestDatabase("host");
+async function useSnapshot(snapshot: TestDatabase): Promise<void> {
+  if (activeClone) throw new Error("Snapshot already active for this test");
+  const clone = await cloneTestDatabase("host", { fromSnapshotOf: snapshot });
+  activeClone = clone;
   database = createDatabase({ connectionString: clone.url });
-  context.onTestFinished(async () => {
-    try {
-      await database.destroy();
-    } finally {
-      await clone.drop();
-    }
-  });
-  await sql.raw(emptyPublicSchema()).execute(database);
-  await migrateToLatest(database, {
-    async getMigrations() {
-      return Object.fromEntries(
-        Object.entries(await migrationProvider().getMigrations()).filter(
-          ([name]) => name < pluginRegistryMigrationName,
-        ),
-      );
-    },
-  });
-  home = await seedPrivatePublisher(database);
+  activeDatabase = database;
+  home = snapshotHome;
+}
+
+const useBeforeRegistry = () => useSnapshot(beforeRegistry);
+
+beforeAll(async () => {
+  beforeRegistry = await cloneTestDatabase("host");
+  const preRegistryPool = templateDatabasePool(beforeRegistry.url);
+  database = createDatabase({ connectionString: beforeRegistry.url }, preRegistryPool.pool);
+  try {
+    await sql.raw(emptyPublicSchema()).execute(database);
+    await migrateToLatest(database, {
+      async getMigrations() {
+        return Object.fromEntries(
+          Object.entries(await migrationProvider().getMigrations()).filter(
+            ([name]) => name < pluginRegistryMigrationName,
+          ),
+        );
+      },
+    });
+    snapshotHome = await seedPrivatePublisher(database);
+    home = snapshotHome;
+  } finally {
+    await preRegistryPool.close(() => database.destroy());
+  }
+
+  atFinalCutover = await cloneTestDatabase("host", { fromSnapshotOf: beforeRegistry });
+  const stage4Pool = templateDatabasePool(atFinalCutover.url);
+  database = createDatabase({ connectionString: atFinalCutover.url }, stage4Pool.pool);
+  home = snapshotHome;
+  try {
+    stage4Fixture = await seedFinalCutoverFixture();
+  } finally {
+    await stage4Pool.close(() => database.destroy());
+  }
+});
+
+afterAll(async () => {
+  await atFinalCutover?.drop();
+  await beforeRegistry?.drop();
+});
+
+afterEach(async () => {
+  const db = activeDatabase;
+  const clone = activeClone;
+  activeDatabase = undefined;
+  activeClone = undefined;
+  try {
+    await db?.destroy();
+  } finally {
+    await clone?.drop();
+  }
 });
 
 function migrateStage4() {
@@ -119,6 +167,7 @@ async function migratedServerId(transportId: string) {
 }
 
 it("upgrades malformed legacy server grant entries without inventing a target", async () => {
+  await useBeforeRegistry();
   const connections = new AgentConnectionStore(database);
   const ids = [];
   for (const resources of [
@@ -329,6 +378,7 @@ async function legacyServer(
 }
 
 it("preserves app, engine and runner estates and their backend identities across two starts", async () => {
+  await useBeforeRegistry();
   const html = appId();
   const bundle = appId();
   const server = appId();
@@ -1015,6 +1065,7 @@ it("preserves app, engine and runner estates and their backend identities across
 });
 
 it("preserves direct servers through cutover, stop, rename and device removal", async () => {
+  await useBeforeRegistry();
   const installationId = await legacyInstallation(null);
   const server = await legacyServer(installationId, undefined, "approved");
   await migrateToLatest(database);
@@ -1092,6 +1143,7 @@ it("preserves direct servers through cutover, stop, rename and device removal", 
 });
 
 it("moves a retained server and retires several placements in registry key order", async () => {
+  await useBeforeRegistry();
   const source = await legacyPackage("movable");
   const first = await legacyServer(await legacyInstallation(source.id), source.id, "approved");
   const second = await legacyServer(await legacyInstallation(null), undefined, "approved");
@@ -1226,6 +1278,7 @@ it("moves a retained server and retires several placements in registry key order
 });
 
 it("records the origin once for both pages and server publications", async () => {
+  await useBeforeRegistry();
   await migrateToLatest(database);
   const originConnectionId = `mcn_${randomUUID()}`;
   await new AgentConnectionStore(database).createToken({
@@ -1279,6 +1332,7 @@ it("records the origin once for both pages and server publications", async () =>
 });
 
 it("boots with a published app whose active version is absent, projected without one", async () => {
+  await useBeforeRegistry();
   const id = appId();
   await legacyApp(id, 1);
   expect((await migrateStage4()).results).toEqual([
@@ -1298,6 +1352,7 @@ it("boots with a published app whose active version is absent, projected without
 });
 
 it("migrates only approved active app pages to person-owned Supervised connections", async () => {
+  await useBeforeRegistry();
   const read = appId();
   const readWrite = appId();
   const unapproved = appId();
@@ -1374,6 +1429,7 @@ it("migrates only approved active app pages to person-owned Supervised connectio
 });
 
 it("boots with an active engine version owned by a different principal, projected inactive", async () => {
+  await useBeforeRegistry();
   const id = appId();
   await engineSchema();
   await sql`insert into plugin_engine.plugin_engine_deployments (id, code, owner, build, created_at)
@@ -1432,6 +1488,7 @@ async function publishedLegacyApp() {
 }
 
 it("cuts over a staged Home, carrying tab membership, transcript references and newer KV", async () => {
+  await useBeforeRegistry();
   const id = await publishedLegacyApp();
   await historicalPluginSchema(database)
     .insertInto("appKv")
@@ -1497,7 +1554,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
   expect((await migrateToLatest(database)).results).toEqual([]);
 });
 
-async function finalCutoverFixture() {
+async function seedFinalCutoverFixture() {
   const id = await publishedLegacyApp();
   const packageRow = await legacyPackage("cutover-package");
   const installationId = await legacyInstallation(packageRow.id);
@@ -1570,6 +1627,11 @@ async function finalCutoverFixture() {
     connectionId: connection.id,
     appAccessId,
   };
+}
+
+async function finalCutoverFixture(): Promise<FinalCutoverFixture> {
+  await useSnapshot(atFinalCutover);
+  return stage4Fixture;
 }
 
 it("flattens a Stage 4 composite's Runner version, placement and catalogue onto its sandbox plugin", async () => {
@@ -1882,7 +1944,7 @@ it("retains Runner secrets and catalogue data, and migrates the schedule enabler
     },
   ]);
 });
-type FinalCutoverFixture = Awaited<ReturnType<typeof finalCutoverFixture>>;
+type FinalCutoverFixture = Awaited<ReturnType<typeof seedFinalCutoverFixture>>;
 
 it("carries active Runner grants to plugin access, keeps Off, and turns Read-only into All (0190_plugin_access_off_or_all)", async () => {
   const { id, installationId, pluginId } = await finalCutoverFixture();

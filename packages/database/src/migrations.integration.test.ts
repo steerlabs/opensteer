@@ -23,7 +23,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { Migrator } from "kysely/migration";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import { jsonValue } from "./store-primitives.js";
 import {
@@ -47,6 +47,7 @@ import {
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
+import { templateDatabasePool } from "./test-database-admin.test-support.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 import { seedPersonalFixture, writeAgentHomeSettings } from "./personal-fixture.test-support.js";
 import { readAgentHomeSettings } from "./agent-home-settings-store.js";
@@ -87,31 +88,111 @@ import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 
-let clone: TestDatabase;
+// Shared empty, milestone, and fresh-latest snapshots built once per file so each case clones the
+// nearest starting point instead of dropping the schema and replaying all migrations from scratch.
+const milestoneNames = [
+  agentHomeSettingsMigrationName,
+  agentGrantsMigrationName,
+  toolStepsMigrationName,
+  tabPreviewsMigrationName,
+] as const;
+
+let emptySnapshot: TestDatabase;
+let atLatest: TestDatabase;
+const milestones: { readonly before: string; readonly snapshot: TestDatabase }[] = [];
+let freshMigrationNames: readonly string[];
+let freshCatalog: Awaited<ReturnType<typeof catalog>>;
+let freshPublicSchema: Awaited<ReturnType<typeof publicSchema>>;
+
+let clone: TestDatabase | undefined;
 let database: Kysely<DatabaseSchema>;
-beforeEach(async () => {
-  clone = await cloneTestDatabase("host");
-  database = createDatabase({ connectionString: clone.url });
-  await sql`drop schema public cascade; create schema public`.execute(database);
-});
-afterEach(async () => {
+
+async function withTemplateDatabase<T>(
+  snapshot: TestDatabase,
+  run: (db: Kysely<DatabaseSchema>) => Promise<T>,
+): Promise<T> {
+  const template = templateDatabasePool(snapshot.url);
+  const db = createDatabase({ connectionString: snapshot.url }, template.pool);
   try {
-    await database?.destroy();
+    return await run(db);
   } finally {
-    await clone?.drop();
+    await template.close(() => db.destroy());
+  }
+}
+
+async function useSnapshot(snapshot: TestDatabase): Promise<void> {
+  if (clone) throw new Error("Snapshot already active for this test");
+  clone = await cloneTestDatabase("host", { fromSnapshotOf: snapshot });
+  database = createDatabase({ connectionString: clone.url });
+}
+
+async function startBefore(name: string): Promise<void> {
+  const milestone = milestones.findLast((entry) => entry.before <= name);
+  await useSnapshot(milestone?.snapshot ?? emptySnapshot);
+  if (milestone?.before === name) return;
+  await migrateToLatest(database, migrationsBefore(name));
+}
+
+beforeAll(async () => {
+  emptySnapshot = await cloneTestDatabase("host");
+  await withTemplateDatabase(emptySnapshot, async (db) => {
+    await sql`drop schema public cascade; create schema public`.execute(db);
+  });
+
+  // One full fresh migration pass from an empty schema for latest-schema tests and convergence
+  // comparisons (`catalog()` / `publicSchema()`).
+  atLatest = await cloneTestDatabase("host", { fromSnapshotOf: emptySnapshot });
+  await withTemplateDatabase(atLatest, async (db) => {
+    const fresh = await migrateToLatest(db);
+    freshMigrationNames = fresh.results?.map(({ migrationName }) => migrationName) ?? [];
+    freshCatalog = await catalog(db);
+    freshPublicSchema = await publicSchema(db);
+  });
+
+  // Forward milestone chain: each snapshot advances from the previous one so 0002..0147 run once.
+  let previous = emptySnapshot;
+  for (const name of milestoneNames) {
+    const snapshot = await cloneTestDatabase("host", { fromSnapshotOf: previous });
+    milestones.push({ before: name, snapshot });
+    await withTemplateDatabase(snapshot, async (db) => {
+      await migrateToLatest(db, migrationsBefore(name));
+    });
+    previous = snapshot;
   }
 });
 
-async function catalog() {
+afterAll(async () => {
+  for (const snapshot of [
+    ...milestones.map((entry) => entry.snapshot).reverse(),
+    atLatest,
+    emptySnapshot,
+  ]) {
+    await snapshot?.drop();
+  }
+});
+
+afterEach(async () => {
+  const currentDatabase = database;
+  const currentClone = clone;
+  database = undefined!;
+  clone = undefined;
+  try {
+    await currentDatabase?.destroy();
+  } finally {
+    await currentClone?.drop();
+  }
+});
+
+async function catalog(db: Kysely<DatabaseSchema> = database) {
   return (
     await sql<{ name: string; kind: string; definition: string | null }>`
     select c.relname as name,c.relkind as kind,case when c.relkind='i' then pg_get_indexdef(c.oid) else null end as definition
     from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' order by c.relname
-  `.execute(database)
+  `.execute(db)
   ).rows;
 }
 
-async function publicSchema() {
+async function publicSchema(db: Kysely<DatabaseSchema> = database) {
   return (
     await sql<{ kind: string; relation: string; name: string; definition: string | null }>`
       with relations as (
@@ -169,7 +250,7 @@ async function publicSchema() {
         from relations where relkind in ('v', 'm')
       )
       select kind, relation, name, definition from objects order by kind, relation, name, definition
-    `.execute(database)
+    `.execute(db)
   ).rows;
 }
 async function createOwner() {
@@ -407,7 +488,7 @@ async function seedForkUpgradeData() {
 
 describe("fresh personal/team lineage", () => {
   it("preserves existing background runs and commands when adding awaited work", async () => {
-    await migrateToLatest(database, migrationsBefore(taskWorkMigrationName));
+    await startBefore(taskWorkMigrationName);
     const owner = await seedPersonalFixture(database, "/tmp/opensteer-task-work-upgrade");
     const threadId = createId("thread");
     const harnessId = createId("harnessInstance");
@@ -480,7 +561,7 @@ describe("fresh personal/team lineage", () => {
   });
 
   it("upgrades waiting edits without touching their messages or leases", async () => {
-    await migrateToLatest(database, migrationsBefore(waitingInputEditsMigrationName));
+    await startBefore(waitingInputEditsMigrationName);
     const ownerFixture = await seedPersonalFixture(database, "/tmp/opensteer-waiting-upgrade");
     const { userId } = ownerFixture;
     const thread = await legacyTask(ownerFixture, "waiting-upgrade");
@@ -507,7 +588,7 @@ describe("fresh personal/team lineage", () => {
     ).toEqual([{ editLeaseId: null, editLeaseSessionId: null, editLeaseExpiresAt: null }]);
   });
   it("drops stored background model choices from databases made before settings.json held them", async () => {
-    await migrateToLatest(database, migrationsBefore(agentHomeSettingsMigrationName));
+    await startBefore(agentHomeSettingsMigrationName);
     await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     await sql`alter table personal_settings add column background_model_preferences jsonb not null default '{"roles":{},"excludedAccounts":[]}'`.execute(
       database,
@@ -523,7 +604,7 @@ describe("fresh personal/team lineage", () => {
     expect(await database.selectFrom("agentHomeSettings").selectAll().execute()).toEqual([]);
   });
   it("gives existing connections their old authority, backfills connection-written inputs, and exposes lineage through the work view", async () => {
-    await migrateToLatest(database, migrationsBefore(agentGrantsMigrationName));
+    await startBefore(agentGrantsMigrationName);
     const owner = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     const connectionId = `mcn_${crypto.randomUUID()}`;
     await sql`insert into agent_connections (id,user_id,label,client_name,access_mode,resource,token_hash,expires_at)
@@ -668,7 +749,7 @@ describe("fresh personal/team lineage", () => {
     expect(await pluginAttempts()).toEqual([]);
   });
   it("adds agent sessions without touching existing tasks, and keeps their invariants in the database", async () => {
-    await migrateToLatest(database, migrationsBefore(agentSessionsMigrationName));
+    await startBefore(agentSessionsMigrationName);
     const owner = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     const existing = await legacyTask(owner, "Existing");
     await migrateToLatest(database);
@@ -704,7 +785,7 @@ describe("fresh personal/team lineage", () => {
   });
 
   it("keeps every plugin a person registered under one name, each later one under a free name", async () => {
-    await migrateToLatest(database, migrationsBefore(onePluginPerOwnerNameMigrationName));
+    await startBefore(onePluginPerOwnerNameMigrationName);
     const { userId } = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     const plugin = (id: string, name: string, createdAt: string) => ({
       id,
@@ -766,12 +847,10 @@ describe("fresh personal/team lineage", () => {
       ].map((name) => ({ name })),
     );
     const upgraded = await catalog();
-    await sql`drop schema public cascade; create schema public`.execute(database);
-    await migrateToLatest(database);
-    expect(await catalog()).toEqual(upgraded);
+    expect(freshCatalog).toEqual(upgraded);
   });
   it("records no package format for a plugin version stored before formats were recorded", async () => {
-    await migrateToLatest(database, migrationsBefore(pluginPackageFormatMigrationName));
+    await startBefore(pluginPackageFormatMigrationName);
     const { userId } = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     await sql`insert into plugins(id, name, scope, source, installed_by, current_version_id)
       values ('iin_00000000-0000-4000-8000-0000000000aa', 'office-light', 'deployment', '{}',
@@ -788,7 +867,7 @@ describe("fresh personal/team lineage", () => {
     ).toEqual([{ version: 1, packageDigest: "a".repeat(64), packageFormat: null }]);
   });
   it("drops specialist storage and settings from databases made before specialists were removed", async () => {
-    await migrateToLatest(database, migrationsBefore(dropSpecialistsMigrationName));
+    await startBefore(dropSpecialistsMigrationName);
     const { userId } = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     await sql`create table specialists (id text primary key);
       alter table threads add column specialist_id text;
@@ -811,7 +890,7 @@ describe("fresh personal/team lineage", () => {
     ]);
   });
   it("drops service integrations and keeps device, messaging and local-server rows", async () => {
-    await migrateToLatest(database, migrationsBefore(dropSpecialistsMigrationName));
+    await startBefore(dropSpecialistsMigrationName);
     const person = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     const { userId, runnerId } = person;
     // The storage only databases made before this migration have.
@@ -1222,7 +1301,7 @@ describe("fresh personal/team lineage", () => {
     ).toMatchObject({ tool: { name: "retired_service", namespace: "history" } });
   });
   it("upgrades existing queued inputs with fresh context disabled in the table and work view", async () => {
-    await migrateToLatest(database, migrationsBefore("0005_thread_input_fresh_context"));
+    await startBefore("0005_thread_input_fresh_context");
     const ownerFixture = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     const { userId } = ownerFixture;
     const thread = await legacyTask(ownerFixture, "before-fresh-context");
@@ -1240,7 +1319,7 @@ describe("fresh personal/team lineage", () => {
     }
   });
   it("keeps no Account directory: no projection queue, provider row or trigger feeding them", async () => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     const left = await sql<{ name: string }>`
       select table_name as name from information_schema.tables
         where table_schema = 'public' and table_name like 'account_directory%'
@@ -1252,7 +1331,7 @@ describe("fresh personal/team lineage", () => {
     expect(left.rows).toEqual([]);
   });
   it("preserves personal operation journals and production upsert identities", async () => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     const operation = (
       await sql<{
         dataType: string;
@@ -1316,7 +1395,7 @@ describe("fresh personal/team lineage", () => {
     );
   });
   it("keeps a device's switches in one record: the device's, never a copy on its Runner", async () => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     // A Runner row once held its computer's switches. The Device holds them now, and
     // a second copy is how a decision would one day read the wrong one.
     const columns = await sql<{ name: string }>`
@@ -1328,7 +1407,7 @@ describe("fresh personal/team lineage", () => {
   });
 
   it("migrates existing device policies without widening shell access or binding sessions", async () => {
-    await migrateToLatest(database, migrationsBefore("0008_devices"));
+    await startBefore("0008_devices");
     const fixture = await seedPersonalFixture(database, "/tmp/pre-devices-home");
     const original = { reach: "nobody", commands: false, forwarding: true, shares: [] };
     await sql`update runners set access_policy = ${JSON.stringify(original)}::jsonb`.execute(
@@ -1370,6 +1449,7 @@ describe("fresh personal/team lineage", () => {
     expect(columns.rows).toEqual([{ name: "device_id" }]);
   });
   it("applies both kinds' tables once and survives restart", async () => {
+    await useSnapshot(emptySnapshot);
     await migrateToLatest(database);
     const before = await catalog();
     expect(
@@ -1412,7 +1492,7 @@ describe("fresh personal/team lineage", () => {
       ),
     ).toEqual([]);
     await database.destroy();
-    database = createDatabase({ connectionString: clone.url });
+    database = createDatabase({ connectionString: clone!.url });
     await migrateToLatest(database);
     expect(await catalog()).toEqual(before);
     expect(
@@ -1445,8 +1525,9 @@ describe("fresh personal/team lineage", () => {
       );
       const parentProvider = { getMigrations: async () => initial };
       if (parent === "main") {
-        await migrateToLatest(database, migrationsBefore(tabPreviewsMigrationName));
+        await startBefore(tabPreviewsMigrationName);
       } else {
+        await startBefore(tabPreviewsMigrationName);
         await migrateToLatest(database, parentProvider);
       }
       const fixture = await seedForkUpgradeData();
@@ -1507,15 +1588,12 @@ describe("fresh personal/team lineage", () => {
       expect(await fixture.readInstructions()).toEqual(fixture.instructions);
 
       const upgradedSchema = await publicSchema();
-      // Start from an empty schema in this disposable test database to exercise the fresh order.
-      await sql`drop schema public cascade; create schema public`.execute(database);
-      const fresh = await migrateToLatest(database);
-      expect(fresh.results?.map(({ migrationName }) => migrationName)).toEqual(Object.keys(all));
-      expect(upgradedSchema).toEqual(await publicSchema());
+      expect(freshMigrationNames).toEqual(Object.keys(all));
+      expect(upgradedSchema).toEqual(freshPublicSchema);
     },
   );
   it("retires phone builds and their updates, and leaves web builds and updates as they were", async () => {
-    await migrateToLatest(database, migrationsBefore(phoneLayoutsMigrationName));
+    await startBefore(phoneLayoutsMigrationName);
     // A Home that published an Expo export for the phone, and had an update of each platform.
     await sql`
       insert into ui_builds (build_id, platform, created_at, host_api_version, files, size_bytes, author,
@@ -1564,6 +1642,7 @@ describe("fresh personal/team lineage", () => {
     ).rejects.toThrow(/ui_builds_layout_platform/);
   });
   it("upgrades a thin database that already ran the server admission migration", async () => {
+    await startBefore(tabPreviewsMigrationName);
     // `thin/r4-fix-servers` (5e21c765b) registers thin's history and 0158 with none of main's
     // five: a Home run from that commit holds exactly this ledger.
     const all = await migrationProvider().getMigrations();
@@ -1580,7 +1659,7 @@ describe("fresh personal/team lineage", () => {
     expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual(main);
   });
   it("accepts a newly registered earlier migration after the merged tip and converges", async () => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     const name = "0157_z_merged_upgrade_fixture";
     const all = await migrationProvider().getMigrations();
     const provider = {
@@ -1615,7 +1694,7 @@ describe("fresh personal/team lineage", () => {
     ["tab_layouts", "items", "jsonb", "NO"],
     ["machine_access_events", "id", "bigint", "YES"],
   ])("preserves the private storage contract for %s.%s", async (table, column, type, identity) => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     const result = await sql<{ dataType: string; isIdentity: string }>`
       select data_type, is_identity from information_schema.columns
       where table_schema='public' and table_name=${table} and column_name=${column}
@@ -1623,7 +1702,7 @@ describe("fresh personal/team lineage", () => {
     expect(result.rows).toEqual([{ dataType: type, isIdentity: identity }]);
   });
   it("starts credentials at a positive generation and keys browser attachments by session and binding", async () => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     const generation = await sql<{ columnDefault: string }>`
       select column_default from information_schema.columns
       where table_schema='public' and table_name='integration_connections' and column_name='credential_generation'
@@ -1638,9 +1717,9 @@ describe("fresh personal/team lineage", () => {
     expect(key.rows[0]?.columns).toEqual(["session_id", "agent_binding_id"]);
   });
   it("publishes one authority generation per owner at commit and rolls invalidations back", async () => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     const owner = await createOwner();
-    await using other = createDatabase({ connectionString: clone.url });
+    await using other = createDatabase({ connectionString: clone!.url });
     const generation = () =>
       other
         .selectFrom("integrationAuthorityGenerations")
@@ -1677,6 +1756,7 @@ describe("fresh personal/team lineage", () => {
     );
   });
   it("rejects a legacy ledger before changing its schema or data", async () => {
+    await useSnapshot(emptySnapshot);
     await sql`create table kysely_migration(name varchar(255) primary key,timestamp varchar(255) not null); insert into kysely_migration values('0001_baseline','old'); create table retained(value text); insert into retained values('untouched')`.execute(
       database,
     );
@@ -1693,6 +1773,7 @@ describe("fresh personal/team lineage", () => {
   it.each([false, true])(
     "refuses unversioned data with an empty ledger present: %s",
     async (emptyLedger) => {
+      await useSnapshot(emptySnapshot);
       await sql`create table retained(value text)`.execute(database);
       if (emptyLedger)
         await sql`create table kysely_migration(name varchar(255) primary key,timestamp varchar(255) not null)`.execute(
@@ -1704,7 +1785,7 @@ describe("fresh personal/team lineage", () => {
     },
   );
   it("refuses an unknown forward lineage before writing", async () => {
-    await migrateToLatest(database);
+    await useSnapshot(atLatest);
     await sql`insert into kysely_migration values('9999_future','future')`.execute(database);
     const before = await catalog();
     await expect(migrateToLatest(database)).rejects.toBeInstanceOf(MigrationLineageError);
@@ -1713,6 +1794,7 @@ describe("fresh personal/team lineage", () => {
 });
 
 it("migrates baseline read positions, including the declared message-only and newer-active exceptions", async () => {
+  await useSnapshot(emptySnapshot);
   const { migrationProvider } = await import("./migrations.js");
   const migrations = await migrationProvider().getMigrations();
   await migrateToLatest(database, {
@@ -1833,7 +1915,7 @@ it("migrates baseline read positions, including the declared message-only and ne
 });
 
 it("keeps pre-tabs/apps history and recent places readable without live tabs", async () => {
-  await migrateToLatest(database, migrationsBefore(tabsAndAppsMigrationName));
+  await startBefore(tabsAndAppsMigrationName);
   const publisher = await seedPrivatePublisher(database);
   const browser = {
     kind: "browser",
@@ -1945,7 +2027,7 @@ it("keeps pre-tabs/apps history and recent places readable without live tabs", a
 });
 
 it("reaches the same tabs/apps schema fresh and after preserving existing publications", async () => {
-  await migrateToLatest(database, migrationsBefore(tabsAndAppsMigrationName));
+  await startBefore(tabsAndAppsMigrationName);
   const publisher = await seedPrivatePublisher(database);
   const html = `app_${crypto.randomUUID()}`;
   const server = `app_${crypto.randomUUID()}`;
@@ -2027,13 +2109,11 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
     ).rows,
   ).toEqual(ports);
   const upgraded = await catalog();
-  await sql`drop schema public cascade;create schema public`.execute(database);
-  await migrateToLatest(database);
-  expect(await catalog()).toEqual(upgraded);
+  expect(freshCatalog).toEqual(upgraded);
 });
 
 it("enforces generic tab identity, descriptor shape, and fixed server ports on a fresh database", async () => {
-  await migrateToLatest(database);
+  await useSnapshot(atLatest);
   const person = await seedPersonalFixture(database, "/tmp/tabs-contract-migration");
   const tab = (id: string) =>
     sql`insert into personal_tabs(id,owner_id,kind,computer_id,title,opened_by) values(${id},${person.userId},'phone',${person.runnerId},'Phone','"person"')`.execute(
@@ -2067,7 +2147,7 @@ it("enforces generic tab identity, descriptor shape, and fixed server ports on a
 });
 
 it("keeps a server's recorded home when the publishing computer can no longer be derived", async () => {
-  await migrateToLatest(database, migrationsBefore(tabsAndAppsMigrationName));
+  await startBefore(tabsAndAppsMigrationName);
   const publisher = await seedPrivatePublisher(database);
   const html = `app_${crypto.randomUUID()}`,
     server = `app_${crypto.randomUUID()}`;
@@ -2099,7 +2179,7 @@ it("keeps a server's recorded home when the publishing computer can no longer be
 });
 
 it("applies 0113_automations_contract in one migration from pre-script state and matches a fresh catalog", async () => {
-  await migrateToLatest(database, migrationsBefore("0113_automations_contract"));
+  await startBefore("0113_automations_contract");
   const fixture = await seedPersonalFixture(database, "/tmp/automations-contract-migration");
   const task = await legacyTask(fixture, "Automations contract anchor");
   const principalId =
@@ -2342,13 +2422,11 @@ it("applies 0113_automations_contract in one migration from pre-script state and
 
   // Fresh catalog matches upgraded catalog byte-for-byte.
   const upgraded = await catalog();
-  await sql`drop schema public cascade;create schema public`.execute(database);
-  await migrateToLatest(database);
-  expect(await catalog()).toEqual(upgraded);
+  expect(freshCatalog).toEqual(upgraded);
 });
 
 it("gives every recorded tool call its step and writes its card again (0136)", async () => {
-  await migrateToLatest(database, migrationsBefore(toolStepsMigrationName));
+  await startBefore(toolStepsMigrationName);
   const person = await seedPersonalFixture(database, "/tmp/opensteer-tool-steps-migration");
   const principal = await database
     .selectFrom("principals")
@@ -2506,7 +2584,7 @@ it("gives every recorded tool call its step and writes its card again (0136)", a
 });
 
 it("releases every Run and task held as waiting-for-run and drops the Run count (0139)", async () => {
-  await migrateToLatest(database, migrationsBefore(runsWithoutACountMigrationName));
+  await startBefore(runsWithoutACountMigrationName);
   const person = await seedPersonalFixture(database, "/tmp/opensteer-runs-without-a-count");
   const principal = await database
     .selectFrom("principals")
@@ -2583,7 +2661,7 @@ it("releases every Run and task held as waiting-for-run and drops the Run count 
 });
 
 it("moves a listed task inside another to the top and drops `listed` for the parentless rule (0146)", async () => {
-  await migrateToLatest(database, migrationsBefore(sidebarTaskMigrationName));
+  await startBefore(sidebarTaskMigrationName);
   const person = await seedPersonalFixture(database, "/tmp/opensteer-sidebar-task");
   const principal = await database
     .selectFrom("principals")
@@ -2670,7 +2748,7 @@ it("moves a listed task inside another to the top and drops `listed` for the par
 });
 
 it("strips retired harness config keys while preserving account configuration (0149)", async () => {
-  await migrateToLatest(database, migrationsBefore(retiredHarnessConfigMigrationName));
+  await startBefore(retiredHarnessConfigMigrationName);
   const person = await seedPersonalFixture(database, "/tmp/opensteer-retired-harness-config");
   const accountConfig = {
     provider: "openai-compatible",
@@ -2741,7 +2819,7 @@ it("strips retired harness config keys while preserving account configuration (0
 });
 
 it("normalizes nonterminal runs.background_deadline_at on upgrade while leaving terminal runs untouched (0149)", async () => {
-  await migrateToLatest(database, migrationsBefore(retiredHarnessConfigMigrationName));
+  await startBefore(retiredHarnessConfigMigrationName);
   const person = await seedPersonalFixture(database, "/tmp/opensteer-bg-deadline-upgrade");
   const principal = await database
     .selectFrom("principals")
@@ -2863,7 +2941,7 @@ it("normalizes nonterminal runs.background_deadline_at on upgrade while leaving 
 });
 
 it("migrates Chrome tab sharing data and preserves sign-ins and remaining authority", async () => {
-  await migrateToLatest(database, migrationsBefore(removeChromeTabsMigrationName));
+  await startBefore(removeChromeTabsMigrationName);
   const { userId, deploymentId } = await seedPersonalFixture(database, "/fixture/agent-home");
   const sources = new BrowserSourceStore(database);
   const connections = new AgentConnectionStore(database);
@@ -3294,7 +3372,7 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
 });
 
 it("drops personal_remote_pairing_codes while preserving sessions created earlier by a pairing code", async () => {
-  await migrateToLatest(database, migrationsBefore(removePersonalPairingCodesMigrationName));
+  await startBefore(removePersonalPairingCodesMigrationName);
   const owner = await seedPersonalFixture(database, "/tmp/opensteer-remove-pairing-codes");
   const sessionId = createId("authSession");
   const expiresAt = new Date("2027-01-01T00:00:00Z");
@@ -3330,7 +3408,7 @@ it("drops personal_remote_pairing_codes while preserving sessions created earlie
 });
 
 it("gives every device its use switch, on where anything was on, and keeps what was allowed (0155)", async () => {
-  await migrateToLatest(database, migrationsBefore(deviceUseSwitchMigrationName));
+  await startBefore(deviceUseSwitchMigrationName);
   await seedPersonalFixture(database, "/tmp/opensteer-device-use-switch");
   const { id: deploymentId } = await database
     .selectFrom("deployments")
@@ -3427,7 +3505,7 @@ it("gives every device its use switch, on where anything was on, and keeps what 
 });
 
 it("lists the iPhone app's own device as a phone (0162)", async () => {
-  await migrateToLatest(database, migrationsBefore(iphoneDeviceKindMigrationName));
+  await startBefore(iphoneDeviceKindMigrationName);
   await seedPersonalFixture(database, "/tmp/opensteer-iphone-device-kind");
   const { id: deploymentId } = await database
     .selectFrom("deployments")
