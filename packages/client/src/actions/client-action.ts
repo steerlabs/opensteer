@@ -97,6 +97,8 @@ class SessionClientAction<I, O> implements ClientAction<I, O> {
         ...(this.#spec.done ? { done: this.#spec.done } : {}),
         ...(this.#spec.happened ? { happened: this.#spec.happened } : {}),
         reason: state.network === "offline" ? "offline" : "unreachable",
+        ...(state.asleep !== undefined ? { asleep: state.asleep } : {}),
+        ...(state.signedOut ? { signedOut: true } : {}),
         ...(state.name ? { name: state.name } : {}),
       },
     };

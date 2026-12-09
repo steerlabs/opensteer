@@ -11,10 +11,13 @@ import {
   type NativeOAuthIdentity,
 } from "@opensteer/client/auth";
 import {
+  HostTransportError,
   clientLoginId,
+  connectionNotice,
   type DeploymentConnectionInput,
   type PrivateFilesystem,
 } from "@opensteer/client/connections";
+import { presentClientIssue } from "@opensteer/client/feedback";
 import { createMockHostPort } from "./mock-host-port.js";
 import { mockDeploymentConnections } from "./mock-mode.js";
 import {
@@ -4793,6 +4796,115 @@ it("restores and attaches a remembered selection without rewriting its preferenc
     await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
     expect(writes.mock.calls.map(([path]) => path)).not.toContain("/private/selection.json");
   } finally {
+    client.dispose();
+  }
+});
+
+it("marks row.signedOut only after a real sign-out or Host refusal, not on first discovery", async () => {
+  const port = testPort({ held: false });
+  const { client } = open(port.factory);
+  try {
+    await client.catalog.upsert(
+      asInput(
+        testDeploymentConnection({
+          kind: "personal",
+          name: "Office",
+          source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+        }),
+      ),
+    );
+    await client.initialize();
+    const initialRow = client.getSnapshot().rows.find((row) => row.deploymentId === serverId);
+    expect(initialRow).toMatchObject({ status: "needs-sign-in" });
+    expect(initialRow?.signIn).not.toBeNull();
+    expect(initialRow?.signedOut).toBeUndefined();
+
+    await client.signOut(serverId);
+    const afterSignOut = client.getSnapshot().rows.find((row) => row.deploymentId === serverId);
+    expect(afterSignOut).toMatchObject({
+      signedOut: true,
+      status: "needs-sign-in",
+    });
+  } finally {
+    client.dispose();
+  }
+});
+
+it("does not re-apply stale mainComputerAsleep after wake and a network drop until a newer directory read completes", async () => {
+  let connectAttempt = 0;
+  const firstLeaseClosed = Promise.withResolvers<never>();
+  const port = testPort({
+    held: true,
+    configureClient: (host) => {
+      host.openConnection = async () => {
+        connectAttempt += 1;
+        if (connectAttempt === 1) {
+          return {
+            closed: firstLeaseClosed.promise,
+            probe: async () => {},
+            close: () => {},
+          };
+        }
+        throw new HostTransportError("unreachable");
+      };
+    },
+  });
+  const { client, opened } = open(port.factory, undefined, {
+    accountOrigin,
+    fetch: accountFetch(),
+  });
+  let directoryReportsAsleep = true;
+  const syncSpy = vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
+    await client.catalog.upsert(
+      asInput({
+        ...testDeploymentConnection({
+          kind: "personal",
+          name: "Studio Mac",
+          source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+        }),
+        ...(directoryReportsAsleep ? { mainComputerAsleep: true } : {}),
+      }),
+    );
+    return {
+      ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+      mainComputers: [],
+      syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+      unavailable: [],
+    };
+  });
+  try {
+    await client.initialize();
+    await signInTestAccount(client, opened);
+    // 1. Directory saved mainComputerAsleep: true; then Mac woke and phone connected.
+    await vi.waitFor(() =>
+      expect(client.getSnapshot().selection.session?.connection.getSnapshot().phase).toBe("ready"),
+    );
+    const connection = client.getSnapshot().selection.session!.connection;
+    expect(connection.getSnapshot().asleep).toBe(false);
+    // The saved catalog row still carries the stale asleep flag from before wake.
+    expect(client.getSnapshot().selection.connection?.mainComputerAsleep).toBe(true);
+
+    // 2. Network drops before any newer directory refresh; asleep must stay false.
+    vi.useFakeTimers();
+    firstLeaseClosed.reject(new HostTransportError("unreachable"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    const outageState = connection.getSnapshot();
+    expect(outageState.phase).toBe("recovering");
+    expect(outageState.asleep).toBe(false);
+    expect(presentClientIssue(connectionNotice(outageState)!).title).toBe("Can't reach Studio Mac");
+    vi.useRealTimers();
+
+    // 3. A newer directory read that observes the Mac asleep again restores asleep: true.
+    directoryReportsAsleep = true;
+    const callsBefore = syncSpy.mock.calls.length;
+    await client.refreshDirectory();
+    expect(syncSpy.mock.calls.length).toBeGreaterThan(callsBefore);
+    await vi.waitFor(() => expect(connection.getSnapshot().asleep).toBe(true));
+    expect(presentClientIssue(connectionNotice(connection.getSnapshot())!).title).toBe(
+      "Studio Mac is asleep",
+    );
+  } finally {
+    vi.useRealTimers();
     client.dispose();
   }
 });

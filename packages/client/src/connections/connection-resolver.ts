@@ -35,6 +35,8 @@ export interface ConnectionAccess {
   readonly hasSignedRoute: boolean;
   /** The signed route was verified live and selected. */
   readonly hasVerifiedRoute: boolean;
+  /** True when the Account listing says this routed Mac's liveness lapsed while it was reachable. */
+  readonly mainComputerAsleep?: boolean;
   /** True when the Account listing says the person signed out on the main computer. */
   readonly mainComputerSignedOut?: boolean;
   /** The single attachment/fence key. Null exactly when `access` is null. */
@@ -82,6 +84,7 @@ export function describeConnectionAccess(
     canonicalOrigin,
     deploymentId: document.deploymentId,
     hasSignedRoute: route !== null,
+    ...(connection.mainComputerAsleep ? { mainComputerAsleep: true } : {}),
     ...(connection.mainComputerSignedOut ? { mainComputerSignedOut: true } : {}),
   };
 

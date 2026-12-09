@@ -603,3 +603,71 @@ it("carries route and stays reconnecting past the 5 s hold while an initial atte
   connection.dispose();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("clears explicit asleep on ready without turning web's omitted asleep into false", async () => {
+  vi.useFakeTimers();
+
+  // Caller that tracks asleep (phone/desktop): starts asleep, clears to false on ready,
+  // and keeps asleep: false on a subsequent network outage.
+  let trackedAttempts = 0;
+  const trackedClosed = Promise.withResolvers<ReturnType<typeof classifyClientFailure>>();
+  const tracked = createConnectionController({
+    presentation: { asleep: true, name: "Studio Mac", route: "connect", target: "computer" },
+    driver: {
+      connect() {
+        trackedAttempts += 1;
+        if (trackedAttempts === 1) {
+          return Promise.resolve({
+            closed: trackedClosed.promise,
+            probe: async () => {},
+            close: () => {},
+          });
+        }
+        return Promise.reject(new HostTransportError("unreachable"));
+      },
+    },
+  });
+  tracked.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tracked.getSnapshot()).toMatchObject({ asleep: false, phase: "ready" });
+
+  trackedClosed.resolve(classifyClientFailure(new HostTransportError("unreachable")));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(tracked.getSnapshot().asleep).toBe(false);
+  expect(connectionNotice(tracked.getSnapshot())).toMatchObject({
+    asleep: false,
+    code: "connection",
+    reason: "unreachable",
+  });
+  tracked.dispose();
+
+  // Standalone web caller (asleep omitted): ready and a later drop keep asleep undefined.
+  let webAttempts = 0;
+  const webClosed = Promise.withResolvers<ReturnType<typeof classifyClientFailure>>();
+  const web = createConnectionController({
+    presentation: { name: "Studio Mac", route: "connect", target: "computer" },
+    driver: {
+      connect() {
+        webAttempts += 1;
+        if (webAttempts === 1) {
+          return Promise.resolve({
+            closed: webClosed.promise,
+            probe: async () => {},
+            close: () => {},
+          });
+        }
+        return Promise.reject(new HostTransportError("unreachable"));
+      },
+    },
+  });
+  web.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(web.getSnapshot().asleep).toBeUndefined();
+
+  webClosed.resolve(classifyClientFailure(new HostTransportError("unreachable")));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(web.getSnapshot().asleep).toBeUndefined();
+  expect(connectionNotice(web.getSnapshot())?.asleep).toBeUndefined();
+  web.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});

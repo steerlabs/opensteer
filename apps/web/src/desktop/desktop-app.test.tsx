@@ -1940,3 +1940,87 @@ it("offers an Update button on pre-shell client-too-old blocks instead of a dead
     container.remove();
   }
 });
+
+it("wires mainComputerAsleep into the remote Host connection (true vs false)", async () => {
+  vi.useFakeTimers();
+  const remoteId = createId("deployment");
+  const remoteSummary = DesktopDeploymentSummarySchema.parse({
+    access: "connect",
+    activeOrigin: "https://studio.connect.opensteer.test",
+    canonicalOrigin: "http://127.0.0.1:8787",
+    id: remoteId,
+    kind: "personal",
+    lastUsedAt: null,
+    name: "Studio Mac",
+    onThisComputer: false,
+    routes: [
+      { kind: "canonical", origin: "http://127.0.0.1:8787", selected: false },
+      { kind: "direct", origin: "https://studio.connect.opensteer.test", selected: true },
+    ],
+  });
+  const remoteRow = (asleep: boolean): DeploymentAccessDeployment => ({
+    ...accessDeployment("connected"),
+    ...remoteSummary,
+    ...(asleep ? { mainComputerAsleep: true } : {}),
+    source: "account",
+  });
+  let access = snapshot({
+    deployments: [remoteRow(false)],
+    selectedDeploymentId: remoteId,
+  });
+  const listeners = new Set<(next: DeploymentAccessSnapshot) => void>();
+  const bridge = {
+    cancel: async () => undefined,
+    checkDeployments: async () => undefined,
+    getDeploymentAccessSnapshot: async () => access,
+    getLocalExecutionStatus: async () => ({
+      deploymentId: remoteId,
+      membership: null,
+      runner: { detail: null, status: "stopped" },
+    }),
+    hostFetch: async () => {
+      throw new Error("network unreachable");
+    },
+    onDeploymentAccessSnapshotChanged: (listener: (next: DeploymentAccessSnapshot) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    onHostWebSocketEvent: () => () => undefined,
+    onLocalExecutionStatusChanged: () => () => undefined,
+    onNotificationActivated: () => () => undefined,
+    openHostWebSocket: async () => {
+      throw new Error("network unreachable");
+    },
+    passkeys: { available: async () => false, present: async () => undefined },
+  } as unknown as OpensteerDesktopBridge;
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<DesktopApp bridge={bridge} />));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_500);
+    });
+    // Awake in the directory -> unreachable is a network outage, not asleep.
+    expect(container.textContent).toContain("Can't reach Studio Mac");
+    expect(container.textContent).not.toContain("Studio Mac is asleep");
+
+    // Directory reports mainComputerAsleep: true -> connection switches to asleep.
+    access = snapshot({
+      deployments: [remoteRow(true)],
+      revision: 2,
+      selectedDeploymentId: remoteId,
+    });
+    await act(async () => {
+      for (const listener of listeners) listener(access);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(container.textContent).toContain("Studio Mac is asleep");
+    expect(container.textContent).toContain("Opensteer continues when it wakes.");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+  }
+});

@@ -36,6 +36,8 @@ export function useBlockActions(
         message: presentClientIssue({
           code: "not-sent",
           reason: state?.network === "offline" ? "offline" : "unreachable",
+          ...(state?.asleep !== undefined ? { asleep: state.asleep } : {}),
+          ...(state?.signedOut ? { signedOut: true } : {}),
           ...(state?.name ? { name: state.name } : {}),
         }).title,
       });

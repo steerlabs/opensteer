@@ -190,32 +190,114 @@ describe("safe client issues", () => {
     });
     expect(JSON.stringify(localUnreachable).toLowerCase()).not.toContain("internet");
 
-    // Observed unreachable on a remote computer: it is asleep, by name, with nothing to press.
-    expect(
-      presentConnectionGate({
-        ...base,
-        phase: "recovering",
-        route: "connect",
-        trying: false,
-        issue: { code: "connection", reason: "unreachable", route: "connect" },
-      }),
-    ).toEqual({
-      title: "Mac mini is asleep",
-      detail: "Opensteer continues when it wakes.",
-      action: null,
-    });
-    // The pill, its details and an action refused beforehand all say the same.
-    const remote = {
+    // Observed unreachable on a remote computer known not to be asleep (`asleep: false`): network outage, with Retry.
+    const unreachable = {
+      asleep: false,
       code: "connection",
       reason: "unreachable",
       name: "Mac mini",
       route: "connect",
     } as const;
-    expect(presentClientIssue(remote).title).toBe("Mac mini is asleep");
-    expect(presentConnectionDetail(remote).title).toBe("Mac mini is asleep");
     expect(
-      presentClientIssue({ code: "not-sent", reason: "unreachable", name: "Mac mini" }).title,
-    ).toBe("Mac mini is asleep");
+      presentConnectionGate({
+        ...base,
+        asleep: false,
+        phase: "recovering",
+        route: "connect",
+        trying: false,
+        issue: { asleep: false, code: "connection", reason: "unreachable", route: "connect" },
+      }),
+    ).toEqual({
+      title: "Can't reach Mac mini",
+      detail: "Can't reach Mac mini right now. Opensteer keeps trying.",
+      action: "retry",
+    });
+    expect(presentClientIssue(unreachable)).toEqual({
+      title: "Can't reach Mac mini",
+      detail: null,
+      action: "retry",
+    });
+    expect(presentConnectionDetail(unreachable)).toEqual({
+      title: "Can't reach Mac mini",
+      detail: "This device can't reach Mac mini right now. Opensteer keeps trying.",
+      action: "retry",
+    });
+    expect(
+      presentClientIssue({
+        asleep: false,
+        code: "not-sent",
+        reason: "unreachable",
+        name: "Mac mini",
+      }).title,
+    ).toBe("Not changed. Can't reach Mac mini.");
+
+    // Observed unreachable on a remote computer when asleep is unknown (standalone web) or known true:
+    // it is asleep, by name, with nothing to press.
+    for (const asleep of [undefined, true] as const) {
+      expect(
+        presentConnectionGate({
+          ...base,
+          ...(asleep !== undefined ? { asleep } : {}),
+          phase: "recovering",
+          route: "connect",
+          trying: false,
+          issue: {
+            ...(asleep !== undefined ? { asleep } : {}),
+            code: "connection",
+            reason: "unreachable",
+            route: "connect",
+          },
+        }),
+      ).toEqual({
+        title: "Mac mini is asleep",
+        detail: "Opensteer continues when it wakes.",
+        action: null,
+      });
+      const remoteAsleep = {
+        ...(asleep !== undefined ? { asleep } : {}),
+        code: "connection",
+        reason: "unreachable",
+        name: "Mac mini",
+        route: "connect",
+      } as const;
+      expect(presentClientIssue(remoteAsleep).title).toBe("Mac mini is asleep");
+      expect(presentConnectionDetail(remoteAsleep).title).toBe("Mac mini is asleep");
+      expect(
+        presentClientIssue({
+          ...(asleep !== undefined ? { asleep } : {}),
+          code: "not-sent",
+          reason: "unreachable",
+          name: "Mac mini",
+        }).title,
+      ).toBe("Mac mini is asleep");
+    }
+
+    // First sign-in to a discovered Home never tells the person they were signed out;
+    // a real sign-out still does.
+    expect(
+      presentConnectionGate({
+        ...base,
+        phase: "blocked",
+        trying: false,
+        issue: { code: "sign-in", reason: "first-sign-in" },
+      }),
+    ).toEqual({
+      title: "Sign in to Mac mini",
+      detail: "Sign in to see your work.",
+      action: "sign-in",
+    });
+    expect(
+      presentConnectionGate({
+        ...base,
+        phase: "blocked",
+        trying: false,
+        issue: { code: "sign-in" },
+      }),
+    ).toEqual({
+      title: "Sign in to Mac mini",
+      detail: "You were signed out.",
+      action: "sign-in",
+    });
 
     // Offline stays honest with no retry button.
     expect(
@@ -511,8 +593,17 @@ describe("the main computer while it is asleep", () => {
     });
   });
 
-  it("holds only once the computer can't be reached past the quiet moment", () => {
+  it("holds only once the computer can't be reached past the quiet moment, unless known not asleep", () => {
     expect(mainComputerAwayFor(state)?.title).toBe("Tim's MacBook Pro is asleep");
+    expect(mainComputerAwayFor({ ...state, asleep: true })?.title).toBe(
+      "Tim's MacBook Pro is asleep",
+    );
+    expect(mainComputerAwayFor({ ...state, asleep: false })).toBeNull();
+    expect(mainComputerAwayFor({ ...state, asleep: false, signedOut: true })).toEqual({
+      title: "Tim's MacBook Pro is signed out",
+      detail: "Sign in on Tim's MacBook Pro to continue.",
+      waiting: "Sends when you sign in on Tim's MacBook Pro",
+    });
     expect(mainComputerAwayFor({ ...state, signedOut: true })).toEqual({
       title: "Tim's MacBook Pro is signed out",
       detail: "Sign in on Tim's MacBook Pro to continue.",
@@ -522,7 +613,10 @@ describe("the main computer while it is asleep", () => {
     expect(mainComputerAwayFor({ ...state, phase: "ready" })).toBeNull();
     expect(mainComputerAwayFor({ ...state, route: "same-computer" })).toBeNull();
     expect(
-      mainComputerAwayFor({ ...state, issue: { code: "connection", reason: "offline" } }),
+      mainComputerAwayFor({
+        ...state,
+        issue: { code: "connection", reason: "offline" },
+      }),
     ).toBeNull();
     expect(mainComputerAwayFor({ ...state, issue: null })).toBeNull();
   });
