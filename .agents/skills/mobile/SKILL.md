@@ -26,6 +26,10 @@ Script and VM options live in `--help`: `pnpm test:vm -- --help` (including `--m
 - The sample phone interface: add `EXPO_PUBLIC_OPENSTEER_MOCK_PHONE_LAYOUT=elsewhere`. On a fresh
   install, finish first-launch onboarding, open the sidebar and scroll past Tasks to **Threads
   from elsewhere**; a row opens its screen. Settings → General → Interface shows it active.
+- A real Home sign-in on the iOS Simulator needs an ad-hoc signed Debug build
+  (`CODE_SIGN_IDENTITY=-`, `CODE_SIGNING_ALLOWED=YES`, no team): the unsigned one fails at secure
+  storage. On Android, a Home behind a private test CA needs that CA in the system trust store
+  (`/system/etc/security/cacerts`); a CA in the user store reaches the browser but not the app.
 - Android push requires `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE=/abs/google-services.json` from the
   Account's Firebase FCM project at prebuild (never commit).
 - Native H.264 viewing requires a binary declaring `binaryPresentationVersion`; older binaries keep

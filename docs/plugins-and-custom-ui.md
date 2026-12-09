@@ -237,7 +237,7 @@ to load says so quietly, with the header's way back. A screen's bridge
 (`apps/host/src/ui/phone-screens-bridge.ts`) has only `plugins.call` as the person, with its
 result (`unknown` is never retried), and each plugin's data notices (`plugins.onChanged`); no
 storage, connection or Home tools. A screen can open another screen, a plugin's page at a path,
-a task, a link, or close itself; a plugin's page opened from the layout can't open the screens. No credential is in the web view. A Home with no separate
+a task, a link (in the system's browser, as a row's own link; a layout's page stands in no conversation), or close itself; a plugin's page opened from the layout can't open the screens. No credential is in the web view. A Home with no separate
 address for pages (a networked Home without an app host suffix) refuses screens at publish, and a
 row's page there says it can't open. A networked Home's pages and screens are at
 `https://<key>.<suffix>` at the port `OPENSTEER_CANONICAL_ORIGIN` names (none for 443), so

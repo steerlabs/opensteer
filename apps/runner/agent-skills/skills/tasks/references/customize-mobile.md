@@ -75,6 +75,9 @@ would not). `window.opensteer` is there:
 - `ui.navigate({ screen: "/path" })`, `ui.navigate({ appId, path })` for a plugin's page,
   `ui.navigate({ taskId })`, `ui.openLink(url)` and `ui.close()`.
 
+A link opens in the phone's own browser, whether a screen opens it with `ui.openLink` or a row
+names it with `{ "url": … }`.
+
 The phone takes one `ui` action per press, within about 1.5 seconds of it. Call it straight from
 the tap's handler: one sent later, such as after an awaited `plugins.call`, does nothing, and says
 nothing. A plugin's own page can't open the interface's screens; only a screen can.
@@ -91,11 +94,13 @@ change. Check `opensteer_state` with `area: "ui"`: `platforms.mobile.active` is 
 
 A Home with no separate address for pages refuses screens; publish `layout.json` alone there.
 Screens open at the Home's page address (`https://<key>.<app host suffix>`, at the Home's own
-port), so the phone must reach that address as it reaches the Home: its name must resolve there,
-and its certificate must be one the phone trusts. If it doesn't, screens and plugin pages say
-they couldn't load.
+port): a Home at `home.example.com` might use the suffix `apps.example.net`. The suffix can't be
+the Home's own name, a parent of it, or a name under it. The phone must reach that address as it
+reaches the Home: its name must resolve there, and its certificate must be one the phone trusts.
+If it doesn't, screens and plugin pages say they couldn't load.
 
 `ui.activate` with an older `buildId` rolls back (its screens come back with it), and
-`buildId: null` is the standard interface; the person can also choose
-**Settings → General → Interface → Use standard interface** on the phone. A phone app that does
+`buildId: null` is the standard interface; on the phone, the person taps the Home's name at the
+bottom of the sidebar, then **Settings → General → Interface**, which shows what is active and
+offers **Use standard interface**. A phone app that does
 not read the layout's version shows the standard interface and says why in Settings.
