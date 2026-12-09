@@ -1315,7 +1315,9 @@ try {
   const framesBeforeOfflineDisconnect = host.frames.length;
   await popup.getByRole("group").getByRole("button", { name: "Disconnect" }).click();
   await popup.getByText("Open Opensteer on this Mac and sign in.").waitFor();
-  assert.deepEqual(await connections(), []);
+  // An ended connection's card already shows that sentence, so it is on screen before the worker
+  // has forgotten anything: wait for what is being checked.
+  await waitUntil(async () => (await connections()).length === 0, "forgotten locally");
   assert.equal(host.frames.length, framesBeforeOfflineDisconnect);
   assert.deepEqual(host.disconnected, []);
   passed("Disconnect while not connected confirms inline and forgets locally");
