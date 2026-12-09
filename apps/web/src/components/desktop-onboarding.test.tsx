@@ -96,7 +96,7 @@ describe("Desktop setup state surfaces", () => {
     expect(retryable).toContain("Try again");
     expect(updateRequired).toContain("Opensteer needs an update");
     expect(updateRequired).not.toContain("Try again");
-    expect(updateRequired).toContain("Update or repair Opensteer");
+    expect(updateRequired).toContain("Download Opensteer");
   });
 });
 

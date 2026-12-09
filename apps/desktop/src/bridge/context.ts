@@ -23,6 +23,8 @@ import type {
   DesktopLocalExecutionStatus,
   DesktopTailscaleShareResult,
   DesktopTailscaleStatus,
+  DesktopUpdateMode,
+  DesktopUpdateState,
 } from "@opensteer/protocol/desktop";
 import type { DeploymentAccessService } from "../connections/deployment-access-service.js";
 import type { DesktopHostTransport } from "../connections/host-transport.js";
@@ -62,9 +64,9 @@ export interface DesktopBridgeOptions {
   readonly downloads: Pick<DesktopDownloads, "snapshot" | "subscribe" | "open" | "show" | "cancel">;
   /** Pinned to one Deployment, selected or not, and independent of attachment. */
   readonly deploymentUpdates?: (deploymentId: DeploymentId) => DesktopUpdates;
-  readonly updates?: Pick<DesktopUpdater, "state" | "subscribe" | "download" | "setChannel"> & {
-    /** Restarts into the downloaded version, refusing an unavailable or reserved action. */
-    restart(): void | Promise<void>;
+  readonly updates?: Pick<DesktopUpdater, "state" | "subscribe" | "setChannel"> & {
+    /** Drives the local updater to the requested stage (`check`, `stage`, or `install`). */
+    update(mode: DesktopUpdateMode): Promise<DesktopUpdateState>;
   };
   readonly telemetry?: Pick<
     DesktopTelemetryService,

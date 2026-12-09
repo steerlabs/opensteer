@@ -260,7 +260,7 @@ function attachmentFromObservation(observation: HostSessionObservation): Attachm
   }
   return {
     failure: {
-      code: "host-access-blocked",
+      code: observation.reason ? failureCode(observation.reason) : "host-access-blocked",
       detail: observation.detail ?? "This connection was refused.",
       retryable: false,
     },

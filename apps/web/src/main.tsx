@@ -1,5 +1,6 @@
 import { initializeBrowserMessageOutbox } from "./host/message-outbox.js";
 import { AppErrorBoundary } from "./components/app-error-boundary.js";
+import { AppUpdateProvider } from "./components/app-update.js";
 import { DictationContext } from "./components/dictation.js";
 import { StrictMode } from "react";
 import { StartupFailure } from "./components/onboarding-card.js";
@@ -391,7 +392,9 @@ async function renderOpensteer(): Promise<void> {
   window.addEventListener("pagehide", () => hostClient.dispose(), { once: true });
   reactRoot.render(
     <StrictMode>
-      <App hostClient={hostClient} {...previewDesktop} />
+      <AppUpdateProvider bridge={previewDesktop.desktopBridge ?? null}>
+        <App hostClient={hostClient} {...previewDesktop} />
+      </AppUpdateProvider>
     </StrictMode>,
   );
 }

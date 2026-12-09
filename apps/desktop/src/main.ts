@@ -108,7 +108,7 @@ import {
   desktopDeploymentCatalogPath,
   prepareDesktopApplicationDirectories,
 } from "./app/application-paths.js";
-import type { DeploymentAccessUnavailable } from "@opensteer/protocol/desktop";
+import type { DeploymentAccessUnavailable, DesktopUpdateMode } from "@opensteer/protocol/desktop";
 import { passwordsBrokerProtocolVersion } from "@opensteer/protocol/passwords-broker";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { AccountDeploymentDirectoryService } from "@opensteer/client/connections";
@@ -2226,9 +2226,8 @@ async function runDesktop(
     updates: {
       state: () => updater.state(),
       subscribe: (listener) => updater.subscribe(listener),
-      download: () => updater.download(),
       setChannel: (channel) => updater.setChannel(channel),
-      restart: () => restartToUpdate(),
+      update: (mode) => runLocalUpdate(mode),
     },
     telemetry: {
       state: () => telemetry.state(),
@@ -2591,22 +2590,56 @@ async function runDesktop(
     updater,
     install: () => requestInstall(),
   });
-  const restartToUpdate = () => {
+  const installWithTelemetry = () => {
     telemetry.record({
       name: "update_event",
       properties: { action: "restart_requested", channel: updater.state().channel },
     });
-    return updater.restart(() => requestInstall());
+    return requestInstall();
   };
+  const runLocalUpdate = (mode: DesktopUpdateMode) => updater.update(mode, installWithTelemetry);
   const restartFromMenu = () => {
-    void restartToUpdate().catch(() => reportEvent("desktop.update.restart-refused", {}));
+    void runLocalUpdate("install").catch(() => reportEvent("desktop.update.restart-refused", {}));
   };
   const checkForUpdates = async () => {
     const state = await updater.check();
-    // The window's update button carries an offer or ready restart from here.
-    if (state.status === "available" || state.status === "downloaded")
-      return mainProcess.activate();
     const name = app.getName();
+    if (state.status === "available") {
+      const version = state.availableVersion ? ` ${state.availableVersion}` : "";
+      const { response } = await dialog.showMessageBox({
+        type: "info",
+        message: "Update available",
+        detail: `${name}${version} is available.`,
+        buttons: ["Download and Restart", "Download", "Later"],
+        defaultId: 0,
+        cancelId: 2,
+      });
+      if (response === 0) {
+        void mainProcess.activate().catch(() => undefined);
+        void runLocalUpdate("install").catch(() =>
+          reportEvent("desktop.update.restart-refused", {}),
+        );
+      } else if (response === 1) {
+        void mainProcess.activate().catch(() => undefined);
+        void runLocalUpdate("stage").catch(() =>
+          reportEvent("desktop.update.download-refused", {}),
+        );
+      }
+      return;
+    }
+    if (state.status === "downloaded") {
+      const version = state.availableVersion ? ` ${state.availableVersion}` : "";
+      const { response } = await dialog.showMessageBox({
+        type: "info",
+        message: "Update ready to install",
+        detail: `${name}${version} has been downloaded.`,
+        buttons: ["Restart to Update", "Later"],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response === 0) restartFromMenu();
+      return;
+    }
     const result =
       state.status === "ahead"
         ? {
@@ -2626,7 +2659,10 @@ async function runDesktop(
             : state.status === "unavailable"
               ? {
                   message: "Updates unavailable",
-                  detail: `Move ${name} to your Applications folder to get updates.`,
+                  detail:
+                    state.unavailableReason === "outside-applications"
+                      ? `Move ${name} to your Applications folder to get updates.`
+                      : `Automatic updates aren’t available for this copy. Download the latest release at opensteer.com/download.`,
                 }
               : null;
     if (result)
@@ -2820,9 +2856,9 @@ async function runDesktop(
                   reportNonFatal("desktop.update.menu-check-failed", error),
                 ),
               download: () =>
-                void updater
-                  .download()
-                  .catch(() => reportEvent("desktop.update.download-refused", {})),
+                void runLocalUpdate("stage").catch(() =>
+                  reportEvent("desktop.update.download-refused", {}),
+                ),
               restart: restartFromMenu,
             },
           }

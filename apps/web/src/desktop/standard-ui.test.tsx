@@ -49,7 +49,7 @@ describe("a bridge refusal in the Home's own UI", () => {
         throw refusal();
       }),
       getDeploymentAccessSnapshot: vi.fn(async () => Promise.reject(new Error("unreadable"))),
-      updates: { download: vi.fn(async () => Promise.reject(refusal())) },
+      updates: { update: vi.fn(async (_mode: string) => Promise.reject(refusal())) },
       onDeploymentAccessSnapshotChanged: vi.fn((_listener: () => void) => () => undefined),
     };
     const bridge = offeringStandardUi(raw);
@@ -57,7 +57,7 @@ describe("a bridge refusal in the Home's own UI", () => {
       activation(true);
       await expect(bridge.signIn()).rejects.toThrow(/system-ui-required/u);
       expect(() => bridge.relaunchApp()).toThrow(/system-ui-required/u);
-      await expect(bridge.updates.download()).rejects.toThrow(/system-ui-required/u);
+      await expect(bridge.updates.update("stage")).rejects.toThrow(/system-ui-required/u);
       // Another failure is the caller's own, as before.
       await expect(bridge.getDeploymentAccessSnapshot()).rejects.toThrow("unreadable");
       expect(offers).toEqual([

@@ -99,7 +99,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
 /** This app's own updates on Desktop, or the hosting computer's when opened remotely. */
 function UpdatesGroup({ view }: { readonly view: SettingsView }) {
   const local = useDesktopUpdate();
-  const showsLocal = desktopBridge()?.updates?.setChannel !== undefined && local !== null;
+  const showsLocal = desktopBridge()?.updates !== undefined && local !== null;
   return (
     <>
       {showsLocal ? (

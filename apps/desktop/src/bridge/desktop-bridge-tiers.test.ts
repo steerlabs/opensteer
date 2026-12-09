@@ -86,7 +86,7 @@ describe("desktop bridge tiers", () => {
       "chooseUsbDevice",
       "iphoneSetupBegin",
       "cloudComputerAct",
-      "downloadUpdate",
+      "runUpdate",
       "deploymentUpdateRequest",
       "tailscaleShare",
       "receiveLoopbackAuthCallback",

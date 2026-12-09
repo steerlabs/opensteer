@@ -72,6 +72,19 @@ export function desktopUpdateMenuItem(state: DesktopUpdateState): {
   readonly id: (typeof desktopUpdateMenuIds)[number];
   readonly enabled: boolean;
 } {
+  if (state.reservedBy === "remote") {
+    return {
+      id:
+        state.status === "downloading"
+          ? "downloading-update"
+          : state.status === "downloaded"
+            ? "restart-to-update"
+            : state.status === "available"
+              ? "download-update"
+              : "check-for-updates",
+      enabled: false,
+    };
+  }
   switch (state.status) {
     case "available":
       return { id: "download-update", enabled: true };

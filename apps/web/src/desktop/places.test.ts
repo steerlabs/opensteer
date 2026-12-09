@@ -35,6 +35,51 @@ it("offers an update only where this app holds a route to the computer", () => {
   });
 });
 
+it("marks client-too-old rows (cataloged and unavailable) as needing a local app update", () => {
+  const cataloged = createId("deployment");
+  const unavailable = createId("deployment");
+  const hostOld = createId("deployment");
+  const rows = placeRows(
+    {
+      account: { available: true, status: "signed-in" },
+      deployments: [
+        {
+          id: cataloged,
+          name: "Newer Mac",
+          kind: "personal",
+          availableActions: [],
+          canonicalOrigin: "http://127.0.0.1:1",
+          onThisComputer: false,
+          source: "manual",
+          status: "idle",
+          statusInfo: placeStatus.unavailable("client-too-old", "Newer Mac"),
+        },
+        {
+          id: hostOld,
+          name: "Older Mac",
+          kind: "personal",
+          availableActions: [],
+          canonicalOrigin: "http://127.0.0.1:2",
+          onThisComputer: false,
+          source: "manual",
+          status: "idle",
+          statusInfo: placeStatus.unavailable("host-too-old", "Older Mac"),
+        },
+      ],
+      selectedDeploymentId: null,
+      unavailable: [
+        { deploymentId: unavailable, name: "Newer Account Mac", reason: "client-too-old" },
+      ],
+    } as unknown as DeploymentAccessSnapshot,
+    { thisComputer: "This Mac" },
+  );
+  expect(Object.fromEntries(rows.map((row) => [row.id, row.appNeedsUpdate]))).toEqual({
+    [cataloged]: true,
+    [unavailable]: true,
+    [hostOld]: false,
+  });
+});
+
 it('calls a Home on a Mac "Mac" under its own name, from the one table of kinds', () => {
   const ids = [createId("deployment"), createId("deployment"), createId("deployment")];
   const deployment = (id: string, name: string) => ({

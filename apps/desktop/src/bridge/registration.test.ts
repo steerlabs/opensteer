@@ -161,8 +161,15 @@ describe("desktop bridge", () => {
           downloadPercent: null,
           failed: null,
         }),
-        download: async () => undefined,
-        restart: () => undefined,
+        update: async () => ({
+          status: "idle",
+          channel: "stable",
+          latestVersion: null,
+          currentVersion: "0.1.396",
+          availableVersion: null,
+          downloadPercent: null,
+          failed: null,
+        }),
       },
       telemetry: {
         state: () => ({

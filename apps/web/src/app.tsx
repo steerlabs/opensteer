@@ -47,7 +47,6 @@ import { SetupOpening } from "./components/first-run/setup-opening.js";
 import { setupPath } from "./components/workspace/navigation.js";
 import { SetupPage } from "./components/first-run/setup-page.js";
 import { ToastProvider } from "./components/toast.js";
-import { DesktopUpdateFeedback } from "./components/desktop-update-button.js";
 import { outcomeWords, runAction } from "./components/use-action.js";
 import { sessionEndedHere, shouldAutoStartOidc } from "./account/auto-oidc.js";
 import {
@@ -179,9 +178,6 @@ export function App({
       />
     ),
     onSignIn: () => void hostClient.refresh().catch(() => undefined),
-    onUpdate: desktopBridge?.updates
-      ? () => void desktopBridge.updates?.download().catch(() => undefined)
-      : () => window.location.reload(),
   });
   const gate = continuingSetup && !interrupted ? null : appGate;
   const [recoveryToken] = useState(takeRecoveryToken);
@@ -510,7 +506,6 @@ export function App({
 
   return (
     <ToastProvider>
-      <DesktopUpdateFeedback />
       <BrowserRouter>
         <Routes>
           <Route
