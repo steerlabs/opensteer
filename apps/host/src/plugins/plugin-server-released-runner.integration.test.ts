@@ -227,4 +227,108 @@ integration("a plugin server on a computer still on 0.1.808", () => {
         .execute(),
     ).toEqual([]);
   });
+
+  it("does not stall reconcile when a Runner with an open MCP server reconnects without plugin-servers-v1, and confirms close once capable again (kept for 0.1.808)", async () => {
+    const host = await startMachineAccessWireHost(databaseUrl, {
+      remoteAccess: true,
+      manualRunner: true,
+    });
+    closers.unshift(() => host.close());
+    const hosting = await connectCallerMachine(host, {
+      name: "Hosting computer",
+      token: host.hostingRunnerEnrollmentToken,
+    });
+    closers.unshift(() => hosting.close());
+
+    // Start on a capable Runner with LocalMcpServers and open a launch MCP server.
+    const state = await mkdtemp(join(tmpdir(), "released-reconcile-"));
+    closers.push(() => rm(state, { recursive: true, force: true }));
+    const capable1 = await connectComputerAppMachine(host, [], {
+      desktop: { localMcp: new LocalMcpServers({ stateDirectory: state }) },
+    });
+    closers.unshift(() => capable1.close());
+    const { runnerId } = capable1;
+    const { privateKey } = capable1.primary;
+    const pluginId = await migratedServer(host, runnerId);
+
+    const started = await host.api["commands.dispatch"]({
+      type: "plugins.server.start",
+      pluginId,
+      idempotencyKey: randomUUID(),
+    });
+    expect(started).toMatchObject({ ok: true });
+    const openAttempts = await attempts(host);
+    expect(openAttempts).toHaveLength(1);
+    expect(openAttempts[0]!.terminalEvidenceAt).toBeNull();
+
+    // Disconnect the capable Runner and reconnect the same Runner WITHOUT `plugin-servers-v1`.
+    await capable1.close();
+    const t0 = Date.now();
+    const downgraded = await connectComputerAppMachine(host, [], {
+      enrolled: { runnerId, privateKey },
+      capabilities: releasedRunnerCapabilities,
+    });
+    closers.unshift(() => downgraded.close());
+
+    // Wait for reconcile to record `lastError` promptly (well under the 30s MCP close timeout).
+    await expect
+      .poll(
+        async () =>
+          (
+            await host.store.database
+              .selectFrom("pluginServers")
+              .select("lastError")
+              .where("pluginId", "=", pluginId)
+              .executeTakeFirst()
+          )?.lastError,
+        { timeout: 5_000 },
+      )
+      .toBe(pluginServersUpdateReason);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    // No `host.integrations.mcp.close` frame was sent to the downgraded Runner.
+    expect(
+      downgraded.integrationsFrames.filter((type) => type === "host.integrations.mcp.close"),
+    ).toEqual([]);
+    // The stale attempt stays unconfirmed until a capable Runner reconnects.
+    expect(await attempts(host)).toMatchObject([
+      { resourceId: pluginId, terminalEvidenceAt: null },
+    ]);
+
+    // Reconnect the same Runner WITH `plugin-servers-v1`: reconcile confirms the stale attempt,
+    // clears lastError, and the server can be stopped with a confirmed close.
+    await downgraded.close();
+    const capable2 = await connectComputerAppMachine(host, [], {
+      enrolled: { runnerId, privateKey },
+      desktop: { localMcp: new LocalMcpServers({ stateDirectory: state }) },
+    });
+    closers.unshift(() => capable2.close());
+
+    await expect
+      .poll(
+        async () =>
+          (
+            await host.store.database
+              .selectFrom("pluginServers")
+              .select("lastError")
+              .where("pluginId", "=", pluginId)
+              .executeTakeFirst()
+          )?.lastError,
+        { timeout: 10_000 },
+      )
+      .toBeNull();
+
+    const stopped = await host.api["commands.dispatch"]({
+      type: "plugins.server.stop",
+      pluginId,
+      idempotencyKey: randomUUID(),
+    });
+    expect(stopped).toMatchObject({ ok: true });
+    const allAttempts = await attempts(host);
+    expect(allAttempts.length).toBeGreaterThanOrEqual(1);
+    for (const attempt of allAttempts)
+      expect(attempt).toMatchObject({
+        resourceId: pluginId,
+        terminalEvidenceAt: expect.any(Date),
+      });
+  });
 });

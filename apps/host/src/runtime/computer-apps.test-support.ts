@@ -185,6 +185,9 @@ export async function connectComputerAppMachine(
     get streamLeaseExpiresAt() {
       return module.streamLeaseExpiresAt;
     },
+    get integrationsFrames(): readonly string[] {
+      return module.frames;
+    },
     close,
     disconnectModule: async () => {
       await module.close();
@@ -338,10 +341,12 @@ export async function attachIntegrations(
         socket.send(frame, { binary }, (error) => (error ? reject(error) : resolve()));
       }),
   });
+  const frames: string[] = [];
   socket.on("message", (raw: WebSocket.RawData, isBinary: boolean) => {
     const frame = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
     if (!isBinary) {
       const parsed = JSON.parse(frame.toString("utf8")) as { readonly type: string };
+      frames.push(parsed.type);
       if (parsed.type === "host.auxiliary.lease-renewed") return;
     }
     void handler.handleFrame(frame, isBinary);
@@ -349,6 +354,7 @@ export async function attachIntegrations(
   socket.once("close", () => handler.detach());
   return {
     auxiliaryStreamId: fence.auxiliaryStreamId,
+    frames,
     streamLeaseExpiresAt: welcome.streamLeaseExpiresAt,
     close: async () => {
       handler.detach();

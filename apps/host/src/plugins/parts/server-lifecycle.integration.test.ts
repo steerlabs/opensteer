@@ -785,6 +785,164 @@ it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and s
   expect(f.dispatches.slice(before.frames).map(({ type }) => type)).toEqual(["host.app.start"]);
 });
 
+it("does not repeat stale MCP stop attempts on reconcile while a Runner lacks plugin-servers-v1, and confirms when capable again (kept for 0.1.808)", async (test) => {
+  const f = await fixture(test);
+  const publishKey = `mcp-reconcile-${randomUUID()}`;
+  const draft = await f.plugins.reserve({
+    ownerId: f.home.userId,
+    callerKey: "mcp-reconcile",
+    publishKey,
+    name: "MCP reconcile fixture",
+    source: { origin: "files" },
+  });
+  if (draft.kind !== "reserved") throw new Error("Expected reserved draft");
+  const { pluginId } = draft;
+  const descriptor = {
+    kind: "attach" as const,
+    launch: { type: "streamable-http" as const, url: "http://127.0.0.1:4123/mcp", headers: {} },
+  };
+  const oldStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const oldBootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const downgradedStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const capableStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
+  const attemptId = randomUUID();
+
+  await commitPersonalMutation(f.database, async (tx) => {
+    const staged = await new PluginServerStore(tx).stage({
+      ownerId: f.home.userId,
+      pluginId,
+      computerId: f.home.runnerId,
+      descriptor,
+      version: 1,
+      expectedGeneration: null,
+      handoff: async (innerTx, row) => {
+        await new PluginServerStore(innerTx).recordHandoff(
+          innerTx,
+          {
+            backend: "mcp",
+            resourceId: pluginId,
+            transportResourceId: null,
+            generation: row.generation,
+            runnerId: f.home.runnerId,
+            runnerBootId: oldBootId,
+            runnerConnectionId: oldStreamId,
+          },
+          undefined,
+          attemptId,
+        );
+      },
+    });
+    await f.plugins.commitVersion(tx, {
+      ownerId: f.home.userId,
+      pluginId,
+      nextVersion: 1,
+      name: "MCP reconcile fixture",
+      callerKey: "mcp-reconcile",
+      publishKey,
+      pageSource: null,
+      pages: null,
+      sandbox: null,
+      server: descriptor,
+      stagedServer: {
+        computerId: f.home.runnerId,
+        generation: staged.generation,
+        tools: [],
+      },
+    });
+  });
+
+  let stream: {
+    runnerId: typeof f.home.runnerId;
+    runnerBootId: ReturnType<typeof RunnerBootIdSchema.parse>;
+    runnerConnectionId: ReturnType<typeof RunnerAuxiliaryStreamIdSchema.parse>;
+    withoutPluginServers?: string;
+  } = {
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: downgradedStreamId,
+    withoutPluginServers: pluginServersUpdateReason,
+  };
+  const stopCalls: string[] = [];
+  const server = new ServerPart({
+    store: f.store,
+    sources: new ServerSources({
+      snapshotDirectory: "/tmp/server-lifecycle-unused",
+      runner: { tokens: new SignedTokenService(generateKeyPairSync("ed25519"), f.home) },
+      canFetchSnapshot: async () => false,
+    }),
+    tunnels: new PluginTunnel({
+      appConnection: () => undefined,
+      syncApps: async () => {
+        throw new Error("Unused");
+      },
+      requestApp: async () => {
+        throw new Error("Unused");
+      },
+    }),
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      openMcpSession: async () => {
+        throw new Error("Should not open during this test");
+      },
+      stopMcpServer: async (_runnerId, _serverId, fence) => {
+        stopCalls.push(fence?.runnerConnectionId ?? "");
+        if (stream.withoutPluginServers)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "outcome_unknown",
+            message: "The computer did not confirm the plugin server stopped.",
+          });
+      },
+      mcpServerFence: () => stream,
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => f.home.agentHome,
+    files: async () => {
+      throw new Error("Unused");
+    },
+    runnerForDevice: async () => f.home.runnerId,
+    deviceId: async () => createId("device"),
+  });
+  test.onTestFinished(() => server.close());
+
+  // Pass 1 on downgraded stream: settles once, records lastError, leaves attempt unconfirmed.
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId]);
+  expect(await f.store.get(f.home.userId, pluginId)).toMatchObject({
+    lastError: pluginServersUpdateReason,
+  });
+  expect(await f.store.attempts({ pluginId })).toHaveLength(1);
+
+  // Pass 2 on the same downgraded stream: does NOT repeat stopAttempt.
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId]);
+  expect(await f.store.attempts({ pluginId })).toHaveLength(1);
+
+  // Capable Runner reconnects: reconcile stops and confirms the stale attempt, and clears lastError.
+  await server.onRunnerDisconnected(f.home.runnerId, downgradedStreamId);
+  stream = {
+    runnerId: f.home.runnerId,
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: capableStreamId,
+  };
+  // Keep desiredState stopped so reconcile only confirms the stale attempt without opening a new session.
+  await f.database
+    .updateTable("pluginServers")
+    .set({ desiredState: "stopped" })
+    .where("pluginId", "=", pluginId)
+    .execute();
+  await server.reconcile(f.home.runnerId);
+  expect(stopCalls).toEqual([downgradedStreamId, capableStreamId]);
+  expect(await f.store.attempts({ pluginId })).toEqual([]);
+  expect(await f.store.get(f.home.userId, pluginId)).toMatchObject({ lastError: null });
+});
+
 it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {
   const f = await fixture(test);
   const server = await f.first();

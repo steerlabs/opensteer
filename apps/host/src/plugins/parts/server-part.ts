@@ -160,6 +160,7 @@ export class ServerPart {
   readonly #actual = new Map<string, Observation>();
   readonly #httpIds = new Map<string, { owner: UserId; pluginId: string }>();
   readonly #staging = new Set<string>();
+  readonly #unconfirmedMcpStops = new Map<string, string>();
 
   constructor(options: ServerPartOptions) {
     this.#options = options;
@@ -520,11 +521,40 @@ export class ServerPart {
       : undefined;
     for (const named of await this.#options.store.list(runnerId)) {
       await this.#mutations.run(named.pluginId, async () => {
+        let blocked = false;
         for (const attempt of staleMcp?.get(named.pluginId) ?? []) {
+          if (this.#unconfirmedMcpStops.get(attempt.id) === mcpFence!.runnerConnectionId) {
+            blocked = true;
+            continue;
+          }
           await this.#options.store.fenceAttempt(attempt, "preserve");
-          if (!(await this.mcp.stopAttempt(attempt, mcpFence))) return;
+          if (!(await this.mcp.stopAttempt(attempt, mcpFence))) {
+            // Kept for 0.1.808: a stream without `plugin-servers-v1` settled this attempt
+            // unconfirmed without sending a close; record it so later reconcile passes on the same
+            // stream do not repeat it, and tell the person why the server is held.
+            const unsupported = mcpFence?.withoutPluginServers;
+            if (unsupported) {
+              this.#unconfirmedMcpStops.set(attempt.id, mcpFence.runnerConnectionId);
+              const current = await this.#options.store.get(named.ownerId, named.pluginId);
+              if (
+                current &&
+                current.computerId === runnerId &&
+                current.lastError !== unsupported &&
+                (await this.#options.store.setLastError(
+                  current.pluginId,
+                  current.generation,
+                  unsupported,
+                ))
+              )
+                this.#notice(current.ownerId, current.pluginId);
+            }
+            blocked = true;
+            continue;
+          }
+          this.#unconfirmedMcpStops.delete(attempt.id);
           await this.#confirmAttempt(attempt);
         }
+        if (blocked) return;
         const row = await this.#options.store.get(named.ownerId, named.pluginId);
         if (!row) return;
         if (!row.staged) this.#staging.delete(row.pluginId);
@@ -537,11 +567,14 @@ export class ServerPart {
         }
         // Kept for 0.1.808: a server that waited for its computer's update runs once it has it.
         let lastError = row.lastError;
+        const capable =
+          row.descriptor?.kind === "start" || !row.descriptor
+            ? Boolean(connection && !connection.withoutPluginServers)
+            : Boolean(mcpFence && !mcpFence.withoutPluginServers);
         if (
           lastError === pluginServersUpdateReason &&
           row.computerId === runnerId &&
-          connection &&
-          !connection.withoutPluginServers &&
+          capable &&
           (await this.#options.store.setLastError(row.pluginId, row.generation, null))
         ) {
           lastError = null;
@@ -590,6 +623,8 @@ export class ServerPart {
     for (const [id, state] of this.#actual)
       if (state.runnerId === runnerId && state.connectionId === connectionId)
         this.#actual.delete(id);
+    for (const [attemptId, streamId] of this.#unconfirmedMcpStops)
+      if (streamId === connectionId) this.#unconfirmedMcpStops.delete(attemptId);
     for (const attempt of await this.#attempts({ computerId: runnerId })) {
       if (attempt.runnerConnectionId !== connectionId) continue;
       if (attempt.backend !== "http-mcp")

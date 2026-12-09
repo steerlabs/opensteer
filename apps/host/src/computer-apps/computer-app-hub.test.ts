@@ -303,6 +303,34 @@ describe("ComputerAppHub", () => {
       expect(peer.sent).toEqual([]);
     });
 
+    it("settles a stale MCP stop as outcome-unknown immediately without sending close when plugin-servers-v1 is absent", async () => {
+      const peer = controlPeer();
+      const stream = released(releasedRunnerCapabilities);
+      hub.attach(peer, stream);
+      const fence = hub.mcpServerFence(runnerId);
+      expect(fence).toMatchObject({
+        runnerId,
+        runnerBootId: stream.fence.bootId,
+        runnerConnectionId: stream.fence.auxiliaryStreamId,
+        withoutPluginServers: pluginServersUpdateReason,
+      });
+      const attemptId = globalThis.crypto.randomUUID();
+      const serverId = createIntegrationId("server");
+      const stopFence = {
+        id: attemptId,
+        runnerConnectionId: stream.fence.auxiliaryStreamId,
+        runnerBootId: stream.fence.bootId,
+      };
+      await expect(hub.stopMcpServer(runnerId, serverId, stopFence)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+      // A second call on the same stream also settles immediately with no frame sent.
+      await expect(hub.stopMcpServer(runnerId, serverId, stopFence)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+      expect(peer.sent).toEqual([]);
+    });
+
     it("opens a plugin's server by its ID on a Runner of this tree", () => {
       const peer = controlPeer();
       hub.attach(peer, released([...releasedRunnerCapabilities, pluginServersCapability]));
