@@ -29,6 +29,8 @@ import {
   migrateToLatest,
   migrationProvider,
   personalCurrentStateMigrationName,
+  pluginConnectionsMigrationName,
+  pluginFinalCutoverMigrationName,
 } from "./migrations.js";
 import {
   answeredQuestionRecordsMigrationName,
@@ -213,6 +215,20 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         mainComputerPendingBackupsMigrationName,
         deploymentTokenDerivationSaltMigrationName,
         mainComputerLeaseTakenMigrationName,
+        "0184_ui_builds_contract",
+        "0185_plugin_registry",
+        "0186_plugin_server_cutover",
+        pluginConnectionsMigrationName,
+        "0188_hosted_plugin_versions_contract",
+        pluginFinalCutoverMigrationName,
+        "0190_plugin_access_off_or_all",
+        "0191_plugin_parts_contract",
+        "0192_plugin_workflow_authority",
+        "0193_ui_build_connections",
+        "0194_plugin_server_admission",
+        "0195_default_plugins",
+        "0196_ui_updates",
+        "0197_phone_layouts_contract",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

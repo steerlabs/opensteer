@@ -40,6 +40,8 @@ export function createMockHostPort(
     readonly plugins?: MockPluginScenario | null;
     /** Connected agents in each state and a waiting consent, as the web's `?mock-agents`. */
     readonly agents?: MockConnectedAgentScene | null;
+    /** The phone interface each Home holds: the sample one, or the standard interface. */
+    readonly phoneLayout?: "elsewhere" | null;
     /** Each command a kept Host accepted, as a real Host would push its effects. */
     readonly onCommand?: (command: Parameters<HostClient["dispatch"]>[0]) => void;
   } = {},
@@ -54,6 +56,7 @@ export function createMockHostPort(
       ...(options.subagents ? { subagents: options.subagents } : {}),
       ...(options.plugins ? { plugins: options.plugins } : {}),
       ...(options.agents ? mockConnectedAgents(options.agents) : {}),
+      ...(options.phoneLayout ? { phoneLayout: options.phoneLayout } : {}),
     };
     const hosts = options.hosts;
     if (hosts === undefined) {

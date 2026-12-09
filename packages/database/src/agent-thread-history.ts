@@ -52,7 +52,7 @@ export type AgentThreadActivityItem = ActivityBase &
     | { type: "place.entered"; place: PlaceView }
     | { type: "node.message"; text: string }
     | {
-        type: "app.published" | "node.started" | "node.completed";
+        type: "plugin.published" | "node.started" | "node.completed";
         title: string | null;
         status: string;
       }
@@ -215,7 +215,7 @@ function activityMetadata(
       );
   return query
     .where("item.nodeId", "is", null)
-    .where(sql<boolean>`item.kind in ('message','tool','place','app','request','node')`)
+    .where(sql<boolean>`item.kind in ('message','tool','place','plugin','request','node')`)
     .where(
       sql<boolean>`(item.kind <> 'message' or (message.published and ${keptMessageSql("message")}))`,
     )
@@ -353,9 +353,9 @@ async function activityItems(
         return typeof row.placeOrText === "string"
           ? [{ ...base, type: "node.message", text: row.placeOrText }]
           : [];
-      case "app":
+      case "plugin":
         return [
-          { ...base, type: "app.published", status: "published", title: row.view.title ?? null },
+          { ...base, type: "plugin.published", status: "published", title: row.view.title ?? null },
         ];
       case "node":
         return row.nodeStatus

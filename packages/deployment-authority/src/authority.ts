@@ -62,14 +62,39 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * Runner can be enrolled as temporary. No app speaking 66 was released, so this
  * too is one number, and CI admits it as its own cutover.
  *
- * 68 removes the Chrome tab sharing grant and its associated wire fields.
- *
- * 69 removes one-time pairing codes (`personal.remoteAccess.pairing.create`).
- * 69 gives every device one "Let agents use" switch and lists its capabilities in order, each
- * named by an open id; a device access ask names any of them. No app speaking 68 was released.
+ * 68 replaces configurable themes with published interface builds (thin) and removes the Chrome tab
+ *    sharing grant and its associated wire fields (main).
+ * 69 projects server tool receipts by canonical plugin ID with their server selector (thin),
+ *    removes one-time pairing codes (`personal.remoteAccess.pairing.create`), gives every device
+ *    one "Let agents use" switch, and lists device capabilities in order (main).
+ * 73 binds plugin pages to their own connections and adds owner calls.
+ * 74 moves cloud publishing onto plugin commands with exact operation IDs and pinned versions.
+ * 75 lists every plugin in one catalogue (pages, servers, shares, numbered versions) under one
+ *    set of grants, adds plugin tabs and transcript cards, and drops the folder form of
+ *    plugins.install.
+ * 76 makes a plugin one set of parts (sandbox, pages, a start, launch or attach server) published
+ *    as one version, sets plugin access to Off or All, answers a schedule's ask as a Request
+ *    (plugins.schedule.answer is gone), gives plugin code Home calls as its own connection and a
+ *    data change notice, and records who started each workflow run.
+ * 78 makes a phone interface a layout and its own screens: ui.publish { platform: "mobile" }
+ *    takes a folder with layout.json, ui.get answers the layout, runtimeVersions and the mobile
+ *    ui.update are gone, plugins.call takes readOnly and plugins.page.view a path.
+ * 79 combines one Opensteer per account on one main computer with Devices and unified plugins +
+ *    custom interfaces.
  */
-export const hostApiVersion = 69;
-export const minimumHostApiVersion = 69;
+export const hostApiVersion = 79;
+// Moves with hostApiVersion: the realtime client.attach frame names exactly this Home's version
+// (personal-sync.ts), so a build of 78 could not attach to a Home of 79.
+export const minimumHostApiVersion = 79;
+/**
+ * The interface epoch: each interface build records the one of the source it was made from, and
+ * is served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A
+ * release adds one for a big redesign or a security fix in the interface, which starts the update
+ * of every custom interface; an ordinary release leaves it, whatever its wire changes. The build
+ * reads it and `hostApiVersion` from this file (`scripts/interface-stamp.mjs`): keep each a
+ * literal.
+ */
+export const interfaceEpoch = 1;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

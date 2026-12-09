@@ -576,7 +576,13 @@ const pinnedNodeImage =
 
 function hasPinnedCaddyRuntime(): boolean {
   for (const image of [pinnedCaddyImage, pinnedNodeImage]) {
-    if (spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0) {
+    // This runs during test collection, before Vitest can enforce a test timeout.
+    const probe = spawnSync("docker", ["image", "inspect", image], {
+      stdio: "ignore",
+      timeout: 3_000,
+      killSignal: "SIGKILL",
+    });
+    if (probe.status !== 0) {
       return false;
     }
   }

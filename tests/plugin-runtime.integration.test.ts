@@ -19,6 +19,7 @@ import {
 } from "../apps/desktop/scripts/build-personal-runtime.js";
 import { personalRuntimeLayout as layout } from "../apps/desktop/scripts/personal-runtime-layout.js";
 import { hostProcessEntries } from "../apps/host/src/process-entries.js";
+import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import type { createHostRuntime } from "../apps/host/src/runtime/runtime.js";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import {
@@ -184,21 +185,20 @@ test.skipIf(process.platform === "win32")(
     });
     expect(claimed.statusCode, claimed.body).toBe(200);
     const database = createDatabase({ connectionString: clone.url });
-    try {
-      const deployment = await database
-        .selectFrom("deployments")
-        .select("id")
-        .executeTakeFirstOrThrow();
-      const userId = await personalDeploymentOwner(database);
-      if (!userId) throw new Error("Personal owner was not claimed");
-      await seedPersonalOwnerResources(database, {
-        deploymentId: deployment.id,
-        userId,
-        path: join(directory, "agent-home"),
-      });
-    } finally {
-      await database.destroy();
-    }
+    context.onTestFinished(() => database.destroy());
+    const deployment = await database
+      .selectFrom("deployments")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const userId = await personalDeploymentOwner(database);
+    if (!userId) throw new Error("Personal owner was not claimed");
+    await seedPersonalOwnerResources(database, {
+      deploymentId: deployment.id,
+      userId,
+      path: join(directory, "agent-home"),
+    });
+    // The engine is called directly here, so the test reserves each version as the publisher does.
+    const home = new EngineHome(database, userId);
     const plugins = host.runtime.plugins;
     const caller = { caller: "personal", mode: "automatic" } as const;
     const started = await deadline(
@@ -213,11 +213,12 @@ test.skipIf(process.platform === "win32")(
       recursive: true,
       filter: (source) => source !== compilerEntry,
     });
-    const install = () =>
+    const install = async () =>
       plugins.install(
         {
           kind: "files",
           name: "Fixture",
+          publication: await home.publication("Fixture"),
           files: [
             ...pluginFixtureFiles(1),
             {
@@ -256,7 +257,12 @@ test.skipIf(process.platform === "win32")(
     ).toMatchObject({ status: "completed", execution: { value: 5 } });
     const openapi = await deadline(
       plugins.install(
-        { kind: "openapi", name: "Petstore", url: `${registry.origin}/api/v3/openapi.json` },
+        {
+          kind: "openapi",
+          name: "Petstore",
+          url: `${registry.origin}/api/v3/openapi.json`,
+          publication: await home.publication("Petstore"),
+        },
         caller,
       ),
       "Packaged Host did not answer the OpenAPI install",
@@ -277,7 +283,12 @@ test.skipIf(process.platform === "win32")(
     ]) {
       await expect(
         plugins.install(
-          { kind: "openapi", name: path!, url: `${registry.origin}/${path}` },
+          {
+            kind: "openapi",
+            name: path!,
+            url: `${registry.origin}/${path}`,
+            publication: await home.publication(path!),
+          },
           caller,
         ),
       ).resolves.toMatchObject({

@@ -1171,9 +1171,7 @@ it("keeps the Android WebView mounted when load completion arrives before readin
   appWebView.platform = "android";
   appWebView.injectJavaScript.mockClear();
   try {
-    await act(async () =>
-      root.render(<AppFrame appId="plg_linear" client={client} kind="plugin" />),
-    );
+    await act(async () => root.render(<AppFrame client={client} pluginId="plg_linear" />));
     const frame = appWebView.props!;
     const load = () => frame.onLoad!({} as Parameters<NonNullable<WebViewProps["onLoad"]>>[0]);
     const report = (type: string) =>
@@ -1201,11 +1199,11 @@ it("keeps the Android WebView mounted when load completion arrives before readin
   }
 });
 
-it("renders published apps in isolated native WebViews, caps inline height and reloads already-mounted views on republish", async () => {
+it("renders published plugin pages in isolated native WebViews, caps inline height and reloads already-mounted views on republish", async () => {
   const client = new MockHostClient();
-  const appId = "app_11111111-1111-4111-8111-111111111111";
+  const pluginId = "app_11111111-1111-4111-8111-111111111111";
   let snapshot = client.getSnapshot();
-  const prefix = `https://host.test/v1/apps/${appId}/dark/${"a".repeat(43)}/`;
+  const prefix = `https://host.test/v1/plugin-pages/${pluginId}/dark/${"a".repeat(43)}/`;
   let version = 1;
   const listeners = new Set<() => void>();
   vi.spyOn(client, "subscribe").mockImplementation((listener) => {
@@ -1215,7 +1213,7 @@ it("renders published apps in isolated native WebViews, caps inline height and r
     };
   });
   vi.spyOn(client, "getSnapshot").mockImplementation(() => snapshot);
-  const read = vi.spyOn(client, "viewApp").mockImplementation(async () => ({
+  const read = vi.spyOn(client, "viewPluginPage").mockImplementation(async () => ({
     title: `Budget ${version}`,
     url: `${prefix}?version=${version}`,
   }));
@@ -1229,10 +1227,10 @@ it("renders published apps in isolated native WebViews, caps inline height and r
         <TranscriptHostClientContext value={client}>
           <AppCard
             entry={{
-              appId,
-              id: "app:event",
+              pluginId,
+              id: "plugin:event",
               createdAt: new Date().toISOString(),
-              kind: "app",
+              kind: "plugin",
               title: "Budget",
               version: 1,
               runId: createId("run"),
@@ -1290,7 +1288,7 @@ it("renders published apps in isolated native WebViews, caps inline height and r
     expect(container.textContent).toContain("Could not load this app");
     expect(container.querySelector("[data-app-webview]")).toBeNull();
     version = 2;
-    snapshot = { ...snapshot, appVersions: { [appId]: 2 } };
+    snapshot = { ...snapshot, pluginViewVersions: { [pluginId]: 2 } };
     await act(async () => {
       for (const listener of listeners) listener();
     });
@@ -1324,14 +1322,14 @@ it("renders published apps in isolated native WebViews, caps inline height and r
  * its app; Open opens some other tab, or none; a Host that refuses the tab
  * leaves the card dead, or the person on a page for a tab that never was.
  */
-describe("an app's card and its tab", () => {
+describe("a plugin page's card and its tab", () => {
   // The mock's published "Trip budget", which no tab holds yet.
-  const appId = "app_10000000-0000-4000-8000-000000000001";
+  const pluginId = "app_10000000-0000-4000-8000-000000000001";
   async function mount() {
     const client = new MockHostClient({ latencyMs: 0 });
-    const view = vi.spyOn(client, "viewApp").mockImplementation(async () => ({
+    const view = vi.spyOn(client, "viewPluginPage").mockImplementation(async () => ({
       title: "Budget",
-      url: `https://host.test/v1/apps/${appId}/dark/${"a".repeat(43)}/`,
+      url: `https://host.test/v1/plugin-pages/${pluginId}/dark/${"a".repeat(43)}/`,
     }));
     const openTab = vi.spyOn(client, "openTab");
     const tabs: TranscriptAppTabs = { show: vi.fn() };
@@ -1345,10 +1343,10 @@ describe("an app's card and its tab", () => {
           <TranscriptAppTabsContext value={tabs}>
             <AppCard
               entry={{
-                appId,
-                id: "app:event",
+                pluginId,
+                id: "plugin:event",
                 createdAt: new Date().toISOString(),
-                kind: "app",
+                kind: "plugin",
                 title: "Budget",
                 version: 1,
                 runId: createId("run"),
@@ -1367,9 +1365,12 @@ describe("an app's card and its tab", () => {
     try {
       expect(frame(f.container)).not.toBeNull();
       await act(async () => press(f.container, "Open"));
-      expect(f.openTab).toHaveBeenCalledExactlyOnceWith({ appId, kind: "app" });
+      expect(f.openTab).toHaveBeenCalledExactlyOnceWith({ kind: "plugin", pluginId });
       const tab = await f.openTab.mock.results[0]!.value;
-      expect(f.client.getSnapshot().tabs.get(tab.tabId)).toMatchObject({ kind: "app", appId });
+      expect(f.client.getSnapshot().tabs.get(tab.tabId)).toMatchObject({
+        kind: "plugin",
+        pluginId,
+      });
       expect(f.tabs.show).toHaveBeenCalledWith(tab.tabId);
       expect(frame(f.container)).toBeNull();
       expect(f.view).toHaveBeenCalledTimes(1);

@@ -10,6 +10,7 @@ it("keeps the plan stable across tasks and invalidates a warm plan when instruct
   const ordinary = agentToolsPlanForRun(input);
   expect(RunAgentToolsPlanSchema.parse(ordinary)).toEqual(ordinary);
   expect(ordinary.skills).toContain("opensteer:memory");
+  expect(ordinary.skills).toContain("opensteer:home-setup");
   expect(agentToolsPlanForRun({ ...input }).toolsRevision).toBe(ordinary.toolsRevision);
   expect(agentToolsPlanForRun({ ...input, voiceCall: true }).toolsRevision).not.toBe(
     ordinary.toolsRevision,
@@ -62,13 +63,13 @@ it("filters capability tools and invalidates a plan when driver reach changes", 
     capabilities: { tabs: false, pages: false, computerUse: false, apps: false },
   });
   expect(ordinary.tools).toContain("tab_list");
-  expect(ordinary.tools).toContain("app_list");
+  expect(ordinary.tools).toContain("opensteer_plugin_publish");
   for (const name of [
     "tab_list",
     "tab_open",
     "show_to_person",
-    "app_publish",
-    "app_list",
+    "opensteer_plugin_publish",
+    "opensteer_plugin_start",
     "computer_use",
   ])
     expect(none.tools).not.toContain(name);

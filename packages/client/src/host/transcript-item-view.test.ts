@@ -605,3 +605,57 @@ it("carries a restarted Run card's attempt ordinal onto RunEntry", () => {
   });
   expect(card).toMatchObject({ kind: "run", runId, status: "starting", attempt: 2 });
 });
+
+it("renders canonical plugin transcript items as top-level plugin groups and defaults version and title", () => {
+  const pluginId = "plg_11111111-1111-4111-8111-111111111111";
+  const published = itemCard({
+    ...base,
+    id: `plugin:${pluginId}`,
+    kind: "plugin",
+    pluginId,
+    version: 3,
+    view: { title: "Budget tracker" },
+  });
+  expect(published).toEqual({
+    id: `plugin:${pluginId}`,
+    createdAt: time,
+    runId,
+    kind: "plugin",
+    pluginId,
+    version: 3,
+    title: "Budget tracker",
+  });
+
+  const defaults = itemCard({
+    ...base,
+    id: "plugin:minimal",
+    kind: "plugin",
+    pluginId: "plg_minimal",
+    view: {},
+  });
+  expect(defaults).toMatchObject({
+    kind: "plugin",
+    pluginId: "plg_minimal",
+    version: 0,
+    title: "Plugin",
+  });
+
+  expect(
+    transcriptCard(
+      TranscriptItemSchema.parse({
+        ...base,
+        runId: null,
+        id: "plugin:orphan",
+        kind: "plugin",
+        pluginId: "plg_orphan",
+        view: { title: "Orphan" },
+      }),
+    ),
+  ).toBeUndefined();
+
+  const answer = message("Published your page.");
+  const groups = groupTranscriptEntries([run("completed", answer.id), itemCard(answer), published]);
+  expect(groups.map((group) => group.kind)).toEqual(["turn", "plugin"]);
+  expect(groups[1]).toEqual({ kind: "plugin", key: published.id, entry: published });
+  expect(visibleTranscript([published], null)).toEqual([published]);
+});

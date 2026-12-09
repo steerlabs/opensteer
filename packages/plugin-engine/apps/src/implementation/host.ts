@@ -13,7 +13,7 @@ import {
 } from "../contracts/workflows.ts";
 import { makeWorkflowContext, workflowSafe } from "./workflow-context.ts";
 /** Framework-owned dispatch. Each inspect/call binds accounts and evaluates afresh. */
-import { Cause, Clock, Effect, Match, Option, Redacted, Schema } from "effect";
+import { Cause, Clock, Effect, Match, Option, Redacted, Schema, type Context } from "effect";
 import {
   captureTelemetry,
   owned,
@@ -71,7 +71,15 @@ import {
   type ElicitationHandler,
 } from "../contracts/elicitation.ts";
 import { makeElicit } from "./elicitation.ts";
-import { timedInvocation, workflowControlSpan } from "./invocation-timing.ts";
+import { opensteerCallSpan, timedInvocation, workflowControlSpan } from "./invocation-timing.ts";
+import {
+  OpensteerCallFailed,
+  OpensteerCommand,
+  type OpensteerContext,
+  type OpensteerHomeTool,
+  type OpensteerHostControls,
+  type OpensteerToolResult,
+} from "../contracts/opensteer.ts";
 import { inputInvalid } from "./input-problems.ts";
 import { ApprovalDecision } from "../contracts/approval.ts";
 import { jsonSchemaDocument } from "./schema.ts";
@@ -599,6 +607,7 @@ function dispatch(
         get: workflowControls.get,
         list: workflowControls.list,
       };
+      const opensteer = opensteerContext(context.opensteer, invocationSignal, telemetry.context);
       const files = yield* Schema.decodeUnknownEffect(Schema.Array(SkillFile))(
         context.files ?? [],
       ).pipe(Effect.mapError(() => new HostDeclarationInvalid()));
@@ -629,6 +638,7 @@ function dispatch(
         signal: invocationSignal,
         fetch: yield* appInvocationFetch(fetching.signal),
         elicit: makeElicit(delivery, invocationSignal, telemetry.context),
+        opensteer,
       };
       // Every bound account may be named; only the caller's count when an emit names none.
       const attributable = userAccountIds(bound);
@@ -745,6 +755,12 @@ function dispatch(
                   runId: execution.runId,
                   stepId,
                   idempotencyKey: stepId,
+                  // Named by this step: an attempt and its replay make the same Home calls.
+                  opensteer: opensteerContext(
+                    execution.opensteer?.(stepId),
+                    signal,
+                    (yield* captureTelemetry).context,
+                  ),
                 },
                 // The resolved values, not the app's decoded fields, which may be `Redacted`.
                 secrets: accountSecrets(current.accounts),
@@ -824,6 +840,7 @@ function dispatch(
             workflows: workflowControls,
             signal: bound.signal,
             fetch: bound.fetch,
+            opensteer,
             sql: session.writer,
             events: emitter("sourceAccount" in request ? request.sourceAccount : undefined),
           },
@@ -1198,3 +1215,88 @@ export const createAppHandler =
             ),
       ),
     );
+
+/**
+ * `ctx.opensteer` over one invocation's (or one workflow step attempt's) Home controls. Absent
+ * controls refuse every call with `unavailable` before anything is sent.
+ */
+const opensteerContext = (
+  controls: OpensteerHostControls | undefined,
+  signal: AbortSignal,
+  telemetryContext: Context.Context<never>,
+): OpensteerContext => {
+  const opensteerRequest = (command: unknown) =>
+    Schema.decodeUnknownEffect(OpensteerCommand)(command).pipe(
+      Effect.mapError(
+        () =>
+          new OpensteerCallFailed({
+            code: "bad_request",
+            message:
+              "ctx.opensteer takes a tool name of up to 200 characters and JSON input; nothing was sent.",
+          }),
+      ),
+      Effect.flatMap((command) =>
+        controls === undefined
+          ? Effect.fail(
+              new OpensteerCallFailed({
+                code: "unavailable",
+                message: "This invocation cannot reach the Home; nothing was sent.",
+              }),
+            )
+          : controls.request(command),
+      ),
+      owned("pluginEngine", opensteerCallSpan, {
+        attributes: {
+          "pluginEngine.opensteer.method":
+            typeof command === "object" && command !== null && "method" in command
+              ? String(command.method).slice(0, 40)
+              : "invalid",
+        },
+      }),
+    );
+  const withInput = (input: unknown) => (input === undefined ? {} : { input });
+  return {
+    tools: {
+      call: toPromise(
+        (name: string, input?: unknown) =>
+          opensteerRequest({ method: "tools.call", name, ...withInput(input) }).pipe(
+            // The Home's own answer; the app reads it as it is.
+            Effect.map((result) => result as unknown as OpensteerToolResult),
+          ),
+        signal,
+        telemetryContext,
+      ),
+    },
+    home: {
+      tools: {
+        list: toPromise(
+          () =>
+            opensteerRequest({ method: "home.tools.list" }).pipe(
+              // The Home's own listing; the app reads it as it is.
+              Effect.map((tools) => tools as unknown as readonly OpensteerHomeTool[]),
+            ),
+          signal,
+          telemetryContext,
+        ),
+        call: toPromise(
+          (name: string, input?: unknown, options?: { readonly idempotencyKey?: string }) =>
+            opensteerRequest({
+              method: "home.tools.call",
+              name,
+              ...withInput(input),
+              ...(options?.idempotencyKey === undefined
+                ? {}
+                : { idempotencyKey: options.idempotencyKey }),
+            }),
+          signal,
+          telemetryContext,
+        ),
+      },
+    },
+    changed: toPromise(
+      () => opensteerRequest({ method: "changed" }).pipe(Effect.asVoid),
+      signal,
+      telemetryContext,
+    ),
+  };
+};

@@ -2,7 +2,8 @@ import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 export { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { findActiveBrowserSessionForPerson } from "./browser-session-store.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
+import type { DatabaseSchema } from "./schema.js";
 import type {} from "./channel-store.js";
 import {
   createChannelId,
@@ -77,7 +78,9 @@ export interface PersonalRunFixturePort {
     readonly runnerBootId: string;
   }>;
 }
-export async function createStoreFixture() {
+export async function createStoreFixture(
+  initialize?: (database: Kysely<DatabaseSchema>) => Promise<void>,
+) {
   const clone = await cloneTestDatabase("host");
   try {
     const { database } = await ownTestDatabaseProducer(clone.url, async () => {
@@ -88,6 +91,7 @@ export async function createStoreFixture() {
       });
       return { database, close: () => database.destroy() };
     });
+    await initialize?.(database);
     const { OpensteerStore } = await import("./store.js");
     const reactions: import("./personal-mutation.js").PersonalCommitReaction[] = [];
     const commitListeners = new Set<(head: string, scopes: ReadonlySet<string>) => void>();
@@ -428,14 +432,16 @@ export async function createStoreFixture() {
         readonly conversation?: { readonly id: string; readonly name: string };
         readonly grant?: import("@opensteer/core").AgentGrant;
         readonly linkOwner?: boolean;
+        readonly database?: Kysely<DatabaseSchema>;
       } = {},
     ) {
+      const bridgeDatabase = options.database ?? database;
       const { ChannelStore } = await import("./channel-store.js");
       const { AgentConnectionStore } = await import("./agent-connection-store.js");
       const ingress = await import("./bridge-ingress.js");
       const fixture = await createRunFixture(`bridge-${suffix}`);
       await enrollMessagingRunner(testMessagingRunnerId, "Test messaging service");
-      const channels = new ChannelStore(database);
+      const channels = new ChannelStore(bridgeDatabase);
       const configured = await channels.createConnection({
         account: {
           displayName: `Bridge ${suffix}`,
@@ -468,7 +474,7 @@ export async function createStoreFixture() {
         runnerId: testMessagingRunnerId,
         status: "connected",
       });
-      const bridge = await new AgentConnectionStore(database).createBridge({
+      const bridge = await new AgentConnectionStore(bridgeDatabase).createBridge({
         userId: fixture.userId,
         accountId: configured.account.id,
         ...(options.conversation ? { conversation: options.conversation } : {}),
@@ -526,7 +532,7 @@ export async function createStoreFixture() {
         const claimed = await claim(input);
         return {
           claimed,
-          decision: await ingress.decideBridgeIngress(database, {
+          decision: await ingress.decideBridgeIngress(bridgeDatabase, {
             ingressId: claimed.id,
             claimToken: claimed.claimToken,
           }),
@@ -534,7 +540,7 @@ export async function createStoreFixture() {
       };
       // "Me" is whoever sends the code Opensteer shows the person, from their own account.
       if (options.linkOwner !== false) {
-        const { code } = await ingress.startBridgeOwnerLink(database, {
+        const { code } = await ingress.startBridgeOwnerLink(bridgeDatabase, {
           userId: fixture.userId,
           accountId: configured.account.id,
         });
@@ -553,7 +559,7 @@ export async function createStoreFixture() {
               });
               const claimed = await channels.claimIngress(`bridge-worker-${suffix}`);
               expect(claimed?.id).toBe(committed.ingressId);
-              return ingress.decideBridgeIngress(database, {
+              return ingress.decideBridgeIngress(bridgeDatabase, {
                 ingressId: claimed!.id,
                 claimToken: claimed!.claimToken,
               });
@@ -809,8 +815,25 @@ const storeTest = it.extend<{ storeFixture: StoreFixture }>({
     await use(fixture);
   },
 });
-export function describeStore(name: string, body: (test: typeof storeTest) => void): void {
-  describe(name, () => body(storeTest));
+export function describeStore(
+  name: string,
+  body: (test: typeof storeTest) => void,
+  initialize?: (database: Kysely<DatabaseSchema>) => Promise<void>,
+): void {
+  describe(name, () =>
+    body(
+      initialize
+        ? storeTest.extend({
+            storeFixture: async ({ task }, use) => {
+              const started = performance.now();
+              const fixture = await createStoreFixture(initialize);
+              recordTestDatabaseSetup(task, started);
+              await use(fixture);
+            },
+          })
+        : storeTest,
+    ),
+  );
 }
 
 export function testReadyHarnessCatalog(harnessInstanceId: HarnessInstanceId) {

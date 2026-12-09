@@ -260,6 +260,13 @@ function classify(sql: string): {
     for (let j = 0; j < i; j++) {
       const token = ts[j]!;
       if (token.depth !== depth) continue;
+      // IS [NOT] DISTINCT FROM compares values without introducing a relation.
+      if (
+        token.text === "from" &&
+        ts[j - 1]?.text === "distinct" &&
+        (ts[j - 2]?.text === "is" || (ts[j - 2]?.text === "not" && ts[j - 3]?.text === "is"))
+      )
+        continue;
       if (["from", "join"].includes(token.text)) {
         inFrom = true;
         const target = relation(ts, j + 1);
@@ -360,11 +367,13 @@ function traceEdge(edge: LockOrderEdge): boolean {
 type State = {
   database: string;
   tableNamespace: string;
+  legacyPluginTables: boolean;
   statementId: number;
   statementEdges: Set<string>;
   statementViolations: Set<string>;
   held: Map<string, Held>;
   privateRows: Set<string>;
+  mutatedTables: Set<string>;
   high?: Held;
   last: Map<string, string>;
   migration: boolean;
@@ -464,6 +473,8 @@ function acquire(
   const held = state.held.get(identity);
   if (state.privateRows.has(identity) || (held && modeStrength[held.mode] >= modeStrength[mode]))
     return;
+  if (state.legacyPluginTables && (resource === "plugins" || resource === "plugin_versions"))
+    resource = "legacy:" + resource;
   if (!resource.startsWith("advisory:")) resource = state.tableNamespace + resource;
   const current: Held = {
     resource,
@@ -579,10 +590,14 @@ async function relationCatalog(
     ]),
   );
 }
-function keyExpression(alias: string, keys: readonly string[]): string {
-  return keys.length
-    ? `jsonb_build_array(${keys.map((k) => `${quote(alias)}.${quote(k)}`).join(",")})::text`
-    : `${quote(alias)}.ctid::text`;
+function keyExpression(table: string, alias: string, keys: readonly string[]): string {
+  if (!keys.length) return `${quote(alias)}.ctid::text`;
+  const parts = keys.map((key) => `${quote(alias)}.${quote(key)}`);
+  // Connection publishers order before plugin principals. Read the persisted role for
+  // every lock, including an UPDATE of a row that another statement has already held.
+  if (table === "agent_connections")
+    parts.unshift(`to_jsonb(${quote(alias)})->>'plugin_id' is not null`);
+  return `jsonb_build_array(${parts.join(",")})::text`;
 }
 /**
  * Installed function bodies (including this session's temporary functions),
@@ -644,11 +659,53 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
   for (const [table, procedure, deferrable] of triggerRows) {
     if (deferrable) {
       for (const target of functions.get(procedure) ?? []) deferredTables.add(target);
+      // An app's locked legacy identity serializes its registry projection. The migration
+      // explicitly locks existing versions in numeric order when it prunes several at once.
+      if (procedure === "mirror_registry_app") {
+        const sync = byName.get("registry_sync_app") ?? "";
+        if (!/order\s+by\s+source\.version\s+loop\s+perform\s+registry_app_version/iu.test(sync))
+          throw new Error("App registry flush no longer orders existing version rows");
+        orderedDeferredTables.add("plugin_registry_versions");
+      }
+      if (procedure === "mirror_registry_local_source") {
+        const sync = byName.get("registry_local_tool_catalog") ?? "";
+        if (
+          !/select\s+id\s+from\s+plugin_server_tools[\s\S]*?order\s+by\s+id\s+for\s+update\s+loop/iu.test(
+            sync,
+          )
+        )
+          throw new Error("Local plugin registry flush no longer orders tool rows");
+        orderedDeferredTables.add("plugin_server_tools");
+      }
+      if (
+        (procedure === "registry_recheck_runner_placement" ||
+          procedure === "plugin_recheck_runner_placement") &&
+        /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped', retired = true(?:,\s*runtime_requested = false, runtime_failed = false, runtime_start_key = null,\s*runtime_owner_attempt_id = null)? where plugin_id = plugin_key;/u.test(
+          byName.get(procedure) ?? "",
+        )
+      )
+        orderedDeferredTables.add("plugin_servers");
       // This cursor is the generation-row ordering contract in migration 0078.
       // Check the installed body so a changed implementation cannot retain the ordering claim.
       if (procedure === "opensteer_flush_integration_authority") {
         if (!/order\s+by\s+owner_user_id\s+loop/iu.test(byName.get(procedure) ?? ""))
           throw new Error("Authority generation flush no longer orders owner rows");
+        if (byName.has("opensteer_flush_plugin_placement_checks")) {
+          const flush = byName.get(procedure) ?? "";
+          const placements = byName.get("opensteer_flush_plugin_placement_checks") ?? "";
+          if (
+            !/perform opensteer_flush_plugin_placement_checks\(\);\s*for authority_owner_id in/u.test(
+              flush,
+            ) ||
+            !/order by placement\.plugin_id for no key update of placement\s*\)\s*update plugin_servers placement[\s\S]*?from locked where placement\.plugin_id = locked\.plugin_id;/u.test(
+              placements,
+            )
+          )
+            throw new Error(
+              "Authority flush no longer locks placement rows before owner generations",
+            );
+          orderedDeferredTables.add("plugin_servers");
+        }
         orderedDeferredTables.add("integration_authority_generations");
         if (byName.has("opensteer_flush_plugin_settings_revisions")) {
           if (
@@ -695,11 +752,13 @@ function sessionState(client: Client): State {
   return {
     database: JSON.stringify([client.host, client.port, client.database]),
     tableNamespace: "",
+    legacyPluginTables: false,
     statementId: ++statementSequence,
     statementEdges: new Set(),
     statementViolations: new Set(),
     held,
     privateRows: new Set(),
+    mutatedTables: new Set(),
     last: new Map(),
     migration: false,
     functions: new Map(),
@@ -929,12 +988,16 @@ async function checked(
     const catalog = (
       await raw(
         client,
-        `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
+        `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, exists (
+          select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
+            and attname = 'installed_by' and not attisdropped
+        ) as legacy_plugin_tables, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
       )
     ).rows[0]!;
     states.set(client, {
       ...sessionState(client),
       tableNamespace: catalog.control_plane ? "control-plane:" : "",
+      legacyPluginTables: Boolean(catalog.legacy_plugin_tables),
       ...(await functionLocks(client, String(catalog.fingerprint))),
     });
     return result;
@@ -976,7 +1039,21 @@ async function checked(
   state.statementViolations.clear();
   await trackAdvisories(client, config, origin, state);
   const classification = classify(sql);
+  if (classification.mutation) state.mutatedTables.add(classification.mutation.table);
   const flushingDeferred = /^set\s+constraints\s+all\s+immediate\s*;?$/iu.test(sql);
+  // pgrowlocks reports physical order. Recognize the verified placement cursor only when
+  // this transaction retires a device and leaves the app and package adapters alone.
+  const retiringPlacements =
+    flushingDeferred &&
+    ["runners", "devices", "device_drivers"].some((table) => state.mutatedTables.has(table)) &&
+    !(state.legacyPluginTables && state.mutatedTables.has("plugins")) &&
+    ![
+      "integration_servers",
+      "integration_installations",
+      "apps",
+      "app_servers",
+      "app_versions",
+    ].some((table) => state.mutatedTables.has(table));
   if (flushingDeferred)
     for (const table of state.deferredTables)
       classification.targets.push({
@@ -1022,7 +1099,7 @@ async function checked(
     tables
       .map(
         (table, index) =>
-          `select ${index} as t, ${keyExpression("r", keys[index]!)} as key, r.xmin::text as xmin from ${quote(table)} r union all `,
+          `select ${index} as t, ${keyExpression(table, "r", keys[index]!)} as key, r.xmin::text as xmin from ${quote(table)} r union all `,
       )
       .join("") + "select -1, pg_current_xact_id()::text, null",
   );
@@ -1040,7 +1117,7 @@ async function checked(
     statement =
       clean +
       (classification.returning ? ", " : " returning ") +
-      keyExpression(mutation.alias, keys[tables.indexOf(mutation.table)]!) +
+      keyExpression(mutation.table, mutation.alias, keys[tables.indexOf(mutation.table)]!) +
       " as __opensteer_lock_key";
   }
   const result = await raw(client, {
@@ -1050,7 +1127,7 @@ async function checked(
   const observed = await raw(client, {
     text: tables
       .map((table, index) => {
-        const key = keyExpression("r", keys[index]!);
+        const key = keyExpression(table, "r", keys[index]!);
         return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${quote(table)} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${quote(table)} r where r.xmin::text = $2`;
       })
       .join(" union all "),
@@ -1096,7 +1173,9 @@ async function checked(
       (table === "client_changes" &&
         /^\s*delete\b/iu.test(statement) &&
         [...state.held.keys()].some((key) => key.startsWith("client_sync_state:"))) ||
-      (flushingDeferred && state.orderedDeferredTables.has(table)) ||
+      (flushingDeferred &&
+        state.orderedDeferredTables.has(table) &&
+        (table !== "plugin_servers" || retiringPlacements)) ||
       (table === "plugin_owner_settings" &&
         state.orderedDeferredTables.has(table) &&
         classification.ts.some(

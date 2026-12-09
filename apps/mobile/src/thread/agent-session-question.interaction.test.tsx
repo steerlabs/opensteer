@@ -9,6 +9,11 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("./app-card.js", () => ({ AppCard: () => null }));
+vi.mock("./attachment-views.js", async () => ({
+  TranscriptHostClientContext: (await import("react")).createContext(null),
+}));
+
 /*
  * The question a connected agent asked, answered on the phone with the card every task uses:
  * what a tap sends is the real Request, its reviewed revision and the chosen answer.

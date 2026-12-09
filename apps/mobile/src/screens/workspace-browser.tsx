@@ -23,7 +23,7 @@ import {
   useBrowserSleep,
   useHostSelector,
   useHostSnapshot,
-  useApp,
+  usePlugin,
   usePlaceAgents,
   useTab,
   useTabStrip,
@@ -300,7 +300,12 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
   if (tab.state === "unavailable" && !nativeOffline)
     return (
       <Screen>
-        <UnavailableTab hostClient={hostClient} key={tab.tabId} tab={tab} />
+        <UnavailableTab
+          deploymentId={route.deploymentId}
+          hostClient={hostClient}
+          key={tab.tabId}
+          tab={tab}
+        />
       </Screen>
     );
   // One mounted screen across tab changes in place, so the page's companion stays.
@@ -346,10 +351,15 @@ const retriable: ReadonlySet<TabUnavailableCode> = new Set(["paused", "protected
 
 /**
  * A tab that cannot open now says why. One paused or protected may be asked
- * again, which is the person's Open; otherwise closing it is all that is left.
+ * again. A stopped plugin's server is managed in its settings.
  */
-function UnavailableTab(props: { readonly hostClient: HostClient; readonly tab: Tab }): ReactNode {
-  const { hostClient, tab } = props;
+function UnavailableTab(props: {
+  readonly deploymentId: string;
+  readonly hostClient: HostClient;
+  readonly tab: Tab;
+}): ReactNode {
+  const { deploymentId, hostClient, tab } = props;
+  const navigation = useNavigation();
   const closing = useTabClose(hostClient, tab.tabId);
   const retrying = useScreenAction(
     hostClient,
@@ -359,7 +369,10 @@ function UnavailableTab(props: { readonly hostClient: HostClient; readonly tab: 
   const retry = () =>
     void retrying.run(async () => {
       const viewer = await hostClient.activateTab(tab.tabId, { wake: true });
-      if (viewer.kind !== "page" && viewer.kind !== "app" && viewer.view.state === "unavailable")
+      if (
+        (viewer.kind === "phone" || viewer.kind === "window") &&
+        viewer.view.state === "unavailable"
+      )
         throw refusal("unavailable", "It still can’t be shown.");
     });
   const close = { label: closing.closing ? "Closing…" : "Close tab", onPress: closing.close };
@@ -367,10 +380,20 @@ function UnavailableTab(props: { readonly hostClient: HostClient; readonly tab: 
     tab.unavailableCode !== undefined && retriable.has(tab.unavailableCode)
       ? { label: retrying.running ? "Trying…" : "Try again", onPress: retry }
       : null;
+  const pluginId = tab.pluginId;
+  const settings =
+    tab.unavailableCode === "plugin-stopped" && pluginId
+      ? {
+          label: "Plugin settings",
+          onPress: () =>
+            navigation.dispatch(StackActions.push("PluginDetail", { deploymentId, pluginId })),
+        }
+      : null;
+  const action = settings ?? again;
   return (
     <TabStatus
-      action={again ?? close}
-      also={again === null ? undefined : close}
+      action={action ?? close}
+      also={action === null ? undefined : close}
       detail={closing.failure ?? retrying.line?.text ?? null}
       title={tab.unavailableReason ?? "This tab can’t open right now"}
     />
@@ -427,7 +450,12 @@ function ViewedTab(
   if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
     return (
       <Screen>
-        <UnavailableTab hostClient={props.hostClient} key={props.tab.tabId} tab={props.tab} />
+        <UnavailableTab
+          deploymentId={props.route.deploymentId}
+          hostClient={props.hostClient}
+          key={props.tab.tabId}
+          tab={props.tab}
+        />
       </Screen>
     );
   if (viewer === null)
@@ -513,9 +541,9 @@ function Focused(
   );
 
   const shownPage = viewer.kind === "page" ? page : null;
-  // The chat that made this app, read from the app itself: Ask can still reach it; none once deleted.
-  const appThreadId =
-    useApp(hostClient, tab.kind === "app" ? (tab.appId ?? null) : null)?.taskId ?? null;
+  // The chat that published this plugin, read from the plugin itself: none when it had none.
+  const { plugin } = usePlugin(hostClient, tab.kind === "plugin" ? (tab.pluginId ?? null) : null);
+  const appThreadId = plugin?.plugin.taskId ?? null;
   const latest = useRef({ appThreadId, shownPage });
   latest.current = { appThreadId, shownPage };
 
@@ -676,7 +704,7 @@ function Focused(
   const title = tab.title.trim() || shownPage?.title || tabTitle(tab);
   // Closing only takes the tab off the list: an app's server and an agent's work go on.
   const closing = useTabClose(hostClient, tab.tabId);
-  const appId = viewer.kind === "app" ? viewer.appId : null;
+  const appId = viewer.kind === "plugin" ? viewer.pluginId : null;
   // A page this phone draws itself runs edge to edge, as Safari's does: under the status bar and
   // the home indicator, with its own bar keeping clear of them.
   const phoneManager = usePhoneBrowserManager();
@@ -780,15 +808,15 @@ function Focused(
     onPress: closing.close,
   };
   const body =
-    viewer.kind === "app" ? (
+    viewer.kind === "plugin" ? (
       <ConversationLinksProvider
         deploymentId={deploymentId}
         hostClient={hostClient}
-        key={viewer.appId}
+        key={viewer.pluginId}
         threadId={route.threadId}
       >
         <AppTab
-          appId={viewer.appId}
+          pluginId={viewer.pluginId}
           closeFailure={closing.failure}
           closing={closing.closing}
           hostClient={hostClient}
@@ -800,7 +828,7 @@ function Focused(
           title={title}
         />
       </ConversationLinksProvider>
-    ) : viewer.kind !== "page" ? (
+    ) : viewer.kind === "phone" || viewer.kind === "window" ? (
       <ComputerOwnerView
         active={props.presence.interactive}
         appKey={
@@ -817,7 +845,7 @@ function Focused(
         tabId={tab.tabId}
         viewId={viewer.view.viewId}
       />
-    ) : (
+    ) : viewer.kind === "page" ? (
       <BrowserTab
         presence={props.presence}
         connected={props.connected}
@@ -836,7 +864,7 @@ function Focused(
         snapshot={snapshot}
         tabId={route.tabId}
       />
-    );
+    ) : null;
   const companionActions = (threadId: string): readonly NativeMenuOption[] => [
     { id: "open", label: "Open as its own screen", onPress: () => openThread(threadId) },
     { icon: "xmark.circle", id: "close", label: "Close", onPress: closeCompanion },
@@ -1247,7 +1275,7 @@ function useTabClose(
  * whether it has ended, so a streamed token never reaches its WebView.
  */
 const AppTab = memo(function AppTab(props: {
-  readonly appId: string;
+  readonly pluginId: string;
   readonly closeFailure: string | null;
   readonly closing: boolean;
   readonly hostClient: HostClient;
@@ -1258,7 +1286,7 @@ const AppTab = memo(function AppTab(props: {
   readonly reloadRef: RefObject<(() => void) | null>;
   readonly title: string;
 }): ReactNode {
-  const { appId, hostClient, onTyping, pair } = props;
+  const { pluginId, hostClient, onTyping, pair } = props;
   const focused = useIsFocused();
   const handleAppUiAction = useAppUiActionHandler(
     hostClient.getSnapshot().deploymentId ?? "",
@@ -1311,7 +1339,12 @@ const AppTab = memo(function AppTab(props: {
           <TabStatus title="Closing…" waiting />
         </View>
       ) : (
-        <AppFrame appId={appId} client={hostClient} onUiAction={handleAppUiAction} tab={tab} />
+        <AppFrame
+          client={hostClient}
+          onUiAction={handleAppUiAction}
+          pluginId={pluginId}
+          tab={tab}
+        />
       )}
       {props.closeFailure === null ? null : (
         <View

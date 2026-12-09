@@ -116,7 +116,7 @@ import {
 } from "../apps/host/src/browser/managed-pool-keys.js";
 import { initializePersonalState } from "../apps/host/src/runtime/personal-state.js";
 import { createHostRuntime, type PersonalHostRuntime } from "../apps/host/src/runtime/runtime.js";
-import { LocalServerService } from "../apps/host/src/local-servers/local-server-service.js";
+import { ServerPart } from "../apps/host/src/plugins/parts/server-part.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
 
 const homeOrigin = "https://cc-pool-home.example.test";
@@ -3060,12 +3060,12 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
           )
             attach.resolve(message.type);
         });
-      const recoverPluginData = LocalServerService.prototype.recoverPluginData;
+      const recover = ServerPart.prototype.recover;
       // The pool can already receive relay messages at this point in Host startup.
       const startupSpy = vi
-        .spyOn(LocalServerService.prototype, "recoverPluginData")
-        .mockImplementationOnce(async function (this: LocalServerService) {
-          await recoverPluginData.call(this);
+        .spyOn(ServerPart.prototype, "recover")
+        .mockImplementationOnce(async function (this: ServerPart) {
+          await recover.call(this);
           const result = await withTimeout(attach.promise, 10_000, {
             timeoutError: () => new Error("No pooled browser attach reply during Host startup"),
           });

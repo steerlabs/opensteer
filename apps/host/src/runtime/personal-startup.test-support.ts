@@ -96,6 +96,8 @@ export async function startPersonalRuntime(input: {
   readonly runnerWire?: import("../agents/runner-wire.test-support.js").RunnerWireOptions;
   readonly webDistribution?: NonNullable<ReturnType<typeof parseHostConfig>["webDistribution"]>;
   readonly browser?: NonNullable<VerticalStackOptions["browser"]>;
+  /** Read at each Host start: a test changes the release, then restarts the Host. */
+  readonly uiRelease?: import("../ui/ui-updates.js").UiRelease;
   /** The Opensteer Account this Home is linked to; omitted, it is linked to none. */
   readonly personalAccountIssuer?: URL;
 }): Promise<PersonalRuntime> {
@@ -169,6 +171,7 @@ export async function startPersonalRuntime(input: {
           }
         : {}),
       ...(vertical?.executionClock ? { executionClock: vertical.executionClock } : {}),
+      ...(input.uiRelease ? { uiRelease: { ...input.uiRelease } } : {}),
       ...(vertical?.notificationTiming ? { notificationTiming: vertical.notificationTiming } : {}),
       ...(vertical?.browserActivityClock
         ? { browserActivityClock: vertical.browserActivityClock }
@@ -204,6 +207,9 @@ export async function startPersonalRuntime(input: {
       onPersonalReaction: (reaction) => {
         input.onPersonalReaction?.(reaction);
         for (const listener of events) listener();
+        for (const notify of changes) notify();
+      },
+      onPersonalCommit: () => {
         for (const notify of changes) notify();
       },
     });
@@ -527,6 +533,7 @@ export async function startPersonalRuntime(input: {
       try {
         for (;;) {
           signal.throwIfAborted();
+          wake = Promise.withResolvers<void>();
           const changed = wake.promise;
           const result = await read();
           if (result !== undefined) return result;
@@ -534,7 +541,6 @@ export async function startPersonalRuntime(input: {
             signal,
             timeoutError: () => new Error(label),
           });
-          wake = Promise.withResolvers<void>();
         }
       } finally {
         changes.delete(listener);
@@ -658,6 +664,10 @@ export async function startPersonalRuntime(input: {
           await delay(outage.downForMs, undefined, { signal: lifetime.signal });
         lifetime.signal.throwIfAborted();
         await startHost();
+        // A quick Host restart without a simulated outage falls inside the Runner's
+        // `servedMs < reconnectCeiling` window; wake it once the new Host is listening
+        // so it reconnects immediately instead of sleeping through exponential backoff.
+        if (!outage) connection?.wake();
         await withTimeout(catalogs.promise, 15000, {
           timeoutError: () => new Error("Runner did not reattach after Host restart"),
         });

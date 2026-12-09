@@ -49,7 +49,7 @@ export const tab_list = defineAgentTool({
   name: "tab_list",
   title: "List tabs",
   description:
-    "Find the person's page, window, phone and app tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
+    "Find the person's page, window, phone and plugin tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
   input: TabListInputSchema.extend(directInput),
   output: TabListResultSchema.partial().extend({
     ...directOutput,
@@ -63,7 +63,7 @@ export const tab_open = defineAgentTool({
   name: "tab_open",
   title: "Open a tab",
   description:
-    "Open a website, exact desktop window, Agent Phone or iPhone screen, or published app in the person's shared tab list. A profile stays on its home computer; Guest defaults to the Home computer. windowId comes from computer_use app.windows(); bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab. Publishing an app alone does not open it. The returned tabId works with tab tools and show_to_person; opening does not move the person's selection.",
+    "Open a website, desktop window, phone screen or plugin page in the shared tab list. A profile stays on its home computer. Use windowId from computer_use or an approved bundleId for Mac apps. Phone screens and plugin pages reuse their tab. Use the returned tabId with tab tools and show_to_person.",
   input: TabOpenInputSchema.extend(directInput),
   output: TabOpenResultSchema.partial().extend({ ...directOutput, tab: AgentTabSchema.optional() }),
   access: "write",
@@ -74,7 +74,7 @@ export const tab_close = defineAgentTool({
   name: "tab_close",
   title: "Close tabs",
   description:
-    "Remove these entries from the person's tab list. This does not quit a desktop app, stop a phone, stop agent work or stop an app server. Each ID is independent; closed lists successes and failed gives per-tab errors. Use app_stop to stop an app server.",
+    "Remove entries from the shared tab list. The underlying program keeps running. The result includes successes and per-tab errors. Use opensteer_plugin_stop to stop a plugin server.",
   input: TabCloseInputSchema.extend(directInput),
   output: TabCloseResultSchema.partial().extend(directOutput),
   access: "write",

@@ -78,9 +78,7 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
   ],
   ["POST /internal/v1/mcp", ownRule("the agents' tools, as POST /mcp")],
   ["POST /internal/v1/agent-tools/call", ownRule("the agents' tools, as POST /mcp")],
-  ["GET /v1/apps/:appId/:theme/:token/*", appPage],
   ["GET /v1/plugin-pages/:appId/:theme/:token/*", appPage],
-  ["OPTIONS /v1/apps/:appId/:theme/:token/*", preflight],
   ["OPTIONS /v1/plugin-pages/:appId/:theme/:token/*", preflight],
   ["OPTIONS /hooks/v1/:routeKey", preflight],
   ["OPTIONS /hooks/v1/plugins/:plugin/:subscription", preflight],
@@ -88,10 +86,9 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
   ["OPTIONS /internal/v1/browser-sources/pair/challenge", preflight],
   ["OPTIONS /oauth/mcp/register", preflight],
   ["OPTIONS /oauth/mcp/token", preflight],
-  ...["DELETE", "PATCH", "POST", "PUT", "QUERY", "TRACE"].flatMap((method) => [
-    [`${method} /v1/apps/:appId/:theme/:token/*`, appChange] as const,
-    [`${method} /v1/plugin-pages/:appId/:theme/:token/*`, appChange] as const,
-  ]),
+  ...["DELETE", "PATCH", "POST", "PUT", "QUERY", "TRACE"].map(
+    (method) => [`${method} /v1/plugin-pages/:appId/:theme/:token/*`, appChange] as const,
+  ),
   ...["DELETE", "GET", "PATCH", "POST", "PUT"].map(
     (method) => [`${method} /hooks/v1/:routeKey`, outsideEvent] as const,
   ),

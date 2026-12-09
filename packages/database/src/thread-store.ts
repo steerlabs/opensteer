@@ -151,7 +151,8 @@ import {
   moveThreadInputInTransaction,
   readThreadInputQueue,
 } from "./thread-inbox.js";
-import { lineagePersonalContext } from "./resource-access.js";
+import { connectionTaskReadScope, lineagePersonalContext } from "./resource-access.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import { personTaskReader, readerSees, type TaskReader } from "./task-reader.js";
 import {
   projectThreadState,
@@ -235,7 +236,11 @@ export type ThreadInputSource =
       readonly kind: "platform";
       readonly cause: string;
       readonly referenceId?: string;
-      readonly sourceRunId: RunId;
+      /**
+       * The Run this continues. Absent, the Home starts the work on its own, as the first message
+       * of the owner's own top-level task.
+       */
+      readonly sourceRunId?: RunId;
     }
   | {
       /**
@@ -253,8 +258,6 @@ export interface EnqueueThreadInputRequest {
   readonly maintenanceNowMs?: number;
   readonly freshContext?: boolean;
   readonly requireUnassigned?: true;
-  readonly requireAccessMode?: import("@opensteer/core").ThreadAccessMode;
-  readonly requireListed?: true;
   readonly authority?: ThreadCallerAuthority;
   readonly quotedMessageId?: MessageId;
   readonly content: readonly ContentPart[];
@@ -420,6 +423,11 @@ interface AgentThreadListEntry {
   readonly lastVisitedAt: string | null;
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
+  readonly accessMode: ThreadRow["accessMode"];
+  readonly color: ThreadRow["color"];
+  readonly createdAt: string;
+  readonly folder: ThreadRow["folder"];
+  readonly icon: ThreadRow["icon"];
   readonly parentThreadId: ThreadId | null;
   readonly pendingRequests: number;
   readonly status: ThreadRow["status"];
@@ -601,24 +609,48 @@ export async function listThreadsForOwner(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   limit = 10_000,
-  /** `nativeOnly` leaves out connected agents' session tasks (`worker` external). */
-  options: { readonly nativeOnly?: boolean } = {},
+  options?: {
+    readonly nativeOnly?: boolean;
+    readonly authority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
+    readonly openOnly?: true;
+    readonly query?: string;
+    readonly folder?: string;
+  },
 ): Promise<readonly Thread[]> {
-  await requirePersonalOwner(database, ownerId);
-  const rows = await database
-    .selectFrom("threads")
-    .selectAll("threads")
-    .select([
-      threadPendingRequestsSelection,
-      threadVisitSelection,
-      threadProviderSessionSelection,
-      threadContinuationIdentitySelection,
-    ])
-    .$if(options.nativeOnly === true, (query) => query.where("threads.worker", "=", "native"))
-    .orderBy("threads.updatedAt", "desc")
-    .limit(boundedLimit(limit, 10_000))
-    .execute();
-  return threadsFromRows(rows);
+  const read = async (db: Kysely<DatabaseSchema>) => {
+    await requirePersonalOwner(db, ownerId);
+    const scope = options?.authority && (await connectionTaskReadScope(db, options.authority));
+    let query = db
+      .selectFrom("threads")
+      .selectAll("threads")
+      .select([
+        options?.authority ? sql<number>`0`.as("pendingRequests") : threadPendingRequestsSelection,
+        threadVisitSelection,
+        threadProviderSessionSelection,
+        threadContinuationIdentitySelection,
+      ])
+      .$if(options?.nativeOnly === true, (query) => query.where("threads.worker", "=", "native"))
+      .orderBy("threads.updatedAt", "desc")
+      .limit(boundedLimit(limit, 10_000));
+    if (options?.authority) {
+      query = query
+        .where("threads.createdBy", "=", ownerId)
+        .where(sidebarTaskSql())
+        .where("threads.removedAt", "is", null);
+      if (scope === "selected")
+        query = query.where("threads.originConnectionId", "=", options.authority.connectionId);
+      if (options.openOnly) query = query.where("threads.doneAt", "is", null);
+      if (options.folder) query = query.where("threads.folder", "=", options.folder);
+      if (options.query?.trim())
+        query = query.where(
+          "threads.title",
+          "ilike",
+          `%${options.query.trim().replace(/[\\%_]/gu, "\\$&")}%`,
+        );
+    }
+    return threadsFromRows(await query.execute());
+  };
+  return options?.authority ? withPersonalReadTransaction(database, read) : read(database);
 }
 export async function ownerThreadPageForOwner(
   database: Kysely<DatabaseSchema>,
@@ -892,6 +924,8 @@ export async function agentThreadPageForOwner(
     readonly maxItems?: number;
     readonly ownerId: UserId;
     readonly query?: string;
+    readonly folder?: string;
+    readonly listedOnly?: boolean;
     readonly scope: AgentThreadListScope;
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;
@@ -910,7 +944,7 @@ export async function agentThreadPageForOwner(
   const since = input.changedSince ?? null;
   // A changed page orders by recent activity, so its cursor is bound to that order and that time.
   const cursorKind = since ? "agent-thread-changed" : "agent-thread";
-  const filterKey = `${input.done === undefined ? "" : `:done=${input.done}`}${input.hasPendingRequests === undefined ? "" : `:pending=${input.hasPendingRequests}`}`;
+  const filterKey = `${input.done === undefined ? "" : `:done=${input.done}`}${input.hasPendingRequests === undefined ? "" : `:pending=${input.hasPendingRequests}`}${input.folder ? `:folder=${JSON.stringify(input.folder)}` : ""}`;
   const cursorScope = since
     ? `${input.scopeId}${filterKey}@${since.toISOString()}`
     : `${input.scopeId}${filterKey}`;
@@ -942,6 +976,8 @@ export async function agentThreadPageForOwner(
       let base = transaction
         .selectFrom("threads")
         .where("threads.removedAt", "is", null)
+        .$if(input.folder !== undefined, (q) => q.where("threads.folder", "=", input.folder!))
+        .$if(input.listedOnly === true, (q) => q.where(sidebarTaskSql()))
         .$if(input.nativeOnly === true, (q) => q.where("threads.worker", "=", "native"))
         .$if(input.reader.kind === "work", (query) =>
           query.where(readerSees(input.reader, sql.ref("threads.origin_connection_id"))),
@@ -1056,6 +1092,11 @@ export async function agentThreadPageForOwner(
           .select([
             "threads.environmentId",
             "threads.id",
+            "threads.accessMode",
+            "threads.color",
+            "threads.createdAt",
+            "threads.folder",
+            "threads.icon",
             "threads.status",
             "threads.title",
             "threads.doneAt",
@@ -1122,6 +1163,7 @@ export async function agentThreadPageForOwner(
               return {
                 ...row,
                 pendingRequests: row.pendingRequests ?? 0,
+                createdAt: row.createdAt.toISOString(),
                 updatedAt: row.updatedAt.toISOString(),
                 doneAt: row.doneAt?.toISOString() ?? null,
                 doneBy: row.doneBy ?? null,
@@ -1194,11 +1236,14 @@ export async function readTask(
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   } = {},
 ): Promise<Thread | null> {
-  const { lineageConnectionId, nativeOnly, writableBy, connectionAuthority } = options;
+  const { nativeOnly, writableBy, connectionAuthority } = options;
   return withPersonalReadTransaction(database, async (tx) => {
     await requirePersonalOwner(tx, ownerId);
+    const scope = connectionAuthority && (await connectionTaskReadScope(tx, connectionAuthority));
+    const lineageConnectionId =
+      scope === "selected" ? connectionAuthority!.connectionId : options.lineageConnectionId;
     const visibleRequests = connectionAuthority
-      ? await connectionRequests(tx, connectionAuthority, { ownerVerified: true })
+      ? await connectionRequests(tx, connectionAuthority, { ownerVerified: true, scope: scope! })
       : undefined;
     const row = await tx
       .selectFrom("threads")

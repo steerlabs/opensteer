@@ -283,6 +283,8 @@ export type MachineAccessOwner = Pick<
   Partial<Pick<MachineAccessHost, "store" | "ownerId">>;
 export interface PrimaryConnection {
   readonly bootId: RunnerBootId;
+  /** Kept for 0.1.808: what the Host's challenge advertised; a module handler sends `confirmed` only then. */
+  readonly mcpClosedConfirmed?: boolean;
   readonly fence: RunnerConnectionFence;
   readonly privateKey: KeyObject;
   readonly socket: WebSocket;
@@ -350,6 +352,7 @@ export async function connectPrimary(
     activeRunIds: [],
     bootId: descriptor.bootId,
     fence: primaryFence(welcome),
+    mcpClosedConfirmed: challenge.mcpClosedConfirmed === true,
     privateKey: pair.privateKey,
     socket,
   };

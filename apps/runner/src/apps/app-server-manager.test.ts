@@ -1,9 +1,9 @@
 import { createId } from "@opensteer/core";
-import { mkdtemp, writeFile, rm, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile, rm, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createServer } from "node:http";
 import type { AppRuntimeSpec } from "@opensteer/protocol";
 import { AppServerManager, type AppServerState } from "./app-server-manager.js";
@@ -139,6 +139,105 @@ it("refuses a port another program holds without touching that program", async (
   }
 });
 
+it("runs in place with existing dependencies and data and retains PLUGIN_DATA across starts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-app-data-"));
+  const privateData = join(root, "private-data");
+  const manager = new AppServerManager({
+    resolveRoot: async () => root,
+    privateDirectory: join(root, "private"),
+    pluginDataDirectory: privateData,
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_id, stopEngine) => {
+      await stopEngine();
+      return "proven";
+    },
+  });
+  const spec = await specFor(root, `${process.execPath} server.cjs`);
+  const scripts = join(root, "node_modules", "fixture");
+  await mkdir(scripts, { recursive: true });
+  await mkdir(join(root, "data"));
+  await writeFile(join(scripts, "index.js"), "module.exports = 'dependency';");
+  await writeFile(join(root, "data", "state.txt"), "legacy data");
+  await writeFile(
+    join(root, "server.cjs"),
+    String.raw`
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const state = path.join(process.env.PLUGIN_DATA, 'state.txt');
+    fs.appendFileSync(state, 'started\n');
+    const legacy = fs.readFileSync('./data/state.txt', 'utf8');
+    const dependency = require('fixture');
+    require('node:http').createServer((_q, response) => response.end(JSON.stringify({
+      root: process.env.PLUGIN_ROOT, legacy, dependency,
+    }))).listen(process.env.PORT, '127.0.0.1');
+  `,
+  );
+  try {
+    await manager.start(spec);
+    const response = await fetch(`http://127.0.0.1:${spec.port}/`);
+    expect(await response.json()).toEqual({
+      root,
+      legacy: "legacy data",
+      dependency: "dependency",
+    });
+    await manager.stop(spec.appId, spec.generation);
+    await manager.start({ ...spec, generation: spec.generation + 1 });
+    expect(await readFile(join(privateData, spec.appId, "state.txt"), "utf8")).toBe(
+      "started\nstarted\n",
+    );
+  } finally {
+    await manager.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps a portable server's data when its private package copy is replaced", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-app-portable-"));
+  const data = join(root, "plugin-data");
+  const packageRoots: string[] = [];
+  const manager = new AppServerManager({
+    privateDirectory: join(root, "private"),
+    pluginDataDirectory: data,
+    resolveRoot: async () => {
+      const copy = await mkdtemp(join(root, "package-"));
+      packageRoots.push(copy);
+      await writeFile(
+        join(copy, "server.cjs"),
+        String.raw`
+        const { appendFileSync } = require('node:fs');
+        appendFileSync(process.env.PLUGIN_DATA + '/state.txt', 'started\n');
+        require('node:http').createServer((_q, response) => response.end(process.env.PLUGIN_ROOT))
+          .listen(process.env.PORT, '127.0.0.1');
+      `,
+      );
+      return { root: copy, remove: () => rm(copy, { force: true, recursive: true }) };
+    },
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_id, stopEngine) => {
+      await stopEngine();
+      return "proven";
+    },
+  });
+  const spec = {
+    ...(await specFor(root, `${process.execPath} server.cjs`)),
+    targetRunnerId: createId("runner"),
+    snapshotDigest: "a".repeat(64),
+  };
+  try {
+    await manager.start(spec);
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}`)).text()).toBe(packageRoots[0]);
+    await manager.stop(spec.appId, spec.generation);
+    await expect(readdir(packageRoots[0]!)).rejects.toMatchObject({ code: "ENOENT" });
+    await manager.start({ ...spec, generation: spec.generation + 1 });
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}`)).text()).toBe(packageRoots[1]);
+    expect(packageRoots[1]).not.toBe(packageRoots[0]);
+    expect(await readFile(join(data, spec.appId, "state.txt"), "utf8")).toBe("started\nstarted\n");
+  } finally {
+    await manager.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("lets Stop abort a pending start, which reports no failure and cannot run later", async () => {
   const root = await mkdtemp(join(tmpdir(), "opensteer-app-pending-"));
   const launched = Promise.withResolvers<void>();
@@ -169,6 +268,129 @@ it("lets Stop abort a pending start, which reports no failure and cannot run lat
     await expect(starting).rejects.toThrow("App server stopped");
     await expect(manager.start(spec)).rejects.toThrow(/stopped after the start/);
     expect(reports.states.filter((state) => state.state === "failed")).toEqual([]);
+  } finally {
+    await manager.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("prepares a snapshot once, reuses its outputs, and skips preparation for an in-place folder", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-app-prepared-"));
+  const inPlace = join(directory, "in-place");
+  await mkdir(inPlace);
+  const executions: string[] = [];
+  const manager = new AppServerManager({
+    privateDirectory: join(directory, "private"),
+    resolveRoot: async (spec) => {
+      if (!spec.snapshotDigest) return inPlace;
+      const root = await mkdtemp(join(directory, "snapshot-"));
+      await writeFile(join(root, "removed.txt"), "source only");
+      await mkdir(join(root, "replaced"));
+      await writeFile(
+        join(root, "prepare.cjs"),
+        `const fs = require('node:fs'); fs.rmSync('removed.txt'); fs.rmdirSync('replaced'); fs.writeFileSync('replaced', 'file'); fs.writeFileSync('server.cjs', ${JSON.stringify(`const fs = require('node:fs'); if (fs.existsSync('removed.txt') || fs.readFileSync('replaced','utf8') !== 'file') process.exit(1); ${crashServer}`)});`,
+      );
+      return { root, remove: () => rm(root, { recursive: true, force: true }) };
+    },
+    planLaunch: async (id) => {
+      executions.push(id);
+      return (launch) => launch;
+    },
+    terminate: async (_id, stop) => {
+      await stop();
+      return "proven";
+    },
+  });
+  const spec = await specFor(directory, `${process.execPath} server.cjs`);
+  try {
+    const portable = {
+      ...spec,
+      snapshotDigest: "a".repeat(64),
+      prepare: `${process.execPath} prepare.cjs`,
+    };
+    await manager.start(portable);
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}/`)).text()).toBe("ok");
+    await manager.stop(spec.appId, spec.generation);
+    await manager.start({ ...portable, generation: 2 });
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}/`)).text()).toBe("ok");
+    await manager.stop(spec.appId, 2, true);
+    await expect(readdir(join(directory, "private", "prepared", spec.appId))).rejects.toMatchObject(
+      { code: "ENOENT" },
+    );
+    await writeFile(join(inPlace, "server.cjs"), crashServer);
+    await manager.start({ ...spec, generation: 3, prepare: "exit 1" });
+    expect(executions.filter((id) => id.endsWith(":prepare"))).toEqual([
+      `app:${spec.appId}:${spec.generation}:prepare`,
+    ]);
+  } finally {
+    await manager.stopAll();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("reports a failed preparation's output without starting the server", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-app-prepare-failed-"));
+  const root = join(directory, "source");
+  await mkdir(root);
+  const executions: string[] = [];
+  const manager = provenManager(root, executions);
+  const spec = await specFor(root, "exit 99");
+  try {
+    await expect(
+      manager.start({
+        ...spec,
+        snapshotDigest: "a".repeat(64),
+        prepare: "echo dependency-failed >&2; exit 7",
+      }),
+    ).rejects.toMatchObject({
+      message: "Server preparation exited with 7",
+      logTail: expect.stringContaining("dependency-failed"),
+    });
+    expect(executions).toEqual([`app:${spec.appId}:1:prepare`]);
+  } finally {
+    await manager.stopAll();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("stops a live preparation before reporting the generation stopped", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-app-prepare-stop-"));
+  const terminal: string[] = [];
+  const launches: string[] = [];
+  const manager = new AppServerManager({
+    resolveRoot: async () => root,
+    privateDirectory: join(root, "private"),
+    planLaunch: async (id) => {
+      launches.push(id);
+      return (launch) => launch;
+    },
+    terminate: async (id, stop) => {
+      await stop();
+      terminal.push(id);
+      return "proven";
+    },
+  });
+  const spec = await specFor(root, "exit 99");
+  await writeFile(
+    join(root, "prepare.cjs"),
+    `require('node:fs').writeFileSync('started', 'yes'); setInterval(() => {}, 1000);`,
+  );
+  try {
+    const result = expect(
+      manager.start({
+        ...spec,
+        snapshotDigest: "a".repeat(64),
+        prepare: `${process.execPath} prepare.cjs`,
+      }),
+    ).rejects.toThrow("App server stopped");
+    await vi.waitFor(async () => expect(await readFile(join(root, "started"), "utf8")).toBe("yes"));
+    await manager.stop(spec.appId, 1);
+    await result;
+    expect(launches).toEqual([`app:${spec.appId}:1:prepare`]);
+    expect(terminal).toEqual(launches);
+    await expect(readdir(join(root, "private", "prepared"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   } finally {
     await manager.stopAll();
     await rm(root, { recursive: true, force: true });
@@ -237,8 +459,8 @@ it("returns bounded log tails on exit and readiness timeout", async () => {
   try {
     await writeFile(
       join(root, "fail.cjs"),
-      // Past any lifetime output cap, so the tail must still be the newest output.
-      "process.stderr.write('x'.repeat(2*1024*1024),()=>{console.error('failure tail');process.exit(1)})",
+      // Write past any output cap and let the pipe flush before the process exits.
+      "process.exitCode=1;process.stderr.write('x'.repeat(2*1024*1024)+'\\nfailure tail\\n')",
     );
     const failed = await manager
       .start({ ...spec, command: `${process.execPath} fail.cjs` })
@@ -589,6 +811,41 @@ it("starts no desired server when complete-set reconciliation cannot prove an or
     expect(manager.running(desired)).toBe(false);
   } finally {
     proof = "proven";
+    await manager.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps app data when stopping for a move and clears it only with a removal request", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-app-data-")));
+  const privateDirectory = join(root, "private");
+  const pluginDataDirectory = join(root, "plugin-data");
+  const manager = new AppServerManager({
+    resolveRoot: async () => root,
+    privateDirectory,
+    pluginDataDirectory,
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_id, stopEngine) => {
+      await stopEngine();
+      return "proven";
+    },
+  });
+  try {
+    await writeFile(join(root, "server.cjs"), crashServer);
+    const spec = await specFor(root, `${process.execPath} server.cjs`);
+    await manager.start(spec);
+    const data = join(pluginDataDirectory, spec.appId);
+    const prepared = join(privateDirectory, "prepared", spec.appId);
+    await writeFile(join(data, "saved"), "keep");
+    await mkdir(prepared, { recursive: true });
+    await manager.stop(spec.appId, spec.generation, true);
+    expect(await readFile(join(data, "saved"), "utf8")).toBe("keep");
+    await expect(stat(prepared)).rejects.toMatchObject({ code: "ENOENT" });
+    await mkdir(prepared, { recursive: true });
+    await manager.stop(spec.appId, spec.generation, false, true);
+    await expect(stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(prepared)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
     await manager.stopAll();
     await rm(root, { recursive: true, force: true });
   }

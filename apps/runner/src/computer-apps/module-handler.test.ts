@@ -6,6 +6,7 @@ import {
 import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
 import {
   IntegrationsModuleEventSchema,
+  RunnerIntegrationsMcpClosedSchema,
   ComputerUseSessionIdSchema,
   HostIntegrationsComputerUseSchema,
   type DeviceScreenDriverAssignment,
@@ -20,6 +21,7 @@ import {
 } from "@opensteer/protocol";
 import type { RunnerModuleStream } from "@opensteer/runner-client";
 import { createId } from "@opensteer/core";
+import { createIntegrationId } from "@opensteer/integration-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakePhoneScreenDriver } from "./phone-screen-driver.test-support.js";
 import { ComputerUseHandler } from "./computer-use-handler.js";
@@ -66,6 +68,46 @@ const handlers: ComputerAppModuleHandler[] = [];
 afterEach(() => {
   for (const handler of handlers.splice(0)) handler.detach();
   vi.useRealTimers();
+});
+
+describe("an MCP session's close to a 0.1.808 Home (kept for 0.1.808)", () => {
+  // 0.1.808's `RunnerIntegrationsMcpClosedSchema` is this strict object without `confirmed`
+  // (`git show desktop-v0.1.808:packages/protocol/src/computer-apps.ts`), and a 0.1.808 Home closes
+  // the integrations stream on a frame it cannot parse.
+  const releasedHomeReads = RunnerIntegrationsMcpClosedSchema.omit({ confirmed: true });
+  const sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const launch = { type: "streamable-http", url: "http://127.0.0.1:9000/mcp", headers: {} };
+
+  it.each([
+    [
+      "refused open",
+      {
+        type: "host.integrations.mcp.open",
+        launch,
+        serverId: createIntegrationId("server"),
+        sessionId,
+      },
+    ],
+    ["close", { type: "host.integrations.mcp.close", sessionId }],
+  ] as const)("sends a %s without `confirmed` unless the Home advertised it", async (_, frame) => {
+    const message = { ...frame, module: "integrations" };
+    const released = setup();
+    await released.handle(message);
+    await eventually(() => expect(closes(released.events)).toHaveLength(1));
+    const sent = closes(released.events)[0]!;
+    expect(sent).not.toHaveProperty("confirmed");
+    expect(releasedHomeReads.safeParse(sent).error?.issues ?? []).toEqual([]);
+
+    const current = setup();
+    current.handler.hostReadsMcpConfirmed(true);
+    await current.handle(message);
+    await eventually(() => expect(closes(current.events)).toHaveLength(1));
+    expect(closes(current.events)[0]).toMatchObject({ confirmed: true });
+  });
+
+  function closes(events: readonly IntegrationsModuleEvent[]) {
+    return events.filter(({ type }) => type === "runner.integrations.mcp.closed");
+  }
 });
 
 describe("ComputerAppModuleHandler", () => {

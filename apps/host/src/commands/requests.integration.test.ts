@@ -57,13 +57,15 @@ describeStore("command Requests at the Home", (it) => {
   async function setup(storeFixture: StoreFixture) {
     const f = await storeFixture.startRunFixture(`asks-${randomUUID().slice(0, 8)}`);
     const { database, store } = storeFixture;
+    // Below Full access the rule puts a Home-scope change to the person; at Full access the Run
+    // makes it itself (the case below `setup`'s first test).
     for (const [table, id] of [
       ["threads", f.threadId],
       ["runs", f.run.id],
     ] as const)
       await database
         .updateTable(table)
-        .set({ accessMode: "full-access" })
+        .set({ accessMode: "auto" })
         .where("id", "=", id as never)
         .execute();
     const commandStore = new CommandRequestStore(database, store.requests);
@@ -122,7 +124,7 @@ describeStore("command Requests at the Home", (it) => {
       kind: "run",
       key: `run:${f.run.id}`,
       userId: f.userId as UserId,
-      accessMode: "full-access",
+      accessMode: "auto",
     } as unknown as AgentCaller;
     const door = (_caller: AgentCaller, reason?: string): AgentCommandDoor => ({
       registry,
@@ -385,6 +387,32 @@ describeStore("command Requests at the Home", (it) => {
     expect(await gives("server")).toBe("Its script runs on your Mac “Work laptop”, as you.");
   });
 
+  it("admits the same command now for a Run at Full access, opening no Request", async ({
+    storeFixture,
+  }) => {
+    const { f, database, ran, run, door, rename } = await setup(storeFixture);
+    for (const [table, id] of [
+      ["threads", f.threadId],
+      ["runs", f.run.id],
+    ] as const)
+      await database
+        .updateTable(table)
+        .set({ accessMode: "full-access" })
+        .where("id", "=", id as never)
+        .execute();
+    const command = rename("Work");
+    expect(await door(run).admit(run, command)).toMatchObject({ answer: "now" });
+    // This registry holds only the person's handlers, so the door has nothing to run it with:
+    // it still never turns to the person.
+    await expect(dispatchCommand(run, command, door(run))).rejects.toThrow(
+      "No agent handler for harness.rename",
+    );
+    expect(ran).toEqual([]);
+    expect(
+      await database.selectFrom("requests").select("id").where("command", "is not", null).execute(),
+    ).toEqual([]);
+  });
+
   it("answers the same approval sent twice at once with the first's outcome, running it once (G6)", async ({
     storeFixture,
   }) => {
@@ -525,7 +553,7 @@ describeStore("command Requests at the Home", (it) => {
         .propose({
           ownerUserId: f.userId,
           command: { idempotencyKey: randomUUID(), ...command } as unknown as HostApiCommand,
-          ask: { status: "ask", reason: "step" },
+          ask: { status: "ask", reason: "mode" },
           face: 0,
           proposer: {
             kind: "run",
@@ -655,7 +683,7 @@ describeStore("command Requests at the Home", (it) => {
     const proposed = await service.propose({
       ownerUserId: f.userId,
       command,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -724,7 +752,7 @@ describeStore("command Requests at the Home", (it) => {
           harnessInstanceId,
           name,
         } as unknown as HostApiCommand,
-        ask: { status: "ask", reason: "step" },
+        ask: { status: "ask", reason: "mode" },
         face: 0,
         proposer: {
           kind: "run",
@@ -819,7 +847,7 @@ describeStore("command Requests at the Home", (it) => {
       await service.propose({
         ownerUserId: f.userId,
         command: rename("Tree", "hin_00000000-0000-4000-8000-000000001101"),
-        ask: { status: "ask", reason: "step" },
+        ask: { status: "ask", reason: "mode" },
         face: 0,
         proposer: { kind: "run", name: "Claude Code", taskTitle: "Child", key: childKey },
         origin: { runId: f.run.id },
@@ -904,7 +932,7 @@ describeStore("command Requests at the Home", (it) => {
         harnessInstanceId: "hin_00000000-0000-4000-8000-000000001501",
         name: "Raced",
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -971,7 +999,7 @@ describeStore("command Requests at the Home", (it) => {
         harnessInstanceId: "hin_00000000-0000-4000-8000-000000001601",
         name: "Late",
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -1038,7 +1066,7 @@ describeStore("command Requests at the Home", (it) => {
         harnessInstanceId: "hin_00000000-0000-4000-8000-000000001401",
         name: "From a connection",
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -2022,7 +2050,7 @@ describeStore("command Requests at the Home", (it) => {
         idempotencyKey: randomUUID(),
         target: { kind: "page", url: "about:blank", guest: true },
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -2919,7 +2947,7 @@ describeStore("command Requests at the Home", (it) => {
         idempotencyKey: randomUUID(),
         target: { kind: "page", url: "about:blank", guest: true },
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",

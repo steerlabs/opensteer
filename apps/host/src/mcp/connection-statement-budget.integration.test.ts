@@ -224,7 +224,7 @@ describeStore("a connected agent's reads stay within their statement budgets", (
     const discoverQueries = {
       lending: sent(lendingStatement),
       standing: sent(
-        /^select "id", "label", "grant", "grant_revision"[\s\S]*from "agent_connections"/u,
+        /^select "agent_connections"\."id", "agent_connections"\."label", "agent_connections"\."grant", "agent_connections"\."grant_revision"[\s\S]*from "agent_connections" left join "agent_connections" as "parent"/u,
       ),
       owner: sent(/^select "deployments"\."deployment_shape"/u),
       home: sent(/^select "host_computer"\."id" as "hosting_computer_id"/u),

@@ -610,10 +610,38 @@ describeStore("agents answering task questions", (it) => {
       await storeFixture.database.insertInto("requests").values(requestInsert(request)).execute();
       const read = await s.readRequest(s.caller, request.id);
       expect(read).not.toHaveProperty("request.presentation");
-      await expect(
-        s.respond(s.caller, (await storeFixture.store.requests.revision(request.id))!, request.id),
-        kind,
-      ).rejects.toMatchObject({ code: "forbidden" });
+      // Only the person answers it, whatever the mode: the agent is pointed at the Request the
+      // person has, and told nothing of what it asks.
+      for (const mode of ["approval-required", "auto", "full-access"] as const) {
+        await storeFixture.database
+          .updateTable("threads")
+          .set({ accessMode: mode })
+          .where("id", "=", s.f.thread.id)
+          .execute();
+        const refusal: unknown = await s
+          .respond(
+            { ...s.caller, accessMode: mode },
+            (await storeFixture.store.requests.revision(request.id))!,
+            request.id,
+          )
+          .catch((error: unknown) => error);
+        expect(refusal, `${kind} at ${mode}`).toBeInstanceOf(OpensteerError);
+        expect(
+          { ...(refusal as OpensteerError), message: (refusal as OpensteerError).message },
+          `${kind} at ${mode}`,
+        ).toEqual({
+          name: "OpensteerError",
+          code: "conflict",
+          reason: "asks-person",
+          message: "This waits for the person in Opensteer.",
+          next: "See it with opensteer_state, area requests.",
+          details: { requestId: request.id },
+          retryable: false,
+        });
+      }
+      expect(await storeFixture.store.requests.get(request.id), kind).toMatchObject({
+        status: "pending",
+      });
     }
   });
 
@@ -2631,7 +2659,7 @@ describeStore("shaped agent task tools", (it) => {
     ]);
 
     // opensteer_request_read shows non-secret question details, omits presentation, and
-    // opensteer_request_answer still forbids answering person.question on the person's behalf.
+    // opensteer_request_answer still leaves person.question to the person.
     const readReq = opensteer_request_read.output.parse(
       productToolOutput(
         await s.product.opensteer_request_answer({
@@ -2665,7 +2693,12 @@ describeStore("shaped agent task tools", (it) => {
         },
         operationKey: randomUUID(),
       }),
-    ).rejects.toMatchObject({ code: "forbidden" });
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reason: "asks-person",
+      message: "This waits for the person in Opensteer.",
+      details: { requestId: pendingQuestion.request.id },
+    });
 
     // Task list supports hasPendingRequests, message-text query, and done filters.
     const withPending = opensteer_task_list.output.parse(

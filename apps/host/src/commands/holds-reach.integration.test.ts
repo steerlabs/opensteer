@@ -23,6 +23,7 @@ import {
   connectionCredentialPrefix,
 } from "../mcp/connections/connection-authenticator.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
+import { PagePlugins, seedServerPlugin } from "../plugins/plugin-publish.test-support.js";
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
 import type { CommandRegistry } from "./registry.js";
 
@@ -39,6 +40,32 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     const database = f.database;
     const fixture = await f.startRunFixture("holds-reach");
     const owner = fixture.userId;
+    const apps = new PagePlugins(database);
+    const reservation = {
+      appId: await seedServerPlugin(database, {
+        ownerId: owner,
+        runnerId: fixture.runnerId,
+        name: "Fixture server",
+        threadId: fixture.threadId,
+        runId: fixture.run.id,
+        descriptor: {
+          kind: "start",
+          spec: { folder: fixture.agentHome, command: "node server.js" },
+        },
+      }),
+    };
+    // Its version 1 already ships to the cloud from a pinned snapshot: publishing it again reads
+    // nothing from Agent home, which a selected grant never reaches.
+    await database
+      .insertInto("pluginHostedSources")
+      .values({
+        pluginId: reservation.appId,
+        version: 1,
+        kind: "server",
+        snapshotDigest: "a".repeat(64),
+        archiveSha256: "b".repeat(64),
+      })
+      .execute();
     const types = Object.keys(commandTable) as CommandType[];
     const samples = new Map(types.map((type) => [type, sampleCommand(type)]));
     const governed = (type: CommandType, command: unknown): CommandResource | null => {
@@ -89,7 +116,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         url: "https://example.test/",
         profileId: profile.id as never,
         profileName: "Holds and reach",
-        appId: null,
+        pluginId: null,
         windowId: null,
         windowApp: null,
         pageBinding: null,
@@ -162,14 +189,14 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       tasks: true,
       resources: [
         { kind: "browser-profile", profileId: profile.id },
+        {
+          kind: "plugin",
+          target: { kind: "installed", pluginId: reservation.appId },
+          access: "read-write",
+        },
         ...sampleIds("plugin").map((pluginId) => ({
           kind: "plugin" as const,
           target: { kind: "installed" as const, pluginId },
-          access: "read-write" as const,
-        })),
-        ...sampleIds("local-server").map((serverId) => ({
-          kind: "plugin" as const,
-          target: { kind: "local-server" as const, serverId },
           access: "read-write" as const,
         })),
       ],
@@ -312,7 +339,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     const anyoneGrant = {
       scope: "selected",
       tasks: true,
-      resources: sampleIds("plugin").map((pluginId) => ({
+      resources: [reservation.appId, ...sampleIds("plugin")].map((pluginId) => ({
         kind: "plugin" as const,
         target: { kind: "installed" as const, pluginId },
         access: "read-write" as const,
@@ -344,6 +371,33 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     };
 
     const each = await connect("Selected, one of each family", eachFamily);
+    const publishPage = async (connectionId: string, name: string) =>
+      (
+        await apps.commit({
+          scope: { userId: owner, threadId: null, runId: null, originConnectionId: connectionId },
+          name,
+          publishKey: name,
+          html: { sha256: "c".repeat(64), sizeBytes: 20 },
+        })
+      ).appId;
+    const everythingPlugin = await publishPage(everything.id, "Everything page");
+    const selectedPlugin = await publishPage(each.id, "Selected page");
+    if (eachFamily.scope !== "selected") throw new Error("Expected selected resources");
+    await connections.update(owner, {
+      connectionId: each.id,
+      expectedRevision: 1,
+      grant: {
+        ...eachFamily,
+        resources: [
+          ...eachFamily.resources,
+          {
+            kind: "plugin",
+            target: { kind: "installed", pluginId: selectedPlugin },
+            access: "read-write",
+          },
+        ],
+      },
+    });
     const empty = await connect("Selected, holding nothing", {
       scope: "selected",
       tasks: false,
@@ -393,6 +447,15 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         "browser-session": browserSession,
         "tab-group": tabGroup,
         "device-setup": deviceSetup,
+        app: reservation.appId,
+        // A plugin that is there: one that is not reads not found to every caller.
+        plugin: reservation.appId,
+        bindablePlugin:
+          connection?.id === everything.id
+            ? everythingPlugin
+            : connection?.id === each.id
+              ? selectedPlugin
+              : reservation.appId,
       } as Record<string, string>;
     };
     const callers: readonly (readonly [string, AgentCaller, Record<string, string>])[] = [
@@ -434,6 +497,8 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       );
     /** The sample retargeted at the caller's own thing of the kind it governs, ids swapped. */
     const retargeted = (type: CommandType, things: Record<string, string>) => {
+      if (type === "plugins.connection.set")
+        return { type, pluginId: things.bindablePlugin, connection: null };
       const sample = samples.get(type)!.command;
       const resource = governed(type, sample);
       let text = JSON.stringify(sample);
@@ -462,6 +527,23 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
 
     // The same command in the caller's own profile, where the sample names a Guest page.
     const inProfile: Partial<Record<CommandType, Record<string, unknown>>> = {
+      "plugins.server.start": { type: "plugins.server.start", pluginId: reservation.appId },
+      "plugins.server.stop": { type: "plugins.server.stop", pluginId: reservation.appId },
+      "plugins.server.place": {
+        type: "plugins.server.place",
+        pluginId: reservation.appId,
+        targetDeviceId: deviceId,
+        version: 1,
+      },
+      "plugins.hosted.deploy": { type: "plugins.hosted.deploy", pluginId: reservation.appId },
+      "plugins.hosted.cancel": { type: "plugins.hosted.cancel", pluginId: reservation.appId },
+      "plugins.hosted.remove": { type: "plugins.hosted.remove", pluginId: reservation.appId },
+      "plugins.schedule.configure": {
+        type: "plugins.schedule.configure",
+        pluginId: reservation.appId,
+        schedule: "tick",
+        enabled: false,
+      },
       "tab.open": {
         type: "tab.open",
         target: { kind: "page", url: "about:blank", profileId: profile.id },

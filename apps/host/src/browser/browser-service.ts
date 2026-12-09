@@ -1,3 +1,4 @@
+import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
@@ -3701,14 +3702,20 @@ export class BrowserService {
     });
   }
 
+  /**
+   * An open its record settled failed: the page is known not to have opened, so the command door
+   * settles it failed too, never unknown.
+   */
   #tabOpenFailure(binding: BrowserTabOpenBinding, cause?: unknown): OpensteerError {
-    return this.#tabOpenRefusal(
-      "browser-tab-open-failed",
-      binding.outcome.kind === "failed" && binding.outcome.reason === "interrupted"
-        ? "Opening was interrupted by a Host restart. Retry to open a new page."
-        : "The browser could not open this page. Retry to open a new page.",
-      [],
-      cause,
+    return confirmedCommandFailure(
+      this.#tabOpenRefusal(
+        "browser-tab-open-failed",
+        binding.outcome.kind === "failed" && binding.outcome.reason === "interrupted"
+          ? "Opening was interrupted by a Host restart. Retry to open a new page."
+          : "The browser could not open this page. Retry to open a new page.",
+        [],
+        cause,
+      ),
     );
   }
 

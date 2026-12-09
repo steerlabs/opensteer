@@ -635,7 +635,6 @@ export function Sidebar({
       aria-hidden={mobile && !mobileOpen}
       aria-label="Main navigation"
       className={classes.join(" ")}
-      data-slot="sidebar"
       id="app-sidebar"
       inert={mobile && !mobileOpen}
       onKeyDown={handleKeyDown}
@@ -1126,7 +1125,6 @@ const TaskRowItem = memo(function TaskRowItem({
     <li
       data-motion-key={row.threadId}
       className={classes.filter(Boolean).join(" ")}
-      data-slot="sidebar-task"
       data-thread-id={threadId}
       data-voice-row={threadId}
       onContextMenu={(event) => {

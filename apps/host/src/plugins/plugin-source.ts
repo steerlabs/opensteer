@@ -2,12 +2,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { OpensteerError } from "@opensteer/core";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
-import type { PluginInput } from "./engine-protocol.js";
+import type { SandboxFiles } from "./engine-protocol.js";
 
-export async function pluginSourceFiles(
-  directory: string,
-): Promise<PluginInput<"install"> & { kind: "files" }> {
-  const files: Extract<PluginInput<"install">, { kind: "files" }>["files"] = [];
+export async function pluginSourceFiles(directory: string): Promise<SandboxFiles> {
+  const files: SandboxFiles["files"][number][] = [];
   const visit = async (path: string, prefix: string) => {
     for (const entry of await readdir(path, { withFileTypes: true })) {
       const name = prefix + entry.name;
@@ -31,7 +29,7 @@ export async function pluginSourceFiles(
 export async function exportPluginSource(
   homeFiles: Pick<AgentHomeFiles, "writeDirectory">,
   directory: string,
-  files: Extract<PluginInput<"install">, { kind: "files" }>["files"],
+  files: SandboxFiles["files"],
   authorize: () => Promise<void>,
   callerSignal?: AbortSignal,
 ) {

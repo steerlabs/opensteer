@@ -14,6 +14,7 @@ export interface ConnectionPillNotice {
     readonly label: string;
     readonly accessibilityLabel?: string;
     readonly onPress: () => void;
+    readonly busy?: boolean;
   } | null;
 }
 
@@ -138,10 +139,11 @@ export const ConnectionPill = memo(function ConnectionPill({
           </button>
           {shown.action === null ? null : (
             <button
+              aria-busy={shown.action.busy === true ? true : undefined}
               aria-label={shown.action.accessibilityLabel ?? shown.action.label}
               className="connection-pill__action"
-              disabled={leaving}
-              onClick={shown.action.onPress}
+              disabled={leaving || shown.action.busy === true}
+              onClick={shown.action.busy === true ? undefined : shown.action.onPress}
               type="button"
             >
               {shown.action.label}

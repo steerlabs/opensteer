@@ -70,47 +70,32 @@ export type EffectClass = (typeof effectClasses)[number];
  */
 export type CommandScope = "task" | "nameable" | "new" | "home" | "connection" | "other-connection";
 
-/**
- * Whether the command's handler takes an agent actor and admits it in its own transaction:
- * `A` today, `B` once its family is converted, `none` for commands no agent runs directly.
- */
-export type CommandStep = "A" | "B" | "none";
-
 export interface CommandFace {
   readonly class: EffectClass;
   /** A second class that applies to the same face (a new device also returns a secret). */
   readonly also?: "secret";
-  /** Overrides the row's step for this face. */
-  readonly step?: CommandStep;
-  /** Its handler refuses an agent below Full access today, even on its own task work. */
+  /**
+   * What it registers is code that runs later, unattended, with nothing asking along the way: below
+   * Full access the person is asked, even on the caller's own task work, since the mode would not
+   * be there to ask when it runs.
+   */
   readonly fullAccess?: true;
   /**
-   * Its handler needs the read-write ceiling today (Full access or Auto): below it, even on its
-   * own task work, the person is asked (`effective-grants.ts:125`, the tab tools' check).
-   * `connections`: only a connection is held to it (as decided where today's tool is not on a
-   * connection's surface and your own agents' tool does not check it).
+   * An effect the mode's read-write ceiling governs (Full access or Auto): in Approval required,
+   * even on its own task work, the person is asked, as every tool that writes asks there.
    */
-  readonly readWrite?: true | "connections";
+  readonly readWrite?: true;
   /**
-   * It lifts an approval, yet your own agent at Full access runs it now: in the person's own task
-   * the mode is the task's, at Full access nothing asks, and what a task makes never asks less
-   * than the task that made it. Below Full access, and for every connection (standing work that
-   * would outlive its Disconnect), the person is asked.
+   * What it starts goes on after the command returns. True uses the governed thing's lineage.
+   * "person" means the effect has no connection lineage that can Stop or Disconnect it.
    */
-  readonly ownFullAccess?: true;
-  /** Its handler needs the person's signed-in session today: every agent asks. */
-  readonly personSession?: true;
   /**
    * The person's alone: no agent runs it or asks to, not at Full access and not through a
    * proposal the person approves. Every agent reads it as not there (moving Opensteer to another
    * computer, or backing it up to the Opensteer account).
    */
   readonly personOnly?: true;
-  /**
-   * What it starts goes on after the command returns, in the governed thing's lineage. A
-   * connection acting on another lineage's thing asks: its Stop and Disconnect would not reach it.
-   */
-  readonly lineage?: true;
+  readonly lineage?: true | "person";
 }
 
 export type CommandResourceKind = (typeof commandResourceKinds)[number];
@@ -173,21 +158,15 @@ export function commandResourceKey(resource: CommandResource): string {
 
 /** Which existing ask the person already has, when this command is the answer to it. */
 export interface CommandAnsweredAsk {
-  readonly kind: "request" | "consent" | "device-setup" | "plugin-approval";
+  readonly kind: "request" | "consent" | "device-setup";
   readonly id: string;
 }
 
 export interface CommandRow<K extends CommandType = CommandType> {
   readonly family: CommandFamily;
   readonly scope: CommandScope;
-  readonly step: CommandStep;
-  /** Handlers actor-ready in step A that still refuse some connections today. */
-  readonly stepFor?: {
-    /** Refused to any connection lineage (plugin resources, `plugin-authority.ts`). */
-    readonly connections?: "B";
-    /** Refused to a selected grant (the administration identity required `everything`). */
-    readonly selected?: "B";
-  };
+  /** Changes the interface that runs with the person's session on the Home. */
+  readonly personOnHome?: true;
   /** `faces[0]` is the primary class. */
   readonly faces: readonly [CommandFace, ...CommandFace[]];
   /**
@@ -214,15 +193,9 @@ export interface CommandRow<K extends CommandType = CommandType> {
    */
   readonly agentMaySet?: readonly string[];
   /**
-   * Kinds of a top-level input field that only your own agents send: under a connection's grant
-   * the schema has no such kind, in its listing and at the door, so one sent anyway reads like any
-   * kind the schema does not know (rule 5).
-   */
-  readonly ownAgentsOnly?: readonly { readonly field: string; readonly kind: string }[];
-  /**
-   * The faces that answer an ask the person already has (a Request, a consent, a setup, a plugin
-   * approval) and what they answer. An agent's ask on such a face points at that ask; it never
-   * opens another one.
+   * The faces that answer an ask the person already has (a Request, a consent, a setup), allowing
+   * or declining it, and what they answer. The answer is the person's own input: an agent is
+   * pointed at that ask, never runs it and never opens another one.
    */
   readonly answersAsk?: {
     readonly faces: readonly number[];
@@ -253,8 +226,23 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * connection, or approving an app or "Allow any app" on a device (what widens is defined once,
    * in `agent-grants.ts` and `machineAccessWidens`). A change that only narrows never asks.
    * An agent's call is put to the person all the same, and approving it needs presence.
+   * `person-if-the-change-needs-it`: like `if-the-change-needs-it` when the person acts or
+   * approves a non-null `connection`, and when a connectionless agent (Run or automation with no
+   * parent connection) creates or widens a plugin's connection. A connected agent delegating within
+   * its own grant (`canDelegatePlugin`), or any caller narrowing, removing, rebinding unchanged, or
+   * publishing without `connection`, runs `now` without asking.
    */
-  readonly presence?: true | "unless-own-device" | "unless-own-key" | "if-the-change-needs-it";
+  readonly presence?:
+    | true
+    | "unless-own-device"
+    | "unless-own-key"
+    | "if-the-change-needs-it"
+    | "person-if-the-change-needs-it";
+}
+
+/** Whether a command row's presence requirement turns an agent's `now` into an ask in person. */
+export function presenceStopsAgent(presence: CommandRow["presence"]): boolean {
+  return presence !== undefined && presence !== "person-if-the-change-needs-it";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -295,7 +283,6 @@ export const commandTable: CommandTable = {
   "thread.create": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("widen-self"),
     governsKinds: ["task"],
     governs: (c) => ({
@@ -307,7 +294,6 @@ export const commandTable: CommandTable = {
   "thread.rename": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["task"],
     governs: task,
@@ -316,7 +302,6 @@ export const commandTable: CommandTable = {
   "thread.icon.set": {
     family: "tasks",
     scope: "task",
-    step: "B",
     faces: one("preference"),
     governsKinds: ["task"],
     governs: task,
@@ -325,7 +310,6 @@ export const commandTable: CommandTable = {
   "thread.sendMessage": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("widen-self"),
     governsKinds: ["task"],
     governs: task,
@@ -333,7 +317,6 @@ export const commandTable: CommandTable = {
   "thread.inputQueue.resume": {
     family: "tasks",
     scope: "task",
-    step: "A",
     // The inputs it releases run in the task's lineage, or their own (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["task"],
@@ -343,7 +326,6 @@ export const commandTable: CommandTable = {
   "thread.stop.recheck": {
     family: "tasks",
     scope: "task",
-    step: "none",
     faces: [personView],
     governsKinds: ["task"],
     governs: task,
@@ -351,7 +333,6 @@ export const commandTable: CommandTable = {
   "thread.input.steer": {
     family: "tasks",
     scope: "task",
-    step: "A",
     // A waiting input steers the running Run, in that Run's lineage (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["task"],
@@ -361,7 +342,6 @@ export const commandTable: CommandTable = {
   "thread.input.cancel": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("narrow"),
     governsKinds: ["task"],
     governs: task,
@@ -370,7 +350,6 @@ export const commandTable: CommandTable = {
   "thread.input.move": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["task"],
     governs: task,
@@ -379,7 +358,6 @@ export const commandTable: CommandTable = {
   "thread.input.lease.take": {
     family: "tasks",
     scope: "task",
-    step: "none",
     faces: [personView],
     governsKinds: ["task"],
     governs: task,
@@ -388,7 +366,6 @@ export const commandTable: CommandTable = {
   "thread.input.lease.renew": {
     family: "tasks",
     scope: "task",
-    step: "none",
     faces: [personView],
     governsKinds: ["task"],
     governs: task,
@@ -397,7 +374,6 @@ export const commandTable: CommandTable = {
   "thread.input.lease.release": {
     family: "tasks",
     scope: "task",
-    step: "none",
     faces: [personView],
     governsKinds: ["task"],
     governs: task,
@@ -406,8 +382,8 @@ export const commandTable: CommandTable = {
   "thread.input.edit": {
     family: "tasks",
     scope: "task",
-    step: "B",
-    faces: one("widen-self"),
+    // The new revision is written as the person's own words (a human author): only they edit it.
+    faces: one("identity"),
     governsKinds: ["task"],
     governs: task,
     effect: "database",
@@ -415,7 +391,6 @@ export const commandTable: CommandTable = {
   "thread.visit": {
     family: "tasks",
     scope: "task",
-    step: "none",
     faces: [personView],
     governsKinds: ["task"],
     governs: task,
@@ -424,7 +399,6 @@ export const commandTable: CommandTable = {
   "thread.done.set": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: two({ class: "narrow" }, { class: "widen-self" }),
     face: (c) => (c.done ? 0 : 1),
     governsKinds: ["task"],
@@ -434,7 +408,6 @@ export const commandTable: CommandTable = {
   "thread.execution.update": {
     family: "tasks",
     scope: "task",
-    step: "A",
     // What engine and model the task's later Runs use, in the task's lineage (X11).
     faces: one("preference", { lineage: true }),
     governsKinds: ["task"],
@@ -444,7 +417,6 @@ export const commandTable: CommandTable = {
   "thread.access.update": {
     family: "tasks",
     scope: "task",
-    step: "B",
     // Lower or equal to the stored mode narrows; higher lifts a gate.
     faces: two({ class: "narrow" }, { class: "approve" }),
     face: stored,
@@ -454,7 +426,6 @@ export const commandTable: CommandTable = {
   "run.interrupt": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("narrow"),
     governsKinds: ["task"],
     governs: task,
@@ -463,7 +434,6 @@ export const commandTable: CommandTable = {
   "thread.stop": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("narrow"),
     governsKinds: ["task"],
     governs: task,
@@ -472,7 +442,6 @@ export const commandTable: CommandTable = {
   "node.stop": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("narrow"),
     governsKinds: ["task"],
     governs: task,
@@ -481,7 +450,6 @@ export const commandTable: CommandTable = {
   "assignment.cancel": {
     family: "tasks",
     scope: "task",
-    step: "A",
     faces: one("narrow"),
     governsKinds: ["assignment"],
     governs: (c) => resource("assignment", c.assignmentId),
@@ -490,23 +458,21 @@ export const commandTable: CommandTable = {
   "request.respond": {
     family: "tasks",
     scope: "task",
-    step: "A",
     // An answer to an agent's question; allowing a permission; declining. The Request decides.
     faces: [
       // Answering lets the Run that asked go on, in its own lineage (X11).
       { class: "widen-self", lineage: true },
-      { class: "approve", step: "none" },
-      { class: "narrow", step: "B" },
+      { class: "approve" },
+      { class: "narrow" },
     ],
     face: stored,
     governsKinds: ["request"],
     governs: (c) => resource("request", c.requestId),
-    answersAsk: { faces: [1], of: (c) => ({ kind: "request", id: c.requestId }) },
+    answersAsk: { faces: [1, 2], of: (c) => ({ kind: "request", id: c.requestId }) },
   },
   "request.command.approve": {
     family: "tasks",
     scope: "task",
-    step: "none",
     // The person's own approval of an agent's proposal, on their own screen: no agent's, not even
     // to ask about, so to an agent it reads as a command that does not exist (rule 5).
     faces: [personView],
@@ -517,7 +483,6 @@ export const commandTable: CommandTable = {
   "agent.session.stop": {
     family: "tasks",
     scope: "connection",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["agent-session"],
     governs: (c) => ({ ...resource("agent-session", c.agentSessionId), task: c.threadId }),
@@ -525,7 +490,6 @@ export const commandTable: CommandTable = {
   "attachment.upload.create": {
     family: "tasks",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["home"],
     governs: home("attachments"),
@@ -534,7 +498,6 @@ export const commandTable: CommandTable = {
   "attachment.upload.discard": {
     family: "tasks",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["home"],
     governs: home("attachments"),
@@ -544,10 +507,9 @@ export const commandTable: CommandTable = {
   "execution.preferences.remember": {
     family: "settings",
     scope: "home",
-    step: "A",
     // Raising the mode new tasks start in lifts a gate the person set; only the stored default
     // says whether it rises.
-    faces: two({ class: "preference" }, { class: "approve", step: "none" }),
+    faces: two({ class: "preference" }, { class: "approve" }),
     face: (c) =>
       c.accessMode === undefined || c.accessMode === "approval-required" ? 0 : undefined,
     governsKinds: ["home"],
@@ -557,16 +519,45 @@ export const commandTable: CommandTable = {
   "viewer.timeZone.update": {
     family: "settings",
     scope: "home",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["home"],
     governs: home("time-zone"),
     effect: "database",
   },
+  "ui.publish": {
+    family: "home",
+    scope: "home",
+    personOnHome: true,
+    editor: null,
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: (command) => home(`ui-${command.platform}`)(),
+  },
+  "ui.activate": {
+    family: "home",
+    scope: "home",
+    personOnHome: true,
+    editor: { screen: "general-settings" },
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: (command) => home(`ui-${command.platform}`)(),
+    effect: "database",
+  },
+  // It starts the person's own task, which publishes as their Run: the authority publishing takes.
+  // A connection that asks is recorded on the update and stands behind the build it publishes.
+  "ui.update": {
+    family: "home",
+    scope: "home",
+    personOnHome: true,
+    editor: { screen: "general-settings" },
+    faces: one("preference"),
+    governsKinds: ["home"],
+    governs: (command) => home(`ui-${command.platform}`)(),
+    effect: "database",
+  },
   "viewer.quietTasks.update": {
     family: "settings",
     scope: "home",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["home"],
     governs: home("quiet-tasks"),
@@ -575,7 +566,6 @@ export const commandTable: CommandTable = {
   "viewer.name.update": {
     family: "settings",
     scope: "home",
-    step: "none",
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("name"),
@@ -583,7 +573,6 @@ export const commandTable: CommandTable = {
   "settings.idleCompaction.set": {
     family: "settings",
     scope: "home",
-    step: "B",
     faces: one("preference"),
     governsKinds: ["home"],
     governs: home("idle-compaction"),
@@ -591,7 +580,6 @@ export const commandTable: CommandTable = {
   "notification.preview.register": {
     family: "settings",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["home"],
     governs: home("notification-key"),
@@ -601,10 +589,9 @@ export const commandTable: CommandTable = {
   "harness.create": {
     family: "engines",
     scope: "home",
-    step: "B",
     // Where an engine sends a task's conversation is who else receives it: a server other than
     // this device's own (or a Google Cloud project it names) is another principal.
-    faces: two({ class: "widen-self" }, { class: "widen-other", step: "none" }),
+    faces: two({ class: "widen-self" }, { class: "widen-other" }),
     face: (c) => (sendsTasksElsewhere(c.config) ? 1 : 0),
     governsKinds: ["engine"],
     governs: () => resource("engine"),
@@ -613,7 +600,6 @@ export const commandTable: CommandTable = {
   "harness.update": {
     family: "engines",
     scope: "home",
-    step: "B",
     faces: one("preference"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.driverKind),
@@ -621,7 +607,6 @@ export const commandTable: CommandTable = {
   "harness.install": {
     family: "engines",
     scope: "home",
-    step: "none",
     faces: one("identity"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.driverKind),
@@ -629,7 +614,6 @@ export const commandTable: CommandTable = {
   "harness.delete": {
     family: "engines",
     scope: "home",
-    step: "B",
     faces: one("destroy"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -637,7 +621,6 @@ export const commandTable: CommandTable = {
   "harness.model.configure": {
     family: "engines",
     scope: "home",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -646,7 +629,6 @@ export const commandTable: CommandTable = {
   "harness.rename": {
     family: "engines",
     scope: "home",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -655,7 +637,6 @@ export const commandTable: CommandTable = {
   "harness.enabled.set": {
     family: "engines",
     scope: "home",
-    step: "A",
     faces: two({ class: "narrow" }, { class: "widen-self" }),
     face: (c) => (c.enabled ? 1 : 0),
     governsKinds: ["engine"],
@@ -665,7 +646,6 @@ export const commandTable: CommandTable = {
   "harness.default.set": {
     family: "engines",
     scope: "home",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -674,7 +654,6 @@ export const commandTable: CommandTable = {
   "harness.authentication.begin": {
     family: "engines",
     scope: "home",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -682,7 +661,6 @@ export const commandTable: CommandTable = {
   "harness.authentication.submit": {
     family: "engines",
     scope: "home",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -691,7 +669,6 @@ export const commandTable: CommandTable = {
   "harness.authentication.cancel": {
     family: "engines",
     scope: "home",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -699,7 +676,6 @@ export const commandTable: CommandTable = {
   "harness.authentication.browse": {
     family: "engines",
     scope: "home",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -707,7 +683,6 @@ export const commandTable: CommandTable = {
   "harness.authentication.logout": {
     family: "engines",
     scope: "home",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -717,7 +692,6 @@ export const commandTable: CommandTable = {
   "machine.access.update": {
     family: "devices",
     scope: "home",
-    step: "B",
     // Narrow only if no switch goes up against the stored policy.
     faces: two({ class: "narrow" }, { class: "approve" }),
     face: stored,
@@ -728,7 +702,6 @@ export const commandTable: CommandTable = {
   "machine.rename": {
     family: "devices",
     scope: "home",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.machineId),
@@ -737,7 +710,6 @@ export const commandTable: CommandTable = {
   "machine.revoke": {
     family: "devices",
     scope: "home",
-    step: "A",
     faces: one("destroy"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.machineId),
@@ -746,7 +718,6 @@ export const commandTable: CommandTable = {
   "machine.access.session.stop": {
     family: "devices",
     scope: "home",
-    step: "A",
     faces: one("narrow"),
     governsKinds: ["device-session"],
     governs: (c) => resource("device-session", c.sessionId),
@@ -754,7 +725,6 @@ export const commandTable: CommandTable = {
   "machine.session.bind": {
     family: "devices",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["device"],
     governs: (c) => resource("device", c.machineId),
@@ -763,7 +733,6 @@ export const commandTable: CommandTable = {
   "machine.notice.dismiss": {
     family: "devices",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["device"],
     governs: (c) => resource("device", c.machineId),
@@ -772,15 +741,14 @@ export const commandTable: CommandTable = {
   "iphone.screen.attach": {
     family: "devices",
     scope: "home",
-    step: "none",
-    faces: one("widen-self", { personSession: true }),
+    // Pairing a phone's screen with a Mac names a physical device: the person's own identity.
+    faces: one("identity"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.target.kind === "existing" ? c.target.deviceId : null),
   },
   "iphone.screen.detach": {
     family: "devices",
     scope: "home",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.deviceId),
@@ -788,7 +756,6 @@ export const commandTable: CommandTable = {
   "computer.view.close": {
     family: "devices",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["home"],
     governs: home("live-view"),
@@ -796,7 +763,6 @@ export const commandTable: CommandTable = {
   "computer.view.renew": {
     family: "devices",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["home"],
     governs: home("live-view"),
@@ -804,7 +770,6 @@ export const commandTable: CommandTable = {
   "runner.enrollment.createLocal": {
     family: "devices",
     scope: "home",
-    step: "none",
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
@@ -813,7 +778,6 @@ export const commandTable: CommandTable = {
   "runner.enrollment.createPhone": {
     family: "devices",
     scope: "home",
-    step: "none",
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
@@ -822,7 +786,6 @@ export const commandTable: CommandTable = {
   "runner.enrollment.retire": {
     family: "devices",
     scope: "home",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["enrollment"],
     governs: (c) => resource("enrollment", c.enrollmentId),
@@ -833,7 +796,6 @@ export const commandTable: CommandTable = {
   "integration.computer.setup.request": {
     family: "device-apps",
     scope: "nameable",
-    step: "none",
     faces: one("approve"),
     governsKinds: ["device-app"],
     governs: () => resource("device-app"),
@@ -841,20 +803,18 @@ export const commandTable: CommandTable = {
   "integration.computer.setup.respond": {
     family: "device-apps",
     scope: "task",
-    step: "B",
-    faces: two({ class: "approve", step: "none" }, { class: "narrow" }),
+    faces: two({ class: "approve" }, { class: "narrow" }),
     face: (c) => (c.decision === "allow" ? 0 : 1),
     governsKinds: ["device-setup"],
     governs: (c) => resource("device-setup", c.setupRequestId),
     secretFields: ["secrets"],
-    answersAsk: { faces: [0], of: (c) => ({ kind: "device-setup", id: c.setupRequestId }) },
+    answersAsk: { faces: [0, 1], of: (c) => ({ kind: "device-setup", id: c.setupRequestId }) },
     // Allowing a new or raised approval, "Allow any app" or a server asks; denying never.
     presence: "if-the-change-needs-it",
   },
   "integration.computer.setup.set": {
     family: "device-apps",
     scope: "nameable",
-    step: "none",
     faces: one("approve"),
     governsKinds: ["device-app"],
     governs: () => resource("device-app"),
@@ -864,7 +824,6 @@ export const commandTable: CommandTable = {
   "integration.computer.setup.cancel": {
     family: "device-apps",
     scope: "nameable",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["device-setup"],
     governs: (c) => resource("device-setup", c.requestId),
@@ -872,7 +831,6 @@ export const commandTable: CommandTable = {
   "integration.computer.session.stop": {
     family: "device-apps",
     scope: "nameable",
-    step: "none",
     faces: one("narrow"),
     governsKinds: ["device-session"],
     governs: (c) => resource("device-session", c.sessionId),
@@ -880,7 +838,6 @@ export const commandTable: CommandTable = {
   "integration.computer.policy.set": {
     family: "device-apps",
     scope: "home",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.input.runnerId),
@@ -888,7 +845,6 @@ export const commandTable: CommandTable = {
   "integration.computer.app.block": {
     family: "device-apps",
     scope: "nameable",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["device-app"],
     governs: (c) => resource("device-app", c.connectionId),
@@ -896,7 +852,6 @@ export const commandTable: CommandTable = {
   "integration.grant.create": {
     family: "device-apps",
     scope: "nameable",
-    step: "none",
     faces: one("approve"),
     presence: "if-the-change-needs-it",
     governsKinds: ["device-data"],
@@ -905,8 +860,6 @@ export const commandTable: CommandTable = {
   "integration.grant.revoke": {
     family: "device-apps",
     scope: "nameable",
-    step: "A",
-    stepFor: { selected: "B" },
     faces: one("narrow"),
     governsKinds: ["device-data"],
     governs: (c) => resource("device-data", c.grantId),
@@ -914,33 +867,13 @@ export const commandTable: CommandTable = {
   "integration.disconnect": {
     family: "device-apps",
     scope: "nameable",
-    step: "A",
-    stepFor: { selected: "B" },
     faces: one("narrow"),
     governsKinds: ["device-app"],
     governs: (c) => resource("device-app", c.connectionId),
   },
-  "plugin.remove": {
-    family: "device-apps",
-    scope: "nameable",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["device-plugin"],
-    governs: (c) => resource("device-plugin", c.pluginId),
-  },
-  "integration.server.secrets.set": {
-    family: "device-apps",
-    scope: "nameable",
-    step: "none",
-    faces: one("secret"),
-    governsKinds: ["local-server"],
-    governs: (c) => resource("local-server", c.serverId),
-    secretFields: ["secrets"],
-  },
   "settings.plugin.enabled.set": {
     family: "device-apps",
     scope: "nameable",
-    step: "B",
     faces: two({ class: "narrow" }, { class: "approve" }),
     face: (c) => (c.enabled ? 1 : 0),
     governsKinds: ["plugin-setting"],
@@ -959,8 +892,7 @@ export const commandTable: CommandTable = {
   "personal.remoteAccess.request": {
     family: "home",
     scope: "home",
-    step: "B",
-    faces: two({ class: "widen-other", step: "none" }, { class: "narrow" }),
+    faces: two({ class: "widen-other" }, { class: "narrow" }),
     // Turning it off, unlinking or repairing an existing Connect route widens nothing; anything else may open the Home to another client.
     face: (c) =>
       c.intent.action === "unlink" ||
@@ -974,7 +906,6 @@ export const commandTable: CommandTable = {
   "personal.accountLink.approve": {
     family: "home",
     scope: "home",
-    step: "none",
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("account-link"),
@@ -982,7 +913,6 @@ export const commandTable: CommandTable = {
   "personal.accountLink.complete": {
     family: "home",
     scope: "home",
-    step: "none",
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("account-link"),
@@ -990,7 +920,6 @@ export const commandTable: CommandTable = {
   "personal.accountLink.resume": {
     family: "home",
     scope: "home",
-    step: "none",
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("account-link"),
@@ -998,7 +927,6 @@ export const commandTable: CommandTable = {
   "personal.accountLink.unlink": {
     family: "home",
     scope: "home",
-    step: "none",
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("account-link"),
@@ -1006,7 +934,6 @@ export const commandTable: CommandTable = {
   "backup.run": {
     family: "home",
     scope: "home",
-    step: "none",
     faces: one("identity", { personOnly: true }),
     governsKinds: ["home"],
     governs: home("main-computer"),
@@ -1014,7 +941,6 @@ export const commandTable: CommandTable = {
   "mainComputer.change.start": {
     family: "home",
     scope: "home",
-    step: "none",
     faces: one("identity", { personOnly: true }),
     governsKinds: ["home"],
     governs: home("main-computer"),
@@ -1025,7 +951,6 @@ export const commandTable: CommandTable = {
   "mainComputer.change.cancel": {
     family: "home",
     scope: "home",
-    step: "none",
     faces: one("identity", { personOnly: true }),
     governsKinds: ["home"],
     governs: home("main-computer"),
@@ -1033,7 +958,6 @@ export const commandTable: CommandTable = {
   "session.revoke": {
     family: "home",
     scope: "home",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["session"],
     governs: (c) => resource("session", c.sessionId),
@@ -1044,13 +968,12 @@ export const commandTable: CommandTable = {
   "connection.authorize": {
     family: "connections",
     scope: "other-connection",
-    step: "none",
     // Approving a consent gives an agent authority; denying it ends the ask.
     faces: two({ class: "widen-other" }, { class: "narrow" }),
     face: (c) => (c.decision.kind === "deny" ? 1 : 0),
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.requestId),
-    answersAsk: { faces: [0], of: (c) => ({ kind: "consent", id: c.requestId }) },
+    answersAsk: { faces: [0, 1], of: (c) => ({ kind: "consent", id: c.requestId }) },
     // The code shown where the sign-in started is the person's to type, never an agent's.
     secretFields: ["decision.confirmationCode"],
     // Approving asks the person present (its handler, before the code is read); denying never.
@@ -1059,7 +982,6 @@ export const commandTable: CommandTable = {
   "connection.intent.create": {
     family: "connections",
     scope: "other-connection",
-    step: "none",
     // Only the person says what they are connecting; it approves nothing.
     faces: [personView],
     governsKinds: ["connection"],
@@ -1068,7 +990,6 @@ export const commandTable: CommandTable = {
   "connection.token.create": {
     family: "connections",
     scope: "other-connection",
-    step: "none",
     // A new principal's credential, shown once to the person who made it: never an agent's, not even to ask.
     faces: [personView],
     governsKinds: ["connection"],
@@ -1079,9 +1000,8 @@ export const commandTable: CommandTable = {
   "connection.update": {
     family: "connections",
     scope: "connection",
-    step: "B",
     // Narrow when the store finds the grant a subset and the mode no higher (its `narrowed`).
-    faces: two({ class: "narrow" }, { class: "widen-other", step: "none" }),
+    faces: two({ class: "narrow" }, { class: "widen-other" }),
     face: stored,
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
@@ -1091,7 +1011,6 @@ export const commandTable: CommandTable = {
   "connection.revoke": {
     family: "connections",
     scope: "connection",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
@@ -1099,7 +1018,6 @@ export const commandTable: CommandTable = {
   "connection.remove": {
     family: "connections",
     scope: "other-connection",
-    step: "B",
     faces: one("preference"),
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
@@ -1108,7 +1026,6 @@ export const commandTable: CommandTable = {
   "connection.uncertain.acknowledge": {
     family: "connections",
     scope: "connection",
-    step: "none",
     faces: [personView],
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
@@ -1116,14 +1033,31 @@ export const commandTable: CommandTable = {
   },
 
   // Plugins
+  "plugins.publish": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["plugin", "device"],
+    governs: (c) => resource("plugin", c.pluginId),
+    // Creating or widening an unparented plugin connection asks the person; a connected agent within its grant runs now.
+    presence: "person-if-the-change-needs-it",
+  },
+  "plugins.connection.set": {
+    family: "plugins",
+    scope: "nameable",
+    faces: two({ class: "narrow" }, { class: "widen-self", lineage: true }),
+    face: (command) => (command.connection === null ? 0 : 1),
+    governsKinds: ["plugin"],
+    governs: (command) => resource("plugin", command.pluginId),
+    effect: "database",
+    // Creating or widening an unparented plugin connection asks the person; narrowing, removing, or a connected agent within its grant never.
+    presence: "person-if-the-change-needs-it",
+  },
   "plugins.install": {
     family: "plugins",
     scope: "new",
-    step: "A",
-    // Its code runs later wherever the plugin is used, in no connection's lineage (X11).
+    // A new plugin belongs to the installer's lineage, like a new publication (X11).
     faces: one("widen-self", { lineage: true }),
-    // A folder is inside Agent home, which only your own agents' tasks have.
-    ownAgentsOnly: [{ field: "source", kind: "folder" }],
     governsKinds: ["plugin"],
     governs: () => resource("plugin"),
   },
@@ -1131,7 +1065,6 @@ export const commandTable: CommandTable = {
     family: "plugins",
     // It names a plugin that exists: what a selected grant holds of it, as admission reaches it.
     scope: "nameable",
-    step: "A",
     // What the plugin's schedules and workflows run from now on (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
@@ -1140,7 +1073,84 @@ export const commandTable: CommandTable = {
   "plugins.remove": {
     family: "plugins",
     scope: "nameable",
-    step: "A",
+    faces: one("destroy"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.rename": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("preference"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.share.grant": {
+    family: "plugins",
+    scope: "nameable",
+    // Anyone with the link may open the page. The hosted link survives the publisher's Stop and
+    // Disconnect, so even a connection that published the plugin asks the person (X11).
+    faces: one("widen-self", { lineage: "person" }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.share.revoke": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("narrow"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.secrets.set": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("secret"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+    secretFields: ["secrets"],
+  },
+  "plugins.server.start": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.place": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["device"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.stop": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("narrow"),
+    governsKinds: ["plugin", "local-server"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.hosted.deploy": {
+    family: "plugins",
+    scope: "nameable",
+    // Ships one exact, pinned version to Opensteer's hosted-apps service, where it keeps running
+    // after the command returns (X11). Its attempt is charged to the connection for Disconnect.
+    // Optional `env` carries runtime secrets (`secretFields` + `agentMaySet`).
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+    secretFields: ["env"],
+    agentMaySet: ["env"],
+  },
+  "plugins.hosted.cancel": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("narrow"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.hosted.remove": {
+    family: "plugins",
+    scope: "nameable",
     faces: one("destroy"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1148,9 +1158,8 @@ export const commandTable: CommandTable = {
   "plugins.access.set": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
     // Lower than the stored access narrows; higher lifts a gate.
-    faces: two({ class: "narrow" }, { class: "approve", step: "none" }),
+    faces: two({ class: "narrow" }, { class: "approve" }),
     face: (c) => (c.access === "off" ? 0 : undefined),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1160,7 +1169,6 @@ export const commandTable: CommandTable = {
   "plugins.account.create": {
     family: "plugins",
     scope: "nameable",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["plugin-account"],
     governs: () => resource("plugin-account"),
@@ -1169,7 +1177,6 @@ export const commandTable: CommandTable = {
   "plugins.account.remove": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["plugin-account"],
     governs: (c) => resource("plugin-account", c.accountId),
@@ -1177,7 +1184,6 @@ export const commandTable: CommandTable = {
   "plugins.account.link": {
     family: "plugins",
     scope: "nameable",
-    step: "none",
     faces: one("approve"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1185,7 +1191,6 @@ export const commandTable: CommandTable = {
   "plugins.account.unlink": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1193,46 +1198,24 @@ export const commandTable: CommandTable = {
   "plugins.schedule.configure": {
     family: "plugins",
     scope: "nameable",
-    step: "A",
-    stepFor: { connections: "B" },
-    // Approval set to automatic lifts the browser approval the person would otherwise give.
-    // A schedule switched on runs on in the plugin engine, as the person's (AD4, X11).
-    faces: [
-      { class: "widen-self", lineage: true },
-      { class: "narrow" },
-      // Your own agent at Full access makes it as today's tool does (the lead's ruling on D0a).
-      { class: "approve", ownFullAccess: true },
-    ],
-    // Left out, an enabled schedule takes the default the store applies, which on the person's own
-    // path is automatic: only an explicit browser approval keeps it from approving itself.
-    face: (c) =>
-      c.approvalMode === "automatic" || (c.enabled && c.approvalMode === undefined)
-        ? 2
-        : c.enabled
-          ? 0
-          : 1,
+    // A fresh schedule runs under its enabler. A connection asks to re-enable another lineage's.
+    faces: two({ class: "widen-self", lineage: true }, { class: "narrow" }),
+    face: (c) => (c.enabled ? 0 : 1),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
   },
-  "plugins.schedule.answer": {
+  "plugins.schedule.run": {
     family: "plugins",
     scope: "nameable",
-    step: "none",
-    faces: two({ class: "approve" }, { class: "narrow" }),
-    face: (c) => (c.action === "decline" ? 1 : 0),
+    // Running a copy early uses its saved enabler's authority; another lineage's asks (X11).
+    faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
-    answersAsk: {
-      faces: [0],
-      of: (c) => ({ kind: "plugin-approval", id: `${c.pluginId}:${c.runId}` }),
-    },
   },
   "plugins.workflow.start": {
     family: "plugins",
     scope: "nameable",
-    step: "A",
-    stepFor: { connections: "B" },
-    // The workflow run goes on in the plugin engine, as the person's (X11).
+    // Its steps run under the recorded starter's authority (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1240,8 +1223,6 @@ export const commandTable: CommandTable = {
   "plugins.workflow.stop": {
     family: "plugins",
     scope: "nameable",
-    step: "A",
-    stepFor: { connections: "B" },
     faces: one("narrow"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1249,8 +1230,6 @@ export const commandTable: CommandTable = {
   "plugins.webhook.remove": {
     family: "plugins",
     scope: "nameable",
-    step: "A",
-    stepFor: { connections: "B" },
     faces: one("narrow"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1258,7 +1237,6 @@ export const commandTable: CommandTable = {
   "plugins.webhook.removal.confirm": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1266,8 +1244,7 @@ export const commandTable: CommandTable = {
   "plugins.webhook.setup.complete": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
-    // A webhook set up delivers on, in the plugin engine, as the person's (AD4, X11).
+    // A webhook set up delivers on in the plugin engine (AD4, X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1277,7 +1254,6 @@ export const commandTable: CommandTable = {
   "plugin.authorization.prepare": {
     family: "plugins",
     scope: "nameable",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.input.plugin),
@@ -1285,7 +1261,6 @@ export const commandTable: CommandTable = {
   "plugin.authorization.begin": {
     family: "plugins",
     scope: "nameable",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["plugin-sign-in"],
     governs: () => resource("plugin-sign-in"),
@@ -1294,7 +1269,6 @@ export const commandTable: CommandTable = {
   "plugin.authorization.return": {
     family: "plugins",
     scope: "nameable",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["plugin-sign-in"],
     governs: (c) => resource("plugin-sign-in", c.attemptId),
@@ -1304,7 +1278,6 @@ export const commandTable: CommandTable = {
   "plugin.authorization.cancel": {
     family: "plugins",
     scope: "nameable",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["plugin-sign-in"],
     governs: (c) => resource("plugin-sign-in", c.attemptId),
@@ -1312,7 +1285,6 @@ export const commandTable: CommandTable = {
   "plugin.oauthApp.save": {
     family: "plugins",
     scope: "home",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["home"],
     governs: home("oauth-apps"),
@@ -1321,7 +1293,6 @@ export const commandTable: CommandTable = {
   "plugin.oauthApp.remove": {
     family: "plugins",
     scope: "home",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["home"],
     governs: home("oauth-apps"),
@@ -1331,7 +1302,6 @@ export const commandTable: CommandTable = {
   "channel.connection.create": {
     family: "chats",
     scope: "other-connection",
-    step: "none",
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["chat-account"],
     governs: () => resource("chat-account"),
@@ -1340,7 +1310,6 @@ export const commandTable: CommandTable = {
   "channel.connection.credentials.replace": {
     family: "chats",
     scope: "other-connection",
-    step: "none",
     faces: one("secret"),
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.connectionId),
@@ -1349,7 +1318,6 @@ export const commandTable: CommandTable = {
   "channel.connection.computer.create": {
     family: "chats",
     scope: "other-connection",
-    step: "none",
     faces: one("widen-other"),
     governsKinds: ["chat-account"],
     governs: () => resource("chat-account"),
@@ -1357,9 +1325,8 @@ export const commandTable: CommandTable = {
   "channel.connection.status.set": {
     family: "chats",
     scope: "other-connection",
-    step: "A",
     // Paused or revoked narrows; connected lets the chat's senders reach the Home again.
-    faces: two({ class: "narrow", step: "A" }, { class: "widen-other", step: "none" }),
+    faces: two({ class: "narrow" }, { class: "widen-other" }),
     face: (c) => (c.status === "connected" ? 1 : 0),
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.connectionId),
@@ -1367,7 +1334,6 @@ export const commandTable: CommandTable = {
   "channel.chat.create": {
     family: "chats",
     scope: "other-connection",
-    step: "none",
     faces: one("widen-other"),
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
@@ -1377,7 +1343,6 @@ export const commandTable: CommandTable = {
   "channel.me.link": {
     family: "chats",
     scope: "other-connection",
-    step: "none",
     faces: one("identity"),
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
@@ -1387,7 +1352,6 @@ export const commandTable: CommandTable = {
   "browser.session.start": {
     family: "browser",
     scope: "task",
-    step: "B",
     // A browser session goes on after it starts, for the task it was started for (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["browser-profile"],
@@ -1399,7 +1363,6 @@ export const commandTable: CommandTable = {
   "browser.session.close": {
     family: "browser",
     scope: "task",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["browser-session"],
     governs: (c) => resource("browser-session", c.sessionId),
@@ -1407,7 +1370,6 @@ export const commandTable: CommandTable = {
   "browser.session.dismiss": {
     family: "browser",
     scope: "task",
-    step: "none",
     faces: [personView],
     governsKinds: ["browser-session"],
     governs: (c) => resource("browser-session", c.sessionId),
@@ -1416,7 +1378,6 @@ export const commandTable: CommandTable = {
   "browser.profile.create": {
     family: "browser",
     scope: "new",
-    step: "A",
     faces: one("widen-self"),
     governsKinds: ["browser-profile"],
     governs: () => resource("browser-profile"),
@@ -1424,8 +1385,6 @@ export const commandTable: CommandTable = {
   "browser.profile.rename": {
     family: "browser",
     scope: "nameable",
-    step: "A",
-    stepFor: { selected: "B" },
     faces: one("preference"),
     governsKinds: ["browser-profile"],
     governs: (c) => resource("browser-profile", c.profileId),
@@ -1433,7 +1392,6 @@ export const commandTable: CommandTable = {
   "browser.profile.delete": {
     family: "browser",
     scope: "nameable",
-    step: "A",
     faces: one("destroy"),
     governsKinds: ["browser-profile"],
     governs: (c) => resource("browser-profile", c.profileId),
@@ -1441,8 +1399,6 @@ export const commandTable: CommandTable = {
   "browser.history.remove": {
     family: "browser",
     scope: "nameable",
-    step: "A",
-    stepFor: { selected: "B" },
     // Removing for good, as the lead decided: a removed history entry cannot be put back.
     faces: one("destroy"),
     governsKinds: ["browser-profile"],
@@ -1451,7 +1407,6 @@ export const commandTable: CommandTable = {
   "browser.history.clear": {
     family: "browser",
     scope: "nameable",
-    step: "A",
     faces: one("destroy"),
     governsKinds: ["browser-profile"],
     governs: (c) => resource("browser-profile", c.profileId),
@@ -1459,7 +1414,6 @@ export const commandTable: CommandTable = {
   "browser.site.remove": {
     family: "browser",
     scope: "home",
-    step: "A",
     // Removing for good, as the lead decided: a removed site signs the person out and cannot be put back.
     faces: one("destroy"),
     governsKinds: ["home"],
@@ -1468,7 +1422,6 @@ export const commandTable: CommandTable = {
   "browser.source.pair": {
     family: "browser",
     scope: "home",
-    step: "none",
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["chrome"],
     governs: () => resource("chrome"),
@@ -1476,7 +1429,6 @@ export const commandTable: CommandTable = {
   "browser.source.rename": {
     family: "browser",
     scope: "nameable",
-    step: "B",
     faces: one("preference"),
     governsKinds: ["chrome"],
     governs: (c) => resource("chrome", c.sourceId),
@@ -1484,7 +1436,6 @@ export const commandTable: CommandTable = {
   "browser.source.revoke": {
     family: "browser",
     scope: "nameable",
-    step: "B",
     faces: one("narrow"),
     governsKinds: ["chrome"],
     governs: (c) => resource("chrome", c.sourceId),
@@ -1492,7 +1443,6 @@ export const commandTable: CommandTable = {
   "browser.session.sign-in": {
     family: "browser",
     scope: "nameable",
-    step: "none",
     faces: one("approve"),
     governsKinds: ["chrome"],
     governs: (c) => resource("chrome", c.sourceId),
@@ -1500,28 +1450,25 @@ export const commandTable: CommandTable = {
   "browser.sign-in.respond": {
     family: "browser",
     scope: "task",
-    step: "B",
-    faces: two({ class: "approve", step: "none" }, { class: "narrow", step: "B" }),
+    faces: two({ class: "approve" }, { class: "narrow" }),
     face: (c) => (c.decision.decision === "allow" ? 0 : 1),
     governsKinds: ["request"],
     governs: (c) => resource("request", c.requestId),
-    answersAsk: { faces: [0], of: (c) => ({ kind: "request", id: c.requestId }) },
+    answersAsk: { faces: [0, 1], of: (c) => ({ kind: "request", id: c.requestId }) },
   },
   "browser.password-sign-in.respond": {
     family: "browser",
     scope: "task",
-    step: "B",
     // Releasing a saved login or a card to a page lifts a gate; declining ends the ask.
-    faces: two({ class: "approve", step: "none" }, { class: "narrow" }),
+    faces: two({ class: "approve" }, { class: "narrow" }),
     face: (c) => (c.decision.kind === "decline" ? 1 : 0),
     governsKinds: ["request"],
     governs: (c) => resource("request", c.requestId),
-    answersAsk: { faces: [0], of: (c) => ({ kind: "request", id: c.requestId }) },
+    answersAsk: { faces: [0, 1], of: (c) => ({ kind: "request", id: c.requestId }) },
   },
   "browser.pool.restart": {
     family: "browser",
     scope: "home",
-    step: "B",
     faces: one("destroy"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.runnerId),
@@ -1529,7 +1476,6 @@ export const commandTable: CommandTable = {
   "browser.pool.notice.seen": {
     family: "browser",
     scope: "home",
-    step: "none",
     faces: [personView],
     governsKinds: ["home"],
     governs: home("notices"),
@@ -1539,7 +1485,6 @@ export const commandTable: CommandTable = {
   "tab.open": {
     family: "tabs-apps",
     scope: "task",
-    step: "A",
     // Today's tab_open refuses below the read-write ceiling (D0a recording, X12).
     faces: one("widen-self", { readWrite: true }),
     governsKinds: ["browser-profile", "tabs"],
@@ -1551,16 +1496,13 @@ export const commandTable: CommandTable = {
   "tab.close": {
     family: "tabs-apps",
     scope: "task",
-    step: "A",
-    // A connection closes tabs from Auto up, as it opens them (approved C2 line).
-    faces: one("narrow", { readWrite: "connections" }),
+    faces: one("narrow"),
     governsKinds: ["tabs"],
     governs: (c) => ({ ...resource("tabs"), ids: sorted(c.tabIds) }),
   },
   "tab.reopen": {
     family: "tabs-apps",
     scope: "task",
-    step: "B",
     faces: one("widen-self"),
     // The last closed tab: it names no tab, so no selected grant reaches it.
     governsKinds: [],
@@ -1569,7 +1511,6 @@ export const commandTable: CommandTable = {
   "tab.activate": {
     family: "tabs-apps",
     scope: "task",
-    step: "none",
     faces: [personView],
     governsKinds: ["tabs"],
     governs: (c) => ({ ...resource("tabs"), ids: [c.tabId] }),
@@ -1577,7 +1518,6 @@ export const commandTable: CommandTable = {
   "tab.organize": {
     family: "tabs-apps",
     scope: "task",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["tabs"],
     governs: (c) => ({ ...resource("tabs"), ids: sorted(c.tabIds) }),
@@ -1585,7 +1525,6 @@ export const commandTable: CommandTable = {
   "tab.group.update": {
     family: "tabs-apps",
     scope: "task",
-    step: "A",
     faces: one("preference"),
     governsKinds: ["tab-group"],
     governs: (c) => resource("tab-group", c.groupId),
@@ -1593,7 +1532,6 @@ export const commandTable: CommandTable = {
   "tab.group.delete": {
     family: "tabs-apps",
     scope: "task",
-    step: "B",
     faces: one("preference"),
     governsKinds: ["tab-group"],
     governs: (c) => resource("tab-group", c.groupId),
@@ -1601,100 +1539,17 @@ export const commandTable: CommandTable = {
   "tab.group.close": {
     family: "tabs-apps",
     scope: "task",
-    step: "B",
     // It closes the group's tabs, so it answers as closing those tabs does (tab.close).
-    faces: one("narrow", { readWrite: "connections" }),
+    faces: one("narrow"),
     governsKinds: ["tab-group"],
     governs: (c) => resource("tab-group", c.groupId),
-  },
-  "app.rename": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "B",
-    faces: one("preference"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.start": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    // An app server runs on, in no connection's Disconnect set (X11).
-    faces: one("widen-self", { lineage: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.stop": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.delete": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.access.grant": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    // Anyone with the link may open the app: it widens who sees the person's data, and the link
-    // works on after the command, in no connection's Disconnect set (X11). Full access runs now;
-    // below it, and for a connection, the person is asked.
-    faces: one("widen-self", { lineage: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.access.revoke": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.host.deploy": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    // Uploads the app's snapshot (static HTML/bundle or server folder) to Opensteer's standalone
-    // hosted-apps publishing service (X11). Optional `env` carries runtime secrets and is
-    // redacted from transcripts and stored Requests (`secretFields` + `agentMaySet`).
-    faces: one("widen-self", { fullAccess: true, lineage: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-    secretFields: ["env"],
-    agentMaySet: ["env"],
-  },
-  "app.host.cancel": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.host.remove": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
   },
 
   // Automations
   "trigger.create": {
     family: "automations",
     scope: "task",
-    step: "A",
-    // Today's tool requires Full access to create an automation (agent-tools triggers.ts:47).
+    // Its script runs later unattended (`fullAccess`).
     // It takes its anchor task's lineage (`trigger-store.ts:2437`), and runs on there (X11).
     faces: one("widen-self", { fullAccess: true, lineage: true }),
     governsKinds: ["task"],
@@ -1704,13 +1559,9 @@ export const commandTable: CommandTable = {
   "trigger.update": {
     family: "automations",
     scope: "task",
-    step: "A",
-    // Today's tool refuses any change below Full access, a name included (D0a recording). What it
-    // will run (its program or its source) goes on in the automation's lineage (X11).
-    faces: [
-      { class: "widen-self", fullAccess: true },
-      { class: "widen-self", fullAccess: true, lineage: true },
-    ],
+    // A name is the caller's own task work. What it will run (its program or its source) runs
+    // later unattended and goes on in the automation's lineage (X11).
+    faces: [{ class: "widen-self" }, { class: "widen-self", fullAccess: true, lineage: true }],
     face: (c) => (c.input.script !== undefined || c.input.source !== undefined ? 1 : 0),
     governsKinds: ["automation"],
     governs: (c) => resource("automation", c.triggerId),
@@ -1719,7 +1570,6 @@ export const commandTable: CommandTable = {
   "trigger.status.set": {
     family: "automations",
     scope: "task",
-    step: "A",
     // Pausing and archiving (remove) narrow: now below Full access for anyone with authority over
     // the task (T2); resuming widens, starting the automation again in its own lineage (X11).
     faces: [{ class: "narrow" }, { class: "narrow" }, { class: "widen-self", lineage: true }],
@@ -1731,7 +1581,6 @@ export const commandTable: CommandTable = {
   "trigger.run": {
     family: "automations",
     scope: "task",
-    step: "A",
     // The occurrence is recorded as the automation's lineage's (`trigger-store.ts:1879`).
     faces: one("widen-self", { fullAccess: true, lineage: true }),
     governsKinds: ["automation"],
@@ -1741,7 +1590,6 @@ export const commandTable: CommandTable = {
   "trigger.cancel": {
     family: "automations",
     scope: "task",
-    step: "A",
     faces: one("narrow"),
     governsKinds: ["automation"],
     governs: (c) => resource("automation", c.triggerId),
@@ -1750,7 +1598,6 @@ export const commandTable: CommandTable = {
   "trigger.secrets.set": {
     family: "automations",
     scope: "task",
-    step: "A",
     // Removing a secret destroys data the person entered and cannot be undone (`destroy`, like
     // `app.delete`: Full access runs now, below Full access and selected grants ask). Setting or
     // replacing a secret with `set` needs Full access in the automation's own lineage (same
@@ -1802,20 +1649,6 @@ export function commandMayNarrow(command: Command): boolean {
     (face) => face.class === "narrow" || face.class === "destroy",
   );
 }
-
-/** The face's step for one caller: a connection lineage, a selected grant, or neither. */
-export function commandFaceStep(
-  row: CommandRow,
-  face: number,
-  caller: { readonly connection: boolean; readonly selected: boolean },
-): CommandStep {
-  const step = row.faces[face]?.step ?? row.step;
-  if (step !== "A") return step;
-  if (caller.connection && row.stepFor?.connections) return row.stepFor.connections;
-  if (caller.selected && row.stepFor?.selected) return row.stepFor.selected;
-  return step;
-}
-
 /**
  * Where a command's effect can be: only the Home's database, or possibly beyond it. Unknown is
  * the default: a row says `database` only where its handler was read to do one transaction.

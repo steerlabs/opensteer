@@ -25,6 +25,8 @@ import {
   type WorkflowHostControls,
 } from "./workflows.ts";
 export * from "./workflows.ts";
+export * from "./opensteer.ts";
+import type { OpensteerHostControls } from "./opensteer.ts";
 export * from "./failure.ts";
 import {
   DatabaseFieldReserved,
@@ -226,6 +228,8 @@ export interface HostContext {
   readonly files?: readonly SkillFile[];
   /** Private delivery capability. It is never accepted in public request JSON or stored in a build. */
   readonly workflowControls?: WorkflowHostControls;
+  /** Private Home capability for `ctx.opensteer`, already stamped with the invocation's identity. */
+  readonly opensteer?: OpensteerHostControls;
   readonly workflow?: WorkflowExecution;
   readonly replay?: WorkflowReplay;
   readonly elicitation?: ElicitationHandler;

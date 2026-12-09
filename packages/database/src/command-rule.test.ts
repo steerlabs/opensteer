@@ -8,19 +8,29 @@ import {
 } from "@opensteer/core";
 import {
   commandFace,
-  commandFaceStep,
   commandTable,
   type CommandRow,
   type CommandType,
 } from "@opensteer/protocol/command-table";
 import expected from "../../protocol/src/command-table.rows.json" with { type: "json" };
 import {
+  admitCommand,
+  commandHeld,
   commandRule,
+  connectionDirectoryScope,
   executionMayManageExtensions,
+  type AuthoritySubject,
   type CommandAnswer,
   type CommandRuleCaller,
   type ExecutionAuthority,
 } from "./resource-access.js";
+
+it("requires a person lineage or a connection to read the Agents directory", () => {
+  expect(connectionDirectoryScope({ actor: "person", agentConnection: null })).toBe("all");
+  expect(connectionDirectoryScope({ actor: "native", agentConnection: null })).toBe("all");
+  expect(connectionDirectoryScope({ actor: "agent", agentConnection: null })).toBe("none");
+  expect(connectionDirectoryScope(undefined)).toBe("none");
+});
 
 type Column = "a" | "b" | "c" | "d";
 interface ExpectedRow {
@@ -37,12 +47,16 @@ const belowFullAccess = ThreadAccessModeSchema.options.filter(
   (mode): mode is Exclude<ThreadAccessMode, "full-access"> => mode !== "full-access",
 );
 
+const run: AuthoritySubject = { kind: "binding", bindingId: "run:r1" };
+const connected: AuthoritySubject = { kind: "connection", agentConnectionId: "c1" };
+
 /** The four callers of the data file; each covers the resource the command governs, as its own. */
 const callers: Readonly<Record<Column, (mode?: ThreadAccessMode) => CommandRuleCaller>> = {
-  a: () => ({ connection: null, mode: "full-access", reach: true, ownWork: true }),
-  b: (mode = "auto") => ({ connection: null, mode, reach: true, ownWork: true }),
+  a: () => ({ connection: null, mode: "full-access", subject: run, reach: true, ownWork: true }),
+  b: (mode = "auto") => ({ connection: null, mode, subject: run, reach: true, ownWork: true }),
   c: (mode = "full-access") => ({
     connection: { grant: "everything" },
+    subject: connected,
     mode,
     reach: true,
     ownWork: true,
@@ -50,6 +64,7 @@ const callers: Readonly<Record<Column, (mode?: ThreadAccessMode) => CommandRuleC
   }),
   d: (mode = "full-access") => ({
     connection: { grant: "selected" },
+    subject: connected,
     mode,
     reach: true,
     ownWork: true,
@@ -59,6 +74,88 @@ const callers: Readonly<Record<Column, (mode?: ThreadAccessMode) => CommandRuleC
 const row = (type: string) => commandTable[type as CommandType] as CommandRow;
 const answer = (type: string, face: number, caller: CommandRuleCaller) =>
   commandRule(row(type), face, caller).answer;
+
+describe("the interface commands act as the person on the Home", () => {
+  const binding = (bindingId: string): AuthoritySubject => ({ kind: "binding", bindingId });
+  const delegated: AuthoritySubject = {
+    kind: "connection",
+    agentConnectionId: "c1",
+    delegated: true,
+  };
+  type Case = readonly [
+    label: string,
+    connection: CommandRuleCaller["connection"],
+    subject: AuthoritySubject | undefined,
+    mode: ThreadAccessMode,
+    want: CommandAnswer,
+  ];
+  const cases: readonly Case[] = [
+    ["Full-access Run", null, run, "full-access", "now"],
+    ["Auto Run", null, run, "auto", "ask"],
+    ["Supervised Run", null, run, "approval-required", "ask"],
+    [
+      "everything connection in Full access",
+      { grant: "everything" },
+      connected,
+      "full-access",
+      "now",
+    ],
+    ["everything connection in Auto", { grant: "everything" }, connected, "auto", "ask"],
+    [
+      "everything connection, Supervised",
+      { grant: "everything" },
+      connected,
+      "approval-required",
+      "ask",
+    ],
+    [
+      "everything connection's direct session",
+      { grant: "everything" },
+      binding("session:s1"),
+      "full-access",
+      "now",
+    ],
+    ["everything connection's Run", { grant: "everything" }, run, "full-access", "now"],
+    ["everything connection's delegated work", { grant: "everything" }, delegated, "auto", "ask"],
+    ["selected connection", { grant: "selected" }, connected, "full-access", "not_found"],
+    ["selected connection's Run", { grant: "selected" }, run, "full-access", "not_found"],
+    ["selected delegated work", { grant: "selected" }, delegated, "full-access", "not_found"],
+    // A chat holds what its effective grant holds: one anyone may speak in is a selected grant.
+    ["chat on an everything grant", { grant: "everything" }, connected, "full-access", "now"],
+    ["chat anyone may speak in", { grant: "selected" }, connected, "full-access", "not_found"],
+    ["automation", null, binding("trigger:t1"), "full-access", "not_found"],
+    ["watch", null, binding("watch:w1"), "full-access", "not_found"],
+    ["re-admitted standing task", null, binding("thread:t1"), "full-access", "ask"],
+    ["unknown binding", null, binding("other:x"), "full-access", "not_found"],
+    ["binding with no kind", null, binding("run"), "full-access", "not_found"],
+    ["no subject", null, undefined, "full-access", "not_found"],
+  ];
+
+  for (const type of ["ui.publish", "ui.activate"] as const) {
+    it(`${type}: the person is admitted now`, async () => {
+      const command = (
+        type === "ui.publish"
+          ? { type, platform: "web", path: "ui/dist" }
+          : { type, platform: "web", buildId: null }
+      ) as Parameters<typeof admitCommand>[1]["command"];
+      // The person is admitted by the session and reads nothing.
+      const admission = await admitCommand(undefined as never, {
+        ownerUserId: "u1" as never,
+        subject: { kind: "person" },
+        command,
+      });
+      expect(admission.answer).toBe("now");
+    });
+
+    it.each(cases)(`${type}: %s`, (_label, connection, subject, mode, want) => {
+      const caller = { connection, mode, subject, reach: true, ownWork: true };
+      expect(commandRule(row(type), 0, caller).answer).toBe(want);
+      expect(commandRule(row(type), undefined, caller).answer).toBe(want);
+      // What the listing shows is what admission would let through or ask about.
+      expect(commandHeld(row(type), caller)).toBe(want !== "not_found");
+    });
+  }
+});
 
 describe("the command rule, generated from the table", () => {
   it("answers what the data file says for every type, face and caller", () => {
@@ -94,10 +191,7 @@ describe("the command rule, generated from the table", () => {
             const full = face.answers[column];
             const own =
               mode === "auto" ? (face.answers["b:auto"] ?? face.answers.b) : face.answers.b;
-            // A face that holds only connections to the read-write ceiling asks below Auto.
-            const heldToReadWrite =
-              row(expectedRow.type).faces[index]?.readWrite === "connections" && mode !== "auto";
-            const want = full === "now" && (own !== "now" || heldToReadWrite) ? "ask" : full;
+            const want = full === "now" && own !== "now" ? "ask" : full;
             expect(
               answer(expectedRow.type, index, callers[column](mode)),
               `${expectedRow.type} face ${index} (${column} ${mode})`,
@@ -235,9 +329,9 @@ describe("the command rule, generated from the table", () => {
       { type: "thread.execution.update", threadId: "thr_1" },
       { type: "request.respond", requestId: "req_1", response: { kind: "external" } },
       { type: "browser.session.start", input: { threadId: "thr_1" } },
-      { type: "app.start", appId: "app_1" },
+      { type: "plugins.server.start", pluginId: "p" },
       { type: "plugins.install", source: { kind: "mcp" } },
-      { type: "plugins.version.activate", pluginId: "p", versionId: "v" },
+      { type: "plugins.version.activate", pluginId: "p", version: 1 },
       { type: "plugins.workflow.start", pluginId: "p" },
     ]) {
       for (const lineage of [false, undefined])
@@ -303,21 +397,34 @@ describe("the command rule, generated from the table", () => {
     }
   });
 
-  it("lets a connection open or close a tab from Auto up and asks below it (approved C2 line)", () => {
-    for (const type of ["tab.open", "tab.close"]) {
+  it("lets an agent open a tab from Auto up and asks below it, and close one in any mode", () => {
+    // Opening a page reaches the web: the mode's read-write ceiling, for every agent alike.
+    for (const connection of [{ grant: "everything" } as const, null]) {
       const at = (mode: ThreadAccessMode) =>
-        answer(type, 0, {
-          connection: { grant: "everything" },
+        answer("tab.open", 0, {
+          connection,
           mode,
           reach: true,
           ownWork: true,
           ownLineage: true,
         });
-      expect(at("full-access"), type).toBe("now");
-      expect(at("auto"), type).toBe("now");
-      expect(at("auto-accept-edits"), type).toBe("ask");
-      expect(at("approval-required"), type).toBe("ask");
+      expect(at("full-access")).toBe("now");
+      expect(at("auto")).toBe("now");
+      expect(at("auto-accept-edits")).toBe("ask");
+      expect(at("approval-required")).toBe("ask");
     }
+    // Closing only narrows: a connection closes a tab it reaches in any mode, as your own agent.
+    for (const mode of ThreadAccessModeSchema.options)
+      expect(
+        answer("tab.close", 0, {
+          connection: { grant: "everything" },
+          mode,
+          reach: true,
+          ownWork: true,
+          ownLineage: true,
+        }),
+        mode,
+      ).toBe("now");
     // Your own agent closes a tab as today's tab_close lets it, in any mode (D0a recording).
     expect(
       answer("tab.close", 0, {
@@ -342,25 +449,28 @@ describe("the command rule, generated from the table", () => {
     }
   });
 
-  it("lets your own Full agent make a schedule that approves itself, and asks everyone else", () => {
-    // The lead's ruling: a schedule a task makes never asks less than that task, and at Full
-    // access nothing asks; a connection's would run on past its Disconnect.
-    const automatic = commandFace({
+  it("admits schedule enablement in the enabler's lineage and mode", () => {
+    const command = {
       type: "plugins.schedule.configure",
       pluginId: "plugin",
       schedule: "tick",
       enabled: true,
       idempotencyKey: "k",
-    } as never);
-    expect(automatic).toBe(2);
+    } as const;
+    const enable = commandFace(command);
+    expect(enable).toBe(0);
+    expect(commandFace({ ...command, enabled: false })).toBe(1);
     const rule = (caller: CommandRuleCaller) =>
-      commandRule(row("plugins.schedule.configure"), automatic, caller).answer;
+      commandRule(row("plugins.schedule.configure"), enable, caller).answer;
     expect(rule(callers.a())).toBe("now");
+    expect(rule(callers.c())).toBe("now");
+    expect(rule(callers.d())).toBe("now");
     for (const mode of belowFullAccess) expect(rule(callers.b(mode)), mode).toBe("ask");
-    for (const mode of ThreadAccessModeSchema.options) {
+    for (const mode of belowFullAccess) {
       expect(rule(callers.c(mode)), `everything ${mode}`).toBe("ask");
       expect(rule(callers.d(mode)), `selected ${mode}`).toBe("ask");
     }
+    expect(rule({ ...callers.c(), ownLineage: false })).toBe("ask");
   });
 
   it("holds a face only the store can tell to the strictest of its faces", () => {
@@ -368,34 +478,6 @@ describe("the command rule, generated from the table", () => {
     expect(commandRule(row("machine.access.update"), undefined, own).answer).toBe("ask");
     expect(commandRule(row("machine.access.update"), 0, own).answer).toBe("now");
     expect(commandRule(row("connection.update"), undefined, callers.c()).answer).toBe("ask");
-  });
-
-  it("gives `now` in step A exactly where the handler takes an agent today", () => {
-    // The counts the plan's data file prints for the messaging rows (README, "With --messaging").
-    const nowInStepA = (column: Column) =>
-      rows.filter((expectedRow) => {
-        const table = row(expectedRow.type);
-        const caller = callers[column]();
-        return table.faces.some(
-          (_, index) =>
-            commandRule(table, index, caller).answer === "now" &&
-            commandFaceStep(table, index, {
-              connection: caller.connection !== null,
-              selected: caller.connection?.grant === "selected",
-            }) === "A",
-        );
-      }).length;
-    expect({
-      a: nowInStepA("a"),
-      b: nowInStepA("b"),
-      c: nowInStepA("c"),
-      d: nowInStepA("d"),
-      // b's 20 includes task Stop. Creating (D1), changing (D0a), or removing secrets
-      // on (B1, destroy) an automation needs Full access. a and c each count making a browser
-      // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). a and
-      // c each count sharing an app by link and ending its sharing (`app.access.grant`, `.revoke`),
-      // plus cloud hosting (`app.host.deploy`, `.cancel`, `.remove`).
-    }).toEqual({ a: 59, b: 20, c: 54, d: 25 });
   });
 });
 

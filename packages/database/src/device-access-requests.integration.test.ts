@@ -87,7 +87,112 @@ function preparedDevice(): PreparedIntegrationInstallFulfillment {
   };
 }
 
-describeStore("Device and local-server access settlement", (it) => {
+function accessSettlementRace(it: Parameters<Parameters<typeof describeStore>[1]>[0]) {
+  it("settles concurrent device app fulfilments exactly once", async ({ storeFixture }) => {
+    const fixture = await storeFixture.startRunFixture("access-race");
+    const { database } = storeFixture;
+    const platform = new IntegrationPlatformStore(database);
+    const material = preparedDevice().material;
+    const [server] = material.servers;
+    if (!server) throw new Error("Expected a device app");
+    await platform.install({ ...material, actorUserId: fixture.userId, requestId: "race-install" });
+    const connectionId = createIntegrationId("connection");
+    const otherConnectionId = createIntegrationId("connection");
+    for (const candidate of [connectionId, otherConnectionId])
+      await sql`insert into integration_connections
+        (id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,integration_server_id,device_id,computer_access)
+        values(${candidate},${fixture.userId},'computer','apple-calendar','computer','connected','Calendar','[]','apple-calendar',${server.id},${await calendarDevice(database, fixture.runnerId, fixture.userId)},'read-write')`.execute(
+        database,
+      );
+    const opened = await platform.integrationRequests.createIntegrationAccessRequest({
+      originatingRunId: fixture.runId,
+      originatingThreadId: fixture.threadId,
+      requestedBy: fixture.userId,
+      callId: "access-race",
+      access: "read",
+      installationId: material.installation.id,
+      reason: "Read records",
+      requestedConnectionId: connectionId,
+      requestedServerId: server.id,
+    });
+    const other = await platform.integrationRequests.createIntegrationAccessRequest({
+      originatingRunId: fixture.runId,
+      originatingThreadId: fixture.threadId,
+      requestedBy: fixture.userId,
+      callId: "other-access",
+      access: "read",
+      installationId: material.installation.id,
+      reason: "Read another source",
+      requestedConnectionId: otherConnectionId,
+      requestedServerId: server.id,
+    });
+    await expect(
+      platform.integrationRequests.resolveIntegrationAccessRequest({
+        requestId: opened.request.id,
+        expectedRevision: (await platform.requests.revision(opened.request.id))!,
+        resolvedBy: fixture.userId,
+        response: {
+          kind: "external",
+          value: {
+            decision: "fulfilled",
+            connectionId: otherConnectionId,
+            access: "read-write",
+            alias: "Wrong computer",
+            isDefault: false,
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Integration access requires the requested account",
+    });
+    const resolve = async () =>
+      platform.integrationRequests.resolveIntegrationAccessRequest({
+        requestId: opened.request.id,
+        expectedRevision: (await platform.requests.revision(opened.request.id))!,
+        resolvedBy: fixture.userId,
+        response: {
+          kind: "external",
+          value: {
+            decision: "fulfilled",
+            connectionId,
+            access: "read-write",
+            alias: "Records",
+            isDefault: false,
+          },
+        },
+      });
+    const results = await Promise.allSettled([resolve(), resolve()]);
+    expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected).toMatchObject({ reason: { code: "conflict" } });
+    expect(await platform.requests.get(opened.request.id)).toMatchObject({ status: "fulfilled" });
+    expect(await platform.requests.get(other.request.id)).toMatchObject({ status: "pending" });
+    await storeFixture.database
+      .updateTable("integrationConnections")
+      .set({ status: "paused" })
+      .where("id", "=", otherConnectionId!)
+      .execute();
+    await platform.integrationRequests.resolveIntegrationAccessRequest({
+      requestId: other.request.id,
+      expectedRevision: (await platform.requests.revision(other.request.id))!,
+      resolvedBy: fixture.userId,
+      response: { kind: "external", value: { decision: "declined" } },
+    });
+    expect(await platform.requests.get(other.request.id)).toMatchObject({ status: "declined" });
+
+    expect(await platform.listGrants({ ownerUserId: fixture.userId })).toHaveLength(1);
+    expect(
+      await database
+        .selectFrom("requestContinuations")
+        .selectAll()
+        .where("requestId", "=", opened.request.id)
+        .execute(),
+    ).toHaveLength(1);
+  });
+}
+
+describeStore("Device app access settlement", (it) => {
   it("refuses prepared device material whose digest differs from the reviewed manifest", async ({
     storeFixture,
   }) => {
@@ -202,142 +307,7 @@ describeStore("Device and local-server access settlement", (it) => {
     expect(await platform.listGrants({ ownerUserId: fixture.userId })).toEqual([]);
   });
 
-  for (const local of [false, true]) {
-    it(`settles concurrent ${local ? "local-server" : "device app"} fulfilments exactly once`, async ({
-      storeFixture,
-    }) => {
-      const fixture = await storeFixture.startRunFixture(`access-race-${local}`);
-      const { database } = storeFixture;
-      const platform = new IntegrationPlatformStore(database);
-      const deviceMaterial = preparedDevice().material;
-      const server = local
-        ? {
-            ...deviceMaterial.servers[0]!,
-            connectionRequirement: { kind: "none" as const },
-            transport: {
-              type: "runner" as const,
-              runnerId: null,
-              launch: { type: "stdio" as const, command: "node", args: [], env: {}, cwd: "/tmp" },
-            },
-          }
-        : deviceMaterial.servers[0]!;
-      const otherServer = { ...server, id: createIntegrationId("server"), name: "other" };
-      const material = {
-        ...deviceMaterial,
-        installation: local
-          ? { ...deviceMaterial.installation, manifest: {}, provenance: {} }
-          : deviceMaterial.installation,
-        servers: local ? [server, otherServer] : [server],
-      };
-      await platform.install({
-        ...material,
-        actorUserId: fixture.userId,
-        requestId: "race-install",
-      });
-      const connectionId = local ? null : createIntegrationId("connection");
-      const otherConnectionId = local ? null : createIntegrationId("connection");
-      for (const candidate of [connectionId, otherConnectionId])
-        if (candidate)
-          await sql`insert into integration_connections
-        (id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,integration_server_id,device_id,computer_access)
-        values(${candidate},${fixture.userId},'computer','apple-calendar','computer','connected','Calendar','[]','apple-calendar',${server.id},${await calendarDevice(database, fixture.runnerId, fixture.userId)},'read-write')`.execute(
-            database,
-          );
-      const opened = await platform.integrationRequests.createIntegrationAccessRequest({
-        originatingRunId: fixture.runId,
-        originatingThreadId: fixture.threadId,
-        requestedBy: fixture.userId,
-        callId: "access-race",
-        access: "read",
-        installationId: material.installation.id,
-        reason: "Read records",
-        requestedConnectionId: connectionId,
-        requestedServerId: server.id,
-      });
-      const other = await platform.integrationRequests.createIntegrationAccessRequest({
-        originatingRunId: fixture.runId,
-        originatingThreadId: fixture.threadId,
-        requestedBy: fixture.userId,
-        callId: "other-access",
-        access: "read",
-        installationId: material.installation.id,
-        reason: "Read another source",
-        requestedConnectionId: otherConnectionId,
-        requestedServerId: local ? otherServer.id : server.id,
-      });
-      if (!local)
-        await expect(
-          platform.integrationRequests.resolveIntegrationAccessRequest({
-            requestId: opened.request.id,
-            expectedRevision: (await platform.requests.revision(opened.request.id))!,
-            resolvedBy: fixture.userId,
-            response: {
-              kind: "external",
-              value: {
-                decision: "fulfilled",
-                connectionId: otherConnectionId,
-                access: "read-write",
-                alias: "Wrong computer",
-                isDefault: false,
-              },
-            },
-          }),
-        ).rejects.toMatchObject({
-          code: "forbidden",
-          message: "Integration access requires the requested account",
-        });
-      const resolve = async () =>
-        platform.integrationRequests.resolveIntegrationAccessRequest({
-          requestId: opened.request.id,
-          expectedRevision: (await platform.requests.revision(opened.request.id))!,
-          resolvedBy: fixture.userId,
-          response: {
-            kind: "external",
-            value: {
-              decision: "fulfilled",
-              connectionId,
-              access: "read-write",
-              alias: "Records",
-              isDefault: false,
-            },
-          },
-        });
-      const results = await Promise.allSettled([resolve(), resolve()]);
-      expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
-      const rejected = results.find((result) => result.status === "rejected");
-      expect(rejected).toMatchObject({ reason: { code: "conflict" } });
-      expect(await platform.requests.get(opened.request.id)).toMatchObject({ status: "fulfilled" });
-      expect(await platform.requests.get(other.request.id)).toMatchObject({ status: "pending" });
-      if (local)
-        await storeFixture.database
-          .updateTable("integrationServers")
-          .set({ status: "disabled" })
-          .where("id", "=", otherServer.id)
-          .execute();
-      else
-        await storeFixture.database
-          .updateTable("integrationConnections")
-          .set({ status: "paused" })
-          .where("id", "=", otherConnectionId!)
-          .execute();
-      await platform.integrationRequests.resolveIntegrationAccessRequest({
-        requestId: other.request.id,
-        expectedRevision: (await platform.requests.revision(other.request.id))!,
-        resolvedBy: fixture.userId,
-        response: { kind: "external", value: { decision: "declined" } },
-      });
-      expect(await platform.requests.get(other.request.id)).toMatchObject({ status: "declined" });
-
-      expect(await platform.listGrants({ ownerUserId: fixture.userId })).toHaveLength(1);
-      expect(
-        await database
-          .selectFrom("requestContinuations")
-          .selectAll()
-          .where("requestId", "=", opened.request.id)
-          .execute(),
-      ).toHaveLength(1);
-    });
-  }
+  accessSettlementRace(it);
 
   it("switches a device app's default grant without leaving two defaults", async ({
     storeFixture,

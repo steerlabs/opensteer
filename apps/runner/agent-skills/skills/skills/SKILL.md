@@ -16,7 +16,7 @@ The Runner discovers skills at Run start, so a skill written during this Run is 
 
 Credentials and capability tokens stay out of these files; app and website passwords stay in the secure sign-in UI. The one exception is a phone's screen-lock PIN the person explicitly asks you to remember; see [durable context](references/durable-context.md).
 
-Files grant no access and keep no process alive: resources need access Requests, and recurring work needs `opensteer:automations`. Service tools become a sandboxed plugin (`opensteer:plugins`); a local MCP server, such as one for a device, is registered with `local_server_add` (`opensteer:devices`). Repeated, well-understood work can go to a delegated task with a message naming its skill.
+Files grant no access and keep no process alive: resources need access Requests, and recurring work needs `opensteer:automations`. Service tools, pages and local servers become plugins published with `opensteer_plugin_publish` (`opensteer:plugins`; a device's server: `opensteer:devices`). Repeated, well-understood work can go to a delegated task with a message naming its skill.
 
 - Read [durable context](references/durable-context.md) when choosing where a correction, fact or task state belongs.
 - Read [skills](references/skills.md) when authoring procedures.

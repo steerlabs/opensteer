@@ -2,8 +2,18 @@ import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
+import { OpensteerError, presenceRequiredReason, UserIdSchema, type UserId } from "@opensteer/core";
+import {
+  admitPluginPublisher,
+  PluginStore,
+  type DatabaseSchema,
+  type PluginBindingWidening,
+} from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option, Schema } from "effect";
+import type { Transaction } from "kysely";
 import type { SqlClient } from "effect/sql";
+import type { SandboxPublication } from "./engine-protocol.js";
 import {
   AccountId,
   AccountConnectionTargetChanged,
@@ -13,6 +23,8 @@ import {
   OwnerId,
   StorageError,
   StorageHost,
+  VersionBuildFailed,
+  appSlug,
   linkedRequirements,
   resolveLinkedAccounts,
   type AccountRequirement,
@@ -31,6 +43,7 @@ import {
   type EngineAccountMetadata,
 } from "./engine-protocol.js";
 import { pluginNamespace } from "./provider-names.js";
+import { engineHomeTransaction } from "./engine-home-transaction.js";
 
 const table = ["opensteer_account_links"];
 type CreationKind =
@@ -46,6 +59,19 @@ export const InstallAuthor = Context.Reference<"catalog" | "agent" | undefined>(
   "opensteer/PluginInstallAuthor",
   { defaultValue: () => undefined },
 );
+export const PublishSandbox = Context.Reference<SandboxPublication | undefined>(
+  "opensteer/SandboxPublication",
+  { defaultValue: () => undefined },
+);
+/** An activation the Host asked for, with the version it expects to replace. */
+export const ActivateSandbox = Context.Reference<{ readonly expectedVersion: number } | undefined>(
+  "opensteer/SandboxActivation",
+  { defaultValue: () => undefined },
+);
+/** Whether the source being deployed has its own page (`ui/index.html`). */
+export const SandboxPage = Context.Reference<boolean>("opensteer/SandboxPage", {
+  defaultValue: () => false,
+});
 const RemovingAccount = Context.Reference<string[] | undefined>("opensteer/RemovingAccount", {
   defaultValue: () => undefined,
 });
@@ -66,6 +92,47 @@ const canonical = (value: unknown): string =>
       : field,
   );
 
+/** The registry's namespace for an engine app's slug. */
+const engineNamespace = (slug: string) =>
+  /^(local|plugin)-/u.test(slug)
+    ? `plugin-${slug.slice(0, 45)}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}`
+    : slug;
+
+/**
+ * The name a new app is made under. The engine keeps one app per name and per address
+ * (`tools.<address>`, derived from the name), so a name whose address one of the owner's apps
+ * already has takes the next free one (`notes-2`, `notes-3`, …). A publish that names no plugin
+ * therefore always makes a new plugin, and nobody learns from a refusal that another exists. The
+ * name keeps its own words when its numbered address still holds the number.
+ */
+export function freeAppName(name: string, taken: ReadonlySet<string>): string {
+  const base = appSlug(name);
+  if (!taken.has(base)) return name;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`;
+    const address = `${base.slice(0, 63 - suffix.length).replace(/-+$/u, "")}${suffix}`;
+    if (taken.has(address)) continue;
+    const numbered = `${name} ${n}`;
+    return appSlug(numbered) === address ? numbered : address;
+  }
+}
+
+/**
+ * Writes an engine app's name into the plugin row the Host reserved for it. The engine never
+ * makes that row: an app with no reserved plugin is refused, so every plugin counts once.
+ */
+async function writeEngineIdentity(tx: Transaction<DatabaseSchema>, userId: UserId, app: App) {
+  const updated = await tx
+    .updateTable("plugins")
+    .set({ name: app.name, namespace: engineNamespace(app.slug), updatedAt: new Date() })
+    .where("id", "=", app.id)
+    .where("ownerId", "=", userId)
+    .where("deleting", "=", false)
+    .executeTakeFirst();
+  if (updated.numUpdatedRows !== 1n)
+    throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+}
+
 export function engineAccounts(options: {
   sql: SqlClient.SqlClient;
   engine: Effect.Effect<PluginEngine>;
@@ -73,8 +140,19 @@ export function engineAccounts(options: {
   blobs: BlobStorage;
   authorizeBackground(plugin: string): Effect.Effect<void, Error>;
   purgeAccountData?(plugins: { id: string; namespace: string }[]): Effect.Effect<void, Error>;
+  /** Says a failure whose cause `StorageError` cannot carry out of the engine. */
+  diagnose?(phase: string, detail: string): void;
 }) {
   const { sql, engine, owner, blobs } = options;
+  // The Home's commit failed for a reason its stores did not name: `StorageError` says nothing
+  // about a driver, so the cause stays on the error here and is said once to the Host's log.
+  const homeCommitFailed = (cause: unknown) => {
+    options.diagnose?.(
+      "home-commit-failed",
+      (cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)).slice(0, 4_000),
+    );
+    return Object.assign(new StorageError(), { cause });
+  };
   const disconnecting = new Map<AccountId, number>();
   const purge = (account: AccountId, onlyApp?: AppId) =>
     Effect.gen(function* () {
@@ -112,6 +190,25 @@ export function engineAccounts(options: {
         result: unknown;
       }>`select result from opensteer_resource_creations where owner = ${owner} and key = ${key} and kind = ${kind}`,
     ).pipe(Effect.map((rows) => rows[0]));
+  const hostRegistryWrite = (
+    write: (tx: Transaction<DatabaseSchema>, userId: UserId) => Promise<unknown>,
+  ) =>
+    Effect.gen(function* () {
+      const [person] = yield* storage(sql<{ owner_id: string }>`
+      select owner_id from public.personal_settings where singleton_key = 'personal'`);
+      if (!person) return;
+      yield* engineHomeTransaction(sql, (database) =>
+        commitPersonalMutation(
+          database,
+          (tx) => write(tx, UserIdSchema.parse(person.owner_id)),
+          undefined,
+          "non-retrying",
+        ),
+      ).pipe(storage);
+    });
+  const writeIdentity = (app: App) =>
+    hostRegistryWrite((tx, userId) => writeEngineIdentity(tx, userId, app));
+
   const rememberCreation = (kind: CreationKind, result: unknown) =>
     Effect.gen(function* () {
       const creation = yield* Creation;
@@ -641,12 +738,32 @@ export function engineAccounts(options: {
         new Set(accounts.filter((account) => account.owner === owner).map((account) => account.id)),
       ),
     connectionCompleting: () => Effect.void,
-    appCreated: (app) => (app.owner === owner ? Effect.void : Effect.fail(new StorageError())),
-    // The saved origin, not a later request's input, labels a recovered install. The plugin's
-    // author becomes the active version's: an install's is who wrote its source, and an activated
-    // version keeps the author it was installed with.
+    appCreated: (app) =>
+      app.owner !== owner
+        ? Effect.fail(new StorageError())
+        : app.activeVersion === null
+          ? writeIdentity(app)
+          : Effect.void,
+    appRenamed: writeIdentity,
+    validateDeployment: (tools, owner, name) =>
+      Effect.gen(function* () {
+        const publication = yield* PublishSandbox;
+        if (!publication?.serverTools?.length) return;
+        const names = new Set(publication.serverTools);
+        const overlap = (yield* tools).find((tool) => names.has(tool));
+        if (overlap !== undefined) {
+          const message = `Sandbox and server both declare the tool ${JSON.stringify(overlap)}.`;
+          yield* Effect.fail(
+            new VersionBuildFailed({ owner, name, stage: "declaration", reason: message, message }),
+          );
+        }
+      }),
+    // The Home's commit of the version, in the engine's own transaction: a version the registry
+    // already holds is an activation, and any other is the publish the Host reserved and
+    // prepared. Whoever installs it is its author, recorded with the version.
     appDeployed: (app, version) =>
       Effect.gen(function* () {
+        const publication = yield* PublishSandbox;
         const creation = yield* Creation;
         yield* rememberCreation("plugin", {
           status: "installed",
@@ -654,22 +771,100 @@ export function engineAccounts(options: {
           version,
           origin: creation?.origin,
         });
+        const [personal] = yield* storage(sql<{ owner_id: string }>`
+          select owner_id from public.personal_settings where singleton_key = 'personal'`);
+        // An engine with no Home beside it keeps only its own catalogue.
+        if (!personal) return publication ? yield* Effect.fail(new StorageError()) : undefined;
+        const userId = UserIdSchema.parse(personal.owner_id);
         const author = yield* InstallAuthor;
-        yield* storage(sql`insert into public.plugin_agent_settings
-            (owner_user_id, plugin_id, access, author, version_authors)
-          select personal.owner_id, ${app.id}, 'all', chosen.author,
-            jsonb_build_object(${version.id}::text, chosen.author)
-          from public.personal_settings personal
-          cross join lateral (select coalesce(${author ?? null}::text, (
-            select settings.version_authors ->> ${version.id}::text
-            from public.plugin_agent_settings settings
-            where settings.owner_user_id = personal.owner_id and settings.plugin_id = ${app.id}
-          ), 'agent') as author) chosen
-          where personal.singleton_key = 'personal'
-          on conflict (owner_user_id, plugin_id) do update set author = excluded.author,
-            version_authors = plugin_agent_settings.version_authors || excluded.version_authors`);
+        const activation = yield* ActivateSandbox;
+        const sandboxPage = yield* SandboxPage;
+        yield* engineHomeTransaction(sql, (database) =>
+          commitPersonalMutation(
+            database,
+            async (tx) => {
+              const plugins = new PluginStore(tx);
+              const recorded = await plugins.versionForDeployment(tx, app.id, version.id);
+              if (recorded !== null) {
+                if (!activation) throw new StorageError();
+                await plugins.activateVersion(tx, {
+                  ownerId: userId,
+                  pluginId: app.id,
+                  version: recorded,
+                  expectedVersion: activation.expectedVersion,
+                  binding: {
+                    originConnectionId: null,
+                    subject: { kind: "person" },
+                    widening: "none",
+                  },
+                });
+                return;
+              }
+              const { commit, publisher } = publication ?? {};
+              if (!commit || !publisher || commit.ownerId !== userId || commit.pluginId !== app.id)
+                throw new StorageError();
+              const widening: PluginBindingWidening =
+                commit.binding?.widening === "presence-confirmed" ||
+                commit.binding?.widening === "parent-delegation"
+                  ? commit.binding.widening
+                  : "none";
+              await plugins.commitVersion(tx, {
+                ...commit,
+                binding: commit.binding
+                  ? { ...commit.binding, widening }
+                  : { originConnectionId: null, subject: { kind: "person" }, widening: "none" },
+                // What the publisher held may have narrowed while the sandbox built.
+                admit: async (inner) => void (await admitPluginPublisher(inner, userId, publisher)),
+                name: app.name,
+                namespace: engineNamespace(app.slug),
+                ...(author ? { author } : {}),
+                sandbox: {
+                  deploymentId: version.id,
+                  buildId: version.build,
+                  sourceCommit: version.sourceCommit,
+                  sourceRef: `deployments/${version.id}/source.json`,
+                  hasPage: sandboxPage,
+                },
+                pageSource:
+                  commit.pageSource !== undefined
+                    ? commit.pageSource
+                    : sandboxPage
+                      ? "sandbox"
+                      : null,
+              });
+            },
+            undefined,
+            "non-retrying",
+          ),
+        ).pipe(
+          Effect.catch((error) =>
+            error instanceof OpensteerError && error.code === "not_found"
+              ? Effect.die(
+                  new PluginServiceError(
+                    "forbidden",
+                    "That item is unavailable.",
+                    "PluginBindingUnavailable",
+                  ),
+                )
+              : error instanceof OpensteerError && error.reason === "authority-changed"
+                ? Effect.die(
+                    new PluginServiceError("forbidden", error.message, "PluginAuthorityChanged"),
+                  )
+                : error instanceof OpensteerError && error.reason === presenceRequiredReason
+                  ? Effect.die(
+                      new PluginServiceError("forbidden", error.message, "PluginPresenceRequired"),
+                    )
+                  : Effect.fail(homeCommitFailed(error)),
+          ),
+        );
       }),
-    appRemoving: () => Effect.void,
+    // The plugin is hidden in the transaction that removes its sandbox, so an engine refusal
+    // leaves it as it was. The publisher then stops its server and deletes the row.
+    appRemoving: (app) =>
+      hostRegistryWrite(async (tx, userId) => {
+        if (await new PluginStore(tx).owner(app))
+          await new PluginStore(tx).markDeleting(userId, app);
+      }),
     appAccountConnected: (input) =>
       Effect.gen(function* () {
         const claim =

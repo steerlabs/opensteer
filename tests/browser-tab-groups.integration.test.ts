@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 const integration = describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
 integration("mixed workspace layout", () => {
-  it("keeps the same page/window/phone/app group and a held-tab closure on a second client reconnect", async () => {
+  it("keeps the same page/window/phone/plugin group and a held-tab closure on a second client reconnect", async () => {
     const f = await tabDatabaseFixture();
     const taskId = createId("thread"),
       windowId = WindowIdSchema.parse(`win_${randomUUID()}`);
@@ -27,19 +27,46 @@ integration("mixed workspace layout", () => {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    await f.database
-      .insertInto("apps")
-      .values({
-        id: app.appId,
-        ownerId: f.ownerId,
-        computerId: f.runnerId,
-        name: app.name,
-        threadId: null,
-        runId: null,
-        creationKey: null,
-        latestVersion: 1,
-      })
-      .execute();
+    await f.database.transaction().execute(async (tx) => {
+      await tx
+        .insertInto("plugins")
+        .values({
+          id: app.appId,
+          ownerId: f.ownerId,
+          source: { kind: "app", computerId: f.runnerId },
+          namespace: null,
+          description: null,
+          activeVersion: app.version,
+          activeVersionBase: null,
+          originConnectionId: null,
+          name: app.name,
+          createdAt: new Date(app.createdAt),
+          updatedAt: new Date(app.updatedAt),
+          threadId: null,
+          runId: null,
+          creationKey: null,
+          latestVersion: app.version,
+        })
+        .execute();
+      await tx
+        .insertInto("pluginVersions")
+        .values({
+          pluginId: app.appId,
+          version: app.version,
+          pages: { sha256: "0".repeat(64), sizeBytes: 10 },
+          pageSource: "pages",
+          server: null,
+          sandbox: null,
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
+          createdByRun: null,
+          publishCallerKey: null,
+          publishKey: null,
+          createdAt: new Date(app.createdAt),
+        })
+        .execute();
+    });
     let agentHoldingPhone = true;
     let acquired: NativeTargetAcquiredHandler | undefined;
     const native: NativeTabTargetsPort = {
@@ -67,7 +94,7 @@ integration("mixed workspace layout", () => {
       store: f.tabs,
       devices: f.store,
       nativeTargets: native,
-      apps: { get: async () => app },
+      plugins: { page: async () => ({ name: app.name, state: "open" as const }) },
       computer: async () => ({ name: "Computer", connected: true, removed: false }),
       canRead: async (actor, row) =>
         row.ownerId ===
@@ -131,7 +158,7 @@ integration("mixed workspace layout", () => {
           "window",
         ),
         tabs.open(actor, { kind: "phone", computerId: f.runnerId }, "phone"),
-        tabs.open(actor, { kind: "app", appId: app.appId }, "app"),
+        tabs.open(actor, { kind: "plugin", pluginId: app.appId }, "app"),
       ]);
       const ids = opened.map((result) => result.tab.tabId);
       const grouped = await tabs.organize(

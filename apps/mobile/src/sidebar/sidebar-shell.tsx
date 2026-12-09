@@ -409,6 +409,15 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             ...(requestId === undefined ? {} : { requestId }),
           },
         }),
+      onOpenLayoutPage: (targetDeploymentId, pluginId, path, title) =>
+        present(
+          StackActions.push("LayoutPage", {
+            deploymentId: targetDeploymentId,
+            pluginId,
+            path,
+            title,
+          }),
+        ),
       onSearch: () => show("TaskSearch"),
       onSettings: () => present(StackActions.push("Settings")),
       onTabs: () => show("Tabs"),

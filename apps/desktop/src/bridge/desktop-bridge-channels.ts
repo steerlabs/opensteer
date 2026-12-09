@@ -33,8 +33,7 @@ export const desktopBridgeChannels = {
   setUpdateChannel: "opensteer.desktop.updates.set-channel",
   getUpdate: "opensteer.desktop.updates.get",
   updateChanged: "opensteer.desktop.updates.changed",
-  downloadUpdate: "opensteer.desktop.updates.download",
-  restartToUpdate: "opensteer.desktop.updates.restart",
+  runUpdate: "opensteer.desktop.updates.run",
   getTelemetry: "opensteer.desktop.telemetry.get",
   setTelemetryEnabled: "opensteer.desktop.telemetry.set-enabled",
   acknowledgeTelemetryNotice: "opensteer.desktop.telemetry.acknowledge-notice",
@@ -179,4 +178,5 @@ export const desktopBridgeChannels = {
   setUpDevice: "opensteer.desktop.device.set-up",
   unlinkPersonal: "opensteer.desktop.access.unlink-personal",
   usbDeviceChoice: "opensteer.desktop.usb.device-choice",
+  openStandardUi: "opensteer.desktop.ui.open-standard",
 } as const;

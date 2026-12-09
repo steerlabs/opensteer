@@ -42,28 +42,8 @@ import {
   TabGetInputSchema,
   TabBootstrapSchema,
 } from "./tabs.js";
-import {
-  AppViewSchema,
-  AppCommandSchema,
-  AppCommandResultSchema,
-  AppHostedLogsResultSchema,
-  AppsListInputSchema,
-  AppsListResultSchema,
-  AppsVersionsInputSchema,
-  AppsVersionsResultSchema,
-  AppApiGrantInputSchema,
-  AppApiRevokeInputSchema,
-  AppRollbackInputSchema,
-  UiSurfacesListResultSchema,
-  UiSurfaceBindInputSchema,
-  UiSurfaceResetInputSchema,
-} from "./apps.js";
-import {
-  MessageOriginSchema,
-  TabViewSchema,
-  ThreadFolderSchema,
-  UiThemeIdSchema,
-} from "@opensteer/core";
+import {} from "./apps.js";
+import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
   TranscriptFileOpenInputSchema,
   TranscriptFileOpenSchema,
@@ -193,11 +173,8 @@ import {
   IntegrationDashboardViewSchema,
   IntegrationGrantIdSchema,
   IntegrationGrantViewSchema,
-  IntegrationInstallationIdSchema,
   IntegrationPlatformDashboardViewSchema,
-  IntegrationServerIdSchema,
   LocalMcpSecretNameSchema,
-  LocalMcpSecretViewSchema,
   LocalMcpSecretValuesSchema,
   localMcpMaxSecrets,
   RequestComputerAppSetupSchema,
@@ -220,8 +197,8 @@ import {
 } from "@opensteer/triggers/models";
 import { AutomationSecretMapSchema, AutomationSecretNameSchema } from "@opensteer/triggers/script";
 import { z } from "zod";
+import { UiBuildIdSchema, UiBuildSchema, UiPlatformSchema, UiStateSchema } from "./ui-builds.js";
 import { ReferenceResolveInputSchema, ReferenceResolveResultSchema } from "./references.js";
-import { AppIdSchema } from "@opensteer/core";
 import { AgentPhoneHostTargetViewSchema } from "./android-phone.js";
 import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
 import { AttachmentContentSchema, AttachmentReferenceInputSchema } from "./attachments.js";
@@ -704,6 +681,32 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     policy: IdleCompactionPolicySchema,
   }),
+  z.strictObject({
+    type: z.literal("ui.publish"),
+    idempotencyKey: idempotencyKeySchema,
+    platform: UiPlatformSchema,
+    path: z
+      .string()
+      .min(1)
+      .max(4_096)
+      .describe(
+        "Web: build folder; mobile: a folder holding layout.json and its screens. Relative to Agent home",
+      ),
+    activate: z.boolean().optional().describe("Activate the published build (defaults to true)"),
+  }),
+  z.strictObject({
+    type: z.literal("ui.activate"),
+    idempotencyKey: idempotencyKeySchema,
+    platform: UiPlatformSchema,
+    buildId: UiBuildIdSchema.nullable().describe("Use null for the standard interface"),
+  }),
+  // Starts a task that rebuilds the active web interface on this Home's source and publishes it.
+  // A phone layout depends on no source, so it has no update.
+  z.strictObject({
+    type: z.literal("ui.update"),
+    idempotencyKey: idempotencyKeySchema,
+    platform: z.literal("web"),
+  }),
   // How many untouched days move the reader's tasks to Done. Needs `quiet-tasks-v1`.
   z.strictObject({
     type: z.literal("viewer.quietTasks.update"),
@@ -1123,18 +1126,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("integration.computer.setup.respond"),
   }),
   z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    /** New values for some of an approved server's secrets; the rest keep theirs. */
-    secrets: LocalMcpSecretValuesSchema,
-    serverId: IntegrationServerIdSchema,
-    type: z.literal("integration.server.secrets.set"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    type: z.literal("plugin.remove"),
-    pluginId: z.string(),
-  }),
-  z.strictObject({
     grantId: IntegrationGrantIdSchema,
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("integration.grant.revoke"),
@@ -1391,7 +1382,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
 const commandInputSchema = z.union([
   DeviceMachineAccessUpdateCommandSchema,
   ...TabCommandSchema.options,
-  ...AppCommandSchema.options,
   SettingsPluginEnableCommandSchema,
   ...PluginCommandSchema.options,
   ...otherCommandInputSchema.options,
@@ -1401,7 +1391,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   IphoneScreenAttachResultSchema,
   IphoneScreenDetachResultSchema,
   ...TabCommandResultSchema.options,
-  ...AppCommandResultSchema.options,
   SettingsPluginEnableResultSchema,
   ...PluginCommandResultSchema.options,
   ComputerViewCloseResultSchema,
@@ -1488,6 +1477,13 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     policy: IdleCompactionPolicyViewSchema,
     type: z.literal("settings.idleCompaction.set"),
   }),
+  z.object({ type: z.literal("ui.publish"), build: UiBuildSchema }),
+  z.object({
+    type: z.literal("ui.activate"),
+    platform: UiPlatformSchema,
+    active: UiBuildSchema.nullable(),
+  }),
+  z.object({ type: z.literal("ui.update"), platform: z.literal("web"), taskId: ThreadIdSchema }),
   z.object({ quietTaskDays: QuietTaskDaysSchema, type: z.literal("viewer.quietTasks.update") }),
   // `applied` is false when the Account already had a newer name, which `profile` then shows.
   z.object({
@@ -1629,12 +1625,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("integration.computer.setup.respond"),
   }),
-  z.object({ type: z.literal("integration.server.secrets.set") }),
   z.object({ type: z.literal("integration.computer.policy.set"), appApproval: z.literal("ask") }),
   z.object({ type: z.literal("integration.computer.app.block") }),
   // Plugin account sign-in.
   ...pluginOAuthOutputs,
-  z.object({ type: z.literal("plugin.remove") }),
   z.object({ type: z.literal("integration.grant.revoke") }),
   z.object({ grant: IntegrationGrantViewSchema, type: z.literal("integration.grant.create") }),
   /**
@@ -1790,15 +1784,6 @@ const hostApiGroup2 = defineRpc({
    * Deployment with remote access off refuses with reason
    * `personal-remote-access-off`.
    */
-  "apps.view": declaration(
-    "POST",
-    z.strictObject({ appId: AppIdSchema, theme: z.enum(["light", "dark"]) }),
-    z.object({
-      app: AppViewSchema,
-      path: z.string().regex(/^\/v1\/apps\/app_[0-9a-f-]{36}\/(light|dark)\/[A-Za-z0-9_-]{43}\/$/u),
-      entryUrl: z.url().max(512).optional(),
-    }),
-  ),
   "agentPhone.target.get": declaration("GET", emptyInputSchema, AgentPhoneHostTargetViewSchema),
   "attachment.get": declaration("GET", AttachmentReferenceInputSchema, AttachmentSchema),
   "attachment.upload": {
@@ -1959,20 +1944,35 @@ const hostApiGroup3 = defineRpc({
     pluginReads["plugins.installed.page"].input,
     pluginReads["plugins.installed.page"].output,
   ),
-  "plugins.local.get": declaration(
-    "GET",
-    pluginReads["plugins.local.get"].input,
-    pluginReads["plugins.local.get"].output,
-  ),
   "plugins.page.view": declaration(
     "GET",
     pluginReads["plugins.page.view"].input,
     pluginReads["plugins.page.view"].output,
   ),
+  "plugins.call": declaration(
+    "POST",
+    pluginReads["plugins.call"].input,
+    pluginReads["plugins.call"].output,
+  ),
   "plugins.get": declaration(
     "GET",
     pluginReads["plugins.get"].input,
     pluginReads["plugins.get"].output,
+  ),
+  "devices.data-tools.get": declaration(
+    "GET",
+    pluginReads["devices.data-tools.get"].input,
+    pluginReads["devices.data-tools.get"].output,
+  ),
+  "plugins.hosted.logs": declaration(
+    "GET",
+    pluginReads["plugins.hosted.logs"].input,
+    pluginReads["plugins.hosted.logs"].output,
+  ),
+  "plugins.server.secrets.list": declaration(
+    "GET",
+    pluginReads["plugins.server.secrets.list"].input,
+    pluginReads["plugins.server.secrets.list"].output,
   ),
   "plugins.tools.list": declaration(
     "GET",
@@ -2123,25 +2123,6 @@ const hostApiGroup3 = defineRpc({
     "GET",
     emptyInputSchema,
     ComputerAppSetupListResponseSchema,
-  ),
-  /** Plugin servers on the caller's computers whose secrets the caller may change; never values. */
-  "integration.server.secrets.list": declaration(
-    "GET",
-    emptyInputSchema,
-    z.object({
-      servers: z
-        .array(
-          z.object({
-            computer: z.string().nullable(),
-            installationId: IntegrationInstallationIdSchema,
-            id: IntegrationServerIdSchema,
-            name: z.string(),
-            plugin: z.string(),
-            secrets: z.array(LocalMcpSecretViewSchema).max(localMcpMaxSecrets),
-          }),
-        )
-        .max(1_000),
-    }),
   ),
   /**
    * The picker's list, asked of the Mac itself.
@@ -2514,32 +2495,7 @@ const workspaceHostApi = defineRpc({
   ),
   "tabs.get": declaration("GET", TabGetInputSchema, TabViewSchema),
   "tabs.state": declaration("GET", z.strictObject({}), TabBootstrapSchema),
-  "apps.list": declaration("GET", AppsListInputSchema, AppsListResultSchema),
-  "apps.get": declaration("GET", z.strictObject({ appId: AppIdSchema }), AppViewSchema),
-  "apps.versions": declaration("GET", AppsVersionsInputSchema, AppsVersionsResultSchema),
-  "apps.api.grant": declaration("POST", AppApiGrantInputSchema, AppViewSchema),
-  "apps.api.revoke": declaration("POST", AppApiRevokeInputSchema, AppViewSchema),
-  "apps.rollback": declaration("POST", AppRollbackInputSchema, AppViewSchema),
-  "apps.surfaces.list": declaration("GET", z.strictObject({}), UiSurfacesListResultSchema),
-  "apps.surface.bind": declaration("POST", UiSurfaceBindInputSchema, UiSurfacesListResultSchema),
-  "apps.surface.reset": declaration("POST", UiSurfaceResetInputSchema, UiSurfacesListResultSchema),
-  "ui.theme.set": declaration(
-    "POST",
-    z.strictObject({
-      theme: UiThemeIdSchema.nullable(),
-      /** Explicit person approval (or revocation when null) for raw CSS on this theme revision. */
-      approveCssRevision: z.string().min(1).max(128).nullable().optional(),
-    }),
-    z.object({
-      theme: UiThemeIdSchema.nullable(),
-      approvedCssRevision: z.string().min(1).max(128).nullable().optional(),
-    }),
-  ),
-  "apps.hosted.logs": declaration(
-    "GET",
-    z.strictObject({ appId: AppIdSchema }),
-    AppHostedLogsResultSchema,
-  ),
+  "ui.get": declaration("GET", emptyInputSchema, UiStateSchema),
 });
 export const hostApi: typeof hostApiGroup1 &
   typeof hostApiGroup2 &

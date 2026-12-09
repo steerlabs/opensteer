@@ -9,15 +9,20 @@ import { sql } from "kysely";
 import { z } from "zod";
 import { createId, type AuthenticatedSession } from "../packages/core/src/index.js";
 import {
+  admitPluginSchedule,
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  PluginStore,
   requirePersonalOwner,
+  scheduleRequestsDecided,
+  settlePluginSchedule,
 } from "../packages/database/src/index.js";
 import {
   hostInternalRoutePaths,
   HostPluginsSyncSchema,
   RunPluginsPlanSchema,
+  RunnerConnectionIdSchema,
   type HostApiServerContext,
 } from "../packages/protocol/src/index.js";
 import { createHostTransport } from "../packages/runner-client/src/index.js";
@@ -32,15 +37,23 @@ import {
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
-import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
+import {
+  PluginOwnerApi,
+  type PluginOwnerApiOptions,
+} from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
-import { PluginPages } from "../apps/host/src/plugins/plugin-pages.js";
+import { PluginCatalogue } from "../apps/host/src/plugins/plugin-catalogue.js";
+import {
+  PluginPageGateway,
+  PluginPages,
+  registerPluginPageRoutes,
+  type PluginPagesOptions,
+} from "../apps/host/src/plugins/plugin-page-gateway.js";
+import { ServerSources } from "../apps/host/src/plugins/parts/server-source.js";
+import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
-import { AppGateway } from "../apps/host/src/apps/app-gateway.js";
-import { registerAppRoutes } from "../apps/host/src/apps/app-routes.js";
 import { resolveCachedRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
 import { PluginSyncManager } from "../apps/runner/src/skills/plugin-sync.js";
-import { PluginPackageService } from "../apps/host/src/local-servers/plugin-package-service.js";
 import { engineDemand } from "../apps/host/src/plugins/engine-storage.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
 import { SignedTokenService } from "../apps/host/src/identity/host-keys.js";
@@ -58,6 +71,15 @@ let personal: Awaited<ReturnType<typeof seedPersonalFixture>>;
 let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
 let api: PluginOwnerApi;
 let pages: PluginPages;
+let catalogue: PluginCatalogue;
+let home: EngineHome;
+let ownerApi: (options?: Partial<PluginOwnerApiOptions>) => PluginOwnerApi;
+/** What an engine install of the plugin's next version carries. */
+const nextVersion = async (pluginId: string) => {
+  const plugin = await new PluginStore(database).get(personal.userId, pluginId);
+  if (!plugin) throw new Error("Missing the plugin");
+  return home.publication(plugin.name, pluginId);
+};
 let context: HostApiServerContext;
 let url: string;
 let publicOrigin: string | undefined = "https://fixture.invalid";
@@ -136,7 +158,10 @@ async function install(name: string, revision = 1, withWebhook = true) {
           }
         : file,
     );
-  const result = await service.install({ kind: "files", name, files: source }, owner);
+  const result = await service.install(
+    { kind: "files", name, files: source, publication: await home.publication(name) },
+    owner,
+  );
   expect(result.status, JSON.stringify(result)).toBe("installed");
   if (result.status !== "installed") throw new Error("Fixture failed to build");
   await recordPluginAuthor(database, personal.userId, result.plugin.id, result.version.id, "agent");
@@ -297,24 +322,54 @@ beforeEach(async (testContext) => {
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
     authorize: (input, signal) => authority.authorize(input, signal),
+    schedules: {
+      admit: (input, process) => admitPluginSchedule(database, personal.userId, input, process),
+      decided: (runs) => scheduleRequestsDecided(database, runs),
+      settled: ({ runId, outcome, answered, reason }) =>
+        settlePluginSchedule(database, runId, outcome, answered, reason),
+    },
     idleMs: 0,
     onState: (state) => states.emit(state.status, state),
     onResourcesChanged: () => states.emit("background"),
   });
   testContext.onTestFinished(() => service.close());
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
+  // The Home's side of the engine: the registry, its one inventory, the publisher that makes and
+  // removes versions, and the page target.
+  home = new EngineHome(database, personal.userId);
+  const changed: PluginOwnerApiOptions["changed"] = (_owner, change) => {
+    states.emit("ownerChanged", change);
+  };
+  const modules = (announce: PluginOwnerApiOptions["changed"]) =>
+    sandboxHome({
+      database,
+      service,
+      agentHome: async () => personal.agentHome,
+      revoked: (pluginId) => pages.forget(pluginId),
+      changed: announce,
+    });
+  const { catalogue: inventory, plugins } = modules(() => {});
+  catalogue = inventory;
   pages = new PluginPages({
-    service,
+    catalogue,
+    plugins,
     assertOwner: (user) => requirePersonalOwner(database, user),
-    access: async (user, plugin) =>
-      (await records.settings(user)).find((row) => row.pluginId === plugin)?.access ?? "all",
+    pages: {} as PluginPagesOptions["pages"],
+    server: {} as PluginPagesOptions["server"],
+    sandbox: service,
   });
-  api = new PluginOwnerApi({
-    service,
-    settings: records,
-    assertOwner: (user) => requirePersonalOwner(database, user),
-    accountLinked: async () => {},
-    changed: () => states.emit("ownerChanged"),
+  ownerApi = (options = {}) =>
+    new PluginOwnerApi({
+      service,
+      ...modules(options.changed ?? (() => {})),
+      settings: records,
+      assertOwner: (user) => requirePersonalOwner(database, user),
+      accountLinked: async () => {},
+      changed: () => {},
+      ...options,
+    });
+  api = ownerApi({
+    changed,
     pages,
     webhooks: { service, origin: () => service.webhookOrigin() },
   });
@@ -344,14 +399,7 @@ beforeEach(async (testContext) => {
   await service.start();
 });
 
-const freshOwnerApi = () =>
-  new PluginOwnerApi({
-    service,
-    settings: records,
-    assertOwner: (user) => requirePersonalOwner(database, user),
-    accountLinked: async () => {},
-    changed: () => {},
-  });
+const freshOwnerApi = () => ownerApi();
 
 test("account creation returns its original ID after owner cache loss and an engine restart", async () => {
   const secured = await service.install(
@@ -359,6 +407,7 @@ test("account creation returns its original ID after owner cache loss and an eng
       kind: "files",
       name: "Replay account",
       files: pluginFixtureFiles(1, ["api.fixture.invalid"]),
+      publication: await home.publication("Replay account"),
     },
     owner,
   );
@@ -370,11 +419,7 @@ test("account creation returns its original ID after owner cache loss and an eng
     method: "key",
     fields: { token: "never-in-receipts" },
   };
-  const failedResponse = new PluginOwnerApi({
-    service,
-    settings: records,
-    assertOwner: (user) => requirePersonalOwner(database, user),
-    accountLinked: async () => {},
+  const failedResponse = ownerApi({
     changed: () => {
       throw new Error("Lost committed response");
     },
@@ -397,7 +442,12 @@ test("account creation returns its original ID after owner cache loss and an eng
 test("an API description is never fetched from a private literal address", async () => {
   await expect(
     service.install(
-      { kind: "openapi", url: "https://169.254.169.254/openapi.json", name: "Private" },
+      {
+        kind: "openapi",
+        url: "https://169.254.169.254/openapi.json",
+        name: "Private",
+        publication: await home.publication("Private"),
+      },
       owner,
     ),
   ).rejects.toMatchObject({
@@ -483,14 +533,19 @@ test.each(["catalog", "url", "files"] as const)(
             },
       idempotencyKey: key,
     };
+    // A replay is the same install again: the same key and the same reserved version.
+    const publication = kind === "files" ? await home.publication("local-replay") : undefined;
     const invoke = () =>
-      kind === "files"
+      publication
         ? service.install(
-            { kind: "files", name: "local-replay", files: pluginFixtureFiles(1), key },
+            { kind: "files", name: "local-replay", files: pluginFixtureFiles(1), key, publication },
             owner,
           )
         : freshOwnerApi().command(command, context);
     const first = await invoke();
+    expect(first, JSON.stringify(first)).toMatchObject(
+      publication ? { status: "installed" } : { result: { status: "installed" } },
+    );
     expect(await service.stopIfIdle()).toBe(true);
     expect(await invoke()).toEqual(first);
     expect(await service.list({}, owner)).toHaveLength(1);
@@ -511,9 +566,12 @@ test.each(["catalog", "url", "files"] as const)(
       ]);
     }
     if (kind === "url") {
-      // A reused key with a different source answers from the receipt and keeps its label.
+      // A reused key with a different source is another command: refused, and the label is kept.
       const relabel = { ...command, source: { kind: "catalog" as const, catalogId: "fixture" } };
-      expect(await freshOwnerApi().command(relabel, context)).toEqual(first);
+      await expect(freshOwnerApi().command(relabel, context)).rejects.toMatchObject({
+        code: "conflict",
+        message: "The idempotency key was already used for a different command",
+      });
       const [installed] = await service.list({}, owner);
       const version = { pluginId: installed!.id, version: installed!.activeVersion! };
       expect(
@@ -526,9 +584,9 @@ test.each(["catalog", "url", "files"] as const)(
       const plugin = (await service.list({}, owner))[0]!.id;
       const update = {
         kind: "files" as const,
-        plugin,
         files: pluginFixtureFiles(2),
         key: randomUUID(),
+        publication: await nextVersion(plugin),
       };
       const deployed = await service.install(update, owner);
       expect(await service.install(update, owner)).toEqual(deployed);
@@ -567,47 +625,58 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
       pluginId: fixture.plugin,
       schedule: "reviewed",
       enabled: true,
-      approvalMode: "browser",
       idempotencyKey: randomUUID(),
     },
     context,
   );
-  const scheduledChange = onBackground(
-    () => api.reads()["plugins.schedule.runs"]({ pluginId: fixture.plugin }, context),
-    (page) =>
-      page.ok && page.data.pending?.some((run) => run.status === "awaiting-approval") === true,
+  const reviewed = (await service.search({ query: "reviewed" }, owner)).items.find(({ path }) =>
+    path.endsWith(".reviewed"),
   );
-  await due(fixture.plugin, "reviewed");
-  const approvalPage = await scheduledChange;
+  if (!reviewed) throw new Error("The reviewed tool is unavailable");
+  const legacyFiring = async () => {
+    const before = (
+      await sql<{ id: string }>`select id from plugin_engine.plugin_engine_tool_approvals`.execute(
+        database,
+      )
+    ).rows;
+    const execution = await service.call(
+      { calls: { path: reviewed.path, input: { source: "reviewed" } } },
+      { ...owner, mode: "ask" },
+    );
+    expect(execution.state).toBe("waiting");
+    const { rows } = await sql<{
+      id: string;
+    }>`select id from plugin_engine.plugin_engine_tool_approvals
+      where status = 'pending' and id <> all(${before.map(({ id }) => id)}::text[])`.execute(
+      database,
+    );
+    expect(rows).toHaveLength(1);
+    const id = `run_${randomUUID()}`;
+    await sql`with configured as (
+      update plugin_engine.plugin_engine_schedules set active_run = ${id}, revision = ${id}
+      where app = ${fixture.plugin} and name = 'reviewed' returning *
+    )
+    insert into plugin_engine.plugin_engine_scheduled_runs
+      (id, schedule_id, app, installation, owner, name, status, scheduled_at, started_at,
+        request_id, expires_at, runner, revision)
+    select ${id}, id, app, installation, owner, name, 'awaiting-approval', now(), now(),
+      ${rows[0]!.id}, now() + interval '1 day', 'legacy-fixture', ${id}
+    from configured`.execute(database);
+    return id;
+  };
+  const first = await legacyFiring();
+  const approvalPage = await api
+    .reads()
+    ["plugins.schedule.runs"]({ pluginId: fixture.plugin }, context);
   if (!approvalPage.ok) throw new Error("Schedule read failed");
   const approved = approvalPage.data.pending?.find((run) => run.status === "awaiting-approval");
   if (!approved) throw new Error("The pending scheduled run was missing");
+  expect(approved.id).toBe(first);
   expect(approved.approval).toEqual({ tool: "reviewed", arguments: { source: "reviewed" } });
-  await api.command(
-    {
-      type: "plugins.schedule.answer",
-      pluginId: fixture.plugin,
-      runId: approved.id,
-      action: "accept",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
-  await runs(fixture.plugin, "succeeded");
-  await due(fixture.plugin, "reviewed");
-  const declined = await runs(fixture.plugin, "awaiting-approval");
-  expect(declined.id).not.toBe(approved.id);
-  await api.command(
-    {
-      type: "plugins.schedule.answer",
-      pluginId: fixture.plugin,
-      runId: declined.id,
-      action: "decline",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
-  await runs(fixture.plugin, "denied");
+  // A waiting scheduled run is answered as the Request it opened (`request.respond`), the one
+  // answer path, as supervised-plugin-writes' "asks through a Request and resumes the same
+  // Supervised firing" shows; the plugin's page only shows that it waits. This legacy fixture's
+  // run has no Request, so it is never answered and never runs.
   // History that outgrows one IPC message still reads: the newest page, each row bounded.
   const prefix = randomUUID();
   await sql`INSERT INTO plugin_engine.plugin_engine_scheduled_runs
@@ -617,15 +686,14 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
       scheduled_at - n * interval '1 minute', started_at - n * interval '1 minute', finished_at,
       null, null, repeat('x', 40000), runner, revision, null
     FROM plugin_engine.plugin_engine_scheduled_runs, generate_series(1, 60) n
-    WHERE id = ${declined.id}`.execute(database);
+    WHERE id = ${first}`.execute(database);
   const history = await api.reads()["plugins.schedule.runs"]({ pluginId: fixture.plugin }, context);
   if (!history.ok) throw new Error("A long schedule history did not read");
   expect(history.data.runs).toHaveLength(50);
-  expect(history.data.runs.map(({ id }) => id)).toContain(declined.id);
+  expect(history.data.runs.map(({ id }) => id)).toContain(first);
   expect(Math.max(...history.data.runs.map((run) => run.failure?.length ?? 0))).toBe(1000);
-  expect(history.data.pending).toEqual([]);
-  await due(fixture.plugin, "reviewed");
-  const pending = await runs(fixture.plugin, "awaiting-approval");
+  expect(history.data.pending?.map(({ id }) => id)).toEqual([first]);
+  const pending = approved;
   await sql`UPDATE plugin_engine.plugin_engine_scheduled_runs
     SET started_at = started_at - interval '1 day' WHERE id = ${pending.id}`.execute(database);
   const accountLink = {
@@ -655,16 +723,6 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     },
   ]);
   await service.linkAccount({ ...accountLink, consent }, owner);
-  await api.command(
-    {
-      type: "plugins.schedule.answer",
-      pluginId: fixture.plugin,
-      runId: pending.id,
-      action: "decline",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
   // An agent pages the whole history on start time, which never changes.
   const agentRuns: string[] = [];
   let scheduleCursor: string | undefined;
@@ -702,7 +760,8 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     (await service.call({ calls: { path: ticksPath!, input: {} } }, owner)).result,
   ).toMatchObject({
     status: "completed",
-    execution: { value: { ok: true, value: [{ account: fixture.account, source: "reviewed" }] } },
+    // The unanswered legacy run never called the reviewed tool, so it holds no account.
+    execution: { value: { ok: true, value: [] } },
   });
   await api.command(
     {
@@ -778,12 +837,12 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
   const invalidSkills = await service.install(
     {
       kind: "files",
-      plugin: fixture.plugin,
       files: files().map((file) =>
         file.path === "skills/demo/SKILL.md"
           ? { ...file, content: "Missing skill frontmatter" }
           : file,
       ),
+      publication: await nextVersion(fixture.plugin),
     },
     owner,
   );
@@ -792,19 +851,55 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     fixture.version,
   );
   const second = await service.install(
-    { kind: "files", plugin: fixture.plugin, files: files(2) },
+    { kind: "files", files: files(2), publication: await nextVersion(fixture.plugin) },
     owner,
   );
   expect(second.status, JSON.stringify(second)).toBe("installed");
-  await api.command(
-    {
-      type: "plugins.version.activate",
-      pluginId: fixture.plugin,
-      versionId: fixture.version,
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
+  // An engine-backed activation names the plugin, and reloads its page, as every backing does.
+  const activated: unknown[] = [];
+  const recordActivation = (change: unknown) => activated.push(change);
+  states.on("ownerChanged", recordActivation);
+  try {
+    await api.command(
+      {
+        type: "plugins.version.activate",
+        pluginId: fixture.plugin,
+        version: 1,
+        idempotencyKey: randomUUID(),
+      },
+      context,
+    );
+  } finally {
+    states.off("ownerChanged", recordActivation);
+  }
+  expect(activated).toEqual([{ pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] }]);
+  // Off takes the open page away at once: the notice reloads it, and the page reads as Off.
+  const turned: unknown[] = [];
+  const recordAccess = (change: unknown) => turned.push(change);
+  states.on("ownerChanged", recordAccess);
+  try {
+    for (const access of ["off", "all"] as const) {
+      await api.command(
+        {
+          type: "plugins.access.set",
+          pluginId: fixture.plugin,
+          access,
+          idempotencyKey: randomUUID(),
+        },
+        context,
+      );
+      // An Off plugin has no page to show; back on, its page is open again.
+      expect(await catalogue.pageState(personal.userId, fixture.plugin)).toEqual(
+        access === "off" ? null : { name: "Owner fixture", state: "open" },
+      );
+    }
+  } finally {
+    states.off("ownerChanged", recordAccess);
+  }
+  expect(turned).toEqual([
+    { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
+    { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
+  ]);
   expect((await api.detail(personal.userId, fixture.plugin)).plugin.activeVersion).toBe(
     fixture.version,
   );
@@ -900,33 +995,18 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
 test("a page uses its isolated gateway authority, calls tools as owner and never reaches a Host route", async (testContext) => {
   const fixture = await install("Page fixture");
   const app = Fastify();
-  const apps = {
-    get: async () => {
-      throw new Error("No published apps");
-    },
-    response: async () => {
-      throw new Error("No published apps");
-    },
-    connect: async () => {
-      throw new Error("No published apps");
-    },
-    onRevoked: () => () => {},
-    acceptTunnel: () => {},
-    authorizeView: async () => {
-      throw new Error("No published apps");
-    },
-  };
-  const gateway = new AppGateway({
-    apps,
-    plugins: pages,
+  const gateway = new PluginPageGateway({
+    pages,
     identity: { isSessionCurrent: async () => true },
     signingKey: new Uint8Array(32).fill(8),
     canonicalOrigin: "http://localhost:8799",
+    deploymentId: createId("deployment"),
     realOrigins: true,
   });
   gateway.installHttp(app);
   api.gateway(gateway);
-  registerAppRoutes(app, apps, pages);
+  // No computer carries a server's page to this Home, so no tunnel socket is ever accepted.
+  registerPluginPageRoutes(app, { accept: () => {} }, pages);
   app.get("/v1/owner-secret", async () => "Host secret");
   await app.ready();
   testContext.onTestFinished(() => app.close());
@@ -974,6 +1054,15 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
     payload: { version: fixture.version, name: "ticks", input: {} },
   });
   expect(result.json()).toEqual([{ account: fixture.account, source: "page" }]);
+  // Off closes the page by the same check that issues it: no new view, and the open one ends.
+  await records.setAccess(personal.userId, fixture.plugin, "off");
+  await expect(
+    api.reads()["plugins.page.view"]({ pluginId: fixture.plugin, theme: "light" }, context),
+  ).rejects.toMatchObject({ code: "not_found" });
+  expect(
+    (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
+  ).not.toBe(200);
+  await records.setAccess(personal.userId, fixture.plugin, "all");
   for (const path of [subscribePath, versionPath]) {
     const streamed = await service.page(
       {
@@ -1117,6 +1206,16 @@ test("webhook setup preserves signatures and bytes, hides unknown targets, and w
     { timeout: 10_000 },
   );
   expect(service.state().status).toBe("idle");
+  // The person's list and an agent's inventory are the Home's own rows: reading them leaves the
+  // engine idle.
+  const idleList = await api.reads()["plugins.installed.list"]({}, context);
+  if (!idleList.ok) throw new Error(idleList.error.message);
+  expect(idleList.data.engine).toMatchObject({ status: "idle" });
+  expect(idleList.data.plugins?.map(({ id }) => id)).toContain(fixture.plugin);
+  expect((await api.agentInventory(personal.userId, () => true)).map(({ id }) => id)).toContain(
+    fixture.plugin,
+  );
+  expect(service.state().status).toBe("idle");
   const { createHmac } = await import("node:crypto");
   const body = '{ "event": "created",\n "value": 7 }\n';
   const signature = createHmac("sha256", setup.data.signingSecret).update(body).digest("hex");
@@ -1200,7 +1299,10 @@ test("webhook setup preserves signatures and bytes, hides unknown targets, and w
     },
     context,
   );
-  await service.install({ kind: "files", plugin: fixture.plugin, files: files(2, true) }, owner);
+  await service.install(
+    { kind: "files", files: files(2, true), publication: await nextVersion(fixture.plugin) },
+    owner,
+  );
   expect((await api.detail(personal.userId, fixture.plugin)).backgroundUnavailable).toContain(
     "Review",
   );
@@ -1240,17 +1342,24 @@ test("active plugin skills are pinned by digest without waking the engine and fe
     hostInstanceId: personal.hostInstanceId,
   });
   const bootId = `rbt_${randomUUID()}`;
-  const packages = new PluginPackageService({
+  const connectionId = RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`);
+  const identity = { runnerId: scope.runnerId, bootId, connectionId };
+  const packages = new ServerSources({
     snapshotDirectory: join(directory, "plugins/data/packages"),
-    tokens,
-    runnerConnected: (runnerId, runnerBootId) =>
-      runnerId === scope.runnerId && runnerBootId === bootId,
-    pluginVersions: async () => versions,
+    runner: { tokens },
+    canFetchSnapshot: async () => false,
+    sync: {
+      isCurrent: (runner) =>
+        runner.runnerId === identity.runnerId &&
+        runner.bootId === identity.bootId &&
+        runner.connectionId === identity.connectionId,
+      versions: async () => versions,
+    },
   });
-  const syncCredential = packages.issueRunnerSyncToken(scope.runnerId, bootId);
+  const syncCredential = packages.issueRunnerSyncToken(identity);
   const app = Fastify();
   app.get<{ Params: { digest: string } }>(hostInternalRoutePaths.plugins, async (request) =>
-    packages.snapshot(
+    packages.syncSnapshot(
       request.headers.authorization?.slice("Bearer ".length) ?? "",
       request.params.digest,
     ),
@@ -1277,7 +1386,7 @@ test("active plugin skills are pinned by digest without waking the engine and fe
       chunkCount: 1,
       runnerId: scope.runnerId,
       bootId,
-      connectionId: `rcn_${randomUUID()}`,
+      connectionId,
       connectionLeaseId: `rls_${randomUUID()}`,
       connectionGeneration: 1,
       token: syncCredential.token,
@@ -1304,7 +1413,7 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   await service.install(
     {
       kind: "files",
-      plugin: fixture.plugin,
+      publication: await nextVersion(fixture.plugin),
       files: source.map((file) =>
         file.path === "skills/demo/SKILL.md" && "content" in file
           ? { ...file, content: file.content.replace("Fixture instructions.", "New instructions.") }
@@ -1341,7 +1450,7 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   ).toBe(false);
 });
 
-test.each(["off", "read-only"] as const)(
+test.each(["off"] as const)(
   "a saved schedule wakes a stopped engine and %s plugins cannot do background work",
   async (access) => {
     const fixture = await install("Wake fixture", 1, false);

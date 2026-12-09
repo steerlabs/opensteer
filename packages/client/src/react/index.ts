@@ -34,7 +34,6 @@ export * from "./use-connection-attempts.js";
 export * from "./use-approved-app-names.js";
 export { useVoice, useVoiceOn, useVoiceValue, VoiceContext } from "./use-voice.js";
 
-export * from "./use-thread-server-approvals.js";
 export * from "./use-paged-list.js";
 export * from "./use-mounted.js";
 export * from "./use-tool-output.js";
@@ -57,6 +56,8 @@ export * from "./use-reference.js";
 
 export * from "./use-transcript-message.js";
 export * from "./use-answered-question.js";
+export * from "./use-plugin-data-version.js";
+export * from "./use-home-suggestions.js";
 export * from "./use-plugin-engine.js";
 export * from "./use-plugin-icon.js";
 export * from "./use-plugin-section.js";

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { gatherComputerAccess } from "../devices/computer-access.js";
 import { DeviceToolHandlers } from "./handlers/devices.js";
 import { IntegrationPlatformStore, type IntegrationRequester } from "@opensteer/database";
-import { AppStore, TriggerStore } from "@opensteer/database";
+import { TriggerStore } from "@opensteer/database";
 import { TriggerService } from "../triggers/trigger-service.js";
 import { TriggerToolHandlers } from "./handlers/triggers.js";
 import { ThreadService } from "../threads/thread-service.js";
@@ -308,13 +308,6 @@ export async function serveMcp(
         } as unknown as ConstructorParameters<typeof TriggerService>[0]),
         store,
       ),
-      apps: {
-        list: async (actor: Parameters<import("../apps/app-service.js").AppService["list"]>[0]) => {
-          if (actor.kind === "person") return new AppStore(store.database).list(actor.ownerId);
-          const ownerId = actor.kind === "run" ? actor.claims.requestedBy : actor.caller.userId;
-          return new AppStore(store.database).list(ownerId);
-        },
-      } as never,
     }),
     store,
   });

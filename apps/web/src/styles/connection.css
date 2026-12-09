@@ -302,6 +302,19 @@ html.electron-shell .connection-pill {
   opacity: 0.6;
 }
 
+.app-update-action {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.app-update-action__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
 .gated {
   position: relative;
   display: flex;

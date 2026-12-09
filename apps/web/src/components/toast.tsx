@@ -180,7 +180,6 @@ function ToastLayer({ children }: { readonly children: ReactNode }) {
             <div
               aria-live={toast.tone === "error" ? "assertive" : "polite"}
               className={toast.tone === "error" ? "toast toast--error" : "toast"}
-              data-slot="toast"
               key={toast.id}
               role={toast.tone === "error" ? "alert" : "status"}
             >

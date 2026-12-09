@@ -3,6 +3,7 @@ import {
   type HostedAppDeployId,
   type HostedAppId,
 } from "@opensteer/control-plane-protocol";
+import { appArchiveSha256 } from "@opensteer/shared/appArchive";
 import { randomUUID } from "node:crypto";
 import type { HostedAppBuilder } from "../builder/builder.js";
 import type { HostedAppsEvent, HostedAppsEventBus } from "../database/connection.js";
@@ -423,6 +424,10 @@ export class HostedAppsWorker {
         const archiveObj = await this.#storage.get(deploy.archiveKey, { signal: abort.signal });
         if (!archiveObj) {
           throw new Error("Uploaded source archive could not be found.");
+        }
+        // A deploy builds exactly the archive it names, never other bytes put in its place.
+        if (appArchiveSha256(archiveObj.body) !== deploy.sourceSha256) {
+          throw new Error("The uploaded archive does not match the version this publish names.");
         }
         // Record the desired resource before the first external call. Fly requires an
         // app to exist before BuildKit can push its image into the app's repository.

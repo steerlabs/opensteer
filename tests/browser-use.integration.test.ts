@@ -274,7 +274,7 @@ async function browserUseHome() {
       closeOwnerViews: vi.fn(),
       onTargetAcquired: () => () => {},
     },
-    apps: { get: vi.fn() },
+    plugins: { page: vi.fn() },
     computer: async (owner, id, db) => ({
       ...(await tabComputer(owner, id, db)),
       connected: true,

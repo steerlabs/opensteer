@@ -651,7 +651,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       capabilities: runCapabilities,
       ...(lineageGrant ? { grant: lineageGrant } : {}),
       settingsError: homeSettings?.file.error,
-      themeError: homeSettings?.uiTheme?.error,
       voiceCall: Boolean(context.voiceCall),
       purpose: context.thread.purpose,
       personalContext: context.personalContext,

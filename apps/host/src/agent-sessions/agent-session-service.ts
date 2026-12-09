@@ -12,7 +12,6 @@ import {
   refused,
   requestOperationCallsMaxLength,
   threadAccessModeAtMost,
-  type AgentGrantTarget,
   type AgentOperationDecision,
   type AgentOperationEnding,
   type AgentOperationId,
@@ -31,6 +30,7 @@ import {
 } from "@opensteer/core";
 import {
   admitAgentOperation,
+  agentOperationGrantTarget,
   admitExecution,
   assertHomeMayStartWork,
   askForAgentOperation,
@@ -56,6 +56,7 @@ import {
   type AgentOperationRow,
   type BrowserPoolTargetIdentity,
   type ExecutionAuthority,
+  type ExecutionGrantTarget,
   type OpensteerStore,
 } from "@opensteer/database";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -234,6 +235,11 @@ export interface DirectOperation<Result> {
   readonly targetGeneration?: string | null;
   readonly pooledBrowser?: PooledDirectBrowser;
   readonly effect: "read" | "write";
+  /**
+   * `false`: when the person must answer, return `pending` with its Request at once instead of
+   * holding the call. A plugin's sandbox code asks this; it reads the outcome by the same key later.
+   */
+  readonly hold?: false;
   /** The exact script or calls, shown in full to the person who reviews it. */
   readonly calls: string;
   /** The agent's own reason, kept apart and marked as its words. */
@@ -342,10 +348,41 @@ function endingOfAbort(error: OpensteerError): AgentOperationEnding | null {
 
 /**
  * What the agent reads for an operation whose outcome is unknown, by its recorded cause: the live
- * answer and every replay of it.
+ * answer and every replay of it. Where the executor said in the Home's own words what was lost
+ * (which call of a batch, which device), those words stand in for the general sentence.
  */
-export function unknownOperationNext(ending: AgentOperationEnding | null | undefined): string {
-  return agentOperationEndingSentence(ending ?? "contact-lost");
+export function unknownOperationNext(
+  ending: AgentOperationEnding | null | undefined,
+  words?: string,
+): string {
+  return words
+    ? `${words} ${agentOperationEndingWords["contact-lost"].next}`
+    : agentOperationEndingSentence(ending ?? "contact-lost");
+}
+
+const unknownWordsMaxLength = 500;
+
+/**
+ * The executor's own words for an unknown outcome the Home knows no cause of, bounded for the
+ * operation's row. Every thrower composes them from the Home's sentences: never a server's or a
+ * tool's output.
+ */
+function unknownOutcomeWords(
+  error: unknown,
+  ending: AgentOperationEnding | null,
+): string | undefined {
+  if (ending !== null || !(error instanceof OperationOutcomeUnknown)) return undefined;
+  return error.message.trim().slice(0, unknownWordsMaxLength) || undefined;
+}
+
+/** Those words as the operation's row keeps them, for every replay of its answer. */
+export function storedUnknownWords(
+  row: Pick<AgentOperationRow, "state" | "ending" | "resultSummary">,
+): string | undefined {
+  const words = row.resultSummary?.unknown;
+  return row.state === "unknown" && row.ending === null && typeof words === "string"
+    ? words
+    : undefined;
 }
 
 const sessionEnding: Readonly<Record<AgentSessionEndReason, AgentOperationEnding | null>> = {
@@ -527,7 +564,7 @@ export class AgentSessionService {
       // Authorize the stored operation's target before comparing arguments or returning any
       // receipt (completed, failed, unknown, or refused); an unreachable stored target reads
       // exactly as an unknown operation and never reuses the key to run a new effect.
-      const storedTarget = existing.target.grant;
+      const storedTarget = agentOperationGrantTarget(existing.target);
       const execution = await this.#admitStoredTarget(operation, storedTarget);
       assertOperationArguments(existing, argumentDigest, operation.taskId);
       if (
@@ -570,7 +607,7 @@ export class AgentSessionService {
       agentConnectionId: operation.agentConnectionId,
       taskId: operation.taskId,
       purpose: operation.purpose,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
     });
     if (created && this.#sweeping) this.#sweeper.wake();
     const bindingId = `session:${session.id}` as const;
@@ -588,7 +625,7 @@ export class AgentSessionService {
       tool: operation.tool,
       argumentDigest,
       target,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
       targetGeneration: operation.targetGeneration ?? null,
       grantRevision: execution.agentConnection!.grantRevision,
       mode: execution.mode,
@@ -870,7 +907,7 @@ export class AgentSessionService {
 
   async #admitStoredTarget(
     operation: Pick<DirectOperation<unknown>, "ownerUserId" | "agentConnectionId">,
-    storedTarget: AgentGrantTarget,
+    storedTarget: ExecutionGrantTarget,
   ): Promise<ExecutionAuthority> {
     let execution: ExecutionAuthority;
     try {
@@ -899,7 +936,7 @@ export class AgentSessionService {
     return admitExecution(this.#store.database, {
       ownerUserId: operation.ownerUserId,
       subject: { kind: "binding", bindingId },
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
       writeTargetName: operation.effect === "write" ? operation.target?.name : undefined,
       allowWhileHomeHeld: operation.effect === "read",
     });
@@ -940,7 +977,7 @@ export class AgentSessionService {
           return {
             status: "unknown",
             ...base,
-            next: unknownOperationNext(row.ending),
+            next: unknownOperationNext(row.ending, storedUnknownWords(row)),
             ...(scriptError ? { scriptError } : {}),
           };
         }
@@ -974,7 +1011,7 @@ export class AgentSessionService {
           row = await this.#decide(operation, row, taskId);
           break;
         case "pending": {
-          const decided = await this.#wait(row);
+          const decided = operation.hold === false ? row : await this.#wait(row);
           if (decided.state === "pending")
             return { status: "pending", ...base, requestId: decided.requestId, next: pendingNext };
           row = decided;
@@ -1001,7 +1038,7 @@ export class AgentSessionService {
     return askForAgentOperation(this.#store.database, this.#store.requests, {
       operation: row,
       threadId: taskId,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
       ...(operation.question ? { presentation: await operation.question(taskId) } : {}),
       copy: (agent) => directOperationCopy(row.tool, row.target, agent),
     });
@@ -1054,7 +1091,8 @@ export class AgentSessionService {
       execution.agentConnection!.grantRevision !== row.grantRevision ||
       execution.mode !== row.mode ||
       targetGeneration !== row.targetGeneration ||
-      canonicalJson(target.grant) !== canonicalJson(row.target.grant)
+      canonicalJson(agentOperationGrantTarget(target)) !==
+        canonicalJson(agentOperationGrantTarget(row.target))
     ) {
       const reopened = await reopenAgentOperation(this.#store.database, row, {
         grantRevision: execution.agentConnection!.grantRevision,
@@ -1097,7 +1135,7 @@ export class AgentSessionService {
       userId: operation.ownerUserId,
       agentConnectionId: operation.agentConnectionId,
       reviewed: row,
-      grantTarget: operation.target?.grant,
+      grantTarget: agentOperationGrantTarget(operation.target),
     });
     if (!handed)
       return this.#advance(
@@ -1211,7 +1249,7 @@ export class AgentSessionService {
         userId: operation.ownerUserId,
         agentConnectionId: operation.agentConnectionId,
         reviewed: row,
-        grantTarget: operation.target?.grant,
+        grantTarget: agentOperationGrantTarget(operation.target),
         pool: { target: identity, signal: held },
       });
       if (!handed) throw refused("forbidden", "The connected agent's access changed or ended.");
@@ -1277,6 +1315,7 @@ export class AgentSessionService {
     running: Promise<DirectOperationResult<Result>>,
   ): Promise<DirectOperationResult<Result>> {
     if (!operation.passwordsApproval) return running;
+    const holdMs = operation.hold === false ? 0 : this.#holdMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -1294,7 +1333,7 @@ export class AgentSessionService {
                 }),
               reject,
             );
-          }, this.#holdMs);
+          }, holdMs);
           timer.unref();
         }),
       ]);
@@ -1362,7 +1401,10 @@ export class AgentSessionService {
                 ? failedScriptNext(current.resultSummary, scriptError)
                 : "It failed. Check the current state.",
             }
-          : { status: "unknown" as const, next: unknownOperationNext(current.ending) }),
+          : {
+              status: "unknown" as const,
+              next: unknownOperationNext(current.ending, storedUnknownWords(current)),
+            }),
         ...(scriptError ? { scriptError } : {}),
       };
     };
@@ -1536,11 +1578,14 @@ export class AgentSessionService {
           ended || error instanceof OperationOutcomeUnknown || signal.aborted || outstanding > 0
             ? "unknown"
             : "failed";
+        // An unknown operation's summary holds only the words for what was lost; it is never a
+        // result, and nothing reads it as one.
+        const words = ended ? undefined : unknownOutcomeWords(error, ending);
         const settled = await settleAgentOperation(
           this.#store.database,
           row.id,
           outcome,
-          null,
+          words ? { unknown: words } : null,
           ending,
         );
         if (!settled) return recorded();
@@ -1556,7 +1601,7 @@ export class AgentSessionService {
             { ...base, status: "unknown", ...(ending ? { ending } : {}) },
           );
         if (outcome === "unknown")
-          return { status: "unknown", ...base, next: unknownOperationNext(ending) };
+          return { status: "unknown", ...base, next: unknownOperationNext(ending, words) };
         throw new AgentOperationFailure(error, { ...base, status: "failed" });
       }
       let summary: Readonly<Record<string, unknown>> | null = null;

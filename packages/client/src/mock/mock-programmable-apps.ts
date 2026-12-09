@@ -1,27 +1,7 @@
-import {
-  type AgentOperationView,
-  type App,
-  type AppApiAccess,
-  type AppApiGrantAccess,
-  type AppId,
-  type AppUiSlot,
-  type AppVersionSummary,
-  type UiSurfaceBinding,
-} from "@opensteer/core";
-import type { AgentConnection } from "@opensteer/protocol";
 import { prepareAppHtml, type AppTheme } from "@opensteer/shared/appFrame";
-import { HostClientRequestError, type HostSnapshot } from "../host/client.js";
+import { HostClientRequestError } from "../host/client.js";
 
-export const mockLinkedInRoomAppId = "app_10000000-0000-4000-8000-000000000005" as AppId;
-
-interface StoredVersion {
-  readonly version: number;
-  readonly kind: "html" | "server";
-  readonly fileCount: number | null;
-  readonly sizeBytes: number | null;
-  apiAccess: AppApiAccess;
-  readonly createdAt: string;
-}
+export const mockLinkedInRoomAppId = "app_10000000-0000-4000-8000-000000000005";
 
 interface KvRow {
   readonly key: string;
@@ -29,8 +9,16 @@ interface KvRow {
   readonly updatedAt: string;
 }
 
-function mockHtmlForApp(app: App, version: number): string {
-  if (app.appId === mockLinkedInRoomAppId) {
+export interface MockPagePluginRef {
+  readonly id: string;
+  readonly name: string;
+  readonly version: number;
+  readonly latestVersion?: number;
+}
+
+function mockHtmlForPlugin(plugin: MockPagePluginRef): string {
+  const version = plugin.version;
+  if (plugin.id === mockLinkedInRoomAppId) {
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -155,12 +143,12 @@ function mockHtmlForApp(app: App, version: number): string {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${app.name}</title>
+  <title>${plugin.name}</title>
   <style>body{margin:0;padding:20px;background:var(--os-bg);color:var(--os-text);font:14px/1.5 var(--os-font-sans)}h1{margin:0 0 8px;font-size:16px}p{margin:0;color:var(--os-text-muted)}</style>
 </head>
 <body>
-  <h1>${app.name} (v${version})</h1>
-  <p>Static Opensteer app preview.</p>
+  <h1>${plugin.name} (v${version})</h1>
+  <p>Static Opensteer plugin page preview.</p>
 </body>
 </html>`;
 }
@@ -169,184 +157,15 @@ function mockHtmlForApp(app: App, version: number): string {
  * A task as an app may see it: one of the owner's listed tasks, never a connected agent's session
  * task, which reads exactly as a task that does not exist (as the Home's bridge does).
  */
-function appVisible(thread: HostSnapshot["threads"][number]): boolean {
-  return thread.listed !== false && !thread.externalWork;
-}
-
-function appTask(
-  threads: HostSnapshot["threads"],
-  taskId: string,
-): HostSnapshot["threads"][number] {
-  const thread = threads.find((t) => t.id === taskId);
-  if (!thread || !appVisible(thread))
-    throw new HostClientRequestError({
-      code: "not_found",
-      status: 404,
-      message: "Task not found.",
-    });
-  return thread;
-}
-
 export class MockProgrammableApps {
-  readonly #versions = new Map<AppId, StoredVersion[]>();
-  readonly #surfaces = new Map<AppUiSlot, UiSurfaceBinding>();
-  readonly #kv = new Map<AppId, Map<string, KvRow>>();
+  readonly #kv = new Map<string, Map<string, KvRow>>();
 
-  seed(apps: readonly App[], nowIso: string): App[] {
-    this.#versions.clear();
-    this.#surfaces.clear();
-    this.#kv.clear();
-    return apps.map((app) => {
-      const count = Math.max(1, app.version);
-      const history: StoredVersion[] = [];
-      for (let v = 1; v <= count; v++) {
-        history.push({
-          version: v,
-          kind: app.kind,
-          fileCount: app.bundleFileCount ?? (app.kind === "html" ? 1 : null),
-          sizeBytes: app.kind === "html" ? 2048 + v * 512 : null,
-          apiAccess: "none",
-          createdAt: nowIso,
-        });
-      }
-      this.#versions.set(app.appId, history);
-      return this.decorate(app);
-    });
+  onPluginRemoved(pluginId: string): void {
+    this.#kv.delete(pluginId);
   }
 
-  decorate(app: App): App {
-    const history = this.#versions.get(app.appId) ?? [];
-    const latestVersion = history.length ? Math.max(...history.map((v) => v.version)) : app.version;
-    const active = history.find((v) => v.version === app.version);
-    const approved = history
-      .filter((v) => v.apiAccess !== "none")
-      .sort((a, b) => b.version - a.version)[0];
-    const access: AppApiAccess = app.kind === "html" ? (active?.apiAccess ?? "none") : "none";
-    const approvedVersion = app.kind === "html" ? (approved?.version ?? null) : null;
-    const stale =
-      app.kind === "html" &&
-      access === "none" &&
-      approvedVersion !== null &&
-      approvedVersion !== app.version;
-    const boundSlots: AppUiSlot[] = [];
-    for (const [slot, binding] of this.#surfaces) {
-      if (binding.appId === app.appId) boundSlots.push(slot);
-    }
-    return {
-      ...app,
-      latestVersion,
-      apiGrant: { access, approvedVersion, stale },
-      boundSlots,
-    };
-  }
-
-  onAppDeleted(appId: AppId): void {
-    this.#versions.delete(appId);
-    this.#kv.delete(appId);
-    for (const [slot, binding] of this.#surfaces) {
-      if (binding.appId === appId) this.#surfaces.delete(slot);
-    }
-  }
-
-  listVersions(app: App): AppVersionSummary[] {
-    const history = this.#versions.get(app.appId) ?? [];
-    return [...history]
-      .sort((a, b) => b.version - a.version)
-      .map((entry) => ({
-        version: entry.version,
-        kind: entry.kind,
-        ...(entry.fileCount !== null ? { fileCount: entry.fileCount } : {}),
-        sizeBytes: entry.sizeBytes,
-        approvedAccess: entry.apiAccess,
-        active: entry.version === app.version,
-        createdAt: entry.createdAt,
-      }));
-  }
-
-  grantApiAccess(app: App, version: number, access: AppApiGrantAccess, nowIso: string): App {
-    if (app.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "conflict",
-        status: 409,
-        message: "Opensteer API access can only be granted to static HTML apps.",
-      });
-    }
-    const history = this.#versions.get(app.appId) ?? [];
-    const target = history.find((entry) => entry.version === version);
-    if (!target || target.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: `Version ${version} was not found for this app.`,
-      });
-    }
-    target.apiAccess = access;
-    return this.decorate({ ...app, updatedAt: nowIso });
-  }
-
-  revokeApiAccess(app: App, version: number | undefined, nowIso: string): App {
-    const history = this.#versions.get(app.appId) ?? [];
-    for (const entry of history) {
-      if (version === undefined || entry.version === version) entry.apiAccess = "none";
-    }
-    return this.decorate({ ...app, updatedAt: nowIso });
-  }
-
-  rollback(app: App, version: number, nowIso: string): App {
-    const history = this.#versions.get(app.appId) ?? [];
-    const target = history.find((entry) => entry.version === version);
-    if (!target) {
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: `Version ${version} was not found for this app.`,
-      });
-    }
-    if (target.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "conflict",
-        status: 409,
-        message: "Only static HTML versions support rollback.",
-      });
-    }
-    return this.decorate({
-      ...app,
-      kind: "html",
-      version: target.version,
-      server: null,
-      state: "running",
-      updatedAt: nowIso,
-    });
-  }
-
-  listSurfaces(): UiSurfaceBinding[] {
-    return [...this.#surfaces.values()];
-  }
-
-  bindSurface(slot: AppUiSlot, app: App, nowIso: string): UiSurfaceBinding[] {
-    if (app.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "conflict",
-        status: 409,
-        message: "Only static HTML apps can be applied to a UI surface.",
-      });
-    }
-    this.#surfaces.set(slot, {
-      slot,
-      appId: app.appId,
-      appName: app.name,
-      updatedAt: nowIso,
-    });
-    return this.listSurfaces();
-  }
-
-  resetSurface(slot: AppUiSlot): UiSurfaceBinding[] {
-    this.#surfaces.delete(slot);
-    return this.listSurfaces();
-  }
-
-  viewUrl(app: App, theme: AppTheme): string {
-    const html = prepareAppHtml(mockHtmlForApp(app, app.version), theme, false, {
+  viewUrl(plugin: MockPagePluginRef, theme: AppTheme): string {
+    const html = prepareAppHtml(mockHtmlForPlugin(plugin), theme, false, {
       bridgeAvailable: false,
       mockBridge: true,
     });
@@ -354,245 +173,56 @@ export class MockProgrammableApps {
   }
 
   handleBridge(
-    app: App,
+    plugin: MockPagePluginRef,
     kind: "info" | "rpc",
     payload: Record<string, unknown>,
     context: {
-      readonly snapshot: Pick<HostSnapshot, "threads" | "tabs" | "waitingRequests">;
-      readonly apps: readonly App[];
-      /** The owner's standing connected agents, as `connections.list` reads them. */
-      readonly connections?: () => readonly AgentConnection[];
-      /** One connection's stored operations, newest first. */
-      readonly connectionActivity?: (
-        connectionId: string,
-        before?: string,
-      ) => {
-        readonly operations: readonly AgentOperationView[];
-        readonly nextBefore: string | null;
-      };
       readonly nowIso: string;
-      readonly renameTask?: (taskId: string, title: string) => void;
     },
   ): unknown {
-    const decorated = this.decorate(app);
-    const grant = decorated.apiGrant ?? { access: "none", approvedVersion: null, stale: false };
     if (kind === "info") {
       return {
         available: true,
-        appId: decorated.appId,
-        name: decorated.name,
-        version: decorated.version,
-        latestVersion: decorated.latestVersion ?? decorated.version,
-        access: grant.access,
-        approvedVersion: grant.approvedVersion,
-        stale: grant.stale,
+        appId: plugin.id,
+        name: plugin.name,
+        version: plugin.version,
+        latestVersion: plugin.latestVersion ?? plugin.version,
+        connectionAvailable: false,
         theme: "dark",
       };
     }
 
     const method = String(payload.method ?? "");
     const params = (payload.params ?? {}) as Record<string, unknown>;
-    const appKv = this.#kv.get(app.appId) ?? new Map<string, KvRow>();
-    this.#kv.set(app.appId, appKv);
+    const pluginKv = this.#kv.get(plugin.id) ?? new Map<string, KvRow>();
+    this.#kv.set(plugin.id, pluginKv);
 
     if (method === "kv.get") {
       const key = String(params.key ?? "");
-      return { entry: appKv.get(key) ?? null };
+      return { entry: pluginKv.get(key) ?? null };
     }
     if (method === "kv.list") {
       const prefix = typeof params.prefix === "string" ? params.prefix : "";
       return {
-        entries: [...appKv.values()].filter((row) => !prefix || row.key.startsWith(prefix)),
+        entries: [...pluginKv.values()].filter((row) => !prefix || row.key.startsWith(prefix)),
       };
     }
     if (method === "kv.set") {
       const key = String(params.key ?? "");
       const row: KvRow = { key, value: params.value, updatedAt: context.nowIso };
-      appKv.set(key, row);
+      pluginKv.set(key, row);
       return { entry: row };
     }
     if (method === "kv.delete") {
       const key = String(params.key ?? "");
-      return { deleted: appKv.delete(key) };
+      return { deleted: pluginKv.delete(key) };
     }
 
-    if (grant.access === "none") {
-      throw new HostClientRequestError({
-        code: "forbidden",
-        status: 403,
-        reason: grant.stale ? "app-api-approval-stale" : "app-api-not-granted",
-        message: grant.stale
-          ? "This version of the app has not been approved for Opensteer API access yet."
-          : "Opensteer API access is off for this app.",
-      });
-    }
-
-    if (method === "tasks.list") {
-      const includeDone = params.includeDone === true;
-      const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
-      const folder = typeof params.folder === "string" ? params.folder.trim() : "";
-      const limit =
-        typeof params.limit === "number" ? Math.min(200, Math.max(1, params.limit)) : 50;
-      const tasks = context.snapshot.threads
-        .filter(appVisible)
-        .filter((t) => includeDone || t.doneAt === null)
-        .filter((t) => !query || t.title.toLowerCase().includes(query))
-        .filter((t) => !folder || t.folder === folder)
-        .slice(0, limit)
-        .map((t) => ({
-          id: t.id,
-          title: t.title,
-          status: t.status,
-          done: t.doneAt !== null,
-          accessMode: t.accessMode,
-          folder: t.folder ?? null,
-          icon: t.icon ?? null,
-          color: t.color ?? "slate",
-          pendingRequestCount: t.pendingRequests,
-          createdAt: t.createdAt,
-          updatedAt: t.updatedAt,
-        }));
-      return { tasks };
-    }
-    if (method === "tabs.list") {
-      const tabs = [...context.snapshot.tabs.rows.values()].map((tab) => ({
-        tabId: tab.tabId,
-        kind: tab.kind,
-        title: tab.title,
-        ...(tab.url ? { url: tab.url } : {}),
-        ...(tab.appId ? { appId: tab.appId } : {}),
-        groupId: tab.groupId ?? null,
-      }));
-      return { tabs, groups: [] };
-    }
-    if (method === "requests.list") {
-      // A connected agent's own ask names its connection, never its hidden session task.
-      const sessions = new Map(
-        context.snapshot.threads.flatMap((thread) =>
-          thread.externalWork
-            ? [[thread.externalWork.sessionId, thread.externalWork.connection.id] as const]
-            : [],
-        ),
-      );
-      return {
-        requests: context.snapshot.waitingRequests.map((item) => {
-          const sessionId = item.request.originatingAgentSessionId;
-          const connectionId = sessionId ? sessions.get(sessionId) : undefined;
-          return {
-            id: item.request.id,
-            threadId: sessionId
-              ? null
-              : (item.presentation?.threadId ?? item.request.originatingThreadId),
-            ...(connectionId ? { connectionId } : {}),
-            kind: item.request.kind,
-            status: item.request.status,
-            title: item.request.kind,
-            createdAt: item.request.createdAt,
-          };
-        }),
-      };
-    }
-    if (method === "connections.list") {
-      return {
-        connections: (context.connections?.() ?? []).map((connection) => ({
-          id: connection.id,
-          name: connection.label,
-          client: connection.clientName,
-          verified:
-            connection.identityAtConsent?.kind === "verified" &&
-            connection.verificationWithdrawnAt === undefined,
-          state: connection.state ?? "active",
-          connectedAt: connection.connectedAt ?? connection.createdAt,
-          lastOperationAt:
-            context.connectionActivity?.(connection.id).operations[0]?.createdAt ?? null,
-        })),
-      };
-    }
-    if (method === "connections.activity") {
-      const connectionId = String(params.connectionId ?? "");
-      if (!(context.connections?.() ?? []).some(({ id }) => id === connectionId))
-        throw new HostClientRequestError({
-          code: "not_found",
-          status: 404,
-          message: "Connection not found.",
-        });
-      const before = typeof params.before === "string" ? params.before : undefined;
-      const page = context.connectionActivity?.(connectionId, before) ?? {
-        operations: [],
-        nextBefore: null,
-      };
-      return {
-        operations: page.operations.map((operation) => ({
-          id: operation.id,
-          tool: operation.tool,
-          effect: operation.effect,
-          target: {
-            kind: operation.target.grant.kind,
-            name: operation.target.name,
-            device: operation.target.device?.name ?? null,
-          },
-          state: operation.state,
-          outcome: operation.outcome,
-          decidedBy: operation.decision?.by ?? null,
-          requestId: operation.requestId,
-          at: operation.createdAt,
-          endedAt: operation.completedAt,
-        })),
-        nextBefore: page.nextBefore,
-      };
-    }
-    if (method === "apps.list") {
-      return {
-        apps: context.apps.map((item) => ({
-          appId: item.appId,
-          name: item.name,
-          kind: item.kind,
-          state: item.state,
-          version: item.version,
-        })),
-      };
-    }
-    if (method === "automations.list") {
-      return { automations: [] };
-    }
-
-    if (grant.access !== "read-write") {
-      throw new HostClientRequestError({
-        code: "forbidden",
-        status: 403,
-        reason: "app-api-read-write-required",
-        message: "This action requires Read & work API access for this app.",
-      });
-    }
-
-    if (method === "tasks.send") {
-      const taskId = String(params.taskId ?? "");
-      const thread = appTask(context.snapshot.threads, taskId);
-      if (thread.accessMode !== "approval-required") {
-        throw new HostClientRequestError({
-          code: "forbidden",
-          status: 403,
-          reason: "task-requires-person-send",
-          message: "Apps can only send directly to approval-required tasks.",
-        });
-      }
-      return { accepted: true };
-    }
-
-    if (
-      method === "tasks.update" &&
-      typeof params.taskId === "string" &&
-      typeof params.title === "string"
-    ) {
-      appTask(context.snapshot.threads, params.taskId);
-      context.renameTask?.(params.taskId, params.title);
-      return { task: { id: params.taskId, title: params.title } };
-    }
-
+    if (method === "home.tools.list") return { tools: [] };
     throw new HostClientRequestError({
-      code: "bad_request",
-      status: 400,
-      message: `Unsupported mock app API method: ${method}`,
+      code: "not_found",
+      status: 404,
+      message: "That item is unavailable.",
     });
   }
 }

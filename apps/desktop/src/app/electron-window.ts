@@ -64,11 +64,16 @@ export function configureDesktopSession(
   usbDevices: Pick<DesktopUsbDeviceAccess, "permitsRequest"> | null,
   downloads: Pick<DesktopDownloads, "accept">,
   attachedHost?: () => Promise<import("./navigation-policy.js").AttachedHost | null>,
+  admitsHomeUi?: (origin: string) => boolean,
 ): void {
-  configureDesktopPermissions(session, policy, usbDevices, () =>
-    process.platform === "darwin"
-      ? systemPreferences.askForMediaAccess("microphone")
-      : Promise.resolve(true),
+  configureDesktopPermissions(
+    session,
+    usbDevices,
+    () =>
+      process.platform === "darwin"
+        ? systemPreferences.askForMediaAccess("microphone")
+        : Promise.resolve(true),
+    admitsHomeUi,
   );
   for (const preload of session.getPreloadScripts()) session.unregisterPreloadScript(preload.id);
   downloads.accept(session);
@@ -196,6 +201,10 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
   readonly #quit: () => void;
   readonly #onCreated: (window: ElectronAppWindow) => void;
   readonly #log: DesktopWindowLog;
+  readonly #entry: {
+    readonly url: () => Promise<string>;
+    readonly failed: (url: string, error: unknown) => string | null;
+  } | null;
 
   constructor(
     config: DesktopConfiguration,
@@ -206,6 +215,14 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       readonly onCreated?: (window: ElectronAppWindow) => void;
       readonly log?: DesktopWindowLog;
       readonly policy?: DesktopAppOriginPolicy;
+      /**
+       * Where a new window opens (default: Opensteer's own UI), and where it
+       * opens instead when that page could not load (null when superseded).
+       */
+      readonly entry?: {
+        readonly url: () => Promise<string>;
+        readonly failed: (url: string, error: unknown) => string | null;
+      };
     },
   ) {
     this.#config = config;
@@ -215,6 +232,7 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
     this.#quit = options.quit;
     this.#onCreated = options.onCreated ?? (() => undefined);
     this.#log = options.log ?? (() => undefined);
+    this.#entry = options.entry ?? null;
   }
 
   create(
@@ -271,7 +289,24 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
     // streams keep alerts arriving until the person reopens the window.
     window.once("closed", onClosed);
     if (options.show) window.show();
-    const loaded = window.webContents.loadURL(desktopAppEntryUrl).then(
+    const entry = this.#entry;
+    const open = async () => {
+      const url = entry ? await entry.url() : desktopAppEntryUrl;
+      // Closed while its entry was being read: nothing is left to load.
+      if (entry && window.isDestroyed()) return;
+      try {
+        await window.webContents.loadURL(url);
+      } catch (error) {
+        // The Home's own UI that cannot load gives way to Opensteer's own, never a blank window;
+        // a load superseded by a newer switch returns null and leaves the newer load alone.
+        if (!entry || url === desktopAppEntryUrl || window.isDestroyed()) throw error;
+        const fallback = entry.failed(url, error);
+        if (fallback === null) return;
+        this.#log("desktop.window.entry-failed", { url });
+        await window.webContents.loadURL(fallback);
+      }
+    };
+    const loaded = open().then(
       () => settle("finished"),
       (error: unknown) => {
         settle("failed");

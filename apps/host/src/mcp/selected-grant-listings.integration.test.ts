@@ -15,7 +15,7 @@ import {
   type BrowserProfileId,
   type UserId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import { connectionGrantsAsHeld, PluginAgentStore, type OpensteerStore } from "@opensteer/database";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
@@ -33,16 +33,15 @@ import {
   AdministrationService,
   type AdministrationDependencies,
 } from "../administration/administration-service.js";
-import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
 import { compositeBackend } from "../plugins/engine-backend.js";
 import type { engineAccounts } from "../plugins/engine-accounts.js";
 import { PluginToolHandlers } from "./handlers/plugins.js";
 import { PluginAuthority } from "../plugins/plugin-authority.js";
+import { seedServerPlugin } from "../plugins/plugin-publish.test-support.js";
 import type { ConnectionCaller } from "./agent-caller.js";
 import { connection, expectUnknownTool, serveMcp } from "./connection-caller.test-support.js";
 import { AdministrationToolHandlers } from "./handlers/administration.js";
 import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
-import { localServerToolHandlers } from "./handlers/local-servers.js";
 
 /** What a connection holding `grant` is, as the caller resolver builds it. */
 function selectedCaller(userId: UserId, connectionId: string, grant: AgentGrant): ConnectionCaller {
@@ -56,6 +55,7 @@ function selectedCaller(userId: UserId, connectionId: string, grant: AgentGrant)
     accessMode: "full-access",
   };
 }
+
 /** Nothing in `output` names any of `hidden`, in any field. */
 function names(output: unknown, hidden: readonly string[]) {
   const text = JSON.stringify(output);
@@ -1002,52 +1002,49 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     ).toEqual([]);
   });
 
-  it("local_server_list: only the local servers the grant names", async ({ storeFixture }) => {
+  it("opensteer_plugin_list: only the local servers the grant names", async ({ storeFixture }) => {
     const f = await storeFixture.startRunFixture("listing-local-servers");
-    const [shown, hidden] = [createIntegrationId("server"), createIntegrationId("server")];
-    const server = (id: string, installationId: string) => ({
-      id,
-      installationId,
-      installationTitle: id,
-      runnerName: "Mac",
-      deviceId: null,
-      status: "enabled",
-      declined: false,
-      statusDetail: null,
-      approvedLaunchDigest: "digest",
-      launchDigest: "digest",
-      launch: { type: "stdio" },
+    // A server's tools list under its plugin's own ID.
+    const shown = await seedServerPlugin(storeFixture.database, {
+      ownerId: f.userId,
+      runnerId: f.runnerId,
+      name: "Shown server",
     });
-    const registry = new LocalServerRegistry({
-      store: {
-        plugins: {
-          list: async () => [
-            { id: "plg_shown", name: "Shown server", installedBy: f.userId },
-            { id: "plg_hidden", name: "Hidden server", installedBy: f.userId },
-          ],
-        },
-        localMcp: { list: async () => [server(shown, "ins_shown"), server(hidden, "ins_hidden")] },
-        listInstallations: async () => [
-          { id: "ins_shown", pluginId: "plg_shown", manifest: null },
-          { id: "ins_hidden", pluginId: "plg_hidden", manifest: null },
-        ],
-      },
-    } as unknown as LocalServerRegistry["options"]);
+    const hidden = `app_${randomUUID()}`;
+    const shownPlugin = shown;
+    // The registry's inventory as PluginOwnerApi reads it: each published server with the
+    // provider its tools are reached by. The handler's grant cut decides what is visible.
+    const inventory = [
+      { id: shownPlugin, name: "Shown server", provider: `app_server_${shown}` },
+      { id: hidden, name: "Hidden server", provider: `app_server_${hidden}` },
+    ].map((row) => ({
+      ...row,
+      namespace: null,
+      sandbox: false,
+      version: 1,
+      hasPage: row.id === shownPlugin,
+      server: { computerId: f.runnerId, state: "running" },
+    }));
+    const owner = {
+      agentInventory: async (_userId: string, visible: (pluginId: string) => boolean) =>
+        inventory.filter((row) => visible(row.id)),
+      engineVersion: async () => undefined,
+    };
     const grant: AgentGrant = {
       scope: "selected",
       tasks: false,
       resources: [
-        { kind: "plugin", target: { kind: "local-server", serverId: shown }, access: "read" },
+        { kind: "plugin", target: { kind: "installed", pluginId: shownPlugin }, access: "read" },
       ],
     };
     const listInstalled = vi.fn(async () => []);
     const plugins = new PluginToolHandlers({
       authority: new PluginAuthority({
         store: storeFixture.store,
-        settings: { settings: async () => [] } as never,
+        settings: new PluginAgentStore(storeFixture.database),
         owner: async () => f.userId,
       }),
-      service: { list: listInstalled } as never,
+      service: { list: listInstalled, state: () => ({ status: "ready" }) } as never,
       localProviders: {
         providers: async () => [
           {
@@ -1069,9 +1066,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       settings: { settings: async () => [] } as never,
       store: storeFixture.store,
       executions: {} as never,
-      folder: () => {
-        throw new Error("Unexpected folder");
-      },
+      owner: () => owner as never,
       exportFiles: () => {
         throw new Error("Unexpected export");
       },
@@ -1082,7 +1077,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       accessMode: "full-access",
       grant,
     });
-    await expectUnknownTool(agent.client, "local_server_list");
+    await expectUnknownTool(agent.client, "opensteer_plugin_list");
     const discovered = await agent.client.callTool({ name: "discover", arguments: {} });
     expect(discovered.isError, JSON.stringify(discovered.content)).not.toBe(true);
     expect(discovered.structuredContent).toMatchObject({
@@ -1091,7 +1086,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     });
     expect(names(discovered, [hidden, "Hidden server", "hidden-server"])).toEqual([]);
     expect(listInstalled).not.toHaveBeenCalled();
-    const listed = await localServerToolHandlers(registry).local_server_list!({
+    const [held] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [grant]);
+    const listed = await plugins.list({
       caller: {
         kind: "run",
         userId: f.userId,
@@ -1101,7 +1097,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         claims: {} as never,
         agentConnection: {
           agentConnectionId: agent.id,
-          grant,
+          grant: held!,
           grantRevision: 1,
           consentVersion: 1,
           accessMode: "full-access",
@@ -1110,8 +1106,36 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       input: {},
       operationKey: "local-servers",
     });
-    expect(listed).toEqual({ servers: [expect.objectContaining({ name: "Shown server" })] });
-    expect(names(listed, [hidden, "Hidden server", "plg_hidden"])).toEqual([]);
+    // Device data tools in `local` come from LocalProviders, which cuts by the lineage itself;
+    // the registered servers are the plugins.
+    expect(listed.plugins).toEqual([expect.objectContaining({ name: "Shown server" })]);
+    expect(names(listed.plugins, [hidden, "Hidden server"])).toEqual([]);
+
+    const deviceId = (await storeFixture.store.getSelfDeviceId(f.runnerId))!;
+    const [computerGrant] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "device", deviceId }],
+      },
+    ]);
+    const computerOnly = selectedCaller(f.userId, agent.id, computerGrant!);
+    const onlyServer = await plugins.list({
+      caller: computerOnly,
+      input: {},
+      operationKey: "server-part",
+    });
+    expect.soft(onlyServer.plugins).toEqual([]);
+    expect
+      .soft(onlyServer.local)
+      .toEqual([expect.objectContaining({ id: `app_server_${shown}`, name: "Shown server" })]);
+    expect(
+      await plugins.list({
+        caller: computerOnly,
+        input: { pluginId: shown },
+        operationKey: "server-part-detail",
+      }),
+    ).toEqual({ plugins: [], local: [], cursor: null });
   });
 
   it("plugin listApps: only granted plugins and local servers, with no blocked markers for the rest", async ({
@@ -1119,8 +1143,14 @@ describeStore("a selected grant's listings show only what it names", (it) => {
   }) => {
     const f = await storeFixture.startRunFixture("listing-plugins");
     const url = await serveMcp(storeFixture);
-    const shownServer = createIntegrationId("server");
-    const hiddenServer = createIntegrationId("server");
+    // A server's tools list under its plugin's own ID.
+    const shownServer = await seedServerPlugin(storeFixture.database, {
+      ownerId: f.userId,
+      runnerId: f.runnerId,
+      name: "Shown server",
+    });
+    const hiddenServer = `app_${randomUUID()}`;
+    const shownPlugin = shownServer;
     const grant: AgentGrant = {
       scope: "selected",
       tasks: false,
@@ -1128,7 +1158,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         { kind: "plugin", target: { kind: "installed", pluginId: "app_shown" }, access: "read" },
         {
           kind: "plugin",
-          target: { kind: "local-server", serverId: shownServer },
+          target: { kind: "installed", pluginId: shownPlugin },
           access: "read",
         },
       ],
@@ -1140,7 +1170,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     });
     const authority = new PluginAuthority({
       store: storeFixture.store as OpensteerStore,
-      settings: { settings: async () => [] } as never,
+      settings: new PluginAgentStore(storeFixture.database),
       owner: async () => f.userId,
     });
     const caller = { ...selectedCaller(f.userId, agent.id, grant), key: `connection:${agent.id}` };

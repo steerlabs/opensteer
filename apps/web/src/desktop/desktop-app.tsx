@@ -56,7 +56,10 @@ import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
+import { AppUpdateGate, AppUpdateProvider } from "../components/app-update.js";
+import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
 import { ConnectionGateView } from "../components/connection-shell.js";
+import { clientDisplayName, isClientTooOldReason } from "@opensteer/client/feedback";
 import {
   cloudComputerStore,
   useClientConnectionEverReady,
@@ -67,6 +70,8 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import { cloudComputerAccountFor } from "../components/settings/sections/cloud-computer.js";
 import { browserClientLifecycle } from "../host/browser-lifecycle.js";
 import { desktopConnectFailure } from "./desktop-connect-failure.js";
+import { desktopHomeUi } from "./desktop-bridge.js";
+import { StandardUiOffer, StandardUiScreen } from "./standard-ui.js";
 
 const SignedInApp = lazy(async () => {
   const module = await import("../app.js");
@@ -140,11 +145,27 @@ export function desktopHostTransportIdentity(
 
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   return (
-    <ToastProvider>
-      <DesktopAppSurfaces bridge={bridge} />
-    </ToastProvider>
+    <AppUpdateProvider bridge={bridge}>
+      <ToastProvider>
+        <DesktopUpdateFeedback bridge={bridge.updates} />
+        {desktopHomeUi ? <StandardUiOffer bridge={bridge} /> : null}
+        <DesktopAppSurfaces bridge={bridge} />
+      </ToastProvider>
+    </AppUpdateProvider>
   );
 }
+
+/**
+ * What the Home's own UI shows itself: the app and the moments before it opens.
+ * Every other screen here is Opensteer's own — places, sign-in, setup, start
+ * fresh — and is offered in Standard Opensteer instead.
+ */
+const homeUiScreens = new Set<unknown>([
+  Suspense,
+  DesktopLoadingScreen,
+  SetupOpening,
+  ConnectionGateView,
+]);
 
 function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   const [passkeyMode, setPasskeyMode] = useState<"native" | "notice" | null>(null);
@@ -475,9 +496,14 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     );
   }
   if (!snapshot || !places) return <DesktopLoadingScreen />;
+  const shown = surface(snapshot, places);
   return (
     <DesktopPlacesProvider value={places}>
-      {surface(snapshot, places)}
+      {desktopHomeUi && !homeUiScreens.has(shown.type) ? (
+        <StandardUiScreen bridge={bridge} />
+      ) : (
+        shown
+      )}
       <MainComputerNotice places={places} />
     </DesktopPlacesProvider>
   );
@@ -686,6 +712,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         <>
           <ConnectionGateView
             connection={hostClient.connection}
+            onSignIn={() => void hostClient.refresh().catch(() => undefined)}
             scope="app"
             secondary={wayOut}
             unreachableAside={unreachableHome}
@@ -694,6 +721,18 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         </>
       );
     if (presentation === "blocked" && selectedConnection?.failure) {
+      if (isClientTooOldReason(selectedConnection.failure.code)) {
+        const subject = clientDisplayName(selected?.name, "computer", true);
+        return (
+          <>
+            <AppUpdateGate
+              detail={`${subject} needs a newer version of this app.`}
+              secondary={wayOut}
+            />
+            {signOutDialog}
+          </>
+        );
+      }
       const recovery = blockedConnectionRecovery(selectedConnection);
       return (
         <StartupFailure
@@ -775,6 +814,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           <>
             <ConnectionGateView
               connection={hostClient.connection}
+              onSignIn={() => void hostClient.refresh().catch(() => undefined)}
               scope="app"
               secondary={wayOut}
               unreachableAside={unreachableHome}

@@ -6,7 +6,6 @@ import {
 } from "@opensteer/integration-core";
 import { ComputerAppSetupRequestViewSchema } from "@opensteer/integration-core/computer-app-setup";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
-import { localMcpLaunchSecrets } from "@opensteer/integration-core/local-mcp";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import {
   hostApi,
@@ -16,10 +15,8 @@ import {
   type HostApiHandlers,
   type HostApiServerContext,
 } from "@opensteer/protocol";
-import { presenceFor, type PresenceCheck } from "../commands/presence.js";
+import { presenceFor, type PresenceCheck, type PresenceWidensCheck } from "../commands/presence.js";
 import type { HostAuthenticator } from "../identity/auth.js";
-import type { LocalServerRegistry } from "../local-servers/local-server-registry.js";
-import type { LocalServerService } from "../local-servers/local-server-service.js";
 import { requirePersonalSession, requireSurface } from "../server/rpc-context.js";
 import {
   executeDeviceAdministration,
@@ -37,8 +34,6 @@ export interface DeviceRpcOptions {
   readonly listConnections: (
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
-  readonly localServers: Pick<LocalServerService, "setServerSecrets">;
-  readonly localServerRegistry: Pick<LocalServerRegistry, "removePlugin">;
   readonly pluginsChanged?: (viewers: readonly UserId[]) => void;
   /** The one presence check, asked when a change lets agents do more on a device. */
   readonly presence?: PresenceCheck;
@@ -56,7 +51,6 @@ export function createDeviceRpcHandlers(
   | "integration.computer.setup.review"
   | "integration.computer.setup.list"
   | "integration.computer.policy.get"
-  | "integration.server.secrets.list"
 > {
   const store = options.devices.store;
   const approvals = options.devices.computerAppApprovals;
@@ -137,17 +131,6 @@ export function createDeviceRpcHandlers(
         },
       });
     },
-    "integration.server.secrets.list": async (_input, context) =>
-      rpcSuccess({
-        servers: (await store.localMcp.withSecretsOwnedBy(await owner(context))).map((server) => ({
-          computer: server.runnerName,
-          installationId: server.installationId,
-          id: server.id,
-          name: server.name,
-          plugin: server.installationTitle,
-          secrets: [...localMcpLaunchSecrets(server.launch)],
-        })),
-      }),
     "integration.computer.setup.list": async (_input, context) =>
       rpcSuccess({
         requests: await Promise.all(
@@ -174,7 +157,6 @@ export type DeviceCommand = Extract<
   HostApiCommand,
   {
     readonly type:
-      | "plugin.remove"
       | "integration.disconnect"
       | "integration.computer.setup.set"
       | "integration.computer.setup.respond"
@@ -184,8 +166,7 @@ export type DeviceCommand = Extract<
       | "integration.computer.setup.cancel"
       | "integration.computer.session.stop"
       | "integration.grant.create"
-      | "integration.grant.revoke"
-      | "integration.server.secrets.set";
+      | "integration.grant.revoke";
   }
 >;
 
@@ -195,30 +176,62 @@ export async function handleDeviceCommand(
   context: HostApiServerContext,
 ): Promise<HostApiCommandOutput> {
   const store = options.devices.store;
-  const owner = (await requirePersonalSession(context, store.connections)).user.id;
-  const viewers =
-    options.pluginsChanged && command.type === "plugin.remove"
-      ? await store.settings.affectedViewers({ pluginId: command.pluginId })
-      : [];
-  const result = await executeDeviceCommand(options, command, context);
-  options.pluginsChanged?.([...new Set([owner, ...viewers])]);
+  const session = await requirePersonalSession(context, store.connections);
+  return deviceCommand(options, command, {
+    userId: session.user.id,
+    sessionId: session.id,
+    requestId: context.requestId,
+    // Letting agents do more on a device needs the person present for exactly this command; the
+    // store calls it under the approval's row lock, only when the change widens.
+    widens: presenceFor(options.presence, session, command, context),
+    // An allowed setup may carry secrets: the person's session must still be this one.
+    reauthorize: async () => {
+      const current = await options.authenticator.authenticateSession(context.headers, {
+        mutation: true,
+      });
+      await store.connections.assertOwner(current.user.id);
+      if (current.id !== session.id || current.user.id !== session.user.id)
+        throw new OpensteerError({
+          code: "unauthorized",
+          message: "Your session changed. Review this approval again.",
+        });
+    },
+  });
+}
+
+/** Who sends a device command: the person on their session, or an agent the door admitted. */
+export interface DeviceCommandOwner {
+  readonly userId: UserId;
+  /** Null for an agent, which never answers the person's own ask (an allowed setup). */
+  readonly sessionId: string | null;
+  readonly requestId: string;
+  readonly reauthorize?: () => Promise<void>;
+  readonly widens?: PresenceWidensCheck;
+}
+
+export async function deviceCommand(
+  options: DeviceRpcOptions,
+  command: DeviceCommand,
+  owner: DeviceCommandOwner,
+): Promise<HostApiCommandOutput> {
+  const result = await executeDeviceCommand(options, command, owner);
+  options.pluginsChanged?.([owner.userId]);
   return result;
 }
 
 async function executeDeviceCommand(
   options: DeviceRpcOptions,
   command: DeviceCommand,
-  context: HostApiServerContext,
+  owner: DeviceCommandOwner,
 ): Promise<HostApiCommandOutput> {
   const store = options.devices.store;
   const approvals = options.devices.computerAppApprovals;
-  const session = await requirePersonalSession(context, store.connections);
-  // Letting agents do more on a device needs the person present for exactly this command; the
-  // store calls it under the approval's row lock, only when the change widens.
-  const widens = presenceFor(options.presence, session, command, context);
+  const session = { id: owner.sessionId ?? undefined, user: { id: owner.userId } };
+  const context = { requestId: owner.requestId };
+  const widens = owner.widens;
   if (isDeviceAdministrationCommand(command))
     return executeDeviceAdministration(
-      { devices: options.devices, localServers: options.localServerRegistry },
+      { devices: options.devices },
       { userId: session.user.id },
       command,
       context.requestId,
@@ -276,25 +289,15 @@ async function executeDeviceCommand(
         secrets: command.secrets,
         actorUserId: session.user.id,
         requestId: context.requestId,
-        widens,
+        ...(widens ? { widens } : {}),
         authorize: async () => {
-          const current = await options.authenticator.authenticateSession(context.headers, {
-            mutation: true,
-          });
-          await store.connections.assertOwner(current.user.id);
-          if (current.id !== session.id || current.user.id !== session.user.id)
+          if (!owner.reauthorize)
             throw new OpensteerError({
-              code: "unauthorized",
-              message: "Your session changed. Review this approval again.",
+              code: "internal",
+              message: "A setup is the person's answer",
             });
+          await owner.reauthorize();
         },
-      });
-      return { type: command.type };
-    case "integration.server.secrets.set":
-      await options.localServers.setServerSecrets({
-        actorUserId: session.user.id,
-        secrets: command.secrets,
-        serverId: command.serverId,
       });
       return { type: command.type };
     case "integration.computer.setup.set": {
@@ -305,7 +308,7 @@ async function executeDeviceCommand(
           actorUserId: session.user.id,
           requestId: context.requestId,
         },
-        { widens },
+        ...(widens ? [{ widens }] : []),
       );
       const self = connection?.computer
         ? await store.getDeviceSelfRunnerId(connection.computer.deviceId)
@@ -327,7 +330,7 @@ async function executeDeviceCommand(
         installationId: input.installationId,
         isDefault: input.isDefault,
         ownerUserId: session.user.id,
-        widens,
+        ...(widens ? { widens } : {}),
       });
       return { grant, type: command.type };
     }

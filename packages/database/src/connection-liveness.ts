@@ -93,9 +93,32 @@ export function chatAccountState(account: RawBuilder<unknown>): RawBuilder<Conne
 
 const chatAccount = sql.ref("agent_connections.bridge_account_id");
 
-export function connectionState(now: Date = new Date()): RawBuilder<ConnectionState> {
+export function liveMcpParent(now: Date): RawBuilder<boolean> {
+  return sql<boolean>`(parent.principal_kind = 'mcp' and parent.revoked_at is null
+    and parent.connected_at is not null and parent.expires_at > ${now}::timestamptz)`;
+}
+
+export function activePluginBinding(): RawBuilder<boolean> {
+  return sql<boolean>`exists (select 1 from plugins plugin
+    join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+    where plugin.id = agent_connections.plugin_id and plugin.owner_id = agent_connections.user_id
+      and plugin.active_version = agent_connections.plugin_version and not plugin.deleting
+      and plugin.activation_generation = agent_connections.plugin_activation_generation
+      and version.pruned_at is null)`;
+}
+
+export function connectionState(
+  now: Date = new Date(),
+  parentLive: RawBuilder<boolean> = sql<boolean>`exists (
+    select 1 from agent_connections parent
+    where parent.id = agent_connections.parent_connection_id
+      and parent.user_id = agent_connections.user_id and ${liveMcpParent(now)})`,
+): RawBuilder<ConnectionState> {
   return sql<ConnectionState>`(case
     when agent_connections.revoked_at is not null then 'ended'
+    when agent_connections.principal_kind = 'plugin' then (case
+      when ${activePluginBinding()} and (agent_connections.parent_connection_id is null or ${parentLive})
+        then 'live' else 'ended' end)
     when agent_connections.bridge_account_id is null then (case
       when agent_connections.connected_at is not null
         and agent_connections.expires_at > ${now}::timestamptz then 'live'
@@ -135,8 +158,13 @@ export function chatEndedUnrevoked(now: Date = new Date()): RawBuilder<boolean> 
     and agent_connections.revoked_at is null and ${connectionState(now)} = 'ended')`;
 }
 
+export function pluginEndedUnrevoked(now: Date = new Date()): RawBuilder<boolean> {
+  return sql<boolean>`(agent_connections.principal_kind = 'plugin'
+    and agent_connections.revoked_at is null and ${connectionState(now)} = 'ended')`;
+}
+
 /** An unexpired MCP connection, or any bridge: what expiry maintenance may look at. */
-export const expiresByTime = sql<boolean>`agent_connections.bridge_account_id is null`;
+export const expiresByTime = sql<boolean>`agent_connections.principal_kind = 'mcp'`;
 
 /** The far-future instant a bridge stores where its row requires an expiry; never read. */
 export const bridgeStoredExpiry = new Date(Date.UTC(9999, 11, 31));

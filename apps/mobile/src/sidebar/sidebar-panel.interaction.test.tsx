@@ -190,6 +190,7 @@ function actions(): Actions {
     onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
     onOpenTask: vi.fn(),
+    onOpenLayoutPage: vi.fn(),
     onSearch: vi.fn(),
     onSettings: vi.fn(),
     onTabs: vi.fn(),

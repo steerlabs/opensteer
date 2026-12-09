@@ -192,6 +192,7 @@ export function createComposerDraftStore(
   const opened = new Map<string, number>();
   const receivers = new Map<string, (returned: ReturnedToDraft) => void>();
   const listeners = new Set<() => void>();
+  const contentListeners = new Set<() => void>();
   const indexes = new Map<string, ComposerDraftIndex>();
 
   const storage = (): DraftStorage | null => {
@@ -202,9 +203,14 @@ export function createComposerDraftStore(
     }
   };
 
+  const publishContent = (): void => {
+    for (const listener of contentListeners) listener();
+  };
+
   const publish = (): void => {
     indexes.clear();
     for (const listener of listeners) listener();
+    publishContent();
   };
 
   const parse = (raw: string | null): ComposerDraft | null => {
@@ -526,6 +532,12 @@ export function createComposerDraftStore(
       return () => listeners.delete(listener);
     },
 
+    /** Content becoming empty or nonempty, including edits in an open composer. */
+    subscribeContent(listener: () => void): () => void {
+      contentListeners.add(listener);
+      return () => contentListeners.delete(listener);
+    },
+
     /** Another window changed a draft: its rows are stale, and nothing else is cached. */
     invalidate: publish,
 
@@ -542,6 +554,7 @@ export function createComposerDraftStore(
       const current = read(key);
       if (expectedEditId !== undefined && current?.editId !== expectedEditId) return false;
       const open = opened.has(key);
+      const heldContent = current !== null && holdsContent(current);
       const { refusal, ...kept } = current ?? blank();
       const draft = DraftSchema.parse({
         ...kept,
@@ -573,19 +586,15 @@ export function createComposerDraftStore(
           saved = remove(key);
           if (!saved) unsaved.set(key, JSON.stringify(draft));
         }
-        if (!open || refusal !== undefined || (key.includes(":thread:") && holdsContent(current)))
-          publish();
+        if (!open || refusal !== undefined || (key.includes(":thread:") && heldContent)) publish();
+        else if (heldContent) publishContent();
         if (saved && !preserveStart && key.includes(":task:")) onRetire?.(key);
         return saved;
       }
       if (current !== null && sameDraft(draft, current) && !unsaved.has(key)) return true;
       const saved = write(key, { ...draft, updatedAt: now() });
-      if (
-        !open ||
-        refusal !== undefined ||
-        (key.includes(":thread:") && (!current || !holdsContent(current)))
-      )
-        publish();
+      if (!open || refusal !== undefined || (key.includes(":thread:") && !heldContent)) publish();
+      else if (!heldContent) publishContent();
       return saved;
     },
   };

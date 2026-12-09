@@ -8,6 +8,7 @@ const allowed = new Set([
   "app/app-protocol.ts",
   "app/menu-bar.ts",
   "app/published-app-protocol.ts",
+  "bridge/registration.ts",
   "browser/capture/tab-capture-service.ts",
   "browser/extensions/extension-router.ts",
   "browser/extensions/web-store.ts",

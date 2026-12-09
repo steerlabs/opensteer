@@ -437,11 +437,11 @@ export interface ReasoningEntry {
  * the Host cannot see when the Run stops working there. The title and site are
  * what the page showed then; navigating inside the tab does not change them.
  */
-export interface AppEntry {
+export interface PluginEntry {
   createdAt: string;
   id: string;
-  kind: "app";
-  appId: string;
+  kind: "plugin";
+  pluginId: string;
   version: number;
   title: string;
   runId: string;
@@ -641,7 +641,7 @@ export interface NodeEntry {
 }
 
 export type TranscriptEntry =
-  | AppEntry
+  | PluginEntry
   | SelectionEntry
   | NodeEntry
   | AssignmentEntry
@@ -863,20 +863,22 @@ export type ComputerViewRemovedListener = (
 export interface HostSnapshot {
   /** The person's tab catalog and layout, shared by every surface; patched row by row. */
   readonly tabs: import("./tab-store.js").TabStore;
-  /** Bumped by host.apps.changed and every reconnect; an Apps page rereads on change. */
-  readonly appsRevision: number;
-  /** Bumped on reconnects where notices may have been missed; every mounted app record rereads. */
-  readonly appsResyncRevision?: number;
-  /** Bumped when bound UI surfaces (`apps.surfaces.list`) may have changed or on reconnect. */
-  readonly appsSurfacesRevision?: number;
-  /** Per-app record revision bumped for every appId in `host.apps.changed`; `useApp` rereads. */
-  readonly appRecordVersions?: Readonly<Record<string, number>>;
+  /** Bumped by `host.plugins-changed` and every reconnect; plugin lists reread on change. */
+  readonly pluginsRevision: number;
+  /** Bumped on reconnects and broad plugin notices without `pluginIds`; every mounted `usePlugin` rereads. */
+  readonly pluginsResyncRevision?: number;
+  /** Per-plugin record revision bumped for every ID in `host.plugins-changed.pluginIds`; `usePlugin` rereads. */
+  readonly pluginRecordVersions?: Readonly<Record<string, number>>;
   /**
-   * Per-app view revision bumped only when an app's served content, runtime state, or API access
-   * changed (`viewAppIds` in `host.apps.changed`, or `appIds` from older Hosts); `useAppView`
+   * Per-plugin view revision bumped only for `viewPluginIds` in `host.plugins-changed`; `useAppView`
    * reloads its frame only when this changes.
    */
-  readonly appVersions?: Readonly<Record<string, number>>;
+  readonly pluginViewVersions?: Readonly<Record<string, number>>;
+  /**
+   * Per-plugin data revision bumped only for `dataPluginIds` in `host.plugins-changed`: the plugin
+   * said its data changed. Moves no list, record or page; see `pluginDataVersion`.
+   */
+  readonly pluginDataVersions?: Readonly<Record<string, number>>;
   /**
    * What each task's connected agent is doing now and where, by task id: what the Home that owns
    * it said on this socket (`host.agent-working-in`), dropped as each socket attaches (the Home
@@ -945,7 +947,6 @@ export interface HostSnapshot {
 
   deploymentShape: DeploymentShape | null;
   personalSettings: import("@opensteer/core").PersonalSettings | null;
-  uiTheme?: import("@opensteer/core").UiThemeState | null;
   can: {
     readonly createTasks: boolean;
     readonly useVoice: boolean;
@@ -1276,15 +1277,12 @@ export interface HostClient extends TabsClient {
     readonly source: Blob;
     readonly signal?: AbortSignal;
   }): Promise<Attachment>;
-  viewApp(
-    appId: string,
-    theme: "light" | "dark",
-    signal?: AbortSignal,
-  ): Promise<{ readonly title: string; readonly url: string }>;
+  /** The plugin's page, opened at `path` (and its query) when one is named; its root otherwise. */
   viewPluginPage(
     pluginId: string,
     theme: "light" | "dark",
     signal?: AbortSignal,
+    path?: string,
   ): Promise<{ readonly title: string; readonly url: string }>;
   getAttachment(attachmentId: string): Promise<Attachment>;
   readAttachment(attachmentId: string, signal?: AbortSignal): Promise<Blob>;
@@ -1374,10 +1372,6 @@ export interface HostClient extends TabsClient {
   loadEarlierDoneTasks(deploymentId?: string): Promise<void>;
   setIdleCompactionPolicy(policy: import("@opensteer/core").IdleCompactionPolicy): Promise<void>;
   setQuietTaskDays(days: QuietTaskDays): Promise<void>;
-  setUiTheme?(
-    theme: import("@opensteer/core").UiThemeId | null,
-    options?: { readonly approveCssRevision?: string | null },
-  ): Promise<void>;
   /** False when the Account already had a newer name, which the snapshot then shows. */
   setOwnerName(
     name: PersonName | null,
@@ -1599,7 +1593,7 @@ export interface HostClient extends TabsClient {
   updateMachineAccess(input: MachineAccessUpdateInput): Promise<MachineAccessUpdateOutcome>;
   /** Dev mock preview only: executes a `window.opensteer` bridge call against a mock client. */
   handleAppBridgeMock?(
-    appId: import("@opensteer/core").AppId,
+    pluginId: string,
     kind: "info" | "rpc",
     payload: Record<string, unknown>,
   ): Promise<unknown>;
@@ -1661,7 +1655,6 @@ export const resourceBackedFields = {
   quietTaskDays: ["settings"],
   executionPreferences: ["settings"],
   voiceThreadId: ["settings"],
-  uiTheme: ["settings"],
   identityConfig: ["identity"],
   ownerProfile: ["owner-profile"],
   environments: ["environment", "harness-catalog"],

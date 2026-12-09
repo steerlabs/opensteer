@@ -1,24 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { mockLinkedInRoomAppId } from "../mock/mock-programmable-apps.js";
-import { AppsList } from "./apps.js";
+import { activatePluginVersion } from "../plugins/index.js";
+import { PluginsList } from "./apps.js";
+import { unwrapRpcResult } from "./host-session-client.js";
 
-describe("programmable apps client & mock", () => {
-  it("lists versions, grants/revokes API access, rolls back static versions, and binds/resets UI surfaces", async () => {
+describe("programmable page plugins client & mock", () => {
+  it("lists and activates page plugin versions, with KV and no Home tools on an unbound plugin", async () => {
     const client = new MockHostClient();
     expect(client.getSnapshot().programmableAppsAvailable).toBe(true);
 
-    const apps = await client.listApps();
-    const room = apps.find((entry) => entry.appId === mockLinkedInRoomAppId);
+    const listed = unwrapRpcResult(await client.rpc["plugins.installed.list"]({ hasPage: true }));
+    const room = listed.plugins?.find((entry) => entry.id === mockLinkedInRoomAppId);
     expect(room).toBeDefined();
+    expect(room?.hasPage).toBe(true);
     expect(room?.version).toBe(2);
-    expect(room?.apiGrant).toEqual({ access: "none", approvedVersion: null, stale: false });
+    expect(room).not.toHaveProperty("apiGrant");
 
-    const versions = await client.listAppVersions(mockLinkedInRoomAppId);
-    expect(versions.map((v) => v.version)).toEqual([2, 1]);
-    expect(versions[0]?.active).toBe(true);
+    const versions = unwrapRpcResult(
+      await client.rpc["plugins.versions.list"]({ pluginId: mockLinkedInRoomAppId }),
+    );
+    expect(versions.versions.map((v) => v.version)).toEqual([2, 1]);
+    expect(versions.versions[0]?.active).toBe(true);
 
-    // KV works while API access is off; tasks.list is refused
+    // Private storage works without a connection.
     await client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", {
       method: "kv.set",
       params: { key: "room:notes", value: "Stay crisp." },
@@ -30,78 +35,246 @@ describe("programmable apps client & mock", () => {
       }),
     ).toMatchObject({ entry: { key: "room:notes", value: "Stay crisp." } });
     await expect(
-      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", { method: "tasks.list" }),
-    ).rejects.toMatchObject({ code: "forbidden", reason: "app-api-not-granted" });
+      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", {
+        method: "home.tools.call",
+        params: { name: "opensteer_task_list", input: {} },
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
 
-    // Grant read access on v2 -> tasks.list works
-    const granted = await client.grantAppApiAccess(mockLinkedInRoomAppId, 2, "read");
-    expect(granted.apiGrant).toEqual({ access: "read", approvedVersion: 2, stale: false });
-    const listedTasks = (await client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", {
-      method: "tasks.list",
-    })) as { tasks: unknown[] };
-    expect(listedTasks.tasks.length).toBeGreaterThan(0);
-
-    // Roll back to v1 -> grant on v2 is stale until v1 is approved
-    const rolled = await client.rollbackApp(mockLinkedInRoomAppId, 1);
-    expect(rolled.version).toBe(1);
-    expect(rolled.latestVersion).toBe(2);
-    expect(rolled.apiGrant).toEqual({ access: "none", approvedVersion: 2, stale: true });
+    await activatePluginVersion(client, mockLinkedInRoomAppId, 1);
+    const after = unwrapRpcResult(
+      await client.rpc["plugins.get"]({ pluginId: mockLinkedInRoomAppId }),
+    );
+    expect(after.plugin.version).toBe(1);
+    expect(after.versions.find((v) => v.version === 1)?.active).toBe(true);
+    expect(after.versions.find((v) => v.version === 2)?.active).toBe(false);
     await expect(
-      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", { method: "tasks.list" }),
-    ).rejects.toMatchObject({ code: "forbidden", reason: "app-api-approval-stale" });
+      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", {
+        method: "home.tools.call",
+        params: { name: "opensteer_task_list", input: {} },
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
 
-    // Bind Home & Sidebar surfaces, then reset Home
-    const afterHome = await client.bindUiSurface("home", mockLinkedInRoomAppId);
-    expect(afterHome).toEqual([
-      expect.objectContaining({ slot: "home", appId: mockLinkedInRoomAppId }),
-    ]);
-    const afterSidebar = await client.bindUiSurface("sidebar", mockLinkedInRoomAppId);
-    expect(afterSidebar).toHaveLength(2);
-    const afterReset = await client.resetUiSurface("home");
-    expect(afterReset.map((s) => s.slot)).toEqual(["sidebar"]);
+    expect(client.rpc).not.toHaveProperty("apps.list");
+    expect(client.rpc).not.toHaveProperty("apps.get");
+    expect(client.rpc).not.toHaveProperty("apps.surfaces.list");
+    expect(client.rpc).not.toHaveProperty("apps.surface.bind");
+    expect(client.rpc).not.toHaveProperty("apps.surface.reset");
+    expect(client.rpc).not.toHaveProperty("apps.api.grant");
+    expect(client.rpc).not.toHaveProperty("apps.api.revoke");
+    expect(client.rpc).not.toHaveProperty("plugins.local.get");
+    expect(client.rpc).not.toHaveProperty("integration.server.secrets.list");
+    expect(
+      await client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", { method: "home.tools.list" }),
+    ).toEqual({ tools: [] });
 
-    // Revoke all API access
-    const revoked = await client.revokeAppApiAccess(mockLinkedInRoomAppId);
-    expect(revoked.apiGrant).toEqual({ access: "none", approvedVersion: null, stale: false });
-
-    // Static app preview renders prepared HTML with mockBridge enabled
-    const view = await client.viewApp(mockLinkedInRoomAppId, "dark");
+    // Static page plugin preview renders prepared HTML with mockBridge enabled
+    const view = await client.viewPluginPage(mockLinkedInRoomAppId, "dark");
     expect(view.title).toBe("LinkedIn Room");
     expect(view.url.startsWith("data:text/html;charset=utf-8,")).toBe(true);
-
-    // Server apps refuse API grants and UI surface binding
-    const serverApp = apps.find((entry) => entry.kind === "server")!;
-    await expect(client.grantAppApiAccess(serverApp.appId, 1, "read")).rejects.toMatchObject({
-      code: "conflict",
-    });
-    await expect(client.bindUiSurface("home", serverApp.appId)).rejects.toMatchObject({
-      code: "conflict",
-    });
 
     client.dispose();
   });
 
-  it("wires grantApiAccess, revokeApiAccess, and rollback through AppsList", async () => {
+  it("wires version activation and unified list refresh through PluginsList", async () => {
     const client = new MockHostClient();
-    const list = new AppsList({
+    const list = new PluginsList({
       client,
-      revision: () => client.getSnapshot().appsRevision,
+      filter: { hasPage: true },
+      revision: () => client.getSnapshot().pluginsRevision,
       subscribe: (listener) => client.subscribe(listener),
     });
     const unsub = list.subscribe(() => undefined);
     try {
       await list.reload();
-      expect(await list.grantApiAccess(mockLinkedInRoomAppId, 2, "read")).toBe(true);
+      await activatePluginVersion(client, mockLinkedInRoomAppId, 1);
       await list.reload();
-      expect(
-        list.state.apps?.find((a) => a.appId === mockLinkedInRoomAppId)?.apiGrant?.access,
-      ).toBe("read");
-      expect(await list.rollback(mockLinkedInRoomAppId, 1)).toBe(true);
-      await list.reload();
-      expect(list.state.apps?.find((a) => a.appId === mockLinkedInRoomAppId)?.version).toBe(1);
-      expect(await list.revokeApiAccess(mockLinkedInRoomAppId)).toBe(true);
+      expect(list.state.plugins?.find((p) => p.id === mockLinkedInRoomAppId)?.version).toBe(1);
     } finally {
       unsub();
+      client.dispose();
+    }
+  });
+
+  it("supports unified catalogue filtering, rename, server, secrets, share, and hosted commands on the mock Host", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    try {
+      const pageOnly = unwrapRpcResult(
+        await client.rpc["plugins.installed.list"]({ hasPage: true }),
+      );
+      expect(pageOnly.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
+      expect(pageOnly.plugins?.some((plugin) => plugin.id === "plg_notes_search")).toBe(false);
+
+      const all = unwrapRpcResult(await client.rpc["plugins.installed.list"]({}));
+      const notes = all.plugins?.find((plugin) => plugin.id === "plg_notes_search");
+      expect(notes).toBeDefined();
+      expect(notes?.hasPage).toBe(false);
+      expect(notes?.server?.state).toBe("running");
+
+      // Rename updates record without bumping page view version.
+      const beforeRenameView =
+        client.getSnapshot().pluginViewVersions?.[mockLinkedInRoomAppId] ?? 0;
+      const beforeRenameRecord =
+        client.getSnapshot().pluginRecordVersions?.[mockLinkedInRoomAppId] ?? 0;
+      await client.dispatch({
+        type: "plugins.rename",
+        pluginId: mockLinkedInRoomAppId,
+        name: "LinkedIn HQ",
+        idempotencyKey: "test-rename",
+      });
+      expect(client.getSnapshot().pluginRecordVersions?.[mockLinkedInRoomAppId]).toBe(
+        beforeRenameRecord + 1,
+      );
+      expect(client.getSnapshot().pluginViewVersions?.[mockLinkedInRoomAppId] ?? 0).toBe(
+        beforeRenameView,
+      );
+
+      // Share grant never returns the link in the command result; plugins.get carries it.
+      const granted = await client.dispatch({
+        type: "plugins.share.grant",
+        pluginId: mockLinkedInRoomAppId,
+        kind: "link",
+        idempotencyKey: "test-share-grant",
+      });
+      expect(granted).not.toHaveProperty("link");
+      const sharedDetail = unwrapRpcResult(
+        await client.rpc["plugins.get"]({ pluginId: mockLinkedInRoomAppId }),
+      );
+      expect(sharedDetail.plugin.name).toBe("LinkedIn HQ");
+      expect(sharedDetail.share?.entries).toHaveLength(1);
+      await client.dispatch({
+        type: "plugins.share.revoke",
+        pluginId: mockLinkedInRoomAppId,
+        accessId: sharedDetail.share!.entries[0]!.accessId,
+        idempotencyKey: "test-share-revoke",
+      });
+      expect(
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: mockLinkedInRoomAppId })).share
+          ?.entries,
+      ).toEqual([]);
+
+      // Server secrets read & write.
+      const beforeSecrets = unwrapRpcResult(
+        await client.rpc["plugins.server.secrets.list"]({ pluginId: "plg_notes_search" }),
+      );
+      expect(beforeSecrets.secrets.length).toBeGreaterThan(0);
+      await client.dispatch({
+        type: "plugins.server.secrets.set",
+        pluginId: "plg_notes_search",
+        secrets: { [beforeSecrets.secrets[0]!.name]: "secret-123" },
+        idempotencyKey: "test-secrets-set",
+      });
+      const afterSecrets = unwrapRpcResult(
+        await client.rpc["plugins.server.secrets.list"]({ pluginId: "plg_notes_search" }),
+      );
+      expect(afterSecrets.secrets[0]?.stored).toBe(true);
+
+      // Server stop & start bump viewPluginIds too.
+      const ferryId = pageOnly.plugins!.find((plugin) => plugin.server !== null)!.id;
+      const beforeStopView = client.getSnapshot().pluginViewVersions?.[ferryId] ?? 0;
+      await client.dispatch({
+        type: "plugins.server.stop",
+        pluginId: ferryId,
+        idempotencyKey: "test-stop",
+      });
+      expect(client.getSnapshot().pluginViewVersions?.[ferryId]).toBe(beforeStopView + 1);
+      expect(
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server?.state,
+      ).toBe("stopped");
+      await client.dispatch({
+        type: "plugins.server.start",
+        pluginId: ferryId,
+        idempotencyKey: "test-start",
+      });
+      expect(
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server?.state,
+      ).toBe("running");
+
+      // Hosted deploy, logs, and remove.
+      await client.dispatch({
+        type: "plugins.hosted.deploy",
+        pluginId: ferryId,
+        idempotencyKey: "test-hosted-deploy",
+      });
+      const hostedDetail = unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId }));
+      expect(hostedDetail.hosted?.live).not.toBeNull();
+      const logs = unwrapRpcResult(await client.rpc["plugins.hosted.logs"]({ pluginId: ferryId }));
+      expect(logs.logs.length).toBeGreaterThan(0);
+      await client.dispatch({
+        type: "plugins.hosted.remove",
+        pluginId: ferryId,
+        idempotencyKey: "test-hosted-remove",
+      });
+      expect(
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).hosted,
+      ).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("filters mock plugins by hasPage and query without RPC stubbing, including after renames", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    try {
+      const pageMatches = unwrapRpcResult(
+        await client.rpc["plugins.installed.list"]({ hasPage: true, query: "  SYNC " }),
+      );
+      expect(pageMatches.plugins?.map((plugin) => plugin.name)).toEqual(["Inventory sync"]);
+
+      const nonPageMatches = unwrapRpcResult(
+        await client.rpc["plugins.installed.list"]({ hasPage: false, query: "notes" }),
+      );
+      expect(nonPageMatches.plugins?.map((plugin) => plugin.id)).toEqual(["plg_notes_search"]);
+
+      // A page-bearing plugin does not show under hasPage: false, and an unmatched query returns [].
+      expect(
+        unwrapRpcResult(
+          await client.rpc["plugins.installed.list"]({ hasPage: false, query: "sync" }),
+        ).plugins,
+      ).toEqual([]);
+      expect(
+        unwrapRpcResult(
+          await client.rpc["plugins.installed.list"]({ hasPage: true, query: "no-such-plugin" }),
+        ).plugins,
+      ).toEqual([]);
+
+      // PluginsList uses the mock Host's filtered RPC directly and refreshes after plugins.rename.
+      const syncList = new PluginsList({
+        client,
+        filter: { hasPage: true, query: "  SYNC " },
+        revision: () => client.getSnapshot().pluginsRevision,
+        subscribe: (listener) => client.subscribe(listener),
+      });
+      const stockList = new PluginsList({
+        client,
+        filter: { hasPage: true, query: "stock" },
+        revision: () => client.getSnapshot().pluginsRevision,
+        subscribe: (listener) => client.subscribe(listener),
+      });
+      const stopSync = syncList.subscribe(() => undefined);
+      const stopStock = stockList.subscribe(() => undefined);
+      try {
+        await syncList.reload();
+        await stockList.reload();
+        expect(syncList.state.plugins?.map((plugin) => plugin.name)).toEqual(["Inventory sync"]);
+        expect(stockList.state.plugins).toEqual([]);
+
+        const inventoryId = syncList.state.plugins![0]!.id;
+        await client.dispatch({
+          type: "plugins.rename",
+          pluginId: inventoryId,
+          name: "Stock tracker",
+          idempotencyKey: "rename-filter-test",
+        });
+        await syncList.reload();
+        await stockList.reload();
+        expect(syncList.state.plugins).toEqual([]);
+        expect(stockList.state.plugins?.map((plugin) => plugin.name)).toEqual(["Stock tracker"]);
+      } finally {
+        stopSync();
+        stopStock();
+      }
+    } finally {
       client.dispose();
     }
   });

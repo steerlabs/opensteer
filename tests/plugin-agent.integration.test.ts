@@ -5,17 +5,7 @@ import {
   type PersonalCommitReaction,
 } from "../packages/database/src/personal-mutation.js";
 import { beforeAll, afterAll, afterEach, test, expect, vi } from "vitest";
-import {
-  mkdtemp,
-  realpath,
-  rm,
-  mkdir,
-  writeFile,
-  readFile,
-  rename,
-  stat,
-  symlink,
-} from "node:fs/promises";
+import { mkdtemp, realpath, rm, mkdir, writeFile, readFile, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -37,10 +27,12 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  PluginStore,
   type PluginExecutionRecord,
   TriggerStore,
   AgentConnectionStore,
   beginAgentSession,
+  recordWorkflowStart,
   settleOrphanedAgentOperations,
 } from "../packages/database/src/index.js";
 import {
@@ -49,6 +41,8 @@ import {
 } from "../packages/database/src/test-database.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
+import { seedRetainedPackage } from "../packages/database/src/plugin-publication.test-support.js";
+import { traceQueries } from "../apps/host/src/runtime/trace-queries.test-support.js";
 import { jsonValue } from "../packages/database/src/store-primitives.js";
 import {
   createPersonalRunFixturePort,
@@ -59,7 +53,9 @@ import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
 } from "../apps/host/src/threads/home-files.test-support.js";
-import { withFolderPluginPackage } from "../apps/host/src/local-servers/folder-plugin-package.js";
+import { withFolderPluginPackage } from "../apps/host/src/plugins/folder-plugin-package.js";
+import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import type { SandboxPublication } from "../apps/host/src/plugins/engine-protocol.js";
 import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
@@ -68,7 +64,12 @@ import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { AgentSessionService } from "../apps/host/src/agent-sessions/agent-session-service.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
 import { PluginToolHandlers } from "../apps/host/src/mcp/handlers/plugins.js";
+import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
+import type { AdministrationToolHandlers } from "../apps/host/src/mcp/handlers/administration.js";
+import type { ToolCall } from "../apps/host/src/mcp/handlers/index.js";
+import { pluginCommandHandler, type CommandRegistry } from "../apps/host/src/commands/registry.js";
 import { OpensteerMcpService } from "../apps/host/src/mcp/opensteer-mcp-service.js";
+import { commandTable, type CommandType } from "../packages/protocol/src/command-table.js";
 import { pluginSourceFiles, exportPluginSource } from "../apps/host/src/plugins/plugin-source.js";
 import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { fixtureConnectionCaller } from "./connection-caller.test-support.js";
@@ -104,6 +105,7 @@ let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
 let personal: Awaited<ReturnType<typeof seedPersonalFixture>>;
 let plugin: string;
 let homeFiles: AgentHomeFiles;
+let home: EngineHome;
 const events = new EventEmitter();
 const errors: unknown[] = [];
 const enginePhases: string[] = [];
@@ -155,6 +157,11 @@ async function run(mode: ThreadAccessMode = "approval-required"): Promise<RunCal
   return caller;
 }
 const record = z.record(z.string(), z.unknown());
+/** A workflow an agent started through the command door: its run's id is the result's. */
+const doorWorkflowRun = z
+  .object({ status: z.literal("done"), result: z.object({ runId: z.string() }) })
+  .transform(({ result }) => ({ id: result.runId }));
+
 async function call(
   caller: AgentCaller,
   name: string,
@@ -228,11 +235,11 @@ async function answer(
           },
   });
 }
-function createPluginService() {
+function createPluginService(dataDirectory = directory) {
   return new PluginService({
     limits: { interactionTtlMs },
     databaseUrl,
-    dataDirectory: directory,
+    dataDirectory,
     owner: "personal",
     credentialKey: new Uint8Array(32).fill(2),
     origin: "https://fixture.invalid",
@@ -264,22 +271,80 @@ function createPluginExecutions(service: PluginService) {
   });
 }
 
-function createPluginMcp() {
-  handlers = new PluginToolHandlers({
-    sessions: () => sessions,
+/**
+ * The registry's side of the agent's plugin list: every plugin here is one the engine runs, so
+ * an agent's removal goes through the engine and version numbers map to the engine's versions.
+ */
+function pluginOwnerApi() {
+  return new PluginOwnerApi({
     service,
+    ...sandboxHome({
+      database,
+      service,
+      agentHome: async () => personal.agentHome,
+      cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
+    }),
+    settings: records,
+    assertOwner: async () => {},
+    accountLinked: async () => {},
+    cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
+    changed: () => {},
+    recordWorkflowStart: (owner, subject, pluginId, key) =>
+      recordWorkflowStart(database, owner, subject, pluginId, key),
+  });
+}
+
+function pluginOwner() {
+  const api = pluginOwnerApi();
+  return {
+    agentInventory: api.agentInventory.bind(api),
+    engineVersion: api.engineVersion.bind(api),
+  };
+}
+
+/** The command door: the plugin commands an agent sends, as the person's own. */
+function pluginCommands() {
+  const api = pluginOwnerApi();
+  return new CommandTools({
+    database,
+    // Every plugin command reaches the owner's plugin code after the door, as the Host wires it.
+    registry: Object.fromEntries(
+      (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
+        const handler = pluginCommandHandler(type, api);
+        return handler ? [[type, handler]] : [];
+      }),
+    ) as unknown as CommandRegistry,
+    requests: () => undefined,
+    administration: {} as AdministrationToolHandlers,
+    secretDigestKey: Buffer.alloc(32, 0x33),
+  });
+}
+
+function createPluginMcp(pluginService = service) {
+  const commands = pluginCommands();
+  const pluginHandlers = new PluginToolHandlers({
+    sessions: () => sessions,
+    command: (call) => commands.opensteer_command(call),
+    service: pluginService,
     authority,
     executions,
     store,
     settings: records,
-    folder: async (_c, d) =>
-      withFolderPluginPackage({ directory: d, files: homeFiles, install: pluginSourceFiles }),
+    owner: () => pluginOwner(),
     exportFiles: async (_c, d, f, authorize, signal) => {
       await exportWait?.();
       return exportPluginSource(homeFiles, d, f.files, authorize, signal);
     },
   });
-  const lookups = handlers.handlers();
+  if (pluginService === service) handlers = pluginHandlers;
+  const lookups = {
+    ...pluginHandlers.handlers(),
+    opensteer_plugin_activate: (c: ToolCall<"opensteer_plugin_activate">) =>
+      commands.opensteer_command({
+        ...c,
+        input: { command: { type: "plugins.version.activate", ...c.input } },
+      }),
+  };
   const discover = discoverHandler(lookups, {
     tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
   });
@@ -405,7 +470,11 @@ beforeAll(async () => {
         }
       : file,
   );
-  const installed = await service.install({ kind: "files", name: "Fixture", files }, ownerContext);
+  home = new EngineHome(database, personal.userId);
+  const installed = await service.install(
+    { kind: "files", name: "Fixture", files, publication: await home.publication("Fixture") },
+    ownerContext,
+  );
   if (installed.status !== "installed")
     throw new Error("Fixture did not install: " + JSON.stringify(installed));
   plugin = installed.plugin.id;
@@ -436,6 +505,58 @@ afterAll(async () => {
   await registry?.close();
   await database?.destroy();
   if (directory) await rm(directory, { recursive: true, force: true });
+});
+
+test("reads a 25-plugin page in constant statements and lists installed sandboxes while idle", async () => {
+  const caller = await run("full-access");
+  const list = async () => {
+    const statements: string[] = [];
+    const trace = traceQueries((statement) => statements.push(statement));
+    try {
+      const result = await call(caller, "opensteer_plugin_list", { query: "Fixture" });
+      return { result, statements };
+    } finally {
+      trace.mockRestore();
+    }
+  };
+  const single = await list();
+  expect(single.result.plugins).toEqual([expect.objectContaining({ id: plugin, versionCount: 1 })]);
+  const ids = Array.from({ length: 24 }, (_, index) => `list-budget-${index}`);
+  try {
+    for (const id of ids) {
+      await seedRetainedPackage(database, {
+        ownerId: personal.userId,
+        id,
+        name: `Fixture ${id}`,
+        digest: "a".repeat(64),
+      });
+    }
+    const full = await list();
+    expect(full.result.plugins).toHaveLength(25);
+    expect.soft(full.statements).toHaveLength(single.statements.length);
+    const idleService = createPluginService(join(directory, "idle-list"));
+    await idleService.start();
+    const idleMcp = createPluginMcp(idleService);
+    try {
+      const idle = idleService.state();
+      expect(idle.status).toBe("idle");
+      const listed = await idleMcp.callTool(
+        "token",
+        "opensteer_plugin_list",
+        { pluginId: plugin },
+        { caller, operationKey: randomUUID() },
+      );
+      expect(listed).toMatchObject({
+        plugins: [expect.objectContaining({ id: plugin, versionCount: 1, details: "load on use" })],
+      });
+      expect(idleService.state()).toEqual(idle);
+    } finally {
+      await idleMcp.close();
+      await idleService.close();
+    }
+  } finally {
+    await database.deleteFrom("plugins").where("id", "in", ids).execute();
+  }
 });
 
 async function program(
@@ -574,7 +695,7 @@ test.each(["trigger", "watch"] as const)(
     );
     expect(await call(caller, "opensteer_plugin_list", {})).toHaveProperty("plugins");
     for (const [name, input] of [
-      ["opensteer_plugin_install", { source: "catalog", catalogId: "fixture" }],
+      ["opensteer_plugin_install", { source: { kind: "catalog", catalogId: "fixture" } }],
       [
         "plugin_account_request",
         { pluginId: plugin, requirement: "service", scope: "user", reason: "Read" },
@@ -675,7 +796,12 @@ test("connected discovery reads published data without running a plugin's linked
         },
   );
   const installed = await service.install(
-    { kind: "files", name: "Discovery fixture", files: source },
+    {
+      kind: "files",
+      name: "Discovery fixture",
+      files: source,
+      publication: await home.publication("Discovery fixture"),
+    },
     ownerContext,
   );
   if (installed.status !== "installed") throw new Error(JSON.stringify(installed));
@@ -838,7 +964,7 @@ test("connected plugin discovery and calls enforce the selected installation and
     status: "completed",
   });
   await expect(
-    call(writer, "opensteer_plugin_install", { source: "catalog", catalogId: "fixture" }),
+    call(writer, "opensteer_plugin_install", { source: { kind: "catalog", catalogId: "fixture" } }),
   ).rejects.toThrow();
   await expect(
     call(writer, "plugin_account_request", {
@@ -1477,7 +1603,12 @@ export default defineApp({}, {
       : file,
   );
   const installed = await service.install(
-    { kind: "files", name: "Detached workflow Stop fixture", files },
+    {
+      kind: "files",
+      name: "Detached workflow Stop fixture",
+      files,
+      publication: await home.publication("Detached workflow Stop fixture"),
+    },
     ownerContext,
   );
   if (installed.status !== "installed") throw new Error("Workflow Stop fixture did not install");
@@ -1493,7 +1624,7 @@ export default defineApp({}, {
     service.manage({ operation: "workflowRuns.get", input: { app: id, run } }, ownerContext);
   try {
     const caller = await run("full-access");
-    const started = z.object({ id: z.string() }).parse(
+    const started = doorWorkflowRun.parse(
       await call(caller, "opensteer_plugin_resource_update", {
         pluginId: id,
         change: { action: "workflow.start", workflow: "hold", input: {}, key: randomUUID() },
@@ -1708,29 +1839,31 @@ test.each(["background", "voice"] as const)(
   },
 );
 
-test("plugin access settings keep known tools visible with typed refusals", async () => {
+test("an Off plugin keeps its tools visible and refuses every call, read or write", async () => {
   const caller = await run();
-  for (const [access, path, input, label] of [
-    ["read-only", "tools.fixture.reviewed", { amount: 2 }, "Read-only"],
-    ["off", "tools.fixture.read", { amount: 1 }, "Off"],
+  // A plugin's agent access is Off or All; Read-only is no longer a choice the person makes.
+  await expect(
+    records.setAccess(personal.userId, plugin, "read-only" as never),
+  ).rejects.toMatchObject({ code: "bad_request" });
+  await records.setAccess(personal.userId, plugin, "off");
+  const blocked = {
+    code: "access_denied",
+    message: expect.stringContaining("Off"),
+    next: expect.stringMatching(/person.*Plugins/u),
+  };
+  for (const [path, input] of [
+    ["tools.fixture.read", { amount: 1 }],
+    ["tools.fixture.reviewed", { amount: 2 }],
   ] as const) {
-    await records.setAccess(personal.userId, plugin, access);
-    const blocked = {
-      code: "access_denied",
-      message: expect.stringContaining(label),
-      next: expect.stringMatching(/person.*Plugins/u),
-    };
-    // Off keeps the whole plugin, so its namespace says so once; Read-only keeps each write.
+    // Off keeps the whole plugin, so its namespace says so once.
     for (const found of [
       await call(caller, "plugin_search", { namespace: "fixture" }),
       await call(caller, "plugin_describe", { paths: [path] }),
     ]) {
       const items = found.items as { path: string; blocked?: unknown }[];
       expect(items.map((item) => item.path)).toContain(path);
-      if (access === "off") {
-        expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
-        expect(items.filter((item) => "blocked" in item)).toEqual([]);
-      } else expect(items.find((item) => item.path === path)).toMatchObject({ blocked });
+      expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
+      expect(items.filter((item) => "blocked" in item)).toEqual([]);
     }
     expect(await call(caller, "plugin_call", { calls: { path, input } }, true)).toMatchObject({
       error: blocked,
@@ -1935,9 +2068,9 @@ test("hold handoff wakes the task; a later Run can resume and another task canno
     },
     onError: (e) => errors.push(e),
   });
-  continuations.start();
-  await vi.waitFor(() => expect(queued).toHaveLength(1), { timeout: 2000 });
+  continuations.notify();
   await continuations.close();
+  expect(queued).toHaveLength(1);
   expect(JSON.stringify(queued)).toContain("plugin_resume");
   const other = await run();
   await expect(call(other, "plugin_resume", { executionId: id })).rejects.toThrow("unavailable");
@@ -2310,6 +2443,7 @@ test("Home startup identifies expired Workspace payloads from stored plugin vers
       kind: "files",
       name: "Workspace retention fixture",
       files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+      publication: await home.publication("Workspace retention fixture"),
     },
     ownerContext,
   );
@@ -2352,6 +2486,7 @@ test("removing a Workspace plugin scrubs resolved account Requests and completed
       kind: "files",
       name: "Workspace removal fixture",
       files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+      publication: await home.publication("Workspace removal fixture"),
     },
     ownerContext,
   );
@@ -2463,6 +2598,94 @@ test("removing a Workspace plugin scrubs resolved account Requests and completed
   }
 });
 
+test("retention still names a Workspace plugin removed before its versions had numbers, by the deployments its author map lists", async () => {
+  const caller = await run();
+  const installed = await service.install(
+    {
+      kind: "files",
+      name: "Workspace removed earlier fixture",
+      files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+      publication: await home.publication("Workspace removed earlier fixture"),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Workspace fixture did not install");
+  const pluginId = installed.plugin.id;
+  const canary = "Synthetic private Workspace content";
+  // Its other account's Request names no Workspace site: only the plugin's ID ties it to Workspace.
+  const { request } = await store.requests.create({
+    callId: "removed-earlier-account",
+    kind: "plugin.account",
+    mode: "durable",
+    originatingRunId: caller.claims.runId,
+    originatingThreadId: caller.thread.id,
+    requestedBy: caller.userId,
+    requiredActor: "owner",
+    payload: {
+      kind: "plugin.account",
+      plugin: pluginId,
+      requirement: "other-account",
+      scope: "user",
+      consent: { digest: "c".repeat(64), sites: ["api.fixture.invalid"], credential: "sealed" },
+    },
+    presentation: {
+      kind: "external",
+      title: "Another account",
+      detail: canary,
+      subject: { kind: "plugin.account", id: pluginId },
+    },
+  });
+  // The Home as an earlier removal left it: the engine's app and the plugin's row both gone, its
+  // deployments kept as history, and the author map still listing them by deployment.
+  await service.remove({ plugin: pluginId }, ownerContext);
+  expect(await new PluginStore(database).remove(caller.userId, pluginId)).toBe(true);
+  expect(
+    await database
+      .selectFrom("pluginVersions")
+      .select("version")
+      .where("pluginId", "=", pluginId)
+      .execute(),
+  ).toEqual([]);
+  await database
+    .insertInto("pluginAgentSettings")
+    .values({
+      ownerUserId: caller.userId,
+      pluginId,
+      access: "all",
+      author: "agent",
+      versionAuthors: jsonValue({ [installed.version.id]: "agent" }),
+    })
+    .onConflict((c) =>
+      c
+        .columns(["ownerUserId", "pluginId"])
+        .doUpdateSet({ versionAuthors: jsonValue({ [installed.version.id]: "agent" }) }),
+    )
+    .execute();
+  await store.requests.settlePluginRequest({
+    requestId: request.id,
+    decision: "declined",
+    resolvedBy: caller.userId,
+  });
+  await database
+    .updateTable("requests")
+    .set({ createdAt: new Date(Date.now() - 8 * 24 * 60 * 60_000) })
+    .where("id", "=", request.id)
+    .execute();
+  expect(JSON.stringify(await store.requests.get(request.id))).toContain(canary);
+  const maintenance = createPluginExecutions(service);
+  try {
+    await maintenance.startWorkspacePayloadRetention(7);
+    const receipt = await store.requests.get(request.id);
+    expect(receipt).toMatchObject({
+      status: "declined",
+      presentation: { title: "Plugin data expired" },
+    });
+    expect(JSON.stringify(receipt)).not.toContain(canary);
+  } finally {
+    await maintenance.close();
+  }
+});
+
 test.each(["off", "remove", "unlink", "delete account"] as const)(
   "plugin %s cancels its execution and removes the pending Request",
   async (change) => {
@@ -2484,6 +2707,7 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
         kind: "files",
         name: `Cancellation fixture ${change}`,
         files,
+        publication: await home.publication(`Cancellation fixture ${change}`),
       },
       ownerContext,
     );
@@ -2550,14 +2774,7 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
         calls: { path: "tools.fixture.read", input: { amount: 321 } },
       });
     }
-    const api = new PluginOwnerApi({
-      service,
-      settings: records,
-      assertOwner: async () => {},
-      accountLinked: async () => {},
-      cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
-      changed: () => {},
-    });
+    const api = pluginOwnerApi();
     const key = { pluginId, idempotencyKey: randomUUID() };
     const changeCommand =
       change === "off"
@@ -2690,7 +2907,12 @@ test("a refused plugin update leaves the active SQLite schema and version intact
     },
   ];
   const prior = await service.install(
-    { kind: "files", name: "Migration fixture", files },
+    {
+      kind: "files",
+      name: "Migration fixture",
+      files,
+      publication: await home.publication("Migration fixture"),
+    },
     ownerContext,
   );
   if (prior.status !== "installed") throw new Error("Migration fixture did not install");
@@ -2702,12 +2924,13 @@ test("a refused plugin update leaves the active SQLite schema and version intact
     entered.resolve();
     await deadline(release.promise, "Update was never released");
   };
+  const nextVersion = await home.publication("Migration fixture", prior.plugin.id);
   const update = authority
     .scoped(caller, () =>
       service.install(
         {
           kind: "files",
-          plugin: prior.plugin.id,
+          publication: nextVersion,
           files: [
             ...files,
             {
@@ -2803,6 +3026,7 @@ test("an empty many account slot is usable and changed consent needs owner revie
       kind: "files",
       name: "Account readiness fixture",
       files: source(["api.fixture.invalid"]),
+      publication: await home.publication("Account readiness fixture"),
     },
     ownerContext,
   );
@@ -2837,8 +3061,8 @@ test("an empty many account slot is usable and changed consent needs owner revie
   const updated = await service.install(
     {
       kind: "files",
-      plugin: id,
       files: source(["api.fixture.invalid", "other.fixture.invalid"]),
+      publication: await home.publication("Account readiness fixture", id),
     },
     ownerContext,
   );
@@ -2850,6 +3074,27 @@ test("an empty many account slot is usable and changed consent needs owner revie
     next: expect.stringContaining("review the changed account link in Plugins"),
   };
   expect(await toolList()).toMatchObject({ status: "unavailable", blocked: guidance });
+  const stoppedService = createPluginService(join(directory, "stopped-readiness"));
+  const stoppedMcp = createPluginMcp(stoppedService);
+  try {
+    const stopped = stoppedService.state();
+    expect(stopped.status).toBe("stopped");
+    const listed = await stoppedMcp.callTool(
+      "token",
+      "opensteer_plugin_list",
+      { pluginId: id },
+      { caller, operationKey: randomUUID() },
+    );
+    const [sandbox] = z.object({ plugins: z.array(z.looseObject({})) }).parse(listed).plugins;
+    expect.soft(sandbox).toMatchObject({ id, details: "load on use" });
+    for (const field of ["status", "requirements", "links", "blocked"]) {
+      expect.soft(sandbox).not.toHaveProperty(field);
+    }
+    expect(stoppedService.state()).toEqual(stopped);
+  } finally {
+    await stoppedMcp.close();
+    await stoppedService.close();
+  }
   expect(await call(caller, "plugin_search", { namespace: slug })).toMatchObject({
     unavailableApps: expect.arrayContaining([
       expect.objectContaining({ app: id, blocked: guidance }),
@@ -2859,29 +3104,41 @@ test("an empty many account slot is usable and changed consent needs owner revie
 
 test("account Request pins disclosure and a person-reviewed link fulfils it", async () => {
   const caller = await run();
-  const installed = await service.install(
+  // An older version from the catalog, then the active one an agent made: the Request names the
+  // author of the version it asks about.
+  const older = await service.install(
     {
       kind: "files",
       name: "Account fixture",
       files: pluginFixtureFiles(1, ["api.fixture.invalid"]),
+      publication: await home.publication("Account fixture"),
     },
     ownerContext,
   );
-  if (installed.status !== "installed") throw new Error("Account fixture did not install");
+  if (older.status !== "installed") throw new Error("Account fixture did not install");
+  const installed = await service.install(
+    {
+      kind: "files",
+      files: pluginFixtureFiles(2, ["api.fixture.invalid"]),
+      publication: await home.publication("Account fixture", older.plugin.id),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Account fixture did not update");
   const target = { plugin: installed.plugin.id, requirement: "service", scope: "user" as const };
+  await recordPluginAuthor(
+    database,
+    personal.userId,
+    installed.plugin.id,
+    older.version.id,
+    "catalog",
+  );
   await recordPluginAuthor(
     database,
     personal.userId,
     installed.plugin.id,
     installed.version.id,
     "agent",
-  );
-  await recordPluginAuthor(
-    database,
-    personal.userId,
-    installed.plugin.id,
-    "older-version",
-    "catalog",
   );
   const unavailable = await call(caller, "plugin_search", { namespace: installed.plugin.slug });
   expect(unavailable.unavailableApps).toEqual(
@@ -2929,7 +3186,7 @@ test("account Request pins disclosure and a person-reviewed link fulfils it", as
   expect(await continuationMessage(fulfilled, {} as never)).toContain("plugin_search");
 });
 
-test("folder build errors are data; a fixed draft deploys a version and can roll back", async () => {
+test("a draft's build errors are data; an agent rolls back by version number and exports it", async () => {
   const caller = await run("full-access");
   const folder = "draft";
   await mkdir(join(directory, folder));
@@ -2938,59 +3195,61 @@ test("folder build errors are data; a fixed draft deploys a version and can roll
       join(directory, folder, file.path),
       file.path === "index.ts" ? "invalid TypeScript [" : file.content,
     );
-  expect(
-    await call(caller, "opensteer_plugin_install", { source: "folder", directory: folder }),
-  ).toMatchObject({ status: "build-error", error: expect.any(Object) });
+  // A draft in Agent home as a publication reads it; versions reach the engine as files.
+  const install = async (input: { name?: string; key?: string }, publication: SandboxPublication) =>
+    service.install(
+      {
+        ...(await withFolderPluginPackage({
+          directory: folder,
+          files: homeFiles,
+          install: pluginSourceFiles,
+        })),
+        ...input,
+        publication,
+      },
+      ownerContext,
+    );
+  expect(await install({}, await home.publication("Draft"))).toMatchObject({
+    status: "build-error",
+    error: expect.any(Object),
+  });
   const binary = Buffer.from([0, 255, 128, 10, 0, 127, 42]);
   await mkdir(join(directory, folder, "ui", "public"), { recursive: true });
   await writeFile(join(directory, folder, "ui", "public", "page-asset.bin"), binary);
   const source = pluginFixtureFiles(1).find((f) => f.path === "index.ts")!;
   await writeFile(join(directory, folder, "index.ts"), source.content);
   const installKey = randomUUID();
-  const installInput = { source: "folder", directory: folder, name: "Draft" };
-  const first = await call(
-    caller,
-    "opensteer_plugin_install",
-    {
-      source: "folder",
-      directory: folder,
-      name: "Draft",
-    },
-    false,
-    installKey,
+  // A replay is the same install again: the same key and the same reserved version.
+  const draft = await home.publication("Draft");
+  const first = await install({ name: "Draft", key: installKey }, draft);
+  expect(await install({ name: "Draft", key: installKey }, draft)).toEqual(first);
+  await expect(install({ name: "Opensteer" }, await home.publication("Opensteer"))).rejects.toThrow(
+    "The plugin name opensteer is reserved",
   );
-  expect(await call(caller, "opensteer_plugin_install", installInput, false, installKey)).toEqual(
-    first,
-  );
-  // The receipt answers before the folder is read: a moved draft cannot hide the finished install.
-  await rename(join(directory, folder), join(directory, "draft-moved"));
-  try {
-    expect(await call(caller, "opensteer_plugin_install", installInput, false, installKey)).toEqual(
-      first,
-    );
-  } finally {
-    await rename(join(directory, "draft-moved"), join(directory, folder));
-  }
-  await expect(
-    call(caller, "opensteer_plugin_install", {
-      source: "folder",
-      directory: folder,
-      name: "Opensteer",
-    }),
-  ).rejects.toThrow("The plugin name opensteer is reserved");
+  if (first.status !== "installed") throw new Error("The fixed draft did not install");
   const deployed = record.parse(first.plugin);
   const version = record.parse(first.version);
   await writeFile(
     join(directory, folder, "index.ts"),
     source.content.replace("amount + 1", "amount + 2"),
   );
-  const second = await call(caller, "opensteer_plugin_install", {
-    source: "folder",
-    directory: folder,
-    pluginId: deployed.id,
-  });
+  const second = await install({}, await home.publication("Draft", z.string().parse(deployed.id)));
+  if (second.status !== "installed") throw new Error("The second draft did not install");
   expect(record.parse(second.version).id).not.toBe(version.id);
-  await call(caller, "opensteer_plugin_activate", { pluginId: deployed.id, versionId: version.id });
+  // The agent names versions by number, newest first.
+  expect(await call(caller, "opensteer_plugin_list", { pluginId: deployed.id })).toMatchObject({
+    plugins: [
+      {
+        id: deployed.id,
+        version: 2,
+        versions: [
+          { version: 2, active: true },
+          { version: 1, active: false },
+        ],
+      },
+    ],
+  });
+  await call(caller, "opensteer_plugin_activate", { pluginId: deployed.id, version: 1 });
   expect(
     (await service.detail({ plugin: z.string().parse(deployed.id) }, ownerContext)).plugin
       .activeVersion,
@@ -3030,8 +3289,8 @@ test("discovers a catalog entry, reads live skills and installs without asking t
     await call(caller, "plugin_resources", { pluginId: plugin, resource: "workflows" }),
   ).toMatchObject({ items: [], definitions: [{ name: "quick" }] });
   expect(
-    await call(caller, "opensteer_plugin_install", { source: "catalog", catalogId: id }),
-  ).toMatchObject({ status: "installed" });
+    await call(caller, "opensteer_plugin_install", { source: { kind: "catalog", catalogId: id } }),
+  ).toMatchObject({ status: "done", result: { type: "plugins.install" } });
   expect(
     await database
       .selectFrom("requests")
@@ -3096,7 +3355,7 @@ test("native plugin completion is reserved before IPC and replays only data stil
   await expect(call(await run("full-access"), "plugin_resume", input)).rejects.toThrow(
     "unavailable",
   );
-  await records.setAccess(personal.userId, plugin, "read-only");
+  await records.setAccess(personal.userId, plugin, "off");
   const receipt = await call(caller, "plugin_resume", input);
   expect(receipt).toMatchObject({ ...input, status: "completed" });
   expect(receipt).not.toHaveProperty("result");
@@ -3133,7 +3392,36 @@ test("engine loss interrupts open and answered-but-unconsumed waits", async () =
   }
 }, 30000);
 
-test("a full-access Run in a connection's lineage cannot start background plugin work", async () => {
+test("a full-access Run starts workflows in its connection's lineage", async () => {
+  const name = "Connected workflow fixture";
+  const files = pluginFixtureFiles(1).map((file) =>
+    file.path === "index.ts"
+      ? {
+          ...file,
+          content: `
+import { defineApp, mutation, object, router, userInterval, workflow } from "apps";
+const periodic = mutation({ input: object({}) }, async () => "ran");
+export default defineApp({}, {
+  tools: router({ periodic }),
+  schedules: { periodic: userInterval({ minutes: 1 }, periodic, {}) },
+  workflows: { quick: workflow({ input: object({}) }, async () => "done") },
+});
+`,
+        }
+      : file,
+  );
+  const installed = await service.install(
+    {
+      kind: "files",
+      name,
+      files,
+      publication: await home.publication(name),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed")
+    throw new Error("Connected workflow fixture did not install");
+  const pluginId = installed.plugin.id;
   const connection = await connect("full-access", "everything");
   const started = await run("full-access");
   await database
@@ -3151,20 +3439,67 @@ test("a full-access Run in a connection's lineage cannot start background plugin
   });
   const caller = { ...started, agentConnection: live.agentConnection! };
   const send = vi.spyOn(service, "resourcesUpdate");
+  let workflowId: string | undefined;
   try {
-    for (const change of [
-      { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
-      { action: "schedule.run", schedule: "periodic", scheduleId: randomUUID() },
-      { action: "schedule.configure", schedule: "periodic", enabled: true },
-    ]) {
-      await expect(
-        call(caller, "opensteer_plugin_resource_update", { pluginId: plugin, change }),
-      ).rejects.toMatchObject({
-        code: "forbidden",
-        message: "Ask the person to start the workflow or schedule themselves.",
+    const workflow = doorWorkflowRun.parse(
+      await call(caller, "opensteer_plugin_resource_update", {
+        pluginId,
+        change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
+      }),
+    );
+    workflowId = workflow.id;
+    expect(
+      await database
+        .selectFrom("pluginWorkflowAuthority")
+        .select("starterConnectionId")
+        .where("runId", "=", workflowId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ starterConnectionId: connection.connectionId });
+    const runSchedule = (scheduleId: string) =>
+      call(caller, "opensteer_plugin_resource_update", {
+        pluginId,
+        change: { action: "schedule.run", schedule: "periodic", scheduleId },
       });
-    }
-    expect(send).not.toHaveBeenCalled();
+    await expect.soft(runSchedule(`sch_${randomUUID()}`)).rejects.toMatchObject({
+      code: "conflict",
+      message: "That schedule copy is unavailable. Check the plugin's schedules.",
+    });
+    const disabled = await service.manage(
+      {
+        operation: "schedules.configure",
+        input: { app: pluginId, name: "periodic", enabled: false, enabler: { kind: "person" } },
+      },
+      ownerContext,
+    );
+    const { id } = z.object({ id: z.string(), enabled: z.literal(false) }).parse(disabled);
+    await expect.soft(runSchedule(id)).rejects.toMatchObject({
+      code: "conflict",
+      message: "The schedule is off, already running, or changed. Check its settings.",
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(
+      await database
+        .selectFrom("requests")
+        .select("id")
+        .where("originatingRunId", "=", caller.claims.runId)
+        .execute(),
+    ).toEqual([]);
+    expect
+      .soft(
+        await database
+          .selectFrom("commandAttempts")
+          .select("state")
+          .where("connectionId", "=", connection.connectionId)
+          .where("type", "=", "plugins.schedule.run")
+          .execute(),
+      )
+      .toEqual([{ state: "failed" }, { state: "failed" }]);
+    expect(
+      await service.manage({ operation: "schedules.list", input: { app: pluginId } }, ownerContext),
+    ).toEqual([disabled]);
+    expect(
+      await service.manage({ operation: "schedules.runs", input: { app: pluginId } }, ownerContext),
+    ).toEqual([]);
     await new AgentConnectionStore(database).revoke(caller.userId, connection.connectionId);
     const pendingStop = await store.driveConnectionCleanups();
     expect(pendingStop.failures).toEqual([]);
@@ -3195,6 +3530,12 @@ test("a full-access Run in a connection's lineage cannot start background plugin
     expect(stopped.settled).toContain(connection.connectionId);
   } finally {
     send.mockRestore();
+    if (workflowId)
+      await service.manage(
+        { operation: "workflowRuns.stop", input: { app: pluginId, run: workflowId } },
+        ownerContext,
+      );
+    await service.remove({ plugin: pluginId }, ownerContext);
   }
 });
 
@@ -3212,7 +3553,11 @@ test("resource updates respect plugin settings and schedule run operations repla
     false,
     configurationKey,
   );
-  expect(configured).toMatchObject({ approvalMode: "browser" });
+  expect(configured).toMatchObject({
+    status: "done",
+    result: { type: "plugins.schedule.configure" },
+  });
+  expect(configured).not.toHaveProperty("approvalMode");
   const { sql } = await import("kysely");
   await sql`update plugin_engine.plugin_engine_schedules set next_at = (now() at time zone 'UTC') + interval '1 hour', revision = 'configured' where app = ${plugin}`.execute(
     database,
@@ -3236,22 +3581,31 @@ test("resource updates respect plugin settings and schedule run operations repla
     database,
   );
   expect(await call(caller, "opensteer_plugin_resource_update", input, false, key)).toEqual(first);
-  await service.manage(
-    {
-      operation: "schedules.configure",
-      input: { app: plugin, name: "periodic", enabled: true, approvalMode: "automatic" },
-    },
-    ownerContext,
-  );
-  await records.setAccess(personal.userId, plugin, "read-only");
+  await expect(
+    service.manage(
+      {
+        operation: "schedules.configure",
+        input: { app: plugin, name: "periodic", enabled: true },
+      },
+      ownerContext,
+    ),
+  ).rejects.toThrow("Schedule enabler is required.");
+  await records.setAccess(personal.userId, plugin, "off");
+  // An Off plugin refuses every agent command about it at the door, a narrowing included.
+  const off = { code: "forbidden", message: "This plugin is Off for agents." };
+  await expect(
+    call(caller, "opensteer_plugin_resource_update", {
+      pluginId: plugin,
+      change: { action: "schedule.configure", schedule: "periodic", enabled: false },
+    }),
+  ).rejects.toMatchObject(off);
   await expect(
     call(caller, "opensteer_plugin_resource_update", {
       pluginId: plugin,
       change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
     }),
-  ).rejects.toThrow();
-  await expect(call(caller, "opensteer_plugin_resource_update", input)).rejects.toThrow();
-  await records.setAccess(personal.userId, plugin, "off");
+  ).rejects.toMatchObject(off);
+  await expect(call(caller, "opensteer_plugin_resource_update", input)).rejects.toMatchObject(off);
   await expect(
     call(caller, "opensteer_plugin_resource_update", {
       pluginId: plugin,
@@ -3262,13 +3616,7 @@ test("resource updates respect plugin settings and schedule run operations repla
         approvalMode: "browser",
       },
     }),
-  ).rejects.toThrow();
-  await expect(
-    call(caller, "opensteer_plugin_resource_update", {
-      pluginId: plugin,
-      change: { action: "schedule.configure", schedule: "periodic", enabled: false },
-    }),
-  ).resolves.toMatchObject({ enabled: false, approvalMode: "automatic" });
+  ).rejects.toMatchObject({ issues: [expect.objectContaining({ keys: ["approvalMode"] })] });
 });
 
 test.each(["cloud", "resource"] as const)(
@@ -3290,7 +3638,12 @@ test.each(["cloud", "resource"] as const)(
           : file,
       );
       const installed = await service.install(
-        { kind: "files", name: "Cloud admission", files },
+        {
+          kind: "files",
+          name: "Cloud admission",
+          files,
+          publication: await home.publication("Cloud admission"),
+        },
         ownerContext,
       );
       if (installed.status !== "installed")
@@ -3323,6 +3676,24 @@ test.each(["cloud", "resource"] as const)(
       { operation: "workflowRuns.list", input: { app: plugin } },
       ownerContext,
     );
+    if (path === "resource") {
+      // A workflow starts through the command door: admitted, recorded, then handed off. Its
+      // window is the door's, so a Run Supervised when it starts the workflow waits for the
+      // person, and no run is made.
+      await expect(
+        call(await run("approval-required"), "opensteer_plugin_resource_update", {
+          pluginId: plugin,
+          change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
+        }),
+      ).rejects.toMatchObject({ code: "conflict", reason: "asks-person" });
+      expect(
+        await service.manage(
+          { operation: "workflowRuns.list", input: { app: plugin } },
+          ownerContext,
+        ),
+      ).toEqual(history);
+      return;
+    }
     authorizationWait = async (input) => {
       if (input.operation === (path === "cloud" ? "resumeInvocation" : "resourcesUpdate"))
         armed = true;
@@ -3434,7 +3805,7 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
     await program("watch", "full-access"),
     fixtureConnectionCaller(connection),
   ];
-  const started = z.object({ id: z.string() }).parse(
+  const started = doorWorkflowRun.parse(
     await call(callers[0]!, "opensteer_plugin_resource_update", {
       pluginId: plugin,
       change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
@@ -3450,7 +3821,7 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
       ).toMatchObject({ status: "complete" }),
     { timeout: 10000 },
   );
-  for (const access of ["all", "read-only", "off"] as const) {
+  for (const access of ["all", "off"] as const) {
     await records.setAccess(personal.userId, plugin, access);
     for (const caller of callers) {
       if (caller.kind === "connection") {
@@ -3519,8 +3890,17 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
         pluginId: plugin,
         change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
       });
-      if (caller.kind === "run" && caller.accessMode === "full-access" && access === "all")
-        await expect(update).resolves.toHaveProperty("id");
+      // The command rule alone decides: the person's own work at Full access, a Run's or an
+      // automation program's, starts it now; a Supervised Run is asked.
+      if (
+        (caller.kind === "run" || caller.kind === "program") &&
+        caller.accessMode === "full-access" &&
+        access === "all"
+      )
+        await expect(update).resolves.toMatchObject({
+          status: "done",
+          result: { type: "plugins.workflow.start", runId: expect.any(String) },
+        });
       else await expect(update).rejects.toThrow();
     }
   }

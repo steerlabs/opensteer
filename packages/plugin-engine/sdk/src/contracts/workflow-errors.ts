@@ -48,3 +48,17 @@ export const decodeWorkflowFailure = (error: unknown): WorkflowFailure => {
   }
   return new WorkflowFailure({ reason: "engine", retryable: true });
 };
+
+/**
+ * What a run that failed tells the product as it ends: its reason and the bounded detail. A
+ * retryable engine failure says nothing, since the native engine runs it again.
+ */
+export const workflowFailureFinish = (failure: WorkflowFailure) => {
+  if (failure.reason === "engine" && failure.retryable) return undefined;
+  const detail = workflowFailureDetail(failure);
+  return {
+    ok: false as const,
+    error: failure.reason,
+    ...(detail === undefined ? {} : { detail }),
+  };
+};

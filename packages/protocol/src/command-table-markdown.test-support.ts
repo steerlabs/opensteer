@@ -7,8 +7,6 @@ interface Row {
   readonly type: string;
   readonly family: string;
   readonly governs: string;
-  readonly step: string;
-  readonly stepFor?: Readonly<Record<string, string>>;
   readonly note?: string;
   readonly faces: readonly {
     readonly when: string | null;
@@ -59,21 +57,14 @@ export function commandTableMarkdown(rows: readonly Row[]): string {
     const inFamily = rows.filter((row) => row.family === family);
     if (!inFamily.length) continue;
     out.push("", `## ${title} (${inFamily.length})`, "");
-    out.push("| Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |");
-    out.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    out.push("| Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |");
+    out.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const row of inFamily) {
       const classes = row.faces.map((face) => face.class).join(" / ");
-      const step =
-        row.step +
-        (row.stepFor
-          ? ` (${Object.entries(row.stepFor)
-              .map(([caller, value]) => `${caller}: ${value}`)
-              .join(", ")})`
-          : "");
       const cells = callers.map((caller) => summary(row, caller)).join(" | ");
       const note = (row.note ?? "").replaceAll("|", "\\|").replaceAll("\n", " ");
       out.push(
-        `| \`${row.type}\` | ${row.governs.replaceAll("|", "\\|")} | ${classes} | ${cells} | ${step} | ${note} |`,
+        `| \`${row.type}\` | ${row.governs.replaceAll("|", "\\|")} | ${classes} | ${cells} | ${note} |`,
       );
     }
   }

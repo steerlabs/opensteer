@@ -113,7 +113,7 @@ async function mcp(
     administration,
     commands: new CommandTools({
       database: dependencies.store.database,
-      registry: agentCommandRegistry(administration.service),
+      registry: agentCommandRegistry({ administration: administration.service }),
       requests: () => undefined,
       administration,
       secretDigestKey: Buffer.alloc(32, 0x33),

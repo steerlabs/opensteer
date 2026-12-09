@@ -82,11 +82,19 @@ export function appIdFromHostname(hostname: string): string | null {
 
 /**
  * The one exact test for a networked Home's app address: `<appkey>.<suffix>` with the canonical
- * key of one app, no other label and no userinfo, at HTTPS's default port (named or not; a proxy
- * forwards Host as the client sent it). Null for anything else.
+ * key of one app, no other label and no userinfo, at the Home's own port: `port` when its
+ * canonical origin names one, else HTTPS's default (named or not; a proxy forwards Host as the
+ * client sent it). Null for anything else.
  */
-export function appIdFromAppHost(authority: string, suffix: string): string | null {
-  const host = appHostName(authority.endsWith(":443") ? authority.slice(0, -4) : authority);
+export function appIdFromAppHost(authority: string, suffix: string, port = ""): string | null {
+  const named = `:${port || "443"}`;
+  const bare = authority.endsWith(named)
+    ? authority.slice(0, -named.length)
+    : port === ""
+      ? authority
+      : null;
+  if (bare === null) return null;
+  const host = appHostName(bare);
   if (host.length !== 27 + suffix.length || !host.endsWith(`.${suffix}`)) return null;
   return appIdFromHostname(host);
 }
@@ -232,14 +240,6 @@ export function prepareAppHtml(
   addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!=='opensteer-app:theme')return;
     const theme=e.data.theme;if(theme!=='light'&&theme!=='dark')return;
     document.documentElement.dataset.theme=theme;document.documentElement.style.colorScheme=theme;
-    const tokens=e.data.tokens;
-    if(tokens&&typeof tokens==='object'){
-      for(const k of ['--os-bg','--os-surface','--os-surface-2','--os-border','--os-text','--os-text-muted','--os-accent','--os-accent-fg']){
-        const v=tokens[k];
-        if(typeof v==='string'&&v.length>0&&v.length<=120)document.documentElement.style.setProperty(k,v);
-        else document.documentElement.style.removeProperty(k);
-      }
-    }
     dispatchEvent(new CustomEvent('opensteer:theme',{detail:{theme}}));schedule();
   });
   addEventListener('DOMContentLoaded',()=>{const observer=new ResizeObserver(schedule);observer.observe(document.body);observer.observe(document.documentElement);schedule()},{once:true});

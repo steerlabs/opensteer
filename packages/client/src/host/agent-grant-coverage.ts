@@ -81,11 +81,7 @@ export function coveringCovers(
   if (!device || thingDevice(thing, devices) !== covering.deviceId) return false;
   switch (covering.kind) {
     case "device":
-      return (
-        thing.kind !== "plugin" ||
-        thing.target.kind === "device-account" ||
-        thing.target.kind === "local-server"
-      );
+      return thing.kind !== "plugin" || thing.target.kind === "device-account";
     case "device-apps":
       return thing.kind === "computer-app" && thing.app === "mac-app" && device.kind === "computer";
     case "guest-browser":

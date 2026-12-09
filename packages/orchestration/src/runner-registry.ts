@@ -6,7 +6,6 @@ import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import { delay } from "@opensteer/shared/delay";
 import { randomUUID } from "node:crypto";
 import type {
-  ComputerFolder,
   ContentPart,
   DeviceFacts,
   DeviceNeed,
@@ -21,13 +20,14 @@ import type {
   ThreadId,
   TriggerOccurrenceId,
   TriggerWatchActivationId,
-  UiThemeId,
   UserId,
 } from "@opensteer/core";
 import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
   hostPluginsSyncMaxVersionsPerChunk,
+  pluginServersCapability,
+  pluginServersUpdateReason,
   pluginSyncCapability,
   type HostPluginsSync,
   attemptStopStateCapability,
@@ -35,7 +35,6 @@ import {
   runnerPowerStateCapability,
   runnerAgentStopCapability,
   runnerRestartingCloseCode,
-  uiThemesCapability,
   type HostAppRequest,
   type HostHomeFileRequest,
   type HostOutputImageUpload,
@@ -518,13 +517,6 @@ interface RunnerConnection {
     }
   >;
   readonly pendingBackgroundText: Map<string, PendingBackgroundText>;
-  readonly pendingUiThemeSet: Map<
-    string,
-    {
-      readonly reject: (error: unknown) => void;
-      readonly resolve: (result: { readonly ok: boolean; readonly error?: string }) => void;
-    }
-  >;
   readonly pendingModelServers: Map<string, PendingModelServers>;
   readonly pendingTriggerPrograms: Map<TriggerOccurrenceId, PendingTriggerProgram>;
   readonly pendingAppSyncs: Map<
@@ -863,7 +855,6 @@ export class RunnerRegistry {
       pendingModelServers: new Map(),
       pendingVoice: new Map(),
       pendingBackgroundText: new Map(),
-      pendingUiThemeSet: new Map(),
       pendingTriggerPrograms: new Map(),
       pendingApps: new Map(),
       pendingAppSyncs: new Map(),
@@ -1988,16 +1979,29 @@ export class RunnerRegistry {
    * The request is fenced to the folder's connected computer and app version;
    * the answer must echo that fence.
    */
-  appConnection(
-    computerId: RunnerId,
-  ): { connectionId: RunnerConnectionId; signal: AbortSignal } | undefined {
+  appConnection(computerId: RunnerId):
+    | {
+        connectionId: RunnerConnectionId;
+        bootId: string;
+        signal: AbortSignal;
+        phone?: true;
+        withoutPluginServers?: string;
+      }
+    | undefined {
     const connection = this.#byRunner.get(computerId);
-    return connection
-      ? {
-          connectionId: connection.identity.connectionId,
-          signal: connection.disconnected.controller.signal,
-        }
-      : undefined;
+    if (!connection) return undefined;
+    const platform = connection.identity.modules.integrations?.platform;
+    const phone = platform === "android" || platform === "ios";
+    return {
+      connectionId: connection.identity.connectionId,
+      bootId: connection.identity.bootId,
+      signal: connection.disconnected.controller.signal,
+      ...(phone ? { phone: true as const } : {}),
+      // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
+      ...(!phone && !connection.identity.capabilities.includes(pluginServersCapability)
+        ? { withoutPluginServers: pluginServersUpdateReason }
+        : {}),
+    };
   }
   async requestApp(
     computerId: RunnerId,
@@ -2013,7 +2017,10 @@ export class RunnerRegistry {
         : "generation" in request
           ? request.generation
           : 1;
-    if ("spec" in request && request.spec.folder.computerId !== computerId)
+    if (
+      "spec" in request &&
+      (request.spec.targetRunnerId ?? request.spec.folder.computerId) !== computerId
+    )
       throw new OpensteerError({
         code: "bad_request",
         message: "App folder belongs to another computer.",
@@ -2335,52 +2342,6 @@ export class RunnerRegistry {
       return result;
     } finally {
       connection.pendingBackgroundText.delete(request.attemptId);
-    }
-  }
-
-  /** Asks the hosting Runner to atomically update `"theme"` in `<Agent home>/settings.json`. */
-  async setUiTheme(
-    input: { readonly agentHome: ComputerFolder; readonly theme: UiThemeId | null },
-    signal: AbortSignal,
-  ): Promise<void> {
-    const connection = this.#byRunner.get(input.agentHome.computerId);
-    if (!connection?.attached) {
-      throw new OpensteerError({
-        code: "runner_offline",
-        message: "The hosting computer is offline",
-      });
-    }
-    if (!connection.identity.capabilities.includes(uiThemesCapability)) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Update Opensteer on this computer to manage themes",
-      });
-    }
-    const requestId = CorrelationIdSchema.parse(randomUUID());
-    const pending = deferred<{ readonly ok: boolean; readonly error?: string }>();
-    connection.pendingUiThemeSet.set(requestId, pending);
-    try {
-      await connection.peer.send({
-        ...connection.identity.fence,
-        type: "host.ui-theme.set",
-        requestId,
-        agentHome: input.agentHome,
-        theme: input.theme,
-      });
-      const result = await withDeadline(
-        pending.promise,
-        15_000,
-        signal,
-        "Updating theme timed out",
-      );
-      if (!result.ok) {
-        throw new OpensteerError({
-          code: "bad_request",
-          message: result.error ?? "Could not update theme in settings.json",
-        });
-      }
-    } finally {
-      connection.pendingUiThemeSet.delete(requestId);
     }
   }
 
@@ -3296,17 +3257,6 @@ export class RunnerRegistry {
         }
         break;
       }
-      case "runner.ui-theme.set-result": {
-        const pending = connection.pendingUiThemeSet.get(message.requestId);
-        if (pending) {
-          connection.pendingUiThemeSet.delete(message.requestId);
-          pending.resolve({
-            ok: message.ok,
-            ...(message.error ? { error: message.error } : {}),
-          });
-        }
-        break;
-      }
       case "runner.trigger-result": {
         if (!connection.identity.environmentIds.includes(message.environmentId)) {
           throw new OpensteerError({
@@ -3929,7 +3879,6 @@ export class RunnerRegistry {
     for (const pending of connection.pendingModelServers.values()) pending.reject(error);
     for (const pending of connection.pendingVoice.values()) pending.reject(error);
     for (const pending of connection.pendingBackgroundText.values()) pending.reject(error);
-    for (const pending of connection.pendingUiThemeSet.values()) pending.reject(error);
     for (const pending of connection.pendingTriggerPrograms.values()) pending.reject(error);
     for (const pending of connection.pendingApps.values()) pending.reject(error);
     for (const pending of connection.pendingRunFiles.values()) pending.reject(error);
@@ -3941,7 +3890,6 @@ export class RunnerRegistry {
     connection.pendingModelServers.clear();
     connection.pendingVoice.clear();
     connection.pendingBackgroundText.clear();
-    connection.pendingUiThemeSet.clear();
     connection.pendingTriggerPrograms.clear();
     connection.pendingApps.clear();
     for (const pending of connection.pendingAppSyncs.values()) pending.reject(error);

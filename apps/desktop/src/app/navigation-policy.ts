@@ -1,4 +1,6 @@
 import { appIdFromAppHost, isAppNavigation, isAppOriginUrl } from "@opensteer/shared/appFrame";
+import { isDesktopUiOrigin } from "@opensteer/protocol/desktop";
+import { desktopUrlOrigin } from "./app-protocol.js";
 import { isPublishedAppUrl } from "./published-app-protocol.js";
 
 /** The current attachment's origin, and where its Home serves apps when it said so. */
@@ -48,13 +50,14 @@ export class DesktopAppOriginPolicy {
     const app = parseUrl(value);
     const host = this.#host;
     if (!app || !host || !isAppOriginUrl(value) || app.username || app.password) return false;
-    // A networked Home's apps: exactly `https://<appkey>.<suffix>`, as the Home hands them out.
+    // A networked Home's apps: exactly `https://<appkey>.<suffix>` at the Home's own port, as the
+    // Home hands them out.
     const suffix = this.#appHostSuffix;
     if (suffix !== undefined)
       return (
         host.protocol === "https:" &&
         app.protocol === "https:" &&
-        !app.port &&
+        app.port === host.port &&
         !app.hostname.endsWith(".") &&
         appIdFromAppHost(app.hostname, suffix) !== null
       );
@@ -90,19 +93,19 @@ export class DesktopAppOriginPolicy {
   }
 
   /**
-   * Whether `value` is this app's origin. Electron serializes one origin both
+   * Whether `value` is Opensteer's own UI origin. Electron serializes one origin both
    * with a trailing slash (`app://opensteer/`, permission checks) and without
    * (`app://opensteer`, device permissions), so origins are compared parsed.
    */
   isAppOrigin(value: string): boolean {
     const url = parseUrl(value);
-    return (
-      url !== null &&
-      isDesktopAppUrl(url) &&
-      (url.pathname === "" || url.pathname === "/") &&
-      !url.search &&
-      !url.hash
-    );
+    return url !== null && isOrigin(url) && url.hostname === "opensteer";
+  }
+
+  /** Whether `value` is a window UI's origin: Opensteer's own, or the Home's own UI. */
+  isUiOrigin(value: string): boolean {
+    const url = parseUrl(value);
+    return url !== null && isOrigin(url) && isDesktopAppUrl(url);
   }
 
   allowsNetworkRequest(
@@ -115,7 +118,21 @@ export class DesktopAppOriginPolicy {
   ): boolean {
     const url = parseUrl(value);
     if (!url) return false;
-    if (isDesktopAppUrl(url) || isPublishedAppUrl(value)) return true;
+    if (isDesktopAppUrl(url)) {
+      // Embedded plugin frames and cross-origin documents may never reach `app://` `/host/`
+      // or `/media/` routes.
+      const hostOrMedia =
+        url.pathname === "/host" ||
+        url.pathname.startsWith("/host/") ||
+        url.pathname === "/media" ||
+        url.pathname.startsWith("/media/");
+      if (hostOrMedia && frame !== undefined) {
+        const source = frame.initiatorOrigin ?? frame.url;
+        return desktopUrlOrigin(source) === desktopUrlOrigin(value);
+      }
+      return true;
+    }
+    if (isPublishedAppUrl(value)) return true;
     if (isAppOriginUrl(value) && !this.isAttachedApp(value)) return false;
     if (frame?.resourceType === "subFrame" && this.isAttachedApp(value)) return true;
     if (frame?.resourceType === "mainFrame") return false;
@@ -206,12 +223,25 @@ function parseUrl(value: string): URL | null {
   }
 }
 
+/** A page of Opensteer's own UI (`app://opensteer`) or of a Home's own UI (`app://home-ui-<Home>`). */
 function isDesktopAppUrl(url: URL): boolean {
   return (
     url.protocol === "app:" &&
-    url.hostname === "opensteer" &&
+    isDesktopUiOrigin(`app://${url.hostname}`) &&
     !url.port &&
     !url.username &&
     !url.password
+  );
+}
+
+function isOrigin(url: URL): boolean {
+  return (
+    url.protocol === "app:" &&
+    !url.port &&
+    !url.username &&
+    !url.password &&
+    (url.pathname === "" || url.pathname === "/") &&
+    !url.search &&
+    !url.hash
   );
 }

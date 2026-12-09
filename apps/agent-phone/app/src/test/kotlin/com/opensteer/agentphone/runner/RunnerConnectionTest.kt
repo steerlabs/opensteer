@@ -236,7 +236,7 @@ class RunnerConnectionTest {
     fun anUnreadableHandshakeFrameIsAViolationThatIsRetriedNotACrash() {
         connection.start()
         val first = nextSocket(PRIMARY)
-        first.hostSays(challenge(extra = ""","surprise":true"""))
+        first.hostSays(challenge().replace("rch_", "rcx_"))
         val (state, issue) = owner.awaitLink { state, issue -> state == ConnectionState.OFFLINE && issue != null }
         assertEquals(ConnectionState.OFFLINE, state)
         assertEquals(IssueCode.FAILED, issue?.code)
@@ -369,7 +369,7 @@ class RunnerConnectionTest {
         record.identity = identity.copy(lastConnectionGeneration = 0, enrollmentId = "ren_3", enrollmentToken = "r".repeat(40))
         connection.start()
         val first = nextSocket(PRIMARY)
-        first.hostSays(challenge(extra = ""","surprise":true"""))
+        first.hostSays(challenge().replace("rch_", "rcx_"))
         owner.awaitLink { _, issue -> issue != null }
         assertTrue(owner.awake)
         val second = nextSocket(PRIMARY)
@@ -388,7 +388,7 @@ class RunnerConnectionTest {
     fun aRePairedPhoneStartsWithoutTheOldHostsProtocolError() {
         connection.start()
         repeat(2) {
-            nextSocket(PRIMARY).hostSays(challenge(extra = ""","surprise":true"""))
+            nextSocket(PRIMARY).hostSays(challenge().replace("rch_", "rcx_"))
         }
         owner.awaitLink { _, issue -> issue?.code == IssueCode.PROTOCOL_ERROR }
         // Setup pairs the phone again, as a new enrollment.

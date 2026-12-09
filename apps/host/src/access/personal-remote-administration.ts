@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
-import { OpensteerError, type AuthenticatedSession } from "@opensteer/core";
+import {
+  OpensteerError,
+  type AuthenticatedSession,
+  type AuthSessionId,
+  type UserId,
+} from "@opensteer/core";
 import {
   requestSettlementActor,
   requirePersonalOwner,
@@ -116,8 +121,9 @@ export class PersonalRemoteAdministration {
     };
   }
 
+  /** The person on their session, or an agent the command door admitted (no session id). */
   async request(
-    session: AuthenticatedSession,
+    session: PersonalRemoteRequester,
     intentInput: PersonalRemoteAdministrationIntent,
     idempotencyKey: string,
   ): Promise<PersonalRemoteAdministrationOperation> {
@@ -326,9 +332,15 @@ export class PersonalRemoteAdministration {
   }
 }
 
+/** Who asks for a Remote access change: the owner, with their session when it is the person. */
+export interface PersonalRemoteRequester {
+  readonly user: { readonly id: UserId };
+  readonly id?: AuthSessionId | undefined;
+}
+
 export async function requirePersonalAdministrator(
   database: Kysely<DatabaseSchema>,
-  session: AuthenticatedSession,
+  session: PersonalRemoteRequester,
 ): Promise<void> {
   await requirePersonalOwner(database, session.user.id);
 }

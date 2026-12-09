@@ -6,6 +6,8 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
 import { NeedsYouStrip } from "./needs-you-strip.js";
+import { LayoutSections, useLayoutSections } from "./layout-sections.js";
+import { usePhoneInterface } from "../layout/phone-interface.js";
 import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { SavedTasks } from "./saved-tasks.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -42,6 +44,7 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -103,6 +106,13 @@ export interface SidebarActions {
   readonly onOpenQuietlyMoved: (deploymentId: string) => void;
   /** A task, at the request named when one is. */
   readonly onOpenTask: (deploymentId: string, threadId: string, requestId?: string) => void;
+  /** A plugin's page at a path, as a row of the Home's phone layout opens it. */
+  readonly onOpenLayoutPage: (
+    deploymentId: string,
+    pluginId: string,
+    path: string,
+    title: string,
+  ) => void;
   readonly onSearch: () => void;
   /** Settings, for a Home the phone cannot name yet. */
   readonly onSettings: () => void;
@@ -387,6 +397,25 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     },
     [actions, deploymentId],
   );
+  // The Home's phone layout adds its sections below the tasks; the standard interface adds none.
+  const phone = usePhoneInterface(hostClient);
+  const layoutSections = useLayoutSections(
+    hostClient,
+    phone.data?.kind === "layout" ? phone.data.layout : null,
+    visible,
+  );
+  const [pulling, setPulling] = useState(false);
+  const pull = useCallback(() => {
+    if (layoutSections === null) return;
+    setPulling(true);
+    void layoutSections.refresh().finally(() => setPulling(false));
+  }, [layoutSections]);
+  const openLayoutPage = useCallback(
+    (pluginId: string, path: string, title: string) => {
+      if (deploymentId !== null) actions.onOpenLayoutPage(deploymentId, pluginId, path, title);
+    },
+    [actions, deploymentId],
+  );
   const selectedRowId = model?.selectedRowId ?? selectedThreadId;
   const viewed = useRef(props.viewedThreadId);
   viewed.current = props.viewedThreadId;
@@ -480,6 +509,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         onTouchCancel={scrolling.onTouchCancel}
         scrollEventThrottle={16}
         ref={retained.ref}
+        refreshControl={
+          layoutSections === null ? undefined : (
+            <RefreshControl onRefresh={pull} refreshing={pulling} tintColor={color.muted} />
+          )
+        }
         showsVerticalScrollIndicator={false}
         style={styles.scroll}
       >
@@ -569,6 +603,14 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 moved={moved.length}
                 onOpen={actions.onOpenDone}
                 onOpenMoved={() => actions.onOpenQuietlyMoved(deploymentId)}
+              />
+            )}
+            {layoutSections === null ? null : (
+              <LayoutSections
+                onOpenPage={openLayoutPage}
+                onOpenTask={openTask}
+                screens={phone.data?.kind === "layout" ? phone.data.screens : null}
+                sections={layoutSections.sections}
               />
             )}
           </>

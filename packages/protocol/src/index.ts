@@ -23,6 +23,8 @@ export * from "./display-stream.js";
 export * from "./editing.js";
 export * from "./files.js";
 export * from "./host-api.js";
+export * from "./ui-builds.js";
+export * from "./phone-layout.js";
 export * from "./host-routes.js";
 export * from "./command-arguments.js";
 export * from "./local-bootstrap.js";
@@ -48,6 +50,7 @@ export * from "./home-files.js";
 export * from "./agent-connections.js";
 export * from "./settings.js";
 export * from "./plugins.js";
+export * from "./retired-names.js";
 export * from "./runner-skill-metadata.js";
 export * from "./runner-agent-home-settings.js";
 

@@ -1,4 +1,5 @@
 import { requestDecision } from "../host/client.js";
+import { PluginsList } from "../host/apps.js";
 import { describe, expect, it, vi } from "vitest";
 import { clientLoginId, RequestSchema } from "@opensteer/core";
 import { MockPlugins, mockPluginPagePath, mockPluginRequests } from "../mock/mock-plugins.js";
@@ -26,10 +27,12 @@ import {
   completePluginWebhookSetup,
   pluginAccountRemoval,
   readPluginAccounts,
+  pluginChangeAffects,
   pluginConsentLines,
   pluginEngineNotice,
   pluginEmptyToolsText,
   pluginLocalToolStatus,
+  pluginServerSecretsToSend,
   pluginWebhookSetupCompletion,
   pluginWebhookSetupForm,
   PluginWorkflowRuns,
@@ -38,8 +41,9 @@ import {
   type PluginCatalogEntryView,
   type PluginsHost,
   pluginWebhookStatusText,
+  pluginInstalledGroups,
 } from "./index.js";
-import type { PluginWorkflowRunView } from "@opensteer/protocol";
+import type { PluginSummaryView, PluginWorkflowRunView } from "@opensteer/protocol";
 
 describe("plugin input forms", () => {
   const form = pluginInputForm(mockPluginRequests.input.schema);
@@ -313,8 +317,6 @@ describe("a catalog the Host can't reach", () => {
       retry: true,
     };
     expect(pluginCatalogListView(state, "")).toEqual(failed);
-    // Device apps listed beside the plugins never hide that the plugins couldn't be read.
-    expect(pluginCatalogListView(state, "", 2)).toEqual(failed);
   });
 
   it("keeps the entries already shown when a later page can't be read", async () => {
@@ -386,10 +388,6 @@ describe("a catalog the Host can't reach", () => {
       kind: "empty",
       text: "The catalog is empty.",
     });
-    // A device app matched beside the plugins: nothing on the page is unmatched.
-    expect(
-      pluginCatalogListView({ loading: false, items: [], error: null }, "imessage", 1),
-    ).toEqual({ kind: "empty", text: null });
     expect(pluginCatalogListView({ loading: true, items: [], error: null }, "")).toEqual({
       kind: "loading",
     });
@@ -444,7 +442,7 @@ describe("plugin page and webhook clients", () => {
       host.rpc["plugins.page.view"]({ pluginId: "plg_linear", theme: "dark" }).then(
         unwrapRpcResult,
       );
-    expect(await view()).toEqual({ path: mockPluginPagePath });
+    expect(await view()).toEqual({ path: mockPluginPagePath, title: "Linear" });
     expect(mock.pageUrl("plg_linear", "dark")).toMatch(/^data:text\/html,/);
     await setPluginAccess(host, "plg_linear", "off");
     await expect(view()).rejects.toThrow("Plugin page is unavailable");
@@ -736,26 +734,47 @@ it("explains that tools are off even when accounts and tools are absent", () => 
   expect(pluginEmptyToolsText({ plugin, tools: null })).toBe("Tools are off for agents.");
 });
 
-it("shows the Host's unavailable detail, with waiting and off taking precedence", () => {
-  const server = {
-    id: "app_server_pending",
-    kind: "local-server",
-    name: "pending",
-    title: "Pending",
+it("shows the Host's unavailable detail, with off taking precedence", () => {
+  const tool = {
+    id: "app_device_messages",
+    kind: "device-app",
+    name: "messages",
+    title: "Messages",
     computer: { id: "fixture", name: "Test Mac" },
     unavailable: "Test Mac is offline. Open Opensteer on Test Mac.",
     toolCount: 0,
     readOnlyToolCount: 0,
     access: "all",
   } as const;
-  expect(pluginLocalToolStatus(server)).toEqual({ label: server.unavailable, tone: "attention" });
-  expect(pluginLocalToolStatus({ ...server, waitingForLaunchApproval: true })).toEqual({
-    label: "Waiting for approval",
-    tone: "attention",
-  });
-  expect(pluginLocalToolStatus({ ...server, access: "off" })).toEqual({
+  expect(pluginLocalToolStatus(tool)).toEqual({ label: tool.unavailable, tone: "attention" });
+  expect(pluginLocalToolStatus({ ...tool, access: "off" })).toEqual({
     label: "Off for agents",
     tone: "muted",
+  });
+});
+
+it("matches pluginChangeAffects using pluginIds and validates server secret forms", () => {
+  expect(pluginChangeAffects({ pluginIds: ["plg_a", "plg_b"] }, [], "plg_b")).toBe(true);
+  expect(pluginChangeAffects({ pluginIds: ["plg_a"] }, [], "plg_b")).toBe(false);
+  expect(pluginChangeAffects({}, [], "plg_b")).toBe(true);
+  expect(pluginChangeAffects({ categories: ["schedules"] }, ["schedules"], "plg_b")).toBe(true);
+  expect(pluginChangeAffects({ categories: ["webhooks"] }, ["schedules"], "plg_b")).toBe(false);
+
+  const fields = [
+    { name: "API_TOKEN", title: "API token", stored: false },
+    { name: "EXISTING_TOKEN", title: "Existing token", stored: true },
+  ] as const;
+  expect(pluginServerSecretsToSend(fields, { API_TOKEN: "" })).toEqual({
+    ok: false,
+    message: "Enter API token.",
+  });
+  expect(pluginServerSecretsToSend(fields, { API_TOKEN: "${PLUGIN_ROOT}/bad" })).toEqual({
+    ok: false,
+    message: "API token: Invalid value",
+  });
+  expect(pluginServerSecretsToSend(fields, { API_TOKEN: "secret-value" })).toEqual({
+    ok: true,
+    secrets: { API_TOKEN: "secret-value" },
   });
 });
 
@@ -813,4 +832,66 @@ describe("pluginWebhookStatusText", () => {
     );
     expect(pluginWebhookStatusText({ ...webhook, status: "stopped" })).toBe("Stopped");
   });
+});
+
+it("pages filtered installed plugins by hasPage and query on MockPlugins", async () => {
+  const mock = new MockPlugins({
+    changed: () => {},
+    accountLinked: () => {},
+    scenario: "many",
+  });
+  const rpc = mock.reads() as PluginsHost["rpc"];
+  await rpc["plugins.get"]({ pluginId: "plg_linear" });
+  const list = (filter: { hasPage: boolean; query?: string }) =>
+    new PluginsList({
+      client: { rpc },
+      filter,
+      revision: () => 0,
+      subscribe: () => () => {},
+    });
+
+  const helpers = list({ hasPage: false, query: "  HELPER " });
+  await helpers.reload();
+  expect(helpers.state.plugins).toHaveLength(50);
+  expect(helpers.state.cursor).not.toBeNull();
+  await helpers.more();
+  expect(helpers.state.plugins).toHaveLength(100);
+  expect(helpers.state.cursor).not.toBeNull();
+  await helpers.more();
+  expect(helpers.state.plugins).toHaveLength(120);
+  expect(helpers.state.cursor).toBeNull();
+
+  const pageHelper = list({ hasPage: true, query: "helper" });
+  await pageHelper.reload();
+  expect(pageHelper.state.plugins).toEqual([]);
+  const pagesOnly = list({ hasPage: true });
+  await pagesOnly.reload();
+  expect(pagesOnly.state.plugins?.length).toBeGreaterThan(0);
+  expect(pagesOnly.state.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
+});
+
+it("groups the installed list in the client: what needs the person first, each group in the Host's order", () => {
+  // The Host pages the list by name; nothing in its order says which plugin needs the person.
+  const listed = (
+    [
+      ["plg_a", "Alpha", "ready"],
+      ["plg_b", "Bravo", "needs-account"],
+      ["plg_c", "Charlie", "ready"],
+      ["plg_d", "Delta", "not-built"],
+    ] as const
+  ).map(([id, name, status]) => ({ id, name, status }) as PluginSummaryView);
+  const grouped = pluginInstalledGroups(listed).map((group) => ({
+    id: group.id,
+    title: group.title,
+    names: group.plugins.map(({ name }) => name),
+  }));
+  expect(grouped).toEqual([
+    { id: "attention", title: "Needs you", names: ["Bravo", "Delta"] },
+    { id: "installed", title: "Installed", names: ["Alpha", "Charlie"] },
+  ]);
+  // A group with nothing in it is not shown.
+  expect(pluginInstalledGroups(listed.filter(({ status }) => status === "ready"))).toEqual([
+    { id: "installed", title: "Installed", plugins: [listed[0], listed[2]] },
+  ]);
+  expect(pluginInstalledGroups([])).toEqual([]);
 });

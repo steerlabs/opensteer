@@ -5,7 +5,6 @@ import {
   OpensteerError,
   CommandIdSchema,
   ThreadAccessModeSchema,
-  agentGrantAccess,
   type AgentOperationId,
   type AgentOperationTarget,
   type AgentSessionId,
@@ -25,10 +24,11 @@ import {
 } from "@opensteer/core";
 import type { StandardCdpAttemptReconciliation } from "@opensteer/protocol/standard-cdp";
 import type { RunnerAuxiliaryFrameFence, ShellSessionId } from "@opensteer/protocol";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { cancelPending } from "./request-cancellation.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
+import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { publishOperationTasks } from "./agent-session-store.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -38,11 +38,15 @@ import {
   connectionActive,
   connectionState,
   liveConnection,
+  pluginEndedUnrevoked,
 } from "./connection-liveness.js";
 import {
   ConnectionWaiting,
+  executionGrantAccess,
+  agentOperationGrantTarget,
   grantAsHeld,
   grantCoverage,
+  intersectHeldGrants,
   lineageHoldsComputer,
 } from "./resource-access.js";
 
@@ -83,6 +87,8 @@ export type LineageAttempt =
       readonly standardCdpRecovery?: StandardCdpAttemptReconciliation;
     })
   | ConnectionAttempt<"plugin">
+  | ConnectionAttempt<"plugin-server">
+  | ConnectionAttempt<"plugin-connection">
   /** A message to a bridge's chat: written before it is sent, its status is its evidence. */
   | ConnectionAttempt<"chat">
   /** A command acting outside the database (G4): written before it acts, settled after. */
@@ -147,15 +153,20 @@ export async function connectionAttempts(
       readonly recovery: StandardCdpAttemptReconciliation | null;
       readonly grant: unknown;
       readonly coverage: unknown;
-      readonly sessionTargets:
-        readonly { grant: AgentOperationTarget["grant"]; effect: string }[] | null;
+      readonly parentGrant: unknown;
+      readonly parentCoverage: unknown;
+      readonly sessionTargets: readonly { target: AgentOperationTarget; effect: string }[] | null;
       readonly shellFence: RunnerAuxiliaryFrameFence | null;
     }
   >`
     with floor as (
-      select *, revoked_at is not null
-        or (bridge_account_id is null and expires_at <= now()) as disconnected
-      from agent_connections where id = ${connectionId}
+      select agent_connections.*, parent.grant as parent_grant,
+        agent_connections.revoked_at is not null
+        or (agent_connections.principal_kind = 'mcp' and agent_connections.expires_at <= now())
+        or ${pluginEndedUnrevoked()} as disconnected
+      from agent_connections
+      left join agent_connections parent on parent.id = agent_connections.parent_connection_id
+      where agent_connections.id = ${connectionId}
     ),
     lineage_runs as (
       select r.* from runs r join floor f on f.id = r.connection_id
@@ -181,9 +192,14 @@ export async function connectionAttempts(
       -- computer its grant still holds (lineageHoldsComputer).
       select t.id from threads t cross join floor f
       where not f.disconnected and (
-        (f.grant->>'scope' = 'everything' and t.origin_connection_id is null) or
+        (f.grant->>'scope' = 'everything'
+          and (f.parent_grant is null or f.parent_grant->>'scope' = 'everything')
+          and t.origin_connection_id is null) or
         t.origin_connection_id = f.id
       ) and ${lineageHoldsComputer(sql`f.grant`, sql`f.bridge_senders`, sql`t.environment_id`, sql`f.user_id`)}
+        and (f.parent_grant is null or (
+          (f.parent_grant->>'scope' = 'everything' or f.parent_grant->>'tasks' = 'true') and
+          ${lineageHoldsComputer(sql`f.parent_grant`, sql`null`, sql`t.environment_id`, sql`f.user_id`)}))
     ),
     cdp_attempts as (
       select c.id, c.witness, b.runner_id
@@ -194,6 +210,14 @@ export async function connectionAttempts(
         and (f.disconnected or (c.witness->>'grantRevision')::integer < f.cleanup_minimum_grant_revision)
     ),
     attempts as (
+      select 'plugin-connection' as kind, child.id, null::double precision as generation,
+        null::text as thread_id, null::text as environment_id, null::text as runner_id,
+        null::text as runner_boot_id, true as handed_off,
+        child.cleanup_completed_at as terminal_evidence_at,
+        child.last_action_uncertain_at as contact_lost_at, null::text as run_id
+      from agent_connections child join floor f on f.id = child.parent_connection_id
+      where f.disconnected and (child.cleanup_completed_at is null or child.last_action_uncertain_at is not null)
+      union all
       select 'run-attempt' as kind, a.id, a.binding_generation as generation,
         a.thread_id, a.environment_id, a.runner_id, a.runner_boot_id, true as handed_off,
         a.terminal_evidence_at, a.contact_lost_at, a.run_id
@@ -335,6 +359,12 @@ export async function connectionAttempts(
       where (m.terminal_evidence_at is null or m.contact_lost_at is not null)
         and ${belowFloor("m.admitted_grant_revision", "m.admitted_access_mode")}
       union all
+      select 'plugin-server', a.id, a.generation, a.thread_id, null, a.runner_id,
+        a.runner_boot_id, true, a.terminal_evidence_at, a.contact_lost_at, null
+      from plugin_server_attempts a join floor f on f.id = a.connection_id
+      where (a.terminal_evidence_at is null or a.contact_lost_at is not null)
+        and ${belowFloor("a.admitted_grant_revision", "a.admitted_access_mode")}
+      union all
       -- A device hold can survive both its last operation and a Stop on the task.
       select 'session', s.id, null, s.thread_id, null, null, null, exists (
         select 1 from agent_operations o
@@ -366,8 +396,11 @@ export async function connectionAttempts(
       case when kind = 'session' and not floor.disconnected then floor.grant end as grant,
       case when kind = 'session' and not floor.disconnected
         then ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`)} end as coverage,
+      case when kind = 'session' and not floor.disconnected then floor.parent_grant end as parent_grant,
+      case when kind = 'session' and not floor.disconnected and floor.parent_grant is not null
+        then ${grantCoverage(sql`floor.parent_grant`, sql`floor.user_id`)} end as parent_coverage,
       case when kind = 'session' and not floor.disconnected then (
-        select jsonb_agg(distinct jsonb_build_object('grant', o.target->'grant', 'effect', o.effect))
+        select jsonb_agg(distinct jsonb_build_object('target', o.target, 'effect', o.effect))
         from agent_operations o where o.session_id = attempts.id and o.state <> 'refused'
       ) end as session_targets,
       case when kind = 'shell' then (
@@ -382,6 +415,8 @@ export async function connectionAttempts(
       disconnected,
       grant,
       coverage,
+      parentGrant,
+      parentCoverage,
       sessionTargets,
       recovery,
       shellFence,
@@ -392,10 +427,17 @@ export async function connectionAttempts(
       if (attempt.kind === "shell") return [{ ...attempt, targetFence: shellFence ?? null }];
       if (attempt.kind !== "session" || disconnected) return [attempt];
       // As the Home holds it now: a profile a device still covers was not withdrawn.
-      const currentGrant = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
-      const withdrawn = sessionTargets?.some(({ grant: target, effect }) => {
+      const held = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
+      const currentGrant = parentGrant
+        ? intersectHeldGrants(
+            held,
+            grantAsHeld(AgentGrantSchema.parse(parentGrant), parentCoverage),
+          )
+        : held;
+      const withdrawn = sessionTargets?.some(({ target: operationTarget, effect }) => {
+        const target = agentOperationGrantTarget(operationTarget);
         if (target.kind === "device") return false;
-        const access = agentGrantAccess(currentGrant, target);
+        const access = executionGrantAccess(currentGrant, target);
         return !access || (effect === "write" && access !== "read-write");
       });
       return withdrawn ? [attempt] : [];
@@ -405,6 +447,153 @@ export async function connectionAttempts(
 
 export function outstandingAttempts(attempts: readonly LineageAttempt[]) {
   return attempts.filter((attempt) => attempt.terminalEvidenceAt === null);
+}
+
+/** Acquire the parent and its existing children before updating any of their work. */
+export async function lockConnectionFamily(database: Transaction<DatabaseSchema>, id: string) {
+  const connections = database
+    .selectFrom("agentConnections")
+    .select(["id", "userId", "revokedAt", "grantRevision", "accessMode"]);
+  const root = await connections.where("id", "=", id).forNoKeyUpdate().executeTakeFirst();
+  if (!root) return [];
+  // A handover holding the parent can insert a child while the first statement waits.
+  const children = await connections
+    .where("parentConnectionId", "=", id)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  return [root, ...children];
+}
+
+/** Mark an internal binding permanently ended. The normal connection worker stops its work. */
+export async function revokePluginChildren(
+  database: Transaction<DatabaseSchema>,
+  rows: readonly { id: string; userId: UserId; grantRevision: number; revokedAt: Date | null }[],
+  now: Date,
+) {
+  const live = await markPluginChildrenRevoked(database, rows, now);
+  await publishEndedConnections(database, live);
+  await closeEndedConnectionProposals(database, live);
+}
+
+/** The live bindings among `rows`, marked revoked; the caller publishes what that ends. */
+export async function markPluginChildrenRevoked<
+  Row extends { id: string; userId: UserId; grantRevision: number; revokedAt: Date | null },
+>(database: Transaction<DatabaseSchema>, rows: readonly Row[], now: Date): Promise<Row[]> {
+  const live = rows.filter((row) => row.revokedAt === null);
+  for (const row of live) {
+    await database
+      .updateTable("agentConnections")
+      .set({
+        revokedAt: now,
+        grantRevision: row.grantRevision + 1,
+        cleanupReason: "revoked",
+        cleanupRequestedAt: now,
+        cleanupCompletedAt: null,
+      })
+      .where("id", "=", row.id)
+      .execute();
+  }
+  return live;
+}
+
+/**
+ * What ended connections take with them before their asks close, in lock order: their tasks are
+ * published again, and an interface they published or made active, or that an update carried
+ * them to, goes back to the stock one.
+ * An interface runs with the person's session, so it does not outlive the connection behind it.
+ * The builds stay listed, for the person to choose again. It only narrows: no door is needed.
+ *
+ * A plugin's binding handed over to its `successor` (a new version, or a new grant or mode) is
+ * not a Disconnect: its builds move to the successor and stay as they are.
+ */
+export async function publishEndedConnections(
+  database: Transaction<DatabaseSchema>,
+  ended: readonly { readonly id: string }[],
+  successor?: string,
+): Promise<void> {
+  if (!ended.length) return;
+  const ids = ended.map(({ id }) => id);
+  const threads = await database
+    .selectFrom("threads")
+    .select("id")
+    .where("originConnectionId", "in", ids)
+    .where("removedAt", "is", null)
+    .orderBy("id")
+    .execute();
+  for (const thread of threads) await publishThreadSummary(database, thread.id);
+  // An interface stands behind each connection that published or activated it, and each one an
+  // update carried over to it.
+  const behind = sql<boolean>`(publisher_connection_id in (${sql.join(ids)})
+    or activator_connection_id in (${sql.join(ids)})
+    or carried_connection_ids && ${sql.val(ids)}::text[])`;
+  if (successor !== undefined) {
+    const moved = (column: "publisher_connection_id" | "activator_connection_id") =>
+      sql<string | null>`case when ${sql.ref(column)} in (${sql.join(ids)}) then ${successor}
+        else ${sql.ref(column)} end`;
+    const builds = await database
+      .selectFrom("uiBuilds")
+      .select("buildId")
+      .where(behind)
+      .orderBy("buildId")
+      .forNoKeyUpdate()
+      .execute();
+    if (builds.length)
+      await database
+        .updateTable("uiBuilds")
+        .set({
+          publisherConnectionId: moved("publisher_connection_id"),
+          activatorConnectionId: moved("activator_connection_id"),
+          carriedConnectionIds: sql<string[]>`array(select distinct case when id in
+            (${sql.join(ids)}) then ${successor} else id end from unnest(carried_connection_ids)
+            as id order by 1)`,
+        })
+        .where(
+          "buildId",
+          "in",
+          builds.map(({ buildId }) => buildId),
+        )
+        .execute();
+    return;
+  }
+  const interfaces = await database
+    .selectFrom("uiBuilds")
+    .select("buildId")
+    .where("active", "=", true)
+    .where(behind)
+    .orderBy("buildId")
+    .forNoKeyUpdate()
+    .execute();
+  if (interfaces.length) {
+    // The Home reads which interface (and which phone screens) to serve again only on the
+    // settings notice this mutation publishes: a revert outside one would leave them served.
+    const mutation = activePersonalMutation(database);
+    if (!mutation) throw new Error("An interface is put back only inside a personal mutation");
+    await database
+      .updateTable("uiBuilds")
+      .set({ active: false, activatorConnectionId: null })
+      .where(
+        "buildId",
+        "in",
+        interfaces.map(({ buildId }) => buildId),
+      )
+      .execute();
+    // Open clients and the phone reread the Home's settings, as after any activation.
+    mutation.bumpResource("settings");
+  }
+}
+
+/** Every proposal an ended connection made closes with it (D5). */
+export async function closeEndedConnectionProposals(
+  database: Transaction<DatabaseSchema>,
+  ended: readonly { readonly id: string; readonly userId: UserId }[],
+): Promise<void> {
+  for (const row of ended)
+    await closeLostConnectionProposals(database, {
+      ownerUserId: row.userId,
+      connectionId: row.id,
+      all: true,
+    });
 }
 
 /** Expiry and pre-record revocations use the same sorted, per-connection claim. */
@@ -422,6 +611,7 @@ export async function requestExpiredCleanups(
         // A chat ends by what it is (its account, its computer, its grant), read by the one
         // state; no timer ends it.
         chatEndedUnrevoked(now),
+        pluginEndedUnrevoked(now),
       ]),
     )
     .where((eb) => eb.or([eb("cleanupReason", "is", null), eb("cleanupReason", "=", "narrowed")]))
@@ -429,6 +619,7 @@ export async function requestExpiredCleanups(
     .execute();
   for (const candidate of candidates)
     await commitPersonalMutation(database, async (tx) => {
+      const family = await lockConnectionFamily(tx, candidate.id);
       const row = await tx
         .selectFrom("agentConnections")
         .select([
@@ -439,12 +630,18 @@ export async function requestExpiredCleanups(
           "bridgeAccountId",
           "cleanupReason",
           "grantRevision",
+          "userId",
           chatEndedUnrevoked(now).as("accountEnded"),
+          pluginEndedUnrevoked(now).as("pluginEnded"),
         ])
         .where("id", "=", candidate.id)
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!row || (row.cleanupReason && row.cleanupReason !== "narrowed")) return;
+      if (row.pluginEnded) {
+        await revokePluginChildren(tx, [row], now);
+        return;
+      }
       if (row.accountEnded) {
         await tx
           .updateTable("agentConnections")
@@ -459,14 +656,7 @@ export async function requestExpiredCleanups(
           })
           .where("id", "=", row.id)
           .execute();
-        const originated = await tx
-          .selectFrom("threads")
-          .select("id")
-          .where("originConnectionId", "=", row.id)
-          .where("removedAt", "is", null)
-          .orderBy("id")
-          .execute();
-        for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
+        await publishEndedConnections(tx, [row]);
         return;
       }
       if (connectionActive(row, now)) return;
@@ -484,14 +674,13 @@ export async function requestExpiredCleanups(
         .where("id", "=", row.id)
         .execute();
       await dropConnectionTokens(tx, row.id);
-      const originated = await tx
-        .selectFrom("threads")
-        .select("id")
-        .where("originConnectionId", "=", row.id)
-        .where("removedAt", "is", null)
-        .orderBy("id")
-        .execute();
-      for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
+      const children = await markPluginChildrenRevoked(
+        tx,
+        family.filter((child) => child.id !== row.id),
+        now,
+      );
+      await publishEndedConnections(tx, [row, ...children]);
+      await closeEndedConnectionProposals(tx, children);
     });
 }
 
@@ -502,6 +691,7 @@ export async function openCleanups(database: Kysely<DatabaseSchema>): Promise<st
     .select("id")
     .where("cleanupRequestedAt", "is not", null)
     .where((eb) => eb.or([eb("removedAt", "is", null), eb("cleanupCompletedAt", "is", null)]))
+    .orderBy(sql`parent_connection_id is null`)
     .orderBy("cleanupRequestedAt")
     .orderBy("id")
     .execute();
@@ -612,6 +802,13 @@ export async function recordConnectionStop(
           ${attempt.standardCdpRecovery.runtimeBootId} and
           not (standard_cdp_attempts -> ${attempt.id}::text ? 'terminalEvidenceAt')`,
         )
+        .execute();
+    } else if (attempt.kind === "plugin-server") {
+      await tx
+        .updateTable("pluginServerAttempts")
+        .set(evidence)
+        .where("id", "=", attempt.id)
+        .where("terminalEvidenceAt", "is", null)
         .execute();
     } else if (attempt.kind === "plugin") {
       await tx

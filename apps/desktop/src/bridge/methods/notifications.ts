@@ -1,3 +1,4 @@
+import { admittedDesktopUi } from "../../app/app-protocol.js";
 import { desktopWindowForContents } from "../../app/electron-window.js";
 import { DesktopNotificationPresenter } from "../../app/desktop-notifications.js";
 import { app, Notification } from "electron";
@@ -13,6 +14,7 @@ import {
 import { desktopBridgeChannels } from "../desktop-bridge-channels.js";
 import {
   assertAuthorizedRenderer,
+  bindHomeDeployment,
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
 } from "../context.js";
@@ -37,13 +39,21 @@ export const handleGetNotificationSupport =
 export const handleShowNotification =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const target = DesktopNotificationTargetSchema.parse(envelope.input);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopNotificationTargetSchema.parse(envelope.input);
+    const target = { ...parsed, deploymentId: bindHomeDeployment(caller, parsed.deploymentId) };
     const presenter = context.options.notifications.presenter ?? fallbackPresenter;
     const sender = event.sender;
     const status = presenter.show(target, {
       onClick: () => {
-        if (!sender.isDestroyed()) {
+        if (
+          !sender.isDestroyed() &&
+          admittedDesktopUi(
+            sender.mainFrame.url,
+            context.options.homeUi?.admits,
+            target.deploymentId,
+          ) !== null
+        ) {
           const window = desktopWindowForContents(sender);
           if (window && !window.isDestroyed()) {
             if (window.isMinimized()) window.restore();
@@ -53,8 +63,8 @@ export const handleShowNotification =
           sender.send(desktopBridgeChannels.notificationActivated, target);
           return;
         }
-        // The window was closed and destroyed after the alert was shown:
-        // recreate it through main's activation path.
+        // The window was closed, destroyed, or navigated to another Home's UI:
+        // switch through main's activation path before delivering the target.
         void Promise.resolve(context.options.notifications.activate?.(target)).catch(
           () => undefined,
         );
@@ -113,18 +123,18 @@ export const handleOpenNotificationSettings =
 export const handleSetNotificationPreference =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const { deploymentId, enabled } = DesktopNotificationPreferenceInputSchema.parse(
-      envelope.input,
-    );
-    await context.options.notifications.setPreference?.(deploymentId, enabled);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopNotificationPreferenceInputSchema.parse(envelope.input);
+    const deploymentId = bindHomeDeployment(caller, parsed.deploymentId);
+    await context.options.notifications.setPreference?.(deploymentId, parsed.enabled);
   };
 
 export const handleSetBadgeCount =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const { count, deploymentId } = DesktopBadgeCountInputSchema.parse(envelope.input);
-    app.setBadgeCount(count);
-    context.options.notifications.badgeCount?.(count, deploymentId);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopBadgeCountInputSchema.parse(envelope.input);
+    const deploymentId = bindHomeDeployment(caller, parsed.deploymentId);
+    app.setBadgeCount(parsed.count);
+    context.options.notifications.badgeCount?.(parsed.count, deploymentId);
   };

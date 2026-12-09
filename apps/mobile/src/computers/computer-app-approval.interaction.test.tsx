@@ -59,34 +59,30 @@ vi.mock("../ui/primitives.js", () => ({
 const { useComputerAppApproval } = await import("./computer-app-approval.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it("asks a phone for a server's secrets and sends what was entered", async () => {
+it("asks a phone about a Mac app with no secret fields, and Allow sends only the decision", async () => {
+  const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null };
   const review = vi.fn(async () => ({
     ok: true,
     data: {
       request: {
         id: "request",
-        kind: "server",
-        server: {
-          name: "camera",
-          installationTitle: "Tapo",
-          launch: {
-            type: "stdio",
-            command: "node",
-            args: [],
-            cwd: "/plugin",
-            env: {},
-            secrets: [
-              {
-                description: "From the Tapo app.",
-                name: "CAMERA_PASSWORD",
-                title: "Camera password",
-              },
-            ],
-          },
-        },
+        runnerId: "run_1",
+        kind: "app",
+        access: "read",
+        definitionId: "macos-app",
+        app: notes,
+        server: null,
+        reason: null,
+        threadTitle: "Plan the week",
       },
-      app: null,
-      savedSecrets: [],
+      app: {
+        allowed: true,
+        identity: notes,
+        path: "/System/Applications/Notes.app",
+        reason: null,
+        risk: "standard",
+        running: false,
+      },
     },
   }));
   const dispatch = vi.fn(async () => ({ type: "integration.computer.setup.respond" }));
@@ -114,27 +110,15 @@ it("asks a phone for a server's secrets and sends what was entered", async () =>
   try {
     await act(async () => root.render(<Review />));
     await act(async () => button("Review").click());
-    const field = document.querySelector<HTMLInputElement>("input")!;
-    expect(field.type).toBe("password");
-    expect(document.body.textContent).toContain("From the plugin: From the Tapo app.");
+    expect(document.body.textContent).toContain("Notes");
+    // Server launch approvals are gone: a review never asks for a secret.
+    expect(document.querySelector("input")).toBeNull();
 
     await act(async () => button("Allow").click());
-    expect(document.body.textContent).toContain("Enter Camera password.");
-    expect(dispatch).not.toHaveBeenCalled();
-
-    await act(async () => {
-      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setValue.call(field, "hunter2");
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => button("Allow").click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        decision: "allow",
-        secrets: { CAMERA_PASSWORD: "hunter2" },
-        type: "integration.computer.setup.respond",
-      }),
-    );
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const sent = (dispatch.mock.calls[0] as unknown as [Record<string, unknown>])[0];
+    expect(sent).toMatchObject({ decision: "allow", type: "integration.computer.setup.respond" });
+    expect(sent).not.toHaveProperty("secrets");
   } finally {
     await act(async () => root.unmount());
     container.remove();

@@ -32,7 +32,7 @@ const profile = "bpr_00000000-0000-4000-8000-000000000001";
 const otherProfile = "bpr_00000000-0000-4000-8000-000000000002";
 const approval = "con_00000000-0000-4000-8000-0000000000aa";
 const device = "dev_00000000-0000-4000-8000-0000000000dd";
-const server = "isv_00000000-0000-4000-8000-0000000000ee";
+const serverPlugin = "app_00000000-0000-4000-8000-0000000000ee";
 const account = "con_00000000-0000-4000-8000-0000000000ff";
 
 const selected = AgentGrantSchema.parse({
@@ -48,7 +48,7 @@ const selected = AgentGrantSchema.parse({
     },
     { kind: "plugin", target: { kind: "installed", pluginId: "gmail" }, access: "read-write" },
     { kind: "plugin", target: { kind: "installed", pluginId: "gmail" }, access: "read-write" },
-    { kind: "plugin", target: { kind: "local-server", serverId: server }, access: "read" },
+    { kind: "plugin", target: { kind: "installed", pluginId: serverPlugin }, access: "read" },
     { kind: "browser-profile", profileId: profile },
   ],
 });
@@ -66,6 +66,21 @@ const app = (overrides: Partial<{ approvalId: string; teamId: string | null; bun
   }) as const satisfies AgentGrantTarget;
 
 describe("agent grants", () => {
+  it("refuses a retired local-server selector in the same way as an unknown target kind", () => {
+    for (const kind of ["local-server", "unknown-kind"]) {
+      expect(
+        AgentGrantResourceSchema.safeParse({
+          kind: "plugin",
+          target: { kind, serverId: "isv_00000000-0000-4000-8000-0000000000ee" },
+          access: "read",
+        }),
+      ).toMatchObject({
+        success: false,
+        error: { issues: [{ code: "invalid_union", path: ["target", "kind"] }] },
+      });
+    }
+  });
+
   it("canonicalizes: dedupes by identity, keeps the widest plugin access, and sorts", () => {
     expect(selected.scope).toBe("selected");
     if (selected.scope !== "selected") return;
@@ -78,7 +93,10 @@ describe("agent grants", () => {
     ]);
     expect(
       selected.resources.find(
-        (resource) => resource.kind === "plugin" && resource.target.kind === "installed",
+        (resource) =>
+          resource.kind === "plugin" &&
+          resource.target.kind === "installed" &&
+          resource.target.pluginId === "gmail",
       ),
     ).toMatchObject({ access: "read-write" });
     expect(AgentGrantSchema.parse(selected)).toEqual(selected);
@@ -172,7 +190,7 @@ describe("agent grants", () => {
     ],
     [
       "the read-only local server",
-      { kind: "plugin", target: { kind: "local-server", serverId: server } },
+      { kind: "plugin", target: { kind: "installed", pluginId: serverPlugin } },
       "read",
     ],
     [
@@ -194,7 +212,7 @@ describe("agent grants", () => {
   it("checks levels, tasks and tool families", () => {
     const localServer = {
       kind: "plugin",
-      target: { kind: "local-server", serverId: server },
+      target: { kind: "installed", pluginId: serverPlugin },
     } as const;
     expect(agentGrantAllows(selected, localServer, "read")).toBe(true);
     expect(agentGrantAllows(selected, localServer, "read-write")).toBe(false);
@@ -349,7 +367,7 @@ describe("covering resources", () => {
     ["a whole Mac: a shell to it", wholeMac, { kind: "shell", deviceId: mac }, "read-write"],
     ["a whole Mac: a shell to another", wholeMac, { kind: "shell", deviceId: otherMac }, null],
     ["a whole Mac: files, forwarding, mini-apps", wholeMac, { kind: "device" }, null],
-    // A profile, a local server and a data account are covered by name once the Home reads it.
+    // A profile, and a data account are covered by name once the Home reads it.
     [
       "a whole Mac: a profile, by itself",
       wholeMac,
@@ -357,9 +375,9 @@ describe("covering resources", () => {
       null,
     ],
     [
-      "a whole Mac: a local server, by itself",
+      "a whole Mac: the whole plugin, by itself",
       wholeMac,
-      { kind: "plugin", target: { kind: "local-server", serverId: server } },
+      { kind: "plugin", target: { kind: "installed", pluginId: serverPlugin } },
       null,
     ],
     ["all apps: an app approved there", macApps, macApp(mac), "read-write"],

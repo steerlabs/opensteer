@@ -146,14 +146,14 @@ export function transcriptCard(
     }
     case "place":
       return item.place && runId ? { ...base, ...item.place, runId, kind: "place" } : undefined;
-    case "app":
+    case "plugin":
       return runId
         ? {
             ...base,
             runId,
-            kind: "app",
-            appId: item.appId,
-            title: view.title ?? "App",
+            kind: "plugin",
+            pluginId: item.pluginId,
+            title: view.title ?? "Plugin",
             version: item.version ?? 0,
           }
         : undefined;

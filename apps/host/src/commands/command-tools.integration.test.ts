@@ -103,7 +103,11 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       });
       const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
       await connections.connect(record.id, { accessHash: credentialHash(token) });
-      return { id: record.id, client: await mcp(new URL(mcpResourcePath, host.origin), token) };
+      return {
+        id: record.id,
+        token,
+        client: await mcp(new URL(mcpResourcePath, host.origin), token),
+      };
     };
     const call = async (client: Client, name: string, args: Record<string, unknown>) =>
       (await client.callTool({ name, arguments: args })) as {
@@ -122,6 +126,47 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
 
     // Your own agent at Full access: it lists the change, reads its input, and makes it now.
     const full = await runFor("full-access", "commands-full");
+    const useStandard = { command: { type: "ui.activate", platform: "web", buildId: null } };
+    expect((await call(full, "opensteer_command", useStandard)).structuredContent).toMatchObject({
+      status: "done",
+      result: { type: "ui.activate", platform: "web", active: null },
+    });
+    await host.store.database
+      .updateTable("runs")
+      .set({ accessMode: "auto" })
+      .where("id", "=", runIds["commands-full"] as never)
+      .execute();
+    const autoUi = call(full, "opensteer_command", useStandard);
+    const uiRequest = await waitForValue(() =>
+      host.store.database
+        .selectFrom("requests")
+        .select(["id", "command"])
+        .where("status", "=", "pending")
+        .where("command", "is not", null)
+        .executeTakeFirst(),
+    );
+    expect(uiRequest.command).toMatchObject({ type: "ui.activate" });
+    const approval = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.command.approve",
+        requestId: RequestIdSchema.parse(uiRequest.id),
+        idempotencyKey: randomUUID(),
+        expectedRevision: (await host.store.requests.revision(uiRequest.id))!,
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(approval).toMatchObject({
+      type: "request.command.approve",
+      outcome: { status: "done", result: { type: "ui.activate", active: null } },
+    });
+    expect((await autoUi).structuredContent).toMatchObject({ status: "fulfilled" });
+    await host.store.database
+      .updateTable("runs")
+      .set({ accessMode: "full-access" })
+      .where("id", "=", runIds["commands-full"] as never)
+      .execute();
     const families = await call(full, "opensteer_commands", {});
     expect(families.structuredContent?.families).toEqual(
       expect.arrayContaining([expect.objectContaining({ family: "engines" })]),
@@ -229,6 +274,26 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
           .executeTakeFirst()) ?? undefined,
     );
     expect(request.command).toMatchObject({ type: "harness.rename", agentReason: "Clearer" });
+    // Another agent's answer to that Request opens nothing for the person to approve: it is
+    // pointed at the Request they already have, in the words every tool uses for it.
+    const answering = await connect({ scope: "everything" }, "Answering agent");
+    expect(
+      (
+        await call(answering.client, "opensteer_command", {
+          command: {
+            type: "request.respond",
+            requestId: request.id,
+            expectedRevision: (await host.store.requests.revision(request.id))!,
+            response: { kind: "form", answers: { decision: ["approve"] } },
+          },
+        })
+      ).structuredContent,
+    ).toEqual({
+      status: "pending",
+      requestId: request.id,
+      next: "This waits for the person in Opensteer. See it with opensteer_state, area requests.",
+    });
+    expect(await host.store.requests.get(request.id)).toMatchObject({ status: "pending" });
     await testRpcData(
       host.origin,
       "commands.dispatch",
@@ -250,6 +315,22 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     // A connected agent with everything: through the door as the connection, recorded by the
     // store as the connection's, and no direct-work operation.
     const everything = await connect({ scope: "everything" });
+    expect(
+      (await call(everything.client, "opensteer_command", useStandard)).structuredContent,
+    ).toMatchObject({ status: "done", result: { active: null } });
+    expect(
+      (await call(everything.client, "opensteer_state", { area: "ui" })).structuredContent,
+    ).toMatchObject({
+      area: "ui",
+      view: {
+        hostApiVersion: expect.any(Number),
+        platforms: {
+          web: { active: null, builds: [] },
+          mobile: { active: null, builds: [] },
+        },
+      },
+    });
+
     const done = await call(everything.client, "opensteer_command", rename("From a connection"));
     expect(done.structuredContent).toMatchObject({ status: "done" });
     const ledger = await host.store.database
@@ -394,12 +475,22 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     );
     expect((await asked).isError).not.toBe(true);
     const someone = await connect({ scope: "everything" });
+    const other = await connect({ scope: "everything" }, "Another connected agent");
     const seen = await call(someone.client, "opensteer_state", { area: "connections" });
     expect(
       (seen.structuredContent!.view as { connections: { id: string }[] }).connections.map(
         ({ id }) => id,
       ),
-    ).toEqual([someone.id]);
+    ).toEqual(expect.arrayContaining([someone.id, other.id]));
+    const directoryActivity = await call(someone.client, "opensteer_state", {
+      area: "connections",
+      connectionId: other.id,
+    });
+    expect(directoryActivity.isError).not.toBe(true);
+    expect(directoryActivity.structuredContent).toMatchObject({
+      area: "connections",
+      view: { operations: [], nextBefore: null },
+    });
     // Chats are other connections, for every connected agent.
     const chats = await call(someone.client, "opensteer_state", { area: "chats" });
     const nowhere = await call(someone.client, "opensteer_command", {
@@ -408,7 +499,21 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(chats.isError).toBe(true);
     expect(JSON.stringify(chats.content)).toBe(JSON.stringify(nowhere.content));
     const tasksOnly = await connect({ scope: "selected", tasks: true, resources: [] });
-    for (const area of ["settings", "engines", "chats"])
+    const selectedDirectory = await call(tasksOnly.client, "opensteer_state", {
+      area: "connections",
+    });
+    expect(selectedDirectory.structuredContent!.view).toMatchObject({
+      connections: [{ id: tasksOnly.id }],
+    });
+    const forbiddenDirectoryActivity = await call(tasksOnly.client, "opensteer_state", {
+      area: "connections",
+      connectionId: other.id,
+    });
+    expect(forbiddenDirectoryActivity.isError).toBe(true);
+    const selectedUi = await call(tasksOnly.client, "opensteer_command", useStandard);
+    expect(selectedUi.isError).toBe(true);
+    expect(selectedUi.content).toEqual(nowhere.content);
+    for (const area of ["settings", "engines", "chats", "ui"])
       expect((await call(tasksOnly.client, "opensteer_state", { area })).isError, area).toBe(true);
     const own = await call(tasksOnly.client, "opensteer_state", { area: "activity" });
     expect(own.isError).not.toBe(true);
@@ -481,6 +586,12 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         status: "done",
         sentence: expect.stringMatching(/^Commands agent renamed an AI engine account/u),
       }),
+      expect.objectContaining({
+        type: "ui.activate",
+        sentence: "Commands agent switched the active interface",
+        status: "done",
+        requestId: null,
+      }),
     ]);
     const reviewed = await connect({ scope: "everything" }, "Reviewed agent");
     await host.store.database
@@ -548,39 +659,97 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ["approved", "done"],
     ]);
     for (const { sentence } of settled) expect(sentence).toMatch(/^Reviewed agent asked to /u);
-    // A connected agent proposes Done through the person's command and waits for approval.
+    // A connected agent marks its own session's task Done: a narrowing command, which the rule
+    // runs now even for a Supervised connection. The Done ends the session it was sent in.
     const { session } = await beginAgentSession(host.store.database, {
       userId: owner,
       agentConnectionId: reviewed.id,
     });
-    const doneAsk = await call(reviewed.client, "opensteer_command", {
-      taskId: session.threadId,
-      command: { type: "thread.done.set", threadId: session.threadId, done: true },
-    });
-    expect(doneAsk.structuredContent).toMatchObject({ status: "pending" });
-    const doneRequestId = RequestIdSchema.parse(doneAsk.structuredContent?.requestId);
     const sessionRow = () =>
       host.store.database
         .selectFrom("agentSessions")
         .select(["status", "endReason"])
         .where("id", "=", session.id)
         .executeTakeFirstOrThrow();
+    const markDone = { type: "thread.done.set", threadId: session.threadId, done: true };
+    const doneLedger = () =>
+      host.store.database
+        .selectFrom("commands")
+        .select(["status", "authoritySource"])
+        .where("type", "=", "thread.done.set")
+        .execute();
+    // Another connection, holding nothing of this task, gets the one not found for the same
+    // Done, and the session goes on.
+    const unrelated = await connect({ scope: "selected", tasks: true, resources: [] }, "Unrelated");
+    expect(
+      (await call(unrelated.client, "opensteer_command", { command: markDone })).structuredContent,
+    ).toEqual({ error: { code: "not_found", message: "That item is unavailable.", next: null } });
     expect(await sessionRow()).toEqual({ status: "active", endReason: null });
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "request.command.approve",
-        idempotencyKey: randomUUID(),
-        requestId: doneRequestId,
-        expectedRevision: (await host.store.requests.revision(doneRequestId))!,
+    expect((await host.store.getThreadForOwner(session.threadId, owner))?.doneAt).toBeNull();
+    expect(await doneLedger()).toEqual([]);
+    /** The call as a client sends it: the same session and request ID again is its own retry. */
+    const sendDone = async () => {
+      const response = await fetch(new URL(mcpResourcePath, host.origin), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${reviewed.token}`,
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-session-id": "own-session-done",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
+          params: {
+            name: "opensteer_command",
+            arguments: { taskId: session.threadId, command: markDone },
+          },
+        }),
+      });
+      const body = (await response.json()) as {
+        result?: { structuredContent?: { result?: Record<string, unknown> } };
+      };
+      return body.result?.structuredContent;
+    };
+    const ownDone = await sendDone();
+    expect(ownDone).toMatchObject({
+      status: "done",
+      result: {
+        type: "thread.done.set",
+        thread: { id: session.threadId, doneBy: "agent", doneAt: expect.any(String) },
+        wasDuplicate: false,
       },
-      { headers: host.ownerHeaders },
-    );
+    });
+    // The Home's record: one command, the connection's own, succeeded, and nothing was asked.
+    const recorded = [
+      {
+        status: "succeeded",
+        authoritySource: { kind: "connection", userId: owner, connectionId: reviewed.id },
+      },
+    ];
+    expect(await doneLedger()).toEqual(recorded);
+    expect(
+      (
+        await host.store.database
+          .selectFrom("requests")
+          .select("command")
+          .where("originatingThreadId", "=", session.threadId)
+          .execute()
+      ).filter(({ command }) => (command as { type?: string } | null)?.type === "thread.done.set"),
+    ).toEqual([]);
     expect((await host.store.getThreadForOwner(session.threadId, owner))?.doneAt).toEqual(
       expect.any(String),
     );
     expect(await sessionRow()).toEqual({ status: "ended", endReason: "done" });
+    // The client's retry, after the session it was sent in has ended: the same receipt, read as
+    // a duplicate, and nothing done a second time.
+    expect(await sendDone()).toEqual({
+      ...ownDone,
+      result: { ...ownDone?.result, wasDuplicate: true },
+    });
+    expect(await doneLedger()).toEqual(recorded);
     expect(
       await call(reviewed.client, "ask_person", {
         title: "Continue the finished task?",
@@ -680,40 +849,34 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     const renameTask = (threadId: ThreadId, title: string) => ({
       command: { type: "thread.rename", threadId, title },
     });
-    // Its own lineage's task is within its reach: the rename is the door's one Request (a task
-    // rename has no agents' handler yet, so even a `now` waits for the person), and it runs
-    // once the person approves.
+    // Its own lineage's task is within its reach, and the connection is at Full access: the rule
+    // runs the rename now, by the agents' task handler, and nothing is put to the person.
     const renaming = await call(
       selected.client,
       "opensteer_command",
       renameTask(lineageTask, "Renamed by it"),
     );
-    expect(renaming.structuredContent).toMatchObject({ status: "pending" });
-    const renameAsk = (await host.store.requests.get(
-      (renaming.structuredContent as { requestId: string }).requestId as never,
-    ))!;
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "request.command.approve",
-        idempotencyKey: randomUUID(),
-        requestId: renameAsk.id,
-        expectedRevision: (await host.store.requests.revision(renameAsk.id))!,
-      } as never,
-      { headers: host.ownerHeaders },
-    );
-    await waitForValue(async () =>
+    expect(renaming.structuredContent).toMatchObject({
+      status: "done",
+      result: { type: "thread.rename", thread: { id: lineageTask, title: "Renamed by it" } },
+    });
+    expect(
       (
         await host.store.database
           .selectFrom("threads")
           .select("title")
           .where("id", "=", lineageTask)
           .executeTakeFirstOrThrow()
-      ).title === "Renamed by it"
-        ? true
-        : undefined,
-    );
+      ).title,
+    ).toBe("Renamed by it");
+    expect(
+      await host.store.database
+        .selectFrom("requests")
+        .innerJoin("agentSessions", "agentSessions.id", "requests.originatingAgentSessionId")
+        .select("requests.id")
+        .where("agentSessions.connectionId", "=", selected.id)
+        .execute(),
+    ).toEqual([]);
     const theirs = await task("The person's lineageTask task", "full-access");
     const elsewhere = await call(
       selected.client,
@@ -812,6 +975,13 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       },
       "Renaming agent",
     );
+    // Supervised, so its rename of a profile it holds is put to the person: at Full access the
+    // rule runs it now (as `holdsA` did above), and there would be no proposal to take away.
+    await host.store.database
+      .updateTable("agentConnections")
+      .set({ accessMode: "approval-required" })
+      .where("id", "=", holdsAWithTasks.id)
+      .execute();
     const profileRenaming = await call(holdsAWithTasks.client, "opensteer_command", {
       command: { type: "browser.profile.rename", profileId: a.id, name: "Asked name" },
     });
@@ -914,7 +1084,6 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     // a plain GET of the same session shows.
     const readTask = await task("Read only", "full-access");
     const reads: readonly (readonly [string, Record<string, unknown>])[] = [
-      ["apps.view", { appId: `app_${randomUUID()}`, theme: "light" }],
       ["asset.urls", { assets: [{ path: "/tmp/opensteer-read-only.png", variant: "preview" }] }],
       ["attention.get", {}],
       ["browser.password-sign-in.get", { requestId: `req_${randomUUID()}` }],
@@ -1064,6 +1233,13 @@ type DoorRoute =
   | { readonly kind: "not a Home command"; readonly why: string };
 const doorRoutes = new Map<string, DoorRoute>([
   ["POST /v1/rpc/commands.dispatch", { kind: "door" }],
+  [
+    "POST /v1/rpc/plugins.call",
+    {
+      kind: "not a Home command",
+      why: "runs a declared plugin tool and records its execution",
+    },
+  ],
   ["POST /v1/personal-remote-access/account-link/consume", { kind: "door" }],
   ["POST /v1/personal-remote-access/account-link/proof", { kind: "door" }],
   ["POST /v1/personal-remote-access/account-link/resume", { kind: "door" }],
@@ -1124,24 +1300,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "DELETE /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
-    },
-  ],
-  [
     "DELETE /v1/plugin-pages/:appId/:theme/:token/*",
     {
       kind: "not a Home command",
       why: "a plugin’s own page, served to it: what it changes is the plugin’s",
-    },
-  ],
-  [
-    "PATCH /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
     },
   ],
   [
@@ -1152,24 +1314,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "POST /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
-    },
-  ],
-  [
     "POST /v1/plugin-pages/:appId/:theme/:token/*",
     {
       kind: "not a Home command",
       why: "a plugin’s own page, served to it: what it changes is the plugin’s",
-    },
-  ],
-  [
-    "PUT /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
     },
   ],
   [
@@ -1180,24 +1328,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "QUERY /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
-    },
-  ],
-  [
     "QUERY /v1/plugin-pages/:appId/:theme/:token/*",
     {
       kind: "not a Home command",
       why: "a plugin’s own page, served to it: what it changes is the plugin’s",
-    },
-  ],
-  [
-    "TRACE /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
     },
   ],
   [
@@ -1391,45 +1525,6 @@ const doorRoutes = new Map<string, DoorRoute>([
     { kind: "not a Home command", why: "signing in or out: the person’s own session" },
   ],
   [
-    "POST /v1/rpc/apps.api.grant",
-    {
-      kind: "not a Home command",
-      why: "a person-only trust approval granting a specific app version access to the Opensteer App API; never exposed to agents",
-    },
-  ],
-  [
-    "POST /v1/rpc/apps.api.revoke",
-    {
-      kind: "not a Home command",
-      why: "a person-only trust revocation removing an app’s Opensteer App API access; never exposed to agents",
-    },
-  ],
-  [
-    "POST /v1/rpc/apps.rollback",
-    {
-      kind: "not a Home command",
-      why: "a person-only app version rollback from the Apps screen; never exposed to agents",
-    },
-  ],
-  [
-    "POST /v1/rpc/apps.surface.bind",
-    {
-      kind: "not a Home command",
-      why: "a person-only shell preference binding an approved app to the Home or Sidebar surface; never exposed to agents",
-    },
-  ],
-  [
-    "POST /v1/rpc/apps.surface.reset",
-    {
-      kind: "not a Home command",
-      why: "a person-only shell preference resetting the Home or Sidebar surface to stock; never exposed to agents",
-    },
-  ],
-  [
-    "POST /v1/rpc/apps.view",
-    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
-  ],
-  [
     "POST /v1/rpc/asset.urls",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
@@ -1484,13 +1579,6 @@ const doorRoutes = new Map<string, DoorRoute>([
   [
     "POST /v1/rpc/thread.messages.list",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
-  ],
-  [
-    "POST /v1/rpc/ui.theme.set",
-    {
-      kind: "not a Home command",
-      why: "a person-only UI theme selection and raw CSS approval from Settings; never exposed to agents",
-    },
   ],
   [
     "POST /v1/rpc/attachment.upload",
@@ -1811,7 +1899,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
         resources: [
           {
             kind: "plugin",
-            target: { kind: "local-server", serverId: `isv_${randomUUID()}` },
+            target: { kind: "installed", pluginId: `app_${randomUUID()}` },
             access: "read",
           },
         ],
@@ -1871,7 +1959,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
       const partial = await client.callTool({ name: "discover", arguments: {} });
       expect(partial.isError, JSON.stringify(partial.content)).not.toBe(true);
       expect(partial.structuredContent).toMatchObject({ items: expect.any(Array) });
-      if (index < 2)
+      if (index < 3)
         expect(partial.structuredContent).toHaveProperty(
           "next",
           "Installed plugins are currently unavailable.",

@@ -35,7 +35,11 @@ import type { DatabaseSchema } from "./schema.js";
 
 export interface IphoneScreenActor {
   readonly userId: UserId;
-  readonly sessionId: AuthSessionId;
+  /**
+   * The person's signed-in session, or none for an agent the door admitted, acting as the owner:
+   * a detach, or an attach the person approved (the command rule asks for every agent's attach).
+   */
+  readonly sessionId: AuthSessionId | null;
   readonly idempotencyKey: string;
 }
 export interface AttachIphoneScreenInput extends IphoneScreenActor {
@@ -87,6 +91,15 @@ async function requirePerson(transaction: Transaction<DatabaseSchema>, input: Ip
     .select(["id", "deploymentShape"])
     .where("singletonKey", "=", "primary")
     .executeTakeFirstOrThrow();
+  if (input.sessionId === null) {
+    const user = await transaction
+      .selectFrom("users")
+      .select("disabledAt")
+      .where("id", "=", input.userId)
+      .executeTakeFirst();
+    if (!user || user.disabledAt !== null) throw refused();
+    return deployment.id;
+  }
   const session = await transaction
     .selectFrom("authSessions")
     .innerJoin("users", "users.id", "authSessions.userId")
@@ -716,7 +729,7 @@ export async function attachIphoneScreen(
         return { deviceId, generation, ...(fold.length ? { mergedDeviceIds: fold } : {}) };
       },
     );
-    await requestSettlementActor(transaction, input.userId, input.sessionId);
+    await requestSettlementActor(transaction, input.userId, input.sessionId ?? undefined);
     return result;
   });
 }
@@ -772,7 +785,7 @@ export async function detachIphoneScreen(
         return { deviceId: input.deviceId, generation, remainingDrivers };
       },
     );
-    await requestSettlementActor(transaction, input.userId, input.sessionId);
+    await requestSettlementActor(transaction, input.userId, input.sessionId ?? undefined);
     return result;
   });
 }

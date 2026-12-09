@@ -3,7 +3,7 @@ import { AppWorkflowsActive } from "../contracts/apps.ts";
 import { AppWebhooksActive } from "../contracts/apps.ts";
 import { appSlug } from "../contracts/app-slug.ts";
 /** Durable configured apps and immutable versions, sharing one execution path. */
-import { Clock, Effect, Schema, Semaphore, Struct } from "effect";
+import { Clock, Effect, Redacted, Schema, Semaphore, Struct } from "effect";
 import type { HostCrypto } from "./host-crypto.ts";
 import { SqlError } from "effect/sql";
 import {
@@ -631,6 +631,31 @@ export const makeApps = (
         yield* droppedMigrations(before.code);
       }
       if (lifecycle?.beforeResourceWrite) yield* lifecycle.beforeResourceWrite(appId, "deploy");
+      if (lifecycle?.validateDeployment)
+        yield* lifecycle.validateDeployment(
+          runtime
+            .index({
+              app: appId,
+              build: built.build,
+              hostApi: undefined,
+              accounts: Redacted.make({ app: {}, user: {} }),
+            })
+            .pipe(
+              Effect.map(({ tools }) => tools.map(({ name }) => name)),
+              Effect.mapError(
+                (error) =>
+                  new VersionBuildFailed({
+                    owner: input.owner,
+                    name: deployName,
+                    stage: "declaration",
+                    reason: error.message,
+                    message: `The sandbox tool catalog could not be checked: ${error.message}`,
+                  }),
+              ),
+            ),
+          input.owner,
+          deployName,
+        );
       if (requirements.sql === true)
         yield* runtime.migrate({ app: appId, build: built.build }).pipe(
           Effect.mapError((error) => {
@@ -790,6 +815,8 @@ export const makeApps = (
   return {
     ...authoring,
     deploy: (input: DeployInput) => deploy(input),
+    deployAs: (input: Parameters<PluginEngine["apps"]["deployAs"]>[0]) =>
+      deploy(input, null, undefined, input.id),
     build: (input: Parameters<PluginEngine["apps"]["build"]>[0]) =>
       buildSource(input.owner, input.name, input.files, {
         unanswered: () => new BuildUnanswered({ owner: input.owner, name: input.name }),
@@ -852,7 +879,9 @@ export const makeApps = (
               set: { name: renamed.name, slug: renamed.slug },
             })
             .pipe(Effect.mapError(appWriteFailure(renamed)));
-          return yield* project(tx, renamed);
+          const projected = yield* project(tx, renamed);
+          if (lifecycle?.appRenamed) yield* lifecycle.appRenamed(projected);
+          return projected;
         }),
       ).pipe(Effect.withSpan("sdk.apps.rename")),
     remove: (input: Parameters<PluginEngine["apps"]["remove"]>[0]) =>
