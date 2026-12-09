@@ -4199,7 +4199,9 @@ async function lockRequestOrigin(
     environmentId: run.environmentId,
     requestedBy: run.requestedBy,
     runId: run.id,
-    running: run.status === "running",
+    // Matches `execution-authority.ts`: a Run executing on its Runner may open a Request
+    // while `runs.status` is still `starting` (before `run.started` commits) or `waiting`.
+    running: run.status === "starting" || run.status === "running" || run.status === "waiting",
     threadId: run.threadId,
     threadOriginConnectionId: run.originConnectionId,
   };
