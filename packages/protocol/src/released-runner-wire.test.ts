@@ -4,7 +4,7 @@ import { AppRuntimeSpecSchema } from "./apps.js";
 import { HostIntegrationsMcpOpenSchema, IntegrationsModuleEventSchema } from "./computer-apps.js";
 
 /**
- * Runners are not held to the Host API window: a Runner dials `/internal/v1/runners`, which the
+ * Kept for 0.1.808. Runners are not held to the Host API window: a Runner dials `/internal/v1/runners`, which the
  * personal version gate does not cover, and a second Mac or an Agent Phone keeps its release until
  * its own update. Stable 0.1.808 is what those computers run while a Home moves to Beta, so every
  * frame either side sends must still parse on the other.

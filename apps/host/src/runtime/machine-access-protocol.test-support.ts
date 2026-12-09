@@ -279,7 +279,7 @@ export type MachineAccessOwner = Pick<
 >;
 export interface PrimaryConnection {
   readonly bootId: RunnerBootId;
-  /** What the Host's challenge advertised: a module handler sends `confirmed` only then. */
+  /** Kept for 0.1.808: what the Host's challenge advertised; a module handler sends `confirmed` only then. */
   readonly mcpClosedConfirmed?: boolean;
   readonly fence: RunnerConnectionFence;
   readonly privateKey: KeyObject;

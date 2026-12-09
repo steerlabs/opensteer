@@ -3433,6 +3433,7 @@ export function runnerCapabilities(
     "filesystem",
     "model-server-discovery-v1",
     pluginSyncCapability,
+    // Kept for 0.1.808: tells a Home this Runner reads the plugin servers it places.
     pluginServersCapability,
     "native-session-continuation-v1",
     "requester-time-zone-v1",

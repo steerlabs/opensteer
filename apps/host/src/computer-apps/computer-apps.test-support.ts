@@ -75,6 +75,7 @@ export async function connectComputerAppMachine(
     : undefined;
   const descriptor = RunnerDescriptorSchema.parse({
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    // Kept for 0.1.808: a test Runner runs plugin servers unless it stands for a 0.1.808 one.
     capabilities: options.capabilities ?? [pluginServersCapability],
     ...(options.device ? { device: options.device } : {}),
     modules: {
@@ -307,6 +308,7 @@ export async function attachIntegrations(
     providers,
     statusIntervalMs,
   });
+  // Kept for 0.1.808: as host-connection.ts does, from the challenge.
   handler.hostReadsMcpConfirmed(primary.mcpClosedConfirmed === true);
   handler.attach({
     browserAttachPublicKeys: undefined,
