@@ -322,14 +322,18 @@ describe("Host descriptor", () => {
     expect(hostApiCompatibility({ ...descriptor, currentApiVersion: hostApiVersion + 3 })).toBe(
       "compatible",
     );
-    // A Host from before the window states one exact version.
+    // A Host from before the window states one exact version: served at this tree's own, and
+    // behind it at anything less.
     const { currentApiVersion: _current, ...legacy } = descriptor;
-    expect(hostApiCompatibility(legacy)).toBe("compatible");
+    expect(hostApiCompatibility({ ...legacy, apiVersion: hostApiVersion })).toBe("compatible");
+    expect(hostApiCompatibility({ ...legacy, apiVersion: hostApiVersion - 1 })).toBe(
+      "host-too-old",
+    );
     expect(hostApiCompatibility({ ...descriptor, apiVersion: hostApiVersion + 1 })).toBe(
       "client-too-old",
     );
     for (const olderHostApiVersion of Array.from(
-      { length: minimumHostApiVersion - 1 },
+      { length: hostApiVersion - 1 },
       (_, index) => index + 1,
     )) {
       expect(

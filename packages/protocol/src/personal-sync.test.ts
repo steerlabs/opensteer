@@ -1,5 +1,4 @@
 import { createId } from "@opensteer/core";
-import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import { expect, test } from "vitest";
 import {
   scopedPersonalApiVersion,
@@ -8,7 +7,7 @@ import {
   ScopedHostMessageSchema,
 } from "./personal-sync.js";
 
-test("accepts a version inside the Host's window and requires a generation on scoped frames", () => {
+test("states a whole version on attach and requires a generation on scoped frames", () => {
   const attach = {
     type: "client.attach",
     apiVersion: scopedPersonalApiVersion,
@@ -17,13 +16,11 @@ test("accepts a version inside the Host's window and requires a generation on sc
     installed: { settings: "2" },
   };
   expect(ScopedClientMessageSchema.safeParse(attach).success).toBe(true);
-  for (const outside of [minimumHostApiVersion - 1, hostApiVersion + 1, 61, 79.5])
-    expect(ScopedClientMessageSchema.safeParse({ ...attach, apiVersion: outside }).success).toBe(
+  // Which versions are served is the socket's to say (personal-socket.test.ts).
+  for (const stated of [0, 79.5, "79"])
+    expect(ScopedClientMessageSchema.safeParse({ ...attach, apiVersion: stated }).success).toBe(
       false,
     );
-  expect(
-    ScopedClientMessageSchema.safeParse({ ...attach, apiVersion: minimumHostApiVersion }).success,
-  ).toBe(true);
   expect(ScopedClientMessageSchema.safeParse({ ...attach, extra: true }).success).toBe(false);
   expect(
     ScopedClientMessageSchema.safeParse({

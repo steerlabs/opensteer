@@ -1,4 +1,4 @@
-import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
+import { hostApiVersion } from "@opensteer/deployment-authority";
 import {
   AssignmentSummarySchema,
   AuthSessionIdSchema,
@@ -47,9 +47,10 @@ import {
 } from "./transcript.js";
 
 /**
- * The version an app states when it attaches: the Host API version it was built against. A Home
- * admits the same window on the stream as everywhere else, from `minimumHostApiVersion` to its
- * own, so an app or a published interface build a release behind its Home still attaches.
+ * The version an app states when it attaches: the Host API version it was built against. The
+ * socket admits the same window as everywhere else, from `minimumHostApiVersion` to the Home's
+ * own (`personal-socket.ts`), so an app or a published interface build a release behind its Home
+ * still attaches.
  */
 export const scopedPersonalApiVersion = hostApiVersion;
 export const personalClientFrameMaxBytes = 32 * 1024;
@@ -137,7 +138,7 @@ const detailSubscription = z.strictObject({
 export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("client.attach"),
-    apiVersion: z.int().min(minimumHostApiVersion).max(hostApiVersion),
+    apiVersion: z.int().positive(),
     expectedSessionId: AuthSessionIdSchema.optional(),
     generation: address.generation,
     cursor: PersonalResumeCursorSchema.optional(),
