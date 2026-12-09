@@ -8,8 +8,8 @@ import { describe, expect, it } from "vitest";
 
 /**
  * Verifies that every repo-relative file path, relative Markdown link, and
- * `pnpm <script>` cited in agent-facing Markdown (`AGENTS.md`, `docs/**`,
- * `.agents/skills/**`, and `apps/runner/agent-skills/**`) exists.
+ * `pnpm <script>` cited in Markdown (`README.md`, `CONTRIBUTING.md`, `docs/**`,
+ * `deploy/**`, `.agents/skills/**`, and `apps/runner/agent-skills/**`) exists.
  */
 const root = fileURLToPath(new URL("..", import.meta.url));
 const execFileAsync = promisify(execFile);
@@ -79,7 +79,6 @@ async function trackedMarkdownFiles(): Promise<readonly string[]> {
       "ls-files",
       "-z",
       "--",
-      "AGENTS.md",
       "README.md",
       "CONTRIBUTING.md",
       "docs",

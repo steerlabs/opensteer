@@ -4513,6 +4513,8 @@ async function materializeOnce(
         !databases.some((name) => /^state_.*\.sqlite$/.test(name)))
     ) {
       if (!seed) throw new Error("Codex home initialization context is required");
+      // Codex's first start on a linked session store holds `initialize` while
+      // it indexes the store, so the home starts once, empty, before the link.
       providerHomesAwaitingSeed.add(providerHome);
       await initializeCodexHome(providerState, seed.environment, seed.preparation);
       providerHomesAwaitingSeed.delete(providerHome);

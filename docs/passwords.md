@@ -4,13 +4,12 @@ Saved logins let agents fill websites on the personal hosting Mac's browser or t
 
 ## Promise and limits
 
-- **Post-fill visibility:** authorization and input results never return saved values, and TOTP seeds stay in the broker, **but** after a browser fill, page scripts and any agent with page/CDP access can read the filled value. Agents are instructed never to read back, print, log, copy, or save filled values; this is a behavioral boundary, not technical secrecy after filling.
+- **Post-fill visibility:** authorization and input results never return saved values, and TOTP seeds stay in the broker, **but** after a browser fill, page scripts and any agent with page/CDP access can read the filled value. Agents are told not to read back, print, log, copy, or save filled values; this is a behavioral boundary, not technical secrecy after filling.
 - **App delivery:** does not cryptographically verify app-to-site association (agent judges package/publisher); secure-field reads suppress values, but screenshots and non-secure fields show whatever the app renders.
-- **SMS / email sign-in codes:** a person's request to sign in covers retrieving that sign-in's fresh code from an already-granted integration and entering it into the genuine site/app without re-prompting (unless the person forbade it). The code must never be repeated in replies or retained, and never authorizes an Opensteer Request or grant.
+- **SMS / email sign-in codes:** a person's request to sign in covers retrieving that sign-in's fresh code from an already-granted integration and entering it into the genuine site/app without re-prompting (unless the person forbade it). Agents are told not to repeat or keep the code, and it does not authorize an Opensteer Request or grant.
 - **No recall:** revoking or turning off Passwords cannot recall already-typed input or sign a site out.
 - **Vault locality & loss:** the macOS Secure Enclave vault is device-only with no backup, sync, or migration. Restarts/updates keep keys; losing/erasing the Mac or running Start Fresh destroys the vault permanently.
-- **Swift strings:** Swift `String` values cannot be securely zeroed in memory; keep unlocked vault handles and password lifetimes minimal on one actor.
-- **PSL parity:** Swift deliberately refuses hosts where PSL wildcard rules and `tldts` differ; update compiled PSL and `tldts` together ([password-site-parity.test.ts](../packages/browser-profile/src/password-site-parity.test.ts)).
+- **Sites the vault refuses:** a host where the Public Suffix List's wildcard rules and `tldts` disagree is not matched to a saved login.
 
 ## Filling a field
 

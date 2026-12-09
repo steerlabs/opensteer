@@ -3,7 +3,7 @@ import { AppHostedDeploymentIdSchema, createId } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql, type Kysely, type KyselyPlugin } from "kysely";
-import { beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
@@ -29,7 +29,7 @@ import { PluginStore, type PluginParts } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
-import { cloneTestDatabase } from "./test-database.test-support.js";
+import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
 const digest = "a".repeat(64);
 const appId = () => `app_${randomUUID()}`;
@@ -68,8 +68,28 @@ const beforeParts = {
   },
 };
 
+// One database migrated up to the parts contract, as the Home that shipped it made it; each case
+// starts from its own copy. Migrating it again for every case cost the database several
+// CPU-seconds each, which starved the files running beside this one.
+let atCutover: TestDatabase;
+
+beforeAll(async () => {
+  atCutover = await cloneTestDatabase("host");
+  const migrating = createDatabase({ connectionString: atCutover.url });
+  try {
+    await sql`drop schema public cascade; create schema public`.execute(migrating);
+    await migrateToLatest(migrating, beforeParts);
+  } finally {
+    await migrating.destroy();
+  }
+});
+
+afterAll(async () => {
+  await atCutover?.drop();
+});
+
 beforeEach(async (context) => {
-  const clone = await cloneTestDatabase("host");
+  const clone = await cloneTestDatabase("host", { fromSnapshotOf: atCutover });
   database = createDatabase({ connectionString: clone.url });
   context.onTestFinished(async () => {
     try {
@@ -78,13 +98,6 @@ beforeEach(async (context) => {
       await clone.drop();
     }
   });
-  const ledger = await sql<{
-    name: string;
-  }>`select name from kysely_migration order by name desc limit 1`.execute(database);
-  if (ledger.rows[0]?.name !== pluginFinalCutoverMigrationName) {
-    await sql`drop schema public cascade; create schema public`.execute(database);
-    await migrateToLatest(database, beforeParts);
-  }
   home = await seedPrivatePublisher(database);
 });
 

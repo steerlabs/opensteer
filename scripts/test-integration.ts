@@ -183,6 +183,14 @@ export const integrationPrerequisites = [
     output: "apps/runner/dist-integration/recovery-runner.test-support.js",
     bundle: "recovery",
   },
+  // The production build, in a directory of its own: tests that start real Runner processes
+  // start this, where transpiling the source cost each start several CPU-seconds.
+  {
+    filter: "@opensteer/runner",
+    script: "build:integration:runner",
+    output: "apps/runner/dist-integration-runner/main.js",
+    bundle: "runner",
+  },
   // The worker shares a chunk with main.js, so only the bundle build produces its shipped bytes.
   {
     filter: "@opensteer/desktop",

@@ -3,8 +3,9 @@
 Opensteer is a thin platform. The Home holds the person's things and decides authority in one
 place; everything else — Opensteer's own UI, apps, plugins, servers on a computer — is code that
 calls it. This document is the target of the overhaul that merges apps, local servers and plugins
-into one concept, and lets an agent replace Opensteer's UI on web, desktop and mobile. Every
-invariant in [AGENTS.md](../AGENTS.md) still holds.
+into one concept, and lets an agent replace Opensteer's UI on web, desktop and mobile. Admission
+still resolves in the one authority module (`packages/database/src/resource-access.ts`), and
+changes to the Home still go through the command door (`apps/host/src/commands/dispatch.ts`).
 
 ## Principles
 
@@ -319,7 +320,7 @@ sends them.
 
 ## Migration
 
-Nothing is wiped (AGENTS.md rule 6). Apps, their versions, KV, share links, servers, hosted
+Nothing is wiped: existing data moves forward by migration. Apps, their versions, KV, share links, servers, hosted
 deployments, tab references and transcript cards become plugin records; local servers become
 plugins with a server part, keeping their secrets, `PLUGIN_DATA` and grant targets; connections'
 grants that name a local server name its plugin. `hostApiVersion` and `minimumHostApiVersion` move

@@ -172,7 +172,7 @@ import { readFile as readFilePromise, stat } from "node:fs/promises";
 import { spawnSync, execFileSync } from "node:child_process";
 readFileSync("package.json");
 readFileSync(new URL("file://${root}/pnpm-workspace.yaml"));
-existsSync(Buffer.from("AGENTS.md"));
+existsSync(Buffer.from("THIRD_PARTY_NOTICES.md"));
 readdirSync("docs");
 await readFilePromise("vitest.config.ts");
 await stat("tsconfig.base.json");
@@ -195,7 +195,7 @@ cpSync("patches", scratch + "/p", { recursive: true });
   for (const access of [
     "read package.json",
     "read pnpm-workspace.yaml",
-    "read AGENTS.md",
+    "read THIRD_PARTY_NOTICES.md",
     "list docs",
     "read vitest.config.ts",
     "read tsconfig.base.json",

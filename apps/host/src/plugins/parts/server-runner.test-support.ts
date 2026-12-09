@@ -3,14 +3,15 @@
  * and an HTTP one (start), each with a read, a write whose answer can be lost, and a question.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { integrationBundleEntry } from "@opensteer/shared/test-support/integrationRunnerBuild";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { sql } from "kysely";
-import { vi, type TestContext } from "vitest";
+import { vi } from "vitest";
 import { ownChild } from "../../agents/owned-child.test-support.js";
 import {
   enrollmentToken,
@@ -31,6 +32,8 @@ interface PluginFixture {
     catalogFiles?: readonly { readonly path: string; readonly content: string }[],
   ): Promise<{ readonly origin: string; readonly address: string; close(): Promise<void> }>;
 }
+const repository = fileURLToPath(new URL("../../../../../", import.meta.url));
+
 export const pluginFixture = () =>
   import(
     fileURLToPath(new URL("../../../../../scripts/plugin-engine/fixture.ts", import.meta.url))
@@ -139,9 +142,42 @@ require("node:http").createServer(async (request, reply) => {
 }).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
+/**
+ * What a fixture's cleanups belong to: a test, or a whole file through `fileFixtures`. Each
+ * cleanup runs when its owner ends, the last registered first.
+ */
+export interface FixtureOwner {
+  onTestFinished(cleanup: () => unknown): void;
+}
+
+/**
+ * An owner for fixtures a file's cases share, started in `beforeAll` and ended by `close` in
+ * `afterAll`: a Home and its Runner cost several CPU-seconds to start, which a case that needs
+ * no fresh one should not spend again.
+ */
+export function fileFixtures(): FixtureOwner & { close(): Promise<void> } {
+  const cleanups: (() => unknown)[] = [];
+  return {
+    onTestFinished(cleanup) {
+      cleanups.push(cleanup);
+    },
+    async close() {
+      const failures: unknown[] = [];
+      for (const cleanup of cleanups.splice(0).toReversed()) {
+        try {
+          await cleanup();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length) throw new AggregateError(failures, "File fixtures did not close");
+    },
+  };
+}
+
 /** A Host, one real Runner attached to it, and the HTTP server's source in Agent home. */
 export async function runnerHome(
-  test: TestContext,
+  test: FixtureOwner,
   options: Pick<NonNullable<Parameters<typeof startPrivateMachineHost>[1]>, "pluginEngine"> = {},
 ) {
   const platform = process.platform === "win32" ? "windows" : process.platform;
@@ -191,7 +227,7 @@ export async function runnerHome(
 }
 
 export async function startRunner(
-  test: TestContext,
+  test: FixtureOwner,
   host: PrivateMachineHost,
   work: string,
   name: string,
@@ -203,12 +239,23 @@ export async function startRunner(
   });
   const fixtureHome = join(work, "home");
   const fixtureTemp = join(work, "temp");
+  const fixtureBin = join(work, "bin");
   await Promise.all(
-    [fixtureHome, fixtureTemp].map((directory) => mkdir(directory, { recursive: true })),
+    [fixtureHome, fixtureTemp, fixtureBin].map((directory) =>
+      mkdir(directory, { recursive: true }),
+    ),
   );
-  const runner = spawn(process.execPath, ["--import", "tsx", resolve("apps/runner/src/main.ts")], {
+  await symlink(process.execPath, join(fixtureBin, "node")).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  });
+  // The Runner as the integration launcher built it: transpiling its source at each start cost
+  // several CPU-seconds, which starved the files running beside this one.
+  const runner = spawn(process.execPath, [await integrationBundleEntry(repository, "runner")], {
     env: {
-      PATH: process.env.PATH,
+      // Node and the system's own programs, as a Linux Home's Runner has: the developer's PATH
+      // (and Node's own directory, where npm installs CLIs) had it probe every agent engine
+      // installed there and ask npm about each over the network.
+      PATH: [fixtureBin, "/usr/bin", "/bin"].join(delimiter),
       HOME: fixtureHome,
       TMPDIR: fixtureTemp,
       OPENSTEER_DEPLOYMENT_KIND: "personal",
