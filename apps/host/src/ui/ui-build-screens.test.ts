@@ -110,3 +110,22 @@ it("revokes what an earlier read served even when it finishes after the activati
   expect(await before).toBeNull();
   expect(otherRevoked).toEqual([phoneScreensAppId(first)]);
 });
+
+it("revokes what a build's earlier activation opened when the same build is activated again", async () => {
+  const { ui, reads, revoked } = await service();
+  const serving = ui.screens(phoneScreensAppId(first));
+  reads[0]!.resolve(row(first, 1));
+  expect(await serving).toMatchObject({ activation: 1 });
+
+  // Standard, then the same build again, before the read of Standard has answered: that read is
+  // set aside as older, so only the activation count says the build was ever away.
+  ui.changed();
+  ui.changed();
+  expect(reads).toHaveLength(3);
+  reads[2]!.resolve(row(first, 2));
+  await settle();
+  reads[1]!.resolve(undefined);
+  await settle();
+  expect(revoked).toEqual([phoneScreensAppId(first)]);
+  expect(await ui.screens(phoneScreensAppId(first))).toMatchObject({ activation: 2 });
+});

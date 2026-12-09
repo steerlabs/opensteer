@@ -137,7 +137,7 @@ export class UiBuildService {
   #screensReads = 0;
   #screensSettled = 0;
   /** The screens' page id last served, so it is revoked the moment it is no longer the answer. */
-  #served: string | null = null;
+  #served: { readonly appId: string; readonly activation: number } | null = null;
   readonly #revocations = new Set<(appId: string) => void>();
   readonly #pages: Pick<PagesPart, "prepare">;
   readonly #appAddresses: boolean;
@@ -797,7 +797,7 @@ export class UiBuildService {
                   activation: row.activations,
                 }
               : null;
-          this.#settleScreens(order, screens?.appId ?? null);
+          this.#settleScreens(order, screens);
           return screens;
         },
         (error: unknown) => {
@@ -813,15 +813,23 @@ export class UiBuildService {
 
   /**
    * The newest answer of which screens are served; an older read finishing later changes nothing.
-   * Screens that were served and are not the answer are revoked at once.
+   * Screens that were served and are not the answer are revoked at once. The same build activated
+   * again is another answer: the read between its two activations may have been set aside as
+   * older, and what the earlier activation opened must not last into the later one.
    */
-  #settleScreens(order: number, appId: string | null) {
+  #settleScreens(
+    order: number,
+    screens: { readonly appId: string; readonly activation: number } | null,
+  ) {
     if (order < this.#screensSettled) return;
     this.#screensSettled = order;
     const before = this.#served;
-    this.#served = appId;
-    if (before !== null && before !== appId)
-      for (const listener of this.#revocations) listener(before);
+    this.#served = screens && { appId: screens.appId, activation: screens.activation };
+    if (
+      before !== null &&
+      (before.appId !== screens?.appId || before.activation !== screens.activation)
+    )
+      for (const listener of this.#revocations) listener(before.appId);
   }
 
   #invalidate() {

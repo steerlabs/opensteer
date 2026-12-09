@@ -350,6 +350,9 @@ it("never hands the web view an address without a host from a real Home: the pag
   expect(frameSource("https://key.apps.example.test:8443/x?row=1", false)).toEqual({
     uri: "https://key.apps.example.test:8443/x?row=1",
   });
+  // Forms a URL parser repairs into a host, which the web view does not read as one.
+  for (const repaired of ["http:example.com/p", "http:/example.com/p", "https:///example.com/p"])
+    expect(frameSource(repaired, false)).toBeNull();
   // A mock's base64 page isn't read: the mock never makes one.
   expect(frameSource("data:text/html;base64,PHA+", true)).toBeNull();
 });

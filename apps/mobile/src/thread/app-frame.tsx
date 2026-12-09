@@ -175,11 +175,11 @@ export function frameSource(url: string, mock: boolean): FrameSource | null {
       return null;
     }
   }
+  // The address as written must name its host: a URL parser repairs `http:example.com` and
+  // `https:///example.com` into one, and the web view, which reads the text itself, finds none.
+  if (!/^https?:\/\/[^/?#\\]/iu.test(url)) return null;
   try {
-    const parsed = new URL(url);
-    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname
-      ? { uri: url }
-      : null;
+    return new URL(url).hostname ? { uri: url } : null;
   } catch {
     return null;
   }
