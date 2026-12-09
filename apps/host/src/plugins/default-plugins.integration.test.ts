@@ -142,6 +142,35 @@ it("seeds Suggestions once, keeps a removal through a newer source, and installs
     expect(description, name).not.toMatch(/^(?:Query|Mutate) \S+$/u);
   const call = suggestionsCall(host, pluginId);
   expect(await call("get")).toEqual({ setup: "offered", items: [] });
+  // A caller that asks for a read only (a phone layout's section) gets a read, never a write.
+  const readOnly = (tool: string, input = {}) =>
+    testRpcData(
+      origin,
+      "plugins.call",
+      { pluginId, tool, input, idempotencyKey: randomUUID(), readOnly: true },
+      auth,
+    ).then(({ result }) => PluginCallResultSchema.parse(result));
+  expect(await readOnly("get")).toEqual({
+    status: "completed",
+    value: { setup: "offered", items: [] },
+  });
+  expect(await readOnly("setSetup", { state: "dismissed" })).toMatchObject({
+    status: "refused",
+    code: "not_read_only",
+  });
+  // An Off plugin's section says so: nothing of it runs.
+  const access = (value: "off" | "all") =>
+    testRpcData(
+      origin,
+      "commands.dispatch",
+      { type: "plugins.access.set", pluginId, access: value, idempotencyKey: randomUUID() },
+      auth,
+    );
+  await access("off");
+  expect(await readOnly("get")).toMatchObject({ status: "refused", code: "plugin_off" });
+  await access("all");
+  expect(await call("get")).toEqual({ setup: "offered", items: [] });
+
   const realtime = await openRealtime(host, ownerHeaders, []);
   test.onTestFinished(() => realtime.close());
   const notice = { type: "host.plugins-changed", dataPluginIds: [pluginId] };

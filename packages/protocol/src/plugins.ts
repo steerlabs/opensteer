@@ -23,6 +23,7 @@ import {
   LocalMcpSecretValuesSchema,
   localMcpMaxSecrets,
 } from "@opensteer/integration-core/local-mcp";
+import { PluginPagePathSchema } from "./phone-layout.js";
 
 /**
  * The person's side of plugins on a personal Host. Every read and command here
@@ -558,6 +559,12 @@ export const pluginReads = {
       tool: z.string().min(1).max(240),
       input: jsonObject,
       idempotencyKey,
+      /**
+       * Call it only if it is a read tool (`readOnly`, an MCP tool's `readOnlyHint`) of a plugin
+       * that is on: any other is `refused` before it runs, with code `not_read_only`, or
+       * `plugin_off` for a plugin that is Off. A phone layout's sections ask this.
+       */
+      readOnly: z.literal(true).optional(),
     }),
     /**
      * The version that answered, and the call's result: the Host always answers
@@ -567,7 +574,12 @@ export const pluginReads = {
     output: z.object({ version: z.number().int().positive(), result: json }),
   },
   "plugins.page.view": {
-    input: z.strictObject({ pluginId: PluginIdSchema, theme: z.enum(["light", "dark"]) }),
+    input: z.strictObject({
+      pluginId: PluginIdSchema,
+      theme: z.enum(["light", "dark"]),
+      /** Opens the page at this path (and query) instead of its root. */
+      path: PluginPagePathSchema.optional(),
+    }),
     output: z.object({
       path: z.string().min(1).max(4096),
       entryUrl: z.url().max(4096).optional(),

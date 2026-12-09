@@ -58,8 +58,6 @@ import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
-import { stockMobileUi } from "./ui/expo-updates.js";
-import { registerMobileUiUpdateRoutes } from "./ui/expo-updates-routes.js";
 import { ThreadService, assertAccessModeEnforceable } from "./threads/thread-service.js";
 import {
   AdministrationService,
@@ -358,6 +356,7 @@ import {
   type HostStaticDistribution,
 } from "./server/static-distribution.js";
 import type { UiBuildService } from "./ui/ui-build-service.js";
+import { PhoneScreensBridge } from "./ui/phone-screens-bridge.js";
 import { registerUiBuildRoutes } from "./ui/ui-build-routes.js";
 import {
   installWebSocketLiveness,
@@ -671,6 +670,15 @@ export async function createHostServer(
   const appGateway = new PluginPageGateway({
     pages: dependencies.pluginPages,
     bridge: appBridge,
+    ...(dependencies.ui && {
+      screensBridge: new PhoneScreensBridge({
+        screens: dependencies.ui,
+        ownerTools: dependencies.plugins,
+        onRevoked: dependencies.pluginBridge.onRevoked,
+        realtime: dependencies.realtime,
+        ...(dependencies.pluginData ? { pluginData: dependencies.pluginData } : {}),
+      }),
+    }),
     identity: dependencies.authenticator.identity,
     signingKey: dependencies.appOriginSigningKey,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
@@ -976,14 +984,6 @@ export async function createHostServer(
     dependencies.personalRemoteAccess?.service.desktopUpdates ?? null,
     dependencies.store.database,
   );
-  registerMobileUiUpdateRoutes(app, {
-    authenticator: dependencies.authenticator,
-    sessions: dependencies.authenticator.identity,
-    requireOwner: (userId) => requirePersonalOwner(dependencies.store.database, userId),
-    signingKey: dependencies.secretDigestKey,
-    // Without a build store the stock UI is the only mobile UI, and every phone is told to run it.
-    builds: dependencies.ui?.mobileUpdates() ?? stockMobileUi,
-  });
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one
    * door, `commands.dispatch`, with the same context a Host API call has (AD10).

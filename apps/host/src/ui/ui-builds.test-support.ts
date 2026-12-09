@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createId } from "@opensteer/core";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { hostApiVersion, interfaceEpoch } from "@opensteer/deployment-authority";
@@ -10,7 +10,6 @@ import {
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
 import { personalWebBuildId, uiBuildStampPath, type UiPlatform } from "@opensteer/protocol";
-import { expect } from "vitest";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import {
   startPersonalRuntime,
@@ -119,20 +118,68 @@ export function page(host: PersonalRuntime, path = "/", headers?: Record<string,
   return fetch(new URL(path, host.hostOrigin), headers ? { headers } : undefined);
 }
 
-/** What the phone's updater is told to load: the active mobile build, or null for the stock one. */
-export async function phoneBuild(host: PersonalRuntime, runtimeVersion: string) {
-  const response = await host.host.app.inject({
-    method: "GET",
-    url: "/v1/ui/mobile/expo/credential",
-    headers: {
-      cookie: host.sessionCookie,
-      "expo-platform": "ios",
-      "expo-runtime-version": runtimeVersion,
-    },
-  });
-  expect(response.statusCode).toBe(200);
-  return response.json<{ buildId: string | null }>().buildId;
+/** Publishes a phone interface from its folder in Agent home, as the person does. */
+export async function publishLayout(host: PersonalRuntime, path: string, activate = true) {
+  const result = unwrapRpcResult(
+    await host.api["commands.dispatch"]({
+      type: "ui.publish",
+      platform: "mobile",
+      path,
+      activate,
+      idempotencyKey: randomUUID(),
+    }),
+  );
+  if (result.type !== "ui.publish") throw new Error("Expected a publication receipt");
+  return result.build;
 }
+
+/** The layout the phone draws now, or undefined for the standard interface. */
+export async function phoneLayout(host: PersonalRuntime) {
+  return unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile.layout;
+}
+
+/** A plugin with one stored page, published by the person: something a layout can name. */
+export async function installPagePlugin(host: PersonalRuntime, home: string, name = "Elsewhere") {
+  const folder = `${name.toLowerCase()}-page`;
+  await mkdir(join(home, folder), { recursive: true });
+  await writeFile(join(home, folder, "index.html"), `<!doctype html><title>${name}</title>`);
+  const result = unwrapRpcResult(
+    await host.api["commands.dispatch"]({
+      type: "plugins.publish",
+      idempotencyKey: randomUUID(),
+      name,
+      parts: { pages: { path: folder } },
+    }),
+  );
+  if (result.type !== "plugins.publish") throw new Error("Expected a publication receipt");
+  return result.pluginId;
+}
+
+/**
+ * A phone interface's folder in Agent home: `layout` as its layout.json, and `screens`, by path,
+ * beside it.
+ */
+export async function writeLayout(
+  home: string,
+  folder: string,
+  layout: unknown,
+  screens: Readonly<Record<string, string>> = {},
+) {
+  await mkdir(join(home, folder), { recursive: true });
+  await writeFile(
+    join(home, folder, "layout.json"),
+    typeof layout === "string" ? layout : JSON.stringify(layout),
+  );
+  for (const [path, content] of Object.entries(screens)) {
+    await mkdir(dirname(join(home, folder, path)), { recursive: true });
+    await writeFile(join(home, folder, path), content);
+  }
+}
+
+export const sampleLayout = (plugin: string, title = "Threads") => ({
+  version: 1,
+  sidebar: [{ id: "threads", title, rows: { plugin, tool: "listThreads" } }],
+});
 
 /**
  * The stamp the repository's own build writes into a build: made from source of `from`, by
@@ -155,19 +202,4 @@ export async function writeStamp(
       sourceRevision: from.sourceRevision,
     }),
   );
-}
-
-/** An `expo export` folder for iOS, as the agent would publish it after the repository's build. */
-export async function writeMobileExport(folder: string, from?: Parameters<typeof writeStamp>[1]) {
-  await writeStamp(folder, from);
-  await writeFile(join(folder, "ios.hbc"), "a custom ios bundle");
-  await writeFile(
-    join(folder, "metadata.json"),
-    JSON.stringify({
-      version: 0,
-      bundler: "metro",
-      fileMetadata: { ios: { bundle: "ios.hbc", assets: [] } },
-    }),
-  );
-  await writeFile(join(folder, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
 }

@@ -113,7 +113,6 @@ import { createSignedOutFile, type SignedOutFile } from "./signed-out-file.js";
 import { createThreadDraftStore, type ThreadDraftStore } from "./thread-drafts.js";
 import type { SecureRecordStore } from "../platform/secure-record-store.js";
 import { createSecureAuthStore } from "../platform/secure-auth-store.js";
-import type { HomeUiUpdates } from "../platform/home-ui-updates.js";
 import type {
   IphoneAppsOwner,
   IphoneAppsStopped,
@@ -193,8 +192,6 @@ export interface MobileClientOptions {
     uris: readonly (string | null)[],
   ) => void | Promise<void>;
   readonly notificationPreviews?: NotificationPreviews | null;
-  /** Points the phone's mobile UI at the attached Home's; absent where there are no updates. */
-  readonly homeUi?: HomeUiUpdates | null;
   readonly lifecycle?: ClientLifecycle;
   readonly savedViewStore?: SavedViewStore;
   readonly accountOrigin: string | null;
@@ -259,7 +256,6 @@ export class MobileClient {
   #directoryIds: readonly DeploymentId[] = [];
 
   readonly #notificationPreviews: NotificationPreviews | null;
-  readonly #homeUi: HomeUiUpdates | null;
   readonly savedViews: SavedViewPresentation;
   readonly #lifecycle: ClientLifecycle | undefined;
   readonly accountDirectory: AccountDeploymentDirectoryService;
@@ -365,7 +361,6 @@ export class MobileClient {
     this.#forgetMessageFiles = options.forgetMessageFiles;
     this.portalOrigin = options.portalOrigin ?? null;
     this.#notificationPreviews = options.notificationPreviews ?? null;
-    this.#homeUi = options.homeUi ?? null;
     this.#savedViewCache = new SavedViewCache({
       store: options.savedViewStore ?? createMemorySavedViews(),
       files: options.privateFiles,
@@ -1454,8 +1449,6 @@ export class MobileClient {
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
-    // Before this Home is dialed, and whether or not it can be: no other Home's build opens.
-    await this.#homeUi?.select(id);
     this.#beginSavedView(
       id,
       this.#attachmentAttempt,
@@ -1561,11 +1554,6 @@ export class MobileClient {
     signal?: AbortSignal,
   ): Promise<AttachmentOutcome> {
     const current = () => !signal?.aborted && this.#isCurrentSelection(id, attempt);
-    // A launch running another Home's build reopens as the standard interface rather than hand
-    // it this Home's client. Should the reload not happen, nothing is attached: the person
-    // reopens Opensteer, whose standard interface attaches as usual.
-    if (this.#homeUi && !(await this.#homeUi.admit(id))) return { kind: "unroutable" };
-    if (!current()) return { kind: "superseded" };
     let catalog: DeploymentCatalog;
     // An external catalog writer can overtake either fence read. Reassert this
     // explicit selection and resolve again; a route and a credential from two
@@ -1878,7 +1866,6 @@ export class MobileClient {
         detachAccount();
       };
       this.savedViews.attach(hostClient);
-      this.#homeUi?.follow(id, hostClient);
       await this.#republish();
       return { kind: "attached" };
     }
@@ -1914,14 +1901,11 @@ export class MobileClient {
   }
 
   async #deselectNow(): Promise<void> {
-    // Back on the list, no Home is this phone's: the next launch is stock.
-    const left = this.#attachedDeploymentId ?? this.#selectionPreference ?? null;
     await this.#selectionFile.write(null);
     this.savedViews.select(null, null, () => false);
     this.#selectionPreference = null;
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
-    if (left !== null) this.#homeUi?.forget(left);
     await this.#republish();
   }
 
@@ -1945,15 +1929,6 @@ export class MobileClient {
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
-    await this.#homeUi?.select(id);
-  }
-
-  /**
-   * The Home confirmed the standard interface for this phone: open it now, and leave nothing
-   * that would launch the custom build again.
-   */
-  async useStandardInterface(): Promise<void> {
-    await this.#homeUi?.useStandard();
   }
 
   async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
@@ -1970,7 +1945,6 @@ export class MobileClient {
       await this.#republish();
       throw error;
     }
-    this.#homeUi?.forget(id);
     this.#signedOut.add(id);
     await this.#signedOutFile.write(this.#signedOutIds());
     this.#sessionFailures.delete(id);
@@ -2730,8 +2704,6 @@ export class MobileClient {
       const current = catalog.deployments.find(
         ({ authority }) => authority.document.deploymentId === id,
       );
-      // A Home that left the catalog takes its mobile UI with it.
-      if (!current) this.#homeUi?.forget(id);
       if (
         (!current ||
           !isSameHost(previous.authority, current.authority) ||

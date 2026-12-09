@@ -11,7 +11,7 @@ import { useSettingsRead } from "../use-settings-read.js";
 
 const platforms = [
   ["web", "Web"],
-  ["mobile", "Mobile"],
+  ["mobile", "Phone"],
 ] as const;
 
 function buildTitle(build: UiBuild): string {
@@ -19,10 +19,12 @@ function buildTitle(build: UiBuild): string {
 }
 
 /** What the platform's line says about the interface in use. */
-function interfaceDetail(active: UiBuild | null): string {
+function interfaceDetail(platform: UiPlatform, active: UiBuild | null): string {
   if (!active) return "Standard";
   if (!active.compatible)
-    return "Standard is active. The selected build needs to be rebuilt for this Home.";
+    return platform === "mobile"
+      ? "Standard is active. This Home doesn't read the selected layout's version."
+      : "Standard is active. The selected build needs to be rebuilt for this Home.";
   return active.behind
     ? `Active: ${buildTitle(active)}, built for an earlier Opensteer.`
     : `Active: ${buildTitle(active)}`;
@@ -121,15 +123,15 @@ export function InterfaceGroup() {
     }
   }
 
-  // A task of yours rebuilds it on this Opensteer; the interface in use stays until it publishes.
-  async function update(platform: UiPlatform) {
+  // A task of yours rebuilds the web build on this Opensteer; the one in use stays until it publishes.
+  async function update() {
     setSaving(true);
     setError(null);
     try {
       await hostClient.dispatch({
         type: "ui.update",
         idempotencyKey: `ui-update:${crypto.randomUUID()}`,
-        platform,
+        platform: "web",
       });
       read.reload();
     } catch (caught) {
@@ -161,7 +163,7 @@ export function InterfaceGroup() {
               title={title}
               detail={
                 <>
-                  {interfaceDetail(active)}
+                  {interfaceDetail(platform, active)}
                   {updateTaskId ? (
                     <>
                       {" "}
@@ -173,13 +175,14 @@ export function InterfaceGroup() {
               action={
                 active ? (
                   <>
-                    {active.behind || !active.compatible ? (
+                    {/* Only a web build is made from source, so only it updates. */}
+                    {platform === "web" && (active.behind || !active.compatible) ? (
                       <button
                         className="btn"
                         type="button"
                         disabled={saving}
                         aria-label={`Update the ${title.toLowerCase()} interface`}
-                        onClick={() => void update(platform)}
+                        onClick={() => void update()}
                       >
                         Update
                       </button>

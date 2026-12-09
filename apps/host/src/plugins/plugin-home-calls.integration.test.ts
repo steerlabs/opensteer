@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,6 @@ import {
   startPrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
-import { writeStamp } from "../ui/ui-builds.test-support.js";
 import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
@@ -634,17 +633,27 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
           hostApiVersion,
           epoch: interfaceEpoch,
           sourceRevision: null,
-          files: sql`${JSON.stringify([
-            {
-              path: platform === "web" ? "index.html" : "ios.hbc",
-              sha256: "a".repeat(64),
-              sizeBytes: 1,
-              contentType: "text/html; charset=utf-8",
-            },
-          ])}::jsonb` as never,
+          files: sql`${JSON.stringify(
+            platform === "web"
+              ? [
+                  {
+                    path: "index.html",
+                    sha256: "a".repeat(64),
+                    sizeBytes: 1,
+                    contentType: "text/html; charset=utf-8",
+                  },
+                ]
+              : [],
+          )}::jsonb` as never,
           sizeBytes: 1,
           author: sql`${JSON.stringify({ kind: "person" })}::jsonb` as never,
-          runtimeVersions: platform === "mobile" ? (sql`'{"ios":"1"}'::jsonb` as never) : null,
+          layout:
+            platform === "mobile"
+              ? (sql`${JSON.stringify({
+                  version: 1,
+                  sidebar: [{ id: "t", title: "T", rows: { plugin: "app_x", tool: "list" } }],
+                })}::jsonb` as never)
+              : null,
         })
         .execute();
       return buildId;
@@ -705,25 +714,19 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         { ...command, idempotencyKey: randomUUID() } as never,
         owner(),
       ) as Promise<Record<string, unknown>>;
-    const exported = `${folder}-phone-export`;
-    const exportFolder = join(host.agentHome.path, exported);
-    await writeStamp(exportFolder);
-    await writeFile(join(exportFolder, "ios.hbc"), `${name}'s ios bundle`);
+    const layout = `${folder}-phone`;
+    await mkdir(join(host.agentHome.path, layout), { recursive: true });
     await writeFile(
-      join(exportFolder, "metadata.json"),
+      join(host.agentHome.path, layout, "layout.json"),
       JSON.stringify({
-        version: 0,
-        bundler: "metro",
-        fileMetadata: { ios: { bundle: "ios.hbc", assets: [] } },
+        version: 1,
+        sidebar: [{ id: "mine", title: name, rows: { plugin: pluginId, tool: "list" } }],
       }),
     );
-    await writeFile(join(exportFolder, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
-    const runtimeVersion = "a-binary";
     const published = await dispatch({
       type: "ui.publish",
       platform: "mobile",
-      path: exported,
-      runtimeVersions: { ios: runtimeVersion },
+      path: layout,
       activate: false,
     });
     const { buildId } = published.build as { buildId: string };
@@ -786,17 +789,11 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
           .select(["buildId", "activatorConnectionId"])
           .where("active", "=", true)
           .execute(),
-      /** What the phone's updater is told to load: the active mobile build, or null for stock. */
+      /** What the phone draws: the build of the active layout, or null for the standard one. */
       phoneBuild: async () => {
-        const response = await fetch(new URL("/v1/ui/mobile/expo/credential", host.origin), {
-          headers: {
-            ...host.ownerHeaders,
-            "expo-platform": "ios",
-            "expo-runtime-version": runtimeVersion,
-          },
-        });
-        expect(response.status).toBe(200);
-        return ((await response.json()) as { buildId: string | null }).buildId;
+        const { mobile } = (await testRpcData(host.origin, "ui.get", {} as never, owner()))
+          .platforms;
+        return mobile.layout ? (mobile.active?.buildId ?? null) : null;
       },
     };
   };

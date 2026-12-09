@@ -1261,10 +1261,12 @@ export interface HostClient extends TabsClient {
     readonly source: Blob;
     readonly signal?: AbortSignal;
   }): Promise<Attachment>;
+  /** The plugin's page, opened at `path` (and its query) when one is named; its root otherwise. */
   viewPluginPage(
     pluginId: string,
     theme: "light" | "dark",
     signal?: AbortSignal,
+    path?: string,
   ): Promise<{ readonly title: string; readonly url: string }>;
   getAttachment(attachmentId: string): Promise<Attachment>;
   readAttachment(attachmentId: string, signal?: AbortSignal): Promise<Blob>;

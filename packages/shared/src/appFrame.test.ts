@@ -123,6 +123,11 @@ it("matches a networked Home's app host exactly: its suffix, one canonical key, 
   expect(appIdFromAppHost(`${key}.${suffix}.`, suffix)).toBe(appId);
   // HTTPS's default port, as a proxy forwards a Host a client wrote with it.
   expect(appIdFromAppHost(`${key}.${suffix}:443`, suffix)).toBe(appId);
+  // A Home whose canonical origin names a port: that port and no other, named.
+  expect(appIdFromAppHost(`${key}.${suffix}:8443`, suffix, "8443")).toBe(appId);
+  for (const host of [`${key}.${suffix}`, `${key}.${suffix}:443`, `${key}.${suffix}:9443`])
+    expect(appIdFromAppHost(host, suffix, "8443")).toBeNull();
+  expect(appIdFromAppHost(`${key}.${suffix}:8443`, suffix)).toBeNull();
   expect(isAppOriginUrl(`https://${key}.${suffix}/?opensteer-ticket=x`)).toBe(true);
   const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
   const alias = key.slice(0, -1) + alphabet[alphabet.indexOf(key.at(-1)!) ^ 1];

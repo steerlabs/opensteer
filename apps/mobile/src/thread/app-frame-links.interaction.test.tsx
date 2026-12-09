@@ -47,12 +47,15 @@ vi.mock("react-native-reanimated", () => ({
   useSharedValue: (value: unknown) => ({ value }),
   withTiming: (value: unknown) => value,
 }));
-vi.mock("@opensteer/client/react", () => ({
-  useAppView: () => ({
+const appView = vi.hoisted(() => ({
+  shown: {
     view: { title: "Leads", url: "https://host.test/v1/plugin-pages/app_1/dark/token/" },
     failed: false,
-    retry: () => undefined,
-  }),
+    reason: null,
+  } as { view: { title: string; url: string } | null; failed: boolean; reason: string | null },
+}));
+vi.mock("@opensteer/client/react", () => ({
+  useAppView: () => ({ ...appView.shown, retry: () => undefined }),
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
@@ -72,12 +75,15 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("@expo/ui/community/menu", () => ({ MenuView: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn(async () => undefined) }));
-vi.mock("../ui/primitives.js", () => ({ AppText: () => null, monoFontFamily: "Menlo" }));
+vi.mock("../ui/primitives.js", () => ({
+  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  monoFontFamily: "Menlo",
+}));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 
 import type { IphoneAppsController } from "../iphone-apps/controller.js";
 import { IphoneAppsProvider } from "../iphone-apps/context.js";
-import { AppFrame } from "./app-frame.js";
+import { AppFrame, frameSource } from "./app-frame.js";
 import { ConversationLinksProvider } from "./conversation-links.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -102,8 +108,14 @@ function phone(deploymentId: string): IphoneAppsController {
   } as unknown as IphoneAppsController;
 }
 
-function app(around: "conversation" | "tab" | "nothing", onOpen?: () => void) {
+function app(
+  around: "conversation" | "tab" | "nothing",
+  onOpen?: () => void,
+  home: "mock" | "real" = "mock",
+) {
   const host = new MockHostClient({ latencyMs: 0 });
+  // A real Home's client has no mock bridge.
+  if (home === "real") Object.defineProperty(host, "handleAppBridgeMock", { value: undefined });
   const snapshot = host.getSnapshot();
   const deploymentId = snapshot.deploymentId!;
   const threadId = snapshot.threads[0]!.id;
@@ -283,4 +295,64 @@ it("gates mobile UI actions on native focus and one action per native touch", ()
   });
   post();
   expect(onUiAction).toHaveBeenCalledTimes(1);
+});
+
+it("says a page can't open on a Home with no separate address for pages, with no retry", () => {
+  const shown = appView.shown;
+  appView.shown = { view: null, failed: true, reason: "app-address-unavailable" };
+  try {
+    app("nothing");
+    expect(document.body.textContent).toContain(
+      "Pages can’t open on this Home: it has no separate address for them.",
+    );
+    expect(document.body.textContent).not.toContain("Tap to retry");
+  } finally {
+    appView.shown = shown;
+  }
+});
+
+it("gives a mock Home's page to the web view as its HTML, never as a data address", () => {
+  const shown = appView.shown;
+  const page = "<!doctype html><title>Thread</title><p>Offsite venues</p>";
+  appView.shown = {
+    view: { title: "Thread", url: `data:text/html,${encodeURIComponent(page)}` },
+    failed: false,
+    reason: null,
+  };
+  try {
+    app("nothing");
+    expect(webViews.at(-1)?.source).toEqual({ html: page });
+  } finally {
+    appView.shown = shown;
+  }
+});
+
+it("never hands the web view an address without a host from a real Home: the page failed", () => {
+  const shown = appView.shown;
+  try {
+    for (const url of [
+      "data:text/html,<p>page</p>",
+      "file:///etc/hosts",
+      "about:blank",
+      "blob:https://key.apps.example.test/0f8e",
+      "not a url",
+    ]) {
+      webViews.length = 0;
+      appView.shown = { view: { title: "Page", url }, failed: false, reason: null };
+      app("nothing", undefined, "real");
+      expect(webViews).toEqual([]);
+      expect(document.body.textContent).toContain("Could not load this app. Tap to retry.");
+      document.body.replaceChildren();
+    }
+  } finally {
+    appView.shown = shown;
+  }
+  expect(frameSource("https://key.apps.example.test:8443/x?row=1", false)).toEqual({
+    uri: "https://key.apps.example.test:8443/x?row=1",
+  });
+  // Forms a URL parser repairs into a host, which the web view does not read as one.
+  for (const repaired of ["http:example.com/p", "http:/example.com/p", "https:///example.com/p"])
+    expect(frameSource(repaired, false)).toBeNull();
+  // A mock's base64 page isn't read: the mock never makes one.
+  expect(frameSource("data:text/html;base64,PHA+", true)).toBeNull();
 });

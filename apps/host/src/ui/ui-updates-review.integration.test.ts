@@ -12,7 +12,7 @@ import { uiBuildStampPath } from "@opensteer/protocol";
 import { expect, it } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
-import { phoneBuild, withHome, writeMobileExport } from "./ui-builds.test-support.js";
+import { withHome } from "./ui-builds.test-support.js";
 
 /**
  * Review of `thin/ui-update` at a9d7c7de3: each test states a decision of the brief the branch
@@ -40,50 +40,6 @@ async function say(host: PersonalRuntime, threadId: ThreadId, text: string) {
   if (sent.type !== "thread.sendMessage") throw new Error("Expected a message receipt");
   return host.waitForInput(sent.message.id, AbortSignal.timeout(60_000));
 }
-
-// Decision 3: "on the phone, a store update after which a phone reports a runtime version that
-// the active mobile build wasn't made for" starts the update. The branch starts it only the first
-// time the Home ever sees that runtime, from any phone, whatever was active then.
-it("starts an update when the phone the build was made for moves to a runtime the Home had seen before", async () => {
-  await withHome(
-    async (host, home) => {
-      // Another phone of the person's (a beta build, say) ran rt-2 before any custom interface.
-      expect(await phoneBuild(host, "rt-2")).toBeNull();
-      // The interface is made for the phone the person uses, which runs rt-1.
-      expect(await phoneBuild(host, "rt-1")).toBeNull();
-      await writeMobileExport(join(home, "export"));
-      const published = unwrapRpcResult(
-        await host.api["commands.dispatch"]({
-          type: "ui.publish",
-          platform: "mobile",
-          path: "export",
-          runtimeVersions: { ios: "rt-1" },
-          idempotencyKey: randomUUID(),
-        }),
-      );
-      if (published.type !== "ui.publish") throw new Error("Expected a publication receipt");
-      expect(await phoneBuild(host, "rt-1")).toBe(published.build.buildId);
-
-      // The store update reaches that phone: it now runs rt-2 and gets the stock interface.
-      expect(await phoneBuild(host, "rt-2")).toBeNull();
-      const taskId = await host.observe(
-        async () =>
-          (
-            await host.host.store.database
-              .selectFrom("uiUpdates")
-              .select("threadId")
-              .where("platform", "=", "mobile")
-              .where("threadId", "is not", null)
-              .executeTakeFirst()
-          )?.threadId ?? undefined,
-        AbortSignal.timeout(20_000),
-        "No update started for the phone that left the build's runtime",
-      );
-      expect(taskId).toBeTruthy();
-    },
-    { engineArguments: engine },
-  );
-});
 
 // Decision 6: "Never let an update turn an agent's build into the person's." The branch keeps the
 // replaced build's connections only when the Run that publishes is in the update task itself; a

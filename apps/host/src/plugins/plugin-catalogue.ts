@@ -54,7 +54,8 @@ export interface PluginPage {
   readonly name: string;
   readonly version: number;
   readonly generation: number;
-  readonly source: NonNullable<PluginInventoryItem["pageSource"]>;
+  /** `screens`: not a plugin's, the active phone interface's own screens (`UiBuildService`). */
+  readonly source: NonNullable<PluginInventoryItem["pageSource"]> | "screens";
   readonly state: PluginServerSummaryView["state"];
 }
 

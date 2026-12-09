@@ -139,6 +139,8 @@ export class PluginExecutions {
       readonly tool: string;
       readonly input: Record<string, PluginJson>;
       readonly idempotencyKey: string;
+      /** Refuse it unless the tool is a read of a plugin that is on: nothing else runs. */
+      readonly readOnly?: true | undefined;
     },
     signal?: AbortSignal,
     activationGeneration?: number,
@@ -185,6 +187,16 @@ export class PluginExecutions {
     const version = target?.activeVersion;
     if (!target || !version || (input.version !== undefined && input.version !== version))
       throw missing();
+    // A phone section reads only a plugin that is on: an Off one says so, and nothing runs.
+    if (input.readOnly && target.access === "off")
+      return {
+        version,
+        result: {
+          status: "refused",
+          code: "plugin_off",
+          reason: "This plugin is off, so its tool was not called. Turn it on in Plugins.",
+        },
+      };
     const readmit = async (tx: typeof database): Promise<void> => {
       if (principal)
         await this.options.authority.admitOwnTool(
@@ -215,6 +227,15 @@ export class PluginExecutions {
       signal,
     );
     if (!tool) throw missing();
+    if (input.readOnly && !tool.readOnly)
+      return {
+        version,
+        result: {
+          status: "refused",
+          code: "not_read_only",
+          reason: `${input.tool} is not a read tool, so it was not called. Mark it read-only (readOnly, or readOnlyHint for an MCP tool) if it only reads.`,
+        },
+      };
     if (tool.readOnly) {
       const transientId = `owner:${randomUUID()}`;
       try {

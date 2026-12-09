@@ -251,12 +251,18 @@ export class PluginOwnerApi {
         // One page path for every plugin, whatever part serves its page.
         if (!this.pages)
           throw new OpensteerError({ code: "not_found", message: "Plugin pages are unavailable" });
-        const view = await this.pages.view(session.user.id, input.pluginId, input.theme);
+        const view = await this.pages.view(
+          session.user.id,
+          input.pluginId,
+          input.theme,
+          input.path,
+        );
         const entryUrl = this.#gateway?.entryUrl(
           input.pluginId,
           session,
           input.theme,
           context.headers,
+          input.path,
         );
         return rpcSuccess({ ...view, ...(entryUrl ? { entryUrl } : {}) });
       },

@@ -174,6 +174,17 @@ it("frames a networked Home's apps exactly at its verified suffix, and nothing o
   expect(policy.allowsNetworkRequest(origin, frame)).toBe(false);
   policy.setAttachedHost({ origin: "https://cc-1234.example.test" });
   expect(policy.allowsNetworkRequest(origin, frame)).toBe(false);
+  // A Home at a port of its own has its apps at that port, and only there.
+  policy.setAttachedHost({ origin: "https://cc-1234.example.test:8443", appHostSuffix: suffix });
+  expect(
+    policy.allowsNetworkRequest(`https://${key}.${suffix}:8443/?opensteer-ticket=t`, frame),
+  ).toBe(true);
+  for (const other of [
+    origin + "/",
+    `https://${key}.${suffix}:443/`,
+    `https://${key}.${suffix}:9443/`,
+  ])
+    expect(policy.allowsNetworkRequest(other, frame)).toBe(false);
 });
 
 it("lets a Home's own UI load and ask for the microphone, but not for USB devices", () => {

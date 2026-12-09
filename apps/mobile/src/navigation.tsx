@@ -73,6 +73,7 @@ import { PluginCatalogScreen, PluginSkillsScreen, PluginsScreen } from "./screen
 import { PluginAccountsScreen } from "./screens/plugin-accounts.js";
 import { OtherDeviceScreen } from "./screens/other-device.js";
 import { DeviceDataToolsScreen } from "./screens/device-data-tools.js";
+import { LayoutPageScreen, type LayoutPageParams } from "./screens/layout-page.js";
 import { PluginDetailScreen } from "./screens/plugin-detail.js";
 import { PluginConnectScreen } from "./screens/plugin-connect.js";
 import { TabsScreen } from "./screens/tabs.js";
@@ -464,6 +465,16 @@ const RootStack = createNativeStackNavigator({
     // A device reached through a local server on one of the computers.
     SettingsOtherDevice: { screen: OtherDeviceScreen, options: { title: "Device" } },
     SettingsDeviceDataTools: { screen: DeviceDataToolsScreen, options: { title: "Device data" } },
+    // A plugin page a row of the Home's phone layout opens, under the row's own title.
+    LayoutPage: {
+      screen: LayoutPageScreen,
+      options: ({ route }) => ({
+        title:
+          isRecord(route.params) && typeof route.params["title"] === "string"
+            ? route.params["title"]
+            : "",
+      }),
+    },
     SettingsSignIns: { screen: SettingsSignInsScreen, options: { title: "Sign-ins" } },
     // What works before any Home is open, from the list of Homes. Everything else in Settings is
     // on a Home's own page.
@@ -594,6 +605,7 @@ type OpensteerRootParamList = {
   readonly SettingsDeviceDetail: { readonly deploymentId: string; readonly machineId: string };
   readonly SettingsOtherDevice: { readonly deploymentId: string; readonly pluginId: string };
   readonly SettingsDeviceDataTools: { readonly deploymentId: string; readonly id: string };
+  readonly LayoutPage: LayoutPageParams;
   readonly SettingsSignIns: { readonly deploymentId: string };
   readonly Settings: undefined;
   readonly Tabs: { readonly deploymentId: string };

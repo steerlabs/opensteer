@@ -59,6 +59,13 @@ Put service under `user: {accounts: {service}}` or `app: {accounts: {service}}` 
 
 Use async framework APIs for storage, workflows, schedules and webhook definitions; consult the pinned apps package's framework-reference.json for exact contracts and examples. Packaged skills live under skills/<name>/SKILL.md with frontmatter; reference files sit beside them. Keep only source files in the folder, without node_modules, caches or build output. Binary page assets belong under ui/public/; code and skill files must be UTF-8 text. Do not use the old plugin.json/mcp.json Agent Plugins format.
 
+## Data and looks
+
+A plugin is data: tools other code calls as the person (the custom web interface, a phone
+interface's sections and screens). Give it a page when it alone brings both data and looks;
+otherwise the interface draws it (opensteer:tasks references/customize.md). For a phone section,
+add a read tool returning `{ rows }` and call `changed()` when they change.
+
 ## Pages part
 
 `{parts:{pages:{path:"chart.html"}}}` publishes one HTML file; `{pages:{path:"dashboard-ui"}}` a static folder. Use relative URLs (`./assets/app.js`). Design for a 380px-wide phone screen without `vh`-based full-height layouts, and support light and dark: the viewer sets `data-theme`, sends an `opensteer:theme` event, and provides `--os-*` CSS tokens. The page SDK (`window.opensteer`) is described in opensteer:tasks.

@@ -1693,7 +1693,7 @@
       "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
       "effect": {
         "where": "outside",
-        "why": "ui-build-service.ts:424 reads the build through the hosting Runner and stores its blobs before the build row commits",
+        "why": "ui-build-service.ts:427 reads the build through the hosting Runner and stores its blobs before the build row commits",
         "ongoing": false
       }
     },
@@ -1716,7 +1716,7 @@
       "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
       "effect": {
         "where": "database",
-        "why": "ui-build-service.ts:377 makes the retained build active in one database transaction",
+        "why": "ui-build-service.ts:369 makes the retained build active in one database transaction",
         "ongoing": false
       }
     },
@@ -1739,9 +1739,9 @@
       "note": "It starts the person’s own task, which publishes as their Run. Full access applies to Runs and connections with everything. Whoever asks, the build it publishes keeps only the connections behind the build it replaces. Ask modes ask.",
       "effect": {
         "where": "database",
-        "why": "ui-build-service.ts:494 records the update, then creates its task and queues its first message, all in the Home’s database: a refusal is known",
+        "why": "ui-build-service.ts:492 records the update, then creates its task and queues its first message, all in the Home’s database: a refusal is known",
         "ongoing": true,
-        "lineageWhy": "the task is the person’s own, publishing as they do; the build it publishes keeps every connection behind the build it replaces, read as it publishes, so each of those Disconnects still reverts it (ui-build-service.ts:323)"
+        "lineageWhy": "the task is the person’s own, publishing as they do; the build it publishes keeps every connection behind the build it replaces, read as it publishes, so each of those Disconnects still reverts it (ui-build-service.ts:314)"
       }
     },
     {
@@ -3824,12 +3824,9 @@
   ],
   "inputs": {
     "ui.activate platform": "Selects the interface to switch.",
-    "ui.update platform": "Selects the interface to update.",
+    "ui.update platform": "Names the web interface, the only one with updates.",
     "ui.publish activate": "Selects whether the build also becomes active.",
-    "ui.publish platform": "Selects the interface build format.",
-    "ui.publish runtimeVersions": "Selects the mobile runtimes that can load this build.",
-    "ui.publish runtimeVersions.android": "Pins the Android runtime for the build.",
-    "ui.publish runtimeVersions.ios": "Pins the iOS runtime for the build.",
+    "ui.publish platform": "Selects the interface: a web build, or a phone interface folder.",
     "machine.access.update policy.browser": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.apps": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.agents": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",

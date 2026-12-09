@@ -1,31 +1,177 @@
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { request, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import {
+  hostApi,
+  phoneScreensAppId,
   UiBuildManifestSchema,
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   uiSafeModeCookie,
 } from "@opensteer/protocol";
-import { expect, it } from "vitest";
+import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
+import { expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
+import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
 import {
   activate,
+  installPagePlugin,
   oldAsset,
   page,
-  phoneBuild,
+  phoneLayout,
   publish,
+  publishLayout,
+  sampleLayout,
   stockAsset,
   stockExtension,
   withHome,
-  writeMobileExport,
+  writeLayout,
   writeStamp,
 } from "./ui-builds.test-support.js";
+import { UiBuildService } from "./ui-build-service.js";
 
 function digest(text: string) {
   return createHash("sha256").update(text).digest("hex");
+}
+
+/** A call the client would refuse to send, so it reaches the Home as written. */
+async function unchecked(
+  host: PersonalRuntime,
+  name: "plugins.page.view" | "commands.dispatch",
+  input: Record<string, unknown>,
+) {
+  const url = new URL(`/v1/rpc/${name}`, host.hostOrigin);
+  const post = hostApi[name].method === "POST";
+  if (!post) url.searchParams.set("input", JSON.stringify(input));
+  const response = await fetch(url, {
+    method: hostApi[name].method,
+    headers: {
+      ...apiVersionHeaders(),
+      ...(post ? { "content-type": "application/json" } : {}),
+      cookie: host.sessionCookie,
+      origin: url.origin,
+    },
+    ...(post ? { body: JSON.stringify(input) } : {}),
+  });
+  return (await response.json()) as unknown;
+}
+
+/** A layout whose section opens the interface's `/thread` screen, and the screens it needs. */
+const screenLayout = (plugin: string) => ({
+  version: 1,
+  sidebar: [
+    {
+      id: "threads",
+      title: "Threads",
+      rows: { plugin, tool: "listThreads" },
+      open: { screen: "/thread" },
+    },
+  ],
+});
+const screenFiles = {
+  "index.html": "<!doctype html><title>Phone screens</title><script src=/app.js></script>",
+  "app.js": "document.title = new URLSearchParams(location.search).get('row')",
+  "icons/row.svg": "<svg xmlns='http://www.w3.org/2000/svg'/>",
+};
+
+/**
+ * Opens the active interface's screens at `path` as the phone does: `plugins.page.view` of their
+ * page id, then its one-use entry at their own origin. What the gateway answered, and the cookie
+ * and bridge token it gave.
+ */
+async function openScreen(host: PersonalRuntime, buildId: string, path = "/thread?row=t-1") {
+  const view = unwrapRpcResult(
+    await host.api["plugins.page.view"]({
+      pluginId: phoneScreensAppId(buildId),
+      theme: "dark",
+      path,
+    }),
+  );
+  if (!view.entryUrl) throw new Error("No entry at the screens' own origin");
+  const entry = new URL(view.entryUrl);
+  expect(entry.origin).not.toBe(new URL(host.hostOrigin).origin);
+  const response = await host.host.app.inject({
+    url: entry.pathname + entry.search,
+    headers: { host: entry.host, accept: "text/html" },
+  });
+  return {
+    view,
+    response,
+    host: entry.host,
+    cookie: String(response.headers["set-cookie"] ?? "").split(";", 1)[0]!,
+    token: /const rpcToken="([^"]*)"/u.exec(response.body)?.[1] ?? "",
+  };
+}
+
+/**
+ * An opened screen's event stream of `pluginId`'s data notices, at the Home's real address (an
+ * injected request can't hold a stream open), and its chunks as they come.
+ */
+async function screenEvents(
+  host: PersonalRuntime,
+  opened: Awaited<ReturnType<typeof openScreen>>,
+  pluginId: string,
+) {
+  const origin = new URL(host.hostOrigin);
+  const stream = await new Promise<IncomingMessage>((resolve, reject) =>
+    request(
+      {
+        host: origin.hostname,
+        port: origin.port,
+        path: `/__opensteer/api/events?kinds=plugin:${pluginId}&token=${encodeURIComponent(opened.token)}`,
+        headers: { host: opened.host, cookie: opened.cookie },
+      },
+      resolve,
+    )
+      .on("error", reject)
+      .end(),
+  );
+  expect(stream.statusCode).toBe(200);
+  const chunks = stream[Symbol.asyncIterator]();
+  expect(String((await chunks.next()).value)).toContain(": connected");
+  return chunks;
+}
+
+/** A request of an opened screen: its page again, or its bridge. */
+function screen(
+  host: PersonalRuntime,
+  opened: Awaited<ReturnType<typeof openScreen>>,
+  rpc?: Record<string, unknown>,
+) {
+  return host.host.app.inject(
+    rpc
+      ? {
+          method: "POST",
+          url: "/__opensteer/api/rpc",
+          headers: {
+            host: opened.host,
+            cookie: opened.cookie,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-dest": "empty",
+            [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: opened.token,
+          },
+          payload: { idempotencyKey: randomUUID(), ...rpc },
+        }
+      : {
+          url: "/thread?row=t-2",
+          headers: { host: opened.host, cookie: opened.cookie, accept: "text/html" },
+        },
+  );
 }
 
 it("publishes through Agent home, keeps asset URLs across activation, and restores standard or earlier builds", async () => {
@@ -161,7 +307,7 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
   });
 });
 
-it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced blobs", async () => {
+it("refuses invalid bundles and prunes unreferenced blobs", async () => {
   await withHome(async (host, home) => {
     const build = join(home, "build");
     await mkdir(build);
@@ -211,176 +357,325 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
     expect((await state()).platforms.web.active).toEqual(a);
     expect(await readdir(buildsDirectory)).toContain(digest(firstIndex));
     expect(await readdir(buildsDirectory)).not.toContain(digest("body 0"));
+    // What an earlier release kept there for the phone goes with the next collection.
+    await writeFile(join(buildsDirectory, "phone-runtime-versions.json"), "{}");
     await activate(host, null);
     expect((await state()).platforms.web.builds).toHaveLength(10);
     expect(await readdir(buildsDirectory)).not.toContain(digest(firstIndex));
-
-    const mobile = join(home, "export");
-    await writeStamp(mobile);
-    const putMobile = (runtimeVersions?: { ios?: string; android?: string }) =>
-      host.api["commands.dispatch"]({
-        type: "ui.publish",
-        platform: "mobile",
-        path: "export",
-        idempotencyKey: randomUUID(),
-        ...(runtimeVersions ? { runtimeVersions } : {}),
-      }).then(unwrapRpcResult);
-    const missingVersions = await host.host.app.inject({
-      method: "POST",
-      url: "/v1/rpc/commands.dispatch",
-      headers: {
-        ...apiVersionHeaders(),
-        cookie: host.sessionCookie,
-        origin: host.hostOrigin.origin,
-      },
-      payload: {
-        type: "ui.publish",
-        platform: "mobile",
-        path: "export",
-        idempotencyKey: randomUUID(),
-      },
-    });
-    expect(missingVersions.statusCode).toBe(400);
-    expect(missingVersions.json()).toMatchObject({ ok: false, error: { code: "bad_request" } });
-    const metadata = (ios: object) =>
-      writeFile(
-        join(mobile, "metadata.json"),
-        JSON.stringify({ version: 0, bundler: "metro", fileMetadata: { ios } }),
-      );
-    await metadata({ bundle: "ios.hbc", assets: [] });
-    await expect(putMobile({ ios: "1" })).rejects.toThrow(/contain expoConfig\.json/u);
-    await writeFile(join(mobile, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
-    await expect(putMobile({ ios: "1" })).rejects.toThrow(/existing ios bundle/u);
-    await writeFile(join(mobile, "ios.hbc"), "bundle");
-    await metadata({ bundle: "ios.hbc", assets: [{ path: "assets/font", ext: "ttf" }] });
-    await expect(putMobile({ ios: "1" })).rejects.toThrow(/asset the build lacks: assets\/font/u);
-    await writeFile(join(mobile, "metadata.json"), JSON.stringify({ fileMetadata: {} }));
-    await expect(putMobile({ ios: "1" })).rejects.toThrow(/metadata `expo export` writes/u);
-    await writeFile(join(mobile, "expoConfig.json"), "[]");
-    await metadata({ bundle: "ios.hbc", assets: [] });
-    await expect(putMobile({ ios: "1" })).rejects.toThrow(/public app config/u);
-    await writeFile(join(mobile, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
-    const mobileBuild = await putMobile({ ios: "1" });
-    expect(mobileBuild).toMatchObject({
-      type: "ui.publish",
-      build: { runtimeVersions: { ios: "1" }, fileCount: 4 },
-    });
-    await expect(putMobile({ ios: "1", android: "1" })).rejects.toThrow(/existing android bundle/u);
+    expect(await readdir(buildsDirectory)).not.toContain("phone-runtime-versions.json");
   });
 });
 
-it("updates the phone to the active mobile build and back to the stock UI", async () => {
+it("publishes a phone interface from its folder, refuses a bad one with what to change, and rolls back", async () => {
   await withHome(async (host, home) => {
-    const app = host.host.app;
-    const runtimeVersion = "a-binary";
-    const credential = async () => {
-      const response = await app.inject({
-        method: "GET",
-        url: "/v1/ui/mobile/expo/credential",
-        headers: {
-          cookie: host.sessionCookie,
-          "expo-platform": "ios",
-          "expo-runtime-version": runtimeVersion,
-        },
-      });
-      expect(response.statusCode).toBe(200);
-      return response.json<{ requestHeaders: Record<string, string>; buildId: string | null }>();
+    const plugin = await installPagePlugin(host, home);
+    const refused = async (
+      layout: unknown,
+      words: RegExp,
+      screens: Readonly<Record<string, string>> = {},
+    ) => {
+      await rm(join(home, "ui/phone"), { force: true, recursive: true });
+      await writeLayout(home, "ui/phone", layout, screens);
+      await expect(publishLayout(host, "ui/phone")).rejects.toThrow(words);
     };
-    const first = await credential();
-    expect(first.buildId).toBeNull();
-    const key = first.requestHeaders;
-    // The Home learned what this phone runs before any build was published for it.
-    const learned = unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
-    expect(learned.phoneRuntimeVersions?.ios).toEqual([
-      { runtimeVersion, seenAt: expect.any(String) },
-    ]);
-    const ask = (currentUpdateId = "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20") =>
-      app.inject({
-        method: "GET",
-        url: "/v1/ui/mobile/expo",
-        headers: {
-          ...key,
-          accept: "multipart/mixed,application/expo+json,application/json",
-          "expo-platform": "ios",
-          "expo-protocol-version": "1",
-          "expo-runtime-version": runtimeVersion,
-          "expo-embedded-update-id": "0f8e2b1c-6a4d-4e3f-8b2a-9c1d7e5f3a20",
-          "expo-current-update-id": currentUpdateId,
-        },
-      });
-    const part = (body: string, name: string) => {
-      const marker = `content-disposition: form-data; name="${name}"`;
-      const at = body.toLowerCase().indexOf(marker);
-      expect(at).toBeGreaterThan(-1);
-      const start = body.indexOf("\r\n\r\n", at) + 4;
-      return JSON.parse(body.slice(start, body.indexOf("\r\n--", start))) as Record<
-        string,
-        unknown
-      >;
-    };
-
-    const exported = join(home, "export");
-    await mkdir(join(exported, "assets"), { recursive: true });
-    await writeStamp(exported);
-    await writeFile(join(exported, "ios.hbc"), "a custom ios bundle");
-    await writeFile(join(exported, "assets", "picture"), "a picture");
-    await writeFile(
-      join(exported, "metadata.json"),
-      JSON.stringify({
-        version: 0,
-        bundler: "metro",
-        fileMetadata: {
-          ios: { bundle: "ios.hbc", assets: [{ path: "assets/picture", ext: "png" }] },
-        },
-      }),
+    await expect(publishLayout(host, "ui/phone")).rejects.toThrow(
+      /No layout\.json is in ui\/phone in Agent home/u,
     );
-    await writeFile(join(exported, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
-    const published = unwrapRpcResult(
+    await expect(publishLayout(host, "ui/phone/layout.json")).rejects.toThrow(
+      /Name the interface's folder/u,
+    );
+    await expect(publishLayout(host, "../phone")).rejects.toThrow(/Name the interface's folder/u);
+    await refused("{ not json", /is not JSON/u);
+    await refused({ ...sampleLayout(plugin), version: 2 }, /reads layout version 1.*says 2/u);
+    await refused({ version: 1, sidebar: [] }, /not valid[\s\S]*sidebar/u);
+    await refused(
+      { ...sampleLayout(plugin), extra: true },
+      /not valid[\s\S]*customize-mobile\.md/u,
+    );
+    await refused(
+      {
+        version: 1,
+        sidebar: [
+          { id: "a", title: "A", rows: { plugin, tool: "x" } },
+          { id: "a", title: "B", rows: { plugin, tool: "y" } },
+        ],
+      },
+      /Each section has its own id/u,
+    );
+    await refused(sampleLayout("app_missing"), /No plugin app_missing is on this Home/u);
+    await refused(" ".repeat(17 * 1_024), /at most 16 KiB/u);
+    // A section that opens a screen needs the interface's screens, which need index.html.
+    await refused(screenLayout(plugin), /opens screen \/thread, and ui\/phone has no screens/u);
+    await refused(screenLayout(plugin), /need index\.html at the root of ui\/phone/u, {
+      "thread.html": "<p>Thread</p>",
+    });
+    expect(await phoneLayout(host)).toBeUndefined();
+
+    // A good one is published and becomes what the phone draws, with nothing to build.
+    await rm(join(home, "ui/phone"), { force: true, recursive: true });
+    await writeLayout(home, "ui/phone", sampleLayout(plugin));
+    const first = await publishLayout(host, "ui/phone");
+    expect(first).toMatchObject({
+      platform: "mobile",
+      compatible: true,
+      fileCount: 1,
+      author: { kind: "person" },
+    });
+    expect(first).not.toHaveProperty("behind");
+    expect(await phoneLayout(host)).toEqual(sampleLayout(plugin));
+    const state = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
+    expect((await state()).active).toEqual(first);
+    expect(await state()).not.toHaveProperty("screens");
+
+    // The next replaces it; rolling back is activating the earlier one.
+    await writeLayout(home, "ui/phone", sampleLayout(plugin, "Elsewhere"));
+    const second = await publishLayout(host, "ui/phone");
+    expect((await phoneLayout(host))?.["sidebar"]).toMatchObject([{ title: "Elsewhere" }]);
+    expect((await state()).builds.map((build) => build.buildId)).toEqual([
+      second.buildId,
+      first.buildId,
+    ]);
+    expect(await activate(host, first.buildId, "mobile")).toEqual(first);
+    expect(await phoneLayout(host)).toEqual(sampleLayout(plugin));
+    // Kept but not active: published without activating.
+    await publishLayout(host, "ui/phone", false);
+    expect((await state()).active).toEqual(first);
+    // And back to the standard phone interface.
+    expect(await activate(host, null, "mobile")).toBeNull();
+    expect(await phoneLayout(host)).toBeUndefined();
+    expect((await state()).builds).toHaveLength(3);
+    // A layout has no update: only the web interface does.
+    const update = await unchecked(host, "commands.dispatch", {
+      type: "ui.update",
+      platform: "mobile",
+      idempotencyKey: randomUUID(),
+    });
+    expect(update).toMatchObject({ ok: false, error: { code: "bad_request" } });
+  });
+});
+
+it("opens a plugin page at the path a row names", async () => {
+  await withHome(async (host, home) => {
+    const plugin = await installPagePlugin(host, home);
+    const view = async (path?: string) =>
+      unwrapRpcResult(
+        await host.api["plugins.page.view"]({
+          pluginId: plugin,
+          theme: "dark",
+          ...(path === undefined ? {} : { path }),
+        }),
+      ).path;
+    const root = await view();
+    expect(root).toMatch(/\/$/u);
+    const thread = await view("/threads/t-1?from=phone");
+    expect(thread).toBe(`${root.slice(0, -1)}/threads/t-1?from=phone`);
+    // A single-page route answers with the page itself.
+    const response = await fetch(new URL(thread, host.hostOrigin), {
+      headers: { cookie: host.sessionCookie, accept: "text/html" },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("<title>Elsewhere</title>");
+    // The Home refuses a path that leaves the page, whatever the caller checked first.
+    for (const path of ["threads", "//elsewhere", "/a/../b", "/a#b", "/a b"]) {
+      const refused = await unchecked(host, "plugins.page.view", {
+        pluginId: plugin,
+        theme: "dark",
+        path,
+      });
+      expect(refused, path).toMatchObject({ ok: false, error: { code: "bad_request" } });
+    }
+  });
+});
+
+it("serves the active interface's screens at their own origin, and ends them with their build", async () => {
+  await withHome(async (host, home) => {
+    const plugin = await installPagePlugin(host, home);
+    await writeLayout(home, "ui/phone", screenLayout(plugin), screenFiles);
+    const first = await publishLayout(host, "ui/phone");
+    const state = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms.mobile;
+    expect(await state()).toMatchObject({ active: first, screens: true });
+    expect(first.sizeBytes).toBeGreaterThan(JSON.stringify(screenLayout(plugin)).length);
+
+    // A screen at a path: the folder's index.html answers it, with the bridge, at the build's origin.
+    const opened = await openScreen(host, first.buildId);
+    expect(opened.view.title).toBe("Phone interface");
+    expect(opened.response.statusCode).toBe(200);
+    expect(opened.response.body).toContain("<title>Phone screens</title>");
+    expect(opened.token).not.toBe("");
+    const asset = await host.host.app.inject({
+      url: "/icons/row.svg",
+      headers: { host: opened.host, cookie: opened.cookie },
+    });
+    expect(asset.statusCode).toBe(200);
+    expect((await screen(host, opened)).statusCode).toBe(200);
+    // Its bridge is the person's plugins.call, and nothing else.
+    expect(
+      (
+        await screen(host, opened, {
+          method: "plugins.call",
+          params: { pluginId: plugin, tool: "listThreads", input: {} },
+        })
+      ).json(),
+    ).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(
+      (await screen(host, opened, { method: "kv.get", params: { key: "a" } })).json(),
+    ).toMatchObject({ ok: false, error: { code: "bad_request", reason: "unknown-method" } });
+    // The Home's own answer to the person, with its result: an Off plugin's read refused.
+    unwrapRpcResult(
       await host.api["commands.dispatch"]({
-        type: "ui.publish",
-        platform: "mobile",
-        path: "export",
-        runtimeVersions: { ios: runtimeVersion },
+        type: "plugins.access.set",
+        pluginId: plugin,
+        access: "off",
         idempotencyKey: randomUUID(),
       }),
     );
-    if (published.type !== "ui.publish") throw new Error("Expected a publication receipt");
-    const { buildId } = published.build;
-    expect((await credential()).buildId).toBe(buildId);
-
-    const update = await ask();
-    expect(update.statusCode).toBe(200);
-    const manifest = part(update.body, "manifest");
-    expect(manifest["runtimeVersion"]).toBe(runtimeVersion);
-    const launch = manifest["launchAsset"] as { url: string; hash: string };
-    expect(launch.url).toBe(`/v1/ui/mobile/expo/files/${buildId}/ios.hbc`);
-    const bundle = await app.inject({ method: "GET", url: launch.url, headers: key });
-    expect(bundle.statusCode).toBe(200);
-    expect(bundle.body).toBe("a custom ios bundle");
-    expect(createHash("sha256").update(bundle.rawPayload).digest("base64url")).toBe(launch.hash);
-    const [asset] = manifest["assets"] as { url: string }[];
-    expect((await app.inject({ method: "GET", url: asset!.url, headers: key })).body).toBe(
-      "a picture",
-    );
     expect(
       (
-        await app.inject({
-          method: "GET",
-          url: launch.url,
-          headers: { cookie: host.sessionCookie },
+        await screen(host, opened, {
+          method: "plugins.call",
+          params: { pluginId: plugin, tool: "listThreads", input: {}, readOnly: true },
+        })
+      ).json(),
+    ).toMatchObject({ ok: true, result: { status: "refused", code: "plugin_off" } });
+
+    // Another build active: the first build's cookie, token and page id are no page at all.
+    await writeLayout(home, "ui/phone", screenLayout(plugin), {
+      ...screenFiles,
+      "index.html": "<title>Next</title>",
+    });
+    const second = await publishLayout(host, "ui/phone");
+    expect((await screen(host, opened)).statusCode).toBe(403);
+    expect(
+      (
+        await screen(host, opened, {
+          method: "plugins.call",
+          params: { pluginId: plugin, tool: "x", input: {} },
         })
       ).statusCode,
-    ).toBe(401);
+    ).toBe(403);
+    expect(
+      await unchecked(host, "plugins.page.view", {
+        pluginId: phoneScreensAppId(first.buildId),
+        theme: "dark",
+      }),
+    ).toMatchObject({ ok: false, error: { code: "not_found" } });
+    const next = await openScreen(host, second.buildId);
+    expect(next.host).not.toBe(opened.host);
+    expect(next.response.body).toContain("<title>Next</title>");
 
-    expect(await activate(host, null, "mobile")).toBeNull();
-    const stock = await ask(manifest["id"] as string);
-    expect(stock.statusCode).toBe(200);
-    expect(part(stock.body, "directive")["type"]).toBe("rollBackToEmbedded");
-    expect(stock.headers["expo-manifest-filters"]).toBe('opensteer-ui-build="standard"');
-    expect((await credential()).buildId).toBeNull();
-    expect((await app.inject({ method: "GET", url: launch.url, headers: key })).statusCode).toBe(
-      404,
+    // The standard interface: nothing of either.
+    await activate(host, null, "mobile");
+    expect((await screen(host, next)).statusCode).toBe(403);
+    expect(await state()).not.toHaveProperty("screens");
+    // Rolling back serves that build's screens again, under its own id, to sessions opened now:
+    // those of the time it was active before stay ended.
+    await activate(host, first.buildId, "mobile");
+    const reopened = await openScreen(host, first.buildId);
+    expect(reopened.response.statusCode).toBe(200);
+    expect(reopened.host).toBe(opened.host);
+    expect((await screen(host, reopened)).statusCode).toBe(200);
+    expect((await screen(host, opened)).statusCode).toBe(403);
+    expect(
+      (
+        await screen(host, opened, {
+          method: "plugins.call",
+          params: { pluginId: plugin, tool: "x", input: {} },
+        })
+      ).statusCode,
+    ).toBe(403);
+  });
+});
+
+it("lets no narrowly granted agent publish or choose an interface, on either platform", async () => {
+  await withHome(async (host, home) => {
+    const { ownerId } = await host.host.store.database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    const plugin = await installPagePlugin(host, home);
+    await writeStamp(join(home, "web"));
+    await writeFile(join(home, "web", "index.html"), "<!doctype html><title>Web</title>");
+    await writeLayout(home, "ui/phone", sampleLayout(plugin));
+    const agent = await connectAgent(
+      { origin: host.hostOrigin, ownerId, store: host.host.store },
+      { scope: "selected", tasks: true, resources: [] },
+      "full-access",
     );
+    try {
+      for (const command of [
+        { type: "ui.publish", platform: "web", path: "web" },
+        { type: "ui.publish", platform: "mobile", path: "ui/phone" },
+        { type: "ui.activate", platform: "web", buildId: null },
+        { type: "ui.activate", platform: "mobile", buildId: null },
+      ]) {
+        const result = await agent.call("opensteer_command", { command });
+        expect(result.structuredContent, JSON.stringify(command)).toMatchObject({
+          error: { code: "not_found" },
+        });
+      }
+    } finally {
+      await agent.close();
+    }
+    const platforms = unwrapRpcResult(await host.api["ui.get"]({})).platforms;
+    expect(platforms.web.builds).toEqual([]);
+    expect(platforms.mobile.builds).toEqual([]);
+  });
+});
+
+it("refuses screens on a Home with no separate address for pages, and takes the layout alone", async () => {
+  await withHome(async (host, home) => {
+    const plugin = await installPagePlugin(host, home);
+    await writeLayout(home, "ui/phone", screenLayout(plugin), screenFiles);
+    await writeLayout(home, "ui/plain", sampleLayout(plugin));
+    const { ownerId } = await host.host.store.database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    // This Home's own interface service, as a Home behind one address builds it.
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-ui-no-address-"));
+    const prepare = vi.fn();
+    const service = new UiBuildService({
+      database: host.host.store.database,
+      dataDirectory: directory,
+      files: host.host.files,
+      pages: { prepare } as never,
+      appAddresses: false,
+    });
+    const publishFolder = (path: string) =>
+      service.command(
+        { kind: "person", userId: ownerId } as never,
+        { type: "ui.publish", platform: "mobile", path, idempotencyKey: randomUUID() },
+        null,
+      );
+    try {
+      await expect(publishFolder("ui/phone")).rejects.toThrow(
+        "This Home has no separate address for pages, so a phone interface here can't have screens.",
+      );
+      expect(prepare).not.toHaveBeenCalled();
+      await expect(publishFolder("ui/plain")).resolves.toMatchObject({
+        build: { platform: "mobile" },
+      });
+    } finally {
+      await service.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+it("serves no phone update endpoints", async () => {
+  await withHome(async (host) => {
+    for (const url of [
+      "/v1/ui/mobile/expo",
+      "/v1/ui/mobile/expo/credential",
+      `/v1/ui/mobile/expo/files/uib_${randomUUID()}/ios.hbc`,
+    ]) {
+      const response = await host.host.app.inject({
+        method: "GET",
+        url,
+        headers: { ...apiVersionHeaders(), cookie: host.sessionCookie, "expo-platform": "ios" },
+      });
+      expect(response.statusCode, url).toBe(404);
+    }
   });
 });
 
@@ -478,7 +773,7 @@ it("puts the stock interface back on web and the phone when the connection behin
       return read.data.revision;
     };
     const state = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms;
-    const runtimeVersion = "a-binary";
+    const plugin = await installPagePlugin(host, home);
 
     // The person's own interface, kept but not active.
     await writeStamp(join(home, "mine"));
@@ -491,13 +786,8 @@ it("puts the stock interface back on web and the phone when the connection behin
       await writeStamp(join(home, "theirs"));
       await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
       await command(agent, { type: "ui.publish", platform: "web", path: "theirs" });
-      await writeMobileExport(join(home, "export"));
-      await command(agent, {
-        type: "ui.publish",
-        platform: "mobile",
-        path: "export",
-        runtimeVersions: { ios: runtimeVersion },
-      });
+      await writeLayout(home, "ui/phone", screenLayout(plugin), screenFiles);
+      await command(agent, { type: "ui.publish", platform: "mobile", path: "ui/phone" });
     } finally {
       await agent.close();
     }
@@ -505,7 +795,12 @@ it("puts the stock interface back on web and the phone when the connection behin
     const theirs = published.web.active!;
     expect(theirs).toMatchObject({ author: { kind: "connection" } });
     expect(await (await page(host)).text()).toContain("Theirs");
-    expect(await phoneBuild(host, runtimeVersion)).toBe(published.mobile.active!.buildId);
+    expect(published.mobile.layout).toEqual(screenLayout(plugin));
+    // The person has its screen open, listening for its plugin's data, when the connection
+    // behind it is disconnected.
+    const opened = await openScreen(host, published.mobile.active!.buildId);
+    expect((await screen(host, opened)).statusCode).toBe(200);
+    const events = await screenEvents(host, opened, plugin);
 
     const before = await settingsRevision();
     await disconnect(agent.id);
@@ -514,8 +809,23 @@ it("puts the stock interface back on web and the phone when the connection behin
     const reverted = await state();
     expect(reverted.web.active).toBeNull();
     expect(reverted.mobile.active).toBeNull();
+    expect(reverted.mobile.layout).toBeUndefined();
     expect(await (await page(host)).text()).toContain("Standard Opensteer");
-    expect(await phoneBuild(host, runtimeVersion)).toBeNull();
+    // A reverted interface's screens hear and call nothing any more.
+    // Whatever it was sent last, the stream ends.
+    const ended = async () => {
+      for (;;) if ((await events.next()).done) return true;
+    };
+    await expect(ended()).resolves.toBe(true);
+    expect((await screen(host, opened)).statusCode).toBe(403);
+    expect(
+      (
+        await screen(host, opened, {
+          method: "plugins.call",
+          params: { pluginId: plugin, tool: "listThreads", input: {} },
+        })
+      ).statusCode,
+    ).toBe(403);
     // The builds stay listed, and the person can choose one again knowingly.
     expect(reverted.web.builds.map((build) => build.buildId).toSorted()).toEqual(
       [mine.buildId, theirs.buildId].toSorted(),
