@@ -3,6 +3,7 @@ import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
 import type { CloudComputerStore } from "../cloud-computers/store.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
+  accountUnderstands,
   IssuePersonalHostAccountLinkChallengeRequestSchema,
   CompletePersonalHostAccountLinkRequestSchema,
   AccountDeploymentSchema,
@@ -415,7 +416,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       app.get("/personal-host-link", async (request, reply) => {
         guard(request);
         const query = z
-          .strictObject({ origin: z.url(), nonce: z.string().uuid() })
+          .strictObject({
+            origin: z.url(),
+            nonce: z.string().uuid(),
+            understands: z.union([z.string(), z.array(z.string())]).optional(),
+          })
           .parse(request.query);
         const parent = new URL(query.origin);
         if (parent.origin !== query.origin || !["http:", "https:"].includes(parent.protocol))
@@ -427,13 +432,18 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
             302,
           );
         const nonce = randomBytes(18).toString("base64url");
+        const scriptParameters = {
+          origin: query.origin,
+          nonce: query.nonce,
+          oneOpensteer: accountUnderstands(request.url, "one-opensteer"),
+        };
         void reply.header("referrer-policy", "no-referrer");
         return sendBrowserPage(reply, {
           body: personalLinkBody({
             account: { displayName: session.displayName || null, email: session.email },
             computerOrigin: query.origin,
             nonce,
-            script: personalLinkScript(JSON.stringify(query).replace(/</gu, "\\u003c")),
+            script: personalLinkScript(JSON.stringify(scriptParameters).replace(/</gu, "\\u003c")),
           }),
           fonts,
           layout: "card",
@@ -450,7 +460,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const result = await dependencies.personalRemoteAccount.issueLinkChallenge(
           ControlPlaneAccountIdSchema.parse(session.accountId),
           IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
-          { allowLegacyMultiDeployment: true },
+          { allowLegacyMultiDeployment: !accountUnderstands(request.url, "one-opensteer") },
         );
         return reply.header("cache-control", "no-store").send(result);
       });
@@ -463,7 +473,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const result = await dependencies.personalRemoteAccount.completeLink(
           ControlPlaneAccountIdSchema.parse(session.accountId),
           CompletePersonalHostAccountLinkRequestSchema.parse(request.body),
-          { allowLegacyMultiDeployment: true },
+          { allowLegacyMultiDeployment: !accountUnderstands(request.url, "one-opensteer") },
         );
         return reply.header("cache-control", "no-store").send(result);
       });
@@ -869,6 +879,7 @@ function personalLinkScript(parameters: string): string {
     for (const part of document.querySelectorAll('[data-when]')) part.hidden = !part.dataset.when.split(' ').includes(state);
     if (titles[state]) title.textContent = titles[state];
   };
+  const suffix = parameters.oneOpensteer ? '?understands=one-opensteer' : '';
   const tell = (kind, result, error) => parent.postMessage({ kind, result, error, nonce: parameters.nonce }, parameters.origin);
   const post = async (path, input) => {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), redirect: 'error' });
@@ -888,7 +899,7 @@ function personalLinkScript(parameters: string): string {
       allow.disabled = false;
       show('ready');
     } else if (event.data.kind === 'complete' && accepted && issuedChallengeId && event.data.input?.proof?.document?.challenge?.id === issuedChallengeId) {
-      try { const result = await post('/personal-host-link/complete', event.data.input); completed = true; tell('complete', result); show('linked'); setTimeout(() => window.close(), 1500); }
+      try { const result = await post('/personal-host-link/complete' + suffix, event.data.input); completed = true; tell('complete', result); show('linked'); setTimeout(() => window.close(), 1500); }
       catch (error) { tell('complete', null, refusal(error)); show('failed'); }
     }
   });
@@ -897,7 +908,7 @@ function personalLinkScript(parameters: string): string {
     accepted = true;
     allow.disabled = true;
     show('linking');
-    try { const result = await post('/personal-host-link/challenge', challenge); issuedChallengeId = result.challengeId; tell('challenge', result); }
+    try { const result = await post('/personal-host-link/challenge' + suffix, challenge); issuedChallengeId = result.challengeId; tell('challenge', result); }
     catch (error) { tell('challenge', null, refusal(error)); show('failed'); }
   };
   window.addEventListener('pagehide', () => { if (parent && !completed) tell('cancelled'); });

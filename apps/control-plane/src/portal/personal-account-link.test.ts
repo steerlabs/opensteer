@@ -162,6 +162,23 @@ describe("Account linking from a Host browser", () => {
       expect(issueLinkChallenge).toHaveBeenCalledWith(accountId, challenge, {
         allowLegacyMultiDeployment: true,
       });
+      const oneOpensteerPage = await app.inject({
+        method: "GET",
+        url: `/personal-host-link?origin=${encodeURIComponent("https://computer.private.test")}&nonce=${crypto.randomUUID()}&understands=canonical-personal&understands=one-opensteer`,
+        headers,
+      });
+      expect(oneOpensteerPage.statusCode).toBe(200);
+      expect(oneOpensteerPage.body).toContain('"oneOpensteer":true');
+      const strictAccepted = await app.inject({
+        method: "POST",
+        url: "/personal-host-link/challenge?understands=one-opensteer",
+        headers: { ...headers, origin: "https://portal.test" },
+        payload: challenge,
+      });
+      expect(strictAccepted.statusCode).toBe(200);
+      expect(issueLinkChallenge).toHaveBeenLastCalledWith(accountId, challenge, {
+        allowLegacyMultiDeployment: false,
+      });
       const signedOut = await app.inject({
         method: "POST",
         url: "/personal-host-link/challenge",
@@ -169,7 +186,7 @@ describe("Account linking from a Host browser", () => {
         payload: challenge,
       });
       expect(signedOut.statusCode).toBe(401);
-      expect(issueLinkChallenge).toHaveBeenCalledOnce();
+      expect(issueLinkChallenge).toHaveBeenCalledTimes(2);
     } finally {
       await app.close();
     }

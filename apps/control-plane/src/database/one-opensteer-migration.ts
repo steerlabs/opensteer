@@ -7,9 +7,11 @@ export const oneOpensteerPerAccountMigrationName = "0047_one_opensteer_per_accou
 
 /**
  * Purely additive table for Connect resources orphaned by future Deployment removals.
- * Held destructive migrations (`0046_drop_deployment_directory`, `0047_one_opensteer_per_account`,
- * `0056_cloud_computers_routed`) stay unregistered until after the next Stable promotion so live
- * production data and 0.1.808 apps are untouched on merge.
+ * Only `oneOpensteerPerAccountMigration` stays unregistered until after the next Stable promotion
+ * so existing multi-Deployment 0.1.808 owner rows stay untouched on merge (`0046_drop_deployment_directory`
+ * and `0056_cloud_computers_routed` are registered). When registering `oneOpensteerPerAccountMigration`
+ * in that cleanup PR, give it the next unused migration number (higher than every already-executed
+ * migration) because Kysely rejects a new migration that sorts before an executed one.
  */
 export const deploymentConnectOrphansMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -119,19 +121,9 @@ export const oneOpensteerPerAccountMigration: Migration = {
           ) ranked
           where ranked.rank > 1 or ranked.legacy_team;
         -- A Connect tunnel and DNS record live at the provider, which a migration cannot
-        -- reach. What the provider needs to remove them outlives the Deployment row as
-        -- clean-up work; the Account's Connect sweep removes them there and then the row.
-        create table if not exists public.deployment_connect_orphans (
-          deployment_id text primary key,
-          hostname text not null,
-          legacy_hostname text,
-          tunnel_name text not null,
-          tunnel_id text,
-          dns_record_id text,
-          created_at timestamptz not null default now(),
-          constraint deployment_connect_orphan_ids_check
-            check ((tunnel_id is null) = (dns_record_id is null))
-        );
+        -- reach. What the provider needs to remove them outlives the Deployment row in
+        -- deployment_connect_orphans (created by 0047_deployment_connect_orphans);
+        -- the Account's Connect sweep removes them there and then the row.
         insert into public.deployment_connect_orphans(
           deployment_id, hostname, legacy_hostname, tunnel_name, tunnel_id, dns_record_id
         )

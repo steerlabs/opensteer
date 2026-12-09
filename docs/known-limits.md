@@ -156,14 +156,19 @@
 ## One account, one Opensteer
 
 - **One account has one Opensteer, on one main computer** (a Mac or a Cloud Computer), and
-  reaches only the Opensteer it owns. The Account refuses a second one by any path, counting the
-  Opensteer the account owns, a link in progress, and a Cloud Computer being bought or set up.
-  Nobody else's account can open it.
+  reaches only the Opensteer it owns. For new apps, the Account refuses a second one by any path,
+  counting the Opensteer the account owns, a link in progress, and a Cloud Computer being bought or
+  set up. Nobody else's account can open it. While Stable `0.1.808` is still served, `0.1.808` apps
+  on an account that has not yet moved onto the main-computer model can keep linking Macs (up to
+  the legacy limit).
 - **The main computer changes only by moving Opensteer.** Change main computer moves it, with its
   work, to one of the account's Macs or to its Cloud Computer; there is never a second one.
-- **An account that had several before this rule keeps one.** Of those its Opensteer list could
-  show, its paid, running Cloud Computer, else the most recently active, stays; the others are unlinked as Unlink would. Their computers keep
-  every file on disk and learn of it when the Account stops accepting them.
+- **Existing multi-Deployment accounts stay intact until after the next Stable promotion.** The
+  cleanup migration (`oneOpensteerPerAccountMigration`) stays held while `0.1.808` is still served;
+  when it runs after promotion, each account keeps one Opensteer (among those its list can show,
+  its paid, running Cloud Computer, else the most recently active) and unlinks the others as Unlink
+  would. Their computers keep every file on disk and learn of it when the Account stops accepting
+  them.
 - **Signing out on the main computer stops Opensteer there** until someone signs in again:
   agents, automations and other devices stop, and nothing is deleted. A sign-in that ends on its
   own does not stop it.
