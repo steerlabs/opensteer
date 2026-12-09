@@ -90,6 +90,7 @@ export function deploymentUnavailableReasonExplanation(
 }
 
 export const hostNeedsUpdateLabel = "Needs update";
+export const clientNeedsUpdateLabel = "Update this app";
 
 /**
  * What a list of places says about one place on another computer or server,
@@ -160,7 +161,7 @@ export const placeStatus = {
     }
     if (reason === "client-too-old") {
       return {
-        label: "Update this app",
+        label: clientNeedsUpdateLabel,
         reason: `Update this app to open ${name}.`,
         status: "attention",
       };

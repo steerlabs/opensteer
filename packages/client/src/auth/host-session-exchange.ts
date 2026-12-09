@@ -39,11 +39,13 @@ export type HostSessionExchangeFailure = "account-required" | "blocked" | "unava
 
 export class HostSessionExchangeError extends ClientOperationError {
   readonly outcome: HostSessionExchangeFailure;
+  readonly reason: "client-too-old" | undefined;
 
-  constructor(outcome: HostSessionExchangeFailure, message: string) {
+  constructor(outcome: HostSessionExchangeFailure, message: string, reason?: "client-too-old") {
     super(message, outcome === "unavailable" ? "transient" : "blocked");
     this.name = "HostSessionExchangeError";
     this.outcome = outcome;
+    this.reason = reason;
   }
 }
 
@@ -371,6 +373,13 @@ function accountFailure(error: unknown): HostSessionExchangeError {
 }
 
 function exchangeFailure(status: number): HostSessionExchangeError {
+  if (status === 426) {
+    return new HostSessionExchangeError(
+      "blocked",
+      "Update Opensteer to connect to this computer.",
+      "client-too-old",
+    );
+  }
   if (status === 401 || status === 403 || status === 404) {
     return new HostSessionExchangeError("blocked", blockedDetail);
   }

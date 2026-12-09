@@ -3,14 +3,27 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import type { DesktopUpdateState, DesktopUpdatesBridge } from "@opensteer/protocol/desktop";
+import type {
+  DesktopUpdateMode,
+  DesktopUpdateState,
+  DesktopUpdatesBridge,
+} from "@opensteer/protocol/desktop";
 import { DesktopUpdateButton, DesktopUpdateFeedback } from "./desktop-update-button.js";
 import { DesktopUpdatesRow } from "./settings/sections/desktop-updates.js";
 import { ToastProvider } from "./toast.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it("offers the download, its progress and the restart, and confirms a download finished while hidden", async () => {
+it("offers stage, progress, install, and settings actions through the unified update command", async () => {
+  let current: DesktopUpdateState = {
+    status: "idle",
+    channel: "stable",
+    latestVersion: null,
+    currentVersion: "0.1.396",
+    availableVersion: null,
+    downloadPercent: null,
+    failed: null,
+  };
   const state = (change: Partial<DesktopUpdateState>): DesktopUpdateState => ({
     status: "idle",
     channel: "stable",
@@ -23,14 +36,20 @@ it("offers the download, its progress and the restart, and confirms a download f
   });
   let push!: (value: DesktopUpdateState) => void;
   const bridge = {
-    get: vi.fn(async () => state({ availableVersion: null })),
+    get: vi.fn(async () => current),
     onChanged: (listener) => {
-      push = listener;
+      push = (next) => {
+        current = next;
+        listener(next);
+      };
       return () => undefined;
     },
-    setChannel: vi.fn(async () => state({})),
-    download: vi.fn(async () => undefined),
-    restart: vi.fn(async () => undefined),
+    setChannel: vi.fn(async (channel) => {
+      const next = state({ channel });
+      current = next;
+      return next;
+    }),
+    update: vi.fn(async (_mode: DesktopUpdateMode) => current),
   } satisfies DesktopUpdatesBridge;
   Object.assign(window, { opensteerDesktop: { updates: bridge } });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -51,17 +70,29 @@ it("offers the download, its progress and the restart, and confirms a download f
   expect(bridge.get).toHaveBeenCalledOnce();
   expect(container.querySelector("button.sidebar__update")).toBeNull();
   const button = () => container.querySelector<HTMLButtonElement>(".sidebar__update")!;
+  const settingsAction = () =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => !candidate.classList.contains("sidebar__update"),
+    )!;
   const show = (change: Partial<DesktopUpdateState>) => act(() => push(state(change)));
+
+  // Settings "Check for updates" drives update("check") directly (not setChannel).
+  expect(settingsAction().textContent).toBe("Check for updates");
+  await act(async () => settingsAction().click());
+  expect(bridge.update).toHaveBeenCalledWith("check");
+  expect(bridge.setChannel).not.toHaveBeenCalled();
 
   show({ status: "available" });
   expect(button().getAttribute("aria-label")).toBe("Download update 0.1.397");
-  act(() => button().click());
-  expect(bridge.download).toHaveBeenCalledOnce();
+  expect(settingsAction().textContent).toBe("Download update");
+  await act(async () => button().click());
+  expect(bridge.update).toHaveBeenLastCalledWith("stage");
 
   show({ status: "downloading", downloadPercent: 41 });
   expect(button().getAttribute("aria-label")).toBe("Downloading update… 41%");
-  act(() => button().click());
-  expect(bridge.download).toHaveBeenCalledOnce();
+  const callsBeforeDownloadingClick = bridge.update.mock.calls.length;
+  await act(async () => button().click());
+  expect(bridge.update).toHaveBeenCalledTimes(callsBeforeDownloadingClick);
   expect(container.textContent).not.toContain("Update downloaded");
 
   // Settings or a collapsed sidebar hides the button while the download finishes.
@@ -69,16 +100,17 @@ it("offers the download, its progress and the restart, and confirms a download f
   show({ status: "downloaded" });
   await render(true);
   expect(button().getAttribute("aria-label")).toBe("Restart to update 0.1.397");
+  expect(settingsAction().textContent).toBe("Restart to update");
   expect(container.querySelector('[role="status"]')?.textContent).toBe(
     "Update downloaded. Restart to install it.",
   );
-  act(() => button().click());
-  expect(bridge.restart).toHaveBeenCalledOnce();
+  await act(async () => button().click());
+  expect(bridge.update).toHaveBeenLastCalledWith("install");
 
   show({ status: "error", failed: "download" });
   expect(button().getAttribute("aria-label")).toBe("Update failed. Try again");
-  act(() => button().click());
-  expect(bridge.download).toHaveBeenCalledTimes(2);
+  await act(async () => button().click());
+  expect(bridge.update).toHaveBeenLastCalledWith("stage");
 
   // A failed check is the menu's to report; the sidebar shows nothing for it.
   show({ status: "error", failed: "check", availableVersion: null });
@@ -99,10 +131,21 @@ it("offers the download, its progress and the restart, and confirms a download f
   expect(container.textContent).toContain("Couldn't check for updates");
   show({ status: "downloading" });
   expect(selector().disabled).toBe(true);
+  // Switching channels remains usable during a background check (main queues it behind the check).
+  show({ status: "checking", channel: "beta" });
+  expect(selector().disabled).toBe(false);
+  await act(async () => {
+    selector().click();
+  });
+  expect(bridge.setChannel).toHaveBeenCalledWith("stable");
   // Downloaded updates are not armed with Squirrel yet, so switching channels stays available.
   show({ status: "downloaded" });
   expect(selector().disabled).toBe(false);
-  show({ status: "unavailable", channel: "beta" });
+  // Remote reservation disables local actions in both sidebar and settings.
+  show({ status: "available", reservedBy: "remote" });
+  expect(button().getAttribute("aria-disabled")).toBe("true");
+  expect(selector().disabled).toBe(true);
+  show({ status: "unavailable", channel: "beta", reservedBy: null });
   expect(selector().disabled).toBe(false);
   expect(selector().checked).toBe(true);
   expect(container.textContent).toContain("Automatic updates unavailable");

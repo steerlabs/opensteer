@@ -1183,7 +1183,6 @@ export function AppShell({
                 ) : null}
                 <main className="app-shell__main" aria-hidden={overlayOpen} inert={overlayOpen}>
                   <ShellPill
-                    desktopBridge={localBridge}
                     hostClient={hostClient}
                     onThisComputer={desktopDeployment?.onThisComputer ?? false}
                   />
@@ -1294,11 +1293,9 @@ export function AppShell({
 
 /** The one pill, for the connection to this Opensteer. */
 function ShellPill({
-  desktopBridge,
   hostClient,
   onThisComputer,
 }: {
-  readonly desktopBridge: OpensteerDesktopBridge | null;
   readonly hostClient: HostClient;
   readonly onThisComputer: boolean;
 }) {
@@ -1309,11 +1306,8 @@ function ShellPill({
       mark: onThisComputer ? "desktop" : "server",
       // Asking again lands on this Opensteer's own sign-in when its session ended.
       onSignIn: () => void hostClient.refresh().catch(() => undefined),
-      onUpdate: desktopBridge?.updates
-        ? () => void desktopBridge.updates?.download().catch(() => undefined)
-        : () => window.location.reload(),
     }),
-    [desktopBridge, hostClient, onThisComputer],
+    [hostClient, onThisComputer],
   );
   return <ShellConnectionPill current={personal} others={[]} />;
 }

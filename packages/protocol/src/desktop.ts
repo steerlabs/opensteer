@@ -741,11 +741,22 @@ export interface DesktopDownloadsBridge {
  */
 export {
   DesktopUpdateChannelSchema,
+  DesktopUpdateModeSchema,
   DesktopUpdateStateSchema,
+  DesktopUpdateUnavailableReasonSchema,
   resolveDesktopAppBranding,
 } from "./desktop-update-state.js";
-export type { DesktopUpdateChannel, DesktopUpdateState } from "./desktop-update-state.js";
-import type { DesktopUpdateChannel, DesktopUpdateState } from "./desktop-update-state.js";
+export type {
+  DesktopUpdateChannel,
+  DesktopUpdateMode,
+  DesktopUpdateState,
+  DesktopUpdateUnavailableReason,
+} from "./desktop-update-state.js";
+import type {
+  DesktopUpdateChannel,
+  DesktopUpdateMode,
+  DesktopUpdateState,
+} from "./desktop-update-state.js";
 import {
   DesktopUpdateOperationSchema,
   DesktopUpdateRequestSchema,
@@ -758,10 +769,13 @@ export interface DesktopUpdatesBridge {
   get(): Promise<DesktopUpdateState>;
   setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState>;
   onChanged(listener: (state: DesktopUpdateState) => void): () => void;
-  /** Starts downloading the offered version; progress arrives as changes. */
-  download(): Promise<void>;
-  /** Quits and relaunches into the downloaded version. */
-  restart(): Promise<void>;
+  /**
+   * Drives the local updater to the requested stage:
+   * - `"check"`: refreshes the feed without starting a download.
+   * - `"stage"`: checks if needed and downloads an offer, stopping before restart.
+   * - `"install"`: checks if needed, downloads an offer, and restarts to install it.
+   */
+  update(mode: DesktopUpdateMode): Promise<DesktopUpdateState>;
 }
 
 /**

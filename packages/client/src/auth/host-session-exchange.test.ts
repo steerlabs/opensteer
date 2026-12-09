@@ -198,6 +198,17 @@ describe("HostSessionExchange", () => {
         outcome: "unavailable",
       }),
     );
+
+    const tooOld = exchangeFixture();
+    tooOld.exchangeStatus.current = 426;
+    await expect(
+      tooOld.exchange.establish(resolve(remoteConnection("connect", 7))),
+    ).rejects.toMatchObject(
+      expect.objectContaining<Partial<HostSessionExchangeError>>({
+        outcome: "blocked",
+        reason: "client-too-old",
+      }),
+    );
   });
 
   it("never spends a grant after its Account authorization is invalidated", async () => {

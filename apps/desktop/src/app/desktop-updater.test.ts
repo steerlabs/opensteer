@@ -1509,3 +1509,60 @@ it("supersedes a stale downloaded update after wake from sleep", async () => {
   }
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("drives check, stage, and one-click install cleanly via update(mode)", async () => {
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const install = vi.fn(async () => undefined);
+
+  // check mode checks only without downloading or installing.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.400"));
+  const checked = await updater.update("check", install);
+  expect(checked).toMatchObject({ status: "available", availableVersion: "0.1.400" });
+  expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled();
+  expect(install).not.toHaveBeenCalled();
+
+  // stage mode refreshes and downloads without restarting.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.401"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+  const staged = await updater.update("stage", install);
+  expect(staged).toMatchObject({ status: "downloaded", availableVersion: "0.1.401" });
+  expect(install).not.toHaveBeenCalled();
+
+  // install mode from downloaded restarts with refresh check.
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.401"));
+  await updater.update("install", install);
+  expect(install).toHaveBeenCalledOnce();
+
+  // install mode from idle checks, downloads, and restarts in a single call.
+  const fresh = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const freshInstall = vi.fn(async () => undefined);
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.402"));
+  mocks.updater.downloadUpdate.mockResolvedValueOnce([]);
+  await fresh.update("install", freshInstall);
+  expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(4);
+  expect(freshInstall).toHaveBeenCalledOnce();
+  expect(fresh.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.402" });
+
+  // install mode when up-to-date resolves cleanly without downloading or throwing.
+  const currentApp = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  const currentInstall = vi.fn(async () => undefined);
+  mocks.updater.checkForUpdates.mockResolvedValueOnce(current);
+  const upToDate = await currentApp.update("install", currentInstall);
+  expect(upToDate).toMatchObject({ status: "up-to-date" });
+  expect(currentInstall).not.toHaveBeenCalled();
+});
+
+it("reports outside-applications vs unsupported unavailableReason accurately", () => {
+  vi.spyOn(mocks.app, "isInApplicationsFolder").mockReturnValueOnce(false);
+  const outsideApps = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  expect(outsideApps.state()).toMatchObject({
+    status: "unavailable",
+    unavailableReason: "outside-applications",
+  });
+
+  const noPolicy = new DesktopUpdater({ updates: undefined, log: vi.fn() });
+  expect(noPolicy.state()).toMatchObject({
+    status: "unavailable",
+    unavailableReason: "unsupported",
+  });
+});

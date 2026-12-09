@@ -3,6 +3,7 @@ import { HostSignInOutcomeError } from "./host-sign-in-outcome.js";
 import { DeploymentIdSchema } from "@opensteer/core";
 import type { HostBootstrapMethod } from "@opensteer/deployment-authority";
 import { AccountRequestError } from "../connections/account-deployment-directory.js";
+import { HostVersionMismatchError } from "../connections/deployment-catalog.js";
 import type {
   DeploymentCatalogStore,
   AccountDeploymentConnectionSource,
@@ -101,6 +102,7 @@ export interface HostSessionObservation {
   readonly attachmentKey: string;
   readonly deploymentId: string;
   readonly detail?: string;
+  readonly reason?: "client-too-old";
   readonly outcome: HostSessionOutcome;
 }
 
@@ -500,7 +502,12 @@ export class HostSession implements HostSessionRecovery {
           if (error.outcome.status === "sign-in-required" || error.outcome.status === "suppressed")
             return observation(resolved, "needs-sign-in", error.message);
           if (error.outcome.status === "update-required")
-            return observation(resolved, "blocked", error.message);
+            return observation(
+              resolved,
+              "blocked",
+              error.message,
+              updateRequiredReason(error.outcome.error),
+            );
         }
         throw error;
       }
@@ -554,6 +561,7 @@ export class HostSession implements HostSessionRecovery {
         resolved,
         "blocked",
         presentActionFailure(error, "This connection was refused."),
+        error instanceof HostSessionExchangeError ? error.reason : undefined,
       );
     }
     throw new HostSessionError(
@@ -619,11 +627,13 @@ function observation(
   attachment: { readonly deploymentId: string; readonly key: string },
   outcome: HostSessionOutcome,
   detail?: string,
+  reason?: "client-too-old",
 ): HostSessionObservation {
   return {
     attachmentKey: attachment.key,
     deploymentId: attachment.deploymentId,
     ...(detail ? { detail } : {}),
+    ...(reason ? { reason } : {}),
     outcome,
   };
 }
@@ -649,7 +659,14 @@ function observationFromRecovery(
   outcome: HostSessionRecoveryOutcome,
 ): HostSessionObservation {
   if (outcome instanceof HostSignInOutcomeError)
-    return observation(resolved, "blocked", outcome.message);
+    return observation(
+      resolved,
+      "blocked",
+      outcome.message,
+      outcome.outcome.status === "update-required"
+        ? updateRequiredReason(outcome.outcome.error)
+        : undefined,
+    );
   if (outcome === "recovered") return observation(resolved, "ready");
   if (outcome === "blocked") {
     return observation(resolved, "blocked", "This connection was refused.");
@@ -711,6 +728,12 @@ function recoveryFailure(error: unknown): HostSessionRecoveryOutcome {
     if (error.status === 403 || error.status === 404) return "blocked";
   }
   return "unavailable";
+}
+
+function updateRequiredReason(error: unknown): "client-too-old" | undefined {
+  return error instanceof HostVersionMismatchError && error.code === "client-too-old"
+    ? "client-too-old"
+    : undefined;
 }
 
 function boundedRecoveryCooldown(value: number): number {

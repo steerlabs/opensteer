@@ -163,6 +163,9 @@ describe("update menu", () => {
     expect(shown({ status: "downloading" })).toEqual(["Downloading Update… (disabled)"]);
     expect(shown({ status: "error", failed: "download" })).toEqual(["Download Update…"]);
     expect(shown({ status: "downloaded" })).toEqual(["Restart to Update"]);
+    expect(shown({ status: "downloaded", reservedBy: "remote" })).toEqual([
+      "Restart to Update (disabled)",
+    ]);
     expect(shown({ status: "unavailable" })).toEqual(["Check for Updates…"]);
     for (const item of items) (item.click as (() => void) | undefined)?.();
     expect(updates.check).toHaveBeenCalledOnce();
