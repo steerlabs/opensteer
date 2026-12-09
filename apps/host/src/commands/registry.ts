@@ -28,6 +28,7 @@ import { handleTriggerCommand } from "../triggers/trigger-routes.js";
 import type { TriggerService } from "../triggers/trigger-service.js";
 import type { Actor, CommandProposal, PersonActor } from "./actor.js";
 import type { CommandAuthority } from "./dispatch.js";
+import { presenceFor, type PresenceCheck } from "./presence.js";
 
 /**
  * A handler written for the person: it reaches the store with the session's user as authority, so
@@ -93,6 +94,8 @@ export interface CommandFamilies {
   readonly plugins?: PluginOwnerApi | undefined;
   readonly pluginOAuth?: PluginOAuthService | undefined;
   readonly secretDigestKey: Buffer;
+  /** The one presence check, for a handler that asks only when its change widens. */
+  readonly presence?: PresenceCheck;
 }
 
 /** One entry per command type: the family handler the person's `commands.dispatch` used. */
@@ -141,7 +144,13 @@ function familyHandler(
     return async (_actor, command, context) => {
       if (!families.plugins)
         throw new OpensteerError({ code: "not_found", message: "Plugins are unavailable." });
-      return families.plugins.command(command as PluginCommand, context);
+      return families.plugins.command(
+        command as PluginCommand,
+        context,
+        context.session
+          ? presenceFor(families.presence, context.session, command, context)
+          : undefined,
+      );
     };
   if (isBrowserSourceCommand(probe))
     return (_actor, command, context) =>

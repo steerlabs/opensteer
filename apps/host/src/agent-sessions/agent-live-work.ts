@@ -51,17 +51,14 @@ const sessionBinding = "session:";
 
 /**
  * The browser a raw connection reaches, as both its ticket and the operation that issued it name
- * it: a browser profile, or a Chrome the person shares. Null for any other target.
+ * it: the granted browser profile.
  */
 export function browserGrantKey(
   grant:
-    | { readonly kind: "browser-profile"; readonly profileId: string }
-    | { readonly kind: "chrome-tabs"; readonly sourceId: string }
-    | { readonly kind: string },
+    { readonly kind: "browser-profile"; readonly profileId: string } | { readonly kind: string },
 ): string | null {
   if (grant.kind === "browser-profile" && "profileId" in grant)
     return `browser-profile:${grant.profileId}`;
-  if (grant.kind === "chrome-tabs" && "sourceId" in grant) return `chrome-tabs:${grant.sourceId}`;
   return null;
 }
 

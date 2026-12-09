@@ -16,7 +16,6 @@ import {
  */
 const scriptPath = [
   "../browser/browser-service.ts",
-  "../browser/chrome-shared-tabs.ts",
   "../browser/standard-cdp-tickets.ts",
   "../browser-use/browser-guest-library.ts",
   "../browser-use/browser-guest-source.ts",

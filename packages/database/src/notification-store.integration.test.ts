@@ -36,7 +36,6 @@ import {
 } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { describe, expect, it as baseIt } from "vitest";
-import { AccountDirectoryStore } from "./account-directory-store.js";
 import { createDatabase } from "./connection.js";
 import {
   NotificationStore,
@@ -65,7 +64,6 @@ const modelSelection = ModelSelectionSchema.parse({
   },
   providerId: "openai",
 });
-const directoryProviderId = "oidc:opensteer-account";
 integration("notification decision boundary", () => {
   async function createTestFixture() {
     const clone = await cloneTestDatabase("host");
@@ -97,34 +95,35 @@ integration("notification decision boundary", () => {
       change: Extract<NotificationTransition, { type: "replyPublished" }>,
     ) => transitions.push(change);
     const store = new OpensteerStore(database);
-    const directory = new AccountDirectoryStore(database);
     let now = new Date();
     const notifications = new NotificationStore(database, {
       now: () => now,
     });
     const notificationState = new NotificationStateStore(database);
-    async function linkAccount(userId: UserId): Promise<string> {
-      const accountId = `acct_${randomUUID()}`;
-      const createdAt = new Date();
+    /** Links the Home to an Account, once: only its owner is reached through it. */
+    async function linkAccount(_userId: UserId): Promise<string> {
+      const linkedAt = new Date();
       await database
-        .insertInto("authAccounts")
+        .insertInto("personalRemoteAccountLink")
         .values({
-          accessToken: null,
-          accessTokenExpiresAt: null,
-          accountId,
-          createdAt,
-          id: createId("authAccount"),
-          idToken: null,
-          password: null,
-          providerId: directoryProviderId,
-          refreshToken: null,
-          refreshTokenExpiresAt: null,
-          scope: null,
-          updatedAt: createdAt,
-          userId,
+          challengeId: `phc_${randomUUID()}`,
+          grantId: `phg_${randomUUID()}`,
+          hostCredential: `osc_${"c".repeat(43)}`,
+          issuer: "https://accounts.opensteer.invalid",
+          linkGeneration: "g".repeat(43),
+          linkedAt,
+          singletonKey: "opensteer-account",
+          state: "active",
+          subject: `acct_${randomUUID()}`,
+          updatedAt: linkedAt,
         })
+        .onConflict((conflict) => conflict.column("singletonKey").doNothing())
         .execute();
-      return accountId;
+      const link = await database
+        .selectFrom("personalRemoteAccountLink")
+        .select("subject")
+        .executeTakeFirstOrThrow();
+      return link.subject;
     }
 
     async function createFixture(suffix: string, voice = false, worker = false): Promise<Fixture> {
@@ -713,6 +712,9 @@ integration("notification decision boundary", () => {
           subject,
           updatedAt: linkedAt,
         })
+        .onConflict((conflict) =>
+          conflict.column("singletonKey").doUpdateSet({ state: "active", subject }),
+        )
         .execute();
     }
     const observed = new Map<string, DecidedNotification>();
@@ -761,14 +763,9 @@ integration("notification decision boundary", () => {
     observed.clear();
     publications.clear();
     await personalFixtureOwner(database, databaseUrl);
-    await directory.configureProvider({
-      issuer: "https://accounts.opensteer.invalid",
-      providerId: directoryProviderId,
-    });
     return Object.freeze({
       database,
       store,
-      directory,
       notifications,
       notificationState,
       linkAccount,
@@ -2162,6 +2159,7 @@ integration("notification decision boundary", () => {
         storeFixture;
       const fixture = await createFixture("no-account", true);
       await database.deleteFrom("authAccounts").where("userId", "=", fixture.ownerId).execute();
+      await database.deleteFrom("personalRemoteAccountLink").execute();
       await appendRunFailed(fixture);
       expect((await decideCommitted(fixture)).decided).toHaveLength(1);
       await expect(notifications.accountSubjects(fixture.ownerId)).resolves.toEqual([]);

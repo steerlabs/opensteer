@@ -45,7 +45,7 @@ import {
   TranscriptPlaceSchema,
 } from "./transcript.js";
 
-export const scopedPersonalApiVersion = 67;
+export const scopedPersonalApiVersion = 69;
 export const personalClientFrameMaxBytes = 32 * 1024;
 export const personalChangesFrameMaxBytes = 512 * 1024;
 export const personalLiveFrameMaxBytes = 16 * 1024;
@@ -349,6 +349,50 @@ const counts = z.object({
   needsYouCount: z.int().nonnegative(),
   unreadTaskCount: z.int().nonnegative(),
 });
+/**
+ * Why this Opensteer is or is not starting work on its main computer, and its backups and move.
+ * Absent on an Opensteer that is not on an Opensteer account (a Home on its own server).
+ * `waiting-to-confirm`: it could not reach the account for too long and starts nothing until it
+ * does; `moving`: it is moving to another computer; `moved`: it now runs on another computer.
+ * `change.step` is `stopping` once the person stopped the move and until the Account confirms.
+ */
+export const MainComputerStatusSchema = z.object({
+  state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
+  /**
+   * Waiting because the account refused this computer's date and time: the person should check
+   * them. Only with `waiting-to-confirm`; absent otherwise and from older Homes.
+   */
+  clockWrong: z.boolean().optional(),
+  /**
+   * Waiting because this Opensteer was started again on a copy of this computer, which now runs
+   * it; it continues here only once started here again. Only with `waiting-to-confirm`.
+   */
+  startedElsewhere: z.boolean().optional(),
+  lastBackupAt: z.iso.datetime().nullable(),
+  backingUp: z.boolean(),
+  change: z
+    .discriminatedUnion("step", [
+      z.object({ step: z.literal("preparing") }),
+      z.object({ step: z.literal("backing-up"), fraction: z.number().min(0).max(1) }),
+      z.object({ step: z.literal("waiting-for-other-computer") }),
+      /** Stopped by the person; it stays here once the Account confirms. */
+      z.object({ step: z.literal("stopping") }),
+    ])
+    .nullable(),
+  /**
+   * Where Opensteer is moving, or moved, to: a Mac by its name, or a Cloud Computer. Null when it
+   * isn't moving or the Home no longer knows; absent from older Homes.
+   */
+  target: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("mac"), name: z.string().min(1).max(120) }),
+      z.object({ kind: z.literal("cloud-computer") }),
+    ])
+    .nullable()
+    .optional(),
+});
+export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
+
 export const personalShellSettledTasks = 25;
 export const PersonalShellSnapshotSchema = z.object({
   deploymentId: DeploymentIdSchema,
@@ -378,6 +422,8 @@ export const PersonalShellSnapshotSchema = z.object({
   nextBefore: z.string().max(4096).nullable(),
   /** Bounded counts: each window counts at most 10,000 (draw more as "10,000+"). */
   taskCounts: z.object({ active: z.int().nonnegative(), open: z.int().nonnegative() }),
+  /** Absent on a Home without an Opensteer account, and from older Homes. */
+  mainComputer: MainComputerStatusSchema.optional(),
 });
 
 export const PersonalNetworkShellSnapshotSchema = PersonalShellSnapshotSchema.extend({

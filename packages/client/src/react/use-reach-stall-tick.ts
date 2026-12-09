@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { reachStallsAt, type ExternalAgentsReach } from "../host/connected-agents.js";
 
 /**
- * Draws again the moment a reconnecting Remote access has been unreachable for `reachStallMs`,
+ * Draws again the moment a reconnecting Remote access has been unreachable for `remoteAccessStallMs`,
  * so Try again appears then rather than at whatever draws next. One timer for that moment,
  * never a poll; the caller reads `externalAgentsReach` again when it draws.
  */

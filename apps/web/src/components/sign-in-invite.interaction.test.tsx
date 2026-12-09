@@ -108,7 +108,7 @@ it("invites an Opensteer with no account to sign in, once, and signs in only whe
   await mount();
   expect(container.textContent).toContain("Use Opensteer from anywhere");
   expect(container.textContent).toContain(
-    "Sign in with your Opensteer account to add Studio Mac to it and turn on Remote access, so your phone and connected agents can reach it. You can turn Remote access off in Settings.",
+    "Sign in with your Opensteer account so your phone and connected agents can reach Studio Mac from anywhere.",
   );
   // Showing it calls nothing.
   expect(bridge.signIn).not.toHaveBeenCalled();
@@ -148,7 +148,7 @@ it("asks nothing from a Mac that doesn't run this Opensteer", async () => {
   expect(container.textContent).toBe("");
 });
 
-it("is not shown on an Opensteer that already reaches its devices over a private network", async () => {
+it("invites an Opensteer an earlier app set up at a private address too: signing in is the one way", async () => {
   home({ available: true, status: "signed-out" });
   shell.hostClient.rpc["personal.remoteAccess.get"].mockResolvedValue({
     data: {
@@ -167,5 +167,5 @@ it("is not shown on an Opensteer that already reaches its devices over a private
     ok: true,
   });
   await mount();
-  expect(container.textContent).toBe("");
+  expect(container.textContent).toContain("Use Opensteer from anywhere");
 });

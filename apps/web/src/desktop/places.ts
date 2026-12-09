@@ -16,8 +16,7 @@ import { deploymentConnectionStatusInfo } from "./desktop-deployment-selection.j
  * opens when no place is open — said the same way in both.
  *
  * A row is named by what a person calls the place and described relative to
- * them: this Mac, a computer of theirs, one shared with them,
- * a server's address. Nothing here is a category of software.
+ * them: this Mac, a computer of theirs, a server's address. Nothing here is a category of software.
  */
 export interface PlaceRow {
   readonly current: boolean;
@@ -28,8 +27,6 @@ export interface PlaceRow {
   readonly name: string;
   /** Whether choosing the row opens the place; a row that cannot explains why. */
   readonly opens: boolean;
-  /** A listing this person may drop from their list: one shared with them. */
-  readonly removable: boolean;
   readonly status: DeploymentStatusInfo;
   /** Too old for this app, and listed here with a route to reach it for an update. */
   readonly updatable: boolean;
@@ -100,11 +97,6 @@ function placeRow(
     id: deployment.id,
     name: deployment.name,
     opens: current || deployment.availableActions.includes("select"),
-    removable:
-      deployment.source === "account" &&
-      deployment.accountAccess === "member" &&
-      !deployment.onThisComputer &&
-      !current,
     status,
     updatable: status.label === hostNeedsUpdateLabel,
   };
@@ -143,11 +135,10 @@ function homeKindOf(
 
 /**
  * Under the Home's own name, what kind of Home it is, in the one table of words every client
- * reads. A Home shared with this person says so instead.
+ * reads.
  */
 function placeDetail(deployment: DeploymentAccessDeployment, kind: RowHomeKind): string {
   if (deployment.onThisComputer) return homeKindWords("this-mac").label;
-  if (deployment.accountAccess === "member") return "Shared with you";
   return homeKindWords(kind === "unknown" ? "unknown" : kind).label;
 }
 
@@ -161,16 +152,11 @@ function unavailableRow(entry: DeploymentAccessUnavailable, context: PlaceRowCon
   const cloud = context.cloud?.has(entry.deploymentId) === true;
   return {
     current: false,
-    detail: cloud
-      ? homeKindWords("cloud").label
-      : entry.accountAccess === "member"
-        ? "Shared with you"
-        : "In your account",
+    detail: cloud ? homeKindWords("cloud").label : "In your account",
     icon: cloud ? "cloud" : "server",
     id: entry.deploymentId,
     name: entry.name,
     opens: false,
-    removable: entry.accountAccess === "member",
     status: placeStatus.unavailable(entry.reason, entry.name),
     updatable: false,
   };

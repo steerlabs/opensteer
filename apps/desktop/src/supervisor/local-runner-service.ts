@@ -6,7 +6,7 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { assertRegularFile } from "@opensteer/shared/privateFiles";
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
-import { lstat, mkdir, readdir, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { desktopDeploymentPaths } from "../app/application-paths.js";
@@ -19,7 +19,9 @@ import {
   harnessExecutableEnvironmentVariable,
   shipsHarnessRuntimeBytes,
   type DeploymentId,
+  type RunnerId,
   type ShippedHarnessKind,
+  type PresenceProof,
 } from "@opensteer/core";
 import {
   DesktopStartLocalRunnerInputSchema,
@@ -44,6 +46,7 @@ import { FileRunnerIdentityStore } from "@opensteer/runner-client";
 import {
   createDeviceLeaveSignature,
   createDeviceSessionBindingSignature,
+  createPresenceSignature,
 } from "@opensteer/runner-auth";
 import {
   RunnerLeaveResponseSchema,
@@ -59,7 +62,13 @@ import {
   type AccountDeploymentConnectionSource,
 } from "@opensteer/client/connections";
 import { readPrivateFileText } from "@opensteer/shared/atomicPrivateFile";
-import { createHash, createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
@@ -129,11 +138,11 @@ const maxLogTailDetailChars = 240;
  */
 const maxRestartAttempts = 5;
 
-const notEnrolledDetail = "This Mac is not in this Deployment.";
+const notEnrolledDetail = "This Mac isn’t one of this Opensteer’s devices.";
 const neverEnrolledDetail = "This Mac isn’t connected to this Opensteer yet.";
-const revokedDetail = "This Mac was removed from this Deployment.";
+const revokedDetail = "This Mac was removed from this Opensteer’s devices.";
 const stoppedDetail = "This device connection is stopped on this Mac.";
-const removedBeforeConnectedMessage = "This Mac left the Deployment before its Runner connected.";
+const removedBeforeConnectedMessage = "This Mac was removed before it finished connecting.";
 const stillRunningMessage =
   "The Runner on this Mac is still running, so nothing was deleted. Try again in a moment.";
 
@@ -156,6 +165,11 @@ const WorkerMessageSchema = z.discriminatedUnion("type", [
    * this app, so the slot is forgotten rather than retried.
    */
   z.strictObject({ type: z.literal("runner.worker.revoked") }),
+  /**
+   * The Host keeps this device but refuses it until its owner signs in on it again (Opensteer was
+   * restored from a backup). The Runner keeps trying; this app binds a session with its key.
+   */
+  z.strictObject({ type: z.literal("runner.worker.sign-in-required") }),
   z.strictObject({
     type: z.literal("runner.worker.stopped"),
     proof: RunnerShutdownProofSchema.optional(),
@@ -193,11 +207,19 @@ export interface LocalRunnerServiceDependencies {
   readonly now?: () => number;
   /** The Deployment's typed Host API, authenticated by that Deployment's own session partition. */
   readonly hostApi?: (deploymentId: DeploymentId, origin: string) => HostApiClient;
+  /**
+   * This Mac's own Opensteer, when it is the main computer: its Runner's key and the Home's
+   * origin, so the app here proves presence as a device Mac does. Null for any other Deployment.
+   */
+  readonly mainComputer?: (
+    deploymentId: DeploymentId,
+  ) => Promise<{ runnerId: RunnerId; privateKey: KeyObject; origin: string } | null>;
   /** Fences authentication and client traffic synchronously, before disk or teardown awaits. */
   readonly fenceDeployment?: (deploymentId: DeploymentId) => void;
   readonly clearDeploymentSession?: (deploymentId: DeploymentId) => Promise<void>;
   readonly allowDeployment?: (deploymentId: DeploymentId) => Promise<void>;
   readonly profileErasure?: DesktopBrowserProfileErasure;
+  readonly erasePasswords?: () => Promise<void>;
   /**
    * Starts this computer's browser for one enrolled Deployment. It
    * is optional because a headless desktop build runs agents without a
@@ -327,6 +349,7 @@ export class LocalRunnerService {
     { generation: number; attempt: Promise<DesktopDeviceSessionBinding> }
   >();
   readonly #hostApiFor: LocalRunnerServiceDependencies["hostApi"];
+  readonly #mainComputer: LocalRunnerServiceDependencies["mainComputer"];
   readonly #fenceDeployment: NonNullable<LocalRunnerServiceDependencies["fenceDeployment"]>;
   readonly #clearDeploymentSession: NonNullable<
     LocalRunnerServiceDependencies["clearDeploymentSession"]
@@ -349,9 +372,12 @@ export class LocalRunnerService {
    * reopened forever.
    */
   readonly #awaitingSession = new Set<DeploymentId>();
+  /** Signing in again after a restore: the Host refusing the old session is expected meanwhile. */
+  readonly #signingInAgain = new Map<DeploymentId, Promise<void>>();
   /** One session-loss transition per Deployment at a time; overlapping reports join it. */
   readonly #sessionLosses = new Map<DeploymentId, Promise<void>>();
   readonly #profileErasure: DesktopBrowserProfileErasure;
+  readonly #erasePasswords: (() => Promise<void>) | undefined;
   readonly #config: DesktopConfiguration;
   readonly #browser: LocalRunnerServiceDependencies["browser"];
   readonly #computerUse: LocalRunnerServiceDependencies["computerUse"];
@@ -390,12 +416,14 @@ export class LocalRunnerService {
     this.#leaveFetch = dependencies.leaveFetch ?? fetch;
     this.#now = dependencies.now ?? (() => Date.now());
     this.#hostApiFor = dependencies.hostApi;
+    this.#mainComputer = dependencies.mainComputer;
     this.#fenceDeployment = dependencies.fenceDeployment ?? (() => undefined);
     this.#clearDeploymentSession = dependencies.clearDeploymentSession ?? (async () => undefined);
     this.#allowDeployment = dependencies.allowDeployment ?? (async () => undefined);
     this.#browser = dependencies.browser;
     this.#profileErasure =
       dependencies.profileErasure ?? new DesktopBrowserProfileErasure(config.dataDirectory);
+    this.#erasePasswords = dependencies.erasePasswords;
     this.#computerUse = dependencies.computerUse;
     this.#computerName = dependencies.computerName ?? computerName;
     this.#fork = dependencies.fork;
@@ -575,8 +603,8 @@ export class LocalRunnerService {
         (current.state !== "active" || current.confirmingSession || current.needsSignIn)
       )
         throw new Error("Resume this Mac's sign-in before setting it up.");
-      if (current?.hostAuthority && !isSameHost(current.hostAuthority, target.authority))
-        throw new Error("This Deployment's Host identity changed.");
+      if (!hostFollows(current, target))
+        throw new Error("This Opensteer changed. Add this Mac again.");
       const identity = await new FileRunnerIdentityStore({
         dataDirectory: this.#deploymentDataDirectory(parsed.deploymentId),
       }).loadOrCreate();
@@ -705,7 +733,7 @@ export class LocalRunnerService {
     await this.#finishLegacyLeaves(parsed.deploymentId);
     const membership = (await readMemberships(this.#preferencePath)).runners[parsed.deploymentId];
     if (this.#fenced.has(parsed.deploymentId) || (membership && membership.state !== "active"))
-      throw new Error("This Mac was removed. Choose Connect again before joining this Deployment.");
+      throw new Error("This Mac was removed. Add it again to use it with this Opensteer.");
     this.#cancelRestart(parsed.deploymentId);
     const slot = this.#slot(parsed.deploymentId);
     const intentGeneration = this.#enableIntent(slot);
@@ -721,8 +749,8 @@ export class LocalRunnerService {
           createHash("sha256").update(parsed.enrollmentToken).digest("hex")
       )
         throw new Error("This enrollment does not belong to the prepared setup attempt.");
-      if (membership?.hostAuthority && !isSameHost(membership.hostAuthority, target.authority))
-        throw new Error("This Deployment's Host identity changed. Connect this Mac again.");
+      if (!hostFollows(membership, target))
+        throw new Error("This Opensteer changed. Add this Mac again.");
       slot.waiting = false;
       this.#assertCurrentIntent(slot, intentGeneration);
       // Membership is durable before the worker exists. A crash between the
@@ -994,6 +1022,84 @@ export class LocalRunnerService {
   }
 
   /**
+   * Signs presence proofs for this Mac's own session in that Opensteer, binding it first when the
+   * Home has not; null when this Mac cannot: it is not an active device there, or the session
+   * asked about is not the one this Mac holds. Only main holds the key; it signs only after the
+   * caller's Touch ID succeeded.
+   */
+  async presenceSigner(
+    deploymentIdInput: string,
+    sessionId: string,
+  ): Promise<
+    ((input: { readonly command: string; readonly inputDigest: string }) => PresenceProof) | null
+  > {
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    const membership = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+    let identity: { readonly privateKey: KeyObject };
+    if (this.#fenced.has(deploymentId) || membership?.state !== "active" || !membership.runnerId) {
+      // The main Mac's own Opensteer: the window's session is bound to the main computer.
+      const main = await this.#mainComputer?.(deploymentId);
+      if (!main || !(await this.#bindMainComputerSession(deploymentId, sessionId, main)))
+        return null;
+      identity = main;
+    } else {
+      await this.bindDeviceSession(deploymentId);
+      const bound = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+      if (bound?.state !== "active" || bound.boundSession?.id !== sessionId) return null;
+      identity = await this.#signingIdentity(deploymentId, membership.runnerId);
+    }
+    return ({ command, inputDigest }) => {
+      const issuedAt = new Date().toISOString();
+      return {
+        issuedAt,
+        signature: createPresenceSignature(identity.privateKey, {
+          deploymentId,
+          sessionId,
+          command,
+          inputDigest,
+          issuedAt,
+        }),
+      };
+    };
+  }
+
+  /**
+   * Binds the window's session to the main computer, with its Runner's key, when the Home has not:
+   * false when the window holds another session or it already belongs to another device.
+   */
+  async #bindMainComputerSession(
+    deploymentId: DeploymentId,
+    sessionId: string,
+    main: { readonly runnerId: RunnerId; readonly privateKey: KeyObject; readonly origin: string },
+  ): Promise<boolean> {
+    const host = this.#hostApi(deploymentId, main.origin);
+    const session = hostApiData(await host["sessions.list"]({})).sessions.find(
+      (candidate) => candidate.current,
+    );
+    if (!session || session.id !== sessionId) return false;
+    if (session.deviceId === main.runnerId) return true;
+    if (session.deviceId) return false;
+    const issuedAt = new Date().toISOString();
+    const result = hostApiData(
+      await host["commands.dispatch"]({
+        type: "machine.session.bind",
+        machineId: main.runnerId,
+        idempotencyKey: randomUUID(),
+        proof: {
+          issuedAt,
+          signature: createDeviceSessionBindingSignature(main.privateKey, {
+            deploymentId,
+            runnerId: main.runnerId,
+            sessionId,
+            issuedAt,
+          }),
+        },
+      }),
+    );
+    return result.type === "machine.session.bind";
+  }
+
+  /**
    * Reads this Mac's current session; with `submit`, signs and binds it when
    * the Host has not. Either way a binding the Host holds is recorded, and a
    * result that outlived this membership is an error, never a success.
@@ -1006,12 +1112,12 @@ export class LocalRunnerService {
     const slot = this.#slot(deploymentId);
     const generation = slot.intentGeneration;
     if (this.#fenced.has(deploymentId) || membership?.state !== "active" || !membership.runnerId)
-      throw new Error("This Mac is not an active device in this Deployment.");
+      throw new Error("This Mac isn’t one of this Opensteer’s devices right now.");
     const runnerId = membership.runnerId;
     await this.assertSessionAllowed(deploymentId);
     const target = await this.#targets.resolve(deploymentId);
-    if (membership.hostAuthority && !isSameHost(membership.hostAuthority, target.authority))
-      throw new Error("This Deployment's Host identity changed. Connect this Mac again.");
+    if (!hostFollows(membership, target))
+      throw new Error("This Opensteer changed. Add this Mac again.");
     const host = this.#hostApi(deploymentId, target.hostUrl);
     const session = hostApiData(await host["sessions.list"]({})).sessions.find(
       (candidate) => candidate.current,
@@ -1190,7 +1296,7 @@ export class LocalRunnerService {
     if (row?.state === "removed")
       slot.detail = row.legacyLeaves.length
         ? "Signed out here. This older Host still needs removal confirmed after you sign in again."
-        : "This Mac has left this Deployment.";
+        : "This Mac is no longer one of this Opensteer’s devices.";
   }
 
   async #prepareLeave(deploymentId: DeploymentId): Promise<void> {
@@ -1203,8 +1309,8 @@ export class LocalRunnerService {
       } catch {
         /* The saved authority still owns offline leave. */
       }
-      if (stored?.hostAuthority && target && !isSameHost(stored.hostAuthority, target.authority))
-        throw new Error("This Deployment's Host identity changed.");
+      if (target && !hostFollows(stored, target))
+        throw new Error("This Opensteer changed. Add this Mac again.");
       const current = target
         ? {
             ...(stored ?? membershipIntent(await this.#computerName())),
@@ -1323,6 +1429,8 @@ export class LocalRunnerService {
   }
 
   async #sessionLostNow(deploymentId: DeploymentId): Promise<void> {
+    // The Host already said it keeps this device and wants a new sign-in, which is under way.
+    if (this.#signingInAgain.has(deploymentId)) return;
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     if (row?.state !== "active" || !row.runnerId || row.confirmingSession) return;
     // Already fenced and waiting for sign-in: there is nothing to confirm.
@@ -1381,10 +1489,71 @@ export class LocalRunnerService {
     this.#emit();
   }
 
+  /**
+   * The Host keeps this device but wants its owner signed in on it again (Opensteer was restored
+   * from a backup, which can't know what was removed after it). That answer is the Host's own word
+   * that this device was not removed, so a confirmation under way is settled by it. With the
+   * account still signed in here, a new session at that Opensteer is bound with this device's key
+   * and the Runner carries on; the person sees nothing. Without one, this Mac asks them to sign in
+   * again. A device whose removal reached this Mac has no membership or key left to do this with.
+   */
+  #signInAgain(deploymentId: DeploymentId): Promise<void> {
+    const pending = this.#signingInAgain.get(deploymentId);
+    if (pending) return pending;
+    const attempt = this.#signInAgainNow(deploymentId)
+      .catch((error: unknown) =>
+        this.#log("desktop.device.sign-in-again-failed", {
+          deploymentId,
+          message: safeDetail(error),
+        }),
+      )
+      .finally(() => {
+        if (this.#signingInAgain.get(deploymentId) === attempt)
+          this.#signingInAgain.delete(deploymentId);
+      });
+    this.#signingInAgain.set(deploymentId, attempt);
+    return attempt;
+  }
+
+  async #signInAgainNow(deploymentId: DeploymentId): Promise<void> {
+    const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+    if (row?.state !== "active" || !row.runnerId || this.#fenced.has(deploymentId)) return;
+    // Already waiting for the person: their sign-in (`setUpDevice`) clears it, and the next
+    // refusal binds the session it made.
+    if (row.needsSignIn && !row.confirmingSession) return;
+    if (row.confirmingSession) {
+      // Confirmed by the Host itself; whether a session can be had is found out below.
+      await this.#mutatePreference((preference) => {
+        const current = preference.runners[deploymentId];
+        if (current?.state !== "active" || current.generation !== row.generation) return preference;
+        return {
+          ...preference,
+          runners: {
+            ...preference.runners,
+            [deploymentId]: { ...current, confirmingSession: false, needsSignIn: false },
+          },
+        };
+      });
+    }
+    await this.#clearSession(deploymentId);
+    await this.#allowDeployment(deploymentId);
+    try {
+      await this.bindDeviceSession(deploymentId);
+    } catch {
+      await this.#requireSignIn(deploymentId, row.generation);
+      return;
+    }
+    const slot = this.#slot(deploymentId);
+    if (slot.child) this.#postWake(slot.child);
+    // A Runner started only to confirm comes back with everything once the session is bound.
+    void this.reconcile();
+    this.#emit();
+  }
+
   async retryDeviceConnection(input: { deploymentId: string }): Promise<void> {
     const id = DeploymentIdSchema.parse(input.deploymentId);
     const row = (await readMemberships(this.#preferencePath)).runners[id];
-    if (row?.state !== "active") throw new Error("This Mac is not connected to this Deployment.");
+    if (row?.state !== "active") throw new Error("This Mac isn’t connected to this Opensteer.");
     const slot = this.#slot(id);
     if (!row.confirmingSession && slot.child && slot.state !== "failed") {
       this.#postWake(slot.child);
@@ -1423,7 +1592,7 @@ export class LocalRunnerService {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     if (this.#fenced.has(deploymentId) || (row && row.state !== "active"))
-      throw new Error("This Mac was removed. Choose Connect again to reconnect.");
+      throw new Error("This Mac was removed. Add it again to use it with this Opensteer.");
     assertDeviceSessionAllowed(
       row
         ? {
@@ -1649,7 +1818,7 @@ export class LocalRunnerService {
           if (error instanceof LocalRunnerDeploymentUnavailableError) {
             this.#cancelRestart(deploymentId);
             slot.waiting = true;
-            slot.detail = "Waiting for this Deployment's verified route.";
+            slot.detail = "Waiting for this Opensteer to be reachable.";
             slot.state = "disabled";
           } else {
             slot.detail = safeDetail(error);
@@ -1659,11 +1828,11 @@ export class LocalRunnerService {
           return;
         }
         slot.waiting = false;
-        if (runner.hostAuthority && !isSameHost(runner.hostAuthority, target.authority)) {
+        if (!hostFollows(runner, target)) {
           this.#disableIntent(slot);
           await this.#stop(slot);
           slot.state = "failed";
-          slot.detail = "This Deployment's Host identity changed. Connect this Mac again.";
+          slot.detail = "This Opensteer changed. Add this Mac again.";
           this.#emit();
           return;
         }
@@ -1771,7 +1940,7 @@ export class LocalRunnerService {
     this.#assertCurrentIntent(slot, intentGeneration);
     if (!(await this.#targets.isCurrent(target))) {
       slot.state = "failed";
-      slot.detail = "The deployment route changed before this computer could connect.";
+      slot.detail = "Opensteer’s address changed before this computer could connect.";
       throw new Error(slot.detail);
     }
     this.#assertCurrentIntent(slot, intentGeneration);
@@ -2146,6 +2315,11 @@ export class LocalRunnerService {
                   await this.markRemoved(target.deploymentId);
                   break;
                 }
+                case "runner.worker.sign-in-required":
+                  if (slot.child !== child || !this.#intentIsCurrent(slot, intentGeneration))
+                    return;
+                  void this.#signInAgain(target.deploymentId);
+                  break;
                 case "runner.worker.failed":
                   fail(new Error(parsed.data.message));
                   break;
@@ -2369,12 +2543,109 @@ export class LocalRunnerService {
     await slot.browserShutdown;
     await slot.computerUseShutdown;
     await this.#profileErasure.erase(deploymentId, slot.browserHeld ? "held" : "stopped");
+    await this.#erasePasswords?.();
     await rm(this.#deploymentDataDirectory(deploymentId), { force: true, recursive: true });
     await syncDirectory(path.dirname(this.#deploymentDataDirectory(deploymentId)));
     this.#resetIdentity(slot);
     slot.detail = detail;
     slot.state = "disabled";
     this.#emit();
+  }
+
+  /**
+   * Opensteer moved away from this Mac (a Change, or a Restore elsewhere while it was off). Its
+   * own Runner is already an ordinary device of that Opensteer in the moved database: same id,
+   * key, switches and allowed list. This Mac carries on as that device, from the identity in the
+   * copy set aside (`identityDirectory`), copied, never moved or deleted. A Mac that already is a
+   * device of it, is leaving it, or holds another identity for it is left as it is.
+   */
+  async continueAsDevice(input: {
+    readonly deploymentId: string;
+    readonly identityDirectory: string;
+    readonly runnerName: string;
+  }): Promise<void> {
+    const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
+    const source = await this.#inspectIdentity(input.identityDirectory);
+    if (!source?.enrolled) return;
+    const directory = this.#deploymentDataDirectory(deploymentId);
+    let carried = false;
+    await this.#mutatePreference(async (preference) => {
+      const row = preference.runners[deploymentId];
+      if (row?.state === "active") {
+        carried = row.runnerId === source.runnerId;
+        return preference;
+      }
+      if (row && (row.state !== "removed" || row.erasePending)) return preference;
+      const present = await this.#inspectIdentity(directory);
+      if (present && present.runnerId !== source.runnerId) return preference;
+      if (!present) {
+        await mkdir(path.dirname(directory), { mode: 0o700, recursive: true });
+        await cp(input.identityDirectory, directory, {
+          errorOnExist: false,
+          force: false,
+          preserveTimestamps: true,
+          recursive: true,
+        });
+        await syncDirectory(path.dirname(directory));
+      }
+      carried = true;
+      return {
+        ...preference,
+        runners: {
+          ...preference.runners,
+          [deploymentId]: {
+            ...membershipIntent(input.runnerName),
+            runnerId: source.runnerId,
+            generation: (row?.generation ?? 0) + 1,
+            issuanceStarted: true,
+            legacyLeaves: row?.legacyLeaves ?? [],
+          },
+        },
+      };
+    });
+    if (!carried) {
+      this.#log("desktop.device.former-main-kept-apart", { deploymentId });
+      return;
+    }
+    this.#fenced.delete(deploymentId);
+    await this.#allowDeployment(deploymentId);
+    this.#emit();
+    void this.reconcile();
+  }
+
+  /**
+   * A Change made this Mac the main computer of an Opensteer it was a device of: its device Runner
+   * is the main one now, under the Home here, with the same identity. The device membership ends
+   * without leaving or erasing anything, and its identity folder is set aside, not deleted.
+   */
+  async becameMain(deploymentIdInput: string, runnerId: string): Promise<void> {
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+    if (row?.state !== "active" || row.runnerId !== runnerId) return;
+    const slot = this.#slot(deploymentId);
+    this.#disableIntent(slot);
+    this.#cancelRestart(deploymentId);
+    await this.#stop(slot);
+    await this.#mutatePreference(async (preference) => {
+      const current = preference.runners[deploymentId];
+      if (current?.state !== "active" || current.runnerId !== runnerId) return preference;
+      const directory = this.#deploymentDataDirectory(deploymentId);
+      const aside = `${directory}.main-${runnerId}`;
+      if ((await this.#inspectIdentity(directory)) && !(await pathExists(aside))) {
+        await rename(directory, aside);
+        await syncDirectory(path.dirname(directory));
+      }
+      const { [deploymentId]: _ended, ...runners } = preference.runners;
+      return { ...preference, runners };
+    });
+    this.#resetIdentity(slot);
+    slot.detail = "";
+    slot.state = "disabled";
+    this.#emit();
+  }
+
+  runnerIdFor(deploymentId: DeploymentId): string | null {
+    return this.#runners.get(deploymentId)?.runnerId ?? null;
   }
 
   #slot(deploymentId: DeploymentId): RunnerSlot {
@@ -2604,7 +2875,7 @@ export class LocalRunnerService {
     } catch {
       return;
     }
-    if (row.hostAuthority && !isSameHost(row.hostAuthority, target.authority)) return;
+    if (!hostFollows(row, target)) return;
     await this.#mutatePreference((preference) => {
       const current = preference.runners[deploymentId];
       if (current?.state !== "leaving" || current.generation !== row.generation) return preference;
@@ -3109,7 +3380,39 @@ function safeDetail(error: unknown, secrets = networkCredentialSecrets(process.e
   return redactSecrets(message, secrets).slice(0, 2_000);
 }
 
-async function readDeviceSigningIdentity(directory: string) {
+async function pathExists(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return true;
+  } catch (error) {
+    if (nodeErrorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * Whether this Mac's membership may follow the route to `target`: the Host it was made with, or,
+ * for an Opensteer the person's account lists, whichever Host that account now names for it. When
+ * Opensteer moves or is restored the account names the new Host (as the catalog already trusts
+ * it to), and the device carries on there with its own key. One added by address stays pinned.
+ */
+export function hostFollows(
+  membership: Pick<DeviceMembership, "hostAuthority" | "provenance"> | null | undefined,
+  target: Pick<DesktopLocalRunnerTarget, "authority" | "deploymentId" | "source">,
+): boolean {
+  const pinned = membership?.hostAuthority;
+  if (!pinned || isSameHost(pinned, target.authority)) return true;
+  const listed = membership.provenance;
+  return (
+    pinned.document.deploymentId === target.deploymentId &&
+    listed?.kind === "account" &&
+    target.source.kind === "account" &&
+    listed.issuer === target.source.issuer &&
+    listed.subject === target.source.subject
+  );
+}
+
+export async function readDeviceSigningIdentity(directory: string) {
   const invalid = () => new Error("This Mac's device signing identity is unavailable.");
   const contents = await readPrivateFileText(path.join(directory, "identity.json"), 48 * 1024, {
     invalid,

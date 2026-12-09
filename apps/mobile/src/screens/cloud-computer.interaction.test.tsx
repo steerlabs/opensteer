@@ -144,7 +144,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
     // Before buying: a new Home, agents connect again, sites are signed in to again, the
     // Mac can be added. Nothing moves across.
     expect(section("changes")?.rows[0]?.label).toBe(
-      "It starts as a new Home. Connected agents connect again to its new address. You sign in to your sites again in its browser. Your Mac can be added to it as a device.",
+      "If Opensteer runs on your Mac, it moves to the Cloud Computer and your Mac stays one of your devices. You sign in to your sites again in its browser.",
     );
     expect(row("website-checkout", "address")).toMatchObject({
       kind: "status",
@@ -182,7 +182,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
         { label: "Payment confirmed", state: "done" },
         { label: "Setting up your computer", state: "current" },
         { label: "Starting Opensteer", state: "pending" },
-        { label: "Linking it to your account", state: "pending" },
+        { label: "Adding it to your account", state: "pending" },
       ],
     });
   });

@@ -35,7 +35,8 @@ export function DesktopPersonalLoadFailure({
   readonly accountAvailable: boolean;
   readonly detail: string;
   readonly onAccount: () => void;
-  readonly onAddDeployment: () => void;
+  /** Absent where Opensteer is opened only through the account. */
+  readonly onAddDeployment?: (() => void) | undefined;
 }) {
   return (
     <OnboardingCard
@@ -49,7 +50,7 @@ export function DesktopPersonalLoadFailure({
         {accountAvailable ? (
           <OptionRow
             as="button"
-            detail="Open another computer or server while this one is unavailable."
+            detail="Open Opensteer on another computer while this one is unavailable."
             framed
             leading={
               <span className="option-row__glyph">
@@ -62,12 +63,16 @@ export function DesktopPersonalLoadFailure({
           />
         ) : null}
       </div>
-      <div className="onboarding__rule" />
-      <p className="onboarding__switch">
-        <button onClick={onAddDeployment} type="button">
-          Connect to a server or another computer
-        </button>
-      </p>
+      {onAddDeployment ? (
+        <>
+          <div className="onboarding__rule" />
+          <p className="onboarding__switch">
+            <button onClick={onAddDeployment} type="button">
+              Connect to a server or another computer
+            </button>
+          </p>
+        </>
+      ) : null}
     </OnboardingCard>
   );
 }
@@ -88,7 +93,7 @@ export function DesktopVerifiedDeployment({
   return (
     <OnboardingCard
       bare
-      description="Opensteer verified this server’s identity. Continue with the sign-in its owner set up."
+      description="Opensteer checked that this is the computer it says it is. Continue with the sign-in its owner set up."
       eyebrow="Server"
       live
       title={deployment.name}

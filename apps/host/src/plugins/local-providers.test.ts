@@ -600,7 +600,7 @@ it.each([
     kind: "blocked",
     blocked: {
       message: connection
-        ? "Apps access is off on Studio Mac. The person can turn it on in Opensteer."
+        ? "Screen & apps access is off on Studio Mac. The person can turn it on in Opensteer."
         : "apps is off. Use computer_access_request if needed.",
     },
   });

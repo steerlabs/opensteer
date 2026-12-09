@@ -122,7 +122,7 @@ it("respects presenter retry authority on the mobile route gate and connection s
     expect(host.querySelectorAll("button").length).toBe(0);
     expect(shellAction({ code: "connection", reason: "offline" }, session)).toBeNull();
 
-    // Unreachable and update-server keep Try again on the route gate; unreachable keeps retry in shellAction.
+    // Asleep says so with nothing to press: Opensteer continues when it wakes. Update-server keeps Try again.
     const unreachableConn = fakeConnection(
       {
         ...baseState,
@@ -133,9 +133,10 @@ it("respects presenter retry authority on the mobile route gate and connection s
       retry,
     );
     act(() => root.render(<ConnectionRouteGate connection={unreachableConn} />));
-    expect(host.textContent).toContain("Can't reach Mac mini");
-    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Try again"]);
-    expect(shellAction({ code: "connection", reason: "unreachable" }, session)?.kind).toBe("retry");
+    expect(host.textContent).toContain("Mac mini is asleep");
+    expect(host.textContent).toContain("Opensteer continues when it wakes.");
+    expect(host.querySelectorAll("button").length).toBe(0);
+    expect(shellAction({ code: "connection", reason: "unreachable" }, session)).toBeNull();
 
     act(() =>
       root.render(

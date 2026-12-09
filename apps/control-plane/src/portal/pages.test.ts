@@ -1,11 +1,76 @@
 import { describe, expect, it } from "vitest";
-import { accountDeletedBody, accountFrontDoorBody, consentBody, signInBody } from "./pages.js";
+import {
+  accountDeletedBody,
+  accountFrontDoorBody,
+  appReviewSignInBody,
+  consentBody,
+  signInBody,
+} from "./pages.js";
 
 it("calls it an Opensteer account on sign-in and deletion pages", () => {
   const linked = signInBody({ hiddenFields: "", reauthorization: false, hostedOAuth: true });
   expect(linked).toContain("Sign in with the Opensteer account linked to that Home.");
   expect(accountFrontDoorBody()).toContain(">Opensteer account</h1>");
   expect(accountDeletedBody()).toContain("Your Opensteer account is deleted");
+});
+
+describe("sign-in provider hint", () => {
+  it("orders the hinted provider first with a single advice line and keeps both providers available", () => {
+    const apple = signInBody({
+      appleSignIn: true,
+      hiddenFields: "",
+      providerHint: "apple",
+      reauthorization: false,
+    });
+    expect(apple).toContain("Continue with Apple, like on your Mac");
+    expect(apple.indexOf('action="/sign-in/apple"')).toBeLessThan(
+      apple.indexOf('action="/sign-in/google"'),
+    );
+
+    const google = signInBody({
+      appleSignIn: true,
+      hiddenFields: "",
+      providerHint: "google",
+      reauthorization: true,
+    });
+    expect(google).toContain("Continue with Google, like on your Mac");
+    expect(google.indexOf('action="/sign-in/google"')).toBeLessThan(
+      google.indexOf('action="/sign-in/apple"'),
+    );
+
+    // Without a hint or when Apple is disabled, nothing changes.
+    const plain = signInBody({ appleSignIn: true, hiddenFields: "", reauthorization: false });
+    expect(plain).not.toContain("like on your Mac");
+    expect(plain.indexOf('action="/sign-in/apple"')).toBeLessThan(
+      plain.indexOf('action="/sign-in/google"'),
+    );
+
+    const noApple = signInBody({
+      appleSignIn: false,
+      hiddenFields: "",
+      providerHint: "apple",
+      reauthorization: false,
+    });
+    expect(noApple).not.toContain("like on your Mac");
+    expect(noApple).toContain('action="/sign-in/google"');
+  });
+});
+
+describe("App Review sign-in", () => {
+  it("never appears on the ordinary sign-in page, and its own page offers nothing else", () => {
+    const ordinary = signInBody({ appleSignIn: true, hiddenFields: "", reauthorization: false });
+    expect(ordinary).not.toContain("/sign-in/app-review");
+    expect(ordinary).not.toContain('type="password"');
+    const review = appReviewSignInBody({
+      failure: "Email or password is incorrect.",
+      hiddenFields: '<input type="hidden" name="oauth_query" value="q">',
+    });
+    expect(review).toContain('action="/sign-in/app-review"');
+    expect(review).toContain('name="oauth_query" value="q"');
+    expect(review).toContain("Email or password is incorrect.");
+    expect(review).not.toContain("/sign-in/google");
+    expect(review).not.toContain("/sign-in/apple");
+  });
 });
 
 describe("consent page", () => {

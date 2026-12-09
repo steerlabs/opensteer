@@ -100,7 +100,7 @@ it("shows what a call asks in the real shell, live on a page with a stable shell
   expect(document.querySelector(".request-card")?.textContent).toContain(title);
 });
 
-it("keeps the macOS grant on the call after Turn it on resolves the Request and the ask ends", async () => {
+it("keeps the macOS grant on the call after Allow resolves the Request and the ask ends", async () => {
   voice = asking;
   const bridge = {
     browserIsLocal: async () => false,
@@ -151,9 +151,9 @@ it("keeps the macOS grant on the call after Turn it on resolves the Request and 
   const island = () => document.querySelector('[aria-label="Voice"]')?.parentElement ?? null;
   const button = (name: string) =>
     [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === name);
-  expect(button("Turn it on")).toBeDefined();
+  expect(button("Allow")).toBeDefined();
 
-  await act(async () => button("Turn it on")!.click());
+  await act(async () => button("Allow")!.click());
   await vi.waitFor(
     () => {
       const pending = Object.values(client.getSnapshot().requests)
@@ -169,10 +169,10 @@ it("keeps the macOS grant on the call after Turn it on resolves the Request and 
     for (const listener of voiceListeners) listener();
   });
   await settle();
-  expect(button("Turn it on")).toBeUndefined();
-  expect(island()?.textContent).toContain("Apps is on for");
+  expect(button("Allow")).toBeUndefined();
+  expect(island()?.textContent).toContain("Screen & apps is on for");
   expect(island()?.textContent).toContain("macOS still has to allow it here.");
 
   await act(async () => button("Do this later")!.click());
-  expect(document.body.textContent).not.toContain("Apps is on for");
+  expect(document.body.textContent).not.toContain("Screen & apps is on for");
 });

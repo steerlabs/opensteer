@@ -207,7 +207,7 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
       "__Host-opensteer.session",
     ]);
     homeHits.length = 0;
-    // Another site, as a shared tab an agent drives is: subresources, a frame, workers.
+    // Check requests from another site's subresources, frame and workers.
     await page.goto(`${site}/subresources`);
     await told("/done-subresources");
     await page.goto(`${site}/workers`);
@@ -221,8 +221,7 @@ describe("an HTTPS Home's session cookie stays off another site's requests (D)",
     const carried = homeHits.filter(({ cookie }) => cookie.includes("opensteer.session"));
     expect(homeHits.length).toBeGreaterThan(0);
     expect(carried).toEqual([]);
-    // A top-level navigation to the Home carries it: the one way, and the extension refuses it
-    // for the tab an agent drives (its session rule blocks the Home's addresses for that tab).
+    // A top-level navigation to the Home carries the session cookie.
     homeHits.length = 0;
     await page.evaluate(`location.href = ${JSON.stringify(`${home}/top`)}`);
     await page.waitForURL(`${home}/top`);

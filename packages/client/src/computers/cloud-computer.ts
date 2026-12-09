@@ -119,13 +119,15 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   const status: CloudComputerStatusView =
     view.status === "ready"
       ? { label: cloudWords("cloud.status.running"), tone: "good", reason: null }
-      : view.status === "preparing"
-        ? { label: cloudWords("cloud.status.preparing"), tone: "neutral", reason: null }
-        : view.status === "suspended"
-          ? { label: cloudWords("cloud.status.suspended"), tone: "neutral", reason }
-          : view.status === "needs_attention"
-            ? { label: cloudWords("cloud.status.attention"), tone: "attention", reason }
-            : { label: "Deleted", tone: "neutral", reason: null };
+      : view.status === "waiting-for-opensteer"
+        ? { label: "Waiting for Opensteer", tone: "neutral", reason: null }
+        : view.status === "preparing"
+          ? { label: cloudWords("cloud.status.preparing"), tone: "neutral", reason: null }
+          : view.status === "suspended"
+            ? { label: cloudWords("cloud.status.suspended"), tone: "neutral", reason }
+            : view.status === "needs_attention"
+              ? { label: cloudWords("cloud.status.attention"), tone: "attention", reason }
+              : { label: "Deleted", tone: "neutral", reason: null };
   const deletionPending =
     view.status === "needs_attention" && view.reasonCode === "cloud-computer-deletion-pending";
   const browserIp: CloudComputerBrowserIpView =
@@ -279,6 +281,24 @@ export type CloudComputerReadState =
       readonly data: CloudComputerListResponse;
     }
   | { readonly kind: "failed"; readonly failure: DesktopCloudComputerFailure };
+
+/**
+ * Whether the Account already lists an Opensteer that is none of its Cloud Computers: a
+ * checkout would then be refused (`account-opensteer-exists`), so the offer says why instead
+ * of selling one. Reads only what the app already holds: the Account's directory and the
+ * Account's own Cloud Computer views.
+ */
+export function accountOpensteerElsewhere(
+  listed: readonly { readonly id: string; readonly source: string }[],
+  views: { readonly computers: readonly CloudComputerView[] } | null,
+): boolean {
+  const cloudHomes = new Set<string>();
+  for (const view of views?.computers ?? [])
+    if (view.deploymentId) cloudHomes.add(view.deploymentId);
+  return listed.some(
+    (deployment) => deployment.source === "account" && !cloudHomes.has(deployment.id),
+  );
+}
 
 export interface CloudComputerSnapshot {
   readonly screen: CloudComputerScreen;

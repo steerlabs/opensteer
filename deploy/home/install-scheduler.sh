@@ -46,7 +46,11 @@ UNIT
 timers=()
 # Every Home has an update timer from install: a managed Home asks its account for its feed at each
 # check, so it follows one given or moved later; a Home with no feed at all checks nothing.
-for task in update backup maintain; do
+# Managed Cloud Computers run always-on backups inside the Host itself, so only self-hosted Homes
+# install the host-level restic backup timer.
+tasks=(update maintain)
+if [[ ! -f "$home_dir/managed" ]]; then tasks=(update backup maintain); fi
+for task in "${tasks[@]}"; do
   timers+=("$unit-$task.timer")
   case $task in
     update) calendar=hourly ;;
@@ -120,6 +124,24 @@ done
 if $changed; then
   sync "$unit_dir"
   systemctl daemon-reload
+fi
+# Managed Homes retired the host-level restic backup timer in favour of Host always-on backups:
+# disable and remove any leftover backup units installed by an earlier release.
+if [[ -f "$home_dir/managed" ]]; then
+  removed_backup=false
+  if [[ -f "$unit_dir/$unit-backup.timer" ]]; then
+    systemctl disable --now "$unit-backup.timer" 2>/dev/null || true
+    rm -f -- "$unit_dir/$unit-backup.timer"
+    removed_backup=true
+  fi
+  if [[ -f "$unit_dir/$unit-backup.service" ]]; then
+    rm -f -- "$unit_dir/$unit-backup.service"
+    removed_backup=true
+  fi
+  if $removed_backup; then
+    sync "$unit_dir"
+    systemctl daemon-reload
+  fi
 fi
 # The units are enabled at the Home's first scheduling, which units.enabled marks: from then on a
 # unit a person disabled stays disabled, and only a unit written where there was none is enabled.

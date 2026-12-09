@@ -27,7 +27,6 @@ export function GeneralSettingsForm(
     | "desktopUpdate"
     | "notifications"
     | "notificationError"
-    | "onDeploymentAction"
     | "onNotificationAction"
     | "onPreferenceChange"
     | "storageError"
@@ -41,13 +40,8 @@ export function GeneralSettingsForm(
   const quietTasks = props.quietTasks ?? null;
   return (
     <>
-      <Section title="Home">
-        <LinkRow
-          detail={props.deployment.status}
-          onPress={props.onDeploymentAction}
-          title={props.deployment.title}
-          trailing={props.deployment.action.label}
-        />
+      <Section title="Main computer">
+        <LinkRow detail={props.deployment.status} title={props.deployment.title} />
       </Section>
       {update === null ? null : (
         <Section title={update.view.title}>

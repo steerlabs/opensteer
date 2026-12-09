@@ -7,9 +7,9 @@ function row(input: Partial<DeploymentRow> = {}): DeploymentRow {
   return {
     accountManaged: true,
     deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-    kindLabel: "Server",
-    name: "Production",
-    origin: "https://production.example.com",
+    kindLabel: "Mac",
+    name: "Studio Mac",
+    origin: "https://studio.example.com",
     signIn: "host-oauth",
     status: "needs-sign-in",
     verification: null,
@@ -35,31 +35,26 @@ function recoveryHarness() {
         calls.push("account-sign-in");
       }),
     },
-    navigation: {
-      navigate: vi.fn(() => {
-        calls.push("pairing-code");
-      }),
-    },
   };
 }
 
 describe("deployment recovery", () => {
-  it("opens the pairing form without retrying a refused session exchange", async () => {
+  it("renews via Opensteer account for a legacy private-route entry without offering a pairing code door", async () => {
     const harness = recoveryHarness();
-    const deployment = row({ sessionFailure: "pairing-required", signIn: "pairing-code" });
+    const deployment = row({ signIn: "account-sign-in" });
 
-    await runDeploymentRecovery(harness.client, harness.navigation, deployment);
+    await runDeploymentRecovery(harness.client, deployment);
 
-    expect(harness.calls).toEqual(["pairing-code"]);
-    expect(harness.navigation.navigate).toHaveBeenCalledWith("Add", { screen: "AddPersonal" });
-    expect(deploymentRecoveryLabel(deployment)).toBe("Enter a pairing code");
+    expect(harness.calls).toEqual(["account-sign-in", "refresh-directory", "open-deployment"]);
+    expect(deploymentRecoveryLabel(deployment)).toBe("Sign in with Opensteer");
+    expect(deploymentRecoveryLabel(deployment)).not.toMatch(/pair/iu);
   });
 
   it("renews Account authorization before retrying an account-required deployment", async () => {
     const harness = recoveryHarness();
     const deployment = row({ sessionFailure: "account-required", signIn: "account-grant" });
 
-    await runDeploymentRecovery(harness.client, harness.navigation, deployment);
+    await runDeploymentRecovery(harness.client, deployment);
 
     expect(harness.calls).toEqual(["account-sign-in", "refresh-directory", "open-deployment"]);
     expect(harness.client.openDeployment).toHaveBeenCalledWith(deployment.deploymentId);
@@ -73,7 +68,6 @@ describe("deployment recovery", () => {
     await expect(
       runDeploymentRecovery(
         harness.client,
-        harness.navigation,
         row({ sessionFailure: "account-required", signIn: "account-grant" }),
       ),
     ).rejects.toThrow("cancelled");

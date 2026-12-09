@@ -240,7 +240,7 @@ integration("a connected agent's first use of a fresh Home", () => {
       {
         scope: "selected",
         tasks: false,
-        resources: [{ kind: "chrome-tabs", sourceId: `bsr_${randomUUID()}` as never }],
+        resources: [{ kind: "browser-profile", profileId: `bpr_${randomUUID()}` as never }],
       },
       "full-access",
     );
@@ -387,12 +387,12 @@ integration("a connected agent's first use of a fresh Home", () => {
   });
 
   it("keeps a selected connection's answers about what it was not given as they are", async () => {
-    // A selected grant naming a paired Chrome that is not here: it holds the browser tools.
+    // A selected grant naming a browser profile that is not here: it holds the browser tools.
     const agent = await agentWith(
       {
         scope: "selected",
         tasks: false,
-        resources: [{ kind: "chrome-tabs", sourceId: `bsr_${randomUUID()}` as never }],
+        resources: [{ kind: "browser-profile", profileId: `bpr_${randomUUID()}` as never }],
       },
       "approval-required",
     );

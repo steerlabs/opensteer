@@ -17,6 +17,12 @@ private struct SessionBindingInput: Record {
   @Field var deploymentId: String = ""
   @Field var sessionId: String = ""
 }
+private struct PresenceInput: Record {
+  @Field var deploymentId: String = ""
+  @Field var sessionId: String = ""
+  @Field var command: String = ""
+  @Field var inputDigest: String = ""
+}
 private struct PairingInput: Record {
   @Field var deploymentId: String = ""
   @Field var deploymentName: String = ""
@@ -91,6 +97,13 @@ public final class IphoneAppsModule: Module {
       guard #available(iOS 17, *) else { throw Self.refusal("unsupported") }
       do { return try IphoneExecutorRuntime.shared.signSessionBinding(deploymentId: input.deploymentId, sessionId: input.sessionId) }
       catch { throw Self.map(error) }
+    }
+    AsyncFunction("signPresence") { (input: PresenceInput) throws -> [String: String] in
+      guard #available(iOS 17, *) else { throw Self.refusal("unsupported") }
+      do {
+        return try IphoneExecutorRuntime.shared.signPresence(deploymentId: input.deploymentId,
+          sessionId: input.sessionId, command: input.command, inputDigest: input.inputDigest)
+      } catch { throw Self.map(error) }
     }
     AsyncFunction("prepare") { (input: PrepareInput) throws -> [String: String] in
       guard #available(iOS 17, *) else { throw Self.refusal("unsupported") }

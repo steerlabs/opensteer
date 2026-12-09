@@ -317,4 +317,21 @@ final class VaultStateTests: BrokerTestCase {
       events, [statusJSON("ready", "on"), statusJSON("ready", "off"), statusJSON("ready", "on")],
       "one event per change, none for a sign-in or a change to the same value")
   }
+
+  func testEraseVaultRemovesReadyVaultAndProtectedKeysWithoutPrompt() async throws {
+    try await harness.ready(items: [Fixtures.login()])
+    let desktop = try await harness.client()
+    let id = UUID().uuidString.lowercased()
+    let account = try unwrap(try await request(desktop, id)["accounts"]?[0])
+    _ = try await desktop.allow(Fixtures.approve(id, account, remember: true))
+    XCTAssertEqual(try harness.savedGrants().count, 1)
+    presence.next(.cancel)
+    same(try await desktop.call("vault.erase").result, .object([:]))
+    XCTAssertEqual(broker.condition, .notSetUp)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: harness.paths.vault.path))
+    for name in ProtectedName.allCases {
+      XCTAssertNil(try harness.protected.read(name), name.rawValue)
+    }
+    same(try await status(desktop), statusJSON("not-set-up", "off"))
+  }
 }

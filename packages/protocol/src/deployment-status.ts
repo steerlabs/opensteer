@@ -126,10 +126,15 @@ export const placeStatus = {
     reason: `${name} is asleep, or Opensteer isn’t open on it. Wake it up and open Opensteer, then check again.`,
     status: "offline",
   }),
+  /** The person signed out on the main computer: its lease was released. */
+  signedOut: (name: string): DeploymentStatusInfo => ({
+    reason: `${name} is signed out. Sign in on ${name} to continue.`,
+    status: "offline",
+  }),
   /** Listed, but the computer that runs it does not let other devices in. */
   remoteAccessOff: (name: string): DeploymentStatusInfo => ({
     label: "Can’t be opened from here",
-    reason: `${name} can only be used on that computer. Turn on Remote access there, in Settings › Account.`,
+    reason: `${name} can only be used on that computer right now. Open Opensteer there and sign in.`,
     status: "offline",
   }),
   /** The sign-in it waits on is open in the browser. */
@@ -232,8 +237,6 @@ export function deploymentStatusFromPersonalConnect(
 }
 
 interface AccountDirectoryDeploymentStatus {
-  /** Whether this Account still grants the person access to the Deployment. */
-  readonly present: boolean;
   /** Whether this client can validate the published signed connection material. */
   readonly compatible: boolean;
   readonly reachability: "canonical" | "routed";
@@ -243,7 +246,7 @@ interface AccountDirectoryDeploymentStatus {
 
 /**
  * The status an Account directory may honestly derive from its stored facts.
- * Membership proves authorization, not that a network Host answered. A routed
+ * Being listed proves ownership, not that a network Host answered. A routed
  * Personal Deployment has the additional bounded liveness lease needed to say
  * "Ready". A canonical Deployment has no health observation in this directory,
  * so it has no status to project. Null means no observation, not a default
@@ -253,12 +256,6 @@ export function deploymentStatusFromAccountDirectory(
   deployment: AccountDirectoryDeploymentStatus,
   now: Date = new Date(),
 ): DeploymentStatusInfo | null {
-  if (!deployment.present) {
-    return {
-      reason: "You no longer have access to this Opensteer.",
-      status: "offline",
-    };
-  }
   if (!deployment.compatible) {
     return {
       reason: "Update Opensteer to reach this Opensteer at its published address.",

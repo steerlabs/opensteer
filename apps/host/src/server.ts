@@ -2,6 +2,7 @@ import { commandActivity, reconcileCommandActivity } from "./commands/activity.j
 import type { CommandProposal } from "./commands/actor.js";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
 import { registerStandardCdpRoute } from "./browser/standard-cdp-route.js";
+import { installSealedHomeGate } from "./main-computer/sealed-edge.js";
 import { standardCdpConnectPrefix } from "./browser/standard-cdp-tickets.js";
 import { standardCdpMessageMaxBytes } from "@opensteer/protocol/standard-cdp";
 import { registerPluginWebhookRoutes } from "./plugins/plugin-webhook-routes.js";
@@ -15,6 +16,8 @@ import {
   IntegrationPlatformStore,
   OpensteerStore,
   listIntegrationConnections,
+  mainComputerStanding,
+  readMainComputer,
 } from "@opensteer/database";
 import { DeviceIdSchema } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
@@ -22,7 +25,11 @@ import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
 import { attachPersonalSocket } from "./server/personal-socket.js";
 import { readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
-import { isLoopbackHostname, isPhoneDisplayDefinitionId } from "@opensteer/core";
+import {
+  iphoneScreenDefinitionId,
+  isLoopbackHostname,
+  isPhoneDisplayDefinitionId,
+} from "@opensteer/core";
 import type { TabService } from "./tabs/tab-service.js";
 import type { TabPreviewService } from "./tabs/tab-preview-service.js";
 import { registerTabPreviewRoutes } from "./tabs/tab-preview-routes.js";
@@ -44,13 +51,16 @@ import type { DeviceDriverManagementPort } from "./administration/device-driver-
 import { consumeAnonymousRateLimit } from "./identity/anonymous-rate-limit.js";
 import { installClientAddress, installTrustedProxy } from "./identity/anonymous-client-address.js";
 import { registerManagedHomeClaimRoute } from "./identity/managed-home-claim.js";
-import { deviceAccess } from "@opensteer/protocol";
+import { deviceAccess, deviceAllowed, type MachineAccessPolicy } from "@opensteer/protocol";
 import {
   deviceMembershipTurn,
   removeSignedDevice,
   signOutDeviceSession,
 } from "./administration/device-removal.js";
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
+import type { Command } from "@opensteer/protocol/command-table";
+import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import {
   findPersonalSettings,
   readAgentHomeSettings,
@@ -136,6 +146,7 @@ import {
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
   OpensteerError,
+  opensteerMovedReason,
   threadAccessModeAtMost,
   TriggerRevisionIdSchema,
   type AuthenticatedSession,
@@ -237,7 +248,8 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
+import { STATUS_CODES, type IncomingMessage } from "node:http";
+import { Readable, type Duplex } from "node:stream";
 import type WebSocket from "ws";
 import type { RawData } from "ws";
 import { z } from "zod";
@@ -251,6 +263,7 @@ import { createChannelRpcHandlers } from "./channels/channel-handlers.js";
 import type { ChannelService } from "./channels/channel-service.js";
 import type { PlaceContextService } from "./computer-use/place-context-service.js";
 import { HostAuthenticator } from "./identity/auth.js";
+import { createPresenceCheck, presenceFor } from "./commands/presence.js";
 import { registerPersonalRemoteExecutor } from "./access/personal-remote-administration-routes.js";
 import type { PersonalTelemetryRelay } from "./access/personal-telemetry.js";
 import {
@@ -400,6 +413,25 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
 const machinePageLimit = 100;
 
 export interface HostServerDependencies {
+  /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
+  readonly superseded?: () => boolean;
+  /**
+   * The main computer's backups and moving Opensteer to another computer: the person's alone.
+   * Absent on a Home without an Opensteer account's main computer (development, `deploy/home`).
+   */
+  /** Writes this Opensteer's plain archive, live (`exportDeployment`), for the owner's download. */
+  readonly exportArchive?: (output: import("node:stream").Writable) => Promise<unknown>;
+  /** The one rule for changes while this Home is sealed for a move (`sealed-edge.ts`). */
+  readonly sealedHome?: import("./main-computer/sealed-home.js").SealedHome;
+  readonly mainComputer?: {
+    readonly backupNow: () => Promise<void>;
+    readonly startChange: (
+      target: Extract<Command, { type: "mainComputer.change.start" }>["target"],
+    ) => Promise<MainComputerStatus>;
+    readonly cancelChange: () => Promise<MainComputerStatus>;
+    readonly releaseLease?: () => Promise<void>;
+    readonly renewLease?: () => Promise<void>;
+  };
   /** This Home's problems and the report it sends; see problems/home-problems.ts. */
   readonly problems?: Pick<import("./problems/home-problems.js").HomeProblems, "view">;
   /** The person's Requests for Home commands agents propose. */
@@ -588,7 +620,88 @@ function recordHostRoutes(app: FastifyInstance): void {
   });
 }
 
+/** What a superseded Host still answers: that Opensteer moved, and who it was. */
+const supersededHostAnswers = new Set(["/healthz", "/ready", "/.well-known/opensteer"]);
+
+/**
+ * Once Opensteer moved to another computer, this Host is nobody's Opensteer: every request but
+ * the moved descriptor (`/healthz` says `superseded`, the signed discovery names this Host) is
+ * refused here, before any route runs. MCP, session exchange and checks, Runner sockets, apps
+ * and the app API all go through this one hook, and the upgrades taken beside Fastify through
+ * `installSupersededUpgradeGate`; a client that is refused reads its Opensteer's listing again and
+ * finds the computer it moved to.
+ */
+const opensteerMovedError = {
+  code: "conflict",
+  message: "Opensteer moved to another computer.",
+  reason: opensteerMovedReason,
+  retryable: false,
+} as const;
+
+function installSupersededGate(app: FastifyInstance, superseded: (() => boolean) | undefined) {
+  if (!superseded) return;
+  app.addHook("onRequest", async (request, reply) => {
+    if (!superseded()) return;
+    const path = (request.url ?? "").split("?", 1)[0] ?? "";
+    if (supersededHostAnswers.has(path)) return;
+    const error = opensteerMovedError;
+    // An app's RPC reads its own envelope; everything else the Host's plain error.
+    return reply
+      .code(409)
+      .header("cache-control", "no-store")
+      .send(path.startsWith("/v1/rpc/") ? { error, ok: false } : { error });
+  });
+}
+
+/**
+ * The same refusal for every WebSocket upgrade, as the outermost `upgrade` listener: the media
+ * viewer, phone and display streams, shell streams and app sockets take their upgrades on the Node
+ * server, beside Fastify's `onRequest` hook, so the hook alone would let them through. No new
+ * upgrade is accepted on purpose. Sockets already open when Opensteer moved (a Runner's stream
+ * among them, whose answers are the terminal evidence of work it already holds) are not closed
+ * here; they end as they would.
+ */
+function installSupersededUpgradeGate(
+  app: FastifyInstance,
+  superseded: (() => boolean) | undefined,
+) {
+  if (!superseded) return;
+  const server = app.server;
+  const inherited = server.listeners("upgrade") as ((...args: unknown[]) => void)[];
+  server.removeAllListeners("upgrade");
+  server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (!superseded()) {
+      for (const listener of inherited) listener.call(server, request, socket, head);
+      return;
+    }
+    socket.on("error", () => undefined);
+    const body = JSON.stringify({ error: opensteerMovedError });
+    if (!socket.destroyed && socket.writable)
+      socket.end(
+        `HTTP/1.1 409 ${STATUS_CODES[409]}\r\nCache-Control: no-store\r\nConnection: close\r\n` +
+          `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+      );
+    else socket.destroy();
+  });
+}
+
 /** The routes this Host server registered: none if it was not made by `createHostServer`. */
+/**
+ * A device's policy as the person's own client reads it: every switch as stored, an omitted one
+ * as allowed. Not what agents may use now (`deviceAccess`): with "Let agents use" off, a switch
+ * the person turned on still reads on, and the client applies the master switch itself.
+ */
+function personDevicePolicy(policy: MachineAccessPolicy): MachineAccessPolicy {
+  const allowed = deviceAllowed(policy);
+  return {
+    ...policy,
+    use: allowed.use,
+    browser: allowed.browser,
+    apps: allowed.apps,
+    agents: allowed.agents,
+  };
+}
+
 export function registeredHostRoutes(
   app: FastifyInstance,
 ): readonly { readonly method: string; readonly url: string }[] {
@@ -627,6 +740,10 @@ export async function createHostServer(
   });
   installTrustedProxy(app, dependencies.trustedProxy ?? "loopback-cloudflared");
   installClientAddress(app);
+  installSupersededGate(app, dependencies.superseded);
+  installSealedHomeGate(app, dependencies.sealedHome);
+  /** A narrowing route's handler, once it knows the caller: see `SealedHome.beforeNarrowing`. */
+  const beforeNarrowing = async () => dependencies.sealedHome?.beforeNarrowing();
   recordHostRoutes(app);
   const noSendKeys: ReadonlyMap<string, string> = new Map();
   const readSendKeys =
@@ -832,7 +949,6 @@ export async function createHostServer(
   registerStandardCdpRoute(
     app,
     dependencies.browser,
-    dependencies.browserSources.liveTabs,
     liveWork
       ? {
           note: (bindingId, tabId) => liveWork.note(bindingId, tabId),
@@ -840,6 +956,7 @@ export async function createHostServer(
             agentOperations.connectionOpened?.(bindingId, browser),
         }
       : undefined,
+    dependencies.sealedHome ? () => dependencies.sealedHome!.admit() : undefined,
   );
   registerAgentToolRoute(app, {
     callers: dependencies.agentTools.options.callers,
@@ -890,7 +1007,10 @@ export async function createHostServer(
   });
   if (dependencies.pluginOAuth)
     registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
+  /** The one presence check: the command door's, and any route that acts like a command. */
+  const presence = createPresenceCheck(dependencies.store.database);
   const deviceRpcOptions: DeviceRpcOptions = {
+    presence,
     pluginsChanged: (viewers) => {
       if (!viewers.length) return;
       dependencies.resourceRevisions.bump("plugin");
@@ -906,7 +1026,12 @@ export async function createHostServer(
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
 
-  app.get("/healthz", async () => ({ ok: true }));
+  // `superseded`: Opensteer moved to another computer and this Host starts no more work; the
+  // desktop app's supervisor reads it here, where it already polls.
+  app.get("/healthz", async () => ({
+    ok: true,
+    ...(dependencies.superseded?.() ? { superseded: true } : {}),
+  }));
   registerAppCertificateRoute(app, {
     ...(dependencies.appHostSuffix ? { suffix: dependencies.appHostSuffix } : {}),
     eligible: dependencies.appCertificateNames ?? (async () => new Set<string>()),
@@ -959,6 +1084,24 @@ export async function createHostServer(
     dependencies.personalRemoteAccess?.service.desktopUpdates ?? null,
     dependencies.store.database,
   );
+  if (dependencies.exportArchive)
+    registerArchiveDownload(
+      app,
+      dependencies.authenticator,
+      (userId) => requirePersonalOwner(dependencies.store.database, userId),
+      async () => {
+        if (dependencies.superseded?.()) return false;
+        const row = await readMainComputer(dependencies.store.database);
+        const standing = mainComputerStanding(row, new Date());
+        // Moved, or sealed with its move's last backup written: the copy that counts is elsewhere.
+        return (
+          standing !== "moved" &&
+          !(standing === "moving" && (row?.change as { step?: string } | null)?.step === "waiting")
+        );
+      },
+      presence,
+      dependencies.exportArchive,
+    );
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one
    * door, `commands.dispatch`, with the same context a Host API call has (AD10).
@@ -1066,14 +1209,6 @@ export async function createHostServer(
           ),
         );
     });
-    app.post("/v1/personal-remote-access/pairing-codes", async (request, reply) => {
-      // The person's command, through the door (AD10).
-      const output = (await personCommand(request, reply, {
-        type: "personal.remoteAccess.pairing.create",
-        idempotencyKey: randomUUID(),
-      })) as Extract<HostApiCommandOutput, { type: "personal.remoteAccess.pairing.create" }>;
-      return reply.header("cache-control", "no-store").send(output.pairing);
-    });
     app.put("/v1/personal-remote-access/connect-projection", async (request, reply) => {
       const caller = await dependencies.authenticator.authenticateSessionContext(request.headers, {
         mutation: true,
@@ -1084,7 +1219,7 @@ export async function createHostServer(
       );
       return reply.status(204).send();
     });
-    if (supervisor)
+    if (supervisor) {
       for (const rotate of [false, true]) {
         app.post(
           `/v1/personal-remote-access/executor/connect-${rotate ? "rotate" : "provision"}`,
@@ -1099,6 +1234,23 @@ export async function createHostServer(
           },
         );
       }
+      app.delete(
+        "/v1/personal-remote-access/executor/main-computer-lease",
+        async (request, reply) => {
+          supervisor.requireSupervisor(request.headers.authorization);
+          await dependencies.mainComputer?.releaseLease?.();
+          return reply.status(204).send();
+        },
+      );
+      app.post(
+        "/v1/personal-remote-access/executor/main-computer-lease/renew",
+        async (request, reply) => {
+          supervisor.requireSupervisor(request.headers.authorization);
+          await dependencies.mainComputer?.renewLease?.();
+          return reply.status(204).send();
+        },
+      );
+    }
     app.delete("/v1/personal-remote-access/connect-resource", async (request, reply) => {
       const caller = await dependencies.authenticator.authenticateSessionContext(request.headers, {
         mutation: true,
@@ -1339,12 +1491,7 @@ export async function createHostServer(
             {
               activeSessions: stored.map((summary) => ({ ...summary, ...live.get(summary.id) })),
               ownerReachAvailable: ownership.get(runner.id)?.effectiveOwner !== null,
-              policy: {
-                ...runner.accessPolicy,
-                browser: deviceAccess(runner.accessPolicy).browser,
-                apps: deviceAccess(runner.accessPolicy).apps,
-                agents: deviceAccess(runner.accessPolicy).agents,
-              },
+              policy: personDevicePolicy(runner.accessPolicy),
               revision: runner.accessPolicyRevision,
             },
           ];
@@ -1363,6 +1510,7 @@ export async function createHostServer(
         const live = dependencies.runners.identityForRunner(runner.id);
         return {
           updateRequired: runner.updateRequired,
+          signInRequired: runner.signInRequiredAt !== null,
           phoneUpdate: phoneUpdates.projection(runner.id, runner.connectionGeneration, !!live),
           allowedModules: runner.allowedModules,
           asleepSince: runner.revokedAt
@@ -1497,12 +1645,7 @@ export async function createHostServer(
           access.set(device.id, {
             activeSessions: [],
             ownerReachAvailable: true,
-            policy: {
-              ...device.accessPolicy,
-              browser: deviceAccess(device.accessPolicy).browser,
-              apps: deviceAccess(device.accessPolicy).apps,
-              agents: deviceAccess(device.accessPolicy).agents,
-            },
+            policy: personDevicePolicy(device.accessPolicy),
             revision: device.accessPolicyRevision,
           });
         if (dependencies.computerViews)
@@ -1594,8 +1737,24 @@ export async function createHostServer(
             screenGeneration !== undefined &&
             dependencies.runners.identityForRunner(screenDriver.runnerId)?.connectionGeneration ===
               screenGeneration &&
-            dependencies.computerApps.attached(device.id),
+            dependencies.computerApps.attached(device.id, iphoneScreenDefinitionId),
           phoneAccess: connection?.computer?.access ?? null,
+          approvals: connections.flatMap((entry) =>
+            entry.computer?.deviceId === device.id &&
+            entry.status !== "revoked" &&
+            !entry.computer.blockedAt &&
+            entry.definitionId !== "macos-app" &&
+            !isPhoneDisplayDefinitionId(entry.definitionId)
+              ? [
+                  {
+                    approvalId: entry.id,
+                    definitionId: entry.definitionId,
+                    displayName: entry.displayName,
+                    access: entry.computer.access,
+                  },
+                ]
+              : [],
+          ),
         };
       }),
     );
@@ -1623,7 +1782,7 @@ export async function createHostServer(
         hostApi["agentPhone.target.get"].success.parse(await agentPhoneHostTarget(dependencies)),
       );
     },
-    ...createAppHandlers(dependencies.apps, appGateway),
+    ...createAppHandlers(dependencies.apps, appGateway, beforeNarrowing),
     "tabs.get": async (input, context) =>
       rpcSuccess(await dependencies.tabs.get(requireRpcSession(context).user.id, input.tabId)),
     "tabs.state": async (_input, context) =>
@@ -1783,7 +1942,10 @@ export async function createHostServer(
     "problems.get": async (_input, context) => {
       requireRpcSession(context);
       if (!dependencies.problems)
-        throw new OpensteerError({ code: "not_found", message: "This Home has no problem view" });
+        throw new OpensteerError({
+          code: "not_found",
+          message: "This Opensteer has no problem report",
+        });
       return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
     },
     "machines.list": async (_input, context) => {
@@ -2014,6 +2176,7 @@ export async function createHostServer(
         command,
         context,
         dependencies.connectionEffects,
+        presence,
       );
       if (command.type === "connection.authorize" && command.decision.kind !== "deny") {
         dependencies.personalTelemetry?.emit({
@@ -2254,7 +2417,7 @@ export async function createHostServer(
         if (!dependencies.agentOperations)
           throw new OpensteerError({
             code: "conflict",
-            message: "Connected agents' direct work is unavailable on this Home.",
+            message: "Connected agents can’t work directly in this Opensteer.",
           });
         const result = await dependencies.agentOperations.stopSession({
           ownerUserId: userId,
@@ -2298,7 +2461,7 @@ export async function createHostServer(
               if (!dependencies.agentOperations)
                 throw new OpensteerError({
                   code: "conflict",
-                  message: "Connected agents' direct work is unavailable on this Home.",
+                  message: "Connected agents can’t work directly in this Opensteer.",
                 });
               await dependencies.agentOperations.respond(input);
               return;
@@ -2342,7 +2505,14 @@ export async function createHostServer(
                 return;
               }
               case "integration.access": {
-                const result = await dependencies.integrations.access.resolve(input);
+                // Allowing makes or raises a standing grant of an app's data: the person present
+                // confirms it, asked under the grant's lock only when it is new or raised, as the
+                // direct edit (`integration.grant.create`) asks. Declining, or installing the app
+                // or choosing its server first, never asks.
+                const result = await dependencies.integrations.access.resolve({
+                  ...input,
+                  widens: presenceFor(presence, session, command, context),
+                });
                 if (result.request.status === "fulfilled")
                   dependencies.integrations.continuations.notify();
                 return;
@@ -2518,7 +2688,8 @@ export async function createHostServer(
         if (!installation) {
           throw new OpensteerError({
             code: "conflict",
-            message: "This Runner does not support installed AI engine updates",
+            message:
+              "Opensteer on that computer can’t update this AI engine yet. Update Opensteer there first",
           });
         }
         if (installation.update === "manual") {
@@ -2597,7 +2768,8 @@ export async function createHostServer(
         if (!install) {
           throw new OpensteerError({
             code: "conflict",
-            message: "This Runner does not offer in-place installation for this AI engine",
+            message:
+              "Opensteer on that computer can’t install this AI engine itself yet. Update Opensteer there first",
           });
         }
         if (install.status === "manual") {
@@ -2781,6 +2953,12 @@ export async function createHostServer(
           }),
         );
         return { type: command.type };
+      case "machine.notice.dismiss":
+        await dependencies.store.dismissDeviceConnectedNotice({
+          deviceId: command.machineId,
+          ownerId: userId,
+        });
+        return { type: command.type };
       case "machine.access.update": {
         const deviceId =
           "deviceId" in command
@@ -2807,6 +2985,15 @@ export async function createHostServer(
             ...("requestReview" in command && command.requestReview
               ? { requestReview: command.requestReview }
               : {}),
+            // Turning on something agents may use needs the person present; narrowing never does.
+            widens: (tx) =>
+              presence.require({
+                session,
+                name: command.type,
+                input: command as unknown as Readonly<Record<string, unknown>>,
+                request: context,
+                ...(tx ? { database: tx } : {}),
+              }),
           });
           if (result.outcome === "updated" && !result.replayed) {
             if (runnerId && result.changed.shell)
@@ -2834,6 +3021,32 @@ export async function createHostServer(
           [deviceId],
           enterRunner,
         );
+        // "Let agents use this device" off: a Run already executing there stops, through the
+        // person's own Stop, which keeps its terminal evidence (an end it cannot prove is unknown).
+        if (
+          result.outcome === "updated" &&
+          !result.replayed &&
+          runnerId &&
+          command.policy.use === false
+        )
+          for (const { threadId } of await dependencies.store.threadsExecutingOnRunner(runnerId))
+            await threadService
+              .stopTask(
+                { kind: "person", userId },
+                {
+                  type: "thread.stop",
+                  threadId,
+                  idempotencyKey: `device-off:${createHash("sha256")
+                    .update(`${command.idempotencyKey}\0${threadId}`)
+                    .digest("base64url")}`,
+                },
+              )
+              .catch((error: unknown) =>
+                console.warn("Turning a device off could not stop a task there", {
+                  threadId,
+                  error: error instanceof Error ? error.message : String(error),
+                }),
+              );
         if (result.outcome === "conflict")
           return { outcome: "conflict" as const, type: command.type };
         return { outcome: "updated" as const, revision: result.revision, type: command.type };
@@ -2843,7 +3056,7 @@ export async function createHostServer(
         if (!administration)
           throw new OpensteerError({
             code: "not_found",
-            message: "Personal remote access is unavailable",
+            message: "This isn’t available on this Opensteer",
           });
         const operation = await administration.request(
           session,
@@ -2853,21 +3066,34 @@ export async function createHostServer(
         context.afterResponse?.(() => administration.release(operation.id));
         return { type: command.type, operation };
       }
-      case "personal.remoteAccess.pairing.create": {
-        const service = dependencies.personalRemoteAccess?.service;
-        if (!service)
+      case "backup.run":
+      case "mainComputer.change.start":
+      case "mainComputer.change.cancel": {
+        const mainComputer = dependencies.mainComputer;
+        // The person's alone: never run for an agent's proposal, even one the person approved.
+        if (!mainComputer || readmit)
           throw new OpensteerError({
             code: "not_found",
-            message: "Personal remote access is unavailable",
+            message: "This Opensteer has no main computer to back up or move.",
           });
-        return { type: command.type, pairing: await service.issuePairingCode({ session }) };
+        if (command.type === "backup.run") {
+          await mainComputer.backupNow();
+          return { type: command.type };
+        }
+        return {
+          type: command.type,
+          mainComputer:
+            command.type === "mainComputer.change.start"
+              ? await mainComputer.startChange(command.target)
+              : await mainComputer.cancelChange(),
+        };
       }
       case "personal.accountLink.unlink": {
         const service = dependencies.personalAccountLink?.service;
         if (!service)
           throw new OpensteerError({
             code: "not_found",
-            message: "Opensteer Account linking is unavailable",
+            message: "Signing in to an Opensteer account isn’t available here",
           });
         // The Mac app's two steps, or both at once as the person's other apps send it.
         if (command.step === "revoke-sessions")
@@ -2885,7 +3111,7 @@ export async function createHostServer(
         if (!service)
           throw new OpensteerError({
             code: "not_found",
-            message: "Opensteer Account linking is unavailable",
+            message: "Signing in to an Opensteer account isn’t available here",
           });
         const caller = { session };
         if (command.type === "personal.accountLink.approve")
@@ -2903,7 +3129,22 @@ export async function createHostServer(
         return { type: command.type, access };
       }
       case "session.revoke":
-        await signOutDeviceSession(dependencies, session, command.sessionId, context.afterResponse);
+        // Signing another device out removes it: the presence rule `machine.revoke` has.
+        await signOutDeviceSession(
+          dependencies,
+          session,
+          command.sessionId,
+          context.afterResponse,
+          (deviceId, tx) =>
+            presence.require({
+              session,
+              name: command.type,
+              input: command as unknown as Readonly<Record<string, unknown>>,
+              request: context,
+              unlessOwnDevice: deviceId,
+              ...(tx ? { database: tx } : {}),
+            }),
+        );
         return { type: command.type };
       case "runner.enrollment.createLocal": {
         const enrollment = await dependencies.runnerAuthenticator.createEnrollment({
@@ -3047,8 +3288,11 @@ export async function createHostServer(
 
   const identityRpcHandlers = createIdentityRpcHandlers(
     dependencies.authenticator,
-    (session, sessionId, afterResponse) =>
-      signOutDeviceSession(dependencies, session, sessionId, afterResponse),
+    // Signing out the session that signed in (authenticated by its scope) only narrows.
+    async (session, sessionId, afterResponse) => {
+      await beforeNarrowing();
+      await signOutDeviceSession(dependencies, session, sessionId, afterResponse);
+    },
   );
 
   const hostApiHandlers: Parameters<typeof registerHostApi>[2] = {
@@ -3069,11 +3313,14 @@ export async function createHostServer(
       dependencies.pluginOAuth,
       dependencies.commandRequests,
       dependencies.secretDigestKey,
+      presence,
+      dependencies.sealedHome
+        ? (command, apply) => dependencies.sealedHome!.run(command, apply)
+        : undefined,
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
           dependencies.connections,
-          (ownerId) => dependencies.browserSources.chromeTabGrantCatalog(ownerId),
           dependencies.commandRequests
             ? async (input) => {
                 const database = dependencies.store.database;
@@ -3128,7 +3375,7 @@ export async function createHostServer(
       if (!service)
         throw new OpensteerError({
           code: "not_found",
-          message: "Opensteer Account linking is unavailable",
+          message: "Signing in to an Opensteer account isn’t available here",
         });
       return rpcSuccess(await service.accountLinkStatus(context.session!));
     },
@@ -3137,7 +3384,7 @@ export async function createHostServer(
       if (!service)
         throw new OpensteerError({
           code: "not_found",
-          message: "Personal remote access is unavailable",
+          message: "This isn’t available on this Opensteer",
         });
       return rpcSuccess(await service.administration.status(context.session!));
     },
@@ -3173,6 +3420,9 @@ export async function createHostServer(
           message: "Too many device leave requests",
         });
       const proof = RunnerLeaveRequestSchema.parse(request.body);
+      // Only a device that proved it is itself may stop a move to sign itself out.
+      await dependencies.store.verifyDeviceLeave(proof);
+      await beforeNarrowing();
       await removeSignedDevice(dependencies, proof);
       return reply
         .header("cache-control", "no-store")
@@ -3549,6 +3799,8 @@ export async function createHostServer(
   dependencies.staticDistribution?.service.register(app);
   installRunnerIngressUpgradeGuard(app);
   appGateway.installUpgrades(app);
+  // Last, so it is the outermost upgrade listener.
+  installSupersededUpgradeGate(app, dependencies.superseded);
   return app;
 }
 
@@ -3564,9 +3816,7 @@ export async function advertisedBootstrapMethods(
     ...availableSessionExchangeArms({
       personalRemoteAccess: dependencies.personalRemoteAccess?.service,
     }).keys(),
-  ].map((kind): HostBootstrapMethod =>
-    kind === "account-connect-grant" ? "connect-grant" : "pairing-code",
-  );
+  ].map((): HostBootstrapMethod => "connect-grant");
   return [
     ...sessionMethods,
     ...(identity.localPasswordEnabled ? (["password"] as const) : []),

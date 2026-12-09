@@ -14,6 +14,7 @@ import {
   type BrowserPageLayout,
 } from "@opensteer/shared/browserPage";
 import type { FastifyReply } from "fastify";
+import { accountSignInProviderLabel, type AccountSignInProvider } from "@opensteer/core";
 import {
   cloudComputerPriceLine,
   cloudWords,
@@ -84,18 +85,40 @@ export function signInBody(input: {
   readonly reauthorization: boolean;
   readonly hostedOAuth?: boolean;
   readonly appleSignIn?: boolean;
-  readonly appReviewSignIn?: boolean;
-  readonly appReviewFailure?: string;
+  readonly providerHint?: AccountSignInProvider;
 }): string {
   const apple = input.appleSignIn
     ? `<form method="post" action="/sign-in/apple">${input.hiddenFields}<button class="btn btn--block btn--apple" type="submit">${appleMark()}Continue with Apple</button></form>`
     : "";
-  const email = input.appReviewSignIn
-    ? `<details${input.appReviewFailure ? " open" : ""}><summary class="fine">Sign in with email</summary>${input.appReviewFailure ? `<p class="fine" role="alert">${escapeHtml(input.appReviewFailure)}</p>` : ""}<form class="form" method="post" action="/sign-in/app-review">${input.hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="btn btn--block" type="submit">Sign in</button></form></details>`
+  const google = `<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn btn--block" type="submit">${googleMark()}Continue with Google</button></form>`;
+  const activeHint = input.hostedOAuth
+    ? undefined
+    : input.providerHint === "apple"
+      ? input.appleSignIn
+        ? "apple"
+        : undefined
+      : input.providerHint;
+  const providers = activeHint === "google" ? `${google}${apple}` : `${apple}${google}`;
+  const hintLine = activeHint
+    ? `<p class="lead">Continue with ${escapeHtml(accountSignInProviderLabel(activeHint))}, like on your Mac</p>`
     : "";
   return card({
     head: `${brandMark()}<h1 class="title">${input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer"}</h1>`,
-    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}<div class="sign-in-options">${apple}<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn btn--block" type="submit">${googleMark()}Continue with Google</button></form>${email}</div>`,
+    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}${hintLine}<div class="sign-in-options">${providers}</div>`,
+  });
+}
+
+/**
+ * The App Review account's own sign-in, at its own address
+ * (`/sign-in/app-review`); the ordinary sign-in page never shows it.
+ */
+export function appReviewSignInBody(input: {
+  readonly hiddenFields: string;
+  readonly failure?: string;
+}): string {
+  return card({
+    head: `${brandMark()}<h1 class="title">Sign in to Opensteer</h1>`,
+    content: `${input.failure ? `<p class="fine" role="alert">${escapeHtml(input.failure)}</p>` : ""}<form class="form" method="post" action="/sign-in/app-review">${input.hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="btn btn--block btn--primary" type="submit">Sign in</button></form>`,
   });
 }
 
@@ -148,6 +171,7 @@ export function authorizationRestartBody(): string {
 export interface AccountIdentity {
   readonly displayName: string | null;
   readonly email: string;
+  readonly signInProvider?: AccountSignInProvider;
 }
 
 export function signedOutBody(input: {
@@ -175,11 +199,19 @@ export function openPhoneBody(input: {
     .join(" · ");
   return `${card({
     head: `${brandMark()}<h1 class="title">Open Opensteer on this phone</h1>`,
-    content: `<a id="open-app" class="btn btn--primary btn--block" hidden>Open in Opensteer</a><p id="incomplete" class="fine" hidden>This link is incomplete. Scan the code on your computer again.</p>${stores ? `<p class="fine">${stores}</p>` : ""}<p class="fine">Already installed? Scan the code again after installing.</p>`,
+    content: `<p id="provider-hint" class="lead" hidden></p><a id="open-app" class="btn btn--primary btn--block" hidden>Open in Opensteer</a><p id="incomplete" class="fine" hidden>This link is incomplete. Scan the code on your computer again.</p>${stores ? `<p class="fine">${stores}</p>` : ""}<p class="fine">Already installed? Scan the code again after installing.</p>`,
   })}<script nonce="${escapeHtml(input.nonce)}">
-    const match = /^#d=(dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.exec(location.hash);
+    const match = /^#d=(dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:&p=([^&#]*))?$/i.exec(location.hash);
     if (match) {
-      const destination = ${JSON.stringify(input.scheme + ":/open?d=")} + match[1];
+      const hint = match[2] === "apple" || match[2] === "google" ? match[2] : null;
+      const destination = ${JSON.stringify(input.scheme + ":/open?d=")} + match[1] + (hint ? "&p=" + hint : "");
+      if (hint) {
+        const note = document.getElementById("provider-hint");
+        if (note) {
+          note.textContent = "Continue with " + (hint === "apple" ? "Apple" : "Google") + ", like on your Mac";
+          note.hidden = false;
+        }
+      }
       const button = document.getElementById("open-app");
       button.href = destination;
       button.hidden = false;
@@ -206,34 +238,33 @@ export function deleteAccountBody(input: {
   readonly email: string;
   /** True when the last attempt failed after it may have turned remote access off. */
   readonly failed: boolean;
-  readonly servers: readonly { readonly name: string; readonly otherMembers: number }[];
+  readonly servers: readonly string[];
   /** The person has their own Cloud Computer, which is deleted with the Account. */
   readonly cloudComputer?: boolean;
+  /** True when a main computer still holds a live lease, so the person can export from it first. */
+  readonly mainComputerCurrent?: boolean;
 }): string {
   const list = (items: readonly string[]) =>
     `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
   const head = `${brandMark()}<h1 class="title">Delete your Opensteer account?</h1>`;
+  const exportHint = input.mainComputerCurrent
+    ? `<p class="lead">Your main computer is still current. If you want to keep a copy of your data, export from it before deleting your account; deleting your account also removes its Opensteer backups.</p>`
+    : "";
   const cloud = input.cloudComputer
     ? `<p class="lead">Your Cloud Computer is deleted with it. ${escapeHtml(cloudWords("cloud.delete.billing"))} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription; Stripe keeps its own records of past payments. Your account itself is deleted at once.</p>`
     : "";
   const computers = input.computers.length
-    ? `<p class="lead">These computers lose remote access and leave your account. Opensteer keeps running on them, with their files and conversations. Apps connected through Opensteer’s sign-in will need reconnecting.</p>${list(input.computers)}`
+    ? `<p class="lead">These computers leave your account and can no longer be used from your other devices. Opensteer keeps running on them, with their files and conversations. Apps connected through Opensteer’s sign-in will need reconnecting.</p>${list(input.computers)}`
     : "";
   const servers = input.servers.length
-    ? `<p class="lead">These servers stop accepting Opensteer account sign-in, for you and anyone else who uses them.</p>${list(
-        input.servers.map(({ name, otherMembers }) =>
-          otherMembers === 0
-            ? name
-            : `${name} (${otherMembers} other ${otherMembers === 1 ? "person" : "people"})`,
-        ),
-      )}`
+    ? `<p class="lead">These servers stop accepting Opensteer account sign-in.</p>${list(input.servers)}`
     : "";
   const failed = input.failed
-    ? `<p class="lead" role="alert">Your account wasn’t deleted. Remote access may already be off on these computers. Try again, or turn it back on from each computer.</p>`
+    ? `<p class="lead" role="alert">Your account wasn’t deleted. Your other devices may already be unable to use these computers. Try again, or sign in again on each computer.</p>`
     : "";
   return card({
     head,
-    content: `<p class="lead">This permanently deletes ${escapeHtml(input.email)}. It can’t be undone.</p>${failed}${cloud}${computers}${servers}
+    content: `<p class="lead">This permanently deletes ${escapeHtml(input.email)}. It can’t be undone.</p>${failed}${exportHint}${cloud}${computers}${servers}
       <form method="post" action="${escapeHtml(input.action)}"><div class="actions"><a class="btn" href="/">Keep account</a><button class="btn btn--danger" type="submit">Delete account</button></div></form>`,
   });
 }
@@ -307,8 +338,11 @@ export function portalHomeBody(input: {
         ? `<li class="place place--add"><span class="device">${icon("cloud")}</span><span class="place__body"><a class="place__name" href="${escapeHtml(input.cloudComputerHref)}">On an Opensteer Cloud Computer</a><span class="place__note">${escapeHtml(cloudNote)}</span></span></li>`
         : "",
     ].join("");
+    const signedInWith = account.signInProvider
+      ? `<p class="fine">Signed in with ${escapeHtml(accountSignInProviderLabel(account.signInProvider))}.</p>`
+      : "";
     return `${masthead}<main class="column"><div class="empty">
-      <h1 class="title title--page">Where should your Opensteer live?</h1>
+      ${signedInWith}<h1 class="title title--page">Where should your Opensteer live?</h1>
       <p class="lead">Your browser profiles, apps, plugins, tasks and rules live in one Home.</p>
     </div><ul class="places">${where}</ul>${fallbackSignOut}</main>`;
   }
@@ -361,13 +395,6 @@ export function placeRow(input: {
   readonly kind: "personal" | "cloud" | "server" | "unknown";
   readonly kindLabel: string;
   readonly name: string;
-  readonly remove: {
-    readonly action: string;
-    /** What the confirmation says, when the row's one menu action isn't "remove from your list". */
-    readonly confirm?: { readonly detail: string; readonly label: string; readonly title: string };
-    /** What to do instead, offered in the confirmation. */
-    readonly instead?: { readonly href: string; readonly label: string };
-  } | null;
   readonly status: PlaceStatus | null;
 }): string {
   const name = escapeHtml(input.name);
@@ -391,24 +418,10 @@ export function placeRow(input: {
     .filter(Boolean)
     .map((part) => escapeHtml(part!))
     .join(", ")}</span>`;
-  const sheetId = `remove-${input.id.replace(/[^\w-]/gu, "")}`;
-  const confirm = input.remove?.confirm ?? {
-    detail: "It leaves your list. Your access doesn’t change.",
-    label: "Remove",
-    title: `Remove ${input.name}?`,
-  };
-  const remove = input.remove
-    ? `<span class="place__menu needs-popover"><button class="icon-btn" type="button" popovertarget="${sheetId}" aria-label="${input.remove.confirm ? `${escapeHtml(input.remove.confirm.label)} ${name}` : `Remove ${name} from your list`}">${icon("more")}</button></span>
-      <div class="sheet" id="${sheetId}" popover role="dialog" aria-labelledby="${sheetId}-title">
-        <h2 class="title" id="${sheetId}-title">${escapeHtml(confirm.title)}</h2>
-        <p class="lead">${escapeHtml(confirm.detail)}</p>${input.remove.instead ? `<p class="lead"><a href="${escapeHtml(input.remove.instead.href)}">${escapeHtml(input.remove.instead.label)}</a></p>` : ""}
-        <form class="actions" method="post" action="${escapeHtml(input.remove.action)}"><button class="btn" type="button" popovertarget="${sheetId}" popovertargetaction="hide">Cancel</button><button class="btn btn--danger" type="submit">${escapeHtml(confirm.label)}</button></form>
-      </div>`
-    : "";
   return `<li class="place ${open ? "place--open" : "place--still"}"${input.anchor ? ` id="${escapeHtml(input.anchor)}"` : ""}>
     <span class="device">${placeMarks[input.kind].icon === null ? "" : icon(placeMarks[input.kind].icon!)}${dot}</span>
     <span class="place__body">${control}${kindLine}${note}${spoken}</span>
-    ${remove}${open ? `<span class="place__go" aria-hidden="true">${icon("chevron")}</span>` : ""}
+    ${open ? `<span class="place__go" aria-hidden="true">${icon("chevron")}</span>` : ""}
   </li>`;
 }
 

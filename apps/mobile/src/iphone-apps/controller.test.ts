@@ -18,7 +18,7 @@ import {
 import type { RemovedFile, RemovedFrom } from "./removed-file.js";
 import type { ShownApproval, ShownApprovalsFile } from "./shown-approvals-file.js";
 import { createFakeIphoneApps, type FakeIphoneApps } from "./fake-bridge.js";
-import { addIphoneFailureText } from "./model.js";
+import { addIphoneFailureText, iphoneStatusLine } from "./model.js";
 
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
 const otherDeploymentId = "dep_0192f4a1-4444-4000-8000-000000000004";
@@ -1557,6 +1557,36 @@ describe("leaving and binding", () => {
       "signSessionBinding:ses_first",
       "signSessionBinding:ses_second",
     ]);
+  });
+
+  it("binds its session again when a restore asks this phone to sign in again", async () => {
+    const { controller, fake } = open();
+    fake.device.enrolledTo({ deploymentId, name: "Phone" });
+    const host = sessionHost({ devices: true });
+    Object.assign(host.client, {
+      getSnapshot: () => ({
+        machines: [],
+        devicesAvailable: true,
+        session: "authenticated",
+        sessionId: "ses_current",
+      }),
+    });
+    Object.assign(host.client.rpc, {
+      "sessions.list": async () => ({
+        ok: true,
+        data: { sessions: [{ id: "ses_current", current: true, deviceId: null }] },
+      }),
+    });
+    controller.attachHost({ deploymentId, hostClient: host.client });
+    await vi.waitFor(() => expect(host.bound).toHaveLength(1), { timeout: 1000 });
+
+    fake.device.raise("sign-in-required");
+    expect(iphoneStatusLine(controller.getState().snapshot, "Opensteer", true, "phone")).toEqual({
+      text: "Sign in again to keep using this phone with Opensteer.",
+      tone: "amber",
+    });
+    await vi.waitFor(() => expect(host.bound).toHaveLength(2), { timeout: 1000 });
+    expect(controller.owner.sessionBound(deploymentId)).toBe(true);
   });
 
   it("binds when capabilities arrive, and retries a failed sessions read", async () => {

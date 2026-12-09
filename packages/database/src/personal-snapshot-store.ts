@@ -7,6 +7,7 @@ import {
   PersonalShellSnapshotSchema,
   type PersonalShellTask,
 } from "@opensteer/protocol/personal-sync";
+import { mainComputerStatus, readMainComputer } from "./main-computer-store.js";
 import { activeRunQueue, encodeOverlayCursor, overlayPage } from "./personal-overlay-store.js";
 import { threadQueueView } from "./personal-queue-view.js";
 import { nodeSubjectView } from "./execution-nodes.js";
@@ -94,6 +95,7 @@ export async function buildPersonalShellSnapshot(
     ...(selectedThreadId ? { selectedThreadId } : {}),
   });
   const attention = await readPendingAttention(tx);
+  const mainComputer = mainComputerStatus(await readMainComputer(tx), new Date());
   const { pendingRequestCount, pendingRequestsRevision, needsYouCount, unreadTaskCount } = state;
   return PersonalShellSnapshotSchema.parse({
     deploymentId: state.deploymentId,
@@ -113,6 +115,7 @@ export async function buildPersonalShellSnapshot(
     attention: attention.items,
     attentionHasMore: attention.hasMore,
     counts: { pendingRequestCount, pendingRequestsRevision, needsYouCount, unreadTaskCount },
+    ...(mainComputer ? { mainComputer } : {}),
   });
 }
 

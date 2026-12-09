@@ -42,6 +42,8 @@ export const expectedMutationSessionHeader = "x-opensteer-expected-session";
 /** Per-call transport controls travel beside the payload. */
 export interface RpcCallOptions {
   readonly expectedSessionId?: AuthSessionId;
+  /** A presence proof for `commands.dispatch`, as `x-opensteer-presence` carries it. */
+  readonly presence?: string;
   readonly body?: Blob | Uint8Array;
   readonly signal?: AbortSignal;
 }

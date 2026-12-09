@@ -166,8 +166,8 @@ it("lists paired Macs and disconnects one Mac while keeping the remaining Mac ac
   });
 
   await vi.waitFor(() => {
-    if (!document.body.textContent?.includes("Paired Macs"))
-      throw new Error("Paired Macs section never appeared");
+    if (!document.body.textContent?.includes("Macs it connects through"))
+      throw new Error("Macs it connects through section never appeared");
   });
   expect(document.body.textContent).toContain("Alex’s MacBook Pro");
   expect(document.body.textContent).toContain(secondMac.name);
@@ -250,27 +250,28 @@ it("shows Asleep status and calm explanation on Devices list and device page", a
   expect(document.querySelector(".computer-status__dot--waiting")).not.toBeNull();
 });
 
-it("shows the Run tasks switch on a connected Mac and toggles it through machine.access.update", async () => {
+it("lists Run tasks as allowed on a connected Mac and revokes it through machine.access.update", async () => {
   await mount(devicesRoute);
   const laptop = client.getSnapshot().machines.find((m) => m.name === "Alex's MacBook Pro")!;
   await act(async () => goTo!(deviceRoute(laptop.id)));
   await vi.waitFor(() => {
     if (!document.querySelector("#device-use-agents"))
-      throw new Error("Run tasks switch never rendered on device page");
+      throw new Error("Run tasks never listed on the device page");
   });
   expect(document.querySelector("#device-use-agents")?.textContent).toBe("Run tasks");
-  expect(document.querySelector("#device-use-agents-detail")?.textContent).toBe(
-    "Start and run tasks here",
-  );
-  const toggle = document.querySelector<HTMLInputElement>(
-    'input[aria-labelledby="device-use-agents"]',
+  const use = document.querySelector<HTMLInputElement>('input[aria-labelledby="device-use-use"]');
+  expect(document.querySelector("#device-use-use")?.textContent).toBe("Let agents use this Mac");
+  expect(use?.checked).toBe(true);
+  const revoke = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Revoke Run tasks"]',
   )!;
-  expect(toggle.checked).toBe(true);
-  await act(async () => toggle.click());
+  await act(async () => revoke.click());
   await vi.waitFor(() => {
     const env = client.getSnapshot().environments.find((e) => e.runnerId === laptop.id);
-    if (env?.can.executeTasks !== false) throw new Error("agents switch did not turn off");
+    if (env?.can.executeTasks !== false) throw new Error("Run tasks was not revoked");
   });
+  expect(document.querySelector("#device-use-agents")).toBeNull();
+  expect(document.body.textContent).toContain("(agents ask first)");
 });
 
 it("shows a Mac whose person stopped agents on it as stopped, on Devices and on its page", async () => {

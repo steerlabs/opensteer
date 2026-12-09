@@ -9,6 +9,11 @@ import {
   agentGrantAllowsTasks,
   agentGrantHolds,
   agentGrantNarrowed,
+  agentGrantWidened,
+  agentConnectionWidened,
+  appApprovalModeWidened,
+  deviceApprovalWidened,
+  pluginAgentAccessWidened,
   agentGrantResourceKey,
   agentGrantToolFamilies,
   agentGrantMaxResources,
@@ -256,30 +261,6 @@ describe("agent grants", () => {
   });
 });
 
-it("canonicalizes a shared Chrome grant by exact source identity", () => {
-  const sourceId = "bsr_00000000-0000-4000-8000-000000000001";
-  const resource = { kind: "chrome-tabs", sourceId } as const;
-  const grant = AgentGrantSchema.parse({
-    scope: "selected",
-    tasks: false,
-    resources: [resource, resource],
-  });
-  expect(grant).toEqual({ scope: "selected", tasks: false, resources: [resource] });
-  expect(agentGrantAccess(grant, resource)).toBe("read-write");
-  expect(
-    agentGrantAccess(grant, { ...resource, sourceId: sourceId.replace(/1$/u, "2") }),
-  ).toBeNull();
-  expect(agentGrantAccess(grant, { kind: "browser-profile", profileId: profile })).toBeNull();
-  expect(agentGrantNarrowed(grant, { scope: "selected", tasks: false, resources: [] })).toBe(true);
-  expect(
-    AgentGrantSchema.safeParse({
-      scope: "selected",
-      tasks: false,
-      resources: [{ ...resource, sourceId: profile }],
-    }).success,
-  ).toBe(false);
-});
-
 describe("covering resources", () => {
   const mac = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000a1");
   const otherMac = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000a2");
@@ -440,5 +421,70 @@ describe("covering resources", () => {
     });
     expect(chatGrantRefusal(chatGrantShape("owner"), chat)).toBeNull();
     expect(chatGrantRefusal(chatGrantShape("anyone"), chat)?.reason).toBe("bridge-anyone-grant");
+  });
+});
+
+describe("what widens", () => {
+  const none = AgentGrantSchema.parse({ scope: "selected", tasks: false, resources: [] });
+  const tasksOnly = AgentGrantSchema.parse({ scope: "selected", tasks: true, resources: [] });
+  const withProfile = AgentGrantSchema.parse({
+    scope: "selected",
+    tasks: false,
+    resources: [{ kind: "browser-profile", profileId: profile }],
+  });
+  const readPlugin = AgentGrantSchema.parse({
+    scope: "selected",
+    tasks: false,
+    resources: [
+      { kind: "plugin", target: { kind: "installed", pluginId: "gmail" }, access: "read" },
+    ],
+  });
+  const writePlugin = AgentGrantSchema.parse({
+    scope: "selected",
+    tasks: false,
+    resources: [
+      { kind: "plugin", target: { kind: "installed", pluginId: "gmail" }, access: "read-write" },
+    ],
+  });
+
+  it("a grant widens by everything, a resource added or raised, or tasks turned on", () => {
+    expect(agentGrantWidened(none, { scope: "everything" })).toBe(true);
+    expect(agentGrantWidened(none, withProfile)).toBe(true);
+    expect(agentGrantWidened(readPlugin, writePlugin)).toBe(true);
+    expect(agentGrantWidened(none, tasksOnly)).toBe(true);
+  });
+
+  it("narrowing, keeping and lowering never widen", () => {
+    expect(agentGrantWidened({ scope: "everything" }, withProfile)).toBe(false);
+    expect(agentGrantWidened(withProfile, none)).toBe(false);
+    expect(agentGrantWidened(withProfile, withProfile)).toBe(false);
+    expect(agentGrantWidened(writePlugin, readPlugin)).toBe(false);
+    expect(agentGrantWidened(tasksOnly, none)).toBe(false);
+  });
+
+  it("a connection widens by its grant or a higher access mode", () => {
+    const held = { grant: withProfile, accessMode: "approval-required" as const };
+    expect(agentConnectionWidened(held, { ...held, accessMode: "full-access" })).toBe(true);
+    expect(agentConnectionWidened(held, { ...held, grant: { scope: "everything" } })).toBe(true);
+    expect(agentConnectionWidened({ ...held, accessMode: "full-access" }, held)).toBe(false);
+    expect(agentConnectionWidened(held, { ...held, grant: none })).toBe(false);
+    expect(agentConnectionWidened(held, held)).toBe(false);
+  });
+
+  it("a device approval widens when none was in force or its level goes up", () => {
+    expect(deviceApprovalWidened(null, "read")).toBe(true);
+    expect(deviceApprovalWidened("read", "read-write")).toBe(true);
+    expect(deviceApprovalWidened("read", "read")).toBe(false);
+    expect(deviceApprovalWidened("read-write", "read")).toBe(false);
+    expect(appApprovalModeWidened("ask", "automatic")).toBe(true);
+    expect(appApprovalModeWidened("automatic", "automatic")).toBe(false);
+    expect(appApprovalModeWidened("automatic", "ask")).toBe(false);
+  });
+
+  it("a plugin's agent access widens when it goes up", () => {
+    expect(pluginAgentAccessWidened("off", "read-only")).toBe(true);
+    expect(pluginAgentAccessWidened("read-only", "all")).toBe(true);
+    expect(pluginAgentAccessWidened("all", "all")).toBe(false);
+    expect(pluginAgentAccessWidened("all", "off")).toBe(false);
   });
 });

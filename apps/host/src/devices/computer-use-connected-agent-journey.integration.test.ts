@@ -271,9 +271,7 @@ integration.sequential("Computer use for a connected agent, through its session"
         opensteer_task_list: async () => ({ threads: [], hasMore: false, nextBefore: null }),
       },
       {
-        store: world.store,
         tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
-        browserSources: { grantableChromeTabs: async () => [] },
       },
     );
     const listApps = (
@@ -885,7 +883,7 @@ integration.sequential("Computer use for a connected agent, through its session"
           )
           .catch((error: unknown) => ({ thrown: String(error) }));
         expect(JSON.stringify(read)).toContain(
-          `Apps access is off on ${mac}. The person can turn it on in Opensteer.`,
+          `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
         );
         expect(JSON.stringify(read)).not.toContain("computer_access_request");
         expect(s.world.fakeMac.frames.some(({ operation }) => operation === "bind")).toBe(false);
@@ -1043,7 +1041,7 @@ integration.sequential("Computer use for a connected agent, through its session"
           error instanceof Error ? { ...error, message: error.message } : error,
         );
       expect(JSON.stringify(listed)).toContain(
-        `Apps access is off on ${mac}. The person can turn it on in Opensteer.`,
+        `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
       );
       expect(JSON.stringify(listed)).not.toContain("computer_access_request");
     } finally {
@@ -1056,6 +1054,23 @@ integration.sequential("Computer use for a connected agent, through its session"
     let closeHost: (() => Promise<unknown>) | undefined;
     try {
       const { world } = s;
+      // The person at their screen, signed in moments ago: turning Apps back on widens what
+      // agents may use, so it needs them present.
+      const sessionId = createId("authSession");
+      const sessionExpiresAt = new Date(Date.now() + 60_000);
+      await database
+        .insertInto("authSessions")
+        .values({
+          id: sessionId,
+          userId: world.owner.userId,
+          token: crypto.randomUUID(),
+          expiresAt: sessionExpiresAt,
+          absoluteExpiresAt: sessionExpiresAt,
+          memberGeneration: "1",
+          deviceLabel: "Owner device",
+          signedInAt: new Date(),
+        })
+        .execute();
       const host = await createHostServer(
         hostServerTestDependencies({
           store: world.store,
@@ -1076,7 +1091,7 @@ integration.sequential("Computer use for a connected agent, through its session"
               credentialKind: "header",
               surface: "canonical",
               session: {
-                id: createId("authSession"),
+                id: sessionId,
                 user: {
                   id: world.owner.userId,
                   disabledAt: null,
@@ -1086,8 +1101,8 @@ integration.sequential("Computer use for a connected agent, through its session"
                   image: null,
                 },
                 createdAt: new Date().toISOString(),
-                expiresAt: new Date(Date.now() + 60_000).toISOString(),
-                absoluteExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+                expiresAt: sessionExpiresAt.toISOString(),
+                absoluteExpiresAt: sessionExpiresAt.toISOString(),
               },
             }),
           } as never,
@@ -1122,7 +1137,7 @@ integration.sequential("Computer use for a connected agent, through its session"
       const expectOff = async () => {
         const off = await observe().catch((error: unknown) => agentToolFailure(error, "read"));
         expect(JSON.stringify(off)).toContain(
-          `Apps access is off on ${mac}. The person can turn it on in Opensteer.`,
+          `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
         );
         expect(JSON.stringify(off)).not.toContain(absent);
         expect(JSON.stringify(off)).not.toContain("needs-you");
@@ -1353,6 +1368,8 @@ integration.sequential("Computer use for a connected agent, through its session"
           index > lending && sql.startsWith('select "id", "label", "grant", "grant_revision"'),
       );
       expect(reread).toBeGreaterThan(lending);
+      // Admitted again in full. A listing starts nothing, so it never asks whether this Home may
+      // start work: it is answered while the Home waits.
       expect(across.sent[reread + 1]).toMatch(/from "deployments"/u);
       const fresh = await s.world.platform.devices.store.grants.listCallableTools(requester);
       const names = (tools: readonly { readonly tool: { readonly name: string } }[]) =>

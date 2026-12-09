@@ -53,7 +53,7 @@ function anchorFor(container: HTMLElement, label: string): HTMLAnchorElement | n
 /** Agent text that may not open anything keeps its words and loses the link. */
 const inertLinks = [
   ["the incident's downloaded file", "/Users/person/Downloads/tiger-in-snow.jpg"],
-  ["an app route", "/settings/devices"],
+  ["an app route", "/devices"],
   ["a Workspace-relative file", "docs/storage-contract.md"],
   ["a dot-relative file", "./out/report.pdf"],
   ["a file URL", "file:///Users/person/notes.md"],

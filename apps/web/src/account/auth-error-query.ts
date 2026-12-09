@@ -55,11 +55,11 @@ export function authorizationErrorScreen(error: OAuthErrorQuery): AuthorizationE
     return {
       action: "sign-in-as-owner",
       message: "Sign in with the Opensteer account that owns it.",
-      title: "This Home belongs to another Opensteer account",
+      title: "This Opensteer belongs to a different account",
     };
   return {
     action: "continue",
-    message: error.description ?? "This deployment turned down the authorization request.",
+    message: error.description ?? "Opensteer didn’t accept this sign-in. Start signing in again.",
     title: "Sign-in couldn’t be completed",
   };
 }

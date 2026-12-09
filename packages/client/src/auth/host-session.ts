@@ -448,19 +448,22 @@ export class HostSession implements HostSessionRecovery {
       if (this.#localOwner.ownsHostSession(resolved)) return observation(resolved, "ready");
       throw new HostSessionError(
         "unavailable",
-        "That computer isn’t reachable from here. Turn on Remote access on it, in Settings › Account.",
+        "That computer can’t be used from here yet. Sign in to Opensteer on it, then try again.",
       );
     }
 
-    if (this.#exchange.supports(resolved)) {
+    if (this.#exchange.supports(resolved) || resolved.access === "private") {
       try {
         const probe = await this.#exchange.probe(resolved);
         if (probe === "authenticated") return observation(resolved, "ready");
         if (probe === "blocked") {
+          return observation(resolved, "blocked", "This Opensteer no longer lets this device in.");
+        }
+        if (!this.#exchange.supports(resolved)) {
           return observation(
             resolved,
-            "blocked",
-            "This deployment no longer admits this connection.",
+            "needs-sign-in",
+            "Sign in to your Opensteer account to reconnect.",
           );
         }
         await this.#assertAuthorization(resolved.deploymentId, epoch);
@@ -487,7 +490,7 @@ export class HostSession implements HostSessionRecovery {
       if (this.#abandonEpoch(resolved.deploymentId) !== epoch) {
         throw new HostSessionError(
           "unavailable",
-          "This deployment's sign-in was stopped before it opened.",
+          "Signing in to this Opensteer was stopped before it opened.",
         );
       }
       try {
@@ -505,7 +508,7 @@ export class HostSession implements HostSessionRecovery {
 
     throw new HostSessionError(
       "unavailable",
-      "That computer isn’t reachable from here. Turn on Remote access on it, in Settings › Account.",
+      "That computer can’t be used from here yet. Sign in to Opensteer on it, then try again.",
     );
   }
 
@@ -538,9 +541,6 @@ export class HostSession implements HostSessionRecovery {
 
   #establishmentFailure(resolved: ResolvedConnection, error: unknown): HostSessionObservation {
     const failure = recoveryFailure(error);
-    if (failure === "pairing-required") {
-      return observation(resolved, "needs-sign-in", "Enter a new pairing code from that computer.");
-    }
     if (failure === "account-required") {
       void Promise.resolve(this.#accountCredentialRejected()).catch(() => undefined);
       return observation(
@@ -558,7 +558,10 @@ export class HostSession implements HostSessionRecovery {
     }
     throw new HostSessionError(
       "unavailable",
-      presentActionFailure(error, "This deployment is temporarily unavailable."),
+      presentActionFailure(
+        error,
+        "This Opensteer is unavailable for the moment. Try again shortly.",
+      ),
       { cause: error },
     );
   }
@@ -637,7 +640,7 @@ function oauthObservation(state: HostOAuthState): HostSessionObservation {
   return observation(
     target,
     "needs-sign-in",
-    state.detail ?? "Sign in to this server to continue.",
+    state.detail ?? "Sign in to this Opensteer to continue.",
   );
 }
 
@@ -651,19 +654,19 @@ function observationFromRecovery(
   if (outcome === "blocked") {
     return observation(resolved, "blocked", "This connection was refused.");
   }
-  if (outcome === "pairing-required") {
-    return observation(resolved, "needs-sign-in", "Enter a new pairing code from that computer.");
-  }
   if (outcome === "account-required") {
     return observation(
       resolved,
       "needs-sign-in",
       supportsHostNativeSignIn(resolved.bootstrapMethods)
-        ? "Sign in to this server to continue."
+        ? "Sign in to this Opensteer to continue."
         : "Sign in to your Opensteer account again to reconnect.",
     );
   }
-  throw new HostSessionError("unavailable", "This deployment is temporarily unavailable.");
+  throw new HostSessionError(
+    "unavailable",
+    "This Opensteer is unavailable for the moment. Try again shortly.",
+  );
 }
 
 function supportsHostNativeSignIn(bootstrapMethods: readonly HostBootstrapMethod[]): boolean {
@@ -689,17 +692,11 @@ function accountConnectGrantSession(connection: DeploymentConnection): boolean {
 }
 
 function recoveryFromObservation(
-  resolved: ResolvedConnection,
+  _resolved: ResolvedConnection,
   observation: HostSessionObservation,
 ): HostSessionRecoveryOutcome {
   if (observation.outcome === "ready") return "recovered";
   if (observation.outcome === "blocked") return "blocked";
-  if (
-    observation.outcome === "needs-sign-in" &&
-    credentialKindFor(resolved.access, resolved.bootstrapMethods) === "personal-pairing-code"
-  ) {
-    return "pairing-required";
-  }
   return observation.outcome === "authorizing" || observation.outcome === "needs-sign-in"
     ? "account-required"
     : "unavailable";

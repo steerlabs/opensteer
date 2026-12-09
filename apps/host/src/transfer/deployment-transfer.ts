@@ -1,0 +1,921 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, constants as fsConstants } from "node:fs";
+import {
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  unlink,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import type { Writable } from "node:stream";
+import { sql } from "kysely";
+import type { HostConfig } from "@opensteer/config";
+import { OpensteerError, type RunnerId } from "@opensteer/core";
+import {
+  archiveTreeRoots,
+  dumpDatabase,
+  packArchive,
+  postgresConnection,
+  restoreDatabase,
+  unpackArchive,
+  verificationKeySet,
+  type ArchiveId,
+  type ArchiveInput,
+  type ArchiveManifest,
+  type ArchiveTreeRoot,
+  type ArchiveWriteReport,
+} from "@opensteer/deployment-archive";
+import {
+  acquireDeploymentAuthorityLease,
+  beginDeploymentAdoption,
+  completeDeploymentAdoption,
+  createDatabase,
+  databaseIsEmpty,
+  deploymentAdoptionUnfinished,
+  deploymentPredecessorVerificationKeys,
+  findPersonalSettings,
+  migrateToLatest,
+  migrationProvider,
+  OpensteerStore,
+  type DatabaseSchema,
+  type DeploymentAdoptionReport,
+  type DeploymentAuthorityLease,
+} from "@opensteer/database";
+import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
+import {
+  noFollowFlag,
+  setPrivateDirectoryMode,
+  syncDirectory,
+} from "@opensteer/shared/privateFiles";
+import type { Kysely } from "kysely";
+import { z } from "zod";
+import { CredentialService, loadCredentialKey } from "../identity/credential-service.js";
+import { loadOrCreateHostInstance } from "../identity/host-instance.js";
+import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { archivedTreeDeletions } from "./archived-tree-deletions.js";
+import { archivedTreeDirectories } from "./archived-trees.js";
+
+/**
+ * The archive needs a newer Opensteer than this one: its database was migrated further, or made
+ * by a newer PostgreSQL. What the person reads: "Update Opensteer on this computer".
+ */
+export class DeploymentArchiveNeedsUpdateError extends OpensteerError {
+  constructor(detail: string) {
+    super({
+      code: "conflict",
+      reason: "update-required",
+      message: `Update Opensteer on this computer. ${detail}`,
+    });
+  }
+}
+
+function treeDirectories(config: HostConfig, agentHome: string) {
+  return archivedTreeDirectories(config.dataDirectory, agentHome);
+}
+
+function postgresTools(config: HostConfig): string {
+  if (!config.postgresBinDirectory)
+    throw new Error(
+      "OPENSTEER_POSTGRES_BIN_DIR must name the directory with pg_dump and pg_restore",
+    );
+  return config.postgresBinDirectory;
+}
+
+async function serverMajor(database: Kysely<DatabaseSchema>): Promise<number> {
+  const result = await sql<{
+    version: string;
+  }>`select current_setting('server_version_num') as version`.execute(database);
+  return Math.floor(Number(result.rows[0]!.version) / 10_000);
+}
+
+function openDatabase(config: HostConfig) {
+  return createDatabase({
+    applicationName: "opensteer-deployment-transfer",
+    connectionString: config.databaseUrl,
+    // One more than the work needs: adoption keeps the authority lock on its own connection.
+    maxConnections: 3,
+  });
+}
+
+/** A fresh archive id in the manifest's format. */
+export function newArchiveId(): string {
+  return `arc_${randomUUID()}`;
+}
+
+export interface DeploymentExportResult {
+  readonly manifest: ArchiveManifest;
+  readonly report: ArchiveWriteReport;
+}
+
+/**
+ * Writes this Home's plaintext archive to `output`: the database first (one consistent snapshot,
+ * taken without locks that stall a live Home), then the file trees, then the credential key. Works
+ * on a running or a stopped Home; `quiesced` says whether the Home was sealed before.
+ */
+export async function exportDeployment(
+  config: HostConfig,
+  output: Writable,
+  options: {
+    readonly quiesced: boolean;
+    /** Where this computer's Agent home is, when it differs from the path the Home recorded. */
+    readonly agentHome?: string;
+    readonly hostVersion?: string;
+    /** The archive's id, when the caller seals it and so names it first; a new one otherwise. */
+    readonly archiveId?: ArchiveId;
+    /**
+     * Narrow accessor for the credential key a running Host already holds in memory; avoids
+     * re-reading a key file or a one-use startup secrets descriptor.
+     */
+    readonly credentialKey?: () => Buffer;
+    readonly now?: () => Date;
+  },
+): Promise<DeploymentExportResult> {
+  const binDirectory = postgresTools(config);
+  const dataDirectory = resolve(config.dataDirectory);
+  const hostInstance = await loadOrCreateHostInstance(
+    dataDirectory,
+    config.deploymentIdentity?.hostInstanceId,
+  );
+  const keys = await loadOrCreateHostKeys({
+    dataDirectory,
+    ...(config.privateKeyPath ? { privateKeyPath: config.privateKeyPath } : {}),
+    ...(config.publicKeyPath ? { publicKeyPath: config.publicKeyPath } : {}),
+  });
+  // The key the Home already has, never a new one: a made-up key would travel with an archive
+  // whose secrets it cannot open.
+  const credentialKey = options.credentialKey
+    ? Buffer.from(options.credentialKey())
+    : await loadCredentialKey({
+        dataDirectory,
+        ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
+      });
+  const work = await mkdtemp(join(tmpdir(), "opensteer-export-"));
+  const database = openDatabase(config);
+  let releaseDeletions: (() => void) | undefined;
+  try {
+    if (await deploymentAdoptionUnfinished(database))
+      throw new Error("This Home's database is an unfinished move; it cannot be exported");
+    const deployment = await database
+      .selectFrom("deployments")
+      .selectAll()
+      .where("singletonKey", "=", "primary")
+      .executeTakeFirstOrThrow();
+    if (deployment.activeHostInstanceId !== hostInstance.hostInstanceId)
+      throw new Error("This Home's database belongs to another Host instance than this computer's");
+    await new CredentialService({
+      key: credentialKey,
+      store: new OpensteerStore(database),
+    }).assertOpensExistingSecrets();
+    const latest = await sql<{
+      name: string;
+    }>`select max(name) as name from public.kysely_migration`.execute(database);
+    const settings = await findPersonalSettings(database);
+    const agentHome = options.agentHome ?? settings?.agentHome.path ?? config.personal?.agentHome;
+    if (!agentHome) throw new Error("This Home has no Agent home to export");
+    const manifest: ArchiveManifest = {
+      format: 1,
+      deploymentId: deployment.id,
+      archiveId: options.archiveId ?? newArchiveId(),
+      createdAt: (options.now?.() ?? new Date()).toISOString(),
+      quiesced: options.quiesced,
+      source: {
+        hostInstanceId: hostInstance.hostInstanceId,
+        epoch: deployment.epoch,
+        shape: deployment.deploymentShape,
+        hostVersion:
+          options.hostVersion ?? config.webDistribution?.expectedHostVersion ?? "development",
+        verificationKeys: [
+          {
+            algorithm: "Ed25519",
+            spki: keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+          },
+        ],
+      },
+      trees: [...archiveTreeRoots],
+      database: {
+        postgresMajor: await serverMajor(database),
+        latestMigration: latest.rows[0]!.name,
+      },
+    };
+    const dumpPath = join(work, "database.dump");
+    // From before the snapshot until the last tree is read, no file a row in it refers to goes.
+    releaseDeletions = archivedTreeDeletions.hold();
+    await dumpDatabase({
+      binDirectory,
+      connection: postgresConnection(config.databaseUrl),
+      outputPath: dumpPath,
+    });
+    const spool = join(work, "spool");
+    await mkdir(spool, { mode: 0o700 });
+    const directories = treeDirectories(config, agentHome);
+    const report = await packArchive(
+      {
+        manifest,
+        databaseDumpPath: dumpPath,
+        trees: archiveTreeRoots.map((root) => ({ root, directory: directories[root] })),
+        credentialKey,
+        spoolDirectory: spool,
+      },
+      output,
+    );
+    return { manifest, report };
+  } finally {
+    credentialKey.fill(0);
+    releaseDeletions?.();
+    await database.destroy();
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+export interface DeploymentAdoptOptions {
+  readonly kind: "change" | "restore";
+  readonly promoteRunnerId?: RunnerId;
+  /** Where this computer's Agent home goes; the Host's configured one by default. */
+  readonly agentHome?: string;
+  /**
+   * Where the credential key goes when the Host takes its key from the desktop app
+   * (`OPENSTEER_CREDENTIAL_KEY_PATH=desktop`): the app keeps it, never the Host's data folder.
+   */
+  readonly credentialKeyOut?: string;
+  /**
+   * Pending transfer completion for an account-managed move/restore: stored durably so the target
+   * Host completes the transfer at the Account before starting any work. Never logged.
+   */
+  readonly completion?: {
+    readonly transferId: string;
+    readonly completionToken: string;
+    /** The claim's `fromEpoch`; the adopted Home takes the next epoch. */
+    readonly fromEpoch: number;
+  };
+  readonly now?: () => Date;
+}
+
+export interface DeploymentAdoptResult {
+  readonly manifest: ArchiveManifest;
+  readonly adoption: DeploymentAdoptionReport;
+}
+
+async function assertEmptyDirectory(path: string): Promise<void> {
+  const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat) return;
+  if (!stat.isDirectory()) throw notOurs(path);
+  const [first] = await readdir(path);
+  if (first !== undefined) throw notOurs(join(path, first));
+}
+
+async function assertAbsent(path: string): Promise<void> {
+  const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (stat)
+    throw new OpensteerError({
+      code: "conflict",
+      message: `${path} exists; move it aside first`,
+    });
+}
+
+/**
+ * Each tree waits inside its own folder until the whole archive is proved: on the same filesystem,
+ * and needing nothing of the folder's parent. The folder itself is never replaced, only filled,
+ * since it may be a mount point (a Cloud Computer's Agent home is a volume).
+ */
+function stagingDirectory(target: string, archiveId: string): string {
+  return join(target, `.adopting-${archiveId}`);
+}
+
+/** Where an adoption keeps its database dump until the whole archive is proved. */
+function adoptionWorkDirectory(dataDirectory: string, archiveId: string): string {
+  return join(dataDirectory, `.adoption-${archiveId}`);
+}
+
+/**
+ * Completes a Deployment transfer onto this computer before its Host first starts: restores the
+ * archive into this computer's empty database and empty folders, migrates it, and rebinds the
+ * Deployment to this computer's Host instance, origin and shape. It only writes where nothing
+ * was. If it fails or is interrupted, no Host starts on what it left, and running it again with
+ * the same archive discards what it left and starts over; another archive is refused until then.
+ *
+ * Where the trust comes from: a sealed archive opens only with the data key the Opensteer account
+ * service made for it and hands to this computer, so its contents were written by a Home that
+ * held that key. Everything is staged while the archive is read, and nothing reaches
+ * `pg_restore`, the trees or the key file until the archive authenticated to its end. A plain
+ * archive proves nothing; adopting one is an operator's own word, said by naming it unauthenticated.
+ */
+export async function adoptDeployment(
+  config: HostConfig,
+  archive: ArchiveInput,
+  options: DeploymentAdoptOptions,
+): Promise<DeploymentAdoptResult> {
+  const binDirectory = postgresTools(config);
+  const dataDirectory = resolve(config.dataDirectory);
+  const agentHome = options.agentHome ?? config.personal?.agentHome;
+  if (!agentHome || !config.personal) throw new Error("A Personal Home needs an Agent home");
+  const environmentId = config.personal.environmentId;
+  const directories = treeDirectories(config, agentHome);
+  const keyFromDesktop = config.credentialKeyPath === personalCredentialKeySource;
+  const keyPath = keyFromDesktop
+    ? options.credentialKeyOut
+    : resolve(config.credentialKeyPath ?? join(dataDirectory, "keys", "credential-v1.key"));
+  if (!keyPath)
+    throw new Error("This Host takes its credential key from the app: name --credential-key-out");
+  const hostInstance = await loadOrCreateHostInstance(
+    dataDirectory,
+    config.deploymentIdentity?.hostInstanceId,
+  );
+  const database = openDatabase(config);
+  // What goes if the adoption does not finish: only this adoption's own private staging folders
+  // and work files (never the placement journal, and never recursively outside staging). Any
+  // ancestor folders we created for staging are removed only if still empty (rmdir bottom-up).
+  let cleanup:
+    | {
+        work: string;
+        treeStaging: string[];
+        createdAncestors: { readonly leaf: string; readonly firstCreated: string }[];
+      }
+    | undefined;
+  let authority: DeploymentAuthorityLease | undefined;
+  try {
+    // The lock a Host takes to start, held on its own connection from the first check until the
+    // adoption completes: no Host migrates or starts this database while it is being adopted.
+    authority = await acquireDeploymentAuthorityLease(database);
+    const nothingHere = async () => {
+      for (const directory of Object.values(directories)) await assertEmptyDirectory(directory);
+      await assertAbsent(keyPath);
+    };
+    // An unfinished adoption is resumed or refused once the archive names itself.
+    if (!(await deploymentAdoptionUnfinished(database))) {
+      if (!(await databaseIsEmpty(database)))
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This computer's database is not empty; move its contents aside first",
+        });
+      await nothingHere();
+    }
+    await assertCredentialKeyFolder(keyPath);
+    const known = new Set(Object.keys(await migrationProvider().getMigrations()));
+    const localMajor = await serverMajor(database);
+    const { manifest, credentialKey, directoryModes } = await unpackArchive(
+      archive,
+      async (manifest) => {
+        if (!known.has(manifest.database.latestMigration))
+          throw new DeploymentArchiveNeedsUpdateError(
+            `Its database was updated by a newer Opensteer (${manifest.database.latestMigration}).`,
+          );
+        if (manifest.database.postgresMajor > localMajor)
+          throw new DeploymentArchiveNeedsUpdateError(
+            `It was made with PostgreSQL ${manifest.database.postgresMajor}; this computer has ${localMajor}.`,
+          );
+        // A move hands over a Home that was sealed and stopped first; a live backup is a restore.
+        if (options.kind === "change" && !manifest.quiesced)
+          throw new OpensteerError({
+            code: "conflict",
+            message:
+              "This backup was made while Opensteer was running, so it can be restored but not used to move Opensteer",
+          });
+        const missing = archiveTreeRoots.filter((root) => !manifest.trees.includes(root));
+        if (missing.length > 0)
+          throw new OpensteerError({
+            code: "conflict",
+            message: `This archive does not carry ${missing.join(", ")}, so it cannot be adopted`,
+          });
+        if (
+          config.deploymentIdentity &&
+          config.deploymentIdentity.deploymentId !== manifest.deploymentId
+        )
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This computer is set up for a different Opensteer than this backup",
+          });
+        const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
+        const trees = Object.fromEntries(
+          archiveTreeRoots.map((root) => [
+            root,
+            stagingDirectory(directories[root], manifest.archiveId),
+          ]),
+        ) as Record<ArchiveTreeRoot, string>;
+        const own: NonNullable<typeof cleanup> = { work, treeStaging: [], createdAncestors: [] };
+        if (!(await deploymentAdoptionUnfinished(database))) {
+          await nothingHere();
+          // A fresh attempt makes its own work folder, before the database names it as started:
+          // whatever is already there (another attempt's dump or journal, anyone's files) is never
+          // read as this attempt's nor deleted, here or by a resumed attempt later.
+          try {
+            await mkdir(work, { mode: 0o700 });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(work);
+            throw error;
+          }
+          cleanup = own;
+        }
+        const state = await beginDeploymentAdoption(database, manifest.archiveId);
+        if (state === "resumed") {
+          // Clear only our own leftover private staging; placed files stay verified in place so
+          // adoption never deletes recursively outside staging.
+          await clearPrivateStaging(work, Object.values(trees));
+          const placed = indexPlaced(await readPlaced(work));
+          for (const root of archiveTreeRoots)
+            await verifyTargetTree(directories[root], manifest.archiveId, placed);
+          await verifyTargetKey(keyPath, placed);
+          cleanup = own;
+          await mkdir(work, { recursive: true, mode: 0o700 });
+        }
+        for (const root of archiveTreeRoots) {
+          const made = await mkdir(directories[root], { recursive: true, mode: 0o700 });
+          if (made) own.createdAncestors.push({ leaf: directories[root], firstCreated: made });
+          own.treeStaging.push(trees[root]);
+        }
+        return { databaseDumpPath: join(work, "database.dump"), trees };
+      },
+      // Keep staging roots and nested directories writable while moving children out; archived
+      // modes are applied deepest-first to the destination once adoption completes.
+      { applyDirectoryModes: false },
+    );
+    // The whole archive is proved: verify every target folder and key against our placement
+    // journal and the authenticated staging trees before touching the database or placing anything.
+    const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
+    const placed = indexPlaced(await readPlaced(work));
+    const verifiedTrees = new Map<ArchiveTreeRoot, VerifiedTree>();
+    for (const root of archiveTreeRoots) {
+      const target = directories[root];
+      const staging = stagingDirectory(target, manifest.archiveId);
+      verifiedTrees.set(root, await verifyTargetTree(target, manifest.archiveId, placed, staging));
+    }
+    const keyAlreadyPlaced = await verifyTargetKey(keyPath, placed, keyFileDigest(credentialKey));
+    await restoreDatabase({
+      binDirectory,
+      connection: postgresConnection(config.databaseUrl),
+      dump: join(work, "database.dump"),
+    });
+    await rm(join(work, "database.dump"));
+    for (const root of archiveTreeRoots) {
+      const target = directories[root];
+      const staging = stagingDirectory(target, manifest.archiveId);
+      await placeTree(work, target, staging, verifiedTrees.get(root)!);
+      await rm(staging, { recursive: true, force: true });
+      await syncDirectory(target);
+    }
+    if (!keyAlreadyPlaced) {
+      await recordPlaced(work, [
+        { kind: "key", file: keyPath, sha256: keyFileDigest(credentialKey) },
+      ]);
+      try {
+        await writeCredentialKey(keyPath, credentialKey);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(keyPath);
+        throw error;
+      }
+    }
+    await migrateToLatest(database);
+    await new CredentialService({
+      key: credentialKey,
+      store: new OpensteerStore(database),
+    }).assertOpensExistingSecrets();
+    // The keys every Host here will verify with: the restored predecessors' and the source's
+    // own, each an Ed25519 public key, each once, within the bound, or the adoption stops here.
+    const restoredKeys = await deploymentPredecessorVerificationKeys(database);
+    const restored = new Set(restoredKeys.map((key) => key.spki));
+    const verificationKeys = verificationKeySet([
+      ...restoredKeys,
+      ...manifest.source.verificationKeys,
+    ]).filter((key) => !restored.has(key.spki));
+    const origin = config.canonicalOrigin.origin;
+    // Links name Opensteer's stable address when it has one, which the move does not change.
+    const route = await database
+      .selectFrom("personalRemoteAccess")
+      .select("routeOrigin")
+      .where("singletonKey", "=", "personal")
+      .where("mode", "!=", "off")
+      .executeTakeFirst();
+    const linkOrigin = route?.routeOrigin ?? origin;
+    const adoption = await completeDeploymentAdoption(
+      database,
+      {
+        deploymentId: manifest.deploymentId,
+        archiveCreatedAt: new Date(manifest.createdAt),
+        kind: options.kind,
+        source: {
+          hostInstanceId: manifest.source.hostInstanceId,
+          epoch: manifest.source.epoch,
+          verificationKeys,
+        },
+        target: {
+          hostInstanceId: hostInstance.hostInstanceId,
+          canonicalOrigin: origin,
+          deploymentShape: config.deploymentShape,
+          environmentId,
+        },
+        ...(options.promoteRunnerId ? { promoteRunnerId: options.promoteRunnerId } : {}),
+        ...(options.completion ? { completion: options.completion } : {}),
+        links: { threadUrl: (threadId) => `${linkOrigin}/tasks/${threadId}` },
+      },
+      options.now?.() ?? new Date(),
+    );
+    // Apply archived directory modes deepest-first (nested directories first, then tree roots) now
+    // that all files are placed and no retry will need to stage inside these folders.
+    for (const entry of directoryModes) {
+      await setPrivateDirectoryMode(join(directories[entry.root], ...entry.segments), entry.mode);
+    }
+    cleanup = undefined;
+    // Only what this code writes there, by name; the folder goes only once it is empty.
+    await clearPrivateStaging(work, []);
+    await rm(join(work, journalName), { force: true });
+    await rmdir(work).catch(() => undefined);
+    return { manifest, adoption };
+  } finally {
+    if (cleanup) {
+      // Recursive deletion is strictly confined to our own private `.adopting-<archiveId>` staging
+      // directories. Any created ancestor directories are removed only when empty via rmdir, and
+      // `work` is removed only when empty so a placement journal survives for the next retry.
+      await clearPrivateStaging(cleanup.work, cleanup.treeStaging);
+      await rmdir(cleanup.work).catch(() => undefined);
+      for (const { leaf, firstCreated } of cleanup.createdAncestors) {
+        await removeEmptyAncestors(leaf, firstCreated);
+      }
+    }
+    await authority?.close().catch(() => undefined);
+    await database.destroy();
+  }
+}
+
+const journalName = "placed.json";
+
+/**
+ * What an adoption put on this computer, journaled before it is placed: every directory created,
+ * every regular file by its device, inode and SHA-256 content digest, and the credential key file
+ * by its digest. A retry verifies already-placed entries against this journal and continues
+ * idempotently without deleting anything outside private staging.
+ */
+const PlacedEntrySchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("dir"),
+    tree: z.string().min(1),
+    path: z.string().min(1),
+  }),
+  z.object({
+    kind: z.literal("file"),
+    tree: z.string().min(1),
+    path: z.string().min(1),
+    dev: z.string(),
+    ino: z.string(),
+    sha256: z.string(),
+  }),
+  z.object({
+    kind: z.literal("key"),
+    file: z.string().min(1),
+    sha256: z.string(),
+  }),
+]);
+type PlacedEntry = z.infer<typeof PlacedEntrySchema>;
+
+interface PlacedIndex {
+  readonly dirs: ReadonlySet<string>;
+  readonly files: ReadonlyMap<string, Extract<PlacedEntry, { kind: "file" }>>;
+  readonly keys: ReadonlyMap<string, Extract<PlacedEntry, { kind: "key" }>>;
+}
+
+interface VerifiedTree {
+  readonly dirs: ReadonlySet<string>;
+  readonly files: ReadonlySet<string>;
+}
+
+function entryKey(entry: PlacedEntry): string {
+  if (entry.kind === "key") return `key\0${entry.file}`;
+  return `${entry.kind}\0${entry.tree}\0${entry.path}`;
+}
+
+function indexPlaced(entries: readonly PlacedEntry[]): PlacedIndex {
+  const dirs = new Set<string>();
+  const files = new Map<string, Extract<PlacedEntry, { kind: "file" }>>();
+  const keys = new Map<string, Extract<PlacedEntry, { kind: "key" }>>();
+  for (const entry of entries) {
+    if (entry.kind === "dir") dirs.add(`${entry.tree}\0${entry.path}`);
+    else if (entry.kind === "file") files.set(`${entry.tree}\0${entry.path}`, entry);
+    else keys.set(entry.file, entry);
+  }
+  return { dirs, files, keys };
+}
+
+async function fileIdentityAndDigest(
+  path: string,
+): Promise<{ readonly dev: string; readonly ino: string; readonly sha256: string } | null> {
+  const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag()).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ELOOP" || error.code === "EISDIR") return null;
+      throw error;
+    },
+  );
+  if (!handle) return null;
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) return null;
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream("", { fd: handle.fd, autoClose: false, start: 0 })) {
+      hash.update(chunk as Buffer);
+    }
+    return { dev: String(stat.dev), ino: String(stat.ino), sha256: hash.digest("hex") };
+  } finally {
+    await handle.close();
+  }
+}
+
+function keyFileDigest(key: Buffer): string {
+  return createHash("sha256").update(credentialKeyFileText(key)).digest("hex");
+}
+
+function credentialKeyFileText(key: Buffer): string {
+  return `${key.toString("base64url")}\n`;
+}
+
+/** The sentence a person reads when something of theirs is where Opensteer is being set up. */
+function notOurs(path: string): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    message: `Opensteer didn't put ${path} there. Move it to another folder, then try again.`,
+  });
+}
+
+/** Places a regular file without ever replacing an existing entry at `destination`. */
+export async function placeFileNoReplace(source: string, destination: string): Promise<void> {
+  try {
+    await link(source, destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(destination);
+    throw error;
+  }
+  await unlink(source);
+}
+
+/** Creates a directory without ever replacing an existing entry at `destination`. */
+async function createDirectoryNoReplace(destination: string): Promise<void> {
+  try {
+    await mkdir(destination, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(destination);
+    throw error;
+  }
+}
+
+/** Removes only private staging directories and scratch files inside `work`. */
+async function clearPrivateStaging(work: string, treeStaging: readonly string[]): Promise<void> {
+  for (const staging of treeStaging) {
+    await rm(staging, { recursive: true, force: true });
+  }
+  await rm(join(work, "database.dump"), { force: true });
+  await rm(join(work, `${journalName}.next`), { force: true });
+}
+
+/** Removes empty directories walking up from `leaf` through `firstCreated`, never deleting files. */
+async function removeEmptyAncestors(leaf: string, firstCreated: string): Promise<void> {
+  let current = resolve(leaf);
+  const stop = resolve(firstCreated);
+  for (;;) {
+    try {
+      await rmdir(current);
+    } catch {
+      return;
+    }
+    if (current === stop) return;
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+/**
+ * Verifies every existing entry anywhere under `target` (ignoring our private `.adopting-*`
+ * staging folder) against what this adoption journaled—and, once unpacked, against `staging`.
+ * Any unjournaled, replaced, edited, or unexpected entry stops adoption immediately without
+ * deleting anything.
+ */
+async function verifyTargetTree(
+  target: string,
+  archiveId: string,
+  placed: PlacedIndex,
+  staging?: string,
+): Promise<VerifiedTree> {
+  const dirs = new Set<string>();
+  const files = new Set<string>();
+  const rootStat = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!rootStat) return { dirs, files };
+  if (!rootStat.isDirectory()) throw notOurs(target);
+  const stagingName = basename(stagingDirectory(target, archiveId));
+  const walk = async (directory: string, prefix: string): Promise<void> => {
+    for (const name of await readdir(directory)) {
+      if (prefix === "" && name === stagingName) continue;
+      const relPath = prefix === "" ? name : `${prefix}/${name}`;
+      const fullPath = join(directory, name);
+      const entryStat = await lstat(fullPath, { bigint: true });
+      if (entryStat.isDirectory()) {
+        if (!placed.dirs.has(`${target}\0${relPath}`)) throw notOurs(fullPath);
+        if (staging) {
+          const stagedStat = await lstat(join(staging, ...relPath.split("/"))).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            },
+          );
+          if (!stagedStat?.isDirectory()) throw notOurs(fullPath);
+        }
+        dirs.add(relPath);
+        await walk(fullPath, relPath);
+        continue;
+      }
+      if (entryStat.isFile()) {
+        const recorded = placed.files.get(`${target}\0${relPath}`);
+        if (!recorded) throw notOurs(fullPath);
+        const actual = await fileIdentityAndDigest(fullPath);
+        if (
+          !actual ||
+          actual.dev !== recorded.dev ||
+          actual.ino !== recorded.ino ||
+          actual.sha256 !== recorded.sha256
+        )
+          throw notOurs(fullPath);
+        if (staging) {
+          const stagedStat = await lstat(join(staging, ...relPath.split("/"))).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            },
+          );
+          if (!stagedStat?.isFile()) throw notOurs(fullPath);
+        }
+        files.add(relPath);
+        continue;
+      }
+      throw notOurs(fullPath);
+    }
+  };
+  await walk(target, "");
+  return { dirs, files };
+}
+
+/** Verifies an existing credential key file matches what this adoption journaled. */
+async function verifyTargetKey(
+  keyPath: string,
+  placed: PlacedIndex,
+  expectedSha256?: string,
+): Promise<boolean> {
+  const present = await lstat(keyPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!present) return false;
+  if (!present.isFile()) throw notOurs(keyPath);
+  const recorded = placed.keys.get(keyPath);
+  if (!recorded) throw notOurs(keyPath);
+  if (expectedSha256 !== undefined && recorded.sha256 !== expectedSha256) throw notOurs(keyPath);
+  const actual = await fileIdentityAndDigest(keyPath);
+  if (!actual || actual.sha256 !== recorded.sha256) throw notOurs(keyPath);
+  return true;
+}
+
+/**
+ * Places every directory and file from `staging` into `target` without ever replacing an existing
+ * entry. Entries already verified at `target` from an interrupted attempt of this archive are kept
+ * untouched and their staged duplicates are unlinked.
+ */
+async function placeTree(
+  work: string,
+  target: string,
+  staging: string,
+  verified: VerifiedTree,
+): Promise<void> {
+  const dirsToCreate: string[] = [];
+  const filesToPlace: {
+    readonly relPath: string;
+    readonly source: string;
+    readonly destination: string;
+  }[] = [];
+  const filesAlreadyPresent: string[] = [];
+  const journalEntries: PlacedEntry[] = [];
+
+  const plan = async (directory: string, prefix: string): Promise<void> => {
+    for (const name of await readdir(directory)) {
+      const relPath = prefix === "" ? name : `${prefix}/${name}`;
+      const source = join(directory, name);
+      const destination = join(target, ...relPath.split("/"));
+      const entryStat = await lstat(source);
+      if (entryStat.isDirectory()) {
+        if (!verified.dirs.has(relPath)) {
+          dirsToCreate.push(destination);
+          journalEntries.push({ kind: "dir", tree: target, path: relPath });
+        }
+        await plan(source, relPath);
+        continue;
+      }
+      if (entryStat.isFile()) {
+        if (verified.files.has(relPath)) {
+          filesAlreadyPresent.push(source);
+          continue;
+        }
+        const info = await fileIdentityAndDigest(source);
+        if (!info) throw new Error(`Staged entry ${source} is not a regular file`);
+        journalEntries.push({ kind: "file", tree: target, path: relPath, ...info });
+        filesToPlace.push({ relPath, source, destination });
+      }
+    }
+  };
+
+  await plan(staging, "");
+  if (journalEntries.length > 0) await recordPlaced(work, journalEntries);
+  for (const dir of dirsToCreate) {
+    await createDirectoryNoReplace(dir);
+  }
+  const touchedDirs = new Set<string>();
+  for (const { source, destination } of filesToPlace) {
+    await placeFileNoReplace(source, destination);
+    touchedDirs.add(dirname(destination));
+  }
+  for (const source of filesAlreadyPresent) {
+    await unlink(source);
+  }
+  for (const dir of touchedDirs) {
+    await syncDirectory(dir);
+  }
+}
+
+/** Adds entries to the journal before this adoption puts them anywhere, so a retry verifies them. */
+async function recordPlaced(work: string, entries: readonly PlacedEntry[]): Promise<void> {
+  const journal = join(work, journalName);
+  const merged = new Map<string, PlacedEntry>();
+  for (const existing of await readPlaced(work)) merged.set(entryKey(existing), existing);
+  for (const entry of entries) merged.set(entryKey(entry), entry);
+  const next = `${journal}.next`;
+  await rm(next, { force: true });
+  const handle = await open(
+    next,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
+    0o600,
+  );
+  try {
+    await handle.writeFile(JSON.stringify([...merged.values()]));
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(next, journal);
+  await syncDirectory(work);
+}
+
+async function readPlaced(work: string): Promise<PlacedEntry[]> {
+  const text = await readFile(join(work, journalName), "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return "[]";
+      throw error;
+    },
+  );
+  return z.array(PlacedEntrySchema).parse(JSON.parse(text));
+}
+
+/**
+ * The folder the credential key goes in: one that does not exist yet is made private; an existing
+ * one is never changed, and one that other users can write is refused.
+ */
+export async function assertCredentialKeyFolder(keyPath: string): Promise<void> {
+  const folder = dirname(keyPath);
+  const stat = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat) return;
+  if (!stat.isDirectory())
+    throw new OpensteerError({ code: "conflict", message: `${folder} is not a folder` });
+  if (process.platform !== "win32" && (stat.mode & 0o022) !== 0)
+    throw new OpensteerError({
+      code: "conflict",
+      message: `Other users can write in ${folder}; put the credential key in a private folder`,
+    });
+}
+
+export async function writeCredentialKey(keyPath: string, key: Buffer): Promise<void> {
+  await assertCredentialKeyFolder(keyPath);
+  await mkdir(dirname(keyPath), { recursive: true, mode: 0o700 });
+  const handle = await open(
+    keyPath,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
+    0o600,
+  );
+  try {
+    await handle.writeFile(credentialKeyFileText(key));
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await syncDirectory(dirname(keyPath));
+}

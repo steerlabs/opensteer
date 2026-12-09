@@ -327,7 +327,6 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     const placementKey = runnerPlacementKey(placement.runnerId, browser.runtimeId);
     return {
       placementKey,
-      main: stream.identity.runnerKind === "main",
       ...(browser.localProfileStorage ? { localProfileStorage: browser.localProfileStorage } : {}),
       runtimeId: browser.runtimeId,
       stateImport: browser.stateImport === true,

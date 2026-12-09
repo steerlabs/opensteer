@@ -2709,7 +2709,7 @@ describeStore("PostgreSQL store", (it) => {
       store.revokeRunner(oldRunnerId, ownerId, { allowDeployment: true }),
     ).rejects.toMatchObject({
       code: "forbidden",
-      message: expect.stringContaining("cannot be removed"),
+      message: "Change the main computer first, or sign out.",
     });
     expect(await store.runnerForAuthentication(oldRunnerId)).not.toBeNull();
     await expect(store.createRunnerEnrollment(replacementInput)).rejects.toMatchObject({

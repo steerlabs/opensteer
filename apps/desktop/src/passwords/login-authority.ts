@@ -300,7 +300,9 @@ export class PasswordsLoginAuthority implements BrowserLoginAuthority {
           const decision = grant.decision;
           if (decision.decision === "authorized") authorized(decision.login.account);
           else if (decision.decision === "unavailable") unavailable(decision.reason);
-          else if (decision.accounts.length === 0)
+          // A connected agent's sign-in asks the person even with nothing saved, so it cannot
+          // tell whether this Mac has a login for the site.
+          else if (decision.accounts.length === 0 && !("alwaysAsk" in input && input.alwaysAsk))
             finish({ kind: "unavailable", reason: "no-saved-login" });
           else {
             state = {
@@ -581,18 +583,15 @@ export class PasswordsLoginAuthority implements BrowserLoginAuthority {
           lost();
           return;
         }
-        if (grant.decision.decision !== "approve" || grant.decision.cards.length === 0) {
+        // Every card use asks the person, even with no card saved, so a connected agent cannot
+        // tell whether this Mac has one.
+        if (grant.decision.decision !== "approve") {
           emit({
             type: "login.result",
             operationId: input.operationId,
             outcome: {
               kind: "unavailable",
-              reason:
-                grant.decision.decision === "unavailable"
-                  ? grant.decision.reason === "busy"
-                    ? "not-responding"
-                    : grant.decision.reason
-                  : "no-saved-card",
+              reason: grant.decision.reason === "busy" ? "not-responding" : grant.decision.reason,
             },
           });
           void this.end(input.operationId);

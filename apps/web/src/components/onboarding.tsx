@@ -90,7 +90,9 @@ export function PasswordRecovery({
       {!token ? (
         <p className="notice notice--error" role="alert">
           <Icon name="alert-circle" />
-          <span>This recovery link is incomplete. Generate a new link on the server.</span>
+          <span>
+            This sign-in address is incomplete. Make a new one on the computer Opensteer runs on.
+          </span>
         </p>
       ) : (
         <form className="onboarding__form" onSubmit={(event) => void submit(event)}>

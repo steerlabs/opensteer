@@ -203,9 +203,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
           opensteer_task_list: async () => ({ threads: [], hasMore: false, nextBefore: null }),
         },
         {
-          store: f.store,
           tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
-          browserSources: { grantableChromeTabs: async () => [] },
         },
       );
       const mcp = new OpensteerMcpService({
@@ -291,7 +289,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
           computerId: id,
           online: true,
           capabilities: ["filesystem"],
-          deviceCapabilities: { browser: { supported: true } },
+          deviceCapabilities: [expect.objectContaining({ id: "browser", state: "ready" })],
           drivers: [{ runnerName: `Computer ${id}` }],
         });
     } finally {

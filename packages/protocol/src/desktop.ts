@@ -13,8 +13,9 @@ export { DisplayClientDiagnosticSchema } from "./display-stream.js";
 export { RealtimeFrameDiagnosticSchema, RendererFailureDiagnosticSchema } from "./common.js";
 import { HostCapabilitySchema } from "@opensteer/deployment-authority";
 import { ComputerViewRefSchema } from "./computer-view.js";
-import { ComputerAppIdentitySchema } from "@opensteer/core";
+import { ComputerAppIdentitySchema, PresenceProofSchema } from "@opensteer/core";
 import {
+  AccountSignInProviderSchema,
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
   CanonicalOriginSchema,
@@ -63,18 +64,15 @@ import {
   ComputerUseDataGrantSchema,
 } from "./computer-use.js";
 import { AgentPhoneArtifactManifestSchema, agentPhoneApkMaxBytes } from "./android-phone.js";
-import { PersonalPairingCodeSchema } from "./personal-remote-access.js";
 
 export {
   DesktopConfigurePersonalRemoteAccessInputSchema,
-  DesktopPersonalPairingCodeSchema,
   DesktopPersonalRemoteAccessPhaseSchema,
   DesktopPersonalRemoteAccessStatusSchema,
   PersonalRemoteAccessModeSchema,
 } from "./personal-remote-access.js";
 export type {
   DesktopConfigurePersonalRemoteAccessInput,
-  DesktopPersonalPairingCode,
   DesktopPersonalRemoteAccessPhase,
   DesktopPersonalRemoteAccessStatus,
   PersonalRemoteAccessMode,
@@ -147,6 +145,28 @@ export const DesktopLocalExecutionInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
 export type DesktopLocalExecutionInput = z.infer<typeof DesktopLocalExecutionInputSchema>;
+
+/** What the window asks this Mac to prove: the person present for one command, in one session. */
+export const DesktopPresenceProveInputSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+  sessionId: z.string().min(1).max(255),
+  command: z.string().min(1).max(100),
+  inputDigest: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  /** The action in plain words, shown in the Touch ID prompt. */
+  reason: z.string().min(1).max(200),
+});
+export type DesktopPresenceProveInput = z.infer<typeof DesktopPresenceProveInputSchema>;
+export const DesktopPresenceProveResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("proven"), proof: PresenceProofSchema }),
+  z.strictObject({ status: z.literal("cancelled") }),
+  z.strictObject({ status: z.literal("unavailable") }),
+  /**
+   * This Mac cannot prompt with Touch ID; the person signed in to their Opensteer account again
+   * instead, and the Home now reads this window's session as signed in moments ago.
+   */
+  z.strictObject({ status: z.literal("signed-in-again") }),
+]);
+export type DesktopPresenceProveResult = z.infer<typeof DesktopPresenceProveResultSchema>;
 
 export const DesktopDeviceSessionBindingSchema = z.enum(["bound", "already-bound"]);
 export type DesktopDeviceSessionBinding = z.infer<typeof DesktopDeviceSessionBindingSchema>;
@@ -587,6 +607,8 @@ export type DesktopOpenInChromeResult = z.infer<typeof DesktopOpenInChromeResult
 export const DesktopNotificationTargetSchema = z.strictObject({
   body: NotificationViewSchema.shape.body,
   deploymentId: DeploymentIdSchema,
+  deviceId: NotificationViewSchema.shape.deviceId,
+  kind: NotificationViewSchema.shape.kind.optional(),
   messageId: MessageIdSchema.nullable(),
   notificationId: NotificationIdSchema,
   requestId: RequestIdSchema.nullable(),
@@ -919,14 +941,9 @@ export type DesktopDeploymentUnavailableReason = z.infer<
  * A Deployment the Account directory listed but the Desktop could not turn into
  * a usable route, carried far enough to be shown. The name travels with the
  * reason because the surface that renders it has nothing else to call the place:
- * an unavailable Deployment never entered the local catalog. The Account
- * relation travels too because the only move a person has on an unreachable
- * listing depends on it: a member can drop the listing, while an owner removes
- * the Deployment from the computer that runs it. It is named for the Account
- * deliberately — `access` on the summary beside it is live routing.
+ * an unavailable Deployment never entered the local catalog.
  */
 export const DeploymentAccessUnavailableSchema = z.strictObject({
-  accountAccess: z.enum(["owner", "member"]),
   deploymentId: DeploymentIdSchema,
   name: z.string().trim().min(1).max(120),
   reason: DesktopDeploymentUnavailableReasonSchema,
@@ -987,6 +1004,8 @@ const DesktopAccountAuthSubjectStateSchema = z
       .strictObject({
         email: z.email().max(320).optional(),
         issuer: z.url(),
+        /** Provider this session signed in with (`apple` or `google`), when known. */
+        signInProvider: AccountSignInProviderSchema.optional(),
         subject: z.string().min(1).max(200),
       })
       .nullable(),
@@ -1020,13 +1039,6 @@ export const DesktopSelectDeploymentInputSchema = z.strictObject({
 });
 export type DesktopSelectDeploymentInput = z.infer<typeof DesktopSelectDeploymentInputSchema>;
 
-export const DesktopRemoveAccountDeploymentInputSchema = z.strictObject({
-  deploymentId: DeploymentIdSchema,
-});
-export type DesktopRemoveAccountDeploymentInput = z.infer<
-  typeof DesktopRemoveAccountDeploymentInputSchema
->;
-
 export const DesktopAddDirectRouteInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   origin: DesktopAccessOriginSchema,
@@ -1034,26 +1046,16 @@ export const DesktopAddDirectRouteInputSchema = z.strictObject({
 export type DesktopAddDirectRouteInput = z.infer<typeof DesktopAddDirectRouteInputSchema>;
 
 /**
- * Connects a fresh Desktop client through one explicitly selected trust path.
- * Personal pairing verifies the Host-signed remote route before spending its
- * one-use code. Adding by address (a Home at its own address) verifies
- * ordinary signed discovery and then delegates
- * authentication to that Host's native OAuth surface. The renderer, the bridge
- * and the service share this one discriminator. Electron
- * main derives every Deployment identity and catalog field from those signed
- * documents; the renderer cannot infer or assert a Deployment kind.
+ * Connects a fresh Desktop client to a Home at its own address, verifying
+ * ordinary signed discovery and delegating authentication to that Host's
+ * native OAuth surface. Electron main derives every Deployment identity and
+ * catalog field from those signed documents; the renderer cannot infer or
+ * assert a Deployment kind.
  */
-export const DesktopConnectPrivateDeploymentInputSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("personal-pairing"),
-    origin: DesktopAccessOriginSchema,
-    pairingCode: PersonalPairingCodeSchema,
-  }),
-  z.strictObject({
-    kind: z.literal("address"),
-    origin: DesktopAccessOriginSchema,
-  }),
-]);
+export const DesktopConnectPrivateDeploymentInputSchema = z.strictObject({
+  kind: z.literal("address"),
+  origin: DesktopAccessOriginSchema,
+});
 export type DesktopConnectPrivateDeploymentInput = z.infer<
   typeof DesktopConnectPrivateDeploymentInputSchema
 >;
@@ -1127,17 +1129,13 @@ export const DeploymentConnectionActionSchema = z.enum(["select", "retry", "canc
 export type DeploymentConnectionAction = z.infer<typeof DeploymentConnectionActionSchema>;
 
 export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.extend({
-  /**
-   * This Account's relation to the Deployment, or null for a row the Account
-   * did not list. Distinct from `access` above, which is how this computer
-   * reaches the place right now.
-   */
-  accountAccess: z.enum(["owner", "member"]).nullable(),
   availableActions: z.array(DeploymentConnectionActionSchema).max(3),
   /** Capabilities verified for this attachment; absent/null is still unknown. */
   capabilities: z.array(HostCapabilitySchema).max(32).nullable().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
+  /** True when the Account listing says the person signed out on the main computer. */
+  mainComputerSignedOut: z.boolean().optional(),
   source: DeploymentAccessSourceSchema,
   status: DeploymentConnectionStatusSchema,
   /** What the authority that owns this place says about it, attachment aside. */
@@ -1183,6 +1181,125 @@ export type DesktopPersonalAccountLinkStatus = z.infer<
   typeof DesktopPersonalAccountLinkStatusSchema
 >;
 
+/**
+ * Where the signed-in account's one Opensteer runs, as this Mac's app knows it: what this Mac's
+ * own Opensteer is to the account, and the account's Opensteer on another computer, if any.
+ * Desktop main derives it from the account's list and this Mac's own Opensteer, and the entry
+ * screens read it instead of deriving it again.
+ */
+export const DesktopMainComputerStandingSchema = z.strictObject({
+  /**
+   * This Mac's own Opensteer: `none` (there isn't one, or it was replaced by the account's
+   * Opensteer elsewhere), `main` (it is the account's Opensteer, or becoming it), `unlinked` (it
+   * has no account), `parked` (stopped by Sign out, waiting for its owner), `other-account` (it
+   * belongs to an account other than the one signed in), `unknown` (not known yet).
+   */
+  here: z.enum(["none", "main", "unlinked", "parked", "other-account", "unknown"]),
+  /** This Mac's own Opensteer's name, when it has one. */
+  hereName: z.string().trim().min(1).max(120).nullable(),
+  /** The email of the account this Mac's Opensteer belongs to, when this app recorded it. */
+  ownerEmail: z.string().email().max(320).nullable(),
+  /** The signed-in account's Opensteer on another computer, when the account has one. */
+  elsewhere: z
+    .strictObject({ deploymentId: DeploymentIdSchema.nullable(), name: z.string().min(1).max(200) })
+    .nullable(),
+  /**
+   * This Mac is already a device of the account's Opensteer `elsewhere` (it was its main computer
+   * until Opensteer moved away, or it was added before), so it is never asked to be added again.
+   */
+  joined: z.boolean().optional(),
+  /** Whether the account's list was read for the account signed in now. */
+  accountKnown: z.boolean(),
+  /** Whether this Mac has a network. */
+  online: z.boolean(),
+  /**
+   * The account's Opensteer can be restored onto this Mac: its main computer hasn't renewed its
+   * lease in time. Null while that main computer is only asleep or away, and when this Mac is it.
+   */
+  restore: z
+    .strictObject({
+      deploymentId: DeploymentIdSchema,
+      computerName: z.string().trim().min(1).max(120),
+      /** What that main computer is: a Cloud Computer is deleted once the restore completes. */
+      computerKind: z.enum(["mac", "cloud-computer"]).optional(),
+      lastSeenAt: z.iso.datetime({ offset: true }),
+      /** Its newest backup; null when it has none, and then only Start new is offered. */
+      lastBackupAt: z.iso.datetime({ offset: true }).nullable(),
+    })
+    .nullable()
+    .optional(),
+  /** Opensteer moving onto this Mac, a Change aimed here or a Restore, step by step. */
+  move: z
+    .strictObject({
+      kind: z.enum(["change", "restore"]),
+      step: z.enum(["waiting", "fetching", "adopting", "starting"]),
+      /** While `waiting`: when the old main computer's lease ends and the restore goes on. */
+      until: z.iso.datetime({ offset: true }).nullable(),
+      /**
+       * What it waits on: a sign-in, an update, the person after downloads that never
+       * authenticated (`download`: Try again or Cancel), space on this Mac, Opensteer starting
+       * here, or reaching the account. The last three go on by themselves.
+       */
+      problem: z.enum(["sign-in", "update", "download", "space", "start", "account"]).nullable(),
+      /** For `space`: the least this Mac needs free, when known. */
+      neededBytes: z.number().int().min(1).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  /** Said once, after the fact, until the person dismisses it. */
+  notice: z
+    .strictObject({
+      kind: z.enum([
+        "moved-away",
+        "move-stopped",
+        "restore-stopped",
+        /** Restore, asked before a sign-in it needed, didn't go through after it. */
+        "restore-failed",
+        /** Restore here didn't start: another account's move onto this Mac is unfinished. */
+        "restore-blocked",
+        /** Start new, asked before a sign-in it needed: the old main computer's lease still runs. */
+        "start-new-later",
+        /** Start new, asked before a sign-in it needed, didn't go through after it. */
+        "start-new-failed",
+      ]),
+      /** For `moved-away`: the computer Opensteer runs on now, when known. */
+      computerName: z.string().trim().min(1).max(120).nullable(),
+      /** For `start-new-later`: when it can be asked again. */
+      until: z.iso.datetime({ offset: true }).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+export type DesktopMainComputerStanding = z.infer<typeof DesktopMainComputerStandingSchema>;
+
+/** Restore here, or Start new here, for the account's Opensteer named. */
+export const DesktopMainComputerChoiceInputSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+});
+export type DesktopMainComputerChoiceInput = z.infer<typeof DesktopMainComputerChoiceInputSchema>;
+/** `cancelled`: the person cancelled Touch ID, and nothing happened. */
+export const DesktopRestoreHereResultSchema = z.strictObject({
+  outcome: z.enum(["started", "cancelled"]),
+});
+export type DesktopRestoreHereResult = z.infer<typeof DesktopRestoreHereResultSchema>;
+export const DesktopStartNewHereResultSchema = z.discriminatedUnion("outcome", [
+  z.strictObject({ outcome: z.literal("started") }),
+  z.strictObject({ outcome: z.literal("cancelled") }),
+  z.strictObject({
+    outcome: z.literal("lease-active"),
+    leaseEndsAt: z.iso.datetime({ offset: true }),
+  }),
+]);
+export type DesktopStartNewHereResult = z.infer<typeof DesktopStartNewHereResultSchema>;
+
+export const DesktopAddThisMacInputSchema = z.strictObject({ deploymentId: DeploymentIdSchema });
+export type DesktopAddThisMacInput = z.infer<typeof DesktopAddThisMacInputSchema>;
+export const DesktopAddThisMacResultSchema = z.strictObject({
+  /** Whether the account's Opensteer opened; false while its computer is asleep or away. */
+  opened: z.boolean(),
+});
+export type DesktopAddThisMacResult = z.infer<typeof DesktopAddThisMacResultSchema>;
+
 export const DeploymentAccessSnapshotSchema = z.strictObject({
   account: z.strictObject({
     available: z.boolean(),
@@ -1194,11 +1311,15 @@ export const DeploymentAccessSnapshotSchema = z.strictObject({
      * https origin (loopback http in development), as the app opens nothing else there.
      */
     portalOrigin: DesktopAccessOriginSchema.optional(),
+    /** Provider this session signed in with (`apple` or `google`), when known. */
+    signInProvider: AccountSignInProviderSchema.optional(),
     status: DesktopAccountAuthStatusSchema,
     subject: z.string().min(1).max(200).optional(),
   }),
   deployments: z.array(DeploymentAccessDeploymentSchema).max(100),
   directoryFailure: DeploymentAccessFailureSchema.nullable().default(null),
+  /** Absent from an app that predates it; the entry screens then decide as they did. */
+  mainComputer: DesktopMainComputerStandingSchema.optional(),
   personalSetup: DesktopPersonalDeploymentStatusSchema.nullable(),
   personalAccountLink: DesktopPersonalAccountLinkStatusSchema,
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -2092,7 +2213,18 @@ export interface OpensteerDesktopBridge {
   dictation?: DictationPort;
   personalDataReset?: {
     oldData(): Promise<DesktopPersonalOldDataState | null>;
-    startFresh(): Promise<void>;
+    /**
+     * Plans erasing this Mac's own Opensteer, healthy or not, so `startFresh` can carry it out:
+     * what a different account signing in on this Mac is offered. Absent from an older app.
+     */
+    prepareErase?(): Promise<DesktopPersonalOldDataState>;
+    /** Drops a planned Erase the person closed without carrying out. Absent from an older app. */
+    cancelErase?(): Promise<void>;
+    /**
+     * Carries it out. Erasing another account's Opensteer asks for Touch ID first: `cancelled`
+     * when the person cancelled it, and nothing was moved.
+     */
+    startFresh(): Promise<void | "cancelled">;
   };
   webLinkDelivery?(input: DesktopWebLinkDelivery): Promise<DesktopWebLink | null>;
   dismissMcpAuthorization?(requestId: string): Promise<void>;
@@ -2263,7 +2395,6 @@ export interface OpensteerDesktopBridge {
    */
   checkDeployments(): Promise<void>;
   refreshDirectory(): Promise<void>;
-  removeFromAccount(input: DesktopRemoveAccountDeploymentInput): Promise<void>;
   /** Discards an unusable Account-link journal so a needs-repair Personal Host
    * can be linked or unlinked again. Refused unless repair is actually needed. */
   retry(): Promise<void>;
@@ -2271,8 +2402,31 @@ export interface OpensteerDesktopBridge {
   sendHostWebSocket(input: DesktopHostWebSocketCommand): Promise<void>;
   signIn(): Promise<void>;
   signOut(): Promise<void>;
+  /**
+   * "Add this Mac to Opensteer": this Mac's own Opensteer without an account, if it has one, is
+   * stopped and its files left where they are, and the account's Opensteer opens when it can.
+   * Absent from an older app.
+   */
+  addThisMac?(input: DesktopAddThisMacInput): Promise<DesktopAddThisMacResult>;
+  /** Restore the account's Opensteer onto this Mac, after Touch ID and a recent sign-in. */
+  restoreHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopRestoreHereResult>;
+  /** Start a new Opensteer here when the account's has no backup and its computer is gone. */
+  startNewHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopStartNewHereResult>;
+  /** Stop waiting for a restore the person left the screen of. */
+  cancelRestoreWait?(): Promise<void>;
+  /** After downloads that never authenticated: download Opensteer again. */
+  retryMoveHere?(): Promise<void>;
+  /** Stop moving Opensteer to this Mac: the move is cancelled at the account. */
+  cancelMoveHere?(): Promise<void>;
+  /** The person read the one sentence about the main computer. */
+  dismissMainComputerNotice?(): Promise<void>;
   /** Binds this Mac's own current session to its device; main reads, signs and submits it. */
   bindDeviceSession(input: DesktopLocalExecutionInput): Promise<DesktopDeviceSessionBinding>;
+  /**
+   * Touch ID for one command, then this Mac's device key signs it for its own bound session.
+   * Absent from an older app.
+   */
+  provePresence?(input: DesktopPresenceProveInput): Promise<DesktopPresenceProveResult>;
   prepareDeviceSetup(
     input: DesktopStartLocalRunnerInput,
   ): Promise<import("./devices.js").DevicePreparedIdentity>;

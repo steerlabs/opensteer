@@ -399,7 +399,7 @@ describe("a tab a connected agent uses", () => {
     return place;
   };
 
-  it("says who uses it and for which task, with Stop; and both of you on a tab you share", async () => {
+  it("says who uses it and for which task, with Stop and Answer", async () => {
     await mount("/", options);
     await act(async () => goTo!(`/${tabSearch(tabOf(mockAgentWorkThreads.working))}`));
     await vi.waitFor(() =>
@@ -411,7 +411,7 @@ describe("a tab a connected agent uses", () => {
     await act(async () => goTo!(`/${tabSearch(tabOf(mockAgentWorkThreads.waiting))}`));
     await vi.waitFor(() =>
       expect(document.querySelector(".tab-agent-status")?.textContent).toContain(
-        "You and “Grok” are using this page, for “Buy the phone case”",
+        "“Grok” is using this page for “Buy the phone case”",
       ),
     );
     // Grok waits on the person's Allow once: Answer back to the Request, and Stop beside it.

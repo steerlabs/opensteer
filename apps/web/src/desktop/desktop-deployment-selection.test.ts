@@ -34,7 +34,6 @@ function snapshot(
   return DeploymentAccessSnapshotSchema.parse({
     account: { available: true, status: "signed-in" },
     deployments: deployments.map((item) => ({
-      accountAccess: "member",
       availableActions: ["select"],
       failure: null,
       ...item,
@@ -76,9 +75,6 @@ describe("Desktop deployment snapshot presentation", () => {
     expect(deploymentPanelEntries(null, recent)).toEqual([
       {
         ...recent,
-        // A summary carries no Account relation, so the fallback row offers no
-        // Account-listing action.
-        accountAccess: null,
         availableActions: [],
         failure: null,
         source: recent.onThisComputer ? "this-device" : "manual",

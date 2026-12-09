@@ -111,9 +111,10 @@ function authorize(cache: AgentDirectoryCache) {
     store: { requireOwner: async () => undefined } as unknown as AgentConnectionStore,
     signingKey: privateKey,
     verificationKey: publicKey,
+    refreshKey: Buffer.alloc(32),
   });
   const redirect = "https://agentpay.example/callback";
-  const client = oauth.register(origin, { redirect_uris: [redirect] });
+  const client = oauth.register({ redirect_uris: [redirect] });
   return oauth
     .authorize(
       origin,

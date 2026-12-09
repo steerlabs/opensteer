@@ -58,7 +58,7 @@ export function ChromeScreen({ route }: StaticScreenProps<ChromeDestination>): R
         <View style={styles.away}>
           <AppText role="secondary" tone="muted">
             {row === undefined
-              ? "This Home is no longer on this phone."
+              ? "This Opensteer is no longer on this phone."
               : `Open ${row.name} to manage its Chrome.`}
           </AppText>
           {failure === null ? null : <ActionLine line={failure} />}

@@ -26,24 +26,19 @@ function declined(deploymentId: string): boolean {
 
 /**
  * Whether this Mac's own Opensteer, which no Opensteer account holds, is to be invited to sign
- * in: the account can be signed in to, nobody is signed in, the person hasn't said "Not now",
- * and its Remote access is off (a Home on a private network chose its way in). "maybe" while
- * that Remote access is still being read: the card waits for "invite", and the Cloud Computer
- * suggestion is held back by either, so only one prompt is ever on screen.
+ * in: the account can be signed in to, nobody is signed in, and the person hasn't said "Not now".
+ * The Cloud Computer suggestion is held back while it is, so only one prompt is ever on screen.
  */
-export function useSignInInvite(): "invite" | "maybe" | "none" {
-  const { deploymentAccess, desktopBridge, desktopDeployment, hostClient } = useShell();
+export function useSignInInvite(): "invite" | "none" {
+  const { deploymentAccess, desktopBridge, desktopDeployment } = useShell();
   const here = desktopBridge !== null && desktopDeployment?.onThisComputer === true;
-  const remote = usePersonalRemoteAccess(here ? hostClient : null);
   if (!here || !deploymentAccess) return "none";
   const candidate =
     deploymentAccess.account.available &&
     deploymentAccess.account.status !== "signed-in" &&
     deploymentAccess.personalAccountLink.status === "unlinked" &&
     !declined(desktopDeployment.id);
-  if (!candidate) return "none";
-  if (remote.status === null) return remote.error ? "none" : "maybe";
-  return remote.status.access.mode === "off" ? "invite" : "none";
+  return candidate ? "invite" : "none";
 }
 
 /** Whether the invitation is, or may be about to be, the one prompt on screen. */
@@ -53,9 +48,8 @@ export function useSignInInvitePending(): boolean {
 
 /**
  * One card, on an Opensteer that runs on this Mac without an account: an invitation to sign
- * in, and nothing else. Pressing it always does the same three things, and the card says them:
- * sign in, add this Mac's Opensteer to the account, turn Remote access on. "Not now" is
- * remembered, and the Opensteer keeps working as it always has.
+ * in, and nothing else. Signing in is all it takes for the person's other devices and agents to
+ * reach it. "Not now" is remembered, and the Opensteer keeps working as it always has.
  */
 export function SignInInvite() {
   return useSignInInvite() === "invite" ? <SignInInviteCard /> : null;
@@ -77,8 +71,8 @@ function SignInInviteCard() {
         Use Opensteer from anywhere
       </h2>
       <p className="sign-in-invite__body">
-        Sign in with your Opensteer account to add {name} to it and turn on Remote access, so your
-        phone and connected agents can reach it. You can turn Remote access off in Settings.
+        Sign in with your Opensteer account so your phone and connected agents can reach {name} from
+        anywhere.
       </p>
       {failure ? (
         <p className="sign-in-invite__body sign-in-invite__body--error" role="alert">
@@ -102,7 +96,7 @@ function SignInInviteCard() {
           disabled={busy}
           onClick={() => {
             setSigningIn(true);
-            connect.act("turn-on");
+            connect.act("sign-in");
           }}
           type="button"
         >

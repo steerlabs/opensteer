@@ -71,6 +71,42 @@ describe("composer connection transitions", () => {
     expect(node.textContent).not.toContain("Reconnect");
   });
 
+  it("turns Stop off while the main computer is asleep, says why, and still queues a message", async () => {
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const send = vi.fn(async () => undefined);
+    const stop = vi.fn(async () => undefined);
+    const session = controlledClientSession();
+    session.change({
+      name: "Studio Mac",
+      phase: "recovering",
+      showInterruption: true,
+      issue: { code: "connection", reason: "unreachable" },
+    });
+    act(() =>
+      root.render(
+        <Composer
+          connection={session.connection}
+          onSend={send}
+          onStop={stop}
+          placeholder="Reply…"
+          running
+        />,
+      ),
+    );
+    const stopButton = node.querySelector<HTMLButtonElement>('[aria-label="Stop the run"]')!;
+    expect(stopButton.disabled).toBe(true);
+    expect(stopButton.title).toBe("Studio Mac is asleep. Opensteer continues when it wakes.");
+    await act(async () => stopButton.click());
+    expect(stop).not.toHaveBeenCalled();
+    const field = textareaView(composerField(node));
+    act(() => rewrite(field.element, "Later is fine"));
+    expect(node.querySelector<HTMLButtonElement>('[aria-label="Queue message"]')?.disabled).toBe(
+      false,
+    );
+  });
+
   // In Chat a message sent while Opensteer replies joins that reply; nothing
   // waits in a queue, so the arrow never says it queues.
   it("calls Send what it is in Chat while a reply runs, and keeps Queue message for work", async () => {

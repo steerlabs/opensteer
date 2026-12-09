@@ -7,7 +7,8 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import type { DatabaseSchema, OpensteerStore } from "@opensteer/database";
+import type { Kysely } from "kysely";
 import type { AdministrationDependencies } from "./administration-service.js";
 import type { HostAuthenticator } from "../identity/auth.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -44,8 +45,7 @@ export async function finishDeviceRemoval(
     await dependencies.computerApps.refreshDeviceDrivers();
     for (const binding of removed.detachedDeviceBindings) {
       const remaining = await dependencies.store.listDeviceDrivers({ deviceId: binding.deviceId });
-      if (remaining.some((driver) => driver.role === "screen"))
-        dependencies.computerApps.invalidateDevice(binding);
+      if (remaining.length > 0) dependencies.computerApps.invalidateDevice(binding);
       else dependencies.computerApps.forgetDevice(binding.deviceId);
     }
     for (const sessionId of removed.closedBrowserSessions)
@@ -53,6 +53,9 @@ export async function finishDeviceRemoval(
     if (runnerId)
       await dependencies.browser.poolDeviceRemoved?.(runnerId, removed.closedBrowserSessions);
     await dependencies.browser.profilesRemoved(removed.deletedBrowserProfiles);
+    if (removed.revokedBrowserSources?.length) {
+      dependencies.browserSources.disconnectSources?.(removed.revokedBrowserSources);
+    }
   } finally {
     // The removal committed even if a step above failed. Its logins end first, closing their
     // sockets; only then does every surviving socket reread the browser usage of its open tasks,
@@ -150,6 +153,7 @@ export async function signOutDeviceSession(
   session: AuthenticatedSession,
   sessionId: import("@opensteer/core").AuthSessionId,
   afterResponse?: (effect: () => void) => void,
+  removesDevice?: (deviceId: DeviceId, tx?: Kysely<DatabaseSchema>) => Promise<void>,
 ) {
   return deviceMembershipTurn(dependencies.store, async () => {
     const binding = await dependencies.store.database
@@ -159,7 +163,11 @@ export async function signOutDeviceSession(
       .where("userId", "=", session.user.id)
       .executeTakeFirst();
     const remove = () =>
-      dependencies.store.revokeDeviceSession({ sessionId, userId: session.user.id });
+      dependencies.store.revokeDeviceSession({
+        sessionId,
+        userId: session.user.id,
+        ...(removesDevice ? { removesDevice } : {}),
+      });
     const runnerId = binding?.deviceId
       ? await dependencies.store.getDeviceSelfRunnerId(binding.deviceId)
       : null;

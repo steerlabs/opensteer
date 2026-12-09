@@ -217,6 +217,39 @@ describe("DesktopNotificationService", () => {
       title: "Done",
     });
 
+    // A device-connected notification for another device is shown with kind + deviceId.
+    const otherDeviceId = `dev_${"11111111-1111-4111-8111-111111111111"}`;
+    const deviceNotificationId = createId("notification");
+    sockA.onEvent({
+      connectionId: sockAId,
+      data: JSON.stringify({
+        type: "host.notification",
+        notification: {
+          body: "Tim's iMac connected",
+          deviceId: otherDeviceId,
+          id: deviceNotificationId,
+          kind: "device-connected",
+          messageId: null,
+          occurredAt: "2026-11-29T12:01:00.000Z",
+          requestId: null,
+          runId: null,
+          threadId: null,
+          title: "Opensteer",
+        },
+      }),
+      type: "text",
+    });
+    expect(shown).toHaveLength(2);
+    expect(shown[1]).toMatchObject({
+      body: "Tim's iMac connected",
+      deploymentId: homeA,
+      deviceId: otherDeviceId,
+      kind: "device-connected",
+      notificationId: deviceNotificationId,
+      threadId: null,
+      title: "Opensteer",
+    });
+
     // Opening the window drops the selected Home's background socket while keeping background Home B.
     service.setWindowOpen(true);
     expect(sockA.closed).toBe(true);

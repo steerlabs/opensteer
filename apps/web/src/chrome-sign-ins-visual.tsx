@@ -202,27 +202,7 @@ function ToolbarView() {
 
 function App() {
   if (view === "page") {
-    return (
-      <ChromeConnectCard
-        state={
-          search.has("error")
-            ? {
-                error:
-                  "This connection link expired. Go back to Opensteer and choose Connect Chrome again.",
-                link: null,
-              }
-            : {
-                error: null,
-                link: {
-                  deploymentName: "Mac mini",
-                  expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
-                  extensionDirectory: null,
-                  invitation: "opensteer-browser-source:preview",
-                },
-              }
-        }
-      />
-    );
+    return <ChromeConnectCard state={{ error: null, link: null }} />;
   }
   if (view === "connect") {
     return (

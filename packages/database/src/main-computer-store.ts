@@ -1,0 +1,646 @@
+import {
+  OpensteerError,
+  createId,
+  type DeviceId,
+  type RunId,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import { sql, type Kysely, type Selectable } from "kysely";
+import { withDatabaseTransaction } from "./connection.js";
+import type { DatabaseSchema, MainComputerTable } from "./schema.js";
+import { jsonValue } from "./store-primitives.js";
+
+/**
+ * Why this Home may or may not start work, as the person reads it:
+ * - `ok`: it may;
+ * - `waiting-to-confirm`: its lease ran out and the Account has not confirmed it since;
+ * - `moving`: sealed for a move to another computer;
+ * - `moved`: the Account moved Opensteer to another computer. Final.
+ */
+export type MainComputerStanding = "ok" | "waiting-to-confirm" | "moving" | "moved";
+
+export type MainComputerRow = Selectable<MainComputerTable>;
+
+/** The one reading of the row; the SQL twin is `homeWorkHeld` in `resource-access.ts`. */
+export function mainComputerStanding(
+  row:
+    | (Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> & {
+        readonly pendingCompletionTransferId?: string | null;
+      })
+    | undefined,
+  now: Date,
+): MainComputerStanding {
+  if (!row) return "ok";
+  if (row.supersededEpoch !== null) return "moved";
+  if (row.pendingCompletionTransferId != null) return "waiting-to-confirm";
+  if (row.sealedAt !== null) return "moving";
+  if (!row.leaseUntil || row.leaseUntil.getTime() <= now.getTime()) return "waiting-to-confirm";
+  return "ok";
+}
+
+/** The steps of a move this Home started, as recorded so a restart resumes it. */
+export type MainComputerChangeStep =
+  "beginning" | "sealing" | "backing-up" | "attaching" | "waiting" | "cancelling";
+
+/** What the apps read about the main computer; undefined on a Home the Account does not manage. */
+export function mainComputerStatus(
+  row: MainComputerRow | undefined,
+  now: Date,
+): MainComputerStatus | undefined {
+  if (!row) return undefined;
+  const state = mainComputerStanding(row, now);
+  const change = row.change as {
+    step?: MainComputerChangeStep;
+    fraction?: number;
+    target?: { kind?: string; name?: string };
+  } | null;
+  const target =
+    change?.target?.kind === "cloud-computer"
+      ? ({ kind: "cloud-computer" } as const)
+      : change?.target?.kind === "device" && change.target.name
+        ? ({ kind: "mac", name: change.target.name } as const)
+        : null;
+  if (state === "moved")
+    return { state, lastBackupAt: null, backingUp: false, change: null, target };
+  return {
+    state,
+    ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
+    ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
+      ? { startedElsewhere: true }
+      : {}),
+    lastBackupAt: row.lastBackupAt?.toISOString() ?? null,
+    backingUp: row.backupStartedAt !== null,
+    change: !change?.step
+      ? null
+      : change.step === "waiting"
+        ? { step: "waiting-for-other-computer" }
+        : change.step === "cancelling"
+          ? { step: "stopping" }
+          : change.step === "backing-up" || change.step === "attaching"
+            ? {
+                step: "backing-up",
+                fraction:
+                  change.step === "attaching" ? 1 : Math.min(Math.max(change.fraction ?? 0, 0), 1),
+              }
+            : { step: "preparing" },
+    target: change?.step ? target : null,
+  };
+}
+
+const standingMessages: Record<Exclude<MainComputerStanding, "ok">, string> = {
+  "waiting-to-confirm":
+    "Opensteer is paused. It can't reach your account right now, so it isn't starting tasks or automations. It continues by itself when it can.",
+  moving: "Opensteer is moving to another computer. It continues when the move finishes.",
+  moved: "Opensteer moved to another computer and no longer runs here.",
+};
+
+export const homeWaitingReason = "home-waiting";
+
+/**
+ * Work refused because this Home may not start work now. Nothing was attempted; what is queued
+ * stays queued and goes on by itself once the Home may start work again.
+ */
+export class HomeWorkWaiting extends OpensteerError {
+  readonly standing: Exclude<MainComputerStanding, "ok">;
+  constructor(standing: Exclude<MainComputerStanding, "ok">, message?: string) {
+    super({
+      code: "conflict",
+      reason: homeWaitingReason,
+      message: message ?? standingMessages[standing],
+      retryable: standing !== "moved",
+    });
+    this.name = "HomeWorkWaiting";
+    this.standing = standing;
+  }
+}
+
+/**
+ * A change the person made while this Home is sealed for a move, refused before anything ran:
+ * the snapshot the other computer adopts would not have it. Retryable; nothing is queued.
+ */
+export function homeMovingRefusal(row: MainComputerRow | undefined): HomeWorkWaiting {
+  const target = (row?.change as { target?: { kind?: string; name?: string } } | null | undefined)
+    ?.target;
+  const name =
+    target?.kind === "device" && target.name
+      ? target.name
+      : target?.kind === "cloud-computer"
+        ? "your Cloud Computer"
+        : "another computer";
+  return new HomeWorkWaiting("moving", `Opensteer is moving to ${name}. Try again in a moment.`);
+}
+
+/** Sealed for a move that has not finished: the snapshot is taken, or about to be. */
+export function mainComputerSealed(row: MainComputerRow | undefined): boolean {
+  return row !== undefined && row.sealedAt !== null && row.supersededEpoch === null;
+}
+
+export function isHomeWorkWaiting(error: unknown): error is HomeWorkWaiting {
+  return error instanceof HomeWorkWaiting;
+}
+
+export async function readMainComputer(
+  database: Kysely<DatabaseSchema>,
+): Promise<MainComputerRow | undefined> {
+  return database
+    .selectFrom("mainComputer")
+    .selectAll()
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirst();
+}
+
+/** The Home becomes account-managed: from now on it starts work only under a lease. */
+export async function ensureMainComputerRow(database: Kysely<DatabaseSchema>): Promise<void> {
+  await database
+    .insertInto("mainComputer")
+    .values({ singletonKey: "primary", change: null })
+    .onConflict((conflict) => conflict.column("singletonKey").doNothing())
+    .execute();
+}
+
+/** A lease the Account granted this Host process, counted from when it was asked for. Never after superseded. */
+export async function recordLeaseRenewed(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly leaseUntil: Date; readonly renewedAt: Date },
+): Promise<boolean> {
+  const result = await database
+    .updateTable("mainComputer")
+    .set({ leaseUntil: input.leaseUntil, leaseRenewedAt: input.renewedAt, updatedAt: new Date() })
+    .where("singletonKey", "=", "primary")
+    .where("supersededEpoch", "is", null)
+    .executeTakeFirst();
+  return result.numUpdatedRows > 0n;
+}
+
+/**
+ * The lease is over: a Host start (it never trusts a lease it finds here), its clock ran out, the
+ * Account refused it, or Sign out released it. Cleared, not shortened, so no clock set back later
+ * can make it current again; only a renewal this Host process sends holds one.
+ */
+export async function endLease(database: Kysely<DatabaseSchema>): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ leaseUntil: null, updatedAt: new Date() })
+    .where("singletonKey", "=", "primary")
+    .where("leaseUntil", "is not", null)
+    .execute();
+}
+
+/** The Account refused this computer's proof for its time (`at`), or accepted it (null). */
+export async function recordClockWrong(
+  database: Kysely<DatabaseSchema>,
+  at: Date | null,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ clockWrongAt: at })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/**
+ * The Account answered that a newer start of this same Opensteer holds the lease (`at`), or this
+ * Host started again and asks for it anew (null).
+ */
+export async function recordLeaseTaken(
+  database: Kysely<DatabaseSchema>,
+  at: Date | null,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ leaseTakenAt: at })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/** The Account moved Opensteer elsewhere. Durable and final; the first epoch recorded stays. */
+export async function recordSuperseded(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly epoch: number; readonly at: Date },
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({
+      supersededEpoch: sql<number>`coalesce(superseded_epoch, ${input.epoch})`,
+      supersededAt: sql<Date>`coalesce(superseded_at, ${input.at})`,
+      leaseUntil: null,
+      pendingCompletionTransferId: null,
+      pendingCompletionToken: null,
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/**
+ * The Account confirmed this computer as the new main computer: store its returned credential as
+ * the active Account link and delete the pending completion record, in one transaction in lock
+ * order (`main_computer` -> `personal_remote_account_link`). No lease comes with it; the Home holds
+ * one only once it renews.
+ */
+export async function recordTransferCompleted(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly transferId: string;
+    readonly deploymentCredential: string;
+    readonly issuer?: string;
+  },
+): Promise<boolean> {
+  const now = new Date();
+  return withDatabaseTransaction(database, async (transaction) => {
+    const updated = await transaction
+      .updateTable("mainComputer")
+      .set({
+        pendingCompletionTransferId: null,
+        pendingCompletionToken: null,
+        leaseUntil: null,
+        leaseRenewedAt: null,
+        clockWrongAt: null,
+        updatedAt: now,
+      })
+      .where("singletonKey", "=", "primary")
+      .where("supersededEpoch", "is", null)
+      .where("pendingCompletionTransferId", "=", input.transferId)
+      .executeTakeFirst();
+    if (updated.numUpdatedRows === 0n) return false;
+    await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
+      transaction,
+    );
+    const existing = await transaction
+      .selectFrom("personalRemoteAccountLink")
+      .select("singletonKey")
+      .where("singletonKey", "=", "opensteer-account")
+      .executeTakeFirst();
+    if (existing) {
+      await transaction
+        .updateTable("personalRemoteAccountLink")
+        .set({
+          hostCredential: input.deploymentCredential,
+          state: "active",
+          accountOperation: null,
+          updatedAt: now,
+        })
+        .where("singletonKey", "=", "opensteer-account")
+        .executeTakeFirstOrThrow();
+    } else if (input.issuer) {
+      await transaction
+        .insertInto("personalRemoteAccountLink")
+        .values({
+          singletonKey: "opensteer-account",
+          challengeId: input.transferId,
+          grantId: input.transferId,
+          issuer: input.issuer,
+          hostCredential: input.deploymentCredential,
+          linkGeneration: "1",
+          state: "active",
+          subject: input.transferId,
+          linkedAt: now,
+          updatedAt: now,
+        })
+        .executeTakeFirstOrThrow();
+    }
+    return true;
+  });
+}
+
+/** Admission closes: nothing more starts here until `unsealMainComputer` for the same transfer. */
+export async function sealMainComputer(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly transferId: string; readonly at: Date },
+): Promise<void> {
+  const sealed = await database
+    .updateTable("mainComputer")
+    .set({ sealedTransferId: input.transferId, sealedAt: input.at, updatedAt: new Date() })
+    .where("singletonKey", "=", "primary")
+    .where("supersededEpoch", "is", null)
+    .where((eb) =>
+      eb.or([eb("sealedTransferId", "is", null), eb("sealedTransferId", "=", input.transferId)]),
+    )
+    .executeTakeFirst();
+  if (sealed.numUpdatedRows === 0n)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Opensteer is already moving, or has moved, to another computer.",
+    });
+}
+
+/** Reverses only the mark; whatever the seal settled stays settled. Never after superseded. */
+export async function unsealMainComputer(
+  database: Kysely<DatabaseSchema>,
+  transferId: string,
+): Promise<boolean> {
+  const result = await database
+    .updateTable("mainComputer")
+    .set({ sealedTransferId: null, sealedAt: null, updatedAt: new Date() })
+    .where("singletonKey", "=", "primary")
+    .where("sealedTransferId", "=", transferId)
+    .where("supersededEpoch", "is", null)
+    .executeTakeFirst();
+  return result.numUpdatedRows > 0n;
+}
+
+/** A backup started (`at`) or ended (null). */
+export async function recordBackupRunning(
+  database: Kysely<DatabaseSchema>,
+  at: Date | null,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ backupStartedAt: at, updatedAt: new Date() })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/**
+ * A backup completed at `completedAt`. `clearPendingScope` names the pending backup it was, cleared
+ * in this same statement, so a restart never finds a completion already recorded and replays it.
+ */
+export async function recordBackupCompleted(
+  database: Kysely<DatabaseSchema>,
+  completedAt: Date,
+  clearPendingScope?: string,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({
+      lastBackupAt: sql<Date>`greatest(coalesce(last_backup_at, ${completedAt}), ${completedAt})`,
+      ...(clearPendingScope === undefined
+        ? {}
+        : {
+            pendingBackups: sql<
+              Record<string, unknown>
+            >`pending_backups - ${clearPendingScope}::text`,
+          }),
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/** The backup of this database in flight for `scope`, as `writePendingBackup` wrote it. */
+export async function readPendingBackup(
+  database: Kysely<DatabaseSchema>,
+  scope: string,
+): Promise<unknown> {
+  const row = await database
+    .selectFrom("mainComputer")
+    .select(sql<unknown>`pending_backups -> ${scope}::text`.as("record"))
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirst();
+  return row?.record ?? null;
+}
+
+/**
+ * Records the backup in flight for `scope`. A move's scope (`transfer:…`) replaces any other move's,
+ * so at most the current move's stays beside the daily one.
+ */
+export async function writePendingBackup(
+  database: Kysely<DatabaseSchema>,
+  scope: string,
+  record: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const kept = scope.startsWith("transfer:")
+    ? sql<Record<string, unknown>>`(select coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
+        from jsonb_each(pending_backups) where key not like 'transfer:%')`
+    : sql<Record<string, unknown>>`pending_backups`;
+  await database
+    .updateTable("mainComputer")
+    .set({
+      pendingBackups: sql<
+        Record<string, unknown>
+      >`${kept} || jsonb_build_object(${scope}::text, ${JSON.stringify(record)}::jsonb)`,
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+export async function clearPendingBackup(
+  database: Kysely<DatabaseSchema>,
+  scope: string,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({ pendingBackups: sql<Record<string, unknown>>`pending_backups - ${scope}::text` })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/** The move this Home started, as one JSON record, or null once it ended. */
+export async function writeMainComputerChange(
+  database: Kysely<DatabaseSchema>,
+  change: Readonly<Record<string, unknown>> | null,
+): Promise<void> {
+  await database
+    .updateTable("mainComputer")
+    .set({
+      change: change === null ? null : jsonValue(change),
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/**
+ * Remembers that an automatic move onto `computerId` was cancelled or failed, so the lease keeper
+ * will not auto-start a move for it again. Idempotent.
+ */
+export async function recordDeclinedCloudComputer(
+  database: Kysely<DatabaseSchema>,
+  computerId: string,
+): Promise<void> {
+  const entry = JSON.stringify([computerId]);
+  await database
+    .updateTable("mainComputer")
+    .set({
+      declinedCloudComputerIds: sql<readonly string[]>`
+        case
+          when declined_cloud_computer_ids @> ${entry}::jsonb then declined_cloud_computer_ids
+          else declined_cloud_computer_ids || ${entry}::jsonb
+        end
+      `,
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/** Records in the Home's audit log that Opensteer started moving to a newly bought Cloud Computer. */
+export async function recordCloudComputerAutoMoveAudit(
+  database: Kysely<DatabaseSchema>,
+  target: { readonly computerId: string; readonly name: string },
+): Promise<void> {
+  await database
+    .insertInto("securityAudit")
+    .values({
+      id: createId("securityAudit"),
+      action: "main-computer.cloud-computer-auto-move.started",
+      actorUserId: null,
+      actorSessionId: null,
+      requestId: null,
+      targetType: "cloud-computer",
+      targetId: target.computerId,
+      metadata: jsonValue({
+        reason: "cloud-computer-purchased",
+        computerId: target.computerId,
+        name: target.name,
+      }),
+    })
+    .execute();
+}
+
+/**
+ * The name this Home's own computer goes by among the owner's devices ("Tim's MacBook Pro"):
+ * the device its main Runner drives, else that Runner's own name; null before one enrolled.
+ */
+export async function readMainComputerName(
+  database: Kysely<DatabaseSchema>,
+): Promise<string | null> {
+  const row = await database
+    .selectFrom("runners")
+    .leftJoin("deviceDrivers", (join) =>
+      join
+        .onRef("deviceDrivers.runnerId", "=", "runners.id")
+        .on("deviceDrivers.role", "=", "self")
+        .on("deviceDrivers.detachedAt", "is", null),
+    )
+    .leftJoin("devices", (join) =>
+      join.onRef("devices.id", "=", "deviceDrivers.deviceId").on("devices.removedAt", "is", null),
+    )
+    .select(["devices.name as deviceName", "runners.name as runnerName"])
+    .where("runners.kind", "=", "main")
+    .where("runners.revokedAt", "is", null)
+    .orderBy("runners.createdAt", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return row?.deviceName?.trim() || row?.runnerName?.trim() || null;
+}
+
+export interface HomeWorkInFlight {
+  /** Runs started and not ended: each is stopped the way the person's Stop of a run does. */
+  readonly runs: readonly {
+    readonly runId: RunId;
+    readonly threadId: ThreadId;
+    readonly requestedBy: UserId;
+  }[];
+  readonly runningOccurrences: number;
+  readonly dispatchedCommands: number;
+  readonly openOperations: number;
+  /** Chat replies claimed or being sent: none may leave after the snapshot. */
+  readonly activeDeliveries: number;
+}
+
+/** What a sealed Home still has in flight; a quiesced backup waits until it is all settled. */
+export async function readHomeWorkInFlight(
+  database: Kysely<DatabaseSchema>,
+): Promise<HomeWorkInFlight> {
+  const runs = await database
+    .selectFrom("runs")
+    .select(["id as runId", "threadId", "requestedBy"])
+    .where("status", "in", ["starting", "running", "waiting"])
+    .orderBy("id")
+    .execute();
+  const count = async (query: Promise<{ readonly count: string | number | bigint } | undefined>) =>
+    Number((await query)?.count ?? 0);
+  return {
+    runs,
+    runningOccurrences: await count(
+      database
+        .selectFrom("triggerOccurrences")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("status", "=", "running")
+        .executeTakeFirst(),
+    ),
+    dispatchedCommands: await count(
+      database
+        .selectFrom("commands")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("status", "=", "dispatched")
+        .executeTakeFirst(),
+    ),
+    openOperations: await count(
+      database
+        .selectFrom("agentOperations")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("state", "=", "handed-off")
+        .executeTakeFirst(),
+    ),
+    activeDeliveries: await count(
+      database
+        .selectFrom("bridgeDeliveries")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("status", "in", ["leased", "attempt-started"])
+        .executeTakeFirst(),
+    ),
+  };
+}
+
+/** Where the person asked to move Opensteer, as the change command names it. */
+export type MainComputerTargetRequest =
+  | { readonly kind: "device"; readonly deviceId: DeviceId }
+  | { readonly kind: "cloud-computer"; readonly computerId: string };
+
+/**
+ * The Account's name for a move's target, or the refusal the person reads: a device must be one
+ * of this Opensteer's Macs, still there, and not this computer; a Cloud Computer must not be the
+ * one Opensteer runs on now.
+ */
+export async function resolveMainComputerTarget(
+  database: Kysely<DatabaseSchema>,
+  target: MainComputerTargetRequest,
+  self: { readonly cloudComputerId?: string | undefined },
+): Promise<
+  | { readonly kind: "device"; readonly deviceId: string; readonly name: string }
+  | { readonly kind: "cloud-computer"; readonly computerId: string }
+> {
+  if (target.kind === "cloud-computer") {
+    if (self.cloudComputerId === target.computerId)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Opensteer already runs on this Cloud Computer.",
+      });
+    return { kind: "cloud-computer", computerId: target.computerId };
+  }
+  const device = await database
+    .selectFrom("devices")
+    .select(["id", "name", "kind", "platform", "ownerKind"])
+    .where("id", "=", target.deviceId)
+    .where("removedAt", "is", null)
+    .executeTakeFirst();
+  if (!device)
+    throw new OpensteerError({
+      code: "not_found",
+      message: "That device isn't one of this Opensteer's devices.",
+    });
+  if (device.kind !== "computer" || device.platform !== "macos")
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Only a Mac can become the main computer.",
+    });
+  const driven = await database
+    .selectFrom("deviceDrivers")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .select("deviceDrivers.deviceId")
+    .where("deviceDrivers.deviceId", "=", device.id)
+    .where("deviceDrivers.role", "=", "self")
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("runners.kind", "=", "main")
+    .where("runners.revokedAt", "is", null)
+    .executeTakeFirst();
+  if (driven || device.ownerKind === "deployment")
+    throw new OpensteerError({
+      code: "conflict",
+      message: "This Mac is already the main computer.",
+    });
+  return { kind: "device", deviceId: device.id, name: device.name.trim().slice(0, 120) || "Mac" };
+}
+
+/** Roughly how large this Home's backup is, for a move's progress: its database's size. */
+export async function readHomeDatabaseBytes(database: Kysely<DatabaseSchema>): Promise<number> {
+  const result = await sql<{
+    bytes: string;
+  }>`select pg_database_size(current_database())::text as bytes`.execute(database);
+  return Number(result.rows[0]?.bytes ?? 0);
+}

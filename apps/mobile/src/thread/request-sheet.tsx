@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
@@ -13,6 +14,7 @@ import {
   cardChoiceLabel,
   cardUseConsent,
   cardUseEmpty,
+  cardUseNoCard,
   chromeCandidateDetail,
   deriveSurface,
   fullAccessDeclineLabel,
@@ -24,9 +26,11 @@ import {
   passwordSignInAllowRemembers,
   passwordSignInConsent,
   passwordSignInExpiry,
+  passwordSignInAddLogin,
   passwordSignInNoAccount,
   passwordSignInOtherAccounts,
   passwordSignInPrivacy,
+  passwordsSavedOn,
   type BrowserAccessSelection,
   type HostClient,
   type PasswordSignInAccount,
@@ -54,7 +58,12 @@ import {
   type RequestPayload,
   type TabId,
 } from "@opensteer/core";
-import type { CardChoice, MachineSummary, PasswordSignInCard } from "@opensteer/protocol";
+import {
+  isDevicePolicyCapability,
+  type CardChoice,
+  type MachineSummary,
+  type PasswordSignInCard,
+} from "@opensteer/protocol";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -129,7 +138,6 @@ import { isAddress } from "../ui/address-words.js";
 const requestSheetTitle = "Request";
 
 /** A native answer in English: the same word for a refusal on every kind of Request. */
-const declineLabel = "Don’t Allow";
 
 export type RequestSheetScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -929,6 +937,9 @@ function RequestBody(props: {
           <UnifiedRequestBody
             canRespond={canRespond}
             machines={props.machines}
+            {...(props.hostClient.getSnapshot().removedDevices
+              ? { removedDevices: props.hostClient.getSnapshot().removedDevices }
+              : {})}
             onDecline={() => decline("unified-decline")}
             {...(props.onOpenAiAccounts ? { onOpenAiAccounts: props.onOpenAiAccounts } : {})}
             onSwitchEngine={(harnessInstanceId) => {
@@ -957,6 +968,7 @@ function RequestBody(props: {
               );
             }}
             onTurnOnSwitch={(deviceId, capability) => {
+              if (!isDevicePolicyCapability(capability)) return;
               void responder.attempt(`switch:${capability}`, { shareWithAi: false }, async () => {
                 await turnOnDeviceAccess(props.hostClient, deviceId, capability);
                 responder.admitted();
@@ -1197,14 +1209,14 @@ function BrowserAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "browser-access-decline"}
           disabled={disabled}
-          label="Not now"
+          label={agentAskAnswers.notNow}
           onPress={() => props.onRespond(null, name, null)}
           tone="secondary"
         />
         <AnswerPill
           busy={props.pendingId === "browser-access-grant"}
           disabled={disabled || !browserAccessGrantable(selection, name, profiles)}
-          label={selection?.kind === "new" ? "Create and allow" : "Allow"}
+          label={selection?.kind === "new" ? "Create and allow" : agentAskAnswers.allow}
           onPress={() => props.onRespond(selection, name, home)}
           tone="primary"
         />
@@ -1338,7 +1350,7 @@ function BrowserSignInBody(props: {
         <AnswerPill
           busy={session.pendingId === "browser-sign-in-decline"}
           disabled={busy}
-          label={declineLabel}
+          label={agentAskAnswers.notNow}
           onPress={() =>
             void responder.respondSignIn({ decision: "decline" }, "browser-sign-in-decline")
           }
@@ -1356,7 +1368,7 @@ function BrowserSignInBody(props: {
           <AnswerPill
             busy={session.pendingId === "browser-sign-in-allow"}
             disabled={busy || selected === undefined}
-            label="Allow"
+            label={agentAskAnswers.allow}
             onPress={() => {
               if (selected !== undefined) allow(selected.sourceId);
             }}
@@ -1385,7 +1397,7 @@ function PasswordSignInBody(props: {
   readonly responder: RequestResponder;
 }): ReactNode {
   const { canRespond, hostClient, oneTime, requestId, responder } = props;
-  const declineText = oneTime ? "Don't allow" : declineLabel;
+  const declineText = agentAskAnswers.notNow;
   const { session } = responder;
   const [now, setNow] = useState(() => new Date());
   const [query, setQuery] = useState("");
@@ -1412,7 +1424,6 @@ function PasswordSignInBody(props: {
         canRespond={canRespond}
         chosenId={chosenId}
         now={now}
-        oneTime={oneTime}
         onChoose={setChosenId}
         cardLine={cardLine}
         payload={props.payload}
@@ -1425,6 +1436,8 @@ function PasswordSignInBody(props: {
   const accounts = card?.stage === "approval" ? card.accounts : [];
   const chosen = accounts.length === 1 ? accounts[0] : accounts.find(({ id }) => id === chosenId);
   const groups = passwordSignInAccountList(accounts, query);
+  // Asked with nothing saved on the Mac: the sheet says so and offers only Not now.
+  const nothingSaved = card?.stage === "approval" && accounts.length === 0;
   const disabled =
     session.pendingId !== null || Date.parse(props.payload.expiresAt) <= now.getTime();
   const renderGroups = (list: readonly PasswordSignInAccountGroup[]): ReactNode =>
@@ -1456,11 +1469,17 @@ function PasswordSignInBody(props: {
     void responder.respondPassword({ account, remember });
   return (
     <View style={styles.section}>
-      <AppText role="secondary" tone="soft">
-        {chosen
-          ? passwordSignInConsent(props.payload.site, chosen.username)
-          : passwordSignInPrivacy(props.payload.site)}
-      </AppText>
+      {nothingSaved ? (
+        <AppText role="secondary">
+          {passwordSignInNoAccount(props.payload.site, props.payload.computerName)}
+        </AppText>
+      ) : (
+        <AppText role="secondary" tone="soft">
+          {chosen
+            ? passwordSignInConsent(props.payload.site, chosen.username)
+            : passwordSignInPrivacy(props.payload.site)}
+        </AppText>
+      )}
       <View>
         <AppText role="caption" tone="muted">
           Agent’s reason
@@ -1469,6 +1488,12 @@ function PasswordSignInBody(props: {
           {props.payload.reason}
         </AppText>
       </View>
+      {/* A phone keeps no passwords: name the Mac whose saved login this is. */}
+      {nothingSaved ? null : (
+        <AppText role="secondary" tone="soft">
+          {passwordsSavedOn(props.payload.computerName)}
+        </AppText>
+      )}
       {accounts.length > 8 ? (
         <TextInput
           accessibilityLabel="Filter accounts"
@@ -1501,8 +1526,10 @@ function PasswordSignInBody(props: {
           {otherAccountsExpanded || query.trim() !== "" ? renderGroups(groups.others) : null}
         </>
       ) : null}
-      {card?.stage === "approval" && accounts.length === 0 ? (
-        <AppText role="secondary">{passwordSignInNoAccount(props.payload.site)}</AppText>
+      {nothingSaved ? (
+        <AppText role="secondary" tone="soft">
+          {passwordSignInAddLogin(props.payload.site, props.payload.computerName)}
+        </AppText>
       ) : null}
       {/* Gone has no time left on it: it says so, never beside a time it expires in. */}
       {card?.stage === "gone" ? (
@@ -1533,7 +1560,7 @@ function PasswordSignInBody(props: {
             <AnswerPill
               busy={session.pendingId === "password-once"}
               disabled={disabled}
-              label={oneTime ? "Allow once" : "Only this time"}
+              label={oneTime ? agentAskAnswers.allow : "Only this time"}
               onPress={() => approve(chosen, false)}
               tone={oneTime ? "primary" : "secondary"}
             />
@@ -1541,7 +1568,7 @@ function PasswordSignInBody(props: {
               <AnswerPill
                 busy={session.pendingId === "password-allow"}
                 disabled={disabled}
-                label="Allow"
+                label={agentAskAnswers.allow}
                 onPress={() => approve(chosen, true)}
                 tone="primary"
               />
@@ -1555,7 +1582,6 @@ function PasswordSignInBody(props: {
 
 function CardUseBody(props: {
   readonly canRespond: boolean;
-  readonly oneTime: boolean;
   readonly chosenId: string | null;
   readonly now: Date;
   readonly onChoose: (id: string) => void;
@@ -1575,9 +1601,13 @@ function CardUseBody(props: {
   const expired = Date.parse(props.payload.expiresAt) <= props.now.getTime();
   // An ended card use says only what is true now: no deadline it no longer has.
   const gone = card?.stage === "gone";
+  // Asked with no card saved on the Mac: the sheet says so and offers only Not now.
+  const nothingSaved = card?.stage === "card-approval" && cards.length === 0;
   return (
     <View style={styles.section}>
-      {gone ? null : (
+      {gone ? null : nothingSaved ? (
+        <AppText role="secondary">{cardUseNoCard(props.payload.computerName)}</AppText>
+      ) : (
         <AppText role="secondary" tone="soft">
           {cardUseConsent(props.payload.site, props.payload.expiresAt)}
         </AppText>
@@ -1588,6 +1618,11 @@ function CardUseBody(props: {
         </AppText>
         <AppText role="secondary">{props.payload.reason}</AppText>
       </View>
+      {nothingSaved ? null : (
+        <AppText role="secondary" tone="soft">
+          {passwordsSavedOn(props.payload.computerName)}
+        </AppText>
+      )}
       {cards.length > 0 ? (
         <View style={styles.group}>
           {cards.map((choice, index) => (
@@ -1605,8 +1640,10 @@ function CardUseBody(props: {
           ))}
         </View>
       ) : null}
-      {card?.stage === "card-approval" && cards.length === 0 ? (
-        <AppText role="secondary">{cardUseEmpty(props.payload.computerName ?? "your Mac")}</AppText>
+      {nothingSaved ? (
+        <AppText role="secondary" tone="soft">
+          {cardUseEmpty(props.payload.computerName)}
+        </AppText>
       ) : null}
       {card?.stage === "gone" ? (
         <AppText role="secondary">This card use is no longer running.</AppText>
@@ -1619,14 +1656,14 @@ function CardUseBody(props: {
       <AnswerRow>
         <AnswerPill
           disabled={locked}
-          label={props.oneTime ? "Don't allow" : declineLabel}
+          label={agentAskAnswers.notNow}
           onPress={() => void responder.respondPassword()}
           tone="secondary"
         />
         {chosen ? (
           <AnswerPill
             disabled={locked || expired}
-            label={props.oneTime ? "Allow once" : "Allow card use"}
+            label={agentAskAnswers.allow}
             onPress={() => void responder.respondPassword({ account: chosen, remember: false })}
             tone="primary"
           />
@@ -1673,14 +1710,14 @@ function ComputerAppAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "computer-app-decline"}
           disabled={locked}
-          label={declineLabel}
+          label={agentAskAnswers.notNow}
           onPress={props.onDecline}
           tone="secondary"
         />
         <AnswerPill
           busy={props.pendingId === "computer-app-allow"}
           disabled={locked}
-          label="Allow"
+          label={agentAskAnswers.allow}
           onPress={props.onAllow}
           tone="primary"
         />
@@ -1689,7 +1726,7 @@ function ComputerAppAccessBody(props: {
   );
 }
 
-/** Needs you: one switch on one device, turned on here or left off; the Host's words say which. */
+/** Needs you: one capability on one device, allowed here or not now; the Host's words say which. */
 function DeviceAccessBody(props: {
   readonly canRespond: boolean;
   readonly failure: ActionLineValue | null;
@@ -1706,14 +1743,14 @@ function DeviceAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "device-access-decline"}
           disabled={locked}
-          label="Not now"
+          label={agentAskAnswers.notNow}
           onPress={props.onDecline}
           tone="secondary"
         />
         <AnswerPill
           busy={props.pendingId === "device-access-allow"}
           disabled={locked}
-          label="Turn it on"
+          label={agentAskAnswers.allow}
           onPress={props.onTurnOn}
           tone="primary"
         />

@@ -1,6 +1,10 @@
 import { machineSelfRunnerId, deviceReasonLabel } from "../host/device-projection.js";
 import type { IntegrationDefinitionSummaryView } from "@opensteer/integration-core";
-import type { MachineSummary, RunnerDevicePlatform } from "@opensteer/protocol";
+import type {
+  DeviceConnectedNotice,
+  MachineSummary,
+  RunnerDevicePlatform,
+} from "@opensteer/protocol";
 import { formatRelativeTime } from "../host/thread-list-model.js";
 import { computerAppRows } from "../integrations/computer-apps.js";
 import { computerUseView, phoneUseView } from "../integrations/computer-use.js";
@@ -173,6 +177,25 @@ export function deviceRemovalProfiles(
     : `${deleted} ${machine.name} erases ${held.length === 1 ? "it" : "them"} the next time it connects.`;
 }
 
+export const deviceConnectedNoticeLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+
+/**
+ * Connected-device notices visible on this device: excludes the newly connected
+ * device itself and notices older than 7 days.
+ */
+export function visibleDeviceConnectedNotices(
+  notices: readonly DeviceConnectedNotice[] | undefined,
+  hereId: string | null,
+  now = new Date(),
+): readonly DeviceConnectedNotice[] {
+  if (!notices?.length) return [];
+  const cutoff = now.getTime() - deviceConnectedNoticeLifetimeMs;
+  return notices.filter(
+    (notice) =>
+      (hereId === null || notice.deviceId !== hereId) && Date.parse(notice.connectedAt) > cutoff,
+  );
+}
+
 /** The question asked before a device is removed, the same for every device. */
 export function deviceRemovalConfirmation(
   machine: Pick<MachineSummary, "id" | "name" | "status" | "selfRunnerId" | "capabilities">,
@@ -211,7 +234,7 @@ export function deviceLendsApps(
   machine: Pick<MachineSummary, "modules" | "capabilities">,
 ): boolean {
   return machine.capabilities
-    ? machine.capabilities.apps.supported
+    ? machine.capabilities.some((entry) => entry.id === "apps")
     : machine.modules.integrations !== undefined;
 }
 
@@ -234,7 +257,7 @@ export function deviceBrowser(
 ): DeviceBrowser | null {
   if (
     !(machine.capabilities
-      ? machine.capabilities.browser.supported
+      ? machine.capabilities.some((entry) => entry.id === "browser")
       : machine.allowedModules.includes("browser"))
   )
     return null;

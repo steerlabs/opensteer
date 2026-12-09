@@ -2,11 +2,11 @@ import {
   hasReportedDeviceFacts,
   isPhoneDisplayDefinitionId,
   runnerRunsItsDeployment,
-  sameStringSet,
   type DeviceFacts,
 } from "@opensteer/core";
 import {
   RunnerModuleNameSchema,
+  deviceKind,
   deviceAccess,
   AndroidPhoneNavigationSchema,
   runnerIntegrationsCompatibilityReason,
@@ -23,6 +23,7 @@ import {
   type RunnerModuleReadiness,
   type RunnerModules,
 } from "@opensteer/protocol";
+import { deviceCapabilities, type DeviceAppApproval } from "../devices/device-capabilities.js";
 import { browserRuntimeCompatibilityReason } from "../browser/browser-runtime-compatibility.js";
 
 /** The access section of a machine row, as a management viewer sees it. */
@@ -33,6 +34,8 @@ export interface MachineRunnerInput {
   readonly deviceProfile: "iphone" | null;
   readonly phoneUpdate?: "downloading" | "installing" | "awaiting-user" | "failed" | null;
   readonly updateRequired?: "agent-phone-outdated" | "runner-outdated" | null;
+  /** A restore asked its owner to sign in on it again before it is let back in. */
+  readonly signInRequired?: boolean;
   /** The enrollment's grant: what this computer may ever advertise. */
   readonly allowedModules: readonly RunnerModuleName[];
   /** When this disconnected Runner reported going to sleep, if still within the Home's sleep window. */
@@ -397,7 +400,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
         : runner.updateRequired
           ? `Update ${runner.updateRequired === "agent-phone-outdated" ? "Agent Phone" : "Opensteer"} on ${runner.name}.`
           : personalMain
-            ? "Runs this deployment."
+            ? "Your main computer."
             : null,
       device: runner.device ? { ...runner.device } : null,
       ...(hasReportedDeviceFacts(runner.facts) &&
@@ -417,20 +420,11 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
                 ? false
                 : null)),
       id: runner.id,
-      kind: personalMain
-        ? "home"
-        : sameStringSet(runner.allowedModules, ["browser", "integrations"]) &&
-            runner.device?.form === "phone"
-          ? runner.device.app === "opensteer"
-            ? "phone"
-            : runner.device.platform === "android"
-              ? "agent-phone"
-              : "unknown"
-          : runner.device?.app === "opensteer"
-            ? "computer"
-            : runner.device?.form === "server"
-              ? "server"
-              : "unknown",
+      kind: deviceKind({
+        main: personalMain,
+        allowedModules: runner.allowedModules,
+        device: runner.device,
+      }),
       lastSeenAt: isoOrNull(runner.lastSeenAt),
       modules: projectModules(runner),
       name: runner.name,
@@ -438,6 +432,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       pinnedThreads: stakes.pinnedThreads,
       revocable: !personalMain,
       ...(runner.ephemeral ? { lifecycle: "temporary" as const } : {}),
+      ...(runner.signInRequired && !runner.connected ? { signInRequired: true as const } : {}),
       runtimeVersion: runner.runtimeVersion,
       status:
         runner.phoneUpdate === "awaiting-user"
@@ -502,11 +497,15 @@ export interface MachineDeviceInput {
   /** The Mac driving this phone's screen had agents stopped by its person. */
   readonly screenStopped?: boolean;
   readonly phoneAccess: "read" | "read-write" | null;
+  /** The device's app approvals (Calendar, Photos, …), each allowing its app. */
+  readonly approvals?: readonly DeviceAppApproval[];
 }
 
 function projectDeviceMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
   const legacy = projectMachines({ ...input, devices: undefined });
   const result: MachineListSummary[] = [];
+  const main = input.devices?.find(({ device }) => device.kind === "home" && !device.removedAt);
+  const mainMacName = main?.device.platform === "macos" ? main.device.name : null;
   for (const {
     device,
     drivers,
@@ -517,6 +516,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     screenAsleep,
     screenStopped,
     phoneAccess,
+    approvals,
   } of input.devices ?? []) {
     if (device.removedAt) continue;
     const self = legacy.find((machine) => machine.id === selfRunnerId);
@@ -599,23 +599,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
                 ? available(false, "unsupported")
                 : physical;
     const access = deviceAccess(device.accessPolicy);
-    const capability = (
-      supported: boolean,
-      enabled: boolean,
-      ready: boolean,
-      configurable = true,
-    ): import("@opensteer/protocol").DeviceCapability => ({
-      supported,
-      enabled: supported && enabled,
-      configurable: supported && configurable,
-      ...(!supported
-        ? { state: "unsupported" as const, reason: { kind: "unsupported" as const } }
-        : !enabled
-          ? { state: "disabled" as const, reason: { kind: "access-off" as const } }
-          : selfStopped
-            ? available(false, "driver-stopped")
-            : available(ready, offlineReason)),
-    });
     const phoneDisplay: import("@opensteer/protocol").PhoneDisplayView | null = !phone
       ? null
       : {
@@ -699,40 +682,50 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       selfRunnerId,
       drivers: [...drivers],
       phoneDisplay,
-      capabilities: {
-        browser: capability(
-          !!self?.modules.browser,
-          access.browser,
-          self?.modules.browser?.readiness === "ready",
-          device.kind !== "home",
+      capabilities: deviceCapabilities({
+        main: device.kind === "home",
+        phoneDisplay: phoneDisplay ? { control: phoneDisplay.control, access: phoneAccess } : null,
+        policy: device.accessPolicy,
+        modules: Object.fromEntries(
+          (["agents", "browser", "integrations", "shell"] as const).flatMap((module) => {
+            const summary = self?.modules[module];
+            return summary ? [[module, { ready: summary.readiness === "ready" }]] : [];
+          }),
         ),
-        apps: phoneDisplay
-          ? { supported: true, configurable: true, enabled: access.apps, ...phoneDisplay.control }
-          : capability(
-              !!self?.modules.integrations,
-              access.apps,
-              self?.modules.integrations?.readiness === "ready",
-            ),
-        files: capability(
-          !!self?.modules.shell,
-          access.files,
-          self?.modules.shell?.readiness === "ready",
-          device.kind !== "home",
-        ),
-        // Runs tasks when its own Runner offers agents; always on, and fixed, on the Home.
-        agents: capability(
-          !!self?.modules.agents,
-          device.kind === "home" || access.agents,
-          self?.modules.agents?.readiness === "ready",
-          device.kind !== "home",
-        ),
-      },
+        unavailable: !self
+          ? null
+          : selfStopped
+            ? "driver-stopped"
+            : self.status !== "online"
+              ? offlineReason
+              : null,
+        apps: self?.apps ?? [],
+        approvals: approvals ?? [],
+        iphoneScreen:
+          device.kind !== "phone" || device.platform !== "ios"
+            ? null
+            : screen?.attached
+              ? {
+                  through: screen.runnerName,
+                  transport:
+                    orderedScreenDrivers?.find((driver) => driver.runnerId === screen.runnerId)
+                      ?.transport ?? null,
+                }
+              : { into: mainMacName },
+      }),
       ...(phone
         ? {
             apps: screen
-              ? screenStatus
-                ? [{ definitionId: selected, operations: screenStatus.operations }]
-                : null
+              ? (() => {
+                  const own = self?.apps?.filter((app) => app.definitionId !== selected) ?? [];
+                  const combined = [
+                    ...own,
+                    ...(screenStatus
+                      ? [{ definitionId: selected, operations: screenStatus.operations }]
+                      : []),
+                  ];
+                  return combined.length > 0 ? combined : null;
+                })()
               : (self?.apps ?? null),
             computerUse: {
               ...phoneComputerUse,

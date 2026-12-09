@@ -56,9 +56,9 @@ it("keeps a failed approval beside the selected profile and retries without an e
   const selected = () => container.querySelector<HTMLInputElement>('input[type="radio"]:checked');
   const submit = () => {
     const button = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Use profile",
+      (button) => button.textContent === "Allow",
     );
-    if (!button) throw new Error("Missing Use profile button");
+    if (!button) throw new Error("Missing Allow button");
     return button;
   };
   expect(selected()).not.toBeNull();

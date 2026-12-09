@@ -112,7 +112,7 @@ it("recovers a failed status read on Host reconnect without polling", async () =
   try {
     // Said in the app's words, never the failure's own text.
     await vi.waitFor(
-      () => expect(resource.getSnapshot().error).toBe("Couldn't load remote access."),
+      () => expect(resource.getSnapshot().error).toBe("Couldn't load your Opensteer account."),
       { timeout: 1000 },
     );
     expect(read).toHaveBeenCalledTimes(1);
@@ -134,7 +134,7 @@ it("recovers a failed status read on Host reconnect without polling", async () =
   }
 });
 
-it("keeps a refused pairing apart from status reads, in the Host's words or a plain sentence", async () => {
+it("keeps a refused request apart from status reads, in the Host's words or a plain sentence", async () => {
   const mock = new MockHostClient({ latencyMs: 0 });
   const status = unwrapRpcResult(await mock.rpc["personal.remoteAccess.get"]({}));
   const dispatch = vi
@@ -158,13 +158,13 @@ it("keeps a refused pairing apart from status reads, in the Host's words or a pl
     await vi.waitFor(() => expect(resource.getSnapshot().status).toEqual(status), {
       timeout: 1000,
     });
-    await resource.pair();
+    await resource.request({ action: "rotate" });
     expect(resource.getSnapshot()).toMatchObject({
       actionError: "Turn on a private network first.",
       error: null,
       status,
     });
-    await resource.pair();
+    await resource.request({ action: "rotate" });
     expect(resource.getSnapshot().actionError).toBe("Something went wrong. Try again.");
   } finally {
     stop();
@@ -269,7 +269,7 @@ it("never shows a validation report: not for a reply it can't read, nor for a re
   try {
     await vi.waitFor(() => expect(resource.getSnapshot().error).not.toBeNull(), { timeout: 1000 });
     expect(resource.getSnapshot().error).not.toContain("Request is invalid");
-    await resource.pair();
+    await resource.request({ action: "rotate" });
     expect(resource.getSnapshot().actionError).toBe("Something went wrong. Try again.");
   } finally {
     stop();

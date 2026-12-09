@@ -47,8 +47,6 @@ export const chatScreenHooks = {
     "Reads what a connected agent did and asked (connections.activity) for Recent activity, again when its live task changes; sends nothing.",
   useLiveTasks:
     "Reads the tasks' live state the Home pushes for every task (the snapshot's task directory), so a chat's Stop ends when its Run does; sends nothing.",
-  useChromeTabGrantCatalog:
-    "Reads which shared Chrome tabs a grant may name (browser.sources.get); sends nothing.",
   useAgentAppOptions: "Reads which Mac apps and phone screens a grant may name; sends nothing.",
   useAgentPluginOptions: "Reads which plugins a grant may name; sends nothing.",
   useAgentSignIns:

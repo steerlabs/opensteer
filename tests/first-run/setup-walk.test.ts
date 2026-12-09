@@ -31,14 +31,19 @@ describe("the first-run journey's walk through setup", () => {
   it("knows every step before Home, in a Mac's order", () => {
     expect(setupSteps({ mac: true, onThisComputer: true })).toEqual(["ai"]);
     expect(Object.keys(setupMoves)).toEqual(steps.map(({ title }) => title));
-    expect(source("first-run/setup-phone-step.tsx")).toContain(`title="${phoneStepTitle}"`);
   });
 
   it("reads the step's title by the class the setup frame gives it", () => {
     expect(source("first-run/setup-frame.tsx")).toContain('className="setup-frame__title"');
     expect(readFileSync(path.resolve(import.meta.dirname, "remote.ts"), "utf8")).toContain(
-      'document.querySelector(".setup-frame__title")',
+      'document.querySelector(".setup-frame__title, .phone-card__title")',
     );
+  });
+
+  it("ends on the New task page's phone card, by its own title and class", () => {
+    const card = source("home/phone-card.tsx");
+    expect(card).toContain(`const title = "${phoneStepTitle}";`);
+    expect(card).toContain('className="phone-card__title"');
   });
 
   for (const step of steps)

@@ -910,8 +910,7 @@ async function main(): Promise<void> {
     devices: { joinedDeploymentIds: async () => new Set(), subscribe: () => () => undefined },
     direct: { addRoute: unavailable, connect: unavailable },
     directory: {
-      removeFromAccount: unavailable,
-      syncAccountDeployments: async () => ({ changed: false, unavailable: [] }),
+      syncAccountDeployments: async () => ({ changed: false, owned: [], unavailable: [] }),
     },
     hostSession: {
       abandonAuthorization: (id) => hostSessions.abandonAuthorization(id),
@@ -1413,6 +1412,7 @@ function bridgeOptions(
       accountSignOutPreview: async () => [],
       setUpDevice: unavailable,
       bindDeviceSession: unavailable,
+      presenceSigner: unavailable,
       leaveDeployment: unavailable,
       retryDeviceConnection: unavailable,
       recheckEngines: unavailable,

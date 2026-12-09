@@ -26,6 +26,7 @@ export * from "./host-snapshot-selectors.js";
 export * from "./thread-scope.js";
 export * from "./host-snapshot-store.js";
 export * from "./lifecycle.js";
+export * from "./agent-ask.js";
 export * from "./macos-permissions.js";
 export * from "./model-catalog.js";
 export * from "./model-options.js";
@@ -159,3 +160,4 @@ export { createPersonalStreamCache, type PersonalStreamCache } from "./personal-
 export * from "./message-outbox.js";
 export * from "./message-outbox-storage.js";
 export * from "./message-delivery-view.js";
+export * from "./presence.js";

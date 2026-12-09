@@ -9,24 +9,35 @@ vi.mock("../ui/primitives.js", () => ({}));
 
 const { addDeviceGuideSections } = await import("./add-device-guide.js");
 
-function macRows(portalOrigin: string | null) {
+function macRows(portalOrigin: string | null, publicOrigin: string | null = null) {
   const share = vi.fn();
   const sections = addDeviceGuideSections({
-    onConnectSomethingElse: () => undefined,
-    mac: { homeName: "Mac mini", portalOrigin, onShareLink: share },
+    mac: { portalOrigin, publicOrigin, onShareLink: share },
   });
   const rows = sections.find((section) => section.key === "mac")!.rows;
   return { rows, share };
 }
+
+describe("Add a device on the phone", () => {
+  it("offers a Mac or a phone, as on the computer, with a phone's advanced kinds pointing at the Mac", () => {
+    const sections = addDeviceGuideSections({
+      mac: { portalOrigin: "https://opensteer.example", onShareLink: () => undefined },
+    });
+    expect(sections.map((section) => section.title)).toEqual(["Mac", "Phone", "Advanced"]);
+    expect(
+      sections.flatMap((section) => section.rows.map((row) => row.label)).join(" "),
+    ).not.toMatch(/Linux|Chrome|command|Something else/u);
+  });
+});
 
 describe("Add a device › A Mac on the phone", () => {
   it("sends the Mac app's link from the Opensteer account, then says what to do on the Mac", () => {
     const { rows, share } = macRows("https://opensteer.example");
     expect(rows.map((row) => row.label)).toEqual([
       "1. Install Opensteer on the Mac.",
-      "Send me the Mac link",
+      "Send me the Mac download",
       "2. Sign in with the same Opensteer account.",
-      "3. Open Mac mini there and choose Connect. You choose what your agent can use on the Mac.",
+      "3. Choose Add this Mac there. You decide whether agents can use it.",
     ]);
     const send = rows.find((row) => row.kind === "button")!;
     if (send.kind !== "button") throw new Error("Expected the link's button");
@@ -34,13 +45,21 @@ describe("Add a device › A Mac on the phone", () => {
     expect(share).toHaveBeenCalledExactlyOnceWith("https://opensteer.example/mac");
   });
 
-  it("points a Home with no Opensteer account to its pairing code, with no link", () => {
-    const { rows } = macRows(null);
+  it("tells a networked Home with no Account portal to open its address, with no pairing code", () => {
+    const { rows } = macRows(null, "https://home.example");
     expect(rows.some((row) => row.kind === "button")).toBe(false);
     expect(rows.map((row) => row.label)).toEqual([
-      "1. Install Opensteer on the Mac.",
-      "2. Connect it with a pairing code: in Opensteer on Mac mini, choose Add a device › Advanced › Use a pairing code.",
+      "Open https://home.example on that Mac and sign in.",
     ]);
-    expect(rows.map((row) => row.label).join(" ")).not.toContain("Opensteer account");
+    expect(rows.map((row) => row.label).join(" ")).not.toMatch(/pairing/iu);
+  });
+
+  it("explains that a non-networked Home without an Account portal requires an Opensteer account", () => {
+    const { rows } = macRows(null, null);
+    expect(rows.some((row) => row.kind === "button")).toBe(false);
+    expect(rows.map((row) => row.label)).toEqual([
+      "Adding another Mac requires an Opensteer account.",
+    ]);
+    expect(rows.map((row) => row.label).join(" ")).not.toMatch(/pairing/iu);
   });
 });

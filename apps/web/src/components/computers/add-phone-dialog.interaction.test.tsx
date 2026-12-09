@@ -299,7 +299,7 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(page.refresh).toHaveBeenCalledOnce();
     expect(page.container.textContent).toContain("The phone is ready");
     expect(page.container.querySelector("a[href]")?.getAttribute("href")).toBe(
-      `/settings/devices/${done.runnerId}`,
+      `/devices/${done.runnerId}`,
     );
   });
 
@@ -360,7 +360,7 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await act(async () => onStep({ phone: { ...phone, secureLock: true }, step: "inspect" }));
     expect(status(page.container)).toBe("Checking Pixel 8");
     await act(async () => onStep({ step: "install" }));
-    expect(status(page.container)).toBe("Installing Agent Phone");
+    expect(status(page.container)).toBe("Installing the Opensteer app");
     expect(buttonNames(page.container)).toEqual(["Close", "Stop setup"]);
     // The lock advice belongs to the finished phone, not to every step on the way.
     expect(page.container.textContent).not.toContain("PIN");
@@ -380,11 +380,11 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await act(async () => {
       removal = options.confirmUninstall();
     });
-    expect(status(page.container)).toContain("Your turnRemove the other Agent Phone app?");
+    expect(status(page.container)).toContain("Your turnRemove the other Opensteer app?");
     expect(document.activeElement?.textContent).toBe("Keep it");
     await click(page.container, "Keep it");
     await expect(removal).resolves.toBe(false);
-    expect(status(page.container)).toBe("Installing Agent Phone");
+    expect(status(page.container)).toBe("Installing the Opensteer app");
 
     await act(async () => options.onStep({ step: "pair" }));
     let unpair!: Promise<boolean>;
@@ -422,5 +422,20 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(setupAgentPhone).not.toHaveBeenCalled();
     expect(status(page.container)).toContain("The phone didn’t allow USB debugging");
     expect(buttonNames(page.container)).toContain("Choose the phone");
+  });
+
+  it("gives honest reachability advice without pointing to Account settings when remote-access-off", async () => {
+    vi.mocked(setupAgentPhone).mockResolvedValueOnce({
+      issue: { code: "remote-access-off", detail: null },
+      outcome: "issue",
+      runnerId: null,
+    });
+    const page = await mount();
+    expect(page.container.textContent).not.toContain("Account settings");
+    await click(page.container, "Choose the phone");
+    await vi.waitFor(() => expect(status(page.container)).toContain("Setup stopped"));
+    expect(status(page.container)).toContain("awake and online");
+    expect(page.container.textContent).not.toContain("Account settings");
+    expect(buttonNames(page.container)).toContain("Try again");
   });
 });

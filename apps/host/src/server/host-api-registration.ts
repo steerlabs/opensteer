@@ -27,6 +27,7 @@ import { z } from "zod";
 import type { AuthenticatedHostSession, HostAuthenticator } from "../identity/auth.js";
 import { errorStatus, normalizeHostError } from "./http-errors.js";
 import { afterResponse } from "./after-response.js";
+import type { WhileSealed } from "../main-computer/sealed-home.js";
 import { requestAbortSignal } from "./request-abort-signal.js";
 
 export const hostApiScopes = {
@@ -149,6 +150,69 @@ export const hostApiScopes = {
   "ui.theme.set": "mutation",
   "apps.hosted.logs": "session",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
+
+const readPost: WhileSealed = {
+  kind: "reads",
+  why: "a read sent as POST with the mutation scope: its handler writes nothing",
+};
+const rpcSigningIn: WhileSealed = {
+  kind: "reads",
+  why: "signing in: a session made while moving is not on the other computer, which asks to sign in again",
+};
+
+/**
+ * The RPC methods that do not do what their scope says while the Home is sealed for a move: a
+ * `mutation` or `exact-origin` method listed here is let through (every other is refused,
+ * retryably, before it runs); a `session` method listed here writes and is refused.
+ *
+ * Audited as reads (writing nothing the other computer would miss): every `session` and `public`
+ * method not listed here, and the `mutation` reads below (`apps.view` and `plugins.page.view` keep
+ * a page token in memory only; the others ask a device or the browser extension and write nothing).
+ */
+const hostApiChangesWhileSealed: Partial<Record<keyof typeof hostApi, WhileSealed>> = {
+  "commands.dispatch": {
+    kind: "own-rule",
+    why: "the command door: a change waits, one that only narrows ends the move first, the move's own commands pass",
+  },
+  "auth.native.complete": rpcSigningIn,
+  "auth.oidc.begin": rpcSigningIn,
+  "auth.password.recover": rpcSigningIn,
+  "auth.password.signIn": rpcSigningIn,
+  "auth.password.signUp": rpcSigningIn,
+  "auth.setup.claim": rpcSigningIn,
+  "auth.setup.exchange": rpcSigningIn,
+  "auth.signOut": { kind: "narrows", why: "ends the person's own session: removes only" },
+  "apps.api.revoke": { kind: "narrows", why: "removes an app's Opensteer App API access" },
+  // Once the engine is signed in, it discards the engine's model list and schedules it read again.
+  "harness.authentication.get": {
+    kind: "refused",
+    why: "discards an AI engine's model list once it is signed in",
+  },
+  "apps.view": readPost,
+  "browser.password-sign-in.get": readPost,
+  "browser.sources.inspect": readPost,
+  "computer.app.windows": readPost,
+  "harness.modelServers.discover": readPost,
+  "integration.computer.apps.installed": readPost,
+  "integration.computer.setup.review": readPost,
+};
+
+/**
+ * What an RPC method does while this Home is sealed for a move, from the registry: what
+ * `hostApiChangesWhileSealed` says; otherwise a method whose scope admits no change (`session`,
+ * `public`) reads and any other is refused. An unknown name says nothing (refused).
+ */
+export function hostApiWhileSealed(name: string): WhileSealed | undefined {
+  if (!Object.hasOwn(hostApi, name)) return undefined;
+  const method = name as keyof typeof hostApi;
+  const scope =
+    method in hostApiScopes ? hostApiScopes[method as keyof typeof hostApiScopes] : "session";
+  const listed = hostApiChangesWhileSealed[method];
+  if (listed) return listed;
+  if (scope === "session" || scope === "public")
+    return { kind: "reads", why: `its ${scope} scope admits no change` };
+  return undefined;
+}
 
 export function registerHostApi(
   app: FastifyInstance,

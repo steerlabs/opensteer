@@ -1,6 +1,6 @@
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { describe, expect, it } from "vitest";
-import { accountDoorPresentation, signedInDirectoryPresentation } from "./account-door.js";
+import { accountDoorPresentation } from "./account-door.js";
 
 function account(
   input: Partial<DesktopAccountAuthState["account"]> = {},
@@ -68,18 +68,4 @@ describe("accountDoorPresentation", () => {
       title: "Finish signing in in your browser",
     });
   });
-});
-
-describe("signed-in Account presentation", () => {
-  it.each(["idle", "loading"] as const)(
-    "does not claim the directory is empty while it is %s",
-    (status) => {
-      expect(signedInDirectoryPresentation({ detail: null, status, unavailableCount: 0 })).toEqual({
-        detail: "Checking your Opensteer account…",
-        refreshDisabled: true,
-        refreshLabel: "Refreshing…",
-        title: "Signed in to your Account",
-      });
-    },
-  );
 });

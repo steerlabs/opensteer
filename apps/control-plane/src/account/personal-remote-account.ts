@@ -12,6 +12,7 @@ import {
   personalHostAccountLinkCompletionContext,
   ControlPlaneAccountIdSchema,
   AccountHostSessionGrantClaimsSchema,
+  LeasedAccountHostSessionGrantClaimsSchema,
   AccountHostSessionGrantSchema,
   IssueAccountHostSessionGrantResponseSchema,
   IssuePersonalAccountHostSessionGrantRequestSchema,
@@ -54,6 +55,7 @@ import { createAccountDocumentSigner, type ControlPlaneAuth } from "../auth/auth
 import type { JWTPayload } from "jose";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { leaseRunOut } from "../main-computer/lease.js";
 import type {
   ControlPlaneDatabaseSchema,
   PersonalHostAccountLinkChallengeRow,
@@ -62,6 +64,7 @@ import { PersonalAccountLinkOperationCipher } from "./personal-account-link-oper
 import {
   personalHostAccountLinkProofSha256,
   personalReachability,
+  personalReachabilityFits,
   verifyPersonalHostAccessRoute,
   verifyPersonalHostAccountLinkProof,
 } from "./personal-host-proof.js";
@@ -109,6 +112,7 @@ export class PersonalRemoteAccountService {
   async issueLinkChallenge(
     ownerAccountIdInput: ControlPlaneAccountId,
     requestInput: IssuePersonalHostAccountLinkChallengeRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<IssuePersonalHostAccountLinkChallengeResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const request = IssuePersonalHostAccountLinkChallengeRequestSchema.parse(requestInput);
@@ -176,7 +180,17 @@ export class PersonalRemoteAccountService {
             isSameHost(storedAuthority, authorityEnvelope) &&
             sameDiscoveryDocument(storedAuthority.document, authorityEnvelope.document);
           // An operation ID is minted per attempt, so the only legitimate reuse
-          // is one client retrying the exact issue whose response it lost.
+          // is one client retrying the exact issue whose response it lost. When
+          // that issue expired unused, the client is told so and starts anew.
+          if (
+            sameRequest &&
+            (existing.state === "expired" ||
+              (existing.state === "pending" && existing.challengeExpiresAt <= now))
+          ) {
+            throw new ControlPlaneError("conflict", "Account-link issue has expired", {
+              reason: "personal-account-link-issue-expired",
+            });
+          }
           if (
             !sameRequest ||
             existing.state !== "pending" ||
@@ -209,7 +223,11 @@ export class PersonalRemoteAccountService {
         }
         // Counted after the supersede so the slot the stale attempt held is
         // already free for the attempt that replaces it.
-        await requireAccountDeploymentCapacity(transaction, ownerAccountId, { now });
+        await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+          ...options,
+          excludingDeploymentId: authority.deploymentId,
+          now,
+        });
         await transaction
           .insertInto("personalHostAccountLinkChallenges")
           .values({
@@ -251,6 +269,7 @@ export class PersonalRemoteAccountService {
   async completeLink(
     ownerAccountIdInput: ControlPlaneAccountId,
     requestInput: CompletePersonalHostAccountLinkRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<CompletePersonalHostAccountLinkResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const request = CompletePersonalHostAccountLinkRequestSchema.parse(requestInput);
@@ -329,6 +348,8 @@ export class PersonalRemoteAccountService {
         proof,
       });
       await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+        ...options,
+        excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challengeId,
         now,
       });
@@ -428,10 +449,11 @@ export class PersonalRemoteAccountService {
   async activateLink(
     authorization: string | undefined,
     requestInput: ActivatePersonalHostAccountLinkRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<ActivatePersonalHostAccountLinkResponse> {
     const request = ActivatePersonalHostAccountLinkRequestSchema.parse(requestInput);
     try {
-      return await this.#activateLink(authorization, request);
+      return await this.#activateLink(authorization, request, options);
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new ControlPlaneError("conflict", "Personal Host authority is already registered", {
@@ -445,6 +467,7 @@ export class PersonalRemoteAccountService {
   async #activateLink(
     authorization: string | undefined,
     request: ActivatePersonalHostAccountLinkRequest,
+    options?: { readonly allowLegacyMultiDeployment?: boolean },
   ): Promise<ActivatePersonalHostAccountLinkResponse> {
     return this.#database.transaction().execute(async (transaction) => {
       const credentialHash = requireHostCredentialHash(authorization);
@@ -517,6 +540,8 @@ export class PersonalRemoteAccountService {
       }
       const now = new Date();
       await requireAccountDeploymentCapacity(transaction, challenge.ownerAccountId, {
+        ...options,
+        excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challenge.challengeId,
         now,
       });
@@ -568,17 +593,6 @@ export class PersonalRemoteAccountService {
           observedAt: null,
           origin: null,
           state: "disabled",
-          updatedAt: now,
-        })
-        .executeTakeFirstOrThrow();
-      await transaction
-        .insertInto("deploymentDirectoryEntries")
-        .values({
-          accountId: challenge.ownerAccountId,
-          deploymentId: authority.deploymentId,
-          generation: 1,
-          observedAt: now,
-          present: true,
           updatedAt: now,
         })
         .executeTakeFirstOrThrow();
@@ -656,7 +670,7 @@ export class PersonalRemoteAccountService {
           .executeTakeFirst();
         if (
           !deployment ||
-          deployment.reachability !== personalReachability(deployment.authorityEnvelope) ||
+          !personalReachabilityFits(deployment.reachability, deployment.authorityEnvelope) ||
           deployment.lifecycle !== "active" ||
           deployment.tokenHash !== credentialHash
         ) {
@@ -705,6 +719,8 @@ export class PersonalRemoteAccountService {
     ownerAccountIdInput: ControlPlaneAccountId,
     deploymentIdInput: DeploymentId,
     requestInput: IssuePersonalAccountHostSessionGrantRequest,
+    /** When the person last signed in to the Account; the Home reads it as presence. */
+    signedInAt?: Date,
   ): Promise<IssueAccountHostSessionGrantResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
@@ -716,11 +732,6 @@ export class PersonalRemoteAccountService {
     const current = await this.#database
       .selectFrom("deployments")
       .innerJoin("deploymentConnect", "deploymentConnect.deploymentId", "deployments.id")
-      .innerJoin(
-        "deploymentDirectoryEntries",
-        "deploymentDirectoryEntries.deploymentId",
-        "deployments.id",
-      )
       .select([
         "deployments.id as id",
         "deployments.ownerAccountId as ownerAccountId",
@@ -729,24 +740,19 @@ export class PersonalRemoteAccountService {
         "deployments.activeHostInstanceId as hostInstanceId",
         "deployments.canonicalOrigin as canonicalOrigin",
         "deployments.hostKeyFingerprint as hostKeyFingerprint",
+        "deployments.leaseExpiresAt as leaseExpiresAt",
+        "deployments.mainComputerLeaseGeneration as mainComputerLeaseGeneration",
         "deploymentConnect.state as connectState",
         "deploymentConnect.origin as connectOrigin",
         "deploymentConnect.generation as connectGeneration",
         "deploymentConnect.accessRoute as accessRoute",
-        "deploymentDirectoryEntries.accountId as directoryAccountId",
-        "deploymentDirectoryEntries.present as directoryPresent",
       ])
       .where("deployments.id", "=", request.expectedAuthority.deploymentId)
       .where("deployments.id", "=", deploymentId)
       .where("deployments.ownerAccountId", "=", ownerAccountId)
-      .where("deploymentDirectoryEntries.accountId", "=", ownerAccountId)
       .executeTakeFirst();
     if (!current) throw new ControlPlaneError("not_found", "Personal Host was not found");
-    if (
-      current.reachability !== "routed" ||
-      current.lifecycle !== "active" ||
-      !current.directoryPresent
-    ) {
+    if (current.reachability !== "routed" || current.lifecycle !== "active") {
       throw new ControlPlaneError("forbidden", "Personal Host remote access is unavailable");
     }
     assertStoredAuthority(
@@ -767,9 +773,10 @@ export class PersonalRemoteAccountService {
     ) {
       throw new ControlPlaneError("conflict", "Opensteer Connect route is stale");
     }
-    const issuedAt = Math.floor(Date.now() / 1_000);
+    const now = new Date();
+    const issuedAt = Math.floor(now.getTime() / 1_000);
     const expiresAt = issuedAt + accountHostSessionGrantLifetimeSeconds;
-    const claims = AccountHostSessionGrantClaimsSchema.parse({
+    const baseClaims = {
       account: { issuer: this.#issuer, subject: ownerAccountId },
       aud: request.expectedAuthority.canonicalOrigin,
       authority: request.expectedAuthority,
@@ -784,9 +791,21 @@ export class PersonalRemoteAccountService {
       route: expectedRoute.document,
       routeGeneration: expectedRoute.document.route.generation,
       sub: ownerAccountId,
-      targetKind: "personal-connect",
-      tokenUse: "opensteer-account-host-session",
-    });
+      targetKind: "personal-connect" as const,
+      tokenUse: "opensteer-account-host-session" as const,
+    };
+    // Only Hosts that currently hold an active main-computer lease (`/v1/host/lease`) understand
+    // `signedInAt`; a 0.1.808 Host (including a Mac that ran the new app once and went back) has
+    // no live lease and verifies grants with the strict base schema.
+    const claims =
+      current.mainComputerLeaseGeneration !== null && !leaseRunOut(current.leaseExpiresAt, now)
+        ? LeasedAccountHostSessionGrantClaimsSchema.parse({
+            ...baseClaims,
+            ...(signedInAt && Number.isFinite(signedInAt.getTime())
+              ? { signedInAt: Math.min(issuedAt, Math.floor(signedInAt.getTime() / 1_000)) }
+              : {}),
+          })
+        : AccountHostSessionGrantClaimsSchema.parse(baseClaims);
     const { token } = await this.#auth.api.signJWT({ body: { payload: claims } });
     return IssueAccountHostSessionGrantResponseSchema.parse({
       expiresAt: new Date(expiresAt * 1_000).toISOString(),

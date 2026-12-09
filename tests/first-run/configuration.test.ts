@@ -80,7 +80,10 @@ function hostEnvironment(
           manifestPath: path.join(root, "web", "manifest.json"),
         },
       },
-      entrypoints: { host: path.join(root, "host") },
+      entrypoints: {
+        host: path.join(root, "host"),
+        postgres: path.join(root, "postgres", "bin", "postgres"),
+      },
     } as never,
     {
       deploymentId: createId("deployment"),

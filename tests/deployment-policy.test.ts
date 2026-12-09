@@ -67,21 +67,9 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "A reference's render scope says whether its words have a Home to open them in, not Deployment policy.",
   },
-  "apps/host/src/runtime/machines.ts": {
-    counts: { "runner.device?.form": 1 },
-    reason: "The runner hardware form labels a headless device, not a Deployment.",
-  },
   "apps/mobile/src/screens/devices-model.ts": {
-    counts: { "machine.kind": 2 },
-    reason: "Device presentation kind selects a hardware label and icon, not Deployment policy.",
-  },
-  "apps/web/src/components/devices/add-device-dialog.tsx": {
-    counts: { choice: 1 },
-    reason: "The add-device choice selects headless enrollment, not a Deployment kind.",
-  },
-  "apps/web/src/components/devices/devices-page.tsx": {
     counts: { "machine.kind": 1 },
-    reason: "Device presentation kind labels headless hardware, not a Deployment.",
+    reason: "Device presentation kind selects a hardware icon, not Deployment policy.",
   },
   "packages/database/src/migrations.ts": {
     counts: { kind: 1 },
@@ -124,12 +112,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { mockHome: 1 },
     reason:
       "The web entry chooses its app from signed discovery and cached kind. The mock Home comparison only selects a local visual fixture.",
-  },
-  "apps/mobile/src/screens/add-deployment.tsx": {
-    counts: {
-      "props.kind": 1,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },
   "apps/mobile/src/thread/integration-connect-sheet.tsx": {
     counts: {
@@ -225,7 +207,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     },
     reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },
-  "packages/database/src/device-inventory-store.ts": {
+  "packages/protocol/src/devices.ts": {
     counts: { "device?.form": 1 },
     reason: "Classifying a Runner’s physical server form is not a Deployment-kind decision.",
   },

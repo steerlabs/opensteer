@@ -1,5 +1,4 @@
 import type { QuietTaskDays } from "@opensteer/core";
-import { useNavigation } from "@react-navigation/native";
 import Constants from "expo-constants";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Linking } from "react-native";
@@ -19,7 +18,6 @@ import { useDeploymentUpdate } from "./use-deployment-update.js";
 import { useSettingsHost } from "./use-settings-host.js";
 export function GeneralSettingsController(): ReactNode {
   const page = "general";
-  const navigation = useNavigation();
   const notifications = useMobileNotifications();
   const registrationState = usePushRegistration();
   const { rows, selection, storageFailure, savedViewFailure } = useMobileState();
@@ -107,7 +105,6 @@ export function GeneralSettingsController(): ReactNode {
           desktopUpdate={desktopUpdate}
           notificationError={notificationError}
           notifications={notificationModel}
-          onDeploymentAction={() => navigation.navigate("Deployments")}
           onNotificationAction={onNotificationAction}
           onPreferenceChange={onPreferenceChange}
           quietTasks={quietTasks}

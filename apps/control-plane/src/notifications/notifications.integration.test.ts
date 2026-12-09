@@ -1,4 +1,4 @@
-import { notificationCollapseId } from "./notification-message.js";
+import { notificationCollapseId, notificationMessage } from "./notification-message.js";
 import {
   ControlPlaneAccountIdSchema,
   HostNotificationPublicationSchema,
@@ -219,7 +219,6 @@ integration("control-plane notification boundary", () => {
         notification_publications,
         notification_deliveries,
         notification_devices,
-        deployment_directory_entries,
         deployment_credentials,
         deployments,
         users
@@ -252,17 +251,6 @@ integration("control-plane notification boundary", () => {
       hostInstanceId: otherHostInstanceId,
       id: otherDeploymentId,
     });
-    await database
-      .insertInto("deploymentDirectoryEntries")
-      .values({
-        accountId: memberId,
-        deploymentId,
-        generation: 1,
-        observedAt: createdAt,
-        present: true,
-        updatedAt: createdAt,
-      })
-      .execute();
   });
 
   afterAll(async () => {
@@ -352,7 +340,8 @@ integration("control-plane notification boundary", () => {
       recipientAccountIds: [ownerId, memberId],
       previews: [{ accountId: ownerId, installationId, preview }],
     });
-    await expect(notifications.ingest(authority, published)).resolves.toEqual({ deliveries: 3 });
+    // Only the owner is reached: another Account's phone gets nothing, whatever the Host names.
+    await expect(notifications.ingest(authority, published)).resolves.toEqual({ deliveries: 2 });
     await notifications.ingest(authority, {
       ...published,
       previews: [{ accountId: memberId, installationId, preview }],
@@ -370,7 +359,7 @@ integration("control-plane notification boundary", () => {
       { accountId: ownerId, installationId, preview },
     ]);
     const sent = await sendDue();
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(2);
     expect(sent.filter((input) => input.message.data.preview !== undefined)).toHaveLength(1);
     expect(
       sent.find((input) => input.message.data.preview !== undefined)?.message.data,
@@ -483,9 +472,9 @@ integration("control-plane notification boundary", () => {
     ).toBeNull();
   });
 
-  it("turns one publication into a delivery for every reachable Account's phone", async () => {
-    const owner = await registerPhone({ accountId: ownerId });
-    const member = await registerPhone({ accountId: memberId });
+  it("turns one publication into a delivery for the owner's phone, and no one else's", async () => {
+    await registerPhone({ accountId: ownerId });
+    await registerPhone({ accountId: memberId });
     await registerPhone({ accountId: outsiderId });
     const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
 
@@ -494,15 +483,13 @@ integration("control-plane notification boundary", () => {
       publication({ recipientAccountIds: [ownerId, memberId, outsiderId] }),
     );
 
-    expect(accepted).toEqual({ deliveries: 2 });
+    expect(accepted).toEqual({ deliveries: 1 });
     const delivered = await database
       .selectFrom("notificationDeliveries")
       .innerJoin("notificationDevices", "notificationDevices.id", "notificationDeliveries.deviceId")
       .select(["notificationDevices.accountId as accountId"])
-      .orderBy("notificationDevices.accountId")
       .execute();
-    expect(new Set(delivered.map((row) => row.accountId))).toEqual(new Set([ownerId, memberId]));
-    expect([owner.installationId, member.installationId]).toHaveLength(2);
+    expect(delivered.map((row) => row.accountId)).toEqual([ownerId]);
   });
 
   it("delivers a reply published with a day-long window, worded and anchored for the phone", async () => {
@@ -622,6 +609,50 @@ integration("control-plane notification boundary", () => {
     await expect(
       reached(publication({ kind: "run-completed", requestId: null, runId: createId("run") })),
     ).resolves.toBe("install-outcomes01");
+  });
+
+  it("delivers device-connected push alerts to other phones and excludes the newly connected installation", async () => {
+    await registerPhone({
+      accountId: ownerId,
+      approvalsEnabled: true,
+      installationId: "install-existing-01",
+      runOutcomesEnabled: false,
+    });
+    await registerPhone({
+      accountId: ownerId,
+      approvalsEnabled: true,
+      installationId: "install-newphone-02",
+      runOutcomesEnabled: true,
+    });
+    const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
+    const published = HostNotificationPublicationSchema.parse({
+      deploymentId,
+      eventId: createId("event"),
+      excludeInstallationIds: ["install-newphone-02"],
+      expiresAt: new Date(now.getTime() + 120_000).toISOString(),
+      hostInstanceId,
+      kind: "device-connected",
+      notificationId: createId("notification"),
+      occurredAt: now.toISOString(),
+      recipientAccountIds: [ownerId],
+      requestId: null,
+      runId: null,
+      schemaVersion: 1,
+      sequence: "0",
+      threadId: null,
+    });
+    await expect(notifications.ingest(authority, published)).resolves.toEqual({ deliveries: 1 });
+    const claimed = await notifications.claimDueDeliveries({ now });
+    expect(claimed).toHaveLength(1);
+    expect(claimed[0]?.installationId).toBe("install-existing-01");
+    const message = notificationMessage({
+      deploymentId: claimed[0]!.deploymentId,
+      kind: claimed[0]!.kind,
+      requestId: claimed[0]!.requestId,
+      threadId: claimed[0]!.threadId,
+    });
+    expect(message.data.deepLink).toBe(`com.opensteer.mobile:/deployments/${deploymentId}/devices`);
+    expect(message.body).toBe("A new device connected");
   });
 
   it("drops a publication whose freshness window has already closed", async () => {
@@ -954,23 +985,18 @@ integration("control-plane notification boundary", () => {
     await expect(notifications.listDevices(ownerId)).resolves.toHaveLength(16);
   });
 
-  it("reaches every device of every recipient rather than one page of them", async () => {
-    // Two Accounts the Deployment reaches, with more devices between them than
-    // any single page: the fan-out is bounded by registration, not by a limit
-    // that would drop phones without saying so.
-    for (const recipient of [ownerId, memberId]) {
-      for (let index = 0; index < 16; index += 1) {
-        await registerPhone({
-          accountId: recipient,
-          installationId: `install-fan-${recipient.slice(5, 13)}-${index}`,
-        });
-      }
+  it("reaches every device the owner registered", async () => {
+    for (let index = 0; index < 16; index += 1) {
+      await registerPhone({
+        accountId: ownerId,
+        installationId: `install-fan-${String(index).padStart(6, "0")}`,
+      });
     }
     const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
 
     await expect(
       notifications.ingest(authority, publication({ recipientAccountIds: [ownerId, memberId] })),
-    ).resolves.toEqual({ deliveries: 32 });
+    ).resolves.toEqual({ deliveries: 16 });
   });
 
   it("drops settled deliveries and their receipts once they are a month old", async () => {
@@ -1017,6 +1043,58 @@ integration("control-plane notification boundary", () => {
         publication(),
       ),
     ).resolves.toEqual({ deliveries: 0 });
+  });
+
+  it("never claims a pending delivery whose device does not belong to the deployment owner", async () => {
+    await registerPhone({ accountId: ownerId });
+    await registerPhone({ accountId: memberId });
+    const devices = await database
+      .selectFrom("notificationDevices")
+      .select(["id", "accountId"])
+      .execute();
+    const ownerDevice = devices.find((device) => device.accountId === ownerId)!;
+    const memberDevice = devices.find((device) => device.accountId === memberId)!;
+    const ownerNotification = createId("notification");
+    const memberNotification = createId("notification");
+    const expiresAt = new Date(now.getTime() + 120_000);
+    await database
+      .insertInto("notificationDeliveries")
+      .values([
+        {
+          attempts: 0,
+          createdAt: now,
+          deploymentId,
+          deviceId: ownerDevice.id,
+          expiresAt,
+          kind: "request-opened",
+          messageId: null,
+          nextAttemptAt: now,
+          notificationId: ownerNotification,
+          preview: null,
+          requestId: createId("request"),
+          status: "pending",
+          threadId: createId("thread"),
+        },
+        {
+          attempts: 0,
+          createdAt: now,
+          deploymentId,
+          deviceId: memberDevice.id,
+          expiresAt,
+          kind: "request-opened",
+          messageId: null,
+          nextAttemptAt: now,
+          notificationId: memberNotification,
+          preview: null,
+          requestId: createId("request"),
+          status: "pending",
+          threadId: createId("thread"),
+        },
+      ])
+      .execute();
+
+    const claimed = await notifications.claimDueDeliveries({ limit: 10, now });
+    expect(claimed.map((delivery) => delivery.notificationId)).toEqual([ownerNotification]);
   });
 });
 

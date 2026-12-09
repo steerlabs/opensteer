@@ -1,0 +1,8 @@
+# Only for `managed-adopt.sh adopt`: the Host image's adoption tool runs with no network at all.
+# It reaches PostgreSQL through the socket volume the Host already mounts, and reads the sealed
+# archive on its standard input; nothing else is needed. (`docker compose run` has no --network.)
+services:
+  host:
+    network_mode: none
+    ports: !reset []
+    sysctls: !reset {}

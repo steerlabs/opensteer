@@ -1296,6 +1296,30 @@
       }
     },
     {
+      "type": "machine.notice.dismiss",
+      "family": "devices",
+      "governs": "dismisses a connected-device notice ← `machineId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person-only notice dismissal (`server.ts`)",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2791: one store write dismissing the notice",
+        "ongoing": false
+      }
+    },
+    {
       "type": "iphone.screen.attach",
       "family": "devices",
       "governs": "an iPhone screen driver ← `machineId`",
@@ -1839,30 +1863,6 @@
       }
     },
     {
-      "type": "personal.remoteAccess.pairing.create",
-      "family": "home",
-      "governs": "a pairing code for another client",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-other + secret",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "—",
-      "note": "code never returned to an agent",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2426: Remote access pairing",
-        "ongoing": false
-      }
-    },
-    {
       "type": "personal.accountLink.approve",
       "family": "home",
       "governs": "the Home's link to the Opensteer account",
@@ -1955,6 +1955,80 @@
       "effect": {
         "where": "outside",
         "why": "server.ts:2435: the Opensteer account service",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "backup.run",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer's backups (backups.ts), to the Opensteer account",
+        "ongoing": true,
+        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
+      }
+    },
+    {
+      "type": "mainComputer.change.start",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer change (main-computer-change.ts), at the Opensteer account",
+        "ongoing": true,
+        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
+      }
+    },
+    {
+      "type": "mainComputer.change.cancel",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer change (main-computer-change.ts), at the Opensteer account",
         "ongoing": false
       }
     },
@@ -3115,7 +3189,7 @@
     {
       "type": "browser.source.pair",
       "family": "browser",
-      "governs": "pairing the tab-sharing extension",
+      "governs": "pairing the Chrome sign-in extension",
       "faces": [
         {
           "when": null,
@@ -3936,6 +4010,7 @@
     "machine.access.update policy.browser": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.apps": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.agents": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
+    "machine.access.update policy.use": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed` from what is usable, use included, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
     "machine.access.update policy.keepAwakeWhilePluggedIn": "same class (preference/power setting on the device, never widens agent switches); omitted: keeps the stored value (machine-store.ts:371-376)",
     "machine.access.update policy.reach": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
     "machine.access.update policy.commands": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
@@ -4064,6 +4139,8 @@
     "runner.enrollment.createLocal access.apps": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createLocal access.files": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createLocal access.agents": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: tasks run there",
+    "runner.enrollment.createLocal access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
+    "runner.enrollment.createLocal access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "runner.enrollment.createLocal preparedIdentity": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: the device makes its own identity",
     "runner.enrollment.createLocal ephemeral": "same class (widen-other + secret): a temporary computer, removed once its Runner has been gone past a grace; omitted: it stays until removed",
     "runner.enrollment.createPhone profile": "same class; omitted: an Android phone",
@@ -4072,6 +4149,8 @@
     "runner.enrollment.createPhone access.apps": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createPhone access.files": "same class (widen-other + secret): a new device asks whatever it may reach",
     "runner.enrollment.createPhone access.agents": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: tasks run there",
+    "runner.enrollment.createPhone access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
+    "runner.enrollment.createPhone access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "runner.enrollment.createPhone preparedIdentity": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: the device makes its own identity",
     "plugin.authorization.prepare input.scope": "same class",
     "plugin.authorization.begin input.consent.credential": "same class (secret): the person's sign-in on their device",
@@ -4148,6 +4227,7 @@
     "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)",
     "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: uses app version's persistentData declaration or keeps existing persistent volume setting",
     "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env",
-    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel"
+    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
+    "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)"
   }
 }

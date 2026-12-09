@@ -136,6 +136,6 @@ function addTargetSteps(presentation: IntegrationDefinitionSummaryView["computer
   if (computerAppRunsOnPhone(presentation)) return addPhoneSteps("an Android phone");
   const target = computerAppPlatformTargetLabel(platforms);
   return platforms.includes("ios")
-    ? `Open Opensteer on ${target}, open this deployment, then add it in Settings → Devices.`
-    : `Open Opensteer on ${target} in the desktop app. Open this deployment, then Settings → Devices → Add a device and follow the steps.`;
+    ? `Open Opensteer on ${target}, then add it in Devices.`
+    : `Open Opensteer on ${target}, then choose Devices › Add a device and follow the steps.`;
 }

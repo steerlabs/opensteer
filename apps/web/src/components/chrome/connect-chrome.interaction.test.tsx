@@ -10,83 +10,138 @@ import {
   type ChromeConnectEnvironment,
 } from "./chrome-environment.js";
 
-/*
- * Connecting Chrome works only inside Chrome. In the Mac app, "Open in Chrome" opens Chrome
- * itself whatever the default browser is, and where Chrome isn't installed it says so instead
- * of opening the page somewhere it can't work.
- */
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
 });
 
-const client = {
-  dispatch: async () => ({
-    pairing: {
-      destinations: [{ origin: "http://127.0.0.1:4000", remote: false }],
-      expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
-      invitation: "osc1.abc",
-    },
-    type: "browser.source.pair",
-  }),
-  rpc: {
-    "browser.sources.get": async () => ({ data: { sources: [] }, ok: true }),
-  },
-} as unknown as ConnectChromeClient;
-
-function desktop(openInChrome: ChromeConnectEnvironment["openInChrome"]): ChromeConnectEnvironment {
+function desktop(): ChromeConnectEnvironment {
   return {
     copy: async () => true,
     hostHere: true,
     openExtensionConnect: () => true,
-    openInChrome,
+    openInChrome: async () => "opened",
     place: "desktop",
     probeExtension: async () => false,
   };
 }
 
-async function draw(environment: ChromeConnectEnvironment) {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  roots.push(root);
-  await act(async () => root.render(<ConnectChrome client={client} environment={environment} />));
-  return container;
-}
+describe("ConnectChrome auto-connect guidance", () => {
+  it("guides installing the extension without dispatching browser.source.pair or showing a link", async () => {
+    const dispatch = vi.fn();
+    const client = {
+      dispatch,
+      rpc: {
+        "browser.sources.get": async () => ({
+          data: {
+            extensionDirectory:
+              "/Users/test/Library/Application Support/Opensteer/Browser Extension",
+            sites: [],
+            sources: [],
+          },
+          ok: true,
+        }),
+      },
+    } as unknown as ConnectChromeClient;
 
-function button(container: Element, name: string): HTMLButtonElement {
-  const found = [...container.querySelectorAll("button")].find(
-    (candidate) => candidate.textContent === name,
-  );
-  if (!found) throw new Error(`No "${name}" in: ${container.textContent}`);
-  return found;
-}
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ConnectChrome client={client} environment={desktop()} />));
 
-describe("Connect your Chrome in the Mac app", () => {
-  it("opens the page in Chrome itself, and never sends a person to the default browser", async () => {
-    const openInChrome = vi.fn(async (_url: string) => "opened" as const);
-    const container = await draw(desktop(openInChrome));
-    expect(container.textContent).not.toContain("default browser");
-    await act(async () => button(container, "Open in Chrome").click());
-    await vi.waitFor(() => expect(openInChrome).toHaveBeenCalledTimes(1));
-    expect(openInChrome.mock.calls[0]![0]).toMatch(/^http:\/\/127\.0\.0\.1:4000\/connect\/chrome/u);
-    await vi.waitFor(() => expect(container.textContent).toContain("Finish in Chrome."));
-    expect(container.textContent).not.toContain("default browser");
-  });
-
-  it("says plainly that Chrome is needed when it isn't installed", async () => {
-    const container = await draw(desktop(async () => "no-chrome"));
-    await act(async () => button(container, "Open in Chrome").click());
     await vi.waitFor(() =>
-      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-        "Connecting needs Google Chrome on this Mac. Install Chrome, then try again.",
+      expect(container.textContent).toContain(
+        "Install the Opensteer Chrome extension on this Mac. It connects by itself while Opensteer is open and you’re signed in.",
       ),
     );
-    // Back where it started, ready to try again once Chrome is there.
-    expect(button(container, "Open in Chrome").disabled).toBe(false);
+    expect(container.textContent).toContain("Browser Extension");
+    expect(container.textContent).not.toContain("Copy a link");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("finishes automatically once Chrome connects on its own", async () => {
+    vi.useFakeTimers();
+    let connected = false;
+    const onConnected = vi.fn();
+    const client = {
+      dispatch: vi.fn(),
+      rpc: {
+        "browser.sources.get": async () => ({
+          data: {
+            extensionDirectory: null,
+            sites: [],
+            sources: connected
+              ? [
+                  {
+                    connected: true,
+                    createdAt: "2026-09-18T12:00:00.000Z",
+                    id: "bsr_11111111-1111-4111-8111-111111111111",
+                    lastSeenAt: "2026-09-18T12:00:00.000Z",
+                    name: "Chrome on Test Mac",
+                  },
+                ]
+              : [],
+          },
+          ok: true,
+        }),
+      },
+    } as unknown as ConnectChromeClient;
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <ConnectChrome client={client} environment={desktop()} onConnected={onConnected} />,
+      ),
+    );
+    connected = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_100);
+    });
+    expect(container.textContent).toContain("Connected Chrome on Test Mac.");
+    expect(onConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers the legacy Connect Chrome handoff button when given an invitation for released extensions", async () => {
+    const openExtensionConnect = vi.fn(() => true);
+    const chromiumEnvironment: ChromeConnectEnvironment = {
+      copy: async () => true,
+      hostHere: true,
+      openExtensionConnect,
+      openInChrome: async () => "opened",
+      place: "chromium",
+      probeExtension: async () => true,
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <ConnectChrome
+          client={null}
+          environment={chromiumEnvironment}
+          invitation="opensteer-browser-source:legacy"
+        />,
+      ),
+    );
+
+    const button = await vi.waitFor(() => {
+      const candidate = container.querySelector<HTMLButtonElement>("button");
+      expect(candidate?.textContent).toBe("Connect Chrome");
+      return candidate!;
+    });
+    await act(async () => {
+      button.click();
+    });
+    expect(openExtensionConnect).toHaveBeenCalledExactlyOnceWith("opensteer-browser-source:legacy");
   });
 });
 

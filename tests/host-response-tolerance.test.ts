@@ -16,7 +16,6 @@ import {
   IssueAccountHostSessionGrantResponseSchema,
   IssuePersonalHostAccountLinkChallengeResponseSchema,
   ListAccountDeploymentsResponseSchema,
-  RemoveAccountDeploymentResponseSchema,
   UpdateAccountDeploymentNameResponseSchema,
 } from "../packages/control-plane-protocol/src/index.js";
 import { HostDiscoveryEnvelopeSchema } from "../packages/deployment-authority/src/authority.js";
@@ -92,7 +91,6 @@ const responseRoots: SchemaLocation[] = [
     ListAccountDeploymentsResponseSchema,
     ListNotificationDevicesResponseSchema,
     RegisterNotificationDeviceResponseSchema,
-    RemoveAccountDeploymentResponseSchema,
     RevokeConnectResponseSchema,
     SessionExchangeResponseSchema,
     UnregisterNotificationDeviceResponseSchema,

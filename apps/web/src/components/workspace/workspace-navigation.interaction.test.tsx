@@ -56,7 +56,7 @@ function delegating(source: { getSnapshot(): TranscriptFixtureSnapshot }): strin
 
 describe("Settings returns to the workspace exactly as it was", () => {
   async function openSettingsFromWorkspace() {
-    await click(element(".sidebar__place"));
+    await click(element(".sidebar__me"));
     const settings = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
       (button) => button.textContent?.trim() === "Settings",
     );
@@ -92,7 +92,7 @@ describe("Settings returns to the workspace exactly as it was", () => {
     expect(element(".place").getAttribute("data-place-key")).toBe(place.key);
   });
 
-  it("returns past a replaced legacy computers alias without looping", async () => {
+  it("sends the legacy computers alias to Devices, a page beside the sidebar", async () => {
     let threadId = "";
     await mount((source) => {
       const snapshot = source.getSnapshot();
@@ -101,22 +101,16 @@ describe("Settings returns to the workspace exactly as it was", () => {
     });
     await act(async () => goTo!("/computers"));
     await until("The legacy alias was never replaced", () =>
-      expect(history.at(-1)!.path).toBe("/settings/devices"),
+      expect(history.at(-1)!.path).toBe("/devices"),
     );
     expect(history.slice(-2)).toEqual([
       { path: "/computers", search: "", type: "PUSH" },
-      { path: "/settings/devices", search: "", type: "REPLACE" },
+      { path: "/devices", search: "", type: "REPLACE" },
     ]);
-    expect(element(".settings-layout")).toBeTruthy();
-
-    const beforeBack = history.length;
-    await click(element(".settings-navigation__back"));
-    await until("Back never returned to the conversation", () => {
-      expect(history.slice(beforeBack)).toEqual([
-        { path: `/tasks/${threadId}`, search: "", type: "PUSH" },
-      ]);
-      expect(element(".thread")).toBeTruthy();
-    });
+    expect(element(".settings-layout--page")).toBeTruthy();
+    // Not Settings: no navigation of its own, and the sidebar stays beside it.
+    expect(document.querySelector(".settings-navigation")).toBeNull();
+    expect(element(".sidebar__me")).toBeTruthy();
   });
 
   it("returns to a conversation-only address without reopening the remembered browser", async () => {

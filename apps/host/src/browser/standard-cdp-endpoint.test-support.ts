@@ -11,7 +11,7 @@ import { registerStandardCdpRoute } from "./standard-cdp-route.js";
 /** The Home's Standard CDP endpoint as the Host registers it, and a raw client for it. */
 export async function standardCdpEndpoint(
   service: () => BrowserService,
-  workingIn?: Parameters<typeof registerStandardCdpRoute>[3],
+  workingIn?: Parameters<typeof registerStandardCdpRoute>[2],
 ) {
   const app = Fastify();
   installPersonalVersionGate(app);
@@ -25,7 +25,6 @@ export async function standardCdpEndpoint(
       },
       attachStandardCdpForAgent: (...args) => service().attachStandardCdpForAgent(...args),
     },
-    undefined,
     workingIn,
   );
   const address = await app.listen({ port: 0, host: "127.0.0.1" });

@@ -38,6 +38,7 @@ import {
 import { bridgeConnectionsMigrationName } from "../packages/database/src/bridge-connections-migration.js";
 import { chatRoutesEndMigrationName } from "../packages/database/src/chat-routes-end-migration.js";
 import { appUnifiedHostedPublishingMigrationName } from "../packages/database/src/app-unified-hosted-migration.js";
+import { removeChromeTabsMigrationName } from "../packages/database/src/remove-chrome-tabs-migration.js";
 import { taskWorkMigrationName } from "../packages/database/src/task-work-migration.js";
 import { OpensteerStore } from "../packages/database/src/store.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
@@ -316,6 +317,22 @@ test("carries a person's work from a database the released Home last migrated th
       "0150_agent_home_instructions",
       taskWorkMigrationName,
       assignmentCancellationMigrationName,
+      removeChromeTabsMigrationName,
+      "0154_deployment_transfer",
+      "0155_device_use_switch",
+      "0156_remove_personal_pairing_codes_contract",
+      "0157_drop_account_directory_contract",
+      "0159_main_computer",
+      "0160_auth_session_signed_in_at",
+      "0161_device_connected_notices",
+      "0162_iphone_device_kind",
+      "0165_restore_signs_in_again",
+      "0167_main_computer_auto_move_declined",
+      "0169_predecessor_public_origin",
+      "0171_main_computer_lease_fence",
+      "0180_main_computer_pending_backups",
+      "0182_deployment_token_derivation_salt",
+      "0183_main_computer_lease_taken",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

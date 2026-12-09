@@ -173,6 +173,43 @@ integration("Opensteer Account host", () => {
       expect(refused.statusCode).toBe(404);
     });
 
+    it("applies a valid login_hint to order buttons and ignores unknown hints", async () => {
+      const enabled = await appleServer();
+      try {
+        const googleFirst = await enabled.inject({
+          method: "GET",
+          url: "/sign-in?login_hint=google",
+        });
+        expect(googleFirst.statusCode).toBe(200);
+        expect(googleFirst.body).toContain("Continue with Google, like on your Mac");
+        expect(googleFirst.body.indexOf('action="/sign-in/google"')).toBeLessThan(
+          googleFirst.body.indexOf('action="/sign-in/apple"'),
+        );
+
+        const appleFirst = await enabled.inject({
+          method: "GET",
+          url: "/sign-in?login_hint=apple",
+        });
+        expect(appleFirst.statusCode).toBe(200);
+        expect(appleFirst.body).toContain("Continue with Apple, like on your Mac");
+        expect(appleFirst.body.indexOf('action="/sign-in/apple"')).toBeLessThan(
+          appleFirst.body.indexOf('action="/sign-in/google"'),
+        );
+
+        const invalid = await enabled.inject({
+          method: "GET",
+          url: "/sign-in?login_hint=unknown",
+        });
+        expect(invalid.statusCode).toBe(200);
+        expect(invalid.body).not.toContain("like on your Mac");
+        expect(invalid.body.indexOf('action="/sign-in/apple"')).toBeLessThan(
+          invalid.body.indexOf('action="/sign-in/google"'),
+        );
+      } finally {
+        await enabled.close();
+      }
+    });
+
     it("accepts Apple's cross-site post even when the edge set a cookie on this host", async () => {
       const enabled = await appleServer();
       try {

@@ -4,6 +4,7 @@ import {
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
   cloudWords,
+  CloudComputerReasonCodeSchema,
   type CloudComputerCopyId,
   type CloudComputerDeletion,
   type CloudComputerListResponse,
@@ -50,7 +51,8 @@ export type CloudComputerLanding =
       readonly kind: "computer";
       readonly plan: Plan;
       readonly computer: Computer;
-      readonly openHref: string | null;
+      /** Where "Open" posts: the Account's sign-in at this Opensteer's stable address. */
+      readonly openAction: string | null;
     };
 
 /** The Account's reason in the app's own words where it has them, else as the Account gave it. */
@@ -147,19 +149,26 @@ export function cloudComputerLandingBody(input: {
   const status =
     computer.status === "ready"
       ? row({ icon: "server", title: cloudWords("cloud.status.running"), tone: "ok" })
-      : computer.status === "suspended"
+      : computer.status === "waiting-for-opensteer"
         ? row({
             icon: "server",
-            title: cloudWords("cloud.status.suspended"),
-            detail: cloudComputerReason(computer),
-            tone: "muted",
+            title: "Waiting for Opensteer",
+            detail: "Move Opensteer to your Cloud Computer from the Mac running it.",
+            tone: "busy",
           })
-        : row({
-            icon: "server",
-            title: cloudWords("cloud.status.attention"),
-            detail: cloudComputerReason(computer),
-            tone: "warn",
-          });
+        : computer.status === "suspended"
+          ? row({
+              icon: "server",
+              title: cloudWords("cloud.status.suspended"),
+              detail: cloudComputerReason(computer),
+              tone: "muted",
+            })
+          : row({
+              icon: "server",
+              title: cloudWords("cloud.status.attention"),
+              detail: cloudComputerReason(computer),
+              tone: "warn",
+            });
   const address =
     computer.status === "ready"
       ? row({
@@ -212,7 +221,7 @@ export function cloudComputerLandingBody(input: {
         </form></details>`;
   return card(
     head(),
-    `${alert(input.refusal)}${note(input.notice)}${ready}${state.openHref ? `<a class="btn btn--primary btn--block" href="${escapeHtml(state.openHref)}">${escapeHtml(cloudWords("cloud.ready.open"))}</a>` : ""}<ul class="places">${status}${address}${egress}${details(computer)}</ul>
+    `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="places">${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
     <h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2>
     <p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>
@@ -332,9 +341,8 @@ export function cloudComputerRefusal(
   message: string,
   reason?: string,
 ): CloudComputerRefusal {
-  const known = reason?.startsWith("cloud-computer-")
-    ? (reason as CloudComputerReasonCode)
-    : undefined;
+  const parsed = CloudComputerReasonCodeSchema.safeParse(reason);
+  const known: CloudComputerReasonCode | undefined = parsed.success ? parsed.data : undefined;
   const sentence = cloudComputerReasonSentence(known) ?? message;
   const fromReason = cloudComputerReasonNext(known);
   if (fromReason) return { sentence, next: fromReason };

@@ -16,6 +16,7 @@ import {
   type HostApiHandlers,
   type HostApiServerContext,
 } from "@opensteer/protocol";
+import { presenceFor, type PresenceCheck } from "../commands/presence.js";
 import type { HostAuthenticator } from "../identity/auth.js";
 import type { LocalServerRegistry } from "../local-servers/local-server-registry.js";
 import type { LocalServerService } from "../local-servers/local-server-service.js";
@@ -39,6 +40,8 @@ export interface DeviceRpcOptions {
   readonly localServers: Pick<LocalServerService, "setServerSecrets">;
   readonly localServerRegistry: Pick<LocalServerRegistry, "removePlugin">;
   readonly pluginsChanged?: (viewers: readonly UserId[]) => void;
+  /** The one presence check, asked when a change lets agents do more on a device. */
+  readonly presence?: PresenceCheck;
 }
 
 /** The device and local-server reads every client shows: connections, catalog, approvals, secrets. */
@@ -210,6 +213,9 @@ async function executeDeviceCommand(
   const store = options.devices.store;
   const approvals = options.devices.computerAppApprovals;
   const session = await requirePersonalSession(context, store.connections);
+  // Letting agents do more on a device needs the person present for exactly this command; the
+  // store calls it under the approval's row lock, only when the change widens.
+  const widens = presenceFor(options.presence, session, command, context);
   if (isDeviceAdministrationCommand(command))
     return executeDeviceAdministration(
       { devices: options.devices, localServers: options.localServerRegistry },
@@ -270,6 +276,7 @@ async function executeDeviceCommand(
         secrets: command.secrets,
         actorUserId: session.user.id,
         requestId: context.requestId,
+        widens,
         authorize: async () => {
           const current = await options.authenticator.authenticateSession(context.headers, {
             mutation: true,
@@ -291,12 +298,15 @@ async function executeDeviceCommand(
       });
       return { type: command.type };
     case "integration.computer.setup.set": {
-      const connection = await approvals.setComputerConnection({
-        ...command.input,
-        settlementSessionId: session.id,
-        actorUserId: session.user.id,
-        requestId: context.requestId,
-      });
+      const connection = await approvals.setComputerConnection(
+        {
+          ...command.input,
+          settlementSessionId: session.id,
+          actorUserId: session.user.id,
+          requestId: context.requestId,
+        },
+        { widens },
+      );
       const self = connection?.computer
         ? await store.getDeviceSelfRunnerId(connection.computer.deviceId)
         : null;
@@ -317,6 +327,7 @@ async function executeDeviceCommand(
         installationId: input.installationId,
         isDefault: input.isDefault,
         ownerUserId: session.user.id,
+        widens,
       });
       return { grant, type: command.type };
     }

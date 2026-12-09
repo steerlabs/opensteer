@@ -23,6 +23,7 @@ import {
   appsSummary,
   filterApps,
   markColorPaint,
+  resolveDeviceDisplayName,
   sameAppOrigin,
   type AppAction,
   type AppActionFailure,
@@ -248,7 +249,7 @@ export function AppsPage() {
         >
           <p className="browser-dialog__message">
             {appIsServer(dialogApp) ? "Its server stops and its tab closes." : "Its tab closes."}{" "}
-            {dialogApp.hosted ? "Its cloud deployment and share links are also removed. " : ""}
+            {dialogApp.hosted ? "Its cloud copy and share links are also removed. " : ""}
             Its folder and data stay on its computer.
           </p>
         </Dialog>
@@ -288,12 +289,16 @@ const AppTile = memo(function AppTile({
     (snapshot) => appOrigin(snapshot, app.taskId),
     sameAppOrigin,
   );
-  // Which computer runs it is worth saying only once there is more than one.
-  const computer = useHostSelector(hostClient, (snapshot) =>
-    snapshot.machines.length > 1
-      ? (snapshot.machines.find((machine) => machine.id === app.computerId)?.name ?? null)
-      : null,
-  );
+  // Which computer runs it is worth saying only once there is more than one, or if removed.
+  const computer = useHostSelector(hostClient, (snapshot) => {
+    const name = resolveDeviceDisplayName({
+      deviceId: app.computerId,
+      machines: snapshot.machines,
+      removedDevices: snapshot.removedDevices,
+    });
+    if (name && name.endsWith(" (removed)")) return name;
+    return snapshot.machines.length > 1 ? name : null;
+  });
   const controlsAvailable = useAppControlsAvailable(hostClient);
   const busy = pending !== null;
   const status = appStatus(app, pending);

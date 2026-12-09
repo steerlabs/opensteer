@@ -2297,11 +2297,10 @@ describe("SessionCdpRouter clipboard and browser permissions", () => {
     });
 });
 
-describe("SessionCdpRouter under a connection: the standard lists, one tab's cookies, history and children", () => {
-  async function standard(connection: boolean, cookieReads = false, wholeContext = false) {
+describe("SessionCdpRouter under a connection: the standard lists, profile cookies, history and children", () => {
+  async function standard(connection: boolean, wholeContext = false) {
     const backend = new FakeBackend();
     backend.dedicatedContext = true;
-    Object.assign(backend, { allowsProfileCookieReads: cookieReads });
     backend.targetInfos = [{ targetId: "seed", type: "page" }];
     const router = new SessionCdpRouter(backend);
     router.registerSession("a", "seed", async () => true, "/files/a");
@@ -2342,29 +2341,8 @@ describe("SessionCdpRouter under a connection: the standard lists, one tab's coo
     await own.router.close();
   });
 
-  it("gives a connection on a shared tab only that page's own cookies; a person's own agent as before", async () => {
-    const connected = await standard(true, true);
-    for (const [method, parameters] of [
-      ["Network.getAllCookies", {}],
-      ["Storage.getCookies", {}],
-      ["Network.getCookies", { urls: ["https://other.test/"] }],
-    ] as const)
-      await expect(connected.page(method, parameters), method).resolves.toMatchObject({
-        code: "forbidden",
-      });
-    await expect(connected.page("Network.getCookies")).resolves.toEqual({
-      method: "Network.getCookies",
-    });
-    expect(connected.channel.commands.map(({ method }) => method)).toEqual(["Network.getCookies"]);
-    const own = await standard(false, true);
-    for (const method of ["Network.getAllCookies", "Network.getCookies"])
-      await expect(own.page(method, {}), method).resolves.toEqual({ method });
-    await connected.router.close();
-    await own.router.close();
-  });
-
   it("keeps a granted profile's cookies through the whole-context branch only", async () => {
-    const whole = await standard(true, false, true);
+    const whole = await standard(true, true);
     for (const scope of [{}, { sessionId: whole.sessionId }])
       await expect(whole.client.send({ method: "Storage.getCookies", ...scope })).resolves.toEqual({
         ok: true,
@@ -2573,14 +2551,9 @@ describe("SessionCdpRouter nested messages: one decoder, and the rules where the
 describe("SessionCdpRouter under a connection: cookies in events, one sentence, workers, history", () => {
   const sentence = (method: string) =>
     `${method} is not available to a connected agent. Its CDP acts on its own pages through the Accessibility, Console, CSS, Debugger, DOM, DOMSnapshot, Emulation, Fetch, Input, Log, Network, Page, Performance, Runtime, Target domains, and at the browser root only through Target and Browser.getVersion.`;
-  async function standard(options: {
-    connection: boolean;
-    cookieReads?: boolean;
-    wholeContext?: boolean;
-  }) {
+  async function standard(options: { connection: boolean; wholeContext?: boolean }) {
     const backend = new FakeBackend();
     backend.dedicatedContext = true;
-    Object.assign(backend, { allowsProfileCookieReads: options.cookieReads === true });
     backend.targetInfos = [{ targetId: "seed", type: "page" }];
     const router = new SessionCdpRouter(backend);
     router.registerSession("a", "seed", async () => true, "/files/a");
@@ -2604,7 +2577,7 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
     return { router, backend, client, channel, events, send, sessionId };
   }
 
-  it("gives a connection on a shared tab no cookie in any Network or Fetch event; a person's own agent as before", async () => {
+  it("keeps Network and Fetch events for the person's own agent", async () => {
     const cookie = "sentinel-elsewhere";
     const raise = (channel: FakeChannel) => {
       channel.emit("Network.requestWillBeSentExtraInfo", {
@@ -2640,25 +2613,14 @@ describe("SessionCdpRouter under a connection: cookies in events, one sentence, 
         ],
       });
     };
-    const shared = await standard({ connection: true, cookieReads: true });
-    raise(shared.channel);
-    const delivered = shared.events.filter(({ method }) => /^(Network|Fetch)\./u.test(method));
-    expect(delivered.map(({ method }) => method)).toEqual([
-      "Network.requestWillBeSent",
-      "Network.responseReceived",
-      "Fetch.requestPaused",
-    ]);
-    expect(JSON.stringify(delivered)).not.toContain(cookie);
-    expect(JSON.stringify(delivered)).toContain("text/html");
-    const own = await standard({ connection: false, cookieReads: true });
+    const own = await standard({ connection: false });
     raise(own.channel);
     expect(own.events.filter(({ method }) => /^(Network|Fetch)\./u.test(method))).toHaveLength(5);
-    await shared.router.close();
     await own.router.close();
   });
 
   it("answers a connection the same method sentence whichever check refuses it", async () => {
-    const f = await standard({ connection: true, cookieReads: true });
+    const f = await standard({ connection: true });
     for (const [method, page] of [
       ["Browser.crash", false],
       ["Opensteer.fillLogin", true],
@@ -2751,7 +2713,7 @@ describe("SessionCdpRouter: a connection's list comes before every other check",
   async function client(connection: boolean) {
     const backend = new FakeBackend();
     backend.targetInfos = [{ targetId: "seed", type: "page" }];
-    // A backend's own scope check, as the Mac's and shared Chrome's word theirs.
+    // A backend can apply a narrower command scope.
     Object.assign(backend, {
       assertScope: (method: string) => {
         if (method.startsWith("SystemInfo.") || method === "Browser.getBrowserCommandLine")
@@ -2759,10 +2721,7 @@ describe("SessionCdpRouter: a connection's list comes before every other check",
             `${method} describes the Opensteer process, outside browser page ownership.`,
           );
         if (["Page.close", "DOM.setFileInputFiles"].includes(method))
-          throw new SessionCdpRouterError(
-            "forbidden",
-            `${method} is unavailable on a shared Chrome tab.`,
-          );
+          throw new SessionCdpRouterError("forbidden", `${method} is unavailable on this tab.`);
       },
     });
     const router = new SessionCdpRouter(backend);
@@ -2798,7 +2757,7 @@ describe("SessionCdpRouter: a connection's list comes before every other check",
       );
     // A listed command still meets the backend's own check, and the alias root's rule.
     expect(await f.send("DOM.setFileInputFiles", { files: [] }, f.sessionId)).toBe(
-      "DOM.setFileInputFiles is unavailable on a shared Chrome tab.",
+      "DOM.setFileInputFiles is unavailable on this tab.",
     );
     const { sessionId: alias } = (await f.standard.send({
       method: "Target.attachToBrowserTarget",
@@ -2815,7 +2774,7 @@ describe("SessionCdpRouter: a connection's list comes before every other check",
       "SystemInfo.getProcessInfo describes the Opensteer process, outside browser page ownership.",
     );
     expect(await f.send("Page.close", {}, f.sessionId)).toBe(
-      "Page.close is unavailable on a shared Chrome tab.",
+      "Page.close is unavailable on this tab.",
     );
     expect(await f.send("Target.attachToBrowserTarget", {}, f.sessionId)).toBe(
       "Open a browser CDP session from the connection root.",

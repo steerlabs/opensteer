@@ -13,6 +13,7 @@ import { type Kysely, sql } from "kysely";
 import { type DatabaseSchema } from "./schema.js";
 import { isDeepStrictEqual } from "node:util";
 import { jsonValue } from "./store-primitives.js";
+import { assertNoUnfinishedDeploymentAdoption } from "./deployment-adoption.js";
 
 function deploymentFromRow(row: {
   readonly activeHostInstanceId: HostInstanceId;
@@ -53,6 +54,8 @@ export async function ensureDeployment(
     await sql`select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))`.execute(
       transaction,
     );
+    // A move to this computer that did not finish leaves a database no Host may start on.
+    await assertNoUnfinishedDeploymentAdoption(transaction);
     const existing = await transaction
       .selectFrom("deployments")
       .selectAll()

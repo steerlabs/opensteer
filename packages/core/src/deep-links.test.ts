@@ -2,12 +2,12 @@ import { buildMobileTabDeepLink, parseMobileTabDeepLink } from "./deep-links.js"
 import { TabIdSchema } from "./ids.js";
 import { describe, expect, it } from "vitest";
 import {
-  buildMobilePairingDeepLink,
+  buildMobileDevicesDeepLink,
   buildMobileNeedsYouDeepLink,
+  parseMobileDevicesDeepLink,
   parseMobileNeedsYouDeepLink,
   buildMobileThreadDeepLink,
   parseMobileOpenDeepLink,
-  parseMobilePairingDeepLink,
   parseMobileSetupCode,
   parseMobileThreadDeepLink,
 } from "./deep-links.js";
@@ -76,6 +76,24 @@ describe("mobile computer links", () => {
     expect(parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}`)).toEqual({
       deploymentId,
     });
+    expect(parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}&p=apple`)).toEqual(
+      {
+        deploymentId,
+        signInProvider: "apple",
+      },
+    );
+    expect(
+      parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}&p=google`),
+    ).toEqual({
+      deploymentId,
+      signInProvider: "google",
+    });
+    // An unknown or invalid provider hint is ignored without breaking the link.
+    expect(
+      parseMobileOpenDeepLink(`com.opensteer.mobile:/open?d=${deploymentId}&p=unknown`),
+    ).toEqual({
+      deploymentId,
+    });
   });
   it.each([
     `com.opensteer.mobile://host/open?d=${deploymentId}`,
@@ -90,34 +108,6 @@ describe("mobile computer links", () => {
   ])("rejects %s", (url) => expect(parseMobileOpenDeepLink(url)).toBeNull());
 });
 
-describe("mobile pairing links", () => {
-  const code = `osp_${"a".repeat(43)}`;
-  const origin = "https://mac.tail2f9.ts.net";
-
-  it("round-trips an address and a one-time code", () => {
-    const link = buildMobilePairingDeepLink({ code, origin: `${origin}/` });
-
-    expect(parseMobilePairingDeepLink(link)).toEqual({ code, origin });
-    expect(parseMobileSetupCode(link, null)).toEqual({ code, kind: "pair", origin });
-  });
-
-  it.each([
-    ["plain HTTP", { code, origin: "http://mac.tail2f9.ts.net" }],
-    ["a path", { code, origin: `${origin}/app` }],
-    ["a malformed code", { code: "osp_short", origin }],
-  ])("refuses to build one with %s", (_label, link) => {
-    expect(() => buildMobilePairingDeepLink(link)).toThrow(TypeError);
-  });
-
-  it.each([
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent(origin)}`,
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent(origin)}&c=${code}#x`,
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent(origin)}&c=${code}&d=extra`,
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent("http://mac.local")}&c=${code}`,
-    `com.opensteer.mobile://host/pair?o=${encodeURIComponent(origin)}&c=${code}`,
-  ])("rejects %s", (url) => expect(parseMobilePairingDeepLink(url)).toBeNull());
-});
-
 describe("codes scanned from a computer", () => {
   const portal = "https://opensteer.example";
 
@@ -125,6 +115,20 @@ describe("codes scanned from a computer", () => {
     const scanned = `${portal}/open#d=${encodeURIComponent(deploymentId)}`;
 
     expect(parseMobileSetupCode(scanned, portal)).toEqual({ deploymentId, kind: "open" });
+    expect(parseMobileSetupCode(`${scanned}&p=apple`, portal)).toEqual({
+      deploymentId,
+      kind: "open",
+      signInProvider: "apple",
+    });
+    expect(parseMobileSetupCode(`${scanned}&p=google`, portal)).toEqual({
+      deploymentId,
+      kind: "open",
+      signInProvider: "google",
+    });
+    expect(parseMobileSetupCode(`${scanned}&p=bogus`, portal)).toEqual({
+      deploymentId,
+      kind: "open",
+    });
     expect(parseMobileSetupCode(scanned, "https://other.example")).toBeNull();
     expect(parseMobileSetupCode(scanned, null)).toBeNull();
   });
@@ -133,6 +137,7 @@ describe("codes scanned from a computer", () => {
     `https://opensteer.example/open?d=${deploymentId}`,
     `https://opensteer.example/elsewhere#d=${deploymentId}`,
     "https://opensteer.example/open#d=invalid",
+    `com.opensteer.mobile:/pair?o=${encodeURIComponent("https://mac.tail2f9.ts.net")}&c=osp_${"a".repeat(43)}`,
     "a grocery list",
   ])("is not an Opensteer code: %s", (value) => {
     expect(parseMobileSetupCode(value, portal)).toBeNull();
@@ -151,6 +156,20 @@ it("accepts only a taskless personal Needs you destination", () => {
     link.replace(":/", "://attacker.invalid/"),
   ])
     expect(parseMobileNeedsYouDeepLink(invalid)).toBeNull();
+});
+
+it("accepts only a Devices destination", () => {
+  const link = buildMobileDevicesDeepLink(deploymentId);
+  expect(parseMobileDevicesDeepLink(link)).toEqual({ deploymentId });
+  for (const invalid of [
+    `${link}?device=1`,
+    `${link}#section`,
+    `${link}/extra`,
+    link.replace("devices", "needs-you"),
+    link.replace(deploymentId, "unknown"),
+    link.replace(":/", "://attacker.invalid/"),
+  ])
+    expect(parseMobileDevicesDeepLink(invalid)).toBeNull();
 });
 
 it("round trips a stable tab destination without route credentials or runtime IDs", () => {

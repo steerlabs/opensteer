@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { agentAskAnswers, chromeSignInQuestion, requestDecision } from "@opensteer/client/host";
 import { useHostSelector, useTab, useTabIcon } from "@opensteer/client/react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { BrowserSourceId } from "@opensteer/core";
@@ -243,7 +243,7 @@ export function BrowserSignInRequestBody({
 
   if (!payload || !site) return <ActionNote alert>This sign-in request is invalid.</ActionNote>;
   const domain = browserSiteLabel(site);
-  const head = <SignInHead domain={domain} favicon={favicon} />;
+  const head = <SignInHead domain={domain} favicon={favicon} pending={pending} />;
   const reason = agentReason(payload.reason, domain);
 
   if (!pending) {
@@ -272,7 +272,7 @@ export function BrowserSignInRequestBody({
       onClick={() => respond("decline")}
       type="button"
     >
-      {answer === "decline" ? "Declining…" : "Don’t allow"}
+      {answer === "decline" ? "Declining…" : agentAskAnswers.notNow}
     </button>
   );
   const anotherWay = (primary: boolean, small = false) => (
@@ -378,7 +378,7 @@ export function BrowserSignInRequestBody({
         Try again
       </button>
     ) : (
-      allow(null, "Allow")
+      allow(null, agentAskAnswers.allow)
     );
   } else if (availability.kind === "no-chrome") {
     state = (
@@ -421,12 +421,12 @@ export function BrowserSignInRequestBody({
         <ChoiceStatus choice={chosen} profileName={profileName} />
       ) : null;
     actions = !chosen ? null : chosen.online ? (
-      allow(chosen.sourceId, "Allow")
+      allow(chosen.sourceId, agentAskAnswers.allow)
     ) : !supportsSkip ? (
       // An older Host finishes an offline Allow once that Chrome is back.
       <>
         {reconnect(chosen, false)}
-        {allow(chosen.sourceId, "Allow")}
+        {allow(chosen.sourceId, agentAskAnswers.allow)}
       </>
     ) : chosen.reconnectReason ? (
       <>
@@ -522,14 +522,19 @@ function agentReason(reason: string, domain: string): string | null {
 function SignInHead({
   domain,
   favicon,
+  pending,
 }: {
   readonly domain: string;
   readonly favicon: BrowserFavicon;
+  /** While it waits on the person, the head is the question itself. */
+  readonly pending: boolean;
 }) {
   return (
     <div className="sign-in-card__head">
       <SiteMark favicon={favicon} />
-      <span className="sign-in-card__title">Sign in to {domain}</span>
+      <span className="sign-in-card__title">
+        {pending ? chromeSignInQuestion(domain) : `Sign in to ${domain}`}
+      </span>
     </div>
   );
 }

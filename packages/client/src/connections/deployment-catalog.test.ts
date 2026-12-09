@@ -94,7 +94,7 @@ describe("DeploymentCatalogStore", () => {
       }),
     );
     await expect(store.load()).resolves.toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       deployments: [current],
       revision: 7,
     });
@@ -283,7 +283,6 @@ describe("DeploymentCatalogStore", () => {
       "https://studio.connect.opensteer.example",
     );
     const remote = DeploymentConnectionInputSchema.parse({
-      accountAccess: "owner",
       accountLivenessExpiresAt: null,
       authority: local.authority,
       bootstrapMethods: ["connect-grant"],
@@ -597,6 +596,75 @@ describe("DeploymentCatalogStore", () => {
     ]);
   });
 
+  it("moves a Cloud Computer cached at its own name to its Opensteer's stable address, and keeps it there across a Change", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
+    const routed = (authority: DeploymentConnectionInput["authority"]) => {
+      const route = personalAccessRoute(authority.document, stable);
+      return DeploymentConnectionInputSchema.parse({
+        accountLivenessExpiresAt: null,
+        authority,
+        bootstrapMethods: ["connect-grant"],
+        endpoints: [{ kind: "direct", origin: stable, verifiedAt: "2026-08-11T09:30:00.000Z" }],
+        kind: "personal" as const,
+        name: "Cloud Computer",
+        personalAccessRoute: route,
+        preferredEndpointOrigin: stable,
+        reachability: "routed",
+        source: accountSource,
+      });
+    };
+    const stable = "https://connect-1.connect.opensteer.example";
+    // What an earlier release cached: the Cloud Computer at its own name.
+    const cached = DeploymentConnectionInputSchema.parse({
+      ...deploymentInput({
+        canonicalOrigin: "https://computer-1.cloud.opensteer.example",
+        name: "Cloud Computer",
+      }),
+      endpoints: [
+        {
+          kind: "canonical",
+          origin: "https://computer-1.cloud.opensteer.example",
+          verifiedAt: "2026-08-11T09:00:00.000Z",
+        },
+      ],
+      source: accountSource,
+    });
+    await reconcileAccountDeployments(store, {
+      connections: [cached],
+      directoryDeployments: [accountDeployment(cached)],
+    });
+
+    const cloud = routed(cached.authority);
+    const listed = await reconcileAccountDeployments(store, {
+      connections: [cloud],
+      directoryDeployments: [accountDeployment(cloud)],
+    });
+    expect(listed.deployments).toEqual([
+      expect.objectContaining({ reachability: "routed", preferredEndpointOrigin: stable }),
+    ]);
+
+    // Opensteer moved to a Mac: another Host, the same address.
+    const mac = routed(
+      signDiscovery({
+        ...cached.authority.document,
+        canonicalOrigin: "http://127.0.0.1:4310",
+        hostInstanceId: createId("hostInstance"),
+      }),
+    );
+    const moved = await reconcileAccountDeployments(store, {
+      connections: [mac],
+      directoryDeployments: [accountDeployment(mac)],
+    });
+    expect(moved.deployments).toEqual([
+      expect.objectContaining({
+        authority: mac.authority,
+        preferredEndpointOrigin: stable,
+        reachability: "routed",
+      }),
+    ]);
+  });
+
   it("pins a manual entry to its Host until the user removes and re-adds it", async () => {
     const files = new MemoryPrivateFilesystem();
     const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
@@ -644,53 +712,63 @@ describe("DeploymentCatalogStore", () => {
     await expect(store.load()).rejects.toThrow("size limit");
   });
 
-  it("records the Account relation the directory reports and follows it when it changes", async () => {
+  it("loads a catalog that recorded an Account relation per row, and drops a member's rows", async () => {
     const files = new MemoryPrivateFilesystem();
     const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
-    const owned = deploymentInput({ kind: "personal", name: "Home" });
-    const directory = accountDeployment(owned);
-
-    await reconcileAccountDeployments(store, {
-      connections: [owned],
-      directoryDeployments: [directory],
-    });
-    await expect(store.load()).resolves.toMatchObject({
-      deployments: [expect.objectContaining({ accountAccess: "owner" })],
-    });
-
-    // Whether this Account owns the Deployment or merely belongs to it decides
-    // what this computer may do with the listing, so the directory owns it.
-    await reconcileAccountDeployments(store, {
-      connections: [owned],
-      directoryDeployments: [
-        AccountDeploymentDirectoryEntrySchema.parse({ ...directory, access: "member" }),
-      ],
-    });
-    await expect(store.load()).resolves.toMatchObject({
-      deployments: [expect.objectContaining({ accountAccess: "member" })],
-    });
-  });
-
-  it("loads a catalog written before the Account relation was recorded", async () => {
-    const files = new MemoryPrivateFilesystem();
-    const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
-    const current = persistedDeployment({ name: "Home" });
-    const { accountAccess: _accountAccess, ...withoutRelation } = current;
+    const owned = persistedDeployment({ name: "Home" });
+    const shared = persistedDeployment({ name: "Studio" });
     files.put(
       catalogPath,
       JSON.stringify({
-        deployments: [withoutRelation],
+        deployments: [
+          { ...owned, accountAccess: "owner" },
+          { ...shared, accountAccess: "member" },
+        ],
         revision: 1,
-        schemaVersion: emptyDeploymentCatalog().schemaVersion,
-        selectedDeploymentId: current.authority.document.deploymentId,
+        schemaVersion: 5,
+        selectedDeploymentId: owned.authority.document.deploymentId,
         updatedAt: "2026-08-11T10:00:00.000Z",
       }),
     );
 
-    await expect(store.load()).resolves.toMatchObject({
-      deployments: [expect.objectContaining({ accountAccess: null })],
-    });
+    const loaded = await store.load();
+    expect(loaded.schemaVersion).toBe(emptyDeploymentCatalog().schemaVersion);
+    expect(loaded.deployments).toEqual([owned]);
+    expect(loaded.selectedDeploymentId).toBe(owned.authority.document.deploymentId);
+    expect(store.memberDeploymentIdsLeftOut()).toEqual([shared.authority.document.deploymentId]);
   });
+
+  it.each([
+    ["the owner's row is left", true],
+    ["no row is left", false],
+  ])(
+    "moves a selected member's row off the selection when it drops it (%s)",
+    async (_case, withOwner) => {
+      const files = new MemoryPrivateFilesystem();
+      const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
+      const owned = persistedDeployment({ name: "Home" });
+      const shared = persistedDeployment({ name: "Studio" });
+      files.put(
+        catalogPath,
+        JSON.stringify({
+          deployments: [
+            { ...shared, accountAccess: "member" },
+            ...(withOwner ? [{ ...owned, accountAccess: "owner" }] : []),
+          ],
+          revision: 1,
+          schemaVersion: 5,
+          selectedDeploymentId: shared.authority.document.deploymentId,
+          updatedAt: "2026-08-11T10:00:00.000Z",
+        }),
+      );
+
+      const loaded = await store.load();
+      expect(loaded.deployments).toEqual(withOwner ? [owned] : []);
+      expect(loaded.selectedDeploymentId).toBe(
+        withOwner ? owned.authority.document.deploymentId : null,
+      );
+    },
+  );
 
   it("rejects a catalog that adds a retired field to signed authority", async () => {
     const files = new MemoryPrivateFilesystem();
@@ -812,7 +890,7 @@ describe("DeploymentCatalogStore", () => {
           : {
               deployments: [current],
               revision: 1,
-              schemaVersion: 6,
+              schemaVersion: 7,
               selectedDeploymentId: current.authority.document.deploymentId,
               updatedAt: "2026-08-11T10:00:00.000Z",
             },
@@ -966,14 +1044,12 @@ describe("Host endpoint verification", () => {
     );
     expect(
       deploymentConnectionFromVerifiedEndpoints({
-        accountAccess: null,
         endpoints: [canonical, direct],
         kind: "personal",
         name: "Studio Mac",
         source: { kind: "manual" },
       }),
     ).toEqual({
-      accountAccess: null,
       authority: signDiscovery(discovery),
       bootstrapMethods: ["password"],
       capabilities: [],
@@ -998,7 +1074,6 @@ describe("Host endpoint verification", () => {
     const verified = await verify({ appHostSuffix: suffix });
     expect(verified.appHostSuffix).toBe(suffix);
     const connection = deploymentConnectionFromVerifiedEndpoints({
-      accountAccess: null,
       endpoints: [verified],
       kind: "personal",
       name: "Cloud",
@@ -1012,7 +1087,6 @@ describe("Host endpoint verification", () => {
     expect(
       resolveConnection(
         deploymentConnectionFromVerifiedEndpoints({
-          accountAccess: null,
           endpoints: [plain],
           kind: "personal",
           name: "Cloud",
@@ -1057,7 +1131,6 @@ describe("Host endpoint verification", () => {
     };
     expect(() =>
       deploymentConnectionFromVerifiedEndpoints({
-        accountAccess: null,
         endpoints: [
           {
             bootstrapMethods: ["password"],
@@ -1228,7 +1301,6 @@ describe("Host endpoint verification", () => {
 });
 
 function deploymentInput(input: {
-  readonly accountAccess?: "owner" | "member" | null;
   readonly canonicalOrigin?: string;
   readonly hostInstanceId?: HostInstanceId;
   readonly id?: DeploymentId;
@@ -1237,7 +1309,6 @@ function deploymentInput(input: {
 }): DeploymentConnectionInput {
   const canonicalOrigin = input.canonicalOrigin ?? "https://home.connect.opensteer.example";
   return DeploymentConnectionInputSchema.parse({
-    accountAccess: input.accountAccess ?? null,
     authority: signDiscovery({
       canonicalOrigin,
       deploymentId: input.id ?? createId("deployment"),
@@ -1281,8 +1352,13 @@ function accountDeployment(connection: DeploymentConnectionInput): AccountDeploy
   const accessRoute =
     connection.reachability === "routed" ? (connection.personalAccessRoute ?? null) : null;
   const common = {
-    access: connection.accountAccess ?? ("owner" as const),
+    access: "owner" as const,
     generation: 1,
+    epoch: 1,
+    lastBackupAt: null,
+    leaseExpired: false,
+    mainComputer: null,
+    transfer: null,
     id: connection.authority.document.deploymentId,
     name: connection.name,
     updatedAt: "2026-08-11T09:00:00.000Z",
@@ -1378,12 +1454,6 @@ function reconcileAccountDeployments(
     connections: input.connections.map((connection) =>
       DeploymentConnectionInputSchema.parse({
         ...connection,
-        // The directory sync builds every Account connection from the entry it
-        // verified, so the relation on the connection is the directory's.
-        accountAccess:
-          input.directoryDeployments.find(
-            ({ id }) => id === connection.authority.document.deploymentId,
-          )?.access ?? connection.accountAccess,
         source: accountSource,
       }),
     ),

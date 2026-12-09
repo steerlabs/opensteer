@@ -9,8 +9,6 @@ import {
   DeploymentIdSchema,
 } from "@opensteer/core";
 
-import { ChromeTabGrantCatalogSchema } from "./browser-sources.js";
-
 /** The Host's public MCP resource path; an agent adds the Host's origin plus this path. */
 export const agentConnectionMcpPath = "/mcp";
 /** Runners' internal MCP path; still accepted as a legacy alias for connected agents. */
@@ -212,7 +210,7 @@ export const AgentConnectionSchema = z.object({
   expiresAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type AgentConnection = z.infer<typeof AgentConnectionSchema>;
-export const AgentConnectionConsentSchema = ChromeTabGrantCatalogSchema.extend({
+export const AgentConnectionConsentSchema = z.object({
   grantsAvailable: z.literal(true).optional(),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   clientName: z.string().min(1).max(100),

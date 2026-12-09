@@ -58,6 +58,28 @@ describe("the Account portal's home", () => {
     const body = portalHomeBody({ ...base, rows: [] });
     expect(body).not.toContain('href="/cloud-computer"');
   });
+
+  it("names the sign-in provider on the empty state when known, and omits it when unknown", () => {
+    const google = portalHomeBody({
+      ...base,
+      account: { ...base.account, signInProvider: "google" },
+      rows: [],
+    });
+    expect(google).toContain("Signed in with Google.");
+    expect(google.indexOf("Signed in with Google.")).toBeLessThan(
+      google.indexOf("Where should your Opensteer live?"),
+    );
+
+    const apple = portalHomeBody({
+      ...base,
+      account: { ...base.account, signInProvider: "apple" },
+      rows: [],
+    });
+    expect(apple).toContain("Signed in with Apple.");
+
+    const unknown = portalHomeBody({ ...base, rows: [] });
+    expect(unknown).not.toContain("Signed in with");
+  });
 });
 
 describe("the page that deletes an Account", () => {
@@ -114,7 +136,6 @@ describe("a row on Your Opensteers", () => {
         kind,
         kindLabel,
         name: "Studio",
-        remove: null,
         status: null,
       });
     expect(row("personal", "Mac")).toContain('<span class="place__note">Mac</span>');

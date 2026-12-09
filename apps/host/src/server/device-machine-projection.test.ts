@@ -74,7 +74,7 @@ it("keeps a detached screen Device visible without borrowing its Mac's execution
     kind: "phone",
     platform: "ios",
     form: "phone",
-    accessPolicy: { ...machineAccessPolicyDefault, apps: false, browser: false },
+    accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: false, browser: false },
     accessPolicyRevision: 1,
     facts: { permissions: {} },
     factsReportedAt: null,
@@ -92,11 +92,7 @@ it("keeps a detached screen Device visible without borrowing its Mac's execution
     modules: {},
     fullDiskAccess: null,
     status: "offline",
-    capabilities: {
-      apps: { enabled: false, state: "disabled" },
-      browser: { supported: false },
-      files: { supported: false },
-    },
+    capabilities: [{ id: "apps", name: "Screen", allowed: false, state: "disabled" }],
     phoneDisplay: {
       definitionId: "iphone-screen",
       driver: { runnerId, generation: 2, attached: false },
@@ -117,7 +113,7 @@ it("keeps a connected iPhone's typed control availability in agent capabilities"
     kind: "phone",
     platform: "ios",
     form: "phone",
-    accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+    accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true, browser: false },
     accessPolicyRevision: 1,
     facts: { permissions: {} },
     factsReportedAt: null,
@@ -128,11 +124,12 @@ it("keeps a connected iPhone's typed control availability in agent capabilities"
   };
   const runnerId = createId("runner");
   expect(
-    project(device, runnerId, true, { state: "unavailable", reason: { kind: "locked" } })[0]
-      ?.capabilities?.apps,
+    project(device, runnerId, true, {
+      state: "unavailable",
+      reason: { kind: "locked" },
+    })[0]?.capabilities?.find(({ id }) => id === "apps"),
   ).toMatchObject({
-    supported: true,
-    enabled: true,
+    allowed: true,
     state: "unavailable",
     reason: { kind: "locked" },
   });
@@ -140,9 +137,9 @@ it("keeps a connected iPhone's typed control availability in agent capabilities"
     project({ ...device, accessPolicy: { ...device.accessPolicy, apps: false } }, runnerId, true, {
       state: "ready",
       reason: null,
-    })[0]?.capabilities?.apps,
+    })[0]?.capabilities?.find(({ id }) => id === "apps"),
   ).toMatchObject({
-    enabled: false,
+    allowed: false,
     state: "disabled",
     reason: { kind: "access-off" },
   });

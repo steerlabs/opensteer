@@ -328,6 +328,10 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
                 "--health-retries",
                 "80",
                 image,
+                // Files run in parallel and several empty a whole Home schema in one statement,
+                // each object a lock: the default table (64 a transaction) no longer holds them.
+                "-c",
+                "max_locks_per_transaction=512",
               ],
               { cwd: repositoryRoot },
             )

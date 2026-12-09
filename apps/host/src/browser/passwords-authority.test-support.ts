@@ -43,6 +43,14 @@ export async function startPasswordsAuthority(
     string,
     Extract<PasswordSignInAuthorityCommand, { type: "login.authorize"; credential: "card" }>
   >();
+  const account = {
+    id: "00000000-0000-4000-8000-000000000001",
+    revision: 1,
+    username: passwordFixture.username,
+    host: "passwords-fixture.test",
+    onPage: false,
+    label: null,
+  };
   const approved = new Set<string>();
   const committed = new Set<string>();
   const cardChoice = {
@@ -55,6 +63,8 @@ export async function startPasswordsAuthority(
     expiryYear: 2030,
   };
   const policy = {
+    /** Whether this Mac has a login and a card saved for the site. */
+    saved: true,
     approval: false,
     declined: false,
     hasTOTP: true,
@@ -114,16 +124,20 @@ export async function startPasswordsAuthority(
       });
     switch (command.type) {
       case "card.probe":
-        reply({ type: "card.probe.result", cards: "has-card" });
+        reply({ type: "card.probe.result", cards: policy.saved ? "has-card" : "no-card" });
         break;
       case "signin.probe":
-        reply({ type: "signin.probe.result", passwords: "has-login" });
+        reply({ type: "signin.probe.result", passwords: policy.saved ? "has-login" : "no-login" });
         break;
       case "login.get":
         if (cards.has(command.operationId)) {
           reply({
             type: "login.get.result",
-            card: { stage: "card-approval", permissionVersion: 7, cards: [cardChoice] },
+            card: {
+              stage: "card-approval",
+              permissionVersion: 7,
+              cards: policy.saved ? [cardChoice] : [],
+            },
           });
           break;
         }
@@ -132,17 +146,7 @@ export async function startPasswordsAuthority(
           card: {
             stage: "approval",
             permissionVersion: 6,
-            accounts: [
-              {
-                id: "00000000-0000-4000-8000-000000000001",
-                revision: 1,
-                username: passwordFixture.username,
-                host: "passwords-fixture.test",
-                onPage: false,
-                updatedAt: new Date().toISOString(),
-                label: null,
-              },
-            ],
+            accounts: policy.saved ? [{ ...account, updatedAt: new Date().toISOString() }] : [],
           },
         });
         break;

@@ -72,7 +72,10 @@ export class DesktopNotificationPresenter {
       if (oldest !== undefined) this.#shown.delete(oldest);
     }
 
-    const threadKey = `${target.deploymentId}:${target.threadId}`;
+    const threadKey =
+      target.kind === "device-connected"
+        ? `${target.deploymentId}:device:${target.deviceId ?? target.notificationId}`
+        : `${target.deploymentId}:${target.threadId}`;
     const notification = this.#createNotification({ body: target.body, title: target.title });
     const release = () => {
       if (this.#open.get(threadKey) === notification) this.#open.delete(threadKey);
@@ -138,6 +141,7 @@ export interface DesktopNotificationServiceOptions {
   readonly deployments: () => readonly DesktopNotificationDeployment[];
   readonly selectedDeploymentId: () => DeploymentId | null;
   readonly isEnabled?: (deploymentId: DeploymentId) => boolean;
+  readonly localDeviceId?: (deploymentId: DeploymentId) => string | null;
   readonly onNotification?: (deploymentId: DeploymentId) => void;
   readonly presenter: Pick<DesktopNotificationPresenter, "show">;
   readonly transport: DesktopNotificationTransport;
@@ -442,9 +446,18 @@ export class DesktopNotificationService {
     if (!frame.success || frame.data.type !== "host.notification") return;
     this.#options.onNotification?.(deploymentId);
     const notification = frame.data.notification;
+    if (
+      notification.kind === "device-connected" &&
+      notification.deviceId &&
+      this.#options.localDeviceId?.(deploymentId) === notification.deviceId
+    ) {
+      return;
+    }
     const target = DesktopNotificationTargetSchema.safeParse({
       body: notification.body,
       deploymentId: DeploymentIdSchema.parse(deploymentId),
+      ...(notification.deviceId ? { deviceId: notification.deviceId } : {}),
+      kind: notification.kind,
       messageId: notification.messageId,
       notificationId: notification.id,
       requestId: notification.requestId,

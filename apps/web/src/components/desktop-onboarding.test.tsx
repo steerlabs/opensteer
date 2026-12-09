@@ -43,7 +43,7 @@ describe("Desktop setup state surfaces", () => {
       />,
     );
 
-    expect(markup).toContain("Opensteer verified this server’s identity.");
+    expect(markup).toContain("Opensteer checked that this is the computer it says it is.");
     expect(markup).toContain("Verified address");
     expect(markup).toContain(verified.canonicalOrigin);
     expect(markup).toContain("Identifier");

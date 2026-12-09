@@ -34,6 +34,7 @@ interface NativePhoneConnection extends Omit<PhoneConnectionPort, "onEvent" | "s
   clearRemoved?: IphoneAppsBridge["clearRemoved"];
   completeLeave?: IphoneAppsBridge["completeLeave"];
   signSessionBinding?: IphoneAppsBridge["signSessionBinding"];
+  signPresence?: IphoneAppsBridge["signPresence"];
   enrollFromHost(input: {
     readonly devicesV1: boolean;
     readonly apiVersion: number;
@@ -177,6 +178,11 @@ export const androidPhoneBridge: IphoneAppsBridge | null =
         signSessionBinding: async (input) => {
           const sign = connection().signSessionBinding;
           if (sign === undefined) throw new Error("This build cannot bind its session.");
+          return sign(input);
+        },
+        signPresence: async (input) => {
+          const sign = connection().signPresence;
+          if (sign === undefined) throw new Error("This build cannot confirm it's you.");
           return sign(input);
         },
         requestPermission: unsupported,

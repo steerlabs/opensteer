@@ -316,7 +316,6 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
     /** A failure the caller was told only that something went wrong. */
     readonly onToolError?: (error: unknown, tool: string) => void;
@@ -333,7 +332,6 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
     readonly onToolError?: (error: unknown, tool: string) => void;
   }) {
@@ -736,11 +734,9 @@ export class OpensteerMcpService {
     };
 
     if (caller.kind === "connection") {
-      const passwords = this.options.connectionPasswords;
-      const passwordsOff = typeof passwords === "function" ? !passwords() : passwords === false;
       // The grant as the Home holds it is part of the key: what a device covers there (a profile
       // or an app approved since) can change at one revision.
-      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${passwordsOff ? 0 : 1}:${JSON.stringify(caller.grant)}`;
+      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${JSON.stringify(caller.grant)}`;
       let compiled = this.#connectionToolCache.get(cacheKey);
       if (!compiled) {
         const offered = await this.#toolsFor(caller);
@@ -1466,17 +1462,11 @@ export class OpensteerMcpService {
           : caller.kind === "connection" ||
             lineageAllowsPersonalContext(caller.agentConnection ?? null),
     });
-    const passwords = this.options.connectionPasswords;
     if (caller.kind !== "connection") return offered;
     // Direct work only for a connection whose consent covers it: the same predicate its calls
     // are refused by (B5). A connection with no row read reads as consenting to none.
     const direct = consentAllowsDirectWork(caller.agentConnection?.consentVersion ?? 0);
-    const passwordsOff = typeof passwords === "function" ? !passwords() : passwords === false;
-    return offered.filter(
-      ({ name }) =>
-        (direct || !connectionDirectTools.has(name)) &&
-        !(passwordsOff && (name === "saved_login_request" || name === "card_request")),
-    );
+    return offered.filter(({ name }) => direct || !connectionDirectTools.has(name));
   }
   async #assertConnectionTaskKind(
     caller: Extract<AgentCaller, { kind: "connection" }>,
@@ -1675,6 +1665,7 @@ export class OpensteerMcpService {
       ownerUserId: caller.userId,
       subject: { kind: "connection", agentConnectionId: caller.connectionId },
       ...(grantTarget.kind === "browser-profile" ? { grantTarget } : {}),
+      allowWhileHomeHeld: true,
     }).catch(() => null);
     if (execution === null) return false;
     if (grantTarget.kind === "browser-profile") return true;

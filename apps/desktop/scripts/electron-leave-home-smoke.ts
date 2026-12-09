@@ -550,7 +550,7 @@ async function run(): Promise<void> {
   };
   assert.equal(leftA.membership?.state, "removed");
   assert.equal(leftA.membership?.leaveUnconfirmed, false);
-  assert.equal(leftA.runner.detail, "This Mac has left this Deployment.");
+  assert.equal(leftA.runner.detail, "This Mac is no longer one of this Opensteer’s devices.");
   assert.notEqual(leftA.runner.state, "running");
 
   // Home A heard the leave once, signed by the key its Runner held.

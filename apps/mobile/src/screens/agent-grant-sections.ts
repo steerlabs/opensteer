@@ -2,7 +2,6 @@ import {
   connectionAccessModeOptions,
   type AccessModeOption,
   agentGrantDevicesView,
-  type ChromeTabGrantCatalog,
   agentWords,
   connectionModeDescriptions,
   draftNewProfileHome,
@@ -33,7 +32,7 @@ import { computerSymbols } from "./settings-model.js";
 /**
  * What a connected agent can use, as native Settings sections, device first: the devices
  * (each opens as a sheet of what is on it, as this app opens a list), then accounts, shared
- * Chrome tabs and Tasks. Consent and an agent's page draw the same rows from the same shared
+ * Tasks. Consent and an agent's page draw the same rows from the same shared
  * model the web editor draws (`agentGrantDevicesView`).
  */
 export type AgentGrantSheet = `device:${string}`;
@@ -48,7 +47,6 @@ export interface AgentGrantContext {
   readonly browser: BrowserOptions;
   /** The person's devices, from the snapshot. */
   readonly machines: readonly MachineSummary[];
-  readonly chromeTabs?: ChromeTabGrantCatalog | undefined;
   readonly apps: AgentOptionsRead<readonly AppOption[]>;
   readonly plugins: AgentOptionsRead<PluginOptions>;
   readonly disabled: boolean;
@@ -67,7 +65,6 @@ export function agentGrantView(
     browser: context.browser,
     apps: context.apps.status === "ready" ? context.apps.data : null,
     plugins: context.plugins.status === "ready" ? context.plugins.data : null,
-    chromeTabs: context.chromeTabs,
     chat: context.chat,
   });
 }
@@ -142,7 +139,7 @@ export function agentGrantSections(
     readonly mode: ThreadAccessMode;
     readonly onScope: (scope: AgentGrantDraft["scope"]) => void;
     readonly onOpen: (sheet: AgentGrantSheet) => void;
-    /** A change made on this page itself: an account, a shared Chrome, Tasks, a removed device. */
+    /** A change made on this page itself: an account, Tasks, a removed device. */
     readonly onChange: (draft: AgentGrantDraft) => void;
   },
 ): readonly NativeSettingsSection[] {
@@ -255,14 +252,6 @@ export function agentGrantSections(
       },
     });
   }
-  if (view.chrome && (view.chrome.rows.length || view.chrome.repair))
-    sections.push({
-      key: "chrome",
-      title: agentWords("grant.chromeTabs.title"),
-      rows: view.chrome.rows.map((row) => toggleRow(row, disabled, onChange)),
-      // Every row and note is what this chat's shape offers: no pairing note where tabs can't be.
-      footer: { text: view.chrome.repair ?? agentWords("grant.chromeTabs.caption") },
-    });
   const resourcesFooter: NativeSettingsFooter | null =
     shared.length > 0
       ? {

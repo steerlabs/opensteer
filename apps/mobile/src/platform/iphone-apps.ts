@@ -114,6 +114,7 @@ export const iphoneApps: IphoneAppsBridge =
           if (native.signSessionBinding === undefined) throw unsupportedError();
           return native.signSessionBinding(input);
         },
+        ...(native.signPresence ? { signPresence: (input) => native.signPresence!(input) } : {}),
         requestPermission: (app) => native.requestPermission(app),
         chooseContacts: () => native.chooseContacts(),
         choosePhotos: async () => {

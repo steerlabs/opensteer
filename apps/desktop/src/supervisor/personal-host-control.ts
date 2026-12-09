@@ -9,7 +9,6 @@ import {
   ConfigurePersonalRemoteAccessRequestSchema,
   ConsumePersonalHostAccountLinkRequestSchema,
   PersonalHostAccountLinkErrorResponseSchema,
-  IssuePersonalPairingCodeResponseSchema,
   LocalBootstrapSchema,
   PersonalRemoteAccessStatusSchema,
   PersonalHostAccountUnlinkStepRequestSchema,
@@ -60,12 +59,18 @@ export interface PersonalHostControlPort {
     ownerClaimToken: string,
     signal: AbortSignal,
   ): Promise<PersonalHostBootstrapResult>;
+  /**
+   * Signs this app's owner session back in (the one it already holds, or a new one) and returns
+   * its id. `present`: the person just signed in to their Opensteer account again, so the Home
+   * reads that session as signed in moments ago ("Confirm it's you" without Touch ID).
+   */
   claimOwner(
     origin: string,
     manifest: PersonalDeploymentManifest,
     ownerClaimToken: string,
     signal: AbortSignal,
-  ): Promise<void>;
+    options?: { readonly present?: true },
+  ): Promise<string>;
   ensureAgentHome(origin: string, deploymentId: string, signal: AbortSignal): Promise<void>;
   waitForHost(
     origin: string,
@@ -113,6 +118,11 @@ export interface PersonalHostControlPort {
     runtimeId: string,
     signal: AbortSignal,
   ): Promise<void>;
+  /**
+   * Whether the running Host says Opensteer moved to another computer (`/healthz` answers
+   * `superseded: true`, for good). Null when it didn't answer.
+   */
+  superseded?(origin: string, deploymentId: string, signal: AbortSignal): Promise<boolean | null>;
 }
 
 export class PersonalOwnerClaimRequiredError extends Error {
@@ -193,6 +203,32 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
       options.requestTimeoutMs ?? 2_000,
       "Host request timeout",
     );
+  }
+
+  async superseded(
+    origin: string,
+    deploymentId: string,
+    signal: AbortSignal,
+  ): Promise<boolean | null> {
+    try {
+      const response = await this.#request(
+        deploymentId,
+        new URL("/healthz", origin),
+        signal,
+        false,
+        "GET",
+      );
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      const answer = z
+        .object({ ok: z.literal(true), superseded: z.literal(true).optional() })
+        .safeParse(await readBoundedJson(response, personalHostJsonOptions(4 * 1_024)));
+      return answer.success ? answer.data.superseded === true : null;
+    } catch {
+      return null;
+    }
   }
 
   async waitForHost(
@@ -329,15 +365,21 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     manifest: PersonalDeploymentManifest,
     ownerClaimToken: string,
     signal: AbortSignal,
-  ): Promise<void> {
+    options: { readonly present?: true } = {},
+  ): Promise<string> {
     const claimToken = OwnerClaimTokenSchema.parse(ownerClaimToken);
     const claimed = await this.#withDeadline(signal, (deadline) =>
       this.#hostApi(manifest.deploymentId, origin)["auth.setup.claim"](
-        { kind: "local-machine-owner", token: claimToken },
+        {
+          kind: "local-machine-owner",
+          token: claimToken,
+          ...(options.present ? { present: true as const } : {}),
+        },
         { signal: deadline },
       ),
     );
     if (!claimed.ok) throw new PersonalOwnerClaimRequiredError();
+    return claimed.data.session.id;
   }
 
   async waitForRunner(
@@ -578,15 +620,44 @@ export class NativePersonalRemoteHostControl {
     return hostAnswer(ConnectCredentialResponseSchema, await this.#json(response));
   }
 
-  async issuePairingCode(runtimeInput: PersonalHostRuntimeRecord) {
+  /** Best-effort bounded lease release at the Account before the local Host stops on Sign out. */
+  async releaseMainComputerLease(
+    runtimeInput: PersonalHostRuntimeRecord,
+    options: { readonly timeoutMs?: number } = {},
+  ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
       runtime.discovery.deploymentId,
       runtime.localOrigin,
-      "/v1/personal-remote-access/pairing-codes",
-      { body: {}, method: "POST", origin: runtime.localOrigin },
+      "/v1/personal-remote-access/executor/main-computer-lease",
+      {
+        authorization: this.#requireExecutorAuthorization(runtime),
+        method: "DELETE",
+        origin: runtime.localOrigin,
+        timeoutMs: options.timeoutMs ?? 5_000,
+      },
     );
-    return hostAnswer(IssuePersonalPairingCodeResponseSchema, await this.#json(response));
+    await response.body?.cancel();
+  }
+
+  /** Nudges the local Host to renew its Account lease now (e.g. after a Cloud Computer purchase). */
+  async renewMainComputerLease(
+    runtimeInput: PersonalHostRuntimeRecord,
+    options: { readonly timeoutMs?: number } = {},
+  ): Promise<void> {
+    const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
+    const response = await this.#request(
+      runtime.discovery.deploymentId,
+      runtime.localOrigin,
+      "/v1/personal-remote-access/executor/main-computer-lease/renew",
+      {
+        authorization: this.#requireExecutorAuthorization(runtime),
+        method: "POST",
+        origin: runtime.localOrigin,
+        timeoutMs: options.timeoutMs ?? 5_000,
+      },
+    );
+    await response.body?.cancel();
   }
 
   async approveAccountLink(
@@ -802,8 +873,13 @@ export class PersonalHostAccountLinkCompletionGrantRejectedError extends Error {
 }
 
 /**
- * The central reservation this link was built on is gone. No Desktop-side
- * refresh can bring it back, so the message names the only move the owner has.
+ * The central reservation this link was built on is gone, so the Host's
+ * `activating` row can never become active. The link coordinator
+ * (`DesktopPersonalAccountLinkCoordinator.ensureLinkedForMutation`) answers it
+ * by removing that row and adding this Mac again from scratch, once per call;
+ * this error reaches a screen only when that fresh start was lost too, and the
+ * next Try again gets a fresh start of its own. The sentence says only what
+ * happened, so it names nothing the person would have to find.
  */
 export class PersonalAccountLinkReservationLostError extends Error {
   readonly code: "personal-account-link-cancelled" | "personal-account-link-reservation-expired";
@@ -813,8 +889,8 @@ export class PersonalAccountLinkReservationLostError extends Error {
   ) {
     super(
       reason === "personal-account-link-cancelled"
-        ? "This Opensteer account link was cancelled. Unlink this Opensteer, then link it again."
-        : "This Opensteer account link expired before it finished. Unlink this Opensteer, then link it again.",
+        ? "Adding this Mac to your account was cancelled before it finished."
+        : "Adding this Mac to your account took too long and didn’t finish.",
     );
     this.code = reason;
     this.name = "PersonalAccountLinkReservationLostError";

@@ -61,9 +61,15 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * device's capabilities and access policy carry its Run tasks switch, and a
  * Runner can be enrolled as temporary. No app speaking 66 was released, so this
  * too is one number, and CI admits it as its own cutover.
+ *
+ * 68 removes the Chrome tab sharing grant and its associated wire fields.
+ *
+ * 69 removes one-time pairing codes (`personal.remoteAccess.pairing.create`).
+ * 69 gives every device one "Let agents use" switch and lists its capabilities in order, each
+ * named by an open id; a device access ask names any of them. No app speaking 68 was released.
  */
-export const hostApiVersion = 67;
-export const minimumHostApiVersion = 67;
+export const hostApiVersion = 69;
+export const minimumHostApiVersion = 69;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

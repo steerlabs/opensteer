@@ -408,7 +408,6 @@ export async function journey(
       return {
         runtimeId: "pool-runtime",
         placementKey: "pool-test",
-        main: true,
         surfaceState: 1,
         tabRestoreVersion: true,
         sharedControl: true,

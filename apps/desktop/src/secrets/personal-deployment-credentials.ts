@@ -69,6 +69,15 @@ export interface PersonalDeploymentCredentialPort {
     manifest: PersonalDeploymentManifest,
     paths: PersonalDeploymentPreparedPaths,
   ): Promise<PersonalDeploymentSecrets>;
+  /**
+   * The credential key an adopted archive carried (base64url), replacing the one `ensure` made
+   * for the new Home before its Host ever started, so the moved saved passwords open here.
+   */
+  adoptCredentialKey?(
+    manifest: PersonalDeploymentManifest,
+    paths: PersonalDeploymentPreparedPaths,
+    key: string,
+  ): Promise<void>;
 }
 
 /** Ownership-bound secrets; the strict v1 state shape is unchanged across this upgrade. */
@@ -138,19 +147,29 @@ export class NativePersonalDeploymentCredentials implements PersonalDeploymentCr
     return { ...state, credentialKey, hostKeyFingerprint, messagingEnrollmentToken };
   }
 
-  async #ensureCredentialKey(
+  async adoptCredentialKey(
     manifest: PersonalDeploymentManifest,
     paths: PersonalDeploymentPreparedPaths,
-  ): Promise<string> {
-    const directory = path.join(paths.rootDirectory, "credential-keys");
-    if (this.#privateFiles) await this.#privateFiles.ensureDirectory(directory);
-    else await ensurePrivateDirectory(directory);
-    await this.#excludeKeyDirectoryFromBackup?.(directory);
+    key: string,
+  ): Promise<void> {
+    if (manifest.ownerInitialized || Buffer.from(key, "base64url").byteLength !== 32)
+      throw new ProtectedStateUnreadableError("That credential key can't be adopted here.");
+    await serializePrivateFileCommit(paths.credentialKeyPath, async () => {
+      const store = this.#credentialKeyStore(paths);
+      await store.write({ deploymentId: manifest.deploymentId, key, schemaVersion: 1 });
+      const state = await store.read();
+      if (state?.key !== key || state.deploymentId !== manifest.deploymentId)
+        throw new ProtectedStateUnreadableError(
+          "Personal Host credential key could not be verified after saving.",
+        );
+    });
+  }
 
-    const store = new ProtectedJsonFile({
+  #credentialKeyStore(paths: PersonalDeploymentPreparedPaths) {
+    return new ProtectedJsonFile({
       content: "critical",
       cryptography: this.#cryptography,
-      filePath: path.join(directory, "host-credential-key.v1.json"),
+      filePath: path.join(paths.rootDirectory, "credential-keys", "host-credential-key.v1.json"),
       maxFileBytes: 4_096,
       maxPlaintextBytes: 1_024,
       messages: {
@@ -160,6 +179,18 @@ export class NativePersonalDeploymentCredentials implements PersonalDeploymentCr
       schema: PersonalCredentialKeySchema,
       ...(this.#privateFiles === undefined ? {} : { privateFiles: this.#privateFiles }),
     });
+  }
+
+  async #ensureCredentialKey(
+    manifest: PersonalDeploymentManifest,
+    paths: PersonalDeploymentPreparedPaths,
+  ): Promise<string> {
+    const directory = path.join(paths.rootDirectory, "credential-keys");
+    if (this.#privateFiles) await this.#privateFiles.ensureDirectory(directory);
+    else await ensurePrivateDirectory(directory);
+    await this.#excludeKeyDirectoryFromBackup?.(directory);
+
+    const store = this.#credentialKeyStore(paths);
     let state = await store.read();
     if (state && state.deploymentId !== manifest.deploymentId) {
       throw new ProtectedStateUnreadableError(

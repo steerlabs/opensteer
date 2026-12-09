@@ -100,7 +100,7 @@ export async function handleBrowserSourceCommand(
     case "browser.source.pair":
       return {
         type: command.type,
-        pairing: await createPairing(options, ownerId, command.replaceSourceId ?? null),
+        pairing: await createPairing(options, ownerId, context, command.replaceSourceId ?? null),
       };
     case "browser.source.rename":
       await options.service.renameSource({
@@ -180,22 +180,40 @@ export async function handleBrowserSourceCommand(
 /**
  * One signed, one-use invitation. A Personal Deployment reachable on loopback
  * lists that origin first (Chrome on the same Mac) and its remote route second
- * (Chrome elsewhere); the extension keeps the first one whose identity matches.
+ * (Chrome elsewhere); one on its own server (a Cloud Computer) lists its route
+ * first, Opensteer's one address that a move to another computer keeps. The
+ * extension keeps the first one whose identity matches.
  */
 async function createPairing(
   options: BrowserSourceRpcOptions,
   ownerId: UserId,
+  context: HostApiServerContext,
   replaceSourceId: import("@opensteer/core").BrowserSourceId | null = null,
 ): Promise<BrowserSourcePairing> {
   const loopback = isLoopbackHostname(new URL(options.canonicalOrigin).hostname);
-  const route = options.personal && loopback ? await options.currentRoute() : null;
-  const pairing = await options.service.createPairing({ ownerId, route, replaceSourceId });
+  const route = options.personal ? await options.currentRoute() : null;
+  const pairing = await options.service.createPairing({
+    ownerId,
+    // What the Home verified about the caller: its sign-in, and whether it reached a Personal
+    // Home on this same Mac through the loopback origin (a remote route is another surface).
+    caller: {
+      sessionId: context.session?.id ?? null,
+      onThisMac: options.personal && loopback && context.surface === "canonical",
+    },
+    route,
+    replaceSourceId,
+  });
   const document: BrowserSourceInvitationDocument = {
     version: 2,
-    destinations: [
-      { origin: options.canonicalOrigin, route: null },
-      ...(route ? [{ origin: route.document.route.origin, route }] : []),
-    ],
+    destinations: loopback
+      ? [
+          { origin: options.canonicalOrigin, route: null },
+          ...(route ? [{ origin: route.document.route.origin, route }] : []),
+        ]
+      : [
+          ...(route ? [{ origin: route.document.route.origin, route }] : []),
+          { origin: options.canonicalOrigin, route: null },
+        ],
     deploymentName: await options.deploymentName(),
     code: pairing.code,
     expiresAt: pairing.expiresAt,

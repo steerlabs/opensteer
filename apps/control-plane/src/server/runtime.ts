@@ -6,6 +6,7 @@ import { AgentDirectoryStore } from "../agent-directory/store.js";
 import { CloudComputerClaimer, HttpManagedHomeClient } from "../cloud-computers/claim.js";
 import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
+import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { CloudComputerStripe } from "../cloud-computers/stripe.js";
 import { appleClientSecret } from "../auth/apple-sign-in.js";
 import {
@@ -45,6 +46,18 @@ import { googleServiceAccountVerifier } from "../cloud-computers/provisioner-ver
 import { PostHogTelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import { ControlPlaneTelemetryStore } from "../telemetry/telemetry-store.js";
 import { HostedAppsPublishingBridge } from "../hosted-apps/publish-token.js";
+import { MainComputerLeaseStore } from "../main-computer/lease.js";
+import { DeploymentBackupService } from "../main-computer/backups.js";
+import {
+  DeploymentTransferService,
+  leaseTransfer,
+  transferProtectedBackups,
+} from "../main-computer/transfers.js";
+import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
+import { abandonDeployment } from "../main-computer/abandon.js";
+import { ownerTransferView } from "../main-computer/owner-transfer.js";
+import { S3BackupStorage } from "../main-computer/backup-storage.js";
+import { GoogleKmsBackupKeyring, LocalBackupKeyring } from "../main-computer/keyring.js";
 
 const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 
@@ -108,17 +121,22 @@ export async function startControlPlane(
       },
     );
     const cloud = config.cloudComputers;
+    const cloudCipher = cloud
+      ? new CloudComputerSecretCipher(config.adoptionOperationKey)
+      : undefined;
     const stripe = cloud
       ? new CloudComputerStripe({ key: cloud.stripeKey, returnUrl: config.publicOrigin })
       : undefined;
     const cloudComputers =
-      cloud && stripe
+      cloud && stripe && cloudCipher
         ? new CloudComputerStore(database, {
             config: cloud,
+            connectDomain: config.connectDomain,
             accountOrigin: config.publicOrigin,
             portalOrigin: config.portalOrigin,
-            cipher: new CloudComputerSecretCipher(config.adoptionOperationKey),
+            cipher: cloudCipher,
             stripe,
+            transfersAvailable: Boolean(config.deploymentBackups),
             returnUrl: new URL(cloudComputerPortalPath, config.portalOrigin),
             onBillingAttention: (message) =>
               logAccountEvent(logger ?? console, "account.billing.failed", {}, message),
@@ -187,6 +205,43 @@ export async function startControlPlane(
       redirectUri: portalCallbackUri(config.portalOrigin),
       scopes: portalOAuthScopes,
     });
+    const backupConfig = config.deploymentBackups;
+    const deploymentBackups = backupConfig
+      ? new DeploymentBackupService(database, {
+          keyring:
+            backupConfig.keyring.kind === "google-kms"
+              ? new GoogleKmsBackupKeyring(backupConfig.keyring.keyName)
+              : new LocalBackupKeyring(backupConfig.keyring.key),
+          storage: new S3BackupStorage(backupConfig.storage),
+          prefix: backupConfig.storage.prefix,
+          protectedBackups: transferProtectedBackups,
+        })
+      : undefined;
+    // A Cloud Computer left waiting by an abandoned Opensteer installs a new one instead.
+    const freshBoot = cloudComputers
+      ? async (computerId: string) => {
+          await cloudComputers
+            .mutate(CloudComputerIdSchema.parse(computerId), "reissue")
+            .catch((error: unknown) =>
+              (logger ?? console).error(
+                { err: error, computerId },
+                "Rebuilding a Cloud Computer left waiting by an abandoned Opensteer failed",
+              ),
+            );
+        }
+      : undefined;
+    const deploymentTransfers = deploymentBackups
+      ? new DeploymentTransferService(database, {
+          backups: deploymentBackups,
+          operationKey: config.adoptionOperationKey,
+          issuer: config.publicOrigin,
+          ...(cloudComputers && cloudCipher
+            ? { cloudComputers: cloudComputerTransfers(() => runBilling(), cloudCipher) }
+            : {}),
+          settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
+          ...(freshBoot ? { freshBoot } : {}),
+        })
+      : undefined;
     const server = await createControlPlaneServer(
       {
         ...(appleSignIn ? { appleSignIn } : {}),
@@ -196,6 +251,20 @@ export async function startControlPlane(
         connectLifecycle,
         ...(hostedOAuthBroker ? { hostedOAuthBroker } : {}),
         agentDirectory: new AgentDirectoryStore(database),
+        mainComputer: {
+          lease: new MainComputerLeaseStore(database, { openTransfer: leaseTransfer }),
+          ownerTransfer: (accountId, transferId) =>
+            ownerTransferView(database, accountId, transferId),
+          abandon: (accountId, deploymentId) =>
+            abandonDeployment(database, accountId, deploymentId, {
+              connectLifecycle,
+              ...(freshBoot ? { freshBoot } : {}),
+            }),
+          ...(deploymentBackups
+            ? { backups: deploymentBackups, kickBackupSweep: () => runDeploymentBackupSweep() }
+            : {}),
+          ...(deploymentTransfers ? { transfers: deploymentTransfers } : {}),
+        },
         ...(cloud && cloudComputers
           ? {
               cloudComputers: {
@@ -352,6 +421,30 @@ export async function startControlPlane(
     backupTimer?.unref();
     runBackupErasure();
 
+    let deploymentBackupPass: Promise<void> | undefined;
+    const runDeploymentBackupSweep = () => {
+      if (deploymentBackupPass || !deploymentBackups) return;
+      deploymentBackupPass = Promise.all([
+        deploymentBackups.sweep((error) =>
+          server.log.error({ err: error }, "Deployment backup erasure is pending"),
+        ),
+        deploymentTransfers?.sweep(),
+        connectLifecycle.sweepHandoffs((deploymentId, error) =>
+          server.log.error({ err: error, deploymentId }, "Connect handoff after a move is pending"),
+        ),
+      ])
+        .then(() => undefined)
+        .catch((error) => server.log.error({ err: error }, "Deployment backup sweep failed"))
+        .finally(() => {
+          deploymentBackupPass = undefined;
+        });
+    };
+    const deploymentBackupTimer = deploymentBackups
+      ? setInterval(runDeploymentBackupSweep, 60_000)
+      : undefined;
+    deploymentBackupTimer?.unref();
+    runDeploymentBackupSweep();
+
     let legacySweepPass: Promise<void> | undefined;
     const runLegacySweep = () => {
       if (legacySweepPass) return;
@@ -360,6 +453,14 @@ export async function startControlPlane(
           server.log.error(
             { err: error, deploymentId },
             "Legacy Connect hostname sweep failed for deployment",
+          ),
+        )
+        .then(() =>
+          connectLifecycle.revokeOrphanedResources((deploymentId, error) =>
+            server.log.error(
+              { err: error, deploymentId },
+              "Connect resources of an unlinked deployment could not be revoked",
+            ),
           ),
         )
         .then(() => undefined)
@@ -389,8 +490,10 @@ export async function startControlPlane(
           clearInterval(cleanup);
           clearInterval(billingTimer);
           clearInterval(backupTimer);
+          clearInterval(deploymentBackupTimer);
           await billingPass;
           await backupPass;
+          await deploymentBackupPass;
           await legacySweepPass;
           await cloudComputerClaimer?.close();
           await notificationDelivery?.close();

@@ -13,6 +13,7 @@ import {
 
 vi.mock("react-native", async () => ({
   ...(await import("../../test-support/yoga-frames.js")).layoutReactNative,
+  RefreshControl: () => null,
   Share: { share: async () => ({ action: "sharedAction" }) },
 }));
 vi.mock(
@@ -31,6 +32,14 @@ vi.mock("../ui/symbol.js", async () => {
   return {
     Symbol: (props: { size?: number }) => (
       <View style={{ height: props.size ?? 17, width: props.size ?? 17 }} />
+    ),
+  };
+});
+vi.mock("../ui/agent-orb.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    AgentOrb: (props: { size: number }) => (
+      <View style={{ height: props.size, width: props.size }} />
     ),
   };
 });
@@ -59,12 +68,7 @@ const sizes = [
 ] as const;
 const textSizes = [1, 1.35, 3.1] as const;
 
-/*
- * "Where should your Opensteer live?" on a phone: the two places, the Mac link, the website's
- * address and its Copy. Whatever the width and text size, each is whole, nothing covers
- * anything else, and every control is the size of a touch.
- */
-describe("where an account's first Opensteer lives, on a phone", () => {
+describe("the signed-in empty state, on a phone", () => {
   for (const size of sizes)
     for (const fontScale of textSizes)
       it(`stays whole on ${size.name} at text size ${fontScale}`, async () => {
@@ -81,17 +85,20 @@ describe("where an account's first Opensteer lives, on a phone", () => {
                   {
                     available: true,
                     detail: null,
-                    identity: null,
-                    origin: "https://accounts.example.com",
+                    identity: {
+                      email: "alex@example.com",
+                      issuer: "https://accounts.example.com",
+                      subject: "acct_1",
+                    },
                     status: "signed-in",
                   } as never
                 }
-                cloudAddress="https://app.opensteer.com/cloud-computer/checkout"
                 failure={null}
+                mode="empty"
                 onAccount={() => undefined}
-                onAddress={() => undefined}
-                onCopyCloudAddress={() => undefined}
-                onScan={() => undefined}
+                onCloudComputer={() => undefined}
+                onRefresh={() => undefined}
+                onSignOut={() => undefined}
                 portalOrigin="https://app.opensteer.com"
                 signedInAs="alex@example.com"
                 signingIn={false}
@@ -105,17 +112,19 @@ describe("where an account's first Opensteer lives, on a phone", () => {
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const words = [
-          "Where should your Opensteer live?",
-          "Free. Works while your Mac is awake.",
-          "Always on. Set it up on the Opensteer website, then come back here.",
-          "https://app.opensteer.com/cloud-computer/checkout",
-          "Your Opensteer appears here as soon as it’s ready.",
+          "Opensteer isn't set up yet.",
+          "It needs a Mac or a Cloud Computer.",
+          "Opensteer opens here automatically as soon as it's ready.",
         ];
         const said = words.map((text) => textElement(container, text));
         for (const [index, element] of said.entries())
           expect(frames.cut(element), `"${words[index]}" is cut`).toBe(false);
         const controls = [...container.querySelectorAll("[data-pressable]")];
-        expect(controls.length).toBeGreaterThanOrEqual(3);
+        expect(controls.map((control) => control.textContent)).toEqual([
+          "Get Opensteer for Mac",
+          "Get a Cloud Computer",
+          "Sign out",
+        ]);
         const page = { height: Number.POSITIVE_INFINITY, width: size.width, x: 0, y: 0 };
         for (const control of controls) {
           const frame = frames.frame(control);
@@ -131,19 +140,13 @@ describe("where an account's first Opensteer lives, on a phone", () => {
                 `${control.textContent} covers "${element.textContent}"`,
               ).toBe(false);
         }
-        for (let a = 0; a < said.length; a += 1)
-          for (let b = a + 1; b < said.length; b += 1)
-            expect(
-              overlaps(frames.frame(said[a]!), frames.frame(said[b]!)),
-              `"${words[a]}" and "${words[b]}" cover each other`,
-            ).toBe(false);
       });
 });
 
-describe("the phone's front door", () => {
+describe("the signed-out Welcome screen", () => {
   for (const size of sizes)
     for (const fontScale of textSizes)
-      it(`keeps Sign in and Other ways in whole on ${size.name} at text size ${fontScale}`, async () => {
+      it(`keeps Welcome to Opensteer and Sign in whole on ${size.name} at text size ${fontScale}`, async () => {
         layoutWindow.fontScale = fontScale;
         const container = document.createElement("div");
         document.body.append(container);
@@ -158,14 +161,12 @@ describe("the phone's front door", () => {
                     available: true,
                     detail: null,
                     identity: null,
-                    origin: "https://accounts.example.com",
                     status: "signed-out",
                   } as never
                 }
-                failure={null}
+                failure="Sign-in was cancelled."
+                mode="signed-out"
                 onAccount={() => undefined}
-                onAddress={() => undefined}
-                onScan={() => undefined}
                 portalOrigin="https://app.opensteer.com"
                 signingIn={false}
               />
@@ -177,22 +178,13 @@ describe("the phone's front door", () => {
           textFaults(frames, { column: size.width - 32 - 24 }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
-        const sentence = textElement(container, "will find your Opensteer");
-        expect(frames.cut(sentence), "the sentence is cut").toBe(false);
+        const title = textElement(container, "Welcome to Opensteer");
+        expect(frames.cut(title), "the title is cut").toBe(false);
         const controls = [...container.querySelectorAll("[data-pressable]")];
-        expect(controls.map((control) => control.textContent)).toEqual([
-          "Sign in",
-          "Other ways in",
-        ]);
-        for (const control of controls) {
-          const frame = frames.frame(control);
-          expect(
-            frame.height,
-            `${control.textContent} is smaller than a touch`,
-          ).toBeGreaterThanOrEqual(43.5);
-          expect(overlaps(frame, frames.frame(sentence))).toBe(false);
-          expect(frame.x + frame.width).toBeLessThanOrEqual(size.width);
-        }
-        expect(overlaps(frames.frame(controls[0]!), frames.frame(controls[1]!))).toBe(false);
+        expect(controls.map((control) => control.textContent)).toEqual(["Sign in"]);
+        const frame = frames.frame(controls[0]!);
+        expect(frame.height).toBeGreaterThanOrEqual(43.5);
+        expect(overlaps(frame, frames.frame(title))).toBe(false);
+        expect(frame.x + frame.width).toBeLessThanOrEqual(size.width);
       });
 });

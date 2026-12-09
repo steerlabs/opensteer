@@ -135,7 +135,7 @@ describe("PersonalRemoteAccessService", () => {
   it("issues a Connect credential and publishes Connect as on only as the step of its operation (AD10)", async () => {
     const issuer = "https://accounts.opensteer.test";
     const keys = generateKeyPairSync("ed25519");
-    const refusal = "Remote access changes only as part of a change you asked for in Opensteer.";
+    const refusal = "This changes only as part of a change you asked for in Opensteer.";
     const steps = [
       {
         name: "connect-provision",
@@ -254,7 +254,7 @@ describe("PersonalRemoteAccessService", () => {
         schemaVersion: 2,
         state: "ready",
       }),
-    ).rejects.toThrow("Remote access changes only as part of a change you asked for in Opensteer.");
+    ).rejects.toThrow("This changes only as part of a change you asked for in Opensteer.");
   });
 
   it("self-heals an already-committed Connect route without a fresh operation, tracks live reach, and exposes legacy route aliases", async () => {
@@ -347,7 +347,7 @@ describe("PersonalRemoteAccessService", () => {
         },
         true,
       ),
-    ).rejects.toThrow("Remote access changes only as part of a change you asked for in Opensteer.");
+    ).rejects.toThrow("This changes only as part of a change you asked for in Opensteer.");
 
     // Publishing ready + healthy moves reach to "live" while fresh (<150s).
     await service.publishConnectProjection(ownerSession(), {
@@ -467,9 +467,6 @@ describe("PersonalRemoteAccessService", () => {
     await expect(
       service.configure({ session }, { mode: "off", routeOrigin: null, schemaVersion: 1 }),
     ).rejects.toMatchObject({ code: "forbidden" });
-    await expect(service.issuePairingCode({ session })).rejects.toMatchObject({
-      code: "forbidden",
-    });
     expect(fixture.updated).not.toHaveBeenCalled();
   });
 
@@ -563,7 +560,7 @@ describe("PersonalRemoteAccessService", () => {
       }),
     ).rejects.toMatchObject({
       code: "forbidden",
-      message: "Account-link issuer does not match this Personal Host",
+      message: "That Opensteer account can’t hold this Opensteer.",
     });
 
     await expect(
@@ -699,7 +696,7 @@ describe("PersonalRemoteAccessService", () => {
         return Response.json({ deploymentId: pinnedAuthority.deploymentId, published: true });
       }
       expect(input.toString()).toBe(
-        "https://accounts.opensteer.test/v1/host/personal-account-link/activate",
+        "https://accounts.opensteer.test/v1/host/personal-account-link/activate?understands=canonical-personal&understands=one-opensteer",
       );
       expect(init).toMatchObject({ method: "POST" });
       expect(JSON.parse(String(init?.body))).toEqual({
@@ -791,7 +788,7 @@ describe("PersonalRemoteAccessService", () => {
 
       await expect(service.approveAccountLink(ownerSession(), challenge)).rejects.toMatchObject({
         code: "conflict",
-        message: "Personal Host already holds an Opensteer Account link",
+        message: "Opensteer is already in an Opensteer account.",
       });
 
       await expect(
@@ -836,6 +833,55 @@ describe("PersonalRemoteAccessService", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  // The Mac app's fresh start after a lost reservation is exactly this sequence: the refused
+  // activation leaves the row activating with nothing pending, and the ordinary removal then
+  // cancels at the Account (already cancelled answers success) and drops the row.
+  it("removes an activating link whose reservation the Account cancelled", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const link = accountLink("https://accounts.opensteer.test");
+    link.state = "activating";
+    const fixture = accountMutationDatabase(link);
+    const paths: string[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(input.toString());
+      paths.push(url.pathname);
+      if (url.pathname === "/v1/host/personal-account-link/activate") {
+        return Response.json(
+          {
+            error: {
+              code: "conflict",
+              message: "Account-link reservation was cancelled",
+              reason: "personal-account-link-cancelled",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      return Response.json({ deploymentId: authority.deploymentId, unlinked: true });
+    });
+    const service = new PersonalRemoteAccessService({
+      authority,
+      database: ownerAuthority(fixture.database) as never,
+      fetch,
+      grantVerifier: { issuer: link.issuer } as never,
+      identity: fakeIdentity(),
+      keys,
+    });
+
+    await expect(
+      service.resumeAccountLink(ownerSession(), { schemaVersion: 1 }),
+    ).rejects.toMatchObject({ reason: "personal-account-link-cancelled" });
+    expect(link.accountOperation).toBeNull();
+    expect(fixture.deleteLink).not.toHaveBeenCalled();
+
+    await expect(service.removeAccountLink(ownerSession())).resolves.toBeUndefined();
+    expect(fixture.deleteLink).toHaveBeenCalledOnce();
+    expect(paths).toEqual([
+      "/v1/host/personal-account-link/activate",
+      "/v1/host/personal-account-link",
+    ]);
+  });
+
   it("refuses an out-of-order link removal while the Host route is Connect", async () => {
     const keys = generateKeyPairSync("ed25519");
     const pinnedAuthority = authority;
@@ -854,7 +900,7 @@ describe("PersonalRemoteAccessService", () => {
 
     await expect(service.removeAccountLink(ownerSession())).rejects.toMatchObject({
       code: "conflict",
-      message: "Disable the Connect route before unlinking the Opensteer Account",
+      message: "Disconnect Opensteer before removing it from its account.",
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(fixture.deleteLink).not.toHaveBeenCalled();
@@ -885,7 +931,7 @@ describe("PersonalRemoteAccessService", () => {
 
     await expect(service.removeAccountLink(ownerSession())).rejects.toMatchObject({
       code: "conflict",
-      message: "Disable the Connect route before unlinking the Opensteer Account",
+      message: "Disconnect Opensteer before removing it from its account.",
     });
     expect(fetch).toHaveBeenCalledOnce();
     expect(fixture.deleteLink).not.toHaveBeenCalled();
@@ -1032,7 +1078,7 @@ describe("PersonalRemoteAccessService", () => {
       ),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: "Connect route changed unexpectedly while reconnecting.",
+      message: "Opensteer’s address changed while reconnecting. Try again.",
     });
 
     // An explicit repair must also refuse configure() switching to an unrelated origin.
@@ -1057,7 +1103,7 @@ describe("PersonalRemoteAccessService", () => {
       }),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: "Remote access changes only as part of a change you asked for in Opensteer.",
+      message: "This changes only as part of a change you asked for in Opensteer.",
     });
 
     // When the Account lists the committed origin as legacy, repair accepts the rehome and persists
@@ -1111,7 +1157,7 @@ describe("PersonalRemoteAccessService", () => {
       }),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: "Remote access changes only as part of a change you asked for in Opensteer.",
+      message: "This changes only as part of a change you asked for in Opensteer.",
     });
     await expect(
       restartedService.configure(ownerSession(), {

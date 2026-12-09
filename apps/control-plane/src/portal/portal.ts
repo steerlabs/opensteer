@@ -3,6 +3,7 @@ import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
 import type { CloudComputerStore } from "../cloud-computers/store.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
+  accountUnderstands,
   IssuePersonalHostAccountLinkChallengeRequestSchema,
   CompletePersonalHostAccountLinkRequestSchema,
   AccountDeploymentSchema,
@@ -69,9 +70,6 @@ export const portalSignOutPath = "/auth/sign-out";
 export const portalDeleteAccountPath = "/account/delete";
 export const portalPersonalConnectPath = (deploymentId: string) =>
   `/deployments/${encodeURIComponent(deploymentId)}/connect`;
-export const portalRemoveDeploymentPath = (deploymentId: string) =>
-  `/deployments/${encodeURIComponent(deploymentId)}/remove`;
-
 const portalFlowLifetimeMilliseconds = 10 * 60 * 1_000;
 const maximumReturnPathLength = 512;
 const silentSignInErrors = new Set([
@@ -198,20 +196,18 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         computer.deploymentId ? [computer.deploymentId] : [],
       ),
     );
-    const presence = await Promise.all(
-      deployments.map((deployment) =>
-        store.isDeploymentPresentForAccount(accountId, deployment.id),
-      ),
-    );
     return sendBrowserPage(reply, {
       body: portalHomeBody({
-        account: { displayName: session.displayName || null, email: session.email },
+        account: {
+          displayName: session.displayName || null,
+          email: session.email,
+          ...(session.signInProvider ? { signInProvider: session.signInProvider } : {}),
+        },
         deleteAccountHref: portalDeleteAccountPath,
         desktopDownloadUrl: dependencies.desktopDownloadUrl ?? null,
-        rows: deployments.map((deployment, index) =>
+        rows: deployments.map((deployment) =>
           deploymentCard(
             deployment,
-            presence[index] === true,
             cloud.has(deployment.id) ? "cloud" : computers === null ? "unknown" : "not-cloud",
           ),
         ),
@@ -256,9 +252,10 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     failed: boolean,
   ): Promise<string> {
     const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
-    const [owned, computers] = await Promise.all([
+    const [owned, computers, deletionView] = await Promise.all([
       dependencies.store.ownedDeployments(accountId),
       dependencies.cloudComputers?.listForAccount(accountId) ?? [],
+      dependencies.store.accountDeletionView(accountId),
     ]);
     const live = computers.filter((computer) => computer.status !== "deleted");
     const cloudDeployments = new Set(computers.flatMap(({ deploymentId }) => deploymentId ?? []));
@@ -266,15 +263,21 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       body: deleteAccountBody({
         action: portalDeleteAccountPath,
         computers: owned
-          .filter((deployment) => deployment.reachability === "routed")
+          .filter(
+            (deployment) =>
+              deployment.reachability === "routed" && !cloudDeployments.has(deployment.id),
+          )
           .map((deployment) => deployment.name),
         email: session.email,
         failed,
+        mainComputerCurrent: deletionView.mainComputerCurrent,
         // A Cloud Computer is said for itself, never as a server that stops signing people in.
-        servers: owned.filter(
-          (deployment) =>
-            deployment.reachability !== "routed" && !cloudDeployments.has(deployment.id),
-        ),
+        servers: owned
+          .filter(
+            (deployment) =>
+              deployment.reachability !== "routed" && !cloudDeployments.has(deployment.id),
+          )
+          .map((deployment) => deployment.name),
         cloudComputer: live.length > 0,
       }),
       fonts,
@@ -376,8 +379,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         cloudComputers: dependencies.cloudComputers,
         openHome: async (accountId, deploymentId) => {
           const home = await store.deploymentForAccount(accountId, deploymentId);
-          return home?.lifecycle === "active" && home.reachability === "canonical"
-            ? deploymentOrigin(home.canonicalOrigin)
+          // Opened at its stable Opensteer address and signed in by the Account, as a Mac is.
+          return home?.lifecycle === "active" && home.reachability === "routed"
+            ? portalPersonalConnectPath(home.id)
             : null;
         },
         fonts,
@@ -412,7 +416,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       app.get("/personal-host-link", async (request, reply) => {
         guard(request);
         const query = z
-          .strictObject({ origin: z.url(), nonce: z.string().uuid() })
+          .strictObject({
+            origin: z.url(),
+            nonce: z.string().uuid(),
+            understands: z.union([z.string(), z.array(z.string())]).optional(),
+          })
           .parse(request.query);
         const parent = new URL(query.origin);
         if (parent.origin !== query.origin || !["http:", "https:"].includes(parent.protocol))
@@ -424,13 +432,18 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
             302,
           );
         const nonce = randomBytes(18).toString("base64url");
+        const scriptParameters = {
+          origin: query.origin,
+          nonce: query.nonce,
+          oneOpensteer: accountUnderstands(request.url, "one-opensteer"),
+        };
         void reply.header("referrer-policy", "no-referrer");
         return sendBrowserPage(reply, {
           body: personalLinkBody({
             account: { displayName: session.displayName || null, email: session.email },
             computerOrigin: query.origin,
             nonce,
-            script: personalLinkScript(JSON.stringify(query).replace(/</gu, "\\u003c")),
+            script: personalLinkScript(JSON.stringify(scriptParameters).replace(/</gu, "\\u003c")),
           }),
           fonts,
           layout: "card",
@@ -447,6 +460,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const result = await dependencies.personalRemoteAccount.issueLinkChallenge(
           ControlPlaneAccountIdSchema.parse(session.accountId),
           IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
+          { allowLegacyMultiDeployment: !accountUnderstands(request.url, "one-opensteer") },
         );
         return reply.header("cache-control", "no-store").send(result);
       });
@@ -459,6 +473,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const result = await dependencies.personalRemoteAccount.completeLink(
           ControlPlaneAccountIdSchema.parse(session.accountId),
           CompletePersonalHostAccountLinkRequestSchema.parse(request.body),
+          { allowLegacyMultiDeployment: !accountUnderstands(request.url, "one-opensteer") },
         );
         return reply.header("cache-control", "no-store").send(result);
       });
@@ -625,13 +640,18 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           );
         }
         const issued = IssueAccountHostSessionGrantResponseSchema.parse(
-          await service.issueSessionGrant(accountId, deployment.id, {
-            clientSurface: "browser",
-            expectedAuthority: deployment.authorityEnvelope.document,
-            expectedRoute: deployment.connectRoute,
-            portalOrigin: origin.origin,
-            targetKind: "personal-connect",
-          }),
+          await service.issueSessionGrant(
+            accountId,
+            deployment.id,
+            {
+              clientSurface: "browser",
+              expectedAuthority: deployment.authorityEnvelope.document,
+              expectedRoute: deployment.connectRoute,
+              portalOrigin: origin.origin,
+              targetKind: "personal-connect",
+            },
+            session.accountSessionCreatedAt,
+          ),
         );
         return sendPersonalConnectHandoff(reply, {
           deploymentName: deployment.name,
@@ -639,20 +659,6 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           grant: issued.grant,
           routeOrigin: deployment.connectRoute.document.route.origin,
         });
-      });
-
-      app.post("/deployments/:deploymentId/remove", async (request, reply) => {
-        guard(request);
-        void reply.header("cache-control", "no-store");
-        requireExactOrigin(request, origin.origin);
-        const session = await readSession(request, reply);
-        if (!session) return reply.redirect(portalSignInPath, 303);
-        const { deploymentId } = PersonalConnectParamsSchema.parse(request.params);
-        await store.removeDeploymentFromDirectory(
-          ControlPlaneAccountIdSchema.parse(session.accountId),
-          deploymentId,
-        );
-        return reply.redirect("/", 303);
       });
     },
   };
@@ -710,7 +716,6 @@ function normalizedApexDomain(value: string): string {
  */
 export function deploymentCard(
   deployment: AccountDeploymentDirectoryEntry,
-  present: boolean,
   /**
    * What the Account's own read of Cloud Computers says of this Home: one of them, none of them,
    * or nothing known because the read failed.
@@ -719,7 +724,7 @@ export function deploymentCard(
   cloud: "cloud" | "not-cloud" | "unknown" = "not-cloud",
 ): string {
   const current = currentAccountDeployment(deployment);
-  const statusInfo = accountDeploymentStatus(deployment, present, current !== null);
+  const statusInfo = accountDeploymentStatus(deployment, current !== null);
   const selectable =
     current !== null &&
     (statusInfo === null || deploymentStatusSelectable(statusInfo.status)) &&
@@ -736,8 +741,6 @@ export function deploymentCard(
     id: deployment.id,
     ...placeKind(deployment, cloud),
     name: deployment.name,
-    remove:
-      deployment.access === "member" ? { action: portalRemoveDeploymentPath(deployment.id) } : null,
     status: statusInfo
       ? {
           label: deploymentStatusLabel(statusInfo.status),
@@ -778,12 +781,10 @@ function currentAccountDeployment(deployment: AccountDeploymentDirectoryEntry) {
 /** Where an AccountDeployment currently *is*, in the one status vocabulary. */
 function accountDeploymentStatus(
   deployment: AccountDeploymentDirectoryEntry,
-  present: boolean,
   compatible: boolean,
 ): DeploymentStatusInfo | null {
   return deploymentStatusFromAccountDirectory({
     compatible,
-    present: deployment.access === "owner" || present,
     reachability: deployment.reachability,
     ...(deployment.reachability === "routed"
       ? {
@@ -878,12 +879,18 @@ function personalLinkScript(parameters: string): string {
     for (const part of document.querySelectorAll('[data-when]')) part.hidden = !part.dataset.when.split(' ').includes(state);
     if (titles[state]) title.textContent = titles[state];
   };
+  const suffix = parameters.oneOpensteer ? '?understands=one-opensteer' : '';
   const tell = (kind, result, error) => parent.postMessage({ kind, result, error, nonce: parameters.nonce }, parameters.origin);
   const post = async (path, input) => {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), redirect: 'error' });
-    if (!response.ok) throw new Error('Account linking did not finish.');
+    if (!response.ok) {
+      // The Account's refusal crosses to the app as its reason and sentence.
+      const refused = (await response.json().catch(() => null))?.error;
+      throw { reason: refused?.reason ?? null, message: refused?.message ?? 'Account linking did not finish.' };
+    }
     return response.json();
   };
+  const refusal = (error) => ({ reason: error?.reason ?? null, message: error?.message ?? null });
   window.addEventListener('message', async (event) => {
     if (event.source !== parent || event.origin !== parameters.origin || event.data?.nonce !== parameters.nonce) return;
     if (event.data.kind === 'challenge' && !accepted && !challenge) {
@@ -892,8 +899,8 @@ function personalLinkScript(parameters: string): string {
       allow.disabled = false;
       show('ready');
     } else if (event.data.kind === 'complete' && accepted && issuedChallengeId && event.data.input?.proof?.document?.challenge?.id === issuedChallengeId) {
-      try { const result = await post('/personal-host-link/complete', event.data.input); completed = true; tell('complete', result); show('linked'); setTimeout(() => window.close(), 1500); }
-      catch { tell('complete', null, true); show('failed'); }
+      try { const result = await post('/personal-host-link/complete' + suffix, event.data.input); completed = true; tell('complete', result); show('linked'); setTimeout(() => window.close(), 1500); }
+      catch (error) { tell('complete', null, refusal(error)); show('failed'); }
     }
   });
   allow.onclick = async () => {
@@ -901,8 +908,8 @@ function personalLinkScript(parameters: string): string {
     accepted = true;
     allow.disabled = true;
     show('linking');
-    try { const result = await post('/personal-host-link/challenge', challenge); issuedChallengeId = result.challengeId; tell('challenge', result); }
-    catch { tell('challenge', null, true); show('failed'); }
+    try { const result = await post('/personal-host-link/challenge' + suffix, challenge); issuedChallengeId = result.challengeId; tell('challenge', result); }
+    catch (error) { tell('challenge', null, refusal(error)); show('failed'); }
   };
   window.addEventListener('pagehide', () => { if (parent && !completed) tell('cancelled'); });
   if (parent) tell('ready'); else show('orphan');

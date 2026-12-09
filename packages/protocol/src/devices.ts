@@ -7,12 +7,58 @@ import {
   DeviceDriverGenerationSchema,
   PhoneDisplayDefinitionIdSchema,
   RunnerIdSchema,
+  sameStringSet,
+  type DeviceKind,
 } from "@opensteer/core";
+import type { RunnerDevice, RunnerModuleName } from "./runner-identity.js";
+
+/**
+ * What a device is, from what it reports about itself: the one rule the Home's device list and
+ * its inventory both read. The main computer is the Home's; a phone is an iPhone (the Opensteer
+ * app) or a phone that says it is Opensteer, and an Android phone with the phone grant is an
+ * Agent Phone; a computer running the Opensteer app is a computer, one that says it is a server a
+ * server. Only what reports nothing recognisable stays unknown.
+ */
+export function deviceKind(input: {
+  readonly main: boolean;
+  readonly allowedModules: readonly RunnerModuleName[];
+  readonly device: Pick<RunnerDevice, "app" | "form" | "platform"> | null;
+}): DeviceKind {
+  const device = input.device;
+  if (input.main) return "home";
+  if (device?.form === "phone") {
+    if (device.app === "opensteer" || device.platform === "ios") return "phone";
+    return device.platform === "android" &&
+      sameStringSet(input.allowedModules, ["browser", "integrations"])
+      ? "agent-phone"
+      : "unknown";
+  }
+  return device?.app === "opensteer"
+    ? "computer"
+    : device?.form === "server"
+      ? "server"
+      : "unknown";
+}
+
+/**
+ * A capability a device reports, by an open id ("browser", "apps", "files", "commands", "agents",
+ * or an app's own id such as "apple-calendar"). Clients render whatever arrives.
+ */
+export const DeviceCapabilityIdSchema = z
+  .string()
+  .min(1)
+  .max(120)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u);
+export type DeviceCapabilityId = z.infer<typeof DeviceCapabilityIdSchema>;
 
 export const DeviceInitialAccessSchema = z.strictObject({
+  /** "Let agents use this device". Omitted reads as off: a new Mac or phone starts off. */
+  use: z.boolean().optional(),
   browser: z.boolean(),
   apps: z.boolean(),
   files: z.boolean(),
+  /** Run commands. Omitted follows Files. */
+  commands: z.boolean().optional(),
   /** Whether tasks run on this computer. Omitted reads as on. */
   agents: z.boolean().optional(),
 });
@@ -40,7 +86,7 @@ export type RunnerLeaveResponse = z.infer<typeof RunnerLeaveResponseSchema>;
 
 export const DeviceRefusalContextSchema = z.object({
   machineId: DeviceIdSchema,
-  capability: z.enum(["browser", "apps", "files"]),
+  capability: DeviceCapabilityIdSchema,
   /** The Device's display name, for a caller allowed to know the Device. */
   machineName: z.string().min(1).max(200).optional(),
 });
@@ -107,30 +153,36 @@ function conservativeAvailability<T extends DeviceAvailability>(value: T): T {
 export const DeviceAvailabilityViewSchema = z
   .object(deviceAvailabilityViewShape)
   .transform(conservativeAvailability);
-export const DeviceCapabilitySchema = DeviceAvailabilitySchema.safeExtend({
-  supported: z.boolean(),
-  enabled: z.boolean(),
-  configurable: z.boolean(),
-});
+export const DeviceCapabilityLevelSchema = z.enum(["read", "read-write"]);
+export type DeviceCapabilityLevel = z.infer<typeof DeviceCapabilityLevelSchema>;
+const deviceCapabilityEntryShape = {
+  id: DeviceCapabilityIdSchema,
+  name: z.string().min(1).max(120),
+  /** The person allowed it: it is on the device page's Allowed list, with Revoke when revocable. */
+  allowed: z.boolean(),
+  level: DeviceCapabilityLevelSchema.optional(),
+  /** What the device says about it, such as "Limited: only selected photos" or "Write-only". */
+  detail: z.string().min(1).max(500).optional(),
+  /** Held only by agents with full access (Files and Run commands on the main computer). */
+  protected: z.boolean().optional(),
+  revocable: z.boolean(),
+  /** The approval that allows an app, which Revoke disconnects. */
+  approvalId: z.string().min(1).max(255).optional(),
+};
+/** One capability a device reports, as the Home sees it now. */
+export const DeviceCapabilitySchema = DeviceAvailabilitySchema.safeExtend(
+  deviceCapabilityEntryShape,
+);
 export type DeviceCapability = z.infer<typeof DeviceCapabilitySchema>;
 export const DeviceCapabilityViewSchema = z
   .object({
     ...deviceAvailabilityViewShape,
-    supported: z.boolean(),
-    enabled: z.boolean(),
-    configurable: z.boolean(),
+    ...deviceCapabilityEntryShape,
+    level: DeviceCapabilityLevelSchema.optional().catch(undefined),
   })
   .transform(conservativeAvailability);
-export const DeviceCapabilitiesSchema = z.object({
-  browser: DeviceCapabilityViewSchema,
-  apps: DeviceCapabilityViewSchema,
-  files: DeviceCapabilityViewSchema,
-  /**
-   * Whether tasks run on this computer. Every Host sends it; optional because readers such as the
-   * desktop menu bar still parse rows that carry only the first three capabilities.
-   */
-  agents: DeviceCapabilityViewSchema.optional(),
-});
+/** What a device reports, in order: a device that does not report something has no entry for it. */
+export const DeviceCapabilitiesSchema = z.array(DeviceCapabilityViewSchema).max(128);
 export type DeviceCapabilities = z.infer<typeof DeviceCapabilitiesSchema>;
 
 export const PhoneDisplayActionTypeSchema = z.enum([

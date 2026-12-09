@@ -29,6 +29,7 @@ import {
 } from "@opensteer/protocol";
 import {
   createHash,
+  createHmac,
   randomBytes,
   randomInt,
   sign,
@@ -101,12 +102,19 @@ const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 const challengePattern = /^[A-Za-z0-9_-]{43}$/;
 const RedirectValueSchema = z.string().min(1).max(2048);
 const RedirectSchema = RedirectValueSchema.refine(validRedirect);
-const ClientSchema = z.object({
-  v: z.literal(1),
-  issuer: z.string(),
+const ClientFields = {
   name: z.string().min(1).max(100),
   redirects: z.array(RedirectSchema).min(1).max(5),
-});
+};
+/**
+ * A registered client is named by the Deployment that signed it (v2), so it signs in at every
+ * address Opensteer is reached at, before and after it moves. A v1 client named the issuer it
+ * registered at, which stays accepted wherever this Deployment was reached before.
+ */
+const ClientSchema = z.discriminatedUnion("v", [
+  z.object({ v: z.literal(1), issuer: z.string(), ...ClientFields }),
+  z.object({ v: z.literal(2), deploymentId: z.string(), ...ClientFields }),
+]);
 type Client = z.infer<typeof ClientSchema>;
 const defaultClientName = "MCP client";
 /** A client's own name enters the Home clean, as every name from outside does. */
@@ -214,6 +222,23 @@ interface ConnectionOAuthOptions {
   readonly store: AgentConnectionStore;
   readonly signingKey: KeyObject;
   readonly verificationKey: KeyObject;
+  /**
+   * The secret a refresh's successor is derived from. It is the Opensteer's own, not this Host's
+   * (`refreshSuccessorKey`), so it moves with the Opensteer: a refresh retried on the computer
+   * Opensteer moved to, after its answer was lost on the one it left, gets the very same pair.
+   * A direct access token is derived from it too (`createToken`), for the same reason.
+   */
+  readonly refreshKey: Buffer;
+  /**
+   * The public keys of the Host instances that ran this Deployment before it moved to this
+   * computer: a client they registered keeps working, so its agent need not connect again.
+   */
+  readonly predecessorVerificationKeys?: readonly KeyObject[];
+  /**
+   * The addresses this Deployment was reached at besides the request's own (its own canonical
+   * origin, its earlier Hosts'): a v1 client registered at one of them keeps signing in.
+   */
+  readonly formerOrigins?: readonly string[];
   readonly now?: () => number;
   readonly onMaintenanceChanged?: () => void;
   /**
@@ -239,6 +264,17 @@ interface ConnectionOAuthOptions {
     get(): Promise<AgentDirectoryDocument | null>;
     current(): AgentDirectoryDocument | null;
   };
+}
+
+/**
+ * The refresh-successor secret, from the credential key and this Deployment's optional per-restore
+ * derivation salt: the credential key travels in its sealed archive whenever it moves, while
+ * Restore rotates the salt so replaying a post-backup token creation cannot mint the same bearer.
+ */
+export function refreshSuccessorKey(credentialKey: Buffer, derivationSalt?: string | null): Buffer {
+  const mac = createHmac("sha256", credentialKey).update("opensteer/mcp-refresh-successor/v1");
+  if (derivationSalt) mac.update("\0").update(derivationSalt);
+  return mac.digest();
 }
 
 export class ConnectionOAuthRedirectError extends ConnectionOAuthError {
@@ -348,7 +384,7 @@ export class ConnectionOAuth {
     this.attempts.clear();
   }
 
-  register(origin: string, input: unknown) {
+  register(input: unknown) {
     const parsed = RegistrationSchema.safeParse(input);
     if (!parsed.success) throw new ConnectionOAuthError("invalid_client_metadata");
     const redirects = parsed.data.redirect_uris.filter(
@@ -356,15 +392,15 @@ export class ConnectionOAuth {
     );
     if (!redirects.length) throw new ConnectionOAuthError("invalid_client_metadata");
     const client: Client = {
-      v: 1,
-      issuer: origin + mcpIssuerPath,
+      v: 2,
+      deploymentId: this.#options.deploymentId,
       name: parsed.data.client_name,
       redirects,
     };
     const body = Buffer.from(JSON.stringify(client)).toString("base64url");
     const signature = sign(
       null,
-      Buffer.from(`opensteer-mcp-client-v1.${body}`),
+      Buffer.from(`opensteer-mcp-client-v2.${body}`),
       this.#options.signingKey,
     ).toString("base64url");
     return {
@@ -383,20 +419,32 @@ export class ConnectionOAuth {
       !signature ||
       extra ||
       clientId.length > 16_384 ||
-      !/^[A-Za-z0-9_-]+$/.test(signature) ||
-      !verify(
-        null,
-        Buffer.from(`opensteer-mcp-client-v1.${body}`),
-        this.#options.verificationKey,
-        Buffer.from(signature, "base64url"),
-      )
+      !/^[A-Za-z0-9_-]+$/.test(signature)
     )
       throw new ConnectionOAuthError("invalid_client");
+    const signedAs = (version: 1 | 2) =>
+      [this.#options.verificationKey, ...(this.#options.predecessorVerificationKeys ?? [])].some(
+        (key) =>
+          verify(
+            null,
+            Buffer.from(`opensteer-mcp-client-v${version}.${body}`),
+            key,
+            Buffer.from(signature, "base64url"),
+          ),
+      );
     try {
       const client = ClientSchema.parse(
         JSON.parse(Buffer.from(body, "base64url").toString("utf8")),
       );
-      if (client.issuer !== origin + mcpIssuerPath) throw new Error();
+      if (!signedAs(client.v)) throw new Error();
+      if (client.v === 2 && client.deploymentId !== this.#options.deploymentId) throw new Error();
+      if (
+        client.v === 1 &&
+        ![origin, ...(this.#options.formerOrigins ?? [])].some(
+          (known) => client.issuer === known + mcpIssuerPath,
+        )
+      )
+        throw new Error();
       return { ...client, name: sanitizeClientName(client.name) || defaultClientName };
     } catch {
       throw new ConnectionOAuthError("invalid_client");
@@ -602,12 +650,15 @@ export class ConnectionOAuth {
   /**
    * The owner's answer. Approving needs the sign-in's code, which only the page that started it
    * can read: that page sends it itself, any other device has the person type it. Five wrong
-   * codes end the sign-in. Denying needs none.
+   * codes end the sign-in. Approving a new connection gives an agent authority, so it also needs
+   * the person present (`present`, the door's one check), asked before the code is read so a
+   * stale session cannot even try codes. Denying needs neither.
    */
   async decide(
     command: Extract<HostApiCommand, { type: "connection.authorize" }>,
     userId: UserId,
     sessionId: AuthSessionId,
+    present: () => Promise<void>,
   ) {
     // Only the Home's owner reads or answers a sign-in, a denial included.
     await this.store.requireOwner(userId);
@@ -631,7 +682,16 @@ export class ConnectionOAuth {
         });
     } else {
       const decision = command.decision;
-      if (decision.kind === "approve") this.#checkCode(key, pending, decision.confirmationCode);
+      if (decision.kind === "approve") {
+        await present();
+        // Answered, or ended, while the person confirmed: that answer stands.
+        if (this.#consent(command.requestId) !== pending || pending.approving || pending.decision)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This connection request has already been answered.",
+          });
+        this.#checkCode(key, pending, decision.confirmationCode);
+      }
       pending.approving = true;
       try {
         let connectionId: string | null = null;
@@ -813,8 +873,9 @@ export class ConnectionOAuth {
   }
   /**
    * Creates a direct access-token connection for an agent or script that cannot sign in with OAuth.
-   * Both the connection id and bearer token are deterministically derived from the Home signing key
-   * and idempotency key so a retried command returns the same token without storing raw secrets.
+   * Both the connection id and bearer token are derived from the secret that moves with the
+   * Opensteer (`refreshSuccessorKey`) and the idempotency key, so a retried command returns the
+   * same token without storing raw secrets, on whichever computer the retry lands.
    */
   async createToken(
     userId: UserId,
@@ -824,19 +885,14 @@ export class ConnectionOAuth {
     readonly connection: AgentConnection;
     readonly token: string;
   }> {
-    const idSeed = sign(
-      null,
-      Buffer.from(`opensteer-mcp-direct-id-v1.${userId}.${command.idempotencyKey}`),
-      this.#options.signingKey,
-    );
-    const connectionId = `mcn_${uuidV8FromBytes(createHash("sha256").update(idSeed).digest())}`;
-    const tokenSeed = sign(
-      null,
-      Buffer.from(`opensteer-mcp-direct-v1.${connectionId}`),
-      this.#options.signingKey,
-    );
+    const derived = (label: string) =>
+      createHmac("sha256", this.#options.refreshKey).update(label).digest();
+    const connectionId = `mcn_${uuidV8FromBytes(
+      derived(`opensteer-mcp-direct-id-v2.${userId}.${command.idempotencyKey}`),
+    )}`;
     const token =
-      connectionCredentialPrefix + createHash("sha256").update(tokenSeed).digest("base64url");
+      connectionCredentialPrefix +
+      derived(`opensteer-mcp-direct-v2.${connectionId}`).toString("base64url");
     const { connection, created } = await this.store.createToken({
       userId,
       connectionId,
@@ -891,7 +947,8 @@ export class ConnectionOAuth {
   }
   /**
    * A refresh token for a new pair. The pair is derived from the token presented, so a retry of
-   * the same refresh, inside its short window, is given the very same pair again.
+   * the same refresh, inside its short window, is given the very same pair again, on whichever
+   * computer Opensteer is on by then.
    */
   async #refresh(origin: string, input: unknown, route?: AgentConnectionRoute) {
     const parsed = RefreshSchema.safeParse(input);
@@ -917,12 +974,10 @@ export class ConnectionOAuth {
     return tokenResponse(successor);
   }
   #successor(refreshToken: string) {
-    // Ed25519 signatures are deterministic: a keyed function of the token, known only here.
-    const seed = sign(
-      null,
-      Buffer.from(`opensteer-mcp-refresh-successor-v1.${refreshToken}`),
-      this.#options.signingKey,
-    );
+    // A keyed function of the token, known only to this Opensteer wherever it runs.
+    const seed = createHmac("sha256", this.#options.refreshKey)
+      .update(`opensteer-mcp-refresh-successor-v2.${refreshToken}`)
+      .digest();
     const part = (label: string) =>
       createHash("sha256").update(label).update(seed).digest("base64url");
     return issuedTokens(

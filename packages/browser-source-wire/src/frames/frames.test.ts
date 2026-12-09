@@ -34,7 +34,7 @@ describe("wire negotiation", () => {
   it("speaks wire 4 to a peer that states none and caps a newer peer at current", () => {
     expect(negotiateWire(null)).toEqual({ kind: "negotiated", wire: 4 });
     expect(negotiateWire(5)).toEqual({ kind: "negotiated", wire: 5 });
-    expect(negotiateWire(99)).toEqual({ kind: "negotiated", wire: 8 });
+    expect(negotiateWire(99)).toEqual({ kind: "negotiated", wire: 5 });
     expect(negotiateWire(3)).toEqual({ kind: "below-floor", supportedVersion: 4 });
   });
 });
@@ -57,6 +57,16 @@ describe("tolerant readers", () => {
     expect(readHostMessage(frame(proof))).toEqual(proof);
     expect(BrowserSourceHostMessageV4Schema.safeParse(proof).success).toBe(false);
     expect(readHostMessage(frame({ ...proof, wire: 0 }))).toBeNull();
+  });
+
+  it("reads whether an ended connection may connect again, which a wire-4 peer refuses", () => {
+    const ended = { type: "source.error", code: "source-unauthorized", connectAgain: true };
+    expect(readHostMessage(frame(ended))).toEqual(ended);
+    expect(BrowserSourceHostMessageV4Schema.safeParse(ended).success).toBe(false);
+    expect(readHostMessage(frame({ type: "source.error", code: "source-unauthorized" }))).toEqual({
+      type: "source.error",
+      code: "source-unauthorized",
+    });
   });
 
   it("reads an unknown status as unsupported", () => {

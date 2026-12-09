@@ -35,6 +35,16 @@ class DeviceProofsTest {
         assertFalse("A bind signature never passes as a leave", verifies(bind.text("signature"), transcript))
     }
 
+    @Test fun `presence transcript and signature match the Host byte for byte`() {
+        val presence = vectors.obj("presence")
+        val transcript = Proofs.presence(presence.text("deploymentId"), presence.text("sessionId"), presence.text("command"),
+            presence.text("inputDigest"), presence.text("issuedAt"))
+        assertEquals(presence.text("transcriptHex", max = 4096), hex(Wire.canonical(transcript)))
+        assertEquals(presence.text("signature"), Proofs.sign(seed, transcript))
+        val bind = vectors.obj("bind")
+        assertFalse("A bind signature never passes as presence", verifies(bind.text("signature"), transcript))
+    }
+
     private fun verifies(signature: String, transcript: JsonArray): Boolean {
         val bytes = Wire.canonical(transcript).toByteArray(Charsets.UTF_8)
         return Ed25519Signer().run {

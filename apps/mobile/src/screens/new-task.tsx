@@ -5,7 +5,7 @@ import {
   type ClientConnection,
 } from "@opensteer/client/connections";
 import { clientIssue, clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
-import { useClientConnection } from "@opensteer/client/react";
+import { useClientConnection, useMainComputerAway } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { notSent, notSentIssue } from "../ui/connection-live.js";
@@ -34,6 +34,8 @@ import {
   type ExecutionSelection,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
+import { mainComputerHold, mainComputerWords } from "@opensteer/client/computers";
+import { MainComputerHoldNotice } from "./change-main-computer.js";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MobileClientState } from "../client/mobile-client.js";
@@ -263,12 +265,18 @@ function NewTask(props: {
     [hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
   );
   const { placements, selection } = execution;
-  const blocker = firstMessageBlocker({
-    attachmentsReady:
-      staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
-    accountsKnown: snapshot.accountsKnown,
-    execution,
-  });
+  // While the main computer is asleep no task can start: Send says so, in the one shared line.
+  const away = useMainComputerAway(hostClient.connection);
+  // While Opensteer moves or is paused a new task waits and says so above the field.
+  const hold = mainComputerHold(useHostSelector(hostClient, selectMainComputer));
+  const blocker = away
+    ? { choose: false, reason: away.title }
+    : firstMessageBlocker({
+        attachmentsReady:
+          staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
+        accountsKnown: snapshot.accountsKnown,
+        execution,
+      });
 
   const changeText = (next: string): void => {
     setLine(null);
@@ -693,7 +701,21 @@ function NewTask(props: {
       }
       onRemoveQuote={noop}
       onSend={(selection, committedText) => void send(null, selection, committedText)}
-      pinned={sent === null ? props.waiting : null}
+      pinned={
+        sent === null
+          ? (props.waiting ??
+            (hold ? (
+              <MainComputerHoldNotice
+                detail={
+                  hold.kind === "moving"
+                    ? `${hold.step} · ${mainComputerWords("move.heldDetail")}`
+                    : hold.detail
+                }
+                title={hold.title}
+              />
+            ) : null))
+          : null
+      }
       places={places}
       placeholder="Ask Opensteer to…"
       usageScope={{ deploymentId, userId }}
@@ -855,6 +877,7 @@ export function HeldNewTaskPane(props: {
   const draftKey = newTaskDraftKey(homeDraftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
   const text = drafts.readDraft(deploymentId, userId, draftKey)?.text ?? "";
+  const away = useMainComputerAway(connection);
   const input = useRef<ComposerEditorHandle>(null);
   const [line, setLine] = useState<ActionLineValue | null>(null);
   const changeText = (next: string): void => {
@@ -874,7 +897,7 @@ export function HeldNewTaskPane(props: {
     <FirstMessageComposer
       attach={false}
       avoidKeyboard={props.avoidKeyboard}
-      blocker={null}
+      blocker={away ? { choose: false, reason: away.title } : null}
       draft={{ drafts, key: draftKey }}
       execution={heldExecution}
       held={false}
@@ -997,3 +1020,5 @@ const styles = StyleSheet.create({
   invitation: { gap: space[16] },
   waiting: { alignItems: "center", flex: 1, justifyContent: "center" },
 });
+
+const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;

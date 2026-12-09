@@ -57,6 +57,10 @@ export const HostNotificationPublicationSchema = z
   .strictObject({
     deploymentId: DeploymentIdSchema,
     eventId: EventIdSchema,
+    excludeInstallationIds: z
+      .array(NotificationInstallationIdSchema)
+      .max(maximumNotificationDevicesPerAccount)
+      .optional(),
     expiresAt: IsoDateTimeSchema,
     hostInstanceId: HostInstanceIdSchema,
     kind: PublishedNotificationKindSchema,
@@ -86,12 +90,15 @@ export const HostNotificationPublicationSchema = z
   .superRefine((publication, context) => {
     if (
       publication.threadId === null &&
-      (publication.kind !== "request-opened" ||
+      ((publication.kind !== "request-opened" && publication.kind !== "device-connected") ||
         publication.requestId !== null ||
         publication.runId !== null ||
         publication.messageId != null)
     )
       context.addIssue({ code: "custom", message: "Notification target does not match its kind" });
+    if (publication.kind === "device-connected" && publication.threadId !== null) {
+      context.addIssue({ code: "custom", message: "Notification target does not match its kind" });
+    }
     const seen = new Set<string>();
     for (const preview of publication.previews ?? []) {
       const target = JSON.stringify([preview.accountId, preview.installationId]);

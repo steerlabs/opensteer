@@ -3,6 +3,7 @@ import {
   PersonalDetailSnapshotSchema,
   PersonalRequestSummarySchema,
   PersonalNetworkShellSnapshotSchema,
+  MainComputerStatusSchema,
 } from "./personal-sync.js";
 import {
   PersonalResourceDetailSchema,
@@ -106,7 +107,6 @@ import {
   PersonalRemoteAdministrationOperationSchema,
   PersonalRemoteAdministrationStatusSchema,
   PersonalAccountLinkStatusSchema,
-  IssuePersonalPairingCodeResponseSchema,
   ApprovePersonalHostAccountLinkRequestSchema,
   ApprovePersonalHostAccountLinkResponseSchema,
   ConsumePersonalHostAccountLinkRequestSchema,
@@ -441,6 +441,8 @@ export const IphoneScreenAttachCommandSchema = z.strictObject({
     .optional(),
   target: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("new"), name: z.string().trim().min(1).max(120) }),
+    /** This iPhone's own device (the app signed in on it): the screen becomes one of its slots. */
+    z.strictObject({ kind: z.literal("phone"), deviceId: DeviceIdSchema }),
     z.strictObject({
       kind: z.literal("existing"),
       deviceId: DeviceIdSchema,
@@ -503,6 +505,14 @@ export const DeviceMachineSessionBindCommandSchema = z.strictObject({
   proof: DeviceSessionBindingProofSchema,
 });
 export type DeviceMachineSessionBindCommand = z.infer<typeof DeviceMachineSessionBindCommandSchema>;
+export const DeviceMachineNoticeDismissCommandSchema = z.strictObject({
+  type: z.literal("machine.notice.dismiss"),
+  idempotencyKey: idempotencyKeySchema,
+  machineId: DeviceIdSchema,
+});
+export type DeviceMachineNoticeDismissCommand = z.infer<
+  typeof DeviceMachineNoticeDismissCommandSchema
+>;
 
 const AgentOperationPageSchema = z.object({
   operations: z.array(AgentOperationViewSchema).max(100),
@@ -875,6 +885,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   DeviceMachineRevokeCommandSchema,
   DeviceMachineRenameCommandSchema,
+  DeviceMachineNoticeDismissCommandSchema,
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     machineId: RunnerIdSchema,
@@ -902,10 +913,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
-    type: z.literal("personal.remoteAccess.pairing.create"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
     challenge: ApprovePersonalHostAccountLinkRequestSchema,
     type: z.literal("personal.accountLink.approve"),
   }),
@@ -928,6 +935,28 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     step: z.enum(["revoke-sessions", "remove-link"]).optional(),
     type: z.literal("personal.accountLink.unlink"),
+  }),
+  /** Backs this Opensteer up to the Opensteer account now. The person's own: agents never run it. */
+  z.strictObject({ idempotencyKey: idempotencyKeySchema, type: z.literal("backup.run") }),
+  /**
+   * Starts moving Opensteer to another main computer: one of this Opensteer's Macs, or a Cloud
+   * Computer the account bought. The person's own: agents never run it.
+   */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    target: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("device"), deviceId: DeviceIdSchema }),
+      z.strictObject({
+        kind: z.literal("cloud-computer"),
+        computerId: z.string().min(1).max(255),
+      }),
+    ]),
+    type: z.literal("mainComputer.change.start"),
+  }),
+  /** Stops moving Opensteer; this computer stays the main computer. Agents never run it. */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("mainComputer.change.cancel"),
   }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1187,6 +1216,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("browser.profile.create"),
   }),
   z.strictObject({
+    // The new connection's device is what the Home verified about the caller, never named here.
     idempotencyKey: idempotencyKeySchema,
     /** When repairing an existing Chrome source, retire it atomically and carry its site grants over. */
     replaceSourceId: BrowserSourceIdSchema.optional(),
@@ -1503,6 +1533,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ tabId: TabIdSchema, type: z.literal("harness.authentication.browse") }),
   z.object({ type: z.literal("machine.revoke") }),
   z.object({ type: z.literal("machine.rename") }),
+  z.object({ type: z.literal("machine.notice.dismiss") }),
   z.object({ type: z.literal("machine.session.bind") }),
   z.discriminatedUnion("outcome", [
     z.object({
@@ -1518,10 +1549,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     operation: PersonalRemoteAdministrationOperationSchema,
   }),
   z.object({
-    type: z.literal("personal.remoteAccess.pairing.create"),
-    pairing: z.object(IssuePersonalPairingCodeResponseSchema.shape),
-  }),
-  z.object({
     type: z.literal("personal.accountLink.approve"),
     proof: ApprovePersonalHostAccountLinkResponseSchema,
   }),
@@ -1534,6 +1561,15 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     access: PersonalRemoteAccessStatusSchema,
   }),
   z.object({ type: z.literal("personal.accountLink.unlink") }),
+  z.object({ type: z.literal("backup.run") }),
+  z.object({
+    type: z.literal("mainComputer.change.start"),
+    mainComputer: MainComputerStatusSchema,
+  }),
+  z.object({
+    type: z.literal("mainComputer.change.cancel"),
+    mainComputer: MainComputerStatusSchema,
+  }),
   z.object({ type: z.literal("connection.revoke") }),
   z.object({ type: z.literal("connection.update"), connection: AgentConnectionSchema }),
   z.object({ type: z.literal("connection.remove") }),
@@ -1833,6 +1869,12 @@ const hostApiGroup2 = defineRpc({
       z.strictObject({
         kind: z.literal("local-machine-owner"),
         token: z.string().trim().min(16).max(4_096),
+        /**
+         * The Mac app saw the person sign in to their Opensteer account again just now: the
+         * session this claim keeps or makes reads as signed in moments ago, so "Confirm it's
+         * you" passes on a Mac that cannot prompt with Touch ID.
+         */
+        present: z.literal(true).optional(),
       }),
     ]),
     z.object({ session: AuthenticatedSessionViewSchema }),

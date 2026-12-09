@@ -99,7 +99,7 @@ describe("Messaging", () => {
       expect(button(page, "Fix setup")).toBeTruthy();
       // Who me is, and how to change it.
       expect(text).toContain("“Tim” is you. Messages from it count as you in your chats.");
-      expect(text).toContain("Linking another account replaces “Tim” as you.");
+      expect(text).toContain("Using another account replaces “Tim” as you.");
       // Its chats, each a connected agent with the line the list shows.
       await vi.waitFor(() => expect(text.length).toBeGreaterThan(0));
       await vi.waitFor(() => expect(page.textContent).toContain("Slack · #team"));
@@ -141,13 +141,13 @@ describe("Messaging", () => {
       await vi.waitFor(() => expect(page.textContent).toContain("On-call"));
       const dispatch = vi.spyOn(client, "dispatch");
       const links = [...page.querySelectorAll("button")].filter(
-        (b) => b.textContent === "Link another account" || b.textContent === "Link my account",
+        (b) => b.textContent === "Use another account" || b.textContent === "Add my account",
       );
       await act(async () => links[0]!.click());
       expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "channel.me.link" }));
       await vi.waitFor(() =>
         expect(page.textContent).toMatch(
-          /Send MOCKCODE to “Workshop” in a direct message from your own Slack account\. It works once, until .+\. Nothing is said in the chat; this page shows your account once it’s linked\./u,
+          /Send MOCKCODE to “Workshop” in a direct message from your own Slack account\. It works once, until .+\. Nothing is said in the chat; this page shows your account once it’s confirmed\./u,
         ),
       );
     } finally {
@@ -368,12 +368,12 @@ describe("Messaging", () => {
       const page = await mount(client);
       await vi.waitFor(() => expect(page.textContent).toContain("Messages on Studio Mac"));
       const links = [...page.querySelectorAll("button")].filter(
-        (b) => b.textContent === "Link another account" || b.textContent === "Link my account",
+        (b) => b.textContent === "Use another account" || b.textContent === "Add my account",
       );
       await act(async () => links[1]!.click());
       await vi.waitFor(() => expect(page.textContent).toContain("Send MOCKCODE to"));
       expect(page.textContent).toContain(
-        "Once this account is resumed, sending the code links your account.",
+        "Once this account is resumed, sending the code confirms your account.",
       );
     } finally {
       client.dispose();
@@ -386,12 +386,12 @@ describe("Messaging", () => {
       const page = await mount(client);
       await vi.waitFor(() => expect(page.textContent).toContain("On-call"));
       const links = [...page.querySelectorAll("button")].filter(
-        (b) => b.textContent === "Link another account" || b.textContent === "Link my account",
+        (b) => b.textContent === "Use another account" || b.textContent === "Add my account",
       );
       await act(async () => links[2]!.click());
       await vi.waitFor(() => expect(page.textContent).toContain("Send MOCKCODE to “On-call”"));
       expect(page.textContent).toContain(
-        "Until this account is fixed, the code can’t link your account: fix its setup first, then send it.",
+        "Until this account is fixed, the code can’t confirm your account: fix its setup first, then send it.",
       );
     } finally {
       client.dispose();

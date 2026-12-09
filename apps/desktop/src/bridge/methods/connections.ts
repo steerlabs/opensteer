@@ -3,9 +3,10 @@ import {
   DeploymentAccessSnapshotSchema,
   DesktopAccessRefusedSchema,
   DesktopAddDirectRouteInputSchema,
+  DesktopAddThisMacInputSchema,
+  DesktopAddThisMacResultSchema,
   DesktopConnectPrivateDeploymentInputSchema,
   DesktopCreatePersonalDeploymentInputSchema,
-  DesktopRemoveAccountDeploymentInputSchema,
   DesktopSelectDeploymentInputSchema,
 } from "@opensteer/protocol/desktop";
 import {
@@ -44,6 +45,25 @@ function accessOperation(
   };
 }
 
+/** "Add this Mac to Opensteer": answers whether the account's Opensteer opened. */
+export const handleAddThisMac =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    trackRenderer(context.accessSenders, event.sender);
+    try {
+      return DesktopAddThisMacResultSchema.parse(
+        await context.options.access.addThisMac(
+          DesktopAddThisMacInputSchema.parse(envelope.input).deploymentId,
+        ),
+      );
+    } catch (error) {
+      if (error instanceof DeploymentAccessRefusal)
+        return DesktopAccessRefusedSchema.parse({ refused: error.words });
+      throw error;
+    }
+  };
+
 export const handleSignIn = (context: DesktopBridgeContext): DesktopBridgeHandler =>
   accessOperation(context, () => context.options.access.signIn());
 
@@ -76,13 +96,6 @@ export const handleCheckDeployments = (context: DesktopBridgeContext): DesktopBr
 
 export const handleRefreshDirectory = (context: DesktopBridgeContext): DesktopBridgeHandler =>
   accessOperation(context, () => context.options.access.refreshDirectory());
-
-export const handleRemoveFromAccount = (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  accessOperation(context, (input) =>
-    context.options.access.removeFromAccount(
-      DesktopRemoveAccountDeploymentInputSchema.parse(input).deploymentId,
-    ),
-  );
 
 export const handleRetry = (context: DesktopBridgeContext): DesktopBridgeHandler =>
   accessOperation(context, () => context.options.access.retry());

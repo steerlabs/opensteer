@@ -80,6 +80,7 @@ import {
 } from "@opensteer/integration-core";
 import {
   deviceAccess,
+  isDevicePolicyCapability,
   type MachineAccessPolicy,
   BrowserSessionIdSchema,
   PasswordSignInRequestResponseSchema,
@@ -333,7 +334,7 @@ export class RequestStore {
     input: {
       readonly callId: string;
       readonly machineId: DeviceId;
-      readonly access: "browser" | "apps" | "files";
+      readonly access: string;
       readonly reason: string;
       readonly originatingThreadId: ThreadId;
       readonly requestedBy: UserId;
@@ -3346,7 +3347,7 @@ async function createRequestInTransaction(
     const deviceId = payload.machineId;
     const device = await transaction
       .selectFrom("devices")
-      .select("accessPolicy")
+      .select(["accessPolicy", "name"])
       .where("id", "=", deviceId)
       .forNoKeyUpdate()
       .executeTakeFirst();
@@ -3375,6 +3376,20 @@ async function createRequestInTransaction(
         reason: "device-offline",
         message: "That computer is offline. Do not request access while it is offline.",
         details: { machineId: payload.machineId, capability: payload.access },
+      });
+    // A device the person does not let agents use takes no asks: refused, never queued.
+    if (!deviceAccess(device.accessPolicy).use)
+      throw new OpensteerError({
+        code: "forbidden",
+        reason: "device-access-off",
+        message: `Agents can't use ${device.name}. Do not request access.`,
+        details: { machineId: payload.machineId, capability: payload.access },
+      });
+    if (!isDevicePolicyCapability(payload.access))
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "device-access-unsupported",
+        message: "That device does not support this capability.",
       });
     const duplicate = await transaction
       .selectFrom("requests")
@@ -4491,7 +4506,8 @@ export async function fulfillDeviceAccessRequestsInTransaction(
       );
       continue;
     }
-    if (!access[request.payload.access]) continue;
+    if (!isDevicePolicyCapability(request.payload.access) || !access[request.payload.access])
+      continue;
     const now = new Date();
     const resolved = await transaction
       .updateTable("requests")

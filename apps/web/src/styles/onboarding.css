@@ -98,6 +98,7 @@
   line-height: 1.2;
   letter-spacing: -0.025em;
   text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 /* A title that announces its own progress takes focus to do it, and should not
@@ -151,6 +152,18 @@
 .onboarding__back {
   min-height: var(--control-height);
   align-self: center;
+}
+
+/* A way on that can't be undone: quiet like any way back, and red so it's never mistaken for
+   the primary action above it. */
+.onboarding__back.onboarding__danger {
+  color: var(--red-text);
+}
+
+/* An email address inside a title, line or button: it breaks anywhere rather than running past
+   a narrow window. */
+.onboarding__address {
+  overflow-wrap: anywhere;
 }
 
 .onboarding .notice {

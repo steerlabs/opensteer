@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import {
@@ -931,7 +932,7 @@ export class IdentityService {
 
   /**
    * Trusted-proof boundary used only after the Personal Host atomically
-   * consumes a pairing code or Account session grant. Session lifetime,
+   * consumes an Account session grant. Session lifetime,
    * cookie signing, owner lookup, and the route-generation fence remain owned
    * by Identity rather than being recreated by a Host route handler.
    */
@@ -943,14 +944,21 @@ export class IdentityService {
       readonly routeGeneration: number | string;
       readonly routeKind: "connect" | "private";
       readonly routeOrigin: string;
+      /** When the person last signed in to the Account, as its grant said. */
+      readonly signedInAt?: Date;
       /** The exchanging client's own header, so the device list can name it. */
       readonly userAgent: string | null;
     },
   ): Promise<TokenFreeAuthResponse<IssuedPersonalRemoteSession>> {
-    if (!this.#options.localMachineOwner || this.#options.exposure !== "loopback") {
+    // A Mac's Home (its machine owner, on loopback) and a Cloud Computer's (its managed owner)
+    // sign apps in the same way: the Account's grant, exchanged at the Connect route.
+    if (
+      !(this.#options.localMachineOwner && this.#options.exposure === "loopback") &&
+      !this.#options.managedOwner
+    ) {
       throw new OpensteerError({
         code: "not_found",
-        message: "Personal remote access is unavailable",
+        message: "This isn’t available on this Opensteer",
       });
     }
     const owner = await transaction
@@ -982,6 +990,7 @@ export class IdentityService {
         updatedAt: now,
         userAgent: input.userAgent,
         userId: owner.id,
+        ...(input.signedInAt ? { signedInAt: input.signedInAt } : {}),
       })
       .executeTakeFirstOrThrow();
     await transaction
@@ -1045,6 +1054,13 @@ export class IdentityService {
   }
 
   /** Authenticate only a current, generation-fenced Personal HTTPS cookie. */
+  /** The name the Home's own session cookie goes by, which the session lookup reads. */
+  #sessionCookieName(): string {
+    return this.#options.publicOrigin.protocol === "https:"
+      ? personalRemoteCookieName
+      : localSessionCookieName;
+  }
+
   async authenticatePersonalRemoteSession(
     headers: Headers,
     options: { readonly mutation?: boolean } = {},
@@ -1052,7 +1068,7 @@ export class IdentityService {
     const remoteCookie = readCookie(headers.get("cookie"), personalRemoteCookieName);
     if (!remoteCookie) return null;
     const identityHeaders = new Headers(headers);
-    identityHeaders.set("cookie", `${localSessionCookieName}=${remoteCookie}`);
+    identityHeaders.set("cookie", `${this.#sessionCookieName()}=${remoteCookie}`);
     return this.#authenticatePersonalRemoteCredential(identityHeaders, {
       delivery: "cookie",
       // An ambient cookie is attached by the user agent whatever caused the
@@ -1075,7 +1091,7 @@ export class IdentityService {
     // Only the credential: nothing else the request carried — another
     // Deployment's cookie above all — may reach the session lookup.
     const identityHeaders = new Headers({
-      cookie: `${localSessionCookieName}=${encodeURIComponent(credential)}`,
+      cookie: `${this.#sessionCookieName()}=${encodeURIComponent(credential)}`,
     });
     return this.#authenticatePersonalRemoteCredential(identityHeaders, { delivery: "header" });
   }
@@ -1105,8 +1121,11 @@ export class IdentityService {
     ]);
     // Route facts only. A session whose signed route is gone or has rotated is
     // dead for good, so it is deleted here rather than left to be retried.
+    // A session that was never the route's is simply not this credential: an HTTPS Home's own
+    // session cookie carries the same `__Host-` name, and it stays the Home's.
+    if (!remote) return null;
     const routeIntact = personalRemoteRouteIntact(remote, state);
-    if (!remote || !state || !routeIntact) {
+    if (!state || !routeIntact) {
       await this.#database.deleteFrom("authSessions").where("id", "=", session.id).execute();
       return null;
     }
@@ -1171,17 +1190,6 @@ export class IdentityService {
         requiredHostKeyFingerprint(this.#options.hostKeyFingerprint),
       );
       await requireLiveAdministratorSession(transaction, session, now);
-
-      const configuredAccount = await transaction
-        .selectFrom("accountDirectoryProvider")
-        .select("providerId")
-        .executeTakeFirst();
-      if (configuredAccount) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "This Deployment is already attached to an Opensteer Account",
-        });
-      }
 
       await transaction
         .deleteFrom("hostAccountAdoptionProofs")
@@ -1392,19 +1400,25 @@ export class IdentityService {
     if (!this.#options.localPasswordEnabled) {
       throw new OpensteerError({ code: "not_found", message: "Password login is disabled" });
     }
-    return this.#signInPassword(credentials, headers, oauthQuery);
+    return this.#signInPassword(credentials, headers, { oauthQuery, present: true });
   }
 
+  /**
+   * `present`: the person typed this password just now, so the session records the sign-in as
+   * moments ago (presence where no device can prompt). The machine's own unattended owner claim
+   * is not presence.
+   */
   async #signInPassword(
     credentials: PasswordCredentials,
     headers: Headers,
-    oauthQuery?: string,
+    options: { readonly oauthQuery?: string | undefined; readonly present: boolean },
   ): Promise<
     TokenFreeAuthResponse<{
       readonly redirectUrl: string | null;
       readonly session: AuthenticatedSession;
     }>
   > {
+    const { oauthQuery } = options;
     const response = await this.#auth.handler(
       new Request(new URL(`${internalAuthPath}/sign-in/email`, this.#options.publicOrigin), {
         body: JSON.stringify({
@@ -1431,6 +1445,12 @@ export class IdentityService {
       });
     }
     const session = await authenticateFromResponseCookie(this, headers, response.headers);
+    if (options.present)
+      await this.#database
+        .updateTable("authSessions")
+        .set({ signedInAt: new Date() })
+        .where("id", "=", session.id)
+        .execute();
     const redirectUrl = oauthQuery
       ? await oauthRedirectUrl(response.clone(), this.#options.publicOrigin)
       : null;
@@ -1564,7 +1584,7 @@ export class IdentityService {
     if (!this.#options.localPasswordEnabled) {
       throw new OpensteerError({ code: "not_found", message: "Password setup is disabled" });
     }
-    return this.#claimInitialOwner(credentials, headers);
+    return this.#claimInitialOwner(credentials, headers, true);
   }
 
   #serializeOwnerSetup<Value>(step: () => Promise<Value>): Promise<Value> {
@@ -1576,8 +1596,11 @@ export class IdentityService {
   #claimInitialOwner(
     credentials: PasswordSignup,
     headers: Headers,
+    present: boolean,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
-    return this.#serializeOwnerSetup(() => this.#claimInitialOwnerNow(credentials, headers));
+    return this.#serializeOwnerSetup(() =>
+      this.#claimInitialOwnerNow(credentials, headers, present),
+    );
   }
 
   /**
@@ -1589,6 +1612,7 @@ export class IdentityService {
   async #claimInitialOwnerNow(
     credentials: PasswordSignup,
     headers: Headers,
+    present: boolean,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
     const admission = await this.#admissionFromHeaders(headers);
     if (!admission || admission.purpose !== "setup") {
@@ -1692,6 +1716,7 @@ export class IdentityService {
     const authenticated = await this.#signInPassword(
       { email, password: credentials.password },
       headers,
+      { present },
     );
     const merged = new Headers();
     for (const cookie of authenticated.headers.getSetCookie()) merged.append("set-cookie", cookie);
@@ -1746,6 +1771,29 @@ export class IdentityService {
   async claimLocalMachineOwner(
     enrollmentToken: string,
     headers: Headers = new Headers(),
+    options: {
+      /**
+       * The Mac app saw the person sign in to their Opensteer account again just now (it holds
+       * the claim token, the Host's trust in that app): the session kept or made records a
+       * sign-in now, which "Confirm it's you" accepts for five minutes. An ordinary start or
+       * recovery claim records none.
+       */
+      readonly present?: boolean;
+    } = {},
+  ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
+    const claimed = await this.#claimLocalMachineOwner(enrollmentToken, headers);
+    if (options.present)
+      await this.#database
+        .updateTable("authSessions")
+        .set({ signedInAt: new Date() })
+        .where("id", "=", claimed.data.session.id)
+        .execute();
+    return claimed;
+  }
+
+  async #claimLocalMachineOwner(
+    enrollmentToken: string,
+    headers: Headers,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
     const owner = this.#options.localMachineOwner;
     if (!owner || this.#options.exposure !== "loopback") {
@@ -1780,7 +1828,9 @@ export class IdentityService {
       ) {
         return { data: { session: held }, headers: new Headers(), status: 200 };
       }
-      const signedIn = await this.#signInPassword({ email, password }, headers);
+      const signedIn = await this.#signInPassword({ email, password }, headers, {
+        present: false,
+      });
       return {
         data: { session: signedIn.data.session },
         headers: signedIn.headers,
@@ -1793,6 +1843,7 @@ export class IdentityService {
     const claimed = await this.#claimInitialOwner(
       { displayName: owner.displayName, email, password },
       admittedHeaders,
+      false,
     );
     return claimed;
   }
@@ -2017,9 +2068,20 @@ export class IdentityService {
   async handleOidcCallback(request: Request): Promise<Response> {
     const url = new URL(request.url);
     url.pathname = `${internalAuthPath}/sso/callback`;
-    const response = await this.#auth.handler(
-      new Request(url, { headers: forwardedAuthHeaders(request.headers), method: "GET" }),
+    const callback: { sessionId?: string; authenticatedAt?: Date } = {};
+    const response = await oidcCallback.run(callback, () =>
+      this.#auth.handler(
+        new Request(url, { headers: forwardedAuthHeaders(request.headers), method: "GET" }),
+      ),
     );
+    // The session carries when the person authenticated to their account, as the verified ID
+    // token said, so a sign-in moments ago counts as presence here as it does after an exchange.
+    if (callback.sessionId && callback.authenticatedAt)
+      await this.#database
+        .updateTable("authSessions")
+        .set({ signedInAt: callback.authenticatedAt })
+        .where("id", "=", callback.sessionId as AuthSessionId)
+        .execute();
     if (response.status < 300 || response.status >= 400) return response;
     const refused = this.#anotherAccount(response);
     if (refused) return refused;
@@ -2452,6 +2514,12 @@ export class IdentityService {
   }
 }
 
+/**
+ * One OIDC callback as it runs: the session it creates and when its verified ID token says the
+ * person authenticated (`auth_time`), so the session can count that sign-in as presence.
+ */
+const oidcCallback = new AsyncLocalStorage<{ sessionId?: string; authenticatedAt?: Date }>();
+
 function createOpensteerAuth(
   database: Kysely<DatabaseSchema>,
   options: IdentityServiceOptions,
@@ -2534,6 +2602,10 @@ function createOpensteerAuth(
               },
             };
           },
+          after: async (session) => {
+            const callback = oidcCallback.getStore();
+            if (callback) callback.sessionId = session.id;
+          },
         },
       },
       user: {
@@ -2593,6 +2665,14 @@ function createOpensteerAuth(
                 providerId: oidcIdentityProviderId(provider),
               })),
               disableImplicitSignUp: options.signupPolicy !== "open",
+              // The plugin verified this ID token before it calls here, on every sign-in.
+              provisionUserOnEveryLogin: true,
+              provisionUser: ({ token }) => {
+                const callback = oidcCallback.getStore();
+                const authTime = token?.idToken ? decodeJwt(token.idToken).auth_time : undefined;
+                if (callback && typeof authTime === "number" && Number.isFinite(authTime))
+                  callback.authenticatedAt = new Date(authTime * 1_000);
+              },
               domainVerification: { enabled: false },
               modelName: "authSsoProviders",
               organizationProvisioning: { disabled: true },

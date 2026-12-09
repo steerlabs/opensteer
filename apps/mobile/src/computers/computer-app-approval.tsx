@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { Pressable, StyleSheet, View } from "react-native";
 import { AppText, CodeBlock, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
@@ -152,12 +153,12 @@ function ApprovalReview(props: {
         <View style={styles.answer}>
           <SecondaryButton
             disabled={props.busy}
-            label="Don't allow"
+            label={agentAskAnswers.notNow}
             onPress={() => void props.answer("deny")}
           />
         </View>
         <View style={styles.answer}>
-          <PrimaryButton disabled={props.busy} label="Allow" onPress={allow} />
+          <PrimaryButton disabled={props.busy} label={agentAskAnswers.allow} onPress={allow} />
         </View>
       </View>
     </View>

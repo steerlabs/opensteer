@@ -44,6 +44,7 @@ export const PasswordsBrokerMethodSchema = z.enum([
   "save.commit",
   "save.cancel",
   "status",
+  "vault.erase",
   "window.open",
   "signin.probe",
   "signin.request",
@@ -408,6 +409,7 @@ export const passwordsBrokerRequests = {
   "signin.request": PasswordsBrokerSignInRequestParamsSchema,
   "signin.release": PasswordsBrokerSignInReleaseParamsSchema,
   status: PasswordsBrokerEmptySchema,
+  "vault.erase": PasswordsBrokerEmptySchema,
   "window.open": PasswordsBrokerEmptySchema,
 } as const satisfies Record<PasswordsBrokerMethod, z.ZodType>;
 
@@ -430,6 +432,7 @@ export const passwordsBrokerResults = {
   "signin.request": PasswordsBrokerSignInDecisionSchema,
   "signin.release": PasswordsBrokerSignInReleaseResultSchema,
   status: PasswordsBrokerStatusSchema,
+  "vault.erase": PasswordsBrokerEmptySchema,
   "window.open": PasswordsBrokerEmptySchema,
 } as const satisfies Record<PasswordsBrokerMethod, z.ZodType>;
 

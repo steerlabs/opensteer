@@ -36,6 +36,7 @@ export interface ClientIssue {
   readonly name?: string;
   readonly target?: "computer";
   readonly route?: "same-computer" | "private-network" | "connect";
+  readonly signedOut?: boolean;
   readonly resource?: string;
   /** The whole verb phrase, as "Couldn't {action}." says it: "close this tab". */
   readonly action?: string;
@@ -132,6 +133,7 @@ export function browserPoolRefusalWords(reason: string | undefined): string | un
 
 const rejectionReasons: Readonly<Record<string, string>> = {
   ...browserPoolRefusals,
+  "presence-required": "Sign in again to continue.",
   "request-changed": "This request changed. Review it before answering.",
   "request-review-required": "Review the latest request before answering.",
   forbidden: "You don't have access.",
@@ -147,7 +149,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "browser-input-overload": "The page isn't responding.",
   "browser-capture-limit": "Too many pages are being watched.",
   "browser-input-owner-conflict": "Someone else is using this page.",
-  "personal-remote-access-off": "Turn on Remote access to add a computer.",
+  "personal-remote-access-off": "Sign in on your main computer first, then add this one.",
   "device-offline": "Open Opensteer on the device and keep it open, then try again.",
   "device-asleep": "This device is asleep. Wait until it wakes, then try again.",
   "computer-app-connecting": "Opensteer on the device is still connecting. Try again in a moment.",
@@ -158,7 +160,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "computer-app-definition-changed":
     "The app or its available access changed. Review it and request access again.",
   "computer-app-installation-invalid":
-    "The Host couldn't read this app's installation. Check for an Opensteer update on the Host.",
+    "Opensteer couldn't read this app's installation. Update Opensteer on your main computer.",
   "resource-exhausted": "Too many messages waiting.",
   "plugin-key-invalid": "Check this key and its fields.",
   "plugin-consent-changed": "What this plugin asks for changed. Review it again.",
@@ -225,6 +227,67 @@ export function clientDisplayName(
   return sentenceStart ? `Y${fallback.slice(1)}` : fallback;
 }
 
+/**
+ * The one way every app says the main computer can't be reached from here: asleep, or signed out
+ * when the Account says the person signed out on it. Screens never write their own words for this.
+ */
+export interface MainComputerAwayWords {
+  /** "Studio Mac is asleep" or "Studio Mac is signed out" */
+  readonly title: string;
+  readonly detail: string;
+  /** What a message written meanwhile says instead of "Waiting to send". */
+  readonly waiting: string;
+}
+
+/** `name` is the main computer's own name; without a safe one, "your computer". */
+export function mainComputerAwayWords(
+  name: string | null | undefined,
+  signedOut = false,
+): MainComputerAwayWords {
+  const subject = clientDisplayName(name, "computer", true);
+  const object = clientDisplayName(name);
+  if (signedOut) {
+    return {
+      title: `${subject} is signed out`,
+      detail: `Sign in on ${object} to continue.`,
+      waiting: `Sends when you sign in on ${object}`,
+    };
+  }
+  return {
+    title: `${subject} is asleep`,
+    detail: "Opensteer continues when it wakes.",
+    waiting: `Sends when ${object} wakes`,
+  };
+}
+
+type AwayState = Pick<
+  import("../connections/connection-controller.js").ClientConnectionState,
+  "issue" | "name" | "phase" | "route" | "showInterruption" | "signedOut"
+>;
+
+/**
+ * The words for this connection while its main computer is away (it can't be reached, past the
+ * quiet moment, and it is not Opensteer on this very computer failing to answer); null otherwise.
+ */
+export function mainComputerAwayFor(state: AwayState): MainComputerAwayWords | null {
+  const issue = state.issue;
+  const away =
+    state.showInterruption &&
+    state.phase !== "ready" &&
+    issue?.code === "connection" &&
+    issue.reason === "unreachable" &&
+    (state.route ?? issue.route) !== "same-computer";
+  return away ? mainComputerAwayWords(state.name, state.signedOut === true) : null;
+}
+
+function awayPresentation(
+  name: string | null | undefined,
+  signedOut = false,
+): ClientIssuePresentation {
+  const { title, detail } = mainComputerAwayWords(name, signedOut);
+  return { title, detail, action: null };
+}
+
 export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation {
   const name = clientDisplayName(issue.name, issue.target);
   const subject = clientDisplayName(issue.name, issue.target, true);
@@ -238,12 +301,9 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       return issue.reason === "offline"
         ? result("Offline")
         : issue.reason === "unreachable"
-          ? result(
-              issue.route === "same-computer"
-                ? "Opensteer isn't responding"
-                : `Can't reach ${name}`,
-              "retry",
-            )
+          ? issue.route === "same-computer"
+            ? result("Opensteer isn't responding", "retry")
+            : awayPresentation(issue.name, issue.signedOut === true)
           : result("Reconnecting…");
     case "sign-in":
       return result("Signed out", "sign-in");
@@ -277,7 +337,9 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       return issue.reason === undefined
         ? result(`Not ${issue.done ?? "changed"}.`, "retry")
         : result(
-            `Not ${issue.done ?? "changed"}. ${issue.reason === "offline" ? "You're offline." : `Can't reach ${name}.`}`,
+            issue.reason === "offline"
+              ? `Not ${issue.done ?? "changed"}. You're offline.`
+              : mainComputerAwayWords(issue.name, issue.signedOut === true).title,
           );
     case "message-removed-locally":
       return result(`Removed here. If it already reached ${name}, it may still appear.`);
@@ -337,15 +399,9 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
 }
 
 /** `computer` is the verified name of the computer the message went to, when the issue has none. */
-export function presentMessageDelivery(
-  phase: "waiting" | "sending" | "rejected",
-  issue?: ClientIssue,
-  computer?: string | null,
-): string {
+export function presentMessageDelivery(issue?: ClientIssue, computer?: string | null): string {
   if (issue?.code === "unconfirmed")
     return presentClientIssue({ happened: "this message was sent", ...issue }).title;
-  if (phase === "sending") return "Sending…";
-  if (phase === "waiting") return "Waiting to send";
   return `Not sent. ${presentMessageRejection(
     issue && !issue.name && computer ? { ...issue, name: computer } : issue,
   )}`;
@@ -444,11 +500,7 @@ export function presentConnectionGate(
             detail: "Opensteer on this computer isn't responding right now.",
             action: "retry",
           }
-        : {
-            title: `Can't reach ${name}`,
-            detail: "Make sure it's on and connected to the internet.",
-            action: "retry",
-          };
+        : awayPresentation(state.name, state.signedOut === true);
     if (state.phase === "connecting")
       return {
         title: presentConnectionStarting(state.name, state.target),
@@ -469,7 +521,7 @@ export function presentConnectionGate(
     return issue.reason === "account-required"
       ? {
           title: "Sign in to your Opensteer account",
-          detail: `Use the Account linked to ${name}.`,
+          detail: `Use the account ${name} belongs to.`,
           action: "sign-in",
         }
       : { title: `Sign in to ${name}`, detail: "You were signed out.", action: "sign-in" };
@@ -509,11 +561,7 @@ export function presentConnectionDetail(
                   "Opensteer on this computer isn't responding right now. Opensteer keeps trying.",
                 action: "retry",
               }
-            : {
-                title: "Can't reach it",
-                detail: "Make sure it's on and connected to the internet. Opensteer keeps trying.",
-                action: "retry",
-              }
+            : awayPresentation(issue.name, issue.signedOut === true)
           : {
               title: "Reconnecting…",
               detail:

@@ -176,6 +176,7 @@ export function agentCommandDoor(input: {
   /** A connection's direct-session task it named: what it does there is its own work. */
   readonly taskId?: string;
   readonly secretDigestKey: Buffer;
+  readonly counted?: AgentCommandDoor["counted"];
 }): AgentCommandDoor {
   return {
     registry: input.registry,
@@ -184,6 +185,7 @@ export function agentCommandDoor(input: {
     attempts: commandAttempts(input.database),
     readmit: agentCommandReadmission(),
     ...(input.propose ? { propose: input.propose } : {}),
+    ...(input.counted ? { counted: input.counted } : {}),
     secretDigestKey: input.secretDigestKey,
   };
 }

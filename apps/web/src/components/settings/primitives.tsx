@@ -210,9 +210,12 @@ export function SettingsSignOut({
   pending,
   error = null,
   onConfirm,
+  variant = "link",
 }: {
   readonly label: string;
   readonly warning: string;
+  /** A link inside a list of devices; a button where it is a row's one action. */
+  readonly variant?: "link" | "button";
   readonly pending: boolean;
   /** Why the sign-out did not happen (or could not be confirmed), said where it was asked. */
   readonly error?: string | null;
@@ -223,12 +226,12 @@ export function SettingsSignOut({
     <>
       <button
         aria-label={label}
-        className="settings-link"
+        className={variant === "button" ? "btn" : "settings-link"}
         disabled={pending}
         onClick={() => setConfirming(true)}
         type="button"
       >
-        Sign out
+        {variant === "button" ? "Sign out…" : "Sign out"}
       </button>
       {confirming ? (
         <Dialog

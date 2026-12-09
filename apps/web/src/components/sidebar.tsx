@@ -25,12 +25,10 @@ import type { TabStrip, TabStripEntry } from "@opensteer/client/host";
 import type {
   DeploymentAccessSnapshot,
   DesktopDeploymentSummary,
+  OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
 import {
   allTabs,
-  chromeTabDetail,
-  chromeTabUsedBy,
-  placeAgents,
   browserSiteLabel,
   devicesElsewhere,
   placeDeviceLabels,
@@ -71,9 +69,6 @@ import { useWindowedRows } from "./workspace/windowed-rows.js";
 import type { VoiceSnapshot } from "@opensteer/client/voice";
 import { VoiceClock } from "./voice.js";
 import { voiceRowKey } from "./voice-cursor.js";
-import { deploymentNameFrom } from "./deployment-name.js";
-import { useConnectionDot } from "./connection-shell.js";
-import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { AgentsMenu } from "./agents-menu.js";
@@ -126,9 +121,13 @@ import { TabFilterControl } from "./workspace/tab-filter.js";
 import { organizeInput, type SortRow } from "./workspace/tab-sort.js";
 import { useTabSort, type TabSortHandle } from "./workspace/use-tab-sort.js";
 import { useTaskSnapshot } from "./task-rows.js";
+import { useOptionalShell } from "./app-shell.js";
 import { useDesktopPlaces } from "../desktop/places-context.js";
-import { PlaceMenuPlaces } from "./places/place-menu.js";
-import { PlaceAccountFooter, SignOutDialog } from "./places/place-account.js";
+import { accountPortalHref } from "../portal/account-portal.js";
+import { shellPerson } from "../account/shell-person.js";
+import { PersonAvatar } from "./account/person-avatar.js";
+import { accountRoute } from "./account/account-route.js";
+import { devicesRoute } from "./devices/device-routes.js";
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -157,7 +156,6 @@ export function Sidebar({
   needsYouNotificationId,
   collapsed,
   deploymentAccess,
-  desktopDeployment,
   desktopWindowChrome,
   hostClient,
   mobileOpen,
@@ -266,9 +264,6 @@ export function Sidebar({
   );
   const [editingGroup, editGroup] = useState<string | null>(null);
   const presentations = useListedBrowserPresentations(hostClient);
-  const deployment = selectedDeploymentFrom(deploymentAccess, desktopDeployment);
-  const connection = useConnectionDot(hostClient.connection);
-  const placeName = deploymentNameFrom(deployment, snapshot) ?? "Opensteer";
   const searching = search !== null;
   // Search reads every tab's words, so the list is held only while it is open.
   const places = usePlaceList(hostClient, searching);
@@ -913,10 +908,9 @@ export function Sidebar({
       </SidebarSearch>
 
       <SidebarFooter
-        connection={connection}
+        deploymentAccess={deploymentAccess}
+        hostClient={hostClient}
         onCloseMobile={onCloseMobile}
-        onThisComputer={deployment?.onThisComputer === true}
-        placeName={placeName}
         workspace={workspace}
       />
     </nav>
@@ -1326,7 +1320,7 @@ const TabRowItem = memo(function TabRowItem({
     <TabRow
       {...props}
       badge={badges ? place.identity : null}
-      sort={place.tab.sharedByPerson ? null : props.sort}
+      sort={props.sort}
       device={device}
       directory={directory}
       place={place}
@@ -1405,15 +1399,6 @@ const TabRow = memo(function TabRow({
     () => actingOccupants(place.occupants, activity),
     [place.occupants, activity],
   );
-  const sharedChrome = place.tab.sharedByPerson;
-  const sharedDetail = sharedChrome ? chromeTabDetail(sharedChrome.computerName) : null;
-  const sharedUsers = sharedChrome
-    ? chromeTabUsedBy(
-        placeAgents({ destination: place.destination, occupants }, directory.snapshot).agents.map(
-          (agent) => agent.connectedAgentName ?? agent.title,
-        ),
-      )
-    : null;
   const site = place.site ? browserSiteLabel(place.site) : null;
   // A phone's row is its name already.
   const elsewhere =
@@ -1421,8 +1406,7 @@ const TabRow = memo(function TabRow({
   // The whole destination in words, label or not: "Q4 numbers – Notion — Work · Mac mini · Offline".
   const where =
     [
-      sharedDetail ?? (presentation ? browserWords(presentation, hereId) : elsewhere),
-      sharedUsers,
+      presentation ? browserWords(presentation, hereId) : elsewhere,
       // Marked though it is this device (not the main computer): the label overrides the mark's name.
       device?.id === hereId ? device.name : null,
       place.unavailableReason,
@@ -1528,15 +1512,7 @@ const TabRow = memo(function TabRow({
             </span>
           ) : null}
         </span>
-        {sharedDetail ? (
-          <span className="side-tab__words">
-            <span className="side-tab__title">{place.title}</span>
-            <span className="side-tab__detail">{sharedDetail}</span>
-            {sharedUsers ? <span className="side-tab__detail">{sharedUsers}</span> : null}
-          </span>
-        ) : (
-          <span className="side-tab__title">{place.title}</span>
-        )}
+        <span className="side-tab__title">{place.title}</span>
         {device ? <DeviceLabel className="side-tab__device" device={device} iconOnly /> : null}
       </button>
       <OccupantMarks
@@ -1671,119 +1647,179 @@ function CloseTabButton({
   );
 }
 
-/* ---- Footer: where the work runs, the other places it could, and everything else ---- */
+/* ---- Footer: the person, and the menu of everything that isn't a task or a tab ---- */
 
+/** The footer menu's one row. */
+interface FooterMenuItem {
+  readonly icon: Parameters<typeof Icon>[0]["name"];
+  readonly label: string;
+  readonly onSelect: () => void;
+}
+
+/**
+ * One button: who is signed in, opening the menu of the app's other places. With nobody signed
+ * in it shows Opensteer itself, and the menu's last row signs in. A connection problem is the
+ * pill's over the main column, never this button's.
+ */
 function SidebarFooter({
-  connection,
+  deploymentAccess,
+  hostClient,
   onCloseMobile,
-  onThisComputer,
-  placeName,
   workspace,
 }: {
-  readonly connection: ReturnType<typeof useConnectionDot>;
+  readonly deploymentAccess: DeploymentAccessSnapshot | null;
+  readonly hostClient: HostClient;
   readonly onCloseMobile: () => void;
-  readonly onThisComputer: boolean;
-  readonly placeName: string;
   readonly workspace: WorkspaceState;
 }) {
   const navigate = useNavigate();
+  const toast = useToast();
+  // The Desktop shell provides its places to every screen; a browser has neither.
   const places = useDesktopPlaces();
+  const shell = useOptionalShell();
+  const desktopBridge = places?.bridge ?? shell?.desktopBridge ?? null;
+  const user = useHostSelector(hostClient, selectUser);
+  const ownerProfile = useHostSelector(hostClient, selectOwnerProfile);
+  const identityConfig = useHostSelector(hostClient, selectIdentityConfig);
   const [open, setOpen] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
-  // An Account sign-in that ended on its own is worth a mark, not a banner:
-  // the place in use is unaffected, and the menu says what to do.
-  const signInEnded = places?.snapshot.account.status === "error";
+  const account = (places?.snapshot ?? deploymentAccess)?.account ?? null;
+  const person = shellPerson({
+    user,
+    ownerProfile,
+    account,
+    desktop: desktopBridge !== null,
+  });
+  // An Account sign-in that ended on its own is worth a mark, not a banner: the Opensteer in use
+  // is unaffected, and the menu's last row says what to do.
+  const signInEnded = person === null && account?.status === "error";
+  const signIn = person === null ? footerSignIn({ account, desktopBridge, identityConfig }) : null;
   const go = (path: string, keepPlace: boolean) => {
     setOpen(false);
     onCloseMobile();
     if (keepPlace) workspace.nav.openConversation(path);
     else void navigate(path);
   };
-  const items: readonly {
-    readonly icon: Parameters<typeof Icon>[0]["name"];
-    readonly label: string;
-    readonly onSelect: () => void;
-  }[] = [
+  const items: readonly FooterMenuItem[] = [
     { icon: "bolt", label: "Automations", onSelect: () => go("/automations", true) },
     { icon: "app", label: "Apps", onSelect: () => go("/apps", true) },
+    { icon: "devices", label: "Devices", onSelect: () => go(devicesRoute, true) },
     { icon: "settings", label: "Settings", onSelect: () => go("/settings", false) },
   ];
+  const last: FooterMenuItem = signIn
+    ? {
+        icon: "user",
+        label: signInEnded ? "Sign in again…" : "Sign in…",
+        onSelect: () => {
+          setOpen(false);
+          onCloseMobile();
+          if (signIn.kind === "portal") {
+            window.location.assign(signIn.href);
+            return;
+          }
+          void runAction(null, {
+            label: "sign in",
+            done: "signed in",
+            happened: "you were signed in",
+            execute: () => signIn.bridge.signIn(),
+          }).then(toastOutcome(toast));
+        },
+      }
+    : { icon: "user", label: "Account…", onSelect: () => go(accountRoute, true) };
+  const name = person?.name ?? "Opensteer";
   return (
     <div className="sidebar__footer">
-      <div className="sidebar__place-row">
+      <div className="sidebar__me-row">
         <button
           aria-expanded={open}
           aria-haspopup="menu"
-          aria-label={`${placeName}${connection.words ? `, ${connection.words}` : ""}.${signInEnded ? " Sign in again." : ""} ${places ? "Places and menu" : "Menu"}`}
-          className="sidebar__place"
+          aria-label={`${name}.${signInEnded ? " Sign in again." : ""} Menu`}
+          className="sidebar__me"
           onClick={() => setOpen((value) => !value)}
+          onKeyDown={(event) => {
+            // As a menu button does: the arrows open it, focus on its first row.
+            if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !open) {
+              event.preventDefault();
+              setOpen(true);
+            }
+          }}
           ref={anchorRef}
+          title={name}
           type="button"
         >
-          <span aria-hidden className="sidebar__place-mark">
-            <Icon name={onThisComputer ? "desktop" : "server"} />
-            {signInEnded ? <span className="sidebar__place-alert" /> : null}
+          <span aria-hidden className="sidebar__me-mark">
+            {person ? (
+              <PersonAvatar person={person} size="medium" />
+            ) : (
+              <span className="sidebar__me-brand">
+                <img alt="" decoding="async" src="/opensteer.png" />
+              </span>
+            )}
+            {signInEnded ? <span className="sidebar__me-alert" /> : null}
           </span>
-          {/* The dot only: the pill over the main column says what is wrong. */}
-          <span className="sidebar__place-text sidebar__place-line">
-            <span
-              aria-hidden
-              className={`sidebar__status-dot sidebar__status-dot--${connection.tone}`}
-            />
-            <span className="sidebar__place-name">{placeName}</span>
-          </span>
-          <Icon className="sidebar__place-settings" name="chevron-down" />
+          <span className="sidebar__me-name">{name}</span>
+          <Icon className="sidebar__me-chevron" name="chevron-down" />
         </button>
         <DesktopUpdateButton />
       </div>
       {open && anchorRef.current ? (
         <Popover
           anchor={anchorRef.current}
-          className="popover--surface"
-          label={places ? "Places and menu" : "Menu"}
+          className="popover--surface sidebar__me-menu"
+          label="Menu"
+          matchAnchorWidth
           onClose={() => setOpen(false)}
         >
-          <div className="picker__section">
+          <div className="picker__section" role="none">
             {items.map((item) => (
-              <button
-                className="picker__row"
-                key={item.label}
-                onClick={item.onSelect}
-                role="menuitem"
-                type="button"
-              >
-                <span className="picker__check picker__check--icon">
-                  <Icon name={item.icon} />
-                </span>
-                <span className="picker__label">{item.label}</span>
-              </button>
+              <FooterMenuRow item={item} key={item.label} />
             ))}
           </div>
-          {places ? (
-            <PlaceMenuPlaces onClose={() => setOpen(false)} places={places} severalOnly />
-          ) : null}
-          {places ? (
-            <PlaceAccountFooter
-              account={places.snapshot.account}
-              onSignOut={() => {
-                setOpen(false);
-                setSigningOut(true);
-              }}
-            />
-          ) : null}
+          <div className="picker__section" role="none">
+            <FooterMenuRow item={last} />
+          </div>
         </Popover>
-      ) : null}
-      {signingOut && places ? (
-        <SignOutDialog
-          bridge={places.bridge}
-          onClose={() => setSigningOut(false)}
-          onConfirm={() => places.bridge.signOut()}
-          snapshot={places.snapshot}
-        />
       ) : null}
     </div>
   );
+}
+
+function FooterMenuRow({ item }: { readonly item: FooterMenuItem }) {
+  return (
+    <button className="picker__row" onClick={item.onSelect} role="menuitem" type="button">
+      <span className="picker__check picker__check--icon">
+        <Icon name={item.icon} />
+      </span>
+      <span className="picker__label">{item.label}</span>
+    </button>
+  );
+}
+
+const selectUser = (snapshot: HostSnapshot) => snapshot.user;
+const selectOwnerProfile = (snapshot: HostSnapshot) => snapshot.ownerProfile;
+const selectIdentityConfig = (snapshot: HostSnapshot) => snapshot.identityConfig;
+
+/**
+ * How the footer signs in when nobody is: the desktop app's own Account sign-in, or in a browser
+ * the Account portal the Home advertises. Null while a sign-in is already under way or none is
+ * offered; the menu's last row is then Account….
+ */
+function footerSignIn(input: {
+  readonly account: DeploymentAccessSnapshot["account"] | null;
+  readonly desktopBridge: OpensteerDesktopBridge | null;
+  readonly identityConfig: HostSnapshot["identityConfig"];
+}):
+  | { readonly kind: "desktop"; readonly bridge: OpensteerDesktopBridge }
+  | { readonly kind: "portal"; readonly href: string }
+  | null {
+  if (input.desktopBridge) {
+    const status = input.account?.status;
+    return input.account?.available && (status === "signed-out" || status === "error")
+      ? { kind: "desktop", bridge: input.desktopBridge }
+      : null;
+  }
+  const href = accountPortalHref({ desktop: false, identityConfig: input.identityConfig });
+  return href ? { kind: "portal", href } : null;
 }
 
 /** Every tab row and group header in layout order, as drag-and-drop sees them. */

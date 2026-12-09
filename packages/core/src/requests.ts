@@ -3,7 +3,7 @@ import {
   isPhoneDisplayDefinitionId,
   PhoneDisplayDefinitionIdSchema,
 } from "./devices.js";
-import { DeviceNeedSchema } from "./device-facts.js";
+import { DeviceCapabilitySwitchSchema, DeviceNeedSchema } from "./device-facts.js";
 import { z } from "zod";
 import { AgentOperationTargetViewSchema } from "./agent-sessions.js";
 import { BrowserSiteSchema } from "./browser-sources.js";
@@ -518,7 +518,8 @@ const requestPayloadVariants = [
     kind: z.literal("device.access"),
     machineId: DeviceIdSchema,
     machineName: z.string().trim().min(1).max(160),
-    access: z.enum(["browser", "apps", "files"]),
+    /** The capability the device reports and the person may allow: browser, apps, files or commands. */
+    access: DeviceCapabilitySwitchSchema,
     reason: RequestReasonSchema,
   }),
   /**

@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import {
   DeviceIdSchema,
   DevicePermissionKeySchema,
@@ -12,9 +13,15 @@ import {
   type Request,
   type RequestSettlement,
 } from "@opensteer/core";
-import { mutationIdempotencyKey, requestDecision } from "@opensteer/client/host";
+import {
+  mutationIdempotencyKey,
+  removedDeviceForId,
+  removedDeviceLabel,
+  requestDecision,
+} from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
-import { deviceAccess, type MachineSummary } from "@opensteer/protocol";
+import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
+import { capabilityName } from "./devices/device-access.js";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { ActionNote } from "./action-rows.js";
@@ -22,12 +29,6 @@ import { useShell } from "./app-shell.js";
 import { useHereId } from "./computers/here.js";
 import { Icon } from "./icon.js";
 import { outcomeWords, runAction } from "./use-action.js";
-
-const switchLabels: Readonly<Record<DeviceCapabilitySwitch, string>> = {
-  browser: "Browser",
-  apps: "Apps",
-  files: "Files and commands",
-};
 
 function evaluationStateForMachine(machine: MachineSummary): DeviceNeedEvaluationState {
   const policy = machine.access?.policy;
@@ -48,7 +49,7 @@ function needLabel(need: DeviceNeed): string {
     case "awake":
       return `Wake ${need.deviceName}`;
     case "switch":
-      return `Turn on ${switchLabels[need.capability]}`;
+      return `Turn on ${capabilityName(need.capability)}`;
     case "app-approval":
       return `Allow ${need.appName}`;
     case "os-permission":
@@ -246,8 +247,12 @@ export function UnifiedRequestAction({
   }
 
   const deviceId = settlement.deviceId ?? null;
-  const deviceName = settlement.deviceName ?? "this device";
   const machine = deviceId ? snapshot.machines.find((entry) => entry.id === deviceId) : undefined;
+  const removedDevice =
+    !machine && deviceId ? removedDeviceForId(deviceId, snapshot.removedDevices) : null;
+  const deviceName = removedDevice
+    ? removedDeviceLabel(removedDevice.name)
+    : (settlement.deviceName ?? "this device");
   const evalState = machine ? evaluationStateForMachine(machine) : null;
   const needs = settlement.needs ?? [];
   const onThisDevice = deviceId !== null && desktopBridge !== null && hereId === deviceId;
@@ -262,13 +267,13 @@ export function UnifiedRequestAction({
   );
 
   async function turnOnSwitch(capability: DeviceCapabilitySwitch) {
-    if (!deviceId || busyKey || disabled) return;
+    if (!deviceId || busyKey || disabled || !isDevicePolicyCapability(capability)) return;
     setBusyKey(`switch:${capability}`);
     setError(null);
     const outcome = await runAction(hostClient, {
-      label: `turn on ${switchLabels[capability]}`,
+      label: `turn on ${capabilityName(capability)}`,
       done: "turned on",
-      happened: `${switchLabels[capability]} turned on`,
+      happened: `${capabilityName(capability)} turned on`,
       execute: () => turnOnDeviceAccess(hostClient, deviceId, capability),
     });
     if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
@@ -379,7 +384,9 @@ export function UnifiedRequestAction({
                   onClick={() => void turnOnSwitch(need.capability)}
                   type="button"
                 >
-                  {busyKey === `switch:${need.capability}` ? "Turning on…" : "Turn on"}
+                  {busyKey === `switch:${need.capability}`
+                    ? agentAskAnswers.allowing
+                    : agentAskAnswers.allow}
                 </button>
               ) : null}
               {!met && need.kind === "app-approval" ? (
@@ -390,7 +397,9 @@ export function UnifiedRequestAction({
                     onClick={() => void approveAppNeed(need)}
                     type="button"
                   >
-                    {busyKey === `app:${need.bundleId ?? need.appName}` ? "Allowing…" : "Allow"}
+                    {busyKey === `app:${need.bundleId ?? need.appName}`
+                      ? agentAskAnswers.allowing
+                      : agentAskAnswers.allow}
                   </button>
                   {need.offerAlwaysAllow ? (
                     <button
@@ -458,7 +467,7 @@ export function UnifiedRequestAction({
           onClick={() => void decline()}
           type="button"
         >
-          {busyKey === "decline" ? "Sending…" : "Not now"}
+          {busyKey === "decline" ? agentAskAnswers.notNowBusy : agentAskAnswers.notNow}
         </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}

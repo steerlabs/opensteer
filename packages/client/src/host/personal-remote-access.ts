@@ -5,7 +5,6 @@ import type { HostClient } from "./client.js";
 import type {
   PersonalRemoteAdministrationIntent,
   PersonalRemoteAdministrationStatus,
-  IssuePersonalPairingCodeResponse,
 } from "@opensteer/protocol";
 import type { AccountDeploymentDirectoryService } from "../connections/account-deployment-directory.js";
 import { PersonalHostAccountLinkOperationIdSchema } from "@opensteer/control-plane-protocol";
@@ -90,9 +89,8 @@ export interface PersonalRemoteAccessClientSnapshot {
   readonly status: PersonalRemoteAdministrationStatus | null;
   /** Reading the status failed. */
   readonly error: string | null;
-  /** The last request or pairing failed, in a sentence a person can read. */
+  /** The last request failed, in a sentence a person can read. */
   readonly actionError: string | null;
-  readonly pairing: IssuePersonalPairingCodeResponse | null;
   readonly working: boolean;
 }
 
@@ -103,7 +101,6 @@ export class PersonalRemoteAccessClient {
     status: null,
     error: null,
     actionError: null,
-    pairing: null,
     working: false,
   };
   #watch: AbortController | null = null;
@@ -144,10 +141,6 @@ export class PersonalRemoteAccessClient {
         this.#set({
           status,
           error: null,
-          pairing:
-            this.#snapshot.status?.access.generation === status.access.generation
-              ? this.#snapshot.pairing
-              : null,
         });
       } catch (error) {
         // Said in the app's words: a failure's own text (a validator's report, a socket's
@@ -155,9 +148,9 @@ export class PersonalRemoteAccessClient {
         if (!signal.aborted)
           this.#set({
             error: presentClientIssue(
-              clientIssue(error, { operation: "read", label: "remote access" }) ?? {
+              clientIssue(error, { operation: "read", label: "your Opensteer account" }) ?? {
                 code: "read-failed",
-                resource: "remote access",
+                resource: "your Opensteer account",
               },
             ).title,
           });
@@ -174,19 +167,6 @@ export class PersonalRemoteAccessClient {
   request = async (intent: PersonalRemoteAdministrationIntent): Promise<void> => {
     await this.#run(async () => {
       await requestPersonalRemoteAccess(this.#client, intent);
-      this.#set({ pairing: null });
-    });
-  };
-
-  pair = async (): Promise<void> => {
-    await this.#run(async () => {
-      const result = await this.#client.dispatch({
-        type: "personal.remoteAccess.pairing.create",
-        idempotencyKey: mutationIdempotencyKey("pairing"),
-      });
-      if (result.type !== "personal.remoteAccess.pairing.create")
-        throw new Error("Unexpected pairing response");
-      this.#set({ pairing: result.pairing });
     });
   };
 

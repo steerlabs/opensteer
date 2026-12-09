@@ -235,6 +235,12 @@ export interface DisplayStreamHubOptions {
   ) => void;
   readonly log?: (event: string, details: Readonly<Record<string, unknown>>) => void;
   readonly now?: () => number;
+  /**
+   * A viewer's input or power leaving the Home: counted until it is handed to the computer, or
+   * refused (undefined) while this Home is sealed for a move (`SealedHome.admit`). Releasing
+   * what is already held is never refused.
+   */
+  readonly admitInput?: () => (() => void) | undefined;
 }
 
 /** One projection per authenticated phone/display; authorities spend decoder credit independently. */
@@ -1136,31 +1142,44 @@ export class DisplayStreamHub {
     if (message.type === "display.power") {
       if (!viewer.phoneOwnerControl || message.sequence <= viewer.inputSequence) return;
       viewer.inputSequence = message.sequence;
-      if (
-        stream.target ||
-        !this.#powerAvailable(stream, viewer) ||
-        stream.pendingPower.size >= 128
-      ) {
-        this.#json(viewer.socket, {
-          type: "display.power.result",
-          sequence: message.sequence,
-          outcome: "refused",
-          reason: "unavailable",
-        });
+      const release = this.#options.admitInput ? this.#options.admitInput() : () => undefined;
+      // Released here on every path unless handed to `#send`, which then owns it.
+      let held = release;
+      try {
+        if (
+          stream.target ||
+          !release ||
+          !this.#powerAvailable(stream, viewer) ||
+          stream.pendingPower.size >= 128
+        ) {
+          this.#json(viewer.socket, {
+            type: "display.power.result",
+            sequence: message.sequence,
+            outcome: "refused",
+            reason: "unavailable",
+          });
+          return;
+        }
+        if (message.action === "lock") this.#resetInput(stream);
+        const sequence = stream.inputSequence++;
+        stream.pendingPower.set(sequence, { viewer, sequence: message.sequence });
+        held = undefined;
+        this.#send(
+          stream,
+          {
+            ...stream.fence,
+            type: "host.integrations.display.power",
+            streamId: stream.streamId,
+            source: viewer.source,
+            sequence,
+            action: message.action,
+          },
+          release,
+        );
         return;
+      } finally {
+        held?.();
       }
-      if (message.action === "lock") this.#resetInput(stream);
-      const sequence = stream.inputSequence++;
-      stream.pendingPower.set(sequence, { viewer, sequence: message.sequence });
-      this.#send(stream, {
-        ...stream.fence,
-        type: "host.integrations.display.power",
-        streamId: stream.streamId,
-        source: viewer.source,
-        sequence,
-        action: message.action,
-      });
-      return;
     }
     if (message.type === "display.input-reset") {
       // With no holder, forwarded input either finishes its releases or the helper releases
@@ -1188,97 +1207,116 @@ export class DisplayStreamHub {
         : Math.floor(inputDeadline - performance.now() - macOwnerInputViewerReplyMs);
     const expired = timeoutMs !== undefined && timeoutMs <= 0;
     const releaseOnly = message.events.length > 0 && message.events.every(releasesHeldInput);
-    let reason =
-      stream.inputClosed ||
-      !this.#inputAvailable(stream, viewer) ||
-      stream.state.state !== "live" ||
-      expired
-        ? "unavailable"
-        : message.geometry !== stream.generation
-          ? "stale"
-          : stream.target &&
-              !capture?.sources.some(
-                (source) => displaySourceKey(source) === displaySourceKey(viewer.source),
-              )
-            ? // The helper takes owner input only for a source its capture serves.
-              "unavailable"
-            : stream.holder && stream.holder !== viewer
-              ? "contended"
-              : (extended && !editing) ||
-                  (!stream.target &&
-                    message.events.some(
-                      (event) =>
-                        event.kind === "mouse" || (event.kind === "paste" && "items" in event),
-                    )) ||
-                  (message.events.some((event) => event.kind === "cut") &&
-                    (!viewer.displayCut || stream.displayCut !== 1))
-                ? "unsupported"
-                : stream.pending.size >= displayInputLane && !releaseOnly
-                  ? // A full lane sent nothing: the viewer says so, never that it was too large.
-                    "unavailable"
-                  : null;
-    if (!reason && releaseOnly && stream.pending.size >= displayInputLane + displayReleaseRoom) {
-      stream.inputClosed = true;
-      this.#resetInput(stream);
-      reason = "unavailable";
-    }
-    if (reason) {
-      viewer.inputCounters.refusals[reason] = (viewer.inputCounters.refusals[reason] ?? 0) + 1;
-      this.#json(viewer.socket, {
-        type: "display.input.result",
-        sequence: message.sequence,
-        outcome: reason === "stale" ? "stale" : "refused",
-        reason,
-      });
-      return;
-    }
-    const sequence = stream.inputSequence++;
-    if (editing)
-      stream.pending.set(sequence, {
-        viewer,
-        sequence: message.sequence,
-        geometry: message.geometry,
-        ...(inputDeadline === undefined ? {} : { inputDeadline }),
-        result: true,
-        copy: message.events.some((event) => event.kind === "copy" || event.kind === "cut"),
-        cut: message.events.some((event) => event.kind === "cut"),
-      });
-    for (const event of message.events) {
-      viewer.inputCounters.operations[event.kind] =
-        (viewer.inputCounters.operations[event.kind] ?? 0) + 1;
-      trackHeldDisplayInput(stream.held, event);
-    }
-    stream.holder = stream.held.size ? viewer : null;
-    stream.holderSequence = sequence;
-    if (stream.target) {
-      if (!capture || viewer.source.kind !== "owner-view") return;
-      stream.inputStreamId = capture.streamId;
-      this.#send(stream, {
-        ...stream.fence,
-        type: "host.integrations.mac-owner.input",
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        streamId: capture.streamId,
-        source: viewer.source,
-        geometry: message.geometry,
-        sequence,
-        events: message.events,
-      });
-    } else {
-      if (viewer.source.kind === "task-session")
-        this.#options.computerUse.noteOwnerActivity(viewer.source.sessionId);
-      this.#send(stream, {
-        ...stream.fence,
-        type: "host.integrations.display.input",
-        ...(stream.phoneOwnerControl === 1
-          ? { source: viewer.source }
-          : viewer.source.kind === "task-session"
-            ? { sessionId: viewer.source.sessionId }
-            : {}),
-        streamId: stream.streamId,
-        geometry: message.geometry,
-        sequence,
-        events: message.events,
-      });
+    const release =
+      releaseOnly || !this.#options.admitInput ? () => undefined : this.#options.admitInput();
+    // Released here on every path unless handed to `#send`, which then owns it.
+    let held = release;
+    try {
+      let reason =
+        stream.inputClosed ||
+        !release ||
+        !this.#inputAvailable(stream, viewer) ||
+        stream.state.state !== "live" ||
+        expired
+          ? "unavailable"
+          : message.geometry !== stream.generation
+            ? "stale"
+            : stream.target &&
+                !capture?.sources.some(
+                  (source) => displaySourceKey(source) === displaySourceKey(viewer.source),
+                )
+              ? // The helper takes owner input only for a source its capture serves.
+                "unavailable"
+              : stream.holder && stream.holder !== viewer
+                ? "contended"
+                : (extended && !editing) ||
+                    (!stream.target &&
+                      message.events.some(
+                        (event) =>
+                          event.kind === "mouse" || (event.kind === "paste" && "items" in event),
+                      )) ||
+                    (message.events.some((event) => event.kind === "cut") &&
+                      (!viewer.displayCut || stream.displayCut !== 1))
+                  ? "unsupported"
+                  : stream.pending.size >= displayInputLane && !releaseOnly
+                    ? // A full lane sent nothing: the viewer says so, never that it was too large.
+                      "unavailable"
+                    : null;
+      if (!reason && releaseOnly && stream.pending.size >= displayInputLane + displayReleaseRoom) {
+        stream.inputClosed = true;
+        this.#resetInput(stream);
+        reason = "unavailable";
+      }
+      if (reason) {
+        viewer.inputCounters.refusals[reason] = (viewer.inputCounters.refusals[reason] ?? 0) + 1;
+        this.#json(viewer.socket, {
+          type: "display.input.result",
+          sequence: message.sequence,
+          outcome: reason === "stale" ? "stale" : "refused",
+          reason,
+        });
+        return;
+      }
+      const sequence = stream.inputSequence++;
+      if (editing)
+        stream.pending.set(sequence, {
+          viewer,
+          sequence: message.sequence,
+          geometry: message.geometry,
+          ...(inputDeadline === undefined ? {} : { inputDeadline }),
+          result: true,
+          copy: message.events.some((event) => event.kind === "copy" || event.kind === "cut"),
+          cut: message.events.some((event) => event.kind === "cut"),
+        });
+      for (const event of message.events) {
+        viewer.inputCounters.operations[event.kind] =
+          (viewer.inputCounters.operations[event.kind] ?? 0) + 1;
+        trackHeldDisplayInput(stream.held, event);
+      }
+      stream.holder = stream.held.size ? viewer : null;
+      stream.holderSequence = sequence;
+      if (stream.target) {
+        if (!capture || viewer.source.kind !== "owner-view") return;
+        stream.inputStreamId = capture.streamId;
+        held = undefined;
+        this.#send(
+          stream,
+          {
+            ...stream.fence,
+            type: "host.integrations.mac-owner.input",
+            ...(timeoutMs === undefined ? {} : { timeoutMs }),
+            streamId: capture.streamId,
+            source: viewer.source,
+            geometry: message.geometry,
+            sequence,
+            events: message.events,
+          },
+          release,
+        );
+      } else {
+        if (viewer.source.kind === "task-session")
+          this.#options.computerUse.noteOwnerActivity(viewer.source.sessionId);
+        held = undefined;
+        this.#send(
+          stream,
+          {
+            ...stream.fence,
+            type: "host.integrations.display.input",
+            ...(stream.phoneOwnerControl === 1
+              ? { source: viewer.source }
+              : viewer.source.kind === "task-session"
+                ? { sessionId: viewer.source.sessionId }
+                : {}),
+            streamId: stream.streamId,
+            geometry: message.geometry,
+            sequence,
+            events: message.events,
+          },
+          release,
+        );
+      }
+    } finally {
+      held?.();
     }
   }
 
@@ -1669,9 +1707,19 @@ export class DisplayStreamHub {
       sameDisplayRoute(live.route, stream.route)
     );
   }
-  #send(stream: Lane, message: HostIntegrationsOperation): void {
-    void this.#options.computerApps
-      .sendDisplay(stream.fence, { ...message, ...routeTarget(stream.route) })
+  /** `handedOff` runs once the computer took it or it could not be sent. */
+  #send(stream: Lane, message: HostIntegrationsOperation, handedOff?: () => void): void {
+    let sending: Promise<boolean>;
+    try {
+      sending = this.#options.computerApps.sendDisplay(stream.fence, {
+        ...message,
+        ...routeTarget(stream.route),
+      });
+    } catch (error) {
+      sending = Promise.reject(error);
+    }
+    void sending
+      .finally(() => handedOff?.())
       .then((sent) => {
         if (!sent)
           this.#end(stream, displayViewerCloseCodes.tryAgain, "Display command could not be sent");

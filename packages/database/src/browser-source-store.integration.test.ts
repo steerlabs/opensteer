@@ -5,10 +5,12 @@ import {
   createPersonalRunFixturePort,
 } from "./personal-run-fixture.test-support.js";
 import { sql } from "kysely";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { it as baseIt, describe, expect } from "vitest";
-import { BrowserSourceStore } from "./browser-source-store.js";
+import { BrowserSourceStore, type BrowserSourcePairingCaller } from "./browser-source-store.js";
 import { createDatabase } from "./connection.js";
+import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
+import { personalComputerGrant } from "./runner-store.js";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
@@ -41,6 +43,7 @@ integration.sequential("browser sign-in authority", () => {
       const codeHash = createHash("sha256").update(randomUUID()).digest("hex");
       const tokenHash = createHash("sha256").update(randomUUID()).digest("hex");
       await sources.createPairing({
+        caller: { sessionId: null, onThisMac: true },
         codeHash,
         ownerId,
         expiresAt: new Date(Date.now() + 60_000),
@@ -156,6 +159,7 @@ integration.sequential("browser sign-in authority", () => {
       const codeHash = createHash("sha256").update(randomUUID()).digest("hex");
       const nextToken = createHash("sha256").update(randomUUID()).digest("hex");
       await sources.createPairing({
+        caller: { sessionId: null, onThisMac: true },
         codeHash,
         ownerId,
         expiresAt: new Date(Date.now() + 60_000),
@@ -233,6 +237,7 @@ integration.sequential("browser sign-in authority", () => {
     // A pairing past its time: refused.
     const expired = createHash("sha256").update(randomUUID()).digest("hex");
     await sources.createPairing({
+      caller: { sessionId: null, onThisMac: true },
       codeHash: expired,
       ownerId,
       expiresAt: new Date(Date.now() - 1_000),
@@ -424,6 +429,7 @@ integration.sequential("browser sign-in authority", () => {
     const { ownerId, deploymentId, source } = await fixture();
     const site = "https://example.test";
     const fence = {
+      forAgents: true,
       ownerId,
       rememberSite: false,
       requestId: null,
@@ -470,6 +476,7 @@ integration.sequential("browser sign-in authority", () => {
     const site = "https://example.test";
     const opened = await createSignInRequest(scope, run, sessionId, site);
     const fence = {
+      forAgents: true,
       ownerId: scope.ownerId,
       rememberSite: false,
       requestId: opened.request.id,
@@ -545,6 +552,7 @@ integration.sequential("browser sign-in authority", () => {
         tokenHash: createHash("sha256").update(randomUUID()).digest("hex"),
         revokedAt: null,
         lastSeenAt: null,
+        deviceId: scope.source.deviceId,
       })
       .returning("id")
       .executeTakeFirstOrThrow();
@@ -557,6 +565,7 @@ integration.sequential("browser sign-in authority", () => {
         tokenHash: createHash("sha256").update(randomUUID()).digest("hex"),
         revokedAt: null,
         lastSeenAt: null,
+        deviceId: scope.source.deviceId,
       })
       .returning("id")
       .executeTakeFirstOrThrow();
@@ -636,5 +645,193 @@ integration.sequential("browser sign-in authority", () => {
     const requestId = randomUUID();
     expect(await admit(requestId)).toEqual({ actionClass: "browser.sign-in", wasDuplicate: false });
     expect(await admit(requestId)).toEqual({ actionClass: "browser.sign-in", wasDuplicate: true });
+  });
+
+  it("binds paired browser sources to device_id and revokes them and pending pairings when the device is removed", async ({
+    storeFixture,
+  }) => {
+    const { database, fixture, sources, store } = storeFixture;
+    const scope = await fixture();
+    await database
+      .insertInto("personalRemoteAccess")
+      .values({
+        singletonKey: "personal",
+        mode: "private",
+        generation: 1,
+        routeOrigin: "https://devices.invalid",
+        updatedAt: new Date(),
+      })
+      .onConflict((c) => c.column("singletonKey").doUpdateSet({ mode: "private" }))
+      .execute();
+    const keys = generateKeyPairSync("ed25519");
+    const publicKeyPem = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const runnerId = createId("runner");
+    const enrollmentId = `ren_${randomUUID()}`;
+    await store.createRunnerEnrollment({
+      allowedModules: personalComputerGrant,
+      createdBy: scope.ownerId,
+      expiresAt: new Date(Date.now() + 600_000),
+      id: enrollmentId,
+      idempotencyKey: enrollmentId,
+      name: "Device Mac",
+      preparedIdentity: { runnerId, publicKeyPem },
+      requestFingerprint: enrollmentId,
+      runnerKind: "local",
+      tokenHash: `sha256:${enrollmentId}`,
+    });
+    await store.enrollRunnerConnection({
+      descriptor: testRunnerDescriptor({
+        environmentId: createId("environment"),
+        modules: { integrations: { platform: "darwin" } },
+        name: "Device Mac",
+        runnerId,
+        runnerKind: "local",
+      }),
+      enrollmentTokenHash: `sha256:${enrollmentId}`,
+      publicKeyFingerprint: `sha256:${createHash("sha256").update(publicKeyPem).digest("base64url")}`,
+      publicKeyPem,
+    });
+    const deviceId = await store.requireSelfDeviceId(runnerId);
+    const consumedCodeHash = createHash("sha256").update("device-bound-code").digest("hex");
+    const pendingCodeHash = createHash("sha256").update("device-pending-code").digest("hex");
+    const tokenHash = createHash("sha256").update("device-bound-token").digest("hex");
+
+    // That Mac's own sign-in, bound to its device by its key (as `bindDeviceSession` does).
+    const sessionId = createId("authSession");
+    await database
+      .insertInto("authSessions")
+      .values({
+        id: sessionId,
+        userId: scope.ownerId,
+        token: randomUUID(),
+        deviceLabel: "Device Mac",
+        userAgent: null,
+        ipAddress: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        lastSeenAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+        absoluteExpiresAt: new Date(Date.now() + 120_000),
+      })
+      .execute();
+    const pairOn = (caller: BrowserSourcePairingCaller, codeHash = randomUUID()) =>
+      sources.createPairing({
+        caller,
+        canonicalOrigin: "http://127.0.0.1:4310",
+        codeHash,
+        expiresAt: new Date(Date.now() + 60_000),
+        ownerId: scope.ownerId,
+        remoteGeneration: null,
+        remoteOrigin: null,
+      });
+    // A sign-in bound to no device, away from the Home's own Mac, has no device to lend Chrome.
+    await expect(pairOn({ sessionId, onThisMac: false })).rejects.toMatchObject({
+      code: "forbidden",
+      reason: "chrome-device-unknown",
+    });
+    await expect(pairOn({ sessionId: null, onThisMac: false })).rejects.toMatchObject({
+      reason: "chrome-device-unknown",
+    });
+    // On the Home's own Mac, an unbound sign-in's Chrome is the main computer's.
+    const home = await database
+      .selectFrom("devices")
+      .select("id")
+      .where("kind", "=", "home")
+      .executeTakeFirstOrThrow();
+    expect(await pairOn({ sessionId, onThisMac: true })).toEqual({ deviceId: home.id });
+    await database
+      .updateTable("authSessions")
+      .set({ deviceId })
+      .where("id", "=", sessionId)
+      .execute();
+    // Bound, the sign-in's device decides, wherever the request came in.
+    expect(await pairOn({ sessionId, onThisMac: true })).toEqual({ deviceId });
+
+    await sources.createPairing({
+      caller: { sessionId, onThisMac: false },
+      canonicalOrigin: "http://127.0.0.1:4310",
+      codeHash: consumedCodeHash,
+      expiresAt: new Date(Date.now() + 60_000),
+      ownerId: scope.ownerId,
+      remoteGeneration: null,
+      remoteOrigin: null,
+    });
+    await sources.createPairing({
+      caller: { sessionId, onThisMac: false },
+      canonicalOrigin: "http://127.0.0.1:4310",
+      codeHash: pendingCodeHash,
+      expiresAt: new Date(Date.now() + 60_000),
+      ownerId: scope.ownerId,
+      remoteGeneration: null,
+      remoteOrigin: null,
+    });
+
+    const paired = await sources.consumePairing({
+      codeHash: consumedCodeHash,
+      name: "Chrome on Device Mac",
+      origin: "http://127.0.0.1:4310",
+      replaces: null,
+      routeGeneration: null,
+      tokenHash,
+    });
+    expect(paired.deviceId).toBe(deviceId);
+
+    // "Let agents use this device" governs that Mac's Chrome for agents, before it is inspected
+    // and again at the last check before import; the person's own sign-in is not an agent's.
+    const site = "https://example.test";
+    await sources.upsertGrant({
+      ownerId: scope.ownerId,
+      deploymentId: scope.deploymentId,
+      site,
+      preferredSourceId: paired.id,
+    });
+    const agentFence = {
+      deploymentId: scope.deploymentId,
+      forAgents: true,
+      ownerId: scope.ownerId,
+      rememberSite: false,
+      requestId: null,
+      requireGrant: true,
+      sessionId: "unused",
+      site,
+      sourceGeneration: paired.generation,
+      sourceId: paired.id,
+    };
+    const setUse = (use: boolean) =>
+      sql`update devices set access_policy = access_policy || jsonb_build_object('use', ${use}::boolean)
+        where id = ${deviceId}`.execute(database);
+    const agentIds = async () =>
+      (await sources.list(scope.ownerId, { forAgents: true })).map(({ id }) => id);
+    await setUse(true);
+    expect(await agentIds()).toEqual([scope.source.id, paired.id]);
+    expect(await sources.fence(agentFence)).toBeNull();
+    await setUse(false);
+    expect(await agentIds()).toEqual([scope.source.id]);
+    expect(await sources.get(paired.id, scope.ownerId, { forAgents: true })).toBeNull();
+    expect(await sources.fence(agentFence)).toBe("source-changed");
+    expect(await sources.fence({ ...agentFence, forAgents: false })).toBeNull();
+    expect((await sources.list(scope.ownerId)).map(({ id }) => id)).toContain(paired.id);
+    await setUse(true);
+
+    const removed = await store.removeDevice(deviceId, scope.ownerId);
+    expect(removed.revokedBrowserSources).toEqual([{ id: paired.id, ownerId: scope.ownerId }]);
+    expect(await sources.authenticate(tokenHash)).toBeNull();
+    // Sources on other devices (the main computer's) stay active.
+    expect(await sources.get(scope.source.id, scope.ownerId)).not.toBeNull();
+    // A sign-in still bound to the removed Mac gets nothing, not the main computer's Chrome.
+    await expect(pairOn({ sessionId, onThisMac: true })).rejects.toMatchObject({
+      reason: "chrome-device-unknown",
+    });
+    // Unconsumed pairings for the removed device can no longer be redeemed.
+    await expect(
+      sources.consumePairing({
+        codeHash: pendingCodeHash,
+        name: "Chrome Late",
+        origin: "http://127.0.0.1:4310",
+        replaces: null,
+        routeGeneration: null,
+        tokenHash: createHash("sha256").update("late-token").digest("hex"),
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
   });
 });

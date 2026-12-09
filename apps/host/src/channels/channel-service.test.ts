@@ -48,6 +48,12 @@ function channelServiceFixture(
     relay: {} as never,
     store: {
       announceRevokedGrants: () => undefined,
+      // No main computer row: this Home is not account-managed and is never held.
+      database: {
+        selectFrom: () => ({
+          selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
+        }),
+      },
       listEnvironments: async () => [
         { id: otherEnvironmentId, kind: "local", name: "Person's Mac" },
         { id: offlineEnvironmentId, kind: "managed", name: "Asleep" },

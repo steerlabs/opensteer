@@ -28,7 +28,9 @@ export type AccountDirectoryRefreshTrigger =
   /** The renderer explicitly asked for a directory sync. */
   | "renderer"
   /** The machine resumed from sleep. */
-  | "system-resume";
+  | "system-resume"
+  /** A Host said Opensteer moved to another computer. */
+  | "host-moved";
 
 export type AccountDirectoryRefreshOutcome =
   /** Another sync was already running; this trigger waited for it. */

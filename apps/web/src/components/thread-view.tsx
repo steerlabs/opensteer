@@ -6,6 +6,7 @@ import {
   useTabSource,
   useThreadTranscript,
 } from "@opensteer/client/react";
+import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
 import { useThreadVisits } from "@opensteer/client/react";
@@ -43,6 +44,8 @@ import {
   incomingTranscriptMessages,
   observedSequence,
   placementAccountTitle,
+  removedDeviceForEnvironment,
+  removedDeviceLabel,
   selectionForModel,
   showTaskComputerLabel,
   taskComputerRemoved,
@@ -205,9 +208,10 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
             fallbackName: thread.runnerLabel,
             localRunner,
             machines: snapshot.machines,
+            removedDevices: snapshot.removedDevices,
           })
         : null,
-    [localRunner, snapshot.environments, snapshot.machines, thread],
+    [localRunner, snapshot.environments, snapshot.machines, snapshot.removedDevices, thread],
   );
   // Only Codex carries a call, so the Voice Thread can change account but not engine.
   const executionPlacements = useMemo(
@@ -1204,11 +1208,25 @@ const ThreadView = memo(function ThreadView({
   // The field names whom it writes to: the task by its name.
   const recipient = useMemo(() => ({ lead: "Reply to", name: thread.title }), [thread.title]);
   // A fact about this task's own computer, never about this app's connection.
+  const removedDevice = useHostSelector(
+    hostClient,
+    useCallback(
+      (snapshot: HostSnapshot) =>
+        computerRemoved
+          ? removedDeviceForEnvironment(thread.environmentId, snapshot.removedDevices)
+          : null,
+      [computerRemoved, thread.environmentId],
+    ),
+  );
   const taskLabel =
     thread.status === "archived"
       ? "Archived"
       : computerRemoved
-        ? `${thread.runnerLabel} was removed`
+        ? removedDevice
+          ? removedDeviceLabel(removedDevice.name)
+          : thread.runnerLabel.endsWith(" (removed)")
+            ? thread.runnerLabel
+            : `${thread.runnerLabel} was removed`
         : environmentStatus === "disconnected"
           ? `${thread.runnerLabel} offline`
           : null;
@@ -1762,6 +1780,7 @@ const ThreadView = memo(function ThreadView({
               ) : null}
 
               <div className="composer-dock">
+                <MainComputerHeldNotice />
                 {sessionView ? (
                   <SessionTaskBar threadId={thread.id} view={sessionView} />
                 ) : voiceThread ? (

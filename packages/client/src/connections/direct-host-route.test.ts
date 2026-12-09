@@ -29,7 +29,6 @@ describe("DirectHostRouteService", () => {
       privateFiles: new MemoryPrivateFilesystem(),
     });
     await catalog.upsert({
-      accountAccess: null,
       authority: signTestDiscoveryEnvelope(discovery, keys),
       bootstrapMethods: [],
       endpoints: [

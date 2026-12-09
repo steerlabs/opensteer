@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { computerTargetId } from "@opensteer/client/host";
 import type {
   IntegrationConnectionSummary,
@@ -706,7 +707,13 @@ function OverviewAction({
         onClick={onCancelRequest}
         type="button"
       >
-        {iphone ? (pending ? "Declining…" : "Decline") : pending ? "Canceling…" : "Cancel request"}
+        {iphone
+          ? pending
+            ? "Declining…"
+            : agentAskAnswers.notNow
+          : pending
+            ? "Canceling…"
+            : "Cancel request"}
       </button>
     );
     // Less access needs only this Host, so a request for more never takes it away.
@@ -927,7 +934,7 @@ function SetupPanel({
         <p className="computer-apps__workspace-lead">Opensteer and your tasks use this access.</p>
         <div className="form-actions">
           <button className="btn btn--ghost btn--small" onClick={onClose} type="button">
-            Not now
+            {agentAskAnswers.notNow}
           </button>
           <button
             className="btn btn--primary btn--small"
@@ -935,7 +942,7 @@ function SetupPanel({
             onClick={() => onApprove(target)}
             type="button"
           >
-            {pending ? "Allowing…" : "Allow and continue"}
+            {pending ? agentAskAnswers.allowing : agentAskAnswers.allow}
           </button>
         </div>
       </div>

@@ -17,7 +17,6 @@ import {
   portalCallbackUri,
   deploymentCard,
   portalPersonalConnectPath,
-  portalRemoveDeploymentPath,
 } from "./portal.js";
 
 describe("public portal routes", () => {
@@ -70,6 +69,37 @@ describe("public portal routes", () => {
       expect(button.hidden).toBe(!valid);
       expect(incomplete.hidden).toBe(valid);
       expect(location.href).toBe(valid ? `com.opensteer.mobile:/open?d=${fragment.slice(3)}` : "");
+    }
+    const hintedId = createId("deployment");
+    for (const [fragment, expectedHref, expectedNote] of [
+      [
+        `#d=${hintedId}&p=apple`,
+        `com.opensteer.mobile:/open?d=${hintedId}&p=apple`,
+        "Continue with Apple, like on your Mac",
+      ],
+      [
+        `#d=${hintedId}&p=google`,
+        `com.opensteer.mobile:/open?d=${hintedId}&p=google`,
+        "Continue with Google, like on your Mac",
+      ],
+      [`#d=${hintedId}&p=invalid`, `com.opensteer.mobile:/open?d=${hintedId}`, ""],
+    ] as const) {
+      const button = { href: "", hidden: true };
+      const incomplete = { hidden: true };
+      const note = { hidden: true, textContent: "" };
+      const location = { hash: fragment, href: "" };
+      runInNewContext(script![2]!, {
+        location,
+        document: {
+          getElementById: (id: string) =>
+            id === "open-app" ? button : id === "provider-hint" ? note : incomplete,
+        },
+      });
+      expect(button.hidden).toBe(false);
+      expect(incomplete.hidden).toBe(true);
+      expect(location.href).toBe(expectedHref);
+      expect(note.hidden).toBe(expectedNote === "");
+      expect(note.textContent).toBe(expectedNote);
     }
     expect((await app.inject({ url: "/mac", headers })).headers.location).toBe(
       "https://download.test/app",
@@ -135,38 +165,26 @@ describe("portal vhost identity", () => {
 describe("portal Deployment cards", () => {
   it("links self-hosted Deployments to their canonical origins and reports status honestly", () => {
     const deployment = selfHostedDeployment();
-    expect(deploymentCard(directoryDeployment(deployment), true)).toContain(
-      'href="https://server.opensteer.test"',
-    );
-    // The owner made this row and unmakes it where it runs; a hide is a member's move.
-    expect(deploymentCard(directoryDeployment(deployment), true)).not.toContain("from your list");
-    const shared = directoryDeployment({ ...deployment, access: "member" });
-    expect(deploymentCard(shared, true)).toContain(
-      `action="${portalRemoveDeploymentPath(deployment.id)}"`,
-    );
-    expect(deploymentCard(shared, true)).toContain("from your list");
-    for (const present of [true, false]) {
-      const card = deploymentCard(directoryDeployment(deployment), present);
-      expect(card).not.toContain('class="dot');
-      // The one note is its kind: a personal Home at its own address is a server.
-      expect(card.match(/class="place__note/gu)).toHaveLength(1);
-      expect(card).toContain('<span class="place__note">Server</span>');
-      expect(card).toContain('class="place__go');
-    }
-    expect(deploymentCard(directoryDeployment(deployment), false)).toContain(
-      'href="https://server.opensteer.test"',
-    );
+    const card = deploymentCard(directoryDeployment(deployment));
+    expect(card).toContain('href="https://server.opensteer.test"');
+    expect(card).not.toContain('class="dot');
+    // The one note is its kind: a personal Home at its own address is a server.
+    expect(card.match(/class="place__note/gu)).toHaveLength(1);
+    expect(card).toContain('<span class="place__note">Server</span>');
+    expect(card).toContain('class="place__go');
+    // Every listed Opensteer is the Account's own: there is nothing to hide from a list.
+    expect(card).not.toContain("from your list");
   });
 
   it("calls a Cloud Computer a Cloud Computer, never Team", () => {
     // A Cloud Computer is a personal Home at its own address.
     const deployment = directoryDeployment(personalHomeAtItsAddress());
-    const mine = deploymentCard(deployment, true, "cloud");
+    const mine = deploymentCard(deployment, "cloud");
     expect(mine).toContain("Cloud Computer");
     expect(mine).not.toContain(">Team<");
     expect(mine).toContain("M17.5 18.5"); // the cloud, not a server
     // A retired team server's row, still in the directory until removed, says no kind.
-    const retired = deploymentCard(retiredTeamServerEntry(), true, "not-cloud");
+    const retired = deploymentCard(retiredTeamServerEntry(), "not-cloud");
     for (const word of ["Team", "Server", "Cloud Computer"])
       expect(retired).not.toContain(`>${word}<`);
     expect(retired).not.toContain('<span class="place__note">');
@@ -174,25 +192,16 @@ describe("portal Deployment cards", () => {
 
   it("calls a personal Home on a server a Server, with the server icon, never a team", () => {
     const deployment = directoryDeployment(personalHomeAtItsAddress());
-    const card = deploymentCard(deployment, true, "not-cloud");
+    const card = deploymentCard(deployment, "not-cloud");
     expect(card).toContain(">Server<");
     expect(card).not.toContain("Team");
     expect(card).toContain('<rect x="4" y="4" width="16" height="7"'); // the server icon
   });
 
   it("names no kind it cannot know when the Account's Cloud Computers couldn't be read", () => {
-    const card = deploymentCard(directoryDeployment(personalHomeAtItsAddress()), true, "unknown");
+    const card = deploymentCard(directoryDeployment(personalHomeAtItsAddress()), "unknown");
     for (const word of ["Team", "Server", "Cloud Computer"]) expect(card).not.toContain(word);
     expect(card).not.toMatch(/<span class="device"><svg/u);
-  });
-
-  it("keeps removed member access unavailable even without a Host health observation", () => {
-    const deployment = directoryDeployment({ ...selfHostedDeployment(), access: "member" });
-    const card = deploymentCard(deployment, false);
-    expect(card).toContain("Offline");
-    expect(card).toContain("You no longer have access to this Opensteer.");
-    expect(card).not.toContain('href="https://server.opensteer.test"');
-    expect(card).not.toContain('class="place__go');
   });
 
   it("labels each Home on Your Opensteers by what the Account knows of it", async () => {
@@ -220,7 +229,6 @@ describe("portal Deployment cards", () => {
         } as never,
         publicOrigin: new URL("https://accounts.portal.test"),
         store: {
-          isDeploymentPresentForAccount: async () => true,
           listDeployments: async () => [cloud, server, retired],
         } as never,
       });
@@ -251,11 +259,11 @@ describe("portal Deployment cards", () => {
 
   it("mints the browser grant only after the portal card is posted", async () => {
     const deployment = personalDeployment("ready");
+    const signedInAt = new Date("2026-08-21T11:59:00.000Z");
     const issueSessionGrant = vi.fn(async () => ({
       expiresAt: "2026-08-21T12:02:00.000Z",
       grant: `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`,
     }));
-    const removeDeploymentFromDirectory = vi.fn(async () => undefined);
     const accountId = deployment.reachability === "routed" ? deployment.accountLink.subject : null;
     if (!accountId) throw new Error("Personal fixture is not linked");
     const router = createPortalRouter({
@@ -266,6 +274,7 @@ describe("portal Deployment cards", () => {
       portalSessions: {
         read: async () => ({
           accountId,
+          accountSessionCreatedAt: signedInAt,
           accountSessionId: "session-1",
           displayName: "Portal Owner",
           email: "owner@example.test",
@@ -275,9 +284,7 @@ describe("portal Deployment cards", () => {
       publicOrigin: new URL("https://accounts.portal.test"),
       store: {
         deploymentForAccount: async () => deployment,
-        isDeploymentPresentForAccount: async () => true,
         listDeployments: async () => [directoryDeployment(deployment)],
-        removeDeploymentFromDirectory,
       } as never,
     });
     const app = Fastify();
@@ -310,6 +317,7 @@ describe("portal Deployment cards", () => {
         portalOrigin: "https://portal.test",
         targetKind: "personal-connect",
       }),
+      signedInAt,
     );
     expect(handoff.headers["cache-control"]).toBe("no-store");
     expect(handoff.headers["referrer-policy"]).toBe("no-referrer");
@@ -317,20 +325,12 @@ describe("portal Deployment cards", () => {
     expect(handoff.body).toContain('name="grant"');
     expect(handoff.body).not.toContain("?grant=");
 
-    const removed = await app.inject({
-      headers: { ...headers, origin: "https://portal.test" },
-      method: "POST",
-      url: portalRemoveDeploymentPath(deployment.id),
-    });
-    expect(removed.statusCode).toBe(303);
-    expect(removed.headers.location).toBe("/");
-    expect(removeDeploymentFromDirectory).toHaveBeenCalledWith(accountId, deployment.id);
     await app.close();
   });
 
   it("renders a ready Personal Host as a portal POST without exposing its route", () => {
     const deployment = personalDeployment("ready");
-    const card = deploymentCard(directoryDeployment(deployment), true);
+    const card = deploymentCard(directoryDeployment(deployment));
     expect(card).toContain('method="post"');
     expect(card).toContain(`action="${portalPersonalConnectPath(deployment.id)}"`);
     expect(card).toContain("Ready");
@@ -344,7 +344,7 @@ describe("portal Deployment cards", () => {
       ...deployment,
       authorityEnvelope: { documentVersion: 0 },
     });
-    const card = deploymentCard(obsolete, true);
+    const card = deploymentCard(obsolete);
     expect(card).toContain("Needs attention");
     expect(card).toContain("Update Opensteer to reach this Opensteer at its published address.");
     expect(card).not.toContain("href=");
@@ -357,7 +357,7 @@ describe("portal Deployment cards", () => {
       ...deployment,
       connectRoute: { schemaVersion: 999 },
     });
-    const card = deploymentCard(malformed, true);
+    const card = deploymentCard(malformed);
     expect(card).toContain("Needs attention");
     expect(card).not.toContain("Ready");
     expect(card).not.toContain(portalPersonalConnectPath(deployment.id));
@@ -473,6 +473,11 @@ function directoryDeployment(deployment: AccountDeployment): AccountDeploymentDi
   const authority = deployment.authorityEnvelope.document;
   return AccountDeploymentDirectoryEntrySchema.parse({
     ...deployment,
+    epoch: 1,
+    lastBackupAt: null,
+    leaseExpired: false,
+    mainComputer: null,
+    transfer: null,
     authority: {
       canonicalOrigin: authority.canonicalOrigin,
       deploymentId: authority.deploymentId,

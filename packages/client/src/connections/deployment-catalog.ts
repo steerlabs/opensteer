@@ -105,18 +105,7 @@ const RoutedAddressesSchema = {
   preferredEndpointOrigin: ConnectionOriginSchema.nullable().optional(),
   reachability: z.literal("routed"),
 };
-/**
- * This Account's relation to a listed Deployment, which is what decides whether
- * dropping the Account listing is this person's move at all: an owner removes
- * the Deployment from the computer that runs it, so the Account refuses to hide
- * it. Deliberately not called `access` — that word is live routing everywhere
- * else in the Desktop connection stack.
- */
-export const AccountAccessSchema = z.enum(["owner", "member"]);
-export type AccountAccess = z.infer<typeof AccountAccessSchema>;
-
 const deploymentConnectionInputCommon = {
-  accountAccess: AccountAccessSchema.nullable(),
   /**
    * The signed envelope, not the bare document: the document alone carries no
    * key material, so the Host key a stored entry is pinned to — and therefore
@@ -135,6 +124,8 @@ const deploymentConnectionInputCommon = {
   /** Where the Home serves its apps (`https://<appkey>.<suffix>`), as its verified descriptor said. */
   appHostSuffix: z.string().refine(isAppHostSuffix).optional(),
   kind: DeploymentDisplayKindSchema,
+  /** True when the Account listing says the person signed out on the main computer. */
+  mainComputerSignedOut: z.boolean().optional(),
   name: boundedName,
   source: DeploymentConnectionSourceSchema,
 };
@@ -160,9 +151,6 @@ export const DeploymentConnectionSchema = z
     z.strictObject({
       ...deploymentConnectionInputCommon,
       ...CanonicalAddressesSchema,
-      // Defaulted, not required, because a catalog written before the Desktop
-      // recorded the Account relation still has to load.
-      accountAccess: AccountAccessSchema.nullable().default(null),
       createdAt: IsoDateTimeSchema,
       lastUsedAt: IsoDateTimeSchema.nullable(),
       preferredEndpointOrigin: ConnectionOriginSchema.nullable().default(null),
@@ -171,7 +159,6 @@ export const DeploymentConnectionSchema = z
     z.strictObject({
       ...deploymentConnectionInputCommon,
       ...RoutedAddressesSchema,
-      accountAccess: AccountAccessSchema.nullable().default(null),
       accountLivenessExpiresAt: IsoDateTimeSchema.nullable().default(null),
       createdAt: IsoDateTimeSchema,
       lastUsedAt: IsoDateTimeSchema.nullable(),
@@ -242,8 +229,8 @@ export class HostVersionMismatchError extends ClientOperationError {
   constructor(code: Exclude<HostApiCompatibility, "compatible">) {
     super(
       code === "host-too-old"
-        ? "This deployment speaks an older Opensteer protocol than this app."
-        : "This deployment speaks a newer Opensteer protocol than this app.",
+        ? "This Opensteer is older than this app. Update Opensteer on its computer."
+        : "This Opensteer is newer than this app. Update this app.",
       "blocked",
       { code, reason: code, retryable: false, provenance: "protocol", kind: "session" },
     );
@@ -531,10 +518,10 @@ export async function verifyPersonalAccessEndpoint(options: {
 }
 
 export function deploymentConnectionFromVerifiedEndpoints(input: {
-  readonly accountAccess: AccountAccess | null;
   readonly accountLivenessExpiresAt?: string | null;
   readonly endpoints: readonly VerifiedHostEndpoint[];
   readonly kind: DeploymentDisplayKind;
+  readonly mainComputerSignedOut?: boolean;
   readonly name: string;
   readonly source: DeploymentConnectionSource;
 }): DeploymentConnectionInput {
@@ -552,13 +539,15 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
     ...(input.accountLivenessExpiresAt === undefined
       ? {}
       : { accountLivenessExpiresAt: input.accountLivenessExpiresAt }),
-    accountAccess: input.accountAccess,
     authority: canonical.discoveryEnvelope,
     bootstrapMethods: canonical.bootstrapMethods,
     capabilities: canonical.capabilities,
     ...(canonical.appHostSuffix ? { appHostSuffix: canonical.appHostSuffix } : {}),
     endpoints: input.endpoints.map(({ endpoint }) => endpoint),
     kind: input.kind,
+    ...(input.mainComputerSignedOut !== undefined
+      ? { mainComputerSignedOut: input.mainComputerSignedOut }
+      : {}),
     name: input.name,
     reachability: "canonical",
     source: input.source,
@@ -566,8 +555,8 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
 }
 
 export function deploymentConnectionFromVerifiedPersonalRoute(input: {
-  readonly accountAccess: AccountAccess | null;
   readonly accountLivenessExpiresAt?: string | null;
+  readonly mainComputerSignedOut?: boolean;
   readonly name: string;
   readonly source: DeploymentConnectionSource;
   readonly verified: VerifiedPersonalHostEndpoint;
@@ -586,12 +575,14 @@ export function deploymentConnectionFromVerifiedPersonalRoute(input: {
     ...(input.accountLivenessExpiresAt === undefined
       ? {}
       : { accountLivenessExpiresAt: input.accountLivenessExpiresAt }),
-    accountAccess: input.accountAccess,
     authority: verified.authority,
     bootstrapMethods: verified.bootstrapMethods,
     capabilities: verified.capabilities,
     endpoints: [verified.endpoint],
     kind: "personal",
+    ...(input.mainComputerSignedOut !== undefined
+      ? { mainComputerSignedOut: input.mainComputerSignedOut }
+      : {}),
     name: input.name,
     personalAccessRoute: verified.accessRoute,
     preferredEndpointOrigin: verified.endpoint.origin,
@@ -611,7 +602,7 @@ const deploymentCatalogFields = {
  * This routing cache is disposable. Compatible older shapes migrate on read;
  * membership intent belongs to the native lifecycle owner.
  */
-const deploymentCatalogSchemaVersion = 5;
+const deploymentCatalogSchemaVersion = 6;
 
 /** Stored exactly as it is held in memory — there is no second shape on disk. */
 export const DeploymentCatalogSchema = z
@@ -722,6 +713,7 @@ export class DeploymentCatalogStore {
   readonly #mutations = new MutationQueue();
   readonly #listeners = new Set<() => void>();
   #loaded: { readonly bytes: Uint8Array | null; readonly catalog: DeploymentCatalog } | undefined;
+  #memberDeploymentIds: readonly DeploymentId[] = [];
 
   constructor(options: DeploymentCatalogStoreOptions) {
     this.#filePath = options.filePath;
@@ -732,6 +724,14 @@ export class DeploymentCatalogStore {
 
   get filePath(): string {
     return this.#filePath;
+  }
+
+  /**
+   * The Deployments the last read of an older catalog left out because they were recorded as
+   * another owner's, so the application can clear what it kept on this device for them.
+   */
+  memberDeploymentIdsLeftOut(): readonly DeploymentId[] {
+    return this.#memberDeploymentIds;
   }
 
   subscribe(listener: () => void): () => void {
@@ -774,13 +774,15 @@ export class DeploymentCatalogStore {
         typeof decoded !== "object" ||
         decoded === null ||
         !("schemaVersion" in decoded) ||
-        decoded.schemaVersion !== 4
+        (decoded.schemaVersion !== 4 && decoded.schemaVersion !== 5)
       )
         return emptyDeploymentCatalog();
+      const leftOut: DeploymentId[] = [];
       const migrated = DeploymentCatalogSchema.safeParse({
-        ...decoded,
+        ...withoutAccountRelation(decoded, leftOut),
         schemaVersion: deploymentCatalogSchemaVersion,
       });
+      this.#memberDeploymentIds = leftOut;
       return migrated.success ? migrated.data : emptyDeploymentCatalog();
     }
     try {
@@ -1057,20 +1059,6 @@ export class DeploymentCatalogStore {
           retained[existingIndex] = next;
         }
       }
-      // The Account relation is directory truth, and it is the only thing that
-      // decides whether this computer may drop a listing — so it is refreshed
-      // on every row this Account sourced, including the ones no route could be
-      // verified for this round and the locally supervised one.
-      for (const [index, stored] of retained.entries()) {
-        if (!sameConnectionSource(stored.source, source)) continue;
-        const directory = directoryById.get(stored.authority.document.deploymentId);
-        if (!directory || directory.access === stored.accountAccess) continue;
-        retained[index] = DeploymentConnectionSchema.parse({
-          ...stored,
-          accountAccess: directory.access,
-          updatedAt: latestIsoDateTime(now, stored.lastUsedAt),
-        });
-      }
       const selectedDeploymentId =
         catalog.selectedDeploymentId !== null &&
         retained.some(
@@ -1227,8 +1215,8 @@ function sameConnectionDefinition(
     stored.kind !== candidate.kind ||
     stored.appHostSuffix !== candidate.appHostSuffix ||
     stored.reachability !== candidate.reachability ||
+    (stored.mainComputerSignedOut ?? false) !== (candidate.mainComputerSignedOut ?? false) ||
     stored.name !== candidate.name ||
-    stored.accountAccess !== candidate.accountAccess ||
     !sameConnectionSource(stored.source, candidate.source) ||
     (candidate.preferredEndpointOrigin !== undefined &&
       stored.preferredEndpointOrigin !== candidate.preferredEndpointOrigin) ||
@@ -1418,16 +1406,53 @@ export function isVisiblyNotPersonal(row: unknown): boolean {
 }
 
 /**
+ * Versions 4 and 5 recorded an Account relation per row; every listed row is now the owner's.
+ * A row recorded as a member's is another owner's Opensteer and is left out, as a team server
+ * is; the owner's own listing repopulates from the Account directory.
+ */
+function withoutAccountRelation(decoded: object, leftOut: DeploymentId[]): object {
+  const owned = withoutDeployments(decoded, (row) => {
+    if (
+      typeof row !== "object" ||
+      row === null ||
+      !("accountAccess" in row) ||
+      row.accountAccess !== "member"
+    )
+      return false;
+    const id = DeploymentIdSchema.safeParse(
+      (row as { authority?: { document?: { deploymentId?: unknown } } }).authority?.document
+        ?.deploymentId,
+    );
+    if (id.success) leftOut.push(id.data);
+    return true;
+  });
+  if (typeof owned !== "object" || owned === null) return decoded;
+  if (!("deployments" in owned) || !Array.isArray(owned.deployments)) return owned;
+  return {
+    ...owned,
+    deployments: owned.deployments.map((row: unknown) => {
+      if (typeof row !== "object" || row === null || !("accountAccess" in row)) return row;
+      const { accountAccess: _accountAccess, ...rest } = row;
+      return rest;
+    }),
+  };
+}
+
+/**
  * A catalog saved by a release that also served team servers may hold one; such
  * a row is left out, its selection moves to the first Home left, and the rest of
  * the catalog reads as before. The next write keeps the catalog without it.
  */
 function withoutRetiredDeployments(decoded: unknown): unknown {
+  return withoutDeployments(decoded, isVisiblyNotPersonal);
+}
+
+function withoutDeployments(decoded: unknown, leftOut: (row: unknown) => boolean): unknown {
   if (typeof decoded !== "object" || decoded === null || !("deployments" in decoded))
     return decoded;
   const { deployments } = decoded;
   if (!Array.isArray(deployments)) return decoded;
-  const kept = deployments.filter((row) => !isVisiblyNotPersonal(row));
+  const kept = deployments.filter((row) => !leftOut(row));
   if (kept.length === deployments.length) return decoded;
   const selected = "selectedDeploymentId" in decoded ? decoded.selectedDeploymentId : null;
   const stillSelected = kept.some(

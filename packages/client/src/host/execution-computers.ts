@@ -1,4 +1,4 @@
-import type { MachineSummary } from "@opensteer/protocol";
+import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
 import { computerGlyph, type ComputerGlyph } from "../computers/computers.js";
 import { deviceWords } from "../computers/devices-copy.js";
 import {
@@ -91,6 +91,56 @@ export function executionComputers(input: ExecutionComputersInput): ExecutionCom
     );
 }
 
+/** Formats a removed device's name consistently wherever history names it. */
+export function removedDeviceLabel(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "Removed device";
+  return trimmed.endsWith(" (removed)") ? trimmed : `${trimmed} (removed)`;
+}
+
+export function removedDeviceForEnvironment(
+  environmentId: string | null | undefined,
+  removedDevices: readonly RemovedDeviceSummary[] | undefined,
+): RemovedDeviceSummary | null {
+  if (!environmentId || !removedDevices?.length) return null;
+  return (
+    removedDevices.find((device) => device.environmentIds.some((id) => id === environmentId)) ??
+    null
+  );
+}
+
+export function removedDeviceForId(
+  id: string | null | undefined,
+  removedDevices: readonly RemovedDeviceSummary[] | undefined,
+): RemovedDeviceSummary | null {
+  if (!id || !removedDevices?.length) return null;
+  return removedDevices.find((device) => device.id === id || device.runnerId === id) ?? null;
+}
+
+export function resolveDeviceDisplayName(input: {
+  readonly deviceId?: string | null | undefined;
+  readonly environmentId?: string | null | undefined;
+  readonly environments?: readonly EnvironmentSummary[] | undefined;
+  readonly machines?: readonly MachineSummary[] | undefined;
+  readonly removedDevices?: readonly RemovedDeviceSummary[] | undefined;
+}): string | null {
+  if (input.environmentId) {
+    const live = input.environments?.find((candidate) => candidate.id === input.environmentId);
+    if (live?.name) return live.name;
+    const removed = removedDeviceForEnvironment(input.environmentId, input.removedDevices);
+    if (removed) return removedDeviceLabel(removed.name);
+  }
+  if (input.deviceId) {
+    const live = input.machines?.find(
+      (candidate) => candidate.id === input.deviceId || candidate.selfRunnerId === input.deviceId,
+    );
+    if (live?.name) return live.name;
+    const removed = removedDeviceForId(input.deviceId, input.removedDevices);
+    if (removed) return removedDeviceLabel(removed.name);
+  }
+  return null;
+}
+
 /** One environment as an execution computer, or a quiet removed fallback if it was removed. */
 export function executionComputerForEnvironment(input: {
   readonly environmentId: string | null | undefined;
@@ -99,6 +149,7 @@ export function executionComputerForEnvironment(input: {
   readonly localRunner?: LocalRunnerIdentity | null;
   readonly machines: readonly MachineSummary[];
   readonly now?: Date;
+  readonly removedDevices?: readonly RemovedDeviceSummary[] | undefined;
 }): ExecutionComputer | null {
   if (!input.environmentId) return null;
   const environment = input.environments.find((candidate) => candidate.id === input.environmentId);
@@ -113,7 +164,8 @@ export function executionComputerForEnvironment(input: {
       input.now ?? new Date(),
     );
   }
-  const fallbackName = input.fallbackName?.trim();
+  const removed = removedDeviceForEnvironment(input.environmentId, input.removedDevices);
+  const fallbackName = removed ? removedDeviceLabel(removed.name) : input.fallbackName?.trim();
   if (!fallbackName) return null;
   return {
     agentsStopped: false,
@@ -124,7 +176,7 @@ export function executionComputerForEnvironment(input: {
     home: false,
     name: fallbackName,
     online: false,
-    runnerId: null,
+    runnerId: removed?.runnerId ?? null,
     temporary: false,
   };
 }
@@ -346,8 +398,9 @@ function configuredForTasks(
   machine: MachineSummary | undefined,
 ): boolean {
   if (environment.kind === "main") return true;
-  if (machine?.capabilities?.agents !== undefined) return machine.capabilities.agents.enabled;
-  if (machine?.access?.policy.agents === false) return false;
+  const tasks = machine?.capabilities?.find((entry) => entry.id === "agents");
+  if (tasks) return tasks.allowed && tasks.reason?.kind !== "access-off";
+  if (machine?.access && !deviceAccess(machine.access.policy).agents) return false;
   return environment.can.executeTasks || !environment.connected;
 }
 
@@ -410,9 +463,11 @@ function computerDetail(
     return mark("Offline");
   }
   if (!environment.can.executeTasks) {
+    const tasks = machine?.capabilities?.find((entry) => entry.id === "agents");
     if (
-      machine?.capabilities?.agents?.enabled === false ||
-      machine?.access?.policy.agents === false
+      tasks?.allowed === false ||
+      tasks?.reason?.kind === "access-off" ||
+      (machine?.access && !deviceAccess(machine.access.policy).agents)
     ) {
       return mark("Tasks turned off");
     }
@@ -420,12 +475,12 @@ function computerDetail(
       machine?.status === "needs-update" ||
       machine?.status === "updating" ||
       machine?.status === "update-pending" ||
-      machine?.capabilities?.agents?.reason?.kind === "driver-update-required"
+      tasks?.reason?.kind === "driver-update-required"
     ) {
-      return mark(machine.detail ?? deviceWords("devices.status.needsUpdate", { device: name }));
+      return mark(machine?.detail ?? deviceWords("devices.status.needsUpdate", { device: name }));
     }
-    if (machine?.capabilities?.agents?.reason) {
-      return mark(deviceReasonLabel(machine.capabilities.agents.reason));
+    if (tasks?.reason) {
+      return mark(deviceReasonLabel(tasks.reason));
     }
     return mark("Unavailable");
   }

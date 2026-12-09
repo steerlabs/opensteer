@@ -288,8 +288,6 @@ export function grantSummaryParts(grant: AgentGrant, names: GrantNames): readonl
         : agentWords("agents.row.someProfile"),
     );
   }
-  if (grant.resources.some((resource) => resource.kind === "chrome-tabs"))
-    parts.push(agentWords("agents.row.chromeTabs"));
   const apps = grant.resources.filter((resource) => resource.kind === "computer-app").length;
   if (apps)
     parts.push(

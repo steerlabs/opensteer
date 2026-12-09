@@ -65,7 +65,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.authentication.browse` | sign-in opened as a tab | secret | ask | ask | ask | nf | — | redirect |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | B | ambient CLI rule stays (`server.ts:2313`) |
 
-## Devices (12)
+## Devices (13)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -74,6 +74,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | now | ask | now | nf | A | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.access.session.stop` | a device shell session ← `sessionId` | narrow | now | ask | now | nf | A | `admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.session.bind` | binds this client's session to its device ← signed `proof` | person-view | nf | nf | nf | nf | — | device-bound proof (`server.ts:2329`) |
+| `machine.notice.dismiss` | dismisses a connected-device notice ← `machineId` | person-view | nf | nf | nf | nf | — | person-only notice dismissal (`server.ts`) |
 | `iphone.screen.attach` | an iPhone screen driver ← `machineId` | widen-self | ask | ask | ask | nf | — | needs the owner's signed-in session (`admin-svc:558-562`); ask until that is understood |
 | `iphone.screen.detach` | same | narrow | now | ask | now | nf | B | same refusal today; detach should not need the session |
 | `computer.view.close` | the person's live view | person-view | nf | nf | nf | nf | — |  |
@@ -100,16 +101,18 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `integration.server.secrets.set` | a local server's secrets ← `serverId` | secret | ask | ask | ask | ask | — |  |
 | `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | B | store takes an identity; handler does not pass it (`server.ts:1746`) |
 
-## Remote access, account link, sign-ins (7)
+## Remote access, account link, sign-ins (9)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | B | session-bound service (`server.ts:2393`) |
-| `personal.remoteAccess.pairing.create` | a pairing code for another client | widen-other + secret | ask | ask | ask | nf | — | code never returned to an agent |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | ask | ask | ask | nf | — |  |
 | `personal.accountLink.complete` | same | identity | ask | ask | ask | nf | — |  |
 | `personal.accountLink.resume` | same | identity | ask | ask | ask | nf | — |  |
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf | — |  |
+| `backup.run` | same | identity | nf | nf | nf | nf | — | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
+| `mainComputer.change.start` | same | identity | nf | nf | nf | nf | — | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
+| `mainComputer.change.cancel` | same | identity | nf | nf | nf | nf | — | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `session.revoke` | another signed-in client ← `sessionId` | narrow | now | ask | now | nf | B | `server.ts:2452` |
 
 ## Connected agents (7)
@@ -174,7 +177,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.history.remove` | one history entry ← `profileId`,`url` | destroy | now | ask | now | ask | A (d: B) | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2); destroy, as decided: it cannot be put back, so a connection removes it only at Full access and a selected grant asks |
 | `browser.history.clear` | a profile's history ← `profileId` | destroy | now | ask | now | ask | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `browser.site.remove` | a site's copied Chrome sign-in ← `site` (every profile) | destroy | now | ask | now | nf | A | Home-wide, not a grant-nameable resource; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2); destroy, as decided: it cannot be put back, so a connection removes it only at Full access and a selected grant asks |
-| `browser.source.pair` | pairing the tab-sharing extension | widen-other + secret | ask | ask | ask | nf | — |  |
+| `browser.source.pair` | pairing the Chrome sign-in extension | widen-other + secret | ask | ask | ask | nf | — |  |
 | `browser.source.rename` | a paired Chrome ← `sourceId` | preference | now | ask | now | now | B |  |
 | `browser.source.revoke` | same | narrow | now | ask | now | now | B |  |
 | `browser.session.sign-in` | copy a site's Chrome sign-in into a session ← `sessionId`,`sourceId`,`url` | approve | ask | ask | ask | ask | — | today's `chrome_cookies_request` |

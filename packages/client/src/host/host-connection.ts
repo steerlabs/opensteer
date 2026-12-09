@@ -88,5 +88,10 @@ export function nameConnectionFromHost(
   const verified = snapshot.identityConfig?.deployment.name;
   const state = connection.getSnapshot();
   if (!verified || state.name !== null || state.target !== "computer") return;
-  connection.setPresentation({ name: verified, target: state.target, route: state.route });
+  connection.setPresentation({
+    name: verified,
+    target: state.target,
+    route: state.route,
+    ...(state.signedOut !== undefined ? { signedOut: state.signedOut } : {}),
+  });
 }

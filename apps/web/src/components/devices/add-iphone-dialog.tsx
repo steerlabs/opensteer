@@ -33,9 +33,10 @@ import {
 
 type Status = DesktopIphoneSetupStatus;
 type Candidate = Status["candidates"][number];
+/** An iPhone already listed: its screen set up again, or (`phone`) its own row's first screen. */
 export type ExistingIphoneTarget = Extract<
   IphoneScreenAttachCommand["target"],
-  { kind: "existing" }
+  { kind: "existing" } | { kind: "phone" }
 >;
 /** The person's answer on its way to the Mac; nothing else is pressable meanwhile. */
 type Sending = "begin" | "choose" | "help" | "wifi" | "add" | "retry" | "start-over";
@@ -77,7 +78,9 @@ export function AddIphoneDialog({
 
   // The setup the Mac resumes may be for another iPhone than the one asked about.
   const target = status ? status.target : (existing ?? null);
-  const again = target?.kind === "existing" ? target : null;
+  const again = target && target.kind !== "new" ? target : null;
+  // From the iPhone's own page: its first screen, under the name it already has.
+  const firstScreen = target?.kind === "phone";
   const againMachine = again ? machines.find((machine) => machine.id === again.deviceId) : null;
   const againName = againMachine?.name || "the iPhone";
   // Named once: setting it up again attaches it, which mustn't retitle the dialog midway.
@@ -327,15 +330,17 @@ export function AddIphoneDialog({
                 >
                   {pairingAdditionalMac
                     ? "Add this Mac"
-                    : again
-                      ? "Connect it again"
-                      : "Add iPhone"}
+                    : firstScreen
+                      ? "Connect its screen"
+                      : again
+                        ? "Connect it again"
+                        : "Add iPhone"}
                 </button>
               </div>
             </form>
           ),
           detail: pairingAdditionalMac
-            ? `This Mac can see its screen. ${againName} automatically uses whichever paired Mac is nearby, keeping its name, approvals and tab.`
+            ? `This Mac can see its screen. ${againName} automatically uses whichever of your Macs is nearby, keeping its name, approvals and tab.`
             : again
               ? `This Mac can see its screen. ${againName} keeps its name, approvals and tab.`
               : "This Mac can see its screen. This is the name you and your agent will see.",
@@ -343,9 +348,11 @@ export function AddIphoneDialog({
           step,
           title: pairingAdditionalMac
             ? `Add this Mac for ${againName}`
-            : again
-              ? `Connect ${againName} again`
-              : "Name your iPhone",
+            : firstScreen
+              ? `Connect ${againName}’s screen`
+              : again
+                ? `Connect ${againName} again`
+                : "Name your iPhone",
           tone: "you",
         };
       case "done": {
@@ -371,7 +378,7 @@ export function AddIphoneDialog({
               </div>
             ) : null,
           detail: pairingAdditionalMac
-            ? `${reach} ${shown} automatically switches between your paired Macs when nearby.`
+            ? `${reach} ${shown} automatically switches between your Macs when nearby.`
             : again
               ? `${reach} Agents can use it as you allowed before.`
               : reach,
@@ -547,7 +554,7 @@ function working(
         tone: "working",
       };
     case "trust":
-      return { title: `Pairing with ${names.phoneName}`, tone: "working" };
+      return { title: `Waiting for ${names.phoneName} to trust this Mac`, tone: "working" };
     case "developer-mode":
       return { title: "Checking Developer Mode", tone: "working" };
     case "prepare":

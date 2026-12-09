@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { OpensteerError, type RunId, type ThreadId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type RunId,
+  type RunnerId,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
 import {
   savedLoginPasswordsNeed,
   type PasswordSignInAvailability,
@@ -19,9 +25,21 @@ export interface PasswordsOffer {
   readonly tabId: string | null;
   readonly site: string;
   readonly threadId: ThreadId;
+  /** The Mac whose vault lacked the login: only it can gain one for this sign-in. */
+  readonly vaultRunnerId: RunnerId;
 }
 
 type Offer = PasswordsOffer & { readonly expiresAt: number };
+
+/**
+ * One Thread's sign-in to one site through one Mac's vault: two Macs' offers for the same
+ * site never replace each other, and each wakes when its own vault gains the login.
+ */
+export function passwordsOfferKey(
+  offer: Pick<PasswordsOffer, "threadId" | "site" | "vaultRunnerId">,
+): string {
+  return `${offer.threadId}\0${offer.vaultRunnerId}\0${offer.site}`;
+}
 
 /** Whether an offer that found its login is finished with, or waits for the next sweep. */
 export type PasswordsOfferOutcome = "ended" | "held";
@@ -49,7 +67,7 @@ export class PasswordsOffers {
   readonly #offers = new Map<string, Offer>();
   readonly #now: () => number;
   readonly #onError: (error: unknown) => void;
-  readonly #probe: (ownerId: UserId, site: string) => Promise<PasswordSignInAvailability>;
+  readonly #probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability>;
   readonly #wake: (offer: PasswordsOffer) => Promise<PasswordsOfferOutcome>;
   #sweeping = false;
   #timer: NodeJS.Timeout | undefined;
@@ -57,7 +75,7 @@ export class PasswordsOffers {
   constructor(options: {
     readonly now: () => number;
     readonly onError: (error: unknown) => void;
-    readonly probe: (ownerId: UserId, site: string) => Promise<PasswordSignInAvailability>;
+    readonly probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability>;
     readonly wake: (offer: PasswordsOffer) => Promise<PasswordsOfferOutcome>;
   }) {
     this.#now = options.now;
@@ -67,13 +85,10 @@ export class PasswordsOffers {
   }
 
   /** Follows what one `saved_login_request` came to. */
-  note(
-    input: Pick<PasswordsOffer, "ownerId" | "runId" | "tabId" | "site" | "threadId">,
-    result: SavedLoginResult,
-  ): void {
+  note(input: Omit<PasswordsOffer, "id">, result: SavedLoginResult): void {
     const change = offerChange(result);
     if (change === "keep") return;
-    const key = `${input.threadId}\0${input.site}`;
+    const key = passwordsOfferKey(input);
     this.#offers.delete(key);
     if (change === "offer") {
       if (this.#offers.size >= maxOffers) {
@@ -114,13 +129,20 @@ export class PasswordsOffers {
     }
   }
 
+  /** Ends every offer waiting on this Mac's vault. */
+  forgetVault(runnerId: RunnerId): void {
+    for (const [key, offer] of this.#offers)
+      if (offer.vaultRunnerId === runnerId) this.#offers.delete(key);
+    this.#schedule();
+  }
+
   close(): void {
     this.#offers.clear();
     this.#schedule();
   }
 
   isCurrent(offer: PasswordsOffer): boolean {
-    return this.#offers.get(`${offer.threadId}\0${offer.site}`) === offer;
+    return this.#offers.get(passwordsOfferKey(offer)) === offer;
   }
 
   async #withLogins(): Promise<readonly (readonly [string, Offer])[]> {
@@ -130,7 +152,7 @@ export class PasswordsOffers {
         this.#offers.delete(key);
         continue;
       }
-      const availability = await this.#probe(offer.ownerId, offer.site).catch((error: unknown) => {
+      const availability = await this.#probe(offer).catch((error: unknown) => {
         this.#onError(error);
         return "unavailable" as const;
       });

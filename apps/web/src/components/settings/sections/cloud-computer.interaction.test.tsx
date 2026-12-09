@@ -47,7 +47,11 @@ function bridgeFor(account: MockCloudComputerAccount | null, listed = true) {
 
 async function mount(
   bridge: ReturnType<typeof bridgeFor> | null,
-  options: { readonly portalOrigin?: string | null; readonly deploymentId?: string } = {},
+  options: {
+    readonly portalOrigin?: string | null;
+    readonly deploymentId?: string;
+    readonly accountDeployments?: readonly { id: string; source: "account" | "manual" }[];
+  } = {},
 ) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -55,9 +59,12 @@ async function mount(
   const context = {
     desktopBridge: bridge,
     deploymentAccess: {
-      deployments: bridge?.listed
-        ? [{ id: cloudDeployment, canonicalOrigin: mockCloudComputerAddress }]
-        : [],
+      deployments: [
+        ...(bridge?.listed
+          ? [{ id: cloudDeployment, canonicalOrigin: mockCloudComputerAddress }]
+          : []),
+        ...(options.accountDeployments ?? []),
+      ],
     },
     snapshot: {
       ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
@@ -104,7 +111,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "It starts as a new Home. Connected agents connect again to its new address. You sign in to your sites again in its browser. Your Mac can be added to it as a device.",
+      "If Opensteer runs on your Mac, it moves to the Cloud Computer and your Mac stays one of your devices. You sign in to your sites again in its browser.",
     );
   });
 
@@ -114,6 +121,20 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "Not available yet",
     );
     expect(page.textContent).not.toContain("$20.00");
+    expect(
+      [...document.querySelectorAll("button")].some(
+        (candidate) => candidate.textContent === "Continue to checkout",
+      ),
+    ).toBe(false);
+  });
+
+  it("says why instead of selling one when the Account lists Opensteer on another computer", async () => {
+    const page = await mount(bridgeFor(scene("checkout")), {
+      accountDeployments: [{ id: "dep_mac", source: "account" }],
+    });
+    expect(page.textContent).toContain(
+      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+    );
     expect(
       [...document.querySelectorAll("button")].some(
         (candidate) => candidate.textContent === "Continue to checkout",
@@ -147,7 +168,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       ["Payment confirmed", "done"],
       ["Setting up your computer", "current"],
       ["Starting Opensteer", "pending"],
-      ["Linking it to your account", "pending"],
+      ["Adding it to your account", "pending"],
     ]);
     expect(page.textContent).toContain("What changes");
   });
@@ -202,7 +223,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       (candidate) => candidate.textContent === "Start",
     )[1]!;
     await act(async () => mac.click());
-    expect(path).toBe("/settings/devices");
+    expect(path).toBe("/devices");
     expect(bridge.select).toHaveBeenCalledTimes(3);
   });
 

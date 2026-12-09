@@ -234,7 +234,7 @@ describe("ComputerUseBlock on the phone", () => {
     expect(text()).toContain("Can see");
     expect(button("Review")).not.toBeNull();
     expect(text()).toContain("Asked in Compare the drafts");
-    await click(button("Decline"));
+    await click(button("Not now"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         requestId: "00000000-0000-4000-8000-000000000004",
@@ -243,7 +243,7 @@ describe("ComputerUseBlock on the phone", () => {
     );
   });
 
-  it.each(["Review", "Decline"])(
+  it.each(["Review", "Not now"])(
     "shows a failed pending %s beside that request",
     async (action) => {
       await mount({
@@ -291,7 +291,7 @@ describe("ComputerUseBlock on the phone", () => {
     expect(button("Block Notes").disabled).toBe(false);
     await click(radio("Ask for each app"));
     expect(dispatch).not.toHaveBeenCalled();
-    expect(text()).toContain("Not changed. Can't reach your computer.");
+    expect(text()).toContain("Your computer is asleep");
   });
 });
 

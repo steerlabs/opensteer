@@ -7,6 +7,7 @@ import {
 import { AccountRequestError } from "../connections/account-deployment-directory.js";
 import { MockCloudComputerAccount, mockCloudComputerId } from "../mock/mock-cloud-computers.js";
 import {
+  accountOpensteerElsewhere,
   CloudComputerClient,
   cloudComputerDetail,
   cloudCheckoutWatchMs,
@@ -291,6 +292,37 @@ describe("Cloud Computer Account client", () => {
     ]);
   });
 
+  it("passes the one-Opensteer refusal on in its own plain sentence", () => {
+    expect(
+      cloudComputerFailure(
+        new AccountRequestError({
+          code: "conflict",
+          status: 409,
+          message:
+            "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+          reason: "account-opensteer-exists",
+        }),
+      ),
+    ).toEqual({
+      kind: "refused",
+      message:
+        "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+    });
+  });
+
+  it("knows before checkout when the Account lists Opensteer on another computer", () => {
+    const views = { computers: [{ deploymentId: "dep_cloud" }] } as unknown as Parameters<
+      typeof accountOpensteerElsewhere
+    >[1];
+    expect(accountOpensteerElsewhere([], views)).toBe(false);
+    // A Home this computer reaches that the Account does not list is no Opensteer of the Account.
+    expect(accountOpensteerElsewhere([{ id: "dep_local", source: "manual" }], views)).toBe(false);
+    // Its own Cloud Computer is not another computer.
+    expect(accountOpensteerElsewhere([{ id: "dep_cloud", source: "account" }], views)).toBe(false);
+    expect(accountOpensteerElsewhere([{ id: "dep_mac", source: "account" }], views)).toBe(true);
+    expect(accountOpensteerElsewhere([{ id: "dep_mac", source: "account" }], null)).toBe(true);
+  });
+
   it("reads a failure as signed out, unreachable or the Account's own refusal", () => {
     expect(
       cloudComputerFailure(
@@ -428,7 +460,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       { id: "payment", label: "Payment confirmed", state: "done" },
       { id: "machine", label: "Setting up your computer", state: "failed" },
       { id: "opensteer", label: "Starting Opensteer", state: "pending" },
-      { id: "claim", label: "Linking it to your account", state: "pending" },
+      { id: "claim", label: "Adding it to your account", state: "pending" },
     ]);
   });
 

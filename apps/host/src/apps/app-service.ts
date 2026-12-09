@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
+import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import { join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -766,7 +767,8 @@ export class AppService {
       if (!/^[0-9a-f]{64}$/u.test(name) || referencedHtml.has(name)) continue;
       const target = join(this.#directory, name);
       const info = await stat(target).catch(() => null);
-      if (info && info.mtimeMs <= cutoff) await rm(target, { force: true });
+      if (info && info.mtimeMs <= cutoff)
+        await archivedTreeDeletions.delete(() => rm(target, { force: true }));
     }
     let blobNames: string[];
     try {
@@ -780,7 +782,8 @@ export class AppService {
         if (!/^[0-9a-f]{64}$/u.test(name) || referencedBlobs.has(name)) continue;
         const target = join(this.#blobsDirectory, name);
         const info = await stat(target).catch(() => null);
-        if (info && info.mtimeMs <= cutoff) await rm(target, { force: true });
+        if (info && info.mtimeMs <= cutoff)
+          await archivedTreeDeletions.delete(() => rm(target, { force: true }));
       }
     }
   }

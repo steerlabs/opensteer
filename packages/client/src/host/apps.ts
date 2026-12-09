@@ -164,21 +164,23 @@ export class AppsList {
   grantApiAccess(appId: AppId, version: number, access: AppApiGrantAccess): Promise<boolean> {
     return this.#act(appId, "grant-api", async (fence) => {
       if (!this.#source.client.grantAppApiAccess)
-        throw new Error("This Home does not support Opensteer App API grants yet.");
+        throw new Error("This Opensteer doesn’t support giving apps access yet. Update it first.");
       this.#replace(await this.#source.client.grantAppApiAccess(appId, version, access), fence);
     });
   }
   revokeApiAccess(appId: AppId, version?: number): Promise<boolean> {
     return this.#act(appId, "revoke-api", async (fence) => {
       if (!this.#source.client.revokeAppApiAccess)
-        throw new Error("This Home does not support Opensteer App API grants yet.");
+        throw new Error("This Opensteer doesn’t support giving apps access yet. Update it first.");
       this.#replace(await this.#source.client.revokeAppApiAccess(appId, version), fence);
     });
   }
   rollback(appId: AppId, version: number): Promise<boolean> {
     return this.#act(appId, "rollback", async (fence) => {
       if (!this.#source.client.rollbackApp)
-        throw new Error("This Home does not support app version rollback yet.");
+        throw new Error(
+          "This Opensteer can’t go back to an earlier app version yet. Update it first.",
+        );
       this.#replace(await this.#source.client.rollbackApp(appId, version), fence);
     });
   }

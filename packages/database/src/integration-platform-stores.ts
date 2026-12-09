@@ -379,7 +379,7 @@ export type RevokeComputerConnectionSelector =
   | { readonly connectionId: IntegrationConnectionId; readonly ownerUserId: UserId }
   | { readonly installationId: IntegrationInstallationId }
   | { readonly deviceId: DeviceId }
-  | { readonly runnerId: RunnerId };
+  | { readonly runnerId: RunnerId; readonly deviceIds?: readonly DeviceId[] };
 
 /** What a removal took back, so a caller can end the sessions that were using it. */
 export interface RemovedComputerApp {
@@ -431,7 +431,16 @@ export async function revokeComputerConnectionsInTransaction(
   } else if ("deviceId" in selector) {
     query = query.where(computerConnectionDeviceId, "=", selector.deviceId);
   } else if ("runnerId" in selector) {
-    query = query.where("integrationConnections.runnerId", "=", selector.runnerId);
+    const deviceIds = selector.deviceIds ?? [];
+    query =
+      deviceIds.length > 0
+        ? query.where((eb) =>
+            eb.or([
+              eb("integrationConnections.runnerId", "=", selector.runnerId),
+              eb(computerConnectionDeviceId, "in", deviceIds),
+            ]),
+          )
+        : query.where("integrationConnections.runnerId", "=", selector.runnerId);
   } else {
     query = query.where("integrationServers.installationId", "=", selector.installationId);
   }
@@ -465,10 +474,17 @@ export async function revokeComputerConnectionsInTransaction(
   // the whole-computer and whole-installation selectors are wider than one
   // `(deviceId, definitionId, appKey)`.
   const revokedSetupRequestIds = await (async (): Promise<readonly string[]> => {
-    if ("deviceId" in selector || "runnerId" in selector) {
+    if ("deviceId" in selector) {
       return deleteComputerAppSetupRequestsInTransaction(transaction, {
-        deviceId:
-          "deviceId" in selector ? selector.deviceId : DeviceIdSchema.parse(selector.runnerId),
+        deviceId: selector.deviceId,
+      });
+    }
+    if ("runnerId" in selector) {
+      const deviceIds = [
+        ...new Set([DeviceIdSchema.parse(selector.runnerId), ...(selector.deviceIds ?? [])]),
+      ];
+      return deleteComputerAppSetupRequestsInTransaction(transaction, {
+        deviceIds,
       });
     }
     if ("installationId" in selector) {
@@ -496,6 +512,26 @@ export async function revokeComputerConnectionsInTransaction(
         : { definitionId: connection.integrationDefinitionId }),
     });
   })();
+  if ("deviceId" in selector || "runnerId" in selector) {
+    const targetDeviceId =
+      "deviceId" in selector ? selector.deviceId : DeviceIdSchema.parse(selector.runnerId);
+    const policies = await transaction
+      .selectFrom("computerUsePolicies")
+      .select(["deploymentId", "ownerUserId", "runnerId"])
+      .where("runnerId", "=", targetDeviceId)
+      .orderBy("deploymentId", "asc")
+      .orderBy("ownerUserId", "asc")
+      .orderBy("runnerId", "asc")
+      // FOR UPDATE: device removal deletes its automatic app-approval policy.
+      .forUpdate()
+      .execute();
+    if (policies.length > 0) {
+      await transaction
+        .deleteFrom("computerUsePolicies")
+        .where("runnerId", "=", targetDeviceId)
+        .execute();
+    }
+  }
   const connectionIds = connections.map(({ id }) => id);
   const now = new Date();
   if (connectionIds.length > 0) {
@@ -1357,7 +1393,10 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       this.activeGrants({ ownerUserId: input.ownerUserId }),
     ]);
     const { connections } = authority;
-    const requesterAccess = await resolveResourceAccess(this.database, requesterSubject(input));
+    const requesterAccess = await resolveResourceAccess(this.database, {
+      ...requesterSubject(input),
+      listing: true,
+    });
     const lineageGrant = requesterAccess.execution.agentConnection?.grant;
     // A connected agent's readiness for what the person approved on their devices is what the
     // rule lends it, as at listing and execution; your own agents read their grants as before.
@@ -1785,8 +1824,8 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
   async requesterGrant(input: IntegrationRequester) {
     if (!input.agentBindingId && !input.connectionId && !input.threadId) return null;
     return (
-      (await resolveResourceAccess(this.database, requesterSubject(input))).execution
-        .agentConnection?.grant ?? null
+      (await resolveResourceAccess(this.database, { ...requesterSubject(input), listing: true }))
+        .execution.agentConnection?.grant ?? null
     );
   }
 
@@ -1796,7 +1835,8 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
     // The caller's authority is read when the answer is returned, not when the read began: a
     // grant narrowed while the cache was being filled applies to this answer.
     const permitted = async (personal: readonly CallableIntegrationTool[]) => {
-      const subject = requesterSubject(input);
+      // A listing: it is answered while this Home waits, as every read is.
+      const subject = { ...requesterSubject(input), listing: true as const };
       const lending = await resolveResourceAccess(this.database, subject);
       const connection = lending.execution.agentConnection;
       // A connected agent's access to what the person approved on their devices is the rule's

@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { createPortalRouter } from "../portal/portal.js";
 import { registerControlPlaneRoutes } from "../portal/routes.js";
 import {
   generateOAuthBrokerEphemeralKeyPair,
@@ -12,6 +13,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import {
+  AccountHostSessionGrantClaimsSchema,
   AccountLinkGenerationSchema,
   PersonalHostAccountLinkCompletionPayloadSchema,
   personalHostAccountLinkCompletionContext,
@@ -25,12 +27,13 @@ import {
   PersonalHostAccountLinkChallengeIdSchema,
   PersonalHostAccountLinkProofEnvelopeSchema,
   PersonalHostAccountLinkOperationIdSchema,
+  accountPathWithUnderstanding,
   type PersonalHostAccountLinkOperationId,
   personalHostAccessRouteSigningBytes,
   personalHostAccountLinkProofSigningBytes,
   type ControlPlaneAccountId,
   type IssuePersonalHostAccountLinkChallengeResponse,
-  maximumAccountDeployments,
+  accountOpensteerCapacity,
 } from "@opensteer/control-plane-protocol";
 import { createId, HostKeyFingerprintSchema, type DeploymentId } from "@opensteer/core";
 import {
@@ -102,6 +105,21 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       portalOrigin: new URL("https://connect.personal.test.invalid"),
     });
 
+  /** The Deployment IDs the Account's directory lists, sorted. */
+  const listedFor = async (owner: ControlPlaneAccountId) =>
+    (
+      await new ControlPlaneStore(database, issuer, {
+        portalOrigin: new URL("https://connect.personal.test.invalid"),
+      }).listDeployments(owner)
+    )
+      .map(({ id }) => id)
+      .sort();
+  /** The Host removes its own live link, as the Mac does on unlink. */
+  const unlink = (link: Awaited<ReturnType<typeof linkedPersonalHost>>) =>
+    service.unlinkPersonalHost(`Bearer ${link.hostCredential}`, {
+      challengeId: link.challengeId,
+      linkGeneration: link.linkGeneration,
+    });
   beforeAll(async () => {
     // This suite signs with its own Account secret, so it needs its own JWKS.
     clone = await cloneTestDatabase("controlPlane");
@@ -285,7 +303,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         await app.close();
       }
       await expect(directory.listDeployments(ownerA)).resolves.toMatchObject([
-        { access: "owner", id: host.authority.deploymentId, lifecycle: "active" },
+        { id: host.authority.deploymentId, lifecycle: "active" },
       ]);
       await expect(service.completeLink(ownerA, request)).rejects.toMatchObject({
         code: "conflict",
@@ -326,6 +344,28 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         .where("ownerAccountId", "=", ownerA)
         .execute(),
     ).resolves.toHaveLength(1);
+  });
+
+  it("says an issue whose answer was lost has expired, so the Mac starts a new one", async () => {
+    const host = hostAuthority();
+    const operationId = PersonalHostAccountLinkOperationIdSchema.parse(
+      `plo_${crypto.randomUUID()}`,
+    );
+    await issueChallenge(service, ownerA, host, operationId);
+    // The Mac comes back after the challenge expired, still holding only the issue's id.
+    await database
+      .updateTable("personalHostAccountLinkChallenges")
+      .set({ challengeExpiresAt: new Date(Date.now() - 1_000) })
+      .where("operationId", "=", operationId)
+      .execute();
+    await expect(issueChallenge(service, ownerA, host, operationId)).rejects.toMatchObject({
+      code: "conflict",
+      reason: "personal-account-link-issue-expired",
+    });
+    // A new id is a new attempt, which goes through.
+    await expect(issueChallenge(service, ownerA, host)).resolves.toMatchObject({
+      account: { subject: ownerA },
+    });
   });
 
   it("cancels pending and reserved Account operations without a timeout dead zone", async () => {
@@ -456,34 +496,10 @@ integration("Personal remote Account PostgreSQL boundary", () => {
   });
 
   it("serializes a Personal reservation against Host adoption at the last slot", async () => {
-    await fillOwnedQuota(database, ownerA, maximumAccountDeployments - 1);
+    await fillOwnedQuota(database, ownerA, accountOpensteerCapacity - 1);
     const results = await Promise.allSettled([
       issueChallenge(service, ownerA, hostAuthority()),
       adoptionStore(database).adoptExistingDeployment(ownerA, adoptionRequest()),
-    ]);
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(results.filter((result) => result.status === "rejected")).toMatchObject([
-      { reason: { code: "conflict", reason: "account-deployment-quota-exceeded" } },
-    ]);
-  });
-
-  it("serializes a Personal reservation against a shared directory membership", async () => {
-    await fillOwnedQuota(database, ownerA, maximumAccountDeployments - 1);
-    const sharedHost = await linkedPersonalHost(service, ownerB);
-    const directory = new ControlPlaneStore(database, issuer, {
-      portalOrigin: new URL("https://connect.personal.test.invalid"),
-    });
-    const authority = await directory.authenticateHostCredential(
-      `Bearer ${sharedHost.hostCredential}`,
-    );
-    const results = await Promise.allSettled([
-      issueChallenge(service, ownerA, hostAuthority()),
-      directory.projectDirectoryEntry(authority, ownerA, {
-        generation: 1,
-        hostInstanceId: sharedHost.host.authority.hostInstanceId,
-        observedAt: new Date().toISOString(),
-        present: true,
-      }),
     ]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((result) => result.status === "rejected")).toMatchObject([
@@ -498,13 +514,277 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       ownerA,
       signedLinkRequest(challenge, host.privateKey),
     );
-    await fillOwnedQuota(database, ownerA, maximumAccountDeployments - 1);
+    await fillOwnedQuota(database, ownerA, accountOpensteerCapacity - 1);
     await expect(
       service.activateLink(`Bearer ${openCompletion(completion).hostCredential}`, {
         challengeId: challenge.challengeId,
         linkGeneration: completion.linkGeneration,
       }),
     ).resolves.toMatchObject({ activated: true });
+  });
+
+  it("links exactly one of two Macs that race to become one Account's Opensteer", async () => {
+    await withLockOrderMode("enforce", async () => {
+      const results = await Promise.allSettled([
+        linkedPersonalHost(service, ownerA),
+        linkedPersonalHost(service, ownerA),
+      ]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "rejected")).toMatchObject([
+        {
+          reason: {
+            code: "conflict",
+            reason: "account-deployment-quota-exceeded",
+            message: "This account already has Opensteer.",
+          },
+        },
+      ]);
+      await expect(listedFor(ownerA)).resolves.toHaveLength(1);
+    });
+  });
+
+  it("lets a Stable 0.1.808 caller link a second Mac while refusing one-opensteer callers and leased accounts", async () => {
+    const store = adoptionStore(database);
+    const app = Fastify();
+    app.setErrorHandler((error, _request, reply) => {
+      if (error instanceof Error && "code" in error && error.code === "conflict") {
+        const reason = "reason" in error ? error.reason : undefined;
+        return reply.code(409).send({
+          error: { code: "conflict", message: error.message, ...(reason ? { reason } : {}) },
+        });
+      }
+      return reply.code(500).send({ error: { code: "internal", message: String(error) } });
+    });
+    registerControlPlaneRoutes(app, {
+      accountDeletion: {} as never,
+      authenticator: {
+        authenticate: async () => ({
+          accountId: ownerA,
+          email: `${ownerA}@example.test`,
+          kind: "oauth" as const,
+          scopes: ["deployments:read", "deployments:write"],
+        }),
+      } as never,
+      connectLifecycle: {} as never,
+      personalRemoteAccount: service,
+      store,
+    });
+    try {
+      const linkOverHttp = async (
+        host: ReturnType<typeof hostAuthority>,
+        name: string,
+        understandsOneOpensteer: boolean,
+      ) => {
+        const path = (base: string) =>
+          understandsOneOpensteer ? accountPathWithUnderstanding(base) : base;
+        const challenged = await app.inject({
+          method: "POST",
+          url: path("/v1/account/personal-host-links/challenges"),
+          payload: {
+            authorityEnvelope: signedAuthorityEnvelope(host),
+            name,
+            operationId: `plo_${crypto.randomUUID()}`,
+          },
+        });
+        if (challenged.statusCode !== 201) return challenged;
+        const challenge = challenged.json() as IssuePersonalHostAccountLinkChallengeResponse;
+        const completed = await app.inject({
+          method: "POST",
+          url: path(
+            `/v1/account/personal-host-links/${encodeURIComponent(challenge.challengeId)}/complete`,
+          ),
+          payload: signedLinkRequest(challenge, host.privateKey),
+        });
+        if (completed.statusCode !== 201) return completed;
+        const completion = completed.json();
+        return app.inject({
+          method: "POST",
+          url: path("/v1/host/personal-account-link/activate"),
+          headers: {
+            authorization: `Bearer ${openCompletion(completion).hostCredential}`,
+          },
+          payload: {
+            challengeId: challenge.challengeId,
+            linkGeneration: completion.linkGeneration,
+          },
+        });
+      };
+
+      // First Mac linked by a Stable 0.1.808 app (no marker, no main-computer lease).
+      const mac1 = hostAuthority();
+      expect((await linkOverHttp(mac1, "Mac 1", false)).statusCode).toBe(200);
+
+      // A new app (declaring `understands=one-opensteer`) is refused at 1.
+      const refusedModern = await linkOverHttp(hostAuthority(), "Modern Mac", true);
+      expect(refusedModern.statusCode).toBe(409);
+      expect(refusedModern.json()).toMatchObject({
+        error: { code: "conflict", reason: "account-deployment-quota-exceeded" },
+      });
+
+      // A Stable 0.1.808 caller (no marker) can still link a second Mac while the account has
+      // not moved onto the main-computer model, and GET /v1/account/deployments lists both.
+      const mac2 = hostAuthority();
+      expect((await linkOverHttp(mac2, "Mac 2", false)).statusCode).toBe(200);
+      const listed = await app.inject({ method: "GET", url: "/v1/account/deployments" });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(listed.json().deployments).toHaveLength(2);
+      expect(listed.json().deployments).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ access: "owner", id: mac1.authority.deploymentId }),
+          expect.objectContaining({ access: "owner", id: mac2.authority.deploymentId }),
+        ]),
+      );
+
+      // Once an Opensteer on the account holds a main-computer lease (`mainComputerKind` set),
+      // even a Stable 0.1.808 caller without the marker is refused so it cannot add a second
+      // Deployment beside a new-model main computer.
+      await database
+        .updateTable("deployments")
+        .set({
+          mainComputerKind: "mac",
+          mainComputerLeaseGeneration: 1,
+          mainComputerName: "Mac 1",
+          mainComputerSeenAt: new Date(),
+        })
+        .where("id", "=", mac1.authority.deploymentId)
+        .executeTakeFirstOrThrow();
+      const refusedAfterLease = await linkOverHttp(hostAuthority(), "Mac 3", false);
+      expect(refusedAfterLease.statusCode).toBe(409);
+      expect(refusedAfterLease.json()).toMatchObject({
+        error: { code: "conflict", reason: "account-deployment-quota-exceeded" },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("lets a Stable 0.1.808 account link a second Mac through the browser popup until it moves to one Opensteer", async () => {
+    const portalOrigin = new URL("https://portal.personal.test");
+    const app = Fastify();
+    app.setErrorHandler((error, _request, reply) => {
+      if (error instanceof Error && "code" in error && error.code === "conflict") {
+        const reason = "reason" in error ? error.reason : undefined;
+        return reply.code(409).send({
+          error: { code: "conflict", message: error.message, ...(reason ? { reason } : {}) },
+        });
+      }
+      return reply.code(500).send({ error: { code: "internal", message: String(error) } });
+    });
+    const portal = createPortalRouter({
+      accountDeletion: {} as never,
+      auth: {} as never,
+      personalRemoteAccount: service,
+      portalOrigin,
+      portalSessions: {
+        read: async () => ({
+          accountId: ownerA,
+          displayName: "Owner A",
+          email: `${ownerA}@example.test`,
+          expiresAt: new Date(Date.now() + 60_000),
+          sessionId: "ps_test",
+        }),
+      } as never,
+      publicOrigin: new URL(issuer),
+      store: adoptionStore(database),
+    });
+    portal.register(app);
+    try {
+      const linkThroughPopup = async (host: ReturnType<typeof hostAuthority>, name: string) => {
+        const headers = {
+          cookie: "__Host-opensteer.portal=test-session",
+          host: portalOrigin.host,
+          origin: portalOrigin.origin,
+        };
+        const challenged = await app.inject({
+          headers,
+          method: "POST",
+          payload: {
+            authorityEnvelope: signedAuthorityEnvelope(host),
+            name,
+            operationId: `plo_${crypto.randomUUID()}`,
+          },
+          url: "/personal-host-link/challenge",
+        });
+        if (challenged.statusCode !== 200) return challenged;
+        const challenge = challenged.json() as IssuePersonalHostAccountLinkChallengeResponse;
+        const completed = await app.inject({
+          headers,
+          method: "POST",
+          payload: signedLinkRequest(challenge, host.privateKey),
+          url: "/personal-host-link/complete",
+        });
+        if (completed.statusCode !== 200) return completed;
+        const completion = completed.json();
+        await service.activateLink(
+          `Bearer ${openCompletion(completion).hostCredential}`,
+          {
+            challengeId: challenge.challengeId,
+            linkGeneration: completion.linkGeneration,
+          },
+          { allowLegacyMultiDeployment: true },
+        );
+        return completed;
+      };
+
+      const mac1 = hostAuthority();
+      expect((await linkThroughPopup(mac1, "Popup Mac 1")).statusCode).toBe(200);
+      const mac2 = hostAuthority();
+      expect((await linkThroughPopup(mac2, "Popup Mac 2")).statusCode).toBe(200);
+
+      // Once the account moves onto one Opensteer (a Deployment keeps a lease), the browser popup
+      // enforces the one-Opensteer limit too.
+      await database
+        .updateTable("deployments")
+        .set({
+          mainComputerKind: "mac",
+          mainComputerLeaseGeneration: 1,
+          mainComputerName: "Popup Mac 1",
+          mainComputerSeenAt: new Date(),
+        })
+        .where("id", "=", mac1.authority.deploymentId)
+        .executeTakeFirstOrThrow();
+      const refused = await linkThroughPopup(hostAuthority(), "Popup Mac 3");
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({
+        error: { code: "conflict", reason: "account-deployment-quota-exceeded" },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("refuses a second Mac but links the same Mac again after it unlinks", async () => {
+    const first = await linkedPersonalHost(service, ownerA);
+    await expect(issueChallenge(service, ownerA, hostAuthority())).rejects.toMatchObject({
+      code: "conflict",
+      reason: "account-deployment-quota-exceeded",
+      message: "This account already has Opensteer.",
+    });
+    // A second challenge for the very Home still linked is refused as already linked, as before.
+    await expect(issueChallenge(service, ownerA, first.host)).rejects.toMatchObject({
+      reason: "personal-host-already-linked",
+    });
+    await unlink(first);
+    // Unlink deletes the Deployment row, so the Account's one slot is free again.
+    await expect(
+      database
+        .selectFrom("deployments")
+        .select("id")
+        .where("id", "=", first.host.authority.deploymentId)
+        .executeTakeFirst(),
+    ).resolves.toBeUndefined();
+    const again = await linkedPersonalHost(service, ownerA, first.host);
+    await expect(listedFor(ownerA)).resolves.toEqual([again.host.authority.deploymentId]);
+  });
+
+  it("never lets a Home unlinked before the Account took another Opensteer come back as a second", async () => {
+    const mac = await linkedPersonalHost(service, ownerA);
+    await unlink(mac);
+    const replacement = await linkedPersonalHost(service, ownerA);
+    await expect(issueChallenge(service, ownerA, mac.host)).rejects.toMatchObject({
+      reason: "account-deployment-quota-exceeded",
+    });
+    await expect(listedFor(ownerA)).resolves.toEqual([replacement.host.authority.deploymentId]);
   });
 
   it("refuses Host adoption of an identity a live Personal reservation already holds", async () => {
@@ -622,7 +902,6 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     // Clients reach it at its own address, as they reach a team; there is no route.
     await expect(directory.listDeployments(ownerA)).resolves.toMatchObject([
       {
-        access: "owner",
         canonicalOrigin: home,
         id: host.authority.deploymentId,
         reachability: "canonical",
@@ -793,7 +1072,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     };
     await service.activateLink(`Bearer ${openCompletion(second).hostCredential}`, secondActivation);
     await expect(directory.listDeployments(ownerB)).resolves.toMatchObject([
-      { access: "owner", id: host.authority.deploymentId, lifecycle: "active" },
+      { id: host.authority.deploymentId, lifecycle: "active" },
     ]);
   });
 
@@ -823,19 +1102,52 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       })
       .where("deploymentId", "=", host.authority.deploymentId)
       .executeTakeFirstOrThrow();
-    const desktop = await service.issueSessionGrant(ownerA, host.authority.deploymentId, {
-      clientSurface: "desktop",
-      expectedAuthority: host.authority,
-      expectedRoute: route,
-      targetKind: "personal-connect",
-    });
+    const desktop = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      new Date("2026-08-21T11:59:00.000Z"),
+    );
     expect(desktop).not.toHaveProperty("schemaVersion");
-    expect(decodeJwt(desktop.grant)).toMatchObject({
+    const desktopClaims = decodeJwt(desktop.grant);
+    expect(desktopClaims).toMatchObject({
       authority: host.authority,
       route: { route: { generation: 9, kind: "connect" } },
       sub: ownerA,
       targetKind: "personal-connect",
       tokenUse: "opensteer-account-host-session",
+    });
+    // Hosts that have not renewed a main-computer lease (e.g. Stable 0.1.808) reject `signedInAt`.
+    expect(desktopClaims).not.toHaveProperty("signedInAt");
+
+    // Once a Host holds a live `/v1/host/lease`, it understands `signedInAt` and receives it.
+    const signedInAt = new Date("2026-08-21T11:59:00.000Z");
+    await database
+      .updateTable("deployments")
+      .set({
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        mainComputerLeaseGeneration: 1,
+      })
+      .where("id", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const upgradedDesktop = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      signedInAt,
+    );
+    expect(decodeJwt(upgradedDesktop.grant)).toMatchObject({
+      signedInAt: Math.floor(signedInAt.getTime() / 1_000),
     });
 
     // A phone is a separate application, and the surface it is signed for is
@@ -901,6 +1213,83 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
+  it("omits signedInAt from session grants once a Host's lease has run out for Stable 0.1.808 rollback", async () => {
+    const host = hostAuthority();
+    const challenge = await issueChallenge(service, ownerA, host);
+    const completion = await service.completeLink(
+      ownerA,
+      signedLinkRequest(challenge, host.privateKey),
+    );
+    await service.activateLink(`Bearer ${openCompletion(completion).hostCredential}`, {
+      challengeId: challenge.challengeId,
+      linkGeneration: completion.linkGeneration,
+    });
+    const route = signedRoute(host, 4);
+    const now = new Date();
+    await database
+      .updateTable("deploymentConnect")
+      .set({
+        accessRoute: route,
+        generation: 4,
+        observedAt: now,
+        origin: route.document.route.origin,
+        state: "ready",
+        updatedAt: now,
+      })
+      .where("deploymentId", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const signedInAt = new Date("2026-08-21T11:59:00.000Z");
+
+    // Live lease: grant carries `signedInAt`.
+    await database
+      .updateTable("deployments")
+      .set({
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        mainComputerKind: "mac",
+        mainComputerLeaseGeneration: 1,
+        mainComputerName: "Rollback Mac",
+        mainComputerSeenAt: now,
+      })
+      .where("id", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const active = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      signedInAt,
+    );
+    expect(decodeJwt(active.grant)).toMatchObject({
+      signedInAt: Math.floor(signedInAt.getTime() / 1_000),
+    });
+
+    // Once that lease has run out (e.g. Mac rolled back to Stable 0.1.808), `signedInAt` is
+    // omitted so 0.1.808's strict `AccountHostSessionGrantClaimsSchema` still accepts the grant.
+    await database
+      .updateTable("deployments")
+      .set({ leaseExpiresAt: new Date(Date.now() - 1_000) })
+      .where("id", "=", host.authority.deploymentId)
+      .executeTakeFirstOrThrow();
+    const expired = await service.issueSessionGrant(
+      ownerA,
+      host.authority.deploymentId,
+      {
+        clientSurface: "desktop",
+        expectedAuthority: host.authority,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      signedInAt,
+    );
+    const expiredClaims = decodeJwt(expired.grant);
+    expect(expiredClaims).not.toHaveProperty("signedInAt");
+    expect(AccountHostSessionGrantClaimsSchema.safeParse(expiredClaims).success).toBe(true);
+  });
+
   it("fences reserved credentials to exact activation and expires abandoned reservations", async () => {
     const host = hostAuthority();
     const challenge = await issueChallenge(service, ownerA, host);
@@ -909,7 +1298,8 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       signedLinkRequest(challenge, host.privateKey),
     );
     const otherHost = hostAuthority();
-    const otherChallenge = await issueChallenge(service, ownerA, otherHost);
+    // Another Account's challenge: this one already holds its only slot.
+    const otherChallenge = await issueChallenge(service, ownerB, otherHost);
     const directory = new ControlPlaneStore(database, issuer, {
       portalOrigin: new URL("https://connect.personal.test.invalid"),
     });
@@ -1071,6 +1461,7 @@ async function fillOwnedQuota(
   ownerAccountId: ControlPlaneAccountId,
   count: number,
 ): Promise<void> {
+  if (count === 0) return;
   const now = new Date();
   await database
     .insertInto("deployments")

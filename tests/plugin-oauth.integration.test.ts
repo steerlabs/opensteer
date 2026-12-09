@@ -91,6 +91,7 @@ let providerRevocations = 0;
 let expiresIn = 3600;
 let relayAvailable = true;
 let metadataUnavailable = false;
+let brokerStatusPolls = 0;
 let beforeStartResult: (() => Promise<void>) | undefined;
 let beforePullResult: (() => Promise<void>) | undefined;
 const refreshIds: string[] = [];
@@ -525,7 +526,10 @@ beforeAll(async () => {
           await broker.acknowledge(brokerAuthority, id);
           result = { acknowledged: true, attemptId: id };
         } else if (path.endsWith("/result")) result = await broker.pull(brokerAuthority, id);
-        else result = await broker.status(brokerAuthority, id);
+        else {
+          brokerStatusPolls += 1;
+          result = await broker.status(brokerAuthority, id);
+        }
       }
       return Response.json(result);
     } catch (error) {
@@ -1009,6 +1013,21 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
   await service.removeAccount({ account: againAccount.account! }, ownerContext);
   await deadline(acceptedRevocation, "Provider did not receive revocation");
   expect(providerRevocations).toBeGreaterThan(revocationsBefore);
+});
+
+test("a poll while the Home is sealed for a move only reads: it never finishes the exchange", async () => {
+  const target = await install("managed");
+  const started = await start(target, null);
+  await consent(await launch(started));
+  const sealed = new PluginOAuthService({ ...oauth.options, admit: () => undefined });
+  const polls = brokerStatusPolls;
+  expect(await sealed.status(started.attemptId, personal.userId)).toMatchObject({
+    status: "launched",
+    account: null,
+  });
+  // Nothing was asked of the Account's broker, so no tokens were kept the other computer lacks.
+  expect(brokerStatusPolls).toBe(polls);
+  await oauth.cancel(started.attemptId, personal.userId);
 });
 
 test("forwarding a web launch cannot give another Deployment the consenting account; unlink/relink and changed plugin declarations invalidate consent", async () => {

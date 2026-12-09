@@ -1,8 +1,11 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
+  cancelRemovedDeviceRequestsInTransaction,
   lockDeviceRemovalInTransaction,
   clearRemovedDeviceStopsInTransaction,
+  revokeDeviceBrowserSiteGrantsInTransaction,
+  revokeDeviceBrowserSourcesInTransaction,
 } from "./device-removal-store.js";
 import {
   DeviceFactsSchema,
@@ -18,8 +21,8 @@ import {
 import { upsertSelfDeviceInTransaction, getSelfDeviceId } from "./device-inventory-store.js";
 import { isDeepStrictEqual } from "node:util";
 import { canonicalRunnerPublicKeyPem } from "@opensteer/runner-auth";
-import { cancelPending } from "./request-cancellation.js";
 import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
+import { assertHomeTakesChanges } from "./resource-access.js";
 
 import { lockBrowserProfile } from "./browser-profile-storage-store.js";
 import {
@@ -36,6 +39,7 @@ import { type IntegrationConnectionId } from "@opensteer/channel-core";
 import {
   type AuthSessionId,
   type BrowserProfileId,
+  type BrowserSourceId,
   type EnvironmentId,
   type RequestId,
   type RunId,
@@ -58,6 +62,7 @@ import {
   type RunnerModules,
   advertisedRunnerModules,
   machineAccessPolicyDefault,
+  newDeviceAccessPolicy,
   runnerDescriptorProfileRefusal,
   runnerEnvironmentIds,
 } from "@opensteer/protocol";
@@ -98,6 +103,8 @@ export interface RunnerConnectionRecord extends RunnerAuthenticationRecord {
 export interface RunnerInventoryRecord {
   readonly deviceProfile: RunnerDeviceProfile | null;
   readonly updateRequired: "agent-phone-outdated" | "runner-outdated" | null;
+  /** Set by a restore: refused until its owner signs in on it again (`bindDeviceSession`). */
+  readonly signInRequiredAt: Date | null;
   readonly accessPolicy: MachineAccessPolicy;
   readonly accessPolicyRevision: number;
   readonly facts?: DeviceFacts;
@@ -248,11 +255,21 @@ async function activateRunnerConnection(
       "publicKeyFingerprint",
       "publicKeyPem",
       "revokedAt",
+      "signInRequiredAt",
       "capabilities",
     ])
     .where("id", "=", descriptor.runnerId)
     .forNoKeyUpdate()
     .executeTakeFirst(databaseOperationOptions());
+  if (existing && !existing.revokedAt && existing.signInRequiredAt) {
+    // Opensteer was restored from a backup, which cannot know whether this device was removed
+    // after it: its owner signs in again on it and binds that session to it first.
+    throw new OpensteerError({
+      code: "forbidden",
+      message: runnerSignInRequiredMessage,
+      reason: runnerSignInRequiredReason,
+    });
+  }
   if (existing?.revokedAt) {
     // Said apart from the refusal below, and reached when a revocation lands
     // between the read that classified this connection and this transaction.
@@ -345,7 +362,7 @@ async function activateRunnerConnection(
   await upsertSelfDeviceInTransaction(
     transaction,
     descriptor.runnerId,
-    machineAccessPolicyDefault,
+    newDeviceAccessPolicy,
     descriptor.deviceFacts
       ? {
           ...descriptor.deviceFacts,
@@ -530,8 +547,7 @@ async function requireRunnerIsRevocable(
   ) {
     throw new OpensteerError({
       code: "forbidden",
-      message:
-        "This computer runs the Deployment itself and cannot be removed: it is the Home, with its Host, its data and Agent home",
+      message: "Change the main computer first, or sign out.",
     });
   }
 }
@@ -609,6 +625,9 @@ export const personalRemoteAccessRefusedReason = "personal-remote-access-off";
  * that did not verify — is a reason to try again.
  */
 export const runnerIdentityRevokedReason = "runner-identity-revoked";
+export const runnerSignInRequiredReason = "runner-sign-in-required";
+export const runnerSignInRequiredMessage =
+  "Opensteer was restored from a backup. Sign in to Opensteer on this device again to keep using it; a device nobody signs in on has to be added again.";
 
 /**
  * The discriminator on a refusal of an enrollment token whose time ran out
@@ -829,6 +848,7 @@ export async function listRunners(
       "ownerUserId",
       "publicKeyFingerprint",
       "revokedAt",
+      "signInRequiredAt",
     ])
     .where((expression) =>
       expression.or([
@@ -870,7 +890,7 @@ export async function listRunners(
     const device = devices.find((device) => device.runnerId === row.id);
     return {
       ...row,
-      accessPolicy: device?.accessPolicy ?? machineAccessPolicyDefault,
+      accessPolicy: device?.accessPolicy ?? newDeviceAccessPolicy,
       accessPolicyRevision: device?.accessPolicyRevision ?? 1,
       facts: DeviceFactsSchema.safeParse(device?.facts).data ?? emptyDeviceFacts,
       factsReportedAt: device?.factsReportedAt ?? null,
@@ -973,6 +993,10 @@ export async function revokeRunner(
   }[];
   readonly cancelledRequestIds: readonly RequestId[];
   readonly closedBrowserSessions: readonly BrowserSessionId[];
+  readonly revokedBrowserSources: readonly {
+    readonly id: BrowserSourceId;
+    readonly ownerId: UserId;
+  }[];
 
   readonly revokedComputerConnectionIds: readonly IntegrationConnectionId[];
 }> {
@@ -1097,6 +1121,7 @@ export async function revokeRunner(
         deletedBrowserProfiles: [],
         cancelledRequestIds: [],
         closedBrowserSessions: [],
+        revokedBrowserSources: [],
 
         revokedComputerConnectionIds: [],
       };
@@ -1204,7 +1229,14 @@ export async function revokeRunner(
           profileIds,
           revokedAt,
         );
-        if (deletedBrowserProfiles.length) mutation.bumpResource("browser-profile");
+        const revokedBrowserSources = await revokeDeviceBrowserSourcesInTransaction(
+          transaction,
+          deviceEffects.removedDeviceIds,
+          revokedAt,
+        );
+        if (deletedBrowserProfiles.length || revokedBrowserSources.length) {
+          mutation.bumpResource("browser-profile");
+        }
 
         await clearRemovedDeviceStopsInTransaction(transaction, deviceEffects.removedDeviceIds);
         await recheck(transaction);
@@ -1321,13 +1353,13 @@ export async function revokeRunner(
             .where("sessionId", "in", closedBrowserSessions)
             .execute(databaseOperationOptions());
         }
-        const removals = [await revokeComputerConnectionsInTransaction(transaction, { runnerId })];
-        for (const deviceId of deviceEffects.removedDeviceIds)
-          removals.push(await revokeComputerConnectionsInTransaction(transaction, { deviceId }));
-        const revokedComputerConnections = {
-          cancelledRequestIds: removals.flatMap((r) => r.cancelledRequestIds),
-          connectionIds: removals.flatMap((r) => r.connectionIds),
-        };
+        const revokedComputerConnections = await revokeComputerConnectionsInTransaction(
+          transaction,
+          {
+            runnerId,
+            deviceIds: deviceEffects.removedDeviceIds,
+          },
+        );
 
         // A messaging service's accounts may move to another; a channel pinned
         // to this computer went with its app connection above. Each set of rows is
@@ -1373,12 +1405,27 @@ export async function revokeRunner(
           .where("claimOwner", "=", runnerId)
           .where("status", "=", "leased")
           .execute(databaseOperationOptions());
+        const cancelledDeviceRequestIds = await cancelRemovedDeviceRequestsInTransaction(
+          transaction,
+          {
+            deviceIds: deviceEffects.removedDeviceIds,
+            runnerIds: [runnerId],
+            closedBrowserSessions,
+            resolvedAt: revokedAt,
+          },
+        );
         await finishRunnerBrowserProfileRemoval(
           transaction,
           runnerId,
           deletedBrowserProfiles,
           revokedAt,
         );
+        const revokedSiteGrantCount = await revokeDeviceBrowserSiteGrantsInTransaction(
+          transaction,
+          deviceEffects.removedDeviceIds,
+          revokedAt,
+        );
+        if (revokedSiteGrantCount > 0) mutation.bumpResource("browser-profile");
         await transaction
           .updateTable("runnerEnrollments")
           .set({ expiresAt: new Date(0) })
@@ -1387,18 +1434,6 @@ export async function revokeRunner(
           )
           .where("consumedAt", "is", null)
           .execute();
-        const deviceRequests = await transaction
-          .selectFrom("requests")
-          .select("id")
-          .where("kind", "=", "device.access")
-          .where("status", "=", "pending")
-          .where(sql<string>`payload->>'machineId'`, "=", runnerId)
-          .execute();
-        const cancelledDeviceRequestIds = await cancelPending(transaction, {
-          requestIds: deviceRequests.map((row) => row.id),
-          reason: "resource-deleted",
-          resolvedAt: revokedAt,
-        });
         if (lockedOccurrences.length > 0) {
           const lockedCommands = await transaction
             .selectFrom("commands")
@@ -1527,6 +1562,7 @@ export async function revokeRunner(
             ...cancelledDeviceRequestIds,
           ],
           closedBrowserSessions,
+          revokedBrowserSources,
           revokedComputerConnectionIds: revokedComputerConnections.connectionIds,
         };
       }))(personalTransaction);
@@ -2064,6 +2100,9 @@ export async function enrollRunnerConnection(
   },
 ): Promise<RunnerConnectionRecord> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
+    // The identity it redeems is portable: none is handed out while sealed for a move, and the
+    // Runner dials again (it reaches the computer Opensteer moved to, or this one unsealed).
+    await assertHomeTakesChanges(transaction);
     await sql`select pg_advisory_xact_lock(hashtextextended(${input.enrollmentTokenHash}, 0))`.execute(
       transaction,
       databaseOperationOptions(),
@@ -2261,16 +2300,22 @@ export async function enrollRunnerConnection(
       enrollment.initialAccess
         ? {
             ...machineAccessPolicyDefault,
+            // A new Mac or phone starts with "Let agents use" off unless its setup said otherwise.
+            use: enrollment.initialAccess.use ?? false,
             browser: enrollment.initialAccess.browser,
             apps: enrollment.initialAccess.apps,
             ...(enrollment.initialAccess.agents === undefined
               ? {}
               : { agents: enrollment.initialAccess.agents }),
             reach: enrollment.initialAccess.files ? "owner" : "nobody",
-            commands: true,
+            commands: enrollment.initialAccess.commands ?? enrollment.initialAccess.files,
             forwarding: true,
           }
-        : machineAccessPolicyDefault,
+        : enrollment.ephemeral
+          ? // A temporary computer exists only to run the task it was added for, and adding it was
+            // the person's to approve: agents may use it from the start, as they always could.
+            { ...machineAccessPolicyDefault, use: true }
+          : newDeviceAccessPolicy,
     );
     await bindRunnerEnvironments(transaction, input.descriptor, enrollment.name);
     const connection = await activateRunnerConnection(transaction, input.descriptor);

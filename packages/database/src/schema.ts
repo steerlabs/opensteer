@@ -159,6 +159,58 @@ export interface DeploymentTable {
   createdAt: Timestamp;
   updatedAt: Timestamp;
   deploymentShape: JsonColumn<DeploymentShape>;
+  /** Raised by each adoption on another computer; starts at 1. */
+  epoch: Generated<number>;
+  /** Replaced on Restore and carried on Change; mixed into deterministic MCP token derivation. */
+  tokenDerivationSalt: Generated<string | null>;
+}
+
+/** A Host instance that ran this Deployment before an adoption moved it to another computer. */
+export interface DeploymentPredecessorTable {
+  hostInstanceId: HostInstanceId;
+  epoch: number;
+  /** Public keys only: what that Host signed long-lived credentials with. */
+  verificationKeys: JsonColumn<readonly { readonly algorithm: "Ed25519"; readonly spki: string }[]>;
+  supersededAt: Timestamp;
+  /** The address that Host was reached at; null on rows recorded before it was kept. */
+  publicOrigin: string | null;
+}
+
+/**
+ * One row on a Home the Account manages (a Mac or a Cloud Computer); absent on a Home of its own.
+ * Written only by the main computer's services (lease, seal, backups, moving Opensteer).
+ */
+export interface MainComputerTable {
+  singletonKey: "primary";
+  /**
+   * When this Host's lease runs out, as it counts it; null until this Host process renews (a start
+   * clears it). What screens show and `homeWorkHeld` reads; the lease keeper is its authority.
+   */
+  leaseUntil: NullableTimestamp;
+  leaseRenewedAt: NullableTimestamp;
+  /** Sealed for this transfer: it starts nothing more here until unsealed. */
+  sealedTransferId: string | null;
+  sealedAt: NullableTimestamp;
+  /** The Account moved Opensteer to another computer at this epoch. Final. */
+  supersededEpoch: number | null;
+  supersededAt: NullableTimestamp;
+  lastBackupAt: NullableTimestamp;
+  /** A backup is being written now; cleared when it ends and at every Host start. */
+  backupStartedAt: NullableTimestamp;
+  /** The move this Home started, step by step (`MainComputerChangeRecord`). */
+  change: JsonColumn<Record<string, unknown>> | null;
+  /** Durable pending completion written by `deployment-transfer adopt` until the Account confirms. */
+  pendingCompletionTransferId: Generated<string | null>;
+  pendingCompletionToken: Generated<string | null>;
+  /** Cloud Computer ids that an automatic move failed or was cancelled for, so it does not loop. */
+  declinedCloudComputerIds: Generated<readonly string[]>;
+  /** The Account refused this computer's proof for its time: its date and time are wrong. */
+  clockWrongAt: Generated<Date | null>;
+  /** A newer start of this same Opensteer holds the lease; this Host process waits. */
+  leaseTakenAt: Generated<Date | null>;
+  /** The backup of this database in flight, by scope (`main-computer-pending-backups-migration`). */
+  pendingBackups: Generated<Record<string, unknown>>;
+  updatedAt: Generated<Date>;
 }
 
 export interface UserTable {
@@ -221,6 +273,8 @@ export interface AuthSessionTable {
   accountIssuer: ColumnType<string | null, string | null | undefined, string | null>;
   accountSubject: ColumnType<string | null, string | null | undefined, string | null>;
   grantId: ColumnType<string | null, string | null | undefined, string | null>;
+  /** When the person last signed in to their Opensteer account, as the Account's grant said. */
+  signedInAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
 }
 
 /**
@@ -282,16 +336,6 @@ interface PersonalRemoteAccountLinkTable {
   subject: string;
   linkedAt: Timestamp;
   updatedAt: Timestamp;
-}
-
-interface PersonalRemotePairingCodeTable {
-  credentialHash: string;
-  expiresAt: Timestamp;
-  generation: ColumnType<string, number | string, number | string>;
-  id: string;
-  issuedBySessionId: AuthSessionId;
-  consumedAt: NullableTimestamp;
-  createdAt: Timestamp;
 }
 
 interface PersonalRemoteSessionGrantUseTable {
@@ -491,34 +535,6 @@ interface HostOAuthClientAssertionTable {
   expiresAt: Timestamp;
 }
 
-interface AccountDirectoryProjectionTable {
-  providerId: string;
-  accountId: string;
-  userId: UserId;
-  present: boolean;
-  generation: ColumnType<string, number | string, number | string>;
-  publishedGeneration: ColumnType<string, number | string, number | string>;
-  attempts: Generated<number>;
-  nextAttemptAt: Timestamp;
-  lastError: string | null;
-  leaseToken: string | null;
-  leaseExpiresAt: NullableTimestamp;
-  updatedAt: Timestamp;
-}
-
-/**
- * The one upstream identity provider whose subjects may be published to the
- * Opensteer Account directory. Operator-owned OIDC providers are deliberately
- * absent from this table and therefore never leave the Host.
- */
-interface AccountDirectoryProviderTable {
-  singletonKey: "opensteer-account";
-  providerId: string;
-  issuer: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
-}
-
 /**
  * Short-lived authorization from one fresh local administrator session to
  * attach this existing Deployment to one authenticated Opensteer Account.
@@ -579,6 +595,12 @@ interface RunnerTable {
   enrolledAt: Timestamp;
   lastSeenAt: NullableTimestamp;
   revokedAt: NullableTimestamp;
+  /**
+   * Set when Opensteer was restored from a backup: the Runner is refused until its owner, signed
+   * in again, binds a new session to it with its own key. A device nobody signs in on is added
+   * again instead.
+   */
+  signInRequiredAt: Generated<Date | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -1299,6 +1321,8 @@ export interface TriggerOccurrenceTable {
   runnerReportedAt: Generated<Date | null>;
   provenNotStartedAt: Generated<Date | null>;
   outputPrunedAt: Generated<Date | null>;
+  /** A scheduled run that started more than a few minutes after it was due. */
+  ranLate: Generated<boolean>;
   webhookBody: Generated<Buffer | null>;
   executionGeneration: Generated<number>;
   runnerId: RunnerId | null;
@@ -1463,7 +1487,10 @@ export interface AutomationFailureNoticeTable {
     | "overran-schedule"
     | "watch-crash-loop"
     | "watch-halted"
-    | "outcome-unknown";
+    | "outcome-unknown"
+    | "skipped-after-restore"
+    | "skipped-overdue"
+    | "skipped-after-move";
   detail: string;
   attempts: Generated<number>;
   nextAttemptAt: Generated<Date>;
@@ -1591,7 +1618,6 @@ interface BrowserSessionUseTable {
 
 interface BrowserSourceTable {
   deviceId: Generated<DeviceId | null>;
-  liveTabsOnly: Generated<boolean>;
   id: BrowserSourceId;
   ownerId: UserId;
   name: string;
@@ -1935,7 +1961,6 @@ export interface AppVersionTable {
 }
 
 export interface AgentConnectionTable {
-  sharedChromeAttempts: Generated<Readonly<Record<string, unknown>>>;
   id: string;
   userId: UserId;
   label: string;
@@ -2184,6 +2209,7 @@ export interface DatabaseSchema {
   };
   devices: DeviceTable;
   deviceDrivers: DeviceDriverTable;
+  deviceConnectedNotices: DeviceConnectedNoticeTable;
   deviceSetupRetirements: { runnerId: RunnerId; publicKeyPem: string };
   agentHomeSkillInventory: {
     computerId: RunnerId;
@@ -2254,6 +2280,8 @@ export interface DatabaseSchema {
   computerUseStops: ComputerUseStopTable;
   computerAppSetupRequests: ComputerAppSetupRequestTable;
   deployments: DeploymentTable;
+  deploymentPredecessors: DeploymentPredecessorTable;
+  mainComputer: MainComputerTable;
   users: UserTable;
   authAccounts: AuthAccountTable;
   authSessions: AuthSessionTable;
@@ -2266,7 +2294,6 @@ export interface DatabaseSchema {
     privateKey: string;
     expiresAt: Timestamp;
   };
-  personalRemotePairingCodes: PersonalRemotePairingCodeTable;
   personalDesktopUpdate: {
     position: Generated<string>;
     id: string;
@@ -2308,8 +2335,6 @@ export interface DatabaseSchema {
   hostOAuthRefreshTokens: HostOAuthRefreshTokenTable;
   hostOAuthAccessTokens: HostOAuthAccessTokenTable;
   hostOAuthConsents: HostOAuthConsentTable;
-  accountDirectoryProvider: AccountDirectoryProviderTable;
-  accountDirectoryProjections: AccountDirectoryProjectionTable;
   hostAccountAdoptionProofs: HostAccountAdoptionProofTable;
   ownerEnrollments: OwnerEnrollmentTable;
   runners: RunnerTable;
@@ -2548,6 +2573,8 @@ export interface PersonalSettingsTable {
   ownerId: UserId;
   agentHomeComputerId: RunnerId;
   agentHomePath: string;
+  /** Set by adoption: the Agent home moves to the new main computer once it reports one. */
+  agentHomeRebind: Generated<boolean>;
   voiceThreadId: ThreadId | null;
   quietTaskDays: QuietTaskDays;
   executionPreferences: JsonColumn<ExecutionPreferences>;
@@ -2700,4 +2727,11 @@ export interface DeviceDriverTable {
   detachedAt: NullableTimestamp;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+export interface DeviceConnectedNoticeTable {
+  deviceId: DeviceId;
+  ownerUserId: UserId;
+  deviceName: string;
+  connectedAt: Timestamp;
+  dismissedAt: NullableTimestamp;
 }

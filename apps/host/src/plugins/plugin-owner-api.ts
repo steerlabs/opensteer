@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { PresenceWidensCheck } from "../commands/presence.js";
 import { isLocalProviderId } from "./provider-names.js";
 import { pluginIconRefOf } from "./plugin-icons.js";
 import {
@@ -1031,12 +1032,20 @@ export class PluginOwnerApi {
   }
 
   /** `commands.dispatch` for plugin commands; the caller has already parsed the command. */
-  async command(command: PluginCommand, context: HostApiServerContext) {
+  /**
+   * `widens`: the person's door asking them present, called only by a change that lets agents
+   * do more (raising a plugin's access), under that setting's row lock.
+   */
+  async command(
+    command: PluginCommand,
+    context: HostApiServerContext,
+    widens?: PresenceWidensCheck,
+  ) {
     const session = await this.#owner(context);
     const key = `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const result = this.#run(command, session.user.id, session.id);
+    const result = this.#run(command, session.user.id, session.id, widens);
     this.#recent.set(key, result);
     result.catch(() => this.#recent.delete(key));
     if (this.#recent.size > 200) this.#recent.delete(this.#recent.keys().next().value!);
@@ -1047,6 +1056,7 @@ export class PluginOwnerApi {
     command: PluginCommand,
     userId: UserId,
     sessionId: string,
+    widens?: PresenceWidensCheck,
   ): Promise<PluginCommandResult> {
     const { service, settings } = this.#options;
     const creationKey = JSON.stringify([userId, command.type, command.idempotencyKey]);
@@ -1125,7 +1135,7 @@ export class PluginOwnerApi {
         changed();
         return { type: command.type };
       case "plugins.access.set":
-        await settings.setAccess(userId, command.pluginId, command.access);
+        await settings.setAccess(userId, command.pluginId, command.access, widens);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, command.pluginId);
         changed();
         return { type: command.type, access: command.access };

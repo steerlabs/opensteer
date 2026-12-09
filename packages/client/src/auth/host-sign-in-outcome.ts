@@ -11,7 +11,7 @@ export class HostSignInOutcomeError extends Error {
       outcome.error instanceof Error
         ? outcome.error.message
         : outcome.status === "sign-in-required"
-          ? "Sign in to this Home."
+          ? "Sign in to Opensteer."
           : "The sign-in changed. Try again.",
     );
     this.outcome = outcome;

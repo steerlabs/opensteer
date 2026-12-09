@@ -77,6 +77,7 @@ import {
   configurePersonalRemoteAccess,
   enrollmentToken,
   nativeFsHelperBinary,
+  ownerSignedInMomentsAgo,
 } from "./personal-machine.test-support.js";
 export {
   createMachineAccessDatabase,
@@ -243,6 +244,7 @@ export async function startMachineAccessWireHost(
         ownerEnvironmentId: environmentId,
         close,
       };
+      await ownerSignedInMomentsAgo(host);
       if (!options.manualRunner)
         hosting = await connectCallerMachine(host, { name: "Hosting computer", token: enrollment });
       return host;
@@ -273,10 +275,12 @@ export async function resetMachineAccessDatabase(databaseUrl: string): Promise<v
     await database.destroy();
   }
 }
+/** The person's side of a Home; with `store` and `ownerId`, helpers can sign them in first. */
 export type MachineAccessOwner = Pick<
   MachineAccessHost,
   "api" | "hostPort" | "origin" | "ownerHeaders"
->;
+> &
+  Partial<Pick<MachineAccessHost, "store" | "ownerId">>;
 export interface PrimaryConnection {
   readonly bootId: RunnerBootId;
   readonly fence: RunnerConnectionFence;
@@ -1725,6 +1729,8 @@ export async function updateAccessPolicy(
     readonly runnerId: RunnerId;
   },
 ) {
+  if (host.store && host.ownerId)
+    await ownerSignedInMomentsAgo({ store: host.store, ownerId: host.ownerId });
   const result = await testRpcData(
     host.origin,
     "commands.dispatch",

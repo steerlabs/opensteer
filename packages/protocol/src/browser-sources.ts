@@ -53,7 +53,6 @@ export const BrowserSourceReconnectReasonSchema = z.enum(["route-changed", "upda
 export type BrowserSourceReconnectReason = z.infer<typeof BrowserSourceReconnectReasonSchema>;
 
 export const BrowserSourceSummarySchema = z.object({
-  capability: z.literal("live-tabs").optional(),
   connected: z.boolean(),
   createdAt: IsoDateTimeSchema,
   extensionInstallType: BrowserExtensionInstallTypeSchema.nullable().optional(),
@@ -75,22 +74,7 @@ export const BrowserSiteGrantSchema = z.object({
 });
 export type BrowserSiteGrant = z.infer<typeof BrowserSiteGrantSchema>;
 
-export const ChromeTabGrantCatalogSchema = z.object({
-  chromeTabs: z
-    .array(
-      z.object({
-        sourceId: BrowserSourceIdSchema,
-        computerName: z.string().min(1).max(200),
-        paired: z.boolean(),
-      }),
-    )
-    .max(64)
-    .optional(),
-  chromeTabsNeedPairing: z.boolean().optional(),
-  chromeTabsRepairNames: z.array(BrowserSourceNameSchema).max(64).optional(),
-});
-
-export const BrowserSourcesStateSchema = ChromeTabGrantCatalogSchema.extend({
+export const BrowserSourcesStateSchema = z.object({
   /** Version of the bundled extension managed by the desktop app, when available. */
   bundledExtensionVersion: z.string().min(1).max(64).nullable().optional(),
   /** The unpacked extension folder Opensteer's desktop app keeps current on the Host's computer. */
@@ -244,11 +228,16 @@ export const BrowserSourcePairingSchema = z.object({
 });
 export type BrowserSourcePairing = z.infer<typeof BrowserSourcePairingSchema>;
 
-/**
- * The Opensteer extension's Chrome ID, fixed by the public `key` in its
- * manifest so web pages can detect it and open its connect page. The extension
- * build checks that the manifest key still derives this ID.
- */
-export const opensteerChromeExtensionId = "oikoblakkddmchfnkdmhfcnljnadohkp";
-
-export const opensteerChromeLiveTabsExtensionId = "dhlhcgfhcemohdolojennbgaamlhjnao";
+export {
+  ChromeNativeErrorReasonSchema,
+  ChromeNativeRequestSchema,
+  ChromeNativeResponseSchema,
+  chromeNativeMaxRequestBytes,
+  chromeNativeMaxResponseBytes,
+  opensteerChromeExtensionId,
+  opensteerChromeExtensionOrigin,
+  opensteerChromeNativeHostName,
+  type ChromeNativeErrorReason,
+  type ChromeNativeRequest,
+  type ChromeNativeResponse,
+} from "@opensteer/browser-source-wire/native";

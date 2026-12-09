@@ -15,7 +15,6 @@ import {
   agentGrantToolFamilies,
   BlockedSchema,
   BrowserProfileIdSchema,
-  BrowserSourceIdSchema,
   DeviceIdSchema,
   OpensteerError,
   TabIdSchema,
@@ -23,10 +22,8 @@ import {
   type Tab,
   type ToolFailureReceipt,
 } from "@opensteer/core";
-import { authorizeTarget, type OpensteerStore } from "@opensteer/database";
 import { z } from "zod";
 import { AgentOperationFailure } from "../../agent-sessions/agent-session-service.js";
-import type { BrowserSourceService } from "../../browser/browser-source-service.js";
 import { localToolPath } from "../../plugins/provider-names.js";
 import { createProfileCommand } from "./browser.js";
 import type { TabService } from "../../tabs/tab-service.js";
@@ -144,8 +141,6 @@ function itemUse(
 function address(id: string) {
   const profile = BrowserProfileIdSchema.safeParse(id);
   if (profile.success) return { kind: "browser-profile", id: profile.data } as const;
-  const source = BrowserSourceIdSchema.safeParse(id);
-  if (source.success) return { kind: "chrome-tabs", id: source.data } as const;
   const device = DeviceIdSchema.safeParse(id);
   if (device.success) return { kind: "device", id: device.data } as const;
   const task = ThreadIdSchema.safeParse(id);
@@ -185,9 +180,9 @@ function address(id: string) {
 
 function tabItem(
   tab: Pick<Tab, "tabId" | "kind" | "title" | "state"> &
-    Partial<Pick<Tab, "computer" | "sharedByPerson" | "bundleId">>,
+    Partial<Pick<Tab, "computer" | "bundleId">>,
 ): DiscoverItem {
-  const computer = tab.sharedByPerson?.computerName ?? tab.computer?.name;
+  const computer = tab.computer?.name;
   const use =
     tab.kind === "page"
       ? itemUse("browser_use", "tabId", tab.tabId)
@@ -242,8 +237,6 @@ export function discoverHandler(
   lookups: Lookups,
   sources: {
     readonly tabs: Pick<TabService, "project">;
-    readonly browserSources: Pick<BrowserSourceService, "grantableChromeTabs">;
-    readonly store: Pick<OpensteerStore, "admitExecution">;
   },
 ) {
   return async (call: DiscoverCall): Promise<z.output<typeof discover.output>> => {
@@ -370,32 +363,6 @@ export function discoverHandler(
       );
     const cachedTabs = async () =>
       (await sources.tabs.project({ kind: "connection", caller: await currentCaller() })).tabs;
-    const chromeSources = async () => {
-      const { userId, connectionId } = await currentCaller();
-      const execution = await sources.store.admitExecution({
-        ownerUserId: userId,
-        subject: { kind: "connection", agentConnectionId: connectionId },
-      });
-      const [paired, live] = await Promise.all([
-        sources.browserSources.grantableChromeTabs(userId),
-        cachedTabs(),
-      ]);
-      const reachable = new Set(
-        live.flatMap((tab) =>
-          tab.sharedByPerson && tab.state === "open" ? [tab.sharedByPerson.sourceId] : [],
-        ),
-      );
-      return paired
-        .filter(({ sourceId }) => authorizeTarget(execution, { kind: "chrome-tabs", sourceId }))
-        .map(({ sourceId, computerName }): DiscoverItem => ({
-          id: sourceId,
-          kind: "chrome-tabs",
-          name: `Chrome tabs on ${computerName}`,
-          computer: computerName,
-          reachable: reachable.has(sourceId),
-          use: itemUse("discover", "id", sourceId),
-        }));
-    };
     const computers = (input: z.input<typeof computer_apps.input> = {}) =>
       lookup(
         lookups.computer_apps,
@@ -527,12 +494,7 @@ export function discoverHandler(
           ? { inventory: 0, plugins: "", tasks: "" }
           : rootCursor.parse(position);
       const [browser, devices, plugins, tasks] = await Promise.all([
-        index.inventory !== undefined && families.has("browser")
-          ? Promise.all([profiles(), chromeSources()]).then(([list, chrome]) => [
-              ...list,
-              ...chrome,
-            ])
-          : [],
+        index.inventory !== undefined && families.has("browser") ? profiles() : [],
         index.inventory !== undefined && families.has("computer") ? computers() : undefined,
         index.plugins !== undefined && families.has("plugins")
           ? pluginPage(index.plugins || undefined)
@@ -579,20 +541,14 @@ export function discoverHandler(
       };
     }
 
-    if (
-      target.kind === "browser-profile" ||
-      target.kind === "chrome-tabs" ||
-      target.kind === "tab"
-    ) {
+    if (target.kind === "browser-profile" || target.kind === "tab") {
       if (target.kind !== "tab" && !families.has("browser")) return unavailable();
       if (target.kind === "tab" && !families.has("browser") && !families.has("computer"))
         return unavailable();
       const item =
         target.kind === "browser-profile"
           ? (await profiles()).find((entry) => entry.id === target.id)
-          : target.kind === "chrome-tabs"
-            ? (await chromeSources()).find((entry) => entry.id === target.id)
-            : (await cachedTabs()).filter((tab) => tab.tabId === target.id).map(tabItem)[0];
+          : (await cachedTabs()).filter((tab) => tab.tabId === target.id).map(tabItem)[0];
       if (!item) return unavailable();
       const page = await lookup(
         lookups.tab_list,
@@ -605,7 +561,6 @@ export function discoverHandler(
         undefined,
         (tab) => {
           if (target.kind === "tab") return tab.tabId === target.id;
-          if (target.kind === "chrome-tabs") return tab.sharedByPerson?.sourceId === target.id;
           return tab.profile?.profileId === target.id;
         },
       );

@@ -18,7 +18,6 @@ import {
   connectedAgentIdentity,
   connectionDestination,
   consentVerificationChanged,
-  draftForCatalog,
   createDedicatedProfile,
   grantFromDraft,
   unwrapRpcResult,
@@ -275,7 +274,7 @@ function AgentAuthorization(props: {
     }
   };
 
-  /** Shows the consent as the Home now presents it, keeping the choices it still offers. */
+  /** Shows the consent as the Home now presents it, keeping the person’s choices. */
   async function reviewAgain(id: string) {
     try {
       const fresh = unwrapRpcResult(
@@ -283,7 +282,6 @@ function AgentAuthorization(props: {
       );
       if (!mounted.current) return;
       setLoad({ kind: "ready", consent: fresh });
-      setDraft((current) => current && draftForCatalog(current, fresh));
       setChanged(true);
     } catch (failure) {
       if (!mounted.current) return;
@@ -358,7 +356,6 @@ function AgentAuthorization(props: {
     home,
     browser,
     machines,
-    chromeTabs: consent,
     apps,
     plugins,
     disabled,

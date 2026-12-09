@@ -1406,6 +1406,7 @@ export class ProductToolHandlers {
     const execution = await admitExecution(this.#store.database, {
       ownerUserId: caller.userId,
       subject: commandSubject(caller.key),
+      allowWhileHomeHeld: true,
     }).catch((error: unknown) => {
       if (caller.kind === "connection" && caller.chat && connectionIsWaiting(error))
         throw chatWaitingError();
@@ -1581,7 +1582,7 @@ export class ProductToolHandlers {
       !isAbsoluteThreadFolder(normalizedFolder) &&
       environment.kind !== "main"
     ) {
-      throw badRequest("Relative task folders are only supported on the Home computer");
+      throw badRequest("A folder given by a relative path works only on the main computer");
     }
     const create = {
       type: "thread.create" as const,
@@ -1721,7 +1722,7 @@ export class ProductToolHandlers {
           !isAbsoluteThreadFolder(normalizedFolder) &&
           environment.kind !== "main"
         ) {
-          throw badRequest("Relative task folders are only supported on the Home computer");
+          throw badRequest("A folder given by a relative path works only on the main computer");
         }
         const delegateInput = {
           ...(placement.harnessRevision === undefined

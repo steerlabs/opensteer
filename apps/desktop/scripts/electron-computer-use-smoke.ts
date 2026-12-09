@@ -157,6 +157,7 @@ async function run(): Promise<void> {
     localVisibility: { getSnapshot: () => true, subscribe: () => () => undefined },
     access: {
       addDirect: unused,
+      addThisMac: unused,
       cancel: unused,
       checkDeployments: unused,
       connectPrivate: unused,
@@ -164,7 +165,6 @@ async function run(): Promise<void> {
       linkPersonal: unused,
       reauthorize: unused,
       refreshDirectory: unused,
-      removeFromAccount: unused,
       retry: unused,
       select: unused,
       signIn: unused,
@@ -232,6 +232,7 @@ async function run(): Promise<void> {
       accountSignOutPreview: async () => [],
       setUpDevice: unused,
       bindDeviceSession: unused,
+      presenceSigner: unused,
       leaveDeployment: unused,
       retryDeviceConnection: unused,
       recheckEngines: unused,

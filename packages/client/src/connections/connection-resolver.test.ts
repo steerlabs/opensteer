@@ -66,7 +66,7 @@ describe("describeConnectionAccess", () => {
       origin: loopbackOrigin,
     });
     expect(() => resolveConnection(connection, null, { authorization: null })).toThrow(
-      "no live remote access route",
+      "can’t be reached from here right now",
     );
   });
 

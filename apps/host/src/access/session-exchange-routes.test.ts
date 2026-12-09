@@ -25,18 +25,12 @@ import {
 } from "./session-exchange-routes.js";
 
 const accountGrant = `${"a".repeat(30)}.${"b".repeat(32)}.${"c".repeat(32)}`;
-const pairingCode = `osp_${"p".repeat(43)}`;
 const signedRoute = personalAccessRoute();
 
 const connectCredential = {
   expectedRoute: signedRoute,
   grant: accountGrant,
   kind: "account-connect-grant",
-} as const;
-const pairingCredential = {
-  code: pairingCode,
-  expectedRoute: signedRoute.document,
-  kind: "personal-pairing-code",
 } as const;
 
 describe("registerSessionExchangeRoute", () => {
@@ -51,50 +45,45 @@ describe("registerSessionExchangeRoute", () => {
       } as never,
       personalRemoteAccess: { service: dependencies.personalRemoteAccess },
     });
-    const handled = [...availableSessionExchangeArms(dependencies).keys()].map((kind) =>
-      kind === "account-connect-grant" ? "connect-grant" : "pairing-code",
+    const handled = [...availableSessionExchangeArms(dependencies).keys()].map(
+      () => "connect-grant",
     );
 
     expect(advertised).toEqual(handled);
     await fixture.app.close();
   });
 
-  it("lands every cookie arm in the same session shape and the same partition cookie", async () => {
+  it("lands the cookie arm in the session shape and partition cookie", async () => {
     const fixture = await routeFixture({ personal: true });
 
-    for (const credential of [connectCredential, pairingCredential]) {
-      const response = await fixture.exchange(credential);
-      expect(response.statusCode, response.body).toBe(200);
-      expect(response.headers["cache-control"]).toBe("no-store");
-      expect(String(response.headers["set-cookie"])).toContain("__Host-opensteer.session=");
-      const body = SessionExchangeResponseSchema.parse(response.json());
-      expect(body.schemaVersion).toBe(2);
-      expect(body.credentialDelivery).toBe("cookie");
-      // The body carries the session and nothing that could be replayed.
-      expect(Object.keys(response.json() as object).sort()).toEqual([
-        "credentialDelivery",
-        "schemaVersion",
-        "session",
-      ]);
-    }
+    const response = await fixture.exchange(connectCredential);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(String(response.headers["set-cookie"])).toContain("__Host-opensteer.session=");
+    const body = SessionExchangeResponseSchema.parse(response.json());
+    expect(body.schemaVersion).toBe(2);
+    expect(body.credentialDelivery).toBe("cookie");
+    // The body carries the session and nothing that could be replayed.
+    expect(Object.keys(response.json() as object).sort()).toEqual([
+      "credentialDelivery",
+      "schemaVersion",
+      "session",
+    ]);
 
     expect(fixture.personal.exchangeAccountSessionGrant).toHaveBeenCalledOnce();
-    expect(fixture.personal.exchangePairingCode).toHaveBeenCalledOnce();
     await fixture.app.close();
   });
 
   it("returns the credential in the body, and no cookie, for header delivery", async () => {
     const fixture = await routeFixture({ delivery: "header", personal: true });
 
-    for (const credential of [connectCredential, pairingCredential]) {
-      const response = await fixture.exchange(credential, { delivery: "header" });
-      expect(response.statusCode, response.body).toBe(200);
-      expect(response.headers["cache-control"]).toBe("no-store");
-      expect(response.headers["set-cookie"]).toBeUndefined();
-      const body = SessionExchangeResponseSchema.parse(response.json());
-      if (body.credentialDelivery !== "header") throw new Error("Expected header delivery");
-      expect(body.credential.token).toBe(headerCredential);
-    }
+    const response = await fixture.exchange(connectCredential, { delivery: "header" });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.headers["set-cookie"]).toBeUndefined();
+    const body = SessionExchangeResponseSchema.parse(response.json());
+    if (body.credentialDelivery !== "header") throw new Error("Expected header delivery");
+    expect(body.credential.token).toBe(headerCredential);
     await fixture.app.close();
   });
 
@@ -118,13 +107,6 @@ describe("registerSessionExchangeRoute", () => {
       expect.objectContaining({ surface: "native" }),
     );
     await native.app.close();
-
-    await fixture.exchange(pairingCredential);
-    expect(fixture.personal.exchangePairingCode).toHaveBeenCalledWith(pairingCredential, {
-      delivery: "cookie",
-      routeOrigin: "https://home.connect.test",
-      userAgent: clientUserAgent,
-    });
     await fixture.app.close();
   });
 
@@ -199,28 +181,30 @@ describe("registerSessionExchangeRoute", () => {
       expect(response.statusCode, response.body).toBe(400);
     }
     expect(fixture.personal.exchangeAccountSessionGrant).not.toHaveBeenCalled();
-    expect(fixture.personal.exchangePairingCode).not.toHaveBeenCalled();
     await fixture.app.close();
   });
 
-  it("returns not found when a form reaches a Deployment with only the pairing arm", async () => {
+  it("does not register the route when a Deployment has no Account link", async () => {
     const fixture = await routeFixture({ personal: true, personalAccountLinked: false });
 
     const response = await fixture.form(new URLSearchParams({ grant: accountGrant }).toString());
 
     expect(response.statusCode).toBe(404);
-    expect(response.json()).toMatchObject({ error: { code: "not_found" } });
     expect(fixture.personal.exchangeAccountSessionGrant).not.toHaveBeenCalled();
     await fixture.app.close();
   });
 
-  it("rejects a credential that is not exactly one arm", async () => {
+  it("rejects a credential that is not a valid arm, including retired pairing codes", async () => {
     const fixture = await routeFixture({ personal: true });
 
     for (const credential of [
       { grant: accountGrant },
       { grant: accountGrant, kind: "invented-arm" },
-      { ...pairingCredential, grant: accountGrant },
+      {
+        code: `osp_${"p".repeat(43)}`,
+        expectedRoute: signedRoute.document,
+        kind: "personal-pairing-code",
+      },
     ]) {
       const response = await fixture.exchange(credential);
       expect(response.statusCode, JSON.stringify(credential)).toBe(400);
@@ -276,7 +260,6 @@ async function routeFixture(options: {
   const personal = {
     accountSessionExchangeEnabled: vi.fn(() => options.personalAccountLinked ?? true),
     exchangeAccountSessionGrant: vi.fn(async () => issue()),
-    exchangePairingCode: vi.fn(async () => issue()),
   };
   const app = Fastify();
   app.addContentTypeParser(

@@ -14,12 +14,15 @@ import {
   deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
+  mainComputerWords,
   hostsDeployment,
 } from "@opensteer/client/computers";
 import {
   canRespondToRequests,
   fullAccessOnThisMac,
   mutationIdempotencyKey,
+  removeOtherDevice,
+  type HostClient,
 } from "@opensteer/client/host";
 import {
   ownsComputerApps,
@@ -55,21 +58,10 @@ import { MacOsPermissionReviewDialog } from "../macos-permission-review-dialog.j
 import { MachineAccessSection } from "../machine-access/machine-access-section.js";
 import { PageHeader, PageTopbar } from "../page-header.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
-import { RemoteAccessCard } from "../settings/sections/remote-access-card.js";
 import { SettingsError } from "../settings/primitives.js";
-import {
-  cancelDeviceSetup,
-  deviceStatusLine,
-  deviceSwitches,
-  pendingEnrollmentId,
-  type DeviceCapability,
-} from "./device-access.js";
-import {
-  DeviceAccessNotice,
-  DeviceAccessSwitchRow,
-  DeviceAccessSwitches,
-  useAccessSwitch,
-} from "./device-access-switches.js";
+import { cancelDeviceSetup, deviceStatusLine, pendingEnrollmentId } from "./device-access.js";
+import { DeviceCapabilitiesSection, useAccessSwitch } from "./device-access-switches.js";
+import { OnThisMacSection } from "./on-this-mac-section.js";
 import { deviceNotificationsOn, setDeviceNotifications } from "./device-preferences.js";
 import { IphoneWifiRow } from "./iphone-wifi-row.js";
 import { computerAppIdFromHash, devicesRoute } from "./device-routes.js";
@@ -243,6 +235,75 @@ export function deviceRemovalCopy(input: {
   };
 }
 
+/** Shared remove confirmation dialog for removing another device from this Opensteer. */
+export function DeviceRemoveDialog({
+  hostClient,
+  machine,
+  profiles,
+  onClose,
+  onRemoved,
+  onError,
+}: {
+  readonly hostClient: HostClient;
+  readonly machine: Pick<
+    MachineSummary,
+    "id" | "name" | "status" | "selfRunnerId" | "capabilities"
+  >;
+  readonly profiles: Parameters<typeof deviceRemovalProfiles>[1];
+  readonly onClose: () => void;
+  readonly onRemoved?: () => void;
+  readonly onError?: (message: string) => void;
+}) {
+  const titleId = useId();
+  const [removing, setRemoving] = useState(false);
+  const copy = deviceRemovalCopy({ machine, thisDevice: false, profiles });
+
+  const confirm = async () => {
+    setRemoving(true);
+    try {
+      await act(
+        hostClient,
+        { label: "remove this device", done: "removed", happened: "this device was removed" },
+        () => removeOtherDevice(hostClient, machine.id),
+      );
+      await hostClient.refresh();
+      onClose();
+      onRemoved?.();
+    } catch (reason) {
+      const message = failureWords(reason);
+      if (message) onError?.(message);
+      onClose();
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      footer={
+        <>
+          <button className="btn btn--ghost" disabled={removing} onClick={onClose} type="button">
+            Cancel
+          </button>
+          <button
+            className="btn btn--danger"
+            disabled={removing}
+            onClick={() => void confirm()}
+            type="button"
+          >
+            {removing ? "Removing…" : copy.confirm}
+          </button>
+        </>
+      }
+      labelledBy={titleId}
+      onClose={onClose}
+      title={<span id={titleId}>{copy.title}</span>}
+    >
+      <p>{copy.body}</p>
+    </Dialog>
+  );
+}
+
 function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const homeKind = useHomeKind();
   const { desktopBridge, desktopDeployment, hostClient, openMobileNavigation, snapshot } =
@@ -312,7 +373,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     inDesktopApp: desktopBridge !== null,
     lentByThisDesktop: here && !home,
   });
-  const switches = deviceSwitches(machine, snapshot.devicesAvailable === true);
   const otherMacNamesFor = (runnerId: string) =>
     attachedMacs
       .filter((driver) => driver.runnerId !== runnerId)
@@ -356,7 +416,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         : machine.status === "offline"
           ? "offline"
           : "waiting");
-  const appsSwitch = switches.find((item) => item.capability === "apps");
   const maxDriverGeneration = phoneScreenMaxGeneration(machine);
   const driverGeneration =
     maxDriverGeneration > 0 ? maxDriverGeneration : machine.phoneDisplay?.driver?.generation;
@@ -504,20 +563,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         );
         return;
       }
-      const result = await act(
+      await act(
         hostClient,
         { label: "remove this device", done: "removed", happened: "this device was removed" },
-        () =>
-          hostClient.dispatch({
-            idempotencyKey: mutationIdempotencyKey(`device-remove:${machine.id}`),
-            machineId: machine.id,
-            type: "machine.revoke",
-          }),
+        () => removeOtherDevice(hostClient, machine.id),
       );
-      if (result.type !== "machine.revoke") {
-        setError("Removing it didn’t finish.");
-        return;
-      }
       await hostClient.refresh();
       void navigate(devicesRoute);
     } catch (reason) {
@@ -531,17 +581,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const appsEditor = apps.data ? (
     phone ? (
       <PhoneSection
-        appsSwitch={
-          screenMac && appsSwitch ? (
-            <DeviceAccessSwitchRow
-              item={appsSwitch}
-              machine={machine}
-              onSet={(capability, on) => void access.set(capability, on)}
-              pending={access.pending}
-              thisDevice={false}
-            />
-          ) : null
-        }
+        appsSwitch={null}
         connections={apps.data.connections}
         definitions={apps.data.definitions}
         hostClient={hostClient}
@@ -615,7 +655,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     )
   ) : null;
 
-  const editors: Partial<Record<DeviceCapability, React.ReactNode>> = {
+  const editors: Readonly<Record<string, React.ReactNode>> = {
     browser: (
       <Link className="device-uses__link" to="/settings/sign-ins/browsers">
         <Icon name="browser" />
@@ -623,7 +663,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         <Icon name="chevron-right" />
       </Link>
     ),
-    apps: appsEditor,
+    ...(screenMac ? {} : { apps: appsEditor }),
     files:
       machine.access && !home ? (
         <MachineAccessSection
@@ -642,7 +682,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const elsewhere = (
     <p className="device-uses__hint">Allow it in System Settings on {machine.name}.</p>
   );
-  const remedy: Partial<Record<DeviceCapability, React.ReactNode>> = {
+  const remedy: Readonly<Record<string, React.ReactNode>> = {
     apps:
       onThisMac && desktopBridge ? (
         <button
@@ -743,13 +783,43 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           </div>
         </header>
 
+        <DeviceCapabilitiesSection
+          editors={editors}
+          machine={machine}
+          notice={access.notice}
+          onRevoke={(row) => void access.revoke(row)}
+          onSetUse={(on) => void access.set("use", on)}
+          pending={access.pending}
+          remedy={remedy}
+          setUp={
+            // An iPhone's first screen is set up from Opensteer on the Mac it is plugged into.
+            desktopBridge !== null && hostClient.iphoneSetup && deploymentId.success
+              ? {
+                  "iphone-screen": (
+                    <button
+                      className="btn btn--small"
+                      onClick={() =>
+                        setSettingUpAgain({
+                          target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
+                          addingMac: false,
+                        })
+                      }
+                      type="button"
+                    >
+                      Set up
+                    </button>
+                  ),
+                }
+              : {}
+          }
+        />
         {screenMac ? (
           <>
             {appsEditor}
             {showPairedMacs ? (
               <section aria-labelledby="device-paired-macs-title" className="settings-group">
                 <h2 className="settings-group__title" id="device-paired-macs-title">
-                  Paired Macs
+                  Macs it connects through
                 </h2>
                 <div className="card">
                   {attachedMacs.map((driver) => (
@@ -821,26 +891,17 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 </div>
                 {attachedMacs.length > 1 ? (
                   <p className="settings-footnote">
-                    Automatically connects through whichever paired Mac is plugged in or on the same
-                    Wi‑Fi.
+                    Automatically connects through whichever of these Macs is plugged in or on the
+                    same Wi‑Fi.
                   </p>
                 ) : null}
               </section>
             ) : null}
-            {access.notice ? <DeviceAccessNotice notice={access.notice} /> : null}
           </>
-        ) : (
-          <DeviceAccessSwitches
-            editors={editors}
-            machine={machine}
-            notice={access.notice}
-            onSet={(capability, on) => void access.set(capability, on)}
-            pending={access.pending}
-            remedy={remedy}
-            switches={switches}
-            thisDevice={here}
-          />
-        )}
+        ) : null}
+        {!phone ? (
+          <OnThisMacSection here={here && desktopBridge !== null} machine={machine} />
+        ) : null}
         {apps.error ? <SettingsError message={apps.error} /> : null}
 
         {machine.device?.platform === "macos" &&
@@ -857,12 +918,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         {home ? (
           <>
             <HomeFacts machine={machine} />
-            {/* A networked Home is reached at its own address; only a loopback one has Remote access. */}
-            {snapshot.identityConfig?.exposure === "loopback" ? (
-              <div id="use-from-anywhere">
-                <RemoteAccessCard />
-              </div>
-            ) : null}
             <HomeCloudComputerRow />
             {snapshot.personalSettings ? (
               <section aria-labelledby="device-home-folder" className="settings-group">
@@ -880,6 +935,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 </Link>
               </section>
             ) : null}
+            <p className="settings-footnote">{mainComputerWords("here.agents")}</p>
             <p className="settings-footnote">{homeKeptWords(homeKind.kind)}</p>
           </>
         ) : machine.revocable || leavesHere ? (

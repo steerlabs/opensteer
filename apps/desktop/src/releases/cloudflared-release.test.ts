@@ -38,7 +38,7 @@ describe("packaged cloudflared release", () => {
     }
     expect(refused).toBeInstanceOf(RemoteAccessHelperUnavailableError);
     expect((refused as Error).message).toBe(
-      "Remote access can’t start because part of Opensteer is missing or damaged on this Mac. Reinstall Opensteer, then turn it on again.",
+      "Opensteer can’t connect because part of it is missing or damaged on this Mac. Reinstall Opensteer, then sign in again.",
     );
     expect(String((refused as Error).cause)).toMatch(/cloudflared/u);
   });

@@ -11,12 +11,12 @@ export const desktopFirstScreenWords = Object.freeze({
   signIn: "Sign in",
   /** The title when this Mac's keychain refuses Opensteer. */
   keychainTitle: "Opensteer can’t use this Mac’s keychain",
-  /** A row only the welcome of a build without an account shows. */
-  connectExisting: "Connect to my Opensteer",
-  /** The screen signing in leads to: where this person's Opensteer should live. */
-  whereTitle: "Where should your Opensteer live?",
+  /** The button only the welcome of a build without an account shows. */
+  addByAddress: "Add an Opensteer by address",
+  /** The screen signing in leads to, for an account with no Opensteer: its main computer. */
+  whereTitle: "Which computer should run Opensteer?",
   /** Its choice to set Opensteer up on this Mac. */
-  onThisMac: "On this Mac",
+  onThisMac: "This Mac",
 });
 
 export type DesktopFirstScreenWords = typeof desktopFirstScreenWords;

@@ -615,7 +615,7 @@ export function AiEngineSettings({
   if (!environment) {
     return (
       <div className="card">
-        <p className="card__empty">No work location is attached to this deployment yet.</p>
+        <p className="card__empty">No work location is attached to this Opensteer yet.</p>
       </div>
     );
   }

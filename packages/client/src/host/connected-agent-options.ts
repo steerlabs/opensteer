@@ -5,7 +5,6 @@ import {
   type AgentGrantResource,
 } from "@opensteer/core";
 import type {
-  AgentConnectionConsent,
   ApprovedComputerApp,
   MachineSummary,
   PluginsInstalledView,
@@ -27,67 +26,6 @@ export interface ProfileOption {
   /** Its Device and whether it is reachable now; null for a profile not opened anywhere yet. */
   readonly device: { readonly name: string; readonly online: boolean } | null;
   readonly detail: string;
-}
-
-export type ChromeTabGrantCatalog = Pick<
-  AgentConnectionConsent,
-  "chromeTabs" | "chromeTabsNeedPairing" | "chromeTabsRepairNames"
->;
-
-export function chromeTabGrantOptions(catalog?: ChromeTabGrantCatalog) {
-  const options = (catalog?.chromeTabs ?? []).flatMap(({ sourceId, computerName, paired }) =>
-    paired
-      ? [
-          {
-            resource: { kind: "chrome-tabs" as const, sourceId },
-            name: agentWords("consent.chromeTabs.label", { device: computerName }),
-          },
-        ]
-      : [],
-  );
-  const names = [
-    ...new Set([
-      ...(catalog?.chromeTabsRepairNames ?? []),
-      ...(catalog?.chromeTabs ?? []).flatMap(({ computerName, paired }) =>
-        paired ? [] : [computerName],
-      ),
-    ]),
-  ];
-  const repair =
-    names.length > 1
-      ? agentWords("consent.chromeTabs.repairOnMultiple", {
-          devices: `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`,
-        })
-      : names[0]
-        ? agentWords("consent.chromeTabs.repairOn", { device: names[0] })
-        : catalog?.chromeTabsNeedPairing
-          ? agentWords("consent.chromeTabs.repair")
-          : null;
-  return { options, repair };
-}
-
-/**
- * The person's choices carried onto a consent read again: all of them, except sharing tabs
- * from a Chrome the new read no longer offers.
- */
-export function draftForCatalog(
-  draft: AgentGrantDraft,
-  catalog?: ChromeTabGrantCatalog,
-): AgentGrantDraft {
-  const offered = new Set(chromeTabGrantOptions(catalog).options.map((o) => o.resource.sourceId));
-  const resources = draft.resources.filter(
-    (resource) => resource.kind !== "chrome-tabs" || offered.has(resource.sourceId),
-  );
-  return resources.length === draft.resources.length ? draft : { ...draft, resources };
-}
-
-export async function readChromeTabGrantCatalog(
-  client: Pick<HostClient, "rpc">,
-  signal?: AbortSignal,
-): Promise<ChromeTabGrantCatalog> {
-  return unwrapRpcResult(
-    await client.rpc["browser.sources.get"]({}, signal ? { signal } : undefined),
-  );
 }
 
 /** A Device a new dedicated profile can be kept on. */
@@ -333,7 +271,7 @@ export function agentHomeName(snapshot: Pick<HostSnapshot, "machines" | "identit
   return (
     snapshot.machines.find((machine) => hostsDeployment(machine))?.name ??
     snapshot.identityConfig?.deployment.name ??
-    "your Home"
+    "your Opensteer"
   );
 }
 

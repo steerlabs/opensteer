@@ -57,13 +57,6 @@ describe("Settings on a phone", () => {
     expect(document.body.textContent).not.toContain("About");
   });
 
-  it("opens the list of Homes from the current deployment's row", async () => {
-    const onDeploymentAction = vi.fn();
-    await render({ onDeploymentAction });
-    await act(async () => rowTitled("Mac mini")?.click());
-    expect(onDeploymentAction).toHaveBeenCalledOnce();
-  });
-
   it("lists each sign-in page, says where Passwords are kept, and opens each", async () => {
     const signIns = { onBrowserProfiles: vi.fn(), onChrome: vi.fn() };
     const onPasswordsAction = vi.fn();
@@ -75,7 +68,7 @@ describe("Settings on a phone", () => {
     ).toEqual([
       "ChromeYour Chrome and the sites agents can sign in to",
       "Browser profilesSeparate browsers with their own sign-ins",
-      "PasswordsKept on Mac mini",
+      "PasswordsKept on each Mac",
     ]);
     await act(async () => rowTitled("Passwords")?.click());
     expect(onPasswordsAction).toHaveBeenCalledOnce();
@@ -138,7 +131,6 @@ function rowTitled(title: string): HTMLButtonElement | null {
 async function render(overrides: Partial<SettingsFormProps>): Promise<void> {
   const props: SettingsFormProps = {
     deployment: {
-      action: { disabled: false, kind: "switch-deployment", label: "Switch" },
       mark: null,
       status: "Connected",
       title: "Mac mini",
@@ -151,13 +143,12 @@ async function render(overrides: Partial<SettingsFormProps>): Promise<void> {
       footer: "",
       preferences: null,
     },
-    onDeploymentAction: vi.fn(),
     onNotificationAction: vi.fn(),
     onPasswordsAction: vi.fn(),
     onPreferenceChange: vi.fn(),
     passwords: {
-      body: "Passwords are kept in the Opensteer app on Mac mini. Set them up and manage them there.",
-      detail: "Kept on Mac mini",
+      body: "Each Mac keeps its own saved logins and cards in its Opensteer app.",
+      detail: "Kept on each Mac",
       facts: [],
       title: "Passwords",
     },

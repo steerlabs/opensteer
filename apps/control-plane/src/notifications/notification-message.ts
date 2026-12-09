@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { NotificationPreviewEnvelope } from "@opensteer/core";
 import type { AccountNotificationKind } from "@opensteer/control-plane-protocol";
 import {
+  buildMobileDevicesDeepLink,
   buildMobileThreadDeepLink,
   buildMobileNeedsYouDeepLink,
   DeploymentIdSchema,
@@ -17,7 +18,7 @@ interface NotificationPhrase {
    * than their Thread drop whatever the Host sent beside it, so a stray
    * identifier can neither move the anchor nor make the link unbuildable.
    */
-  readonly anchor: "message" | "request" | "thread";
+  readonly anchor: "devices" | "message" | "request" | "thread";
   readonly title: string;
 }
 
@@ -37,6 +38,7 @@ const notificationPhrases: Readonly<Record<AccountNotificationKind, Notification
     title: "Opensteer",
   },
   "run-failed": { anchor: "thread", body: "Opensteer couldn't finish", title: "Opensteer" },
+  "device-connected": { anchor: "devices", body: "A new device connected", title: "Opensteer" },
   "report-published": {
     anchor: "message",
     body: "An agent shared an update",
@@ -78,8 +80,10 @@ export function notificationMessage(input: {
 }): NotificationMessage {
   const phrase = notificationPhrases[input.kind];
   const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
-  const needsYou = input.kind === "request-opened" && input.threadId === null;
-  const threadId = needsYou ? null : ThreadIdSchema.parse(input.threadId);
+  const threadless =
+    (input.kind === "request-opened" && input.threadId === null) ||
+    input.kind === "device-connected";
+  const threadId = threadless ? null : ThreadIdSchema.parse(input.threadId);
   const requestId =
     phrase.anchor !== "request" || input.requestId === null
       ? null
@@ -92,9 +96,11 @@ export function notificationMessage(input: {
     body: phrase.body,
     data: {
       deepLink:
-        threadId === null
-          ? buildMobileNeedsYouDeepLink(deploymentId)
-          : buildMobileThreadDeepLink({ deploymentId, messageId, requestId, threadId }),
+        input.kind === "device-connected"
+          ? buildMobileDevicesDeepLink(deploymentId)
+          : threadId === null
+            ? buildMobileNeedsYouDeepLink(deploymentId)
+            : buildMobileThreadDeepLink({ deploymentId, messageId, requestId, threadId }),
       deploymentId,
       ...(input.preview
         ? {
@@ -134,7 +140,9 @@ export function notificationCollapseId(input: {
           input.kind,
           input.kind === "request-opened"
             ? (input.requestId ?? input.notificationId)
-            : input.threadId,
+            : input.kind === "device-connected"
+              ? input.notificationId
+              : input.threadId,
         ]),
         "utf8",
       )

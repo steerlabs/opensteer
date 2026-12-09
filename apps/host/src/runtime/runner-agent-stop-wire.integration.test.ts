@@ -75,7 +75,7 @@ it("says a Device is stopped while its person has agents stopped, through a reco
     const enrollment = async () => {
       const response = await home.api["commands.dispatch"]({
         allowedModules: ["shell"],
-        access: { apps: false, browser: false, files: true },
+        access: { use: true, apps: false, browser: false, files: true },
         idempotencyKey: randomUUID(),
         name: "Studio MacBook",
         type: "runner.enrollment.createLocal",
@@ -146,7 +146,9 @@ it("says a Device is stopped while its person has agents stopped, through a reco
     expect(await readMac(identity.runnerId)).toMatchObject({
       status: "online",
       agentsStoppedSince: stoppedAt.toISOString(),
-      capabilities: { files: { reason: { kind: "driver-stopped" } } },
+      capabilities: expect.arrayContaining([
+        expect.objectContaining({ id: "files", reason: { kind: "driver-stopped" } }),
+      ]),
     });
 
     // A Device Runner told the Home before it was stopped: offline, and still stopped.
@@ -157,7 +159,9 @@ it("says a Device is stopped while its person has agents stopped, through a reco
     expect(await readMac(identity.runnerId)).toMatchObject({
       status: "offline",
       agentsStoppedSince: stoppedAt.toISOString(),
-      capabilities: { files: { reason: { kind: "driver-stopped" } } },
+      capabilities: expect.arrayContaining([
+        expect.objectContaining({ id: "files", reason: { kind: "driver-stopped" } }),
+      ]),
     });
 
     // It reconnects still stopped and says so again on the new connection.
@@ -178,7 +182,9 @@ it("says a Device is stopped while its person has agents stopped, through a reco
     const live = await readMac(identity.runnerId);
     expect(live.status).toBe("online");
     expect(live.agentsStoppedSince).toBeUndefined();
-    expect(live.capabilities?.files.reason).not.toEqual({ kind: "driver-stopped" });
+    expect(live.capabilities?.find(({ id }) => id === "files")?.reason).not.toEqual({
+      kind: "driver-stopped",
+    });
     const lastDrop = waitForDrop(identity.runnerId);
     stop!.abort();
     await running;

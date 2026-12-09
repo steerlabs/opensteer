@@ -5,22 +5,24 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { renameRunner } from "./runner-store.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import {
   DeviceFactsSchema,
   DeviceIdSchema,
   OpensteerError,
   emptyDeviceFacts,
-  sameStringSet,
   type DeviceFacts,
   type DeviceId,
+  type EnvironmentId,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
 import {
+  deviceKind,
+  mainComputerPolicyFixed,
   MachineAccessPolicySchema,
-  machineAccessPolicyDefault,
+  newDeviceAccessPolicy,
   type MachineAccessPolicy,
   type RunnerDevice,
   type RunnerModuleName,
@@ -42,6 +44,135 @@ export interface DeviceDriverRecord {
   readonly generation: number;
   readonly detachedAt: Date | null;
 }
+export const deviceConnectedNoticeLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+
+export interface DeviceConnectedNoticeRecord {
+  readonly deviceId: DeviceId;
+  readonly name: string;
+  readonly connectedAt: Date;
+}
+
+export interface RemovedDeviceRecord {
+  readonly id: DeviceId;
+  readonly name: string;
+  readonly runnerId: RunnerId | null;
+  readonly environmentIds: readonly EnvironmentId[];
+  readonly removedAt: Date;
+}
+
+export async function listDeviceConnectedNotices(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  now = new Date(),
+): Promise<readonly DeviceConnectedNoticeRecord[]> {
+  const cutoff = new Date(now.getTime() - deviceConnectedNoticeLifetimeMs);
+  const rows = await database
+    .selectFrom("deviceConnectedNotices")
+    .innerJoin("devices", "devices.id", "deviceConnectedNotices.deviceId")
+    .select([
+      "deviceConnectedNotices.deviceId",
+      "devices.name as deviceName",
+      "deviceConnectedNotices.deviceName as recordedName",
+      "deviceConnectedNotices.connectedAt",
+    ])
+    .where("deviceConnectedNotices.ownerUserId", "=", ownerId)
+    .where("deviceConnectedNotices.dismissedAt", "is", null)
+    .where("deviceConnectedNotices.connectedAt", ">", cutoff)
+    .where("devices.removedAt", "is", null)
+    .orderBy("deviceConnectedNotices.connectedAt", "desc")
+    .orderBy("deviceConnectedNotices.deviceId", "asc")
+    .limit(100)
+    .execute();
+  return rows.map((row) => ({
+    deviceId: row.deviceId,
+    name: row.deviceName || row.recordedName,
+    connectedAt: row.connectedAt,
+  }));
+}
+
+export async function dismissDeviceConnectedNotice(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly deviceId: DeviceId;
+    readonly ownerId: UserId;
+    readonly administration?: AdministrationCommandIdentity;
+  },
+): Promise<void> {
+  await commitPersonalMutation(database, (transaction, mutation) =>
+    administrationCommand(transaction, input.administration, async () => {
+      const updated = await transaction
+        .updateTable("deviceConnectedNotices")
+        .set({ dismissedAt: new Date() })
+        .where("deviceId", "=", input.deviceId)
+        .where("ownerUserId", "=", input.ownerId)
+        .where("dismissedAt", "is", null)
+        .executeTakeFirst();
+      if (updated.numUpdatedRows > 0n) mutation.bumpResource("machine");
+    }),
+  );
+}
+
+export async function listRemovedDevices(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly ownerId: UserId;
+    readonly includeDeployment: boolean;
+    readonly limit?: number;
+  },
+): Promise<readonly RemovedDeviceRecord[]> {
+  const limit = Math.max(1, Math.min(input.limit ?? 400, 400));
+  const devices = await database
+    .selectFrom("devices")
+    .select(["id", "name", "removedAt"])
+    .where((eb) =>
+      eb.or([
+        eb("ownerUserId", "=", input.ownerId),
+        ...(input.includeDeployment ? [eb("ownerKind", "=", "deployment")] : []),
+      ]),
+    )
+    .where("removedAt", "is not", null)
+    .orderBy("removedAt", "desc")
+    .orderBy("id", "asc")
+    .limit(limit)
+    .execute();
+  if (devices.length === 0) return [];
+  const deviceIds = devices.map((device) => device.id);
+  const drivers = await database
+    .selectFrom("deviceDrivers")
+    .select(["deviceId", "runnerId"])
+    .where("deviceId", "in", deviceIds)
+    .where("role", "=", "self")
+    .execute();
+  const runnerByDevice = new Map<DeviceId, RunnerId>();
+  for (const driver of drivers) runnerByDevice.set(driver.deviceId, driver.runnerId);
+  const runnerIds = [...new Set(drivers.map((driver) => driver.runnerId))];
+  const environments = runnerIds.length
+    ? await database
+        .selectFrom("executionEnvironments")
+        .select(["id", "runnerId"])
+        .where("runnerId", "in", runnerIds)
+        .orderBy("id", "asc")
+        .execute()
+    : [];
+  const envsByRunner = new Map<RunnerId, EnvironmentId[]>();
+  for (const env of environments) {
+    if (!env.runnerId) continue;
+    const list = envsByRunner.get(env.runnerId) ?? [];
+    list.push(env.id);
+    envsByRunner.set(env.runnerId, list);
+  }
+  return devices.map((device) => {
+    const runnerId = runnerByDevice.get(device.id) ?? null;
+    return {
+      id: device.id,
+      name: device.name,
+      runnerId,
+      environmentIds: runnerId ? (envsByRunner.get(runnerId) ?? []) : [],
+      removedAt: device.removedAt!,
+    };
+  });
+}
+
 export async function getDevice(
   database: Kysely<DatabaseSchema>,
   deviceId: DeviceId,
@@ -216,26 +347,17 @@ export function classifySelfDevice(input: {
   readonly device: RunnerDevice | null;
 }) {
   const device = input.device;
-  const kind =
-    input.kind === "main" && input.ownerKind === "deployment"
-      ? "home"
-      : sameStringSet(input.allowedModules, ["browser", "integrations"]) && device?.form === "phone"
-        ? device.app === "opensteer"
-          ? "phone"
-          : device.platform === "android"
-            ? "agent-phone"
-            : "unknown"
-        : device?.app === "opensteer"
-          ? "computer"
-          : device?.form === "server"
-            ? "server"
-            : "unknown";
+  const kind = deviceKind({
+    main: input.kind === "main" && input.ownerKind === "deployment",
+    allowedModules: input.allowedModules,
+    device,
+  });
   return { kind, platform: device?.platform ?? null, form: device?.form ?? null } as const;
 }
 export async function upsertSelfDeviceInTransaction(
   transaction: Kysely<DatabaseSchema>,
   runnerId: RunnerId,
-  initialPolicy: MachineAccessPolicy = machineAccessPolicyDefault,
+  initialPolicy: MachineAccessPolicy = newDeviceAccessPolicy,
   helloFacts?: DeviceFacts,
 ): Promise<void> {
   const deployment = await transaction
@@ -256,6 +378,11 @@ export async function upsertSelfDeviceInTransaction(
     .where("role", "=", "self")
     .executeTakeFirst();
   const id = existing?.deviceId ?? DeviceIdSchema.parse(runnerId);
+  const existingDevice = await transaction
+    .selectFrom("devices")
+    .select("id")
+    .where("id", "=", id)
+    .executeTakeFirst();
   const classification = classifySelfDevice(runner);
   const shellFullDiskAccess = runner.moduleDescriptors.shell?.fullDiskAccess;
   const derivedPermissions = {
@@ -290,7 +417,12 @@ export async function upsertSelfDeviceInTransaction(
       ownerKind: runner.ownerKind,
       ownerUserId: runner.ownerUserId,
       ...values,
-      accessPolicy: jsonValue(initialPolicy),
+      // A main computer's policy holds `mainComputerPolicyFixed`; Screen & apps starts allowed.
+      accessPolicy: jsonValue(
+        classification.kind === "home"
+          ? { ...initialPolicy, apps: true, ...mainComputerPolicyFixed }
+          : initialPolicy,
+      ),
       accessPolicyRevision: 1,
       ...(mergedHelloFacts
         ? {
@@ -307,6 +439,14 @@ export async function upsertSelfDeviceInTransaction(
         .column("id")
         .doUpdateSet({
           ...values,
+          // Each handshake of a main computer holds its policy to what a main computer's must.
+          ...(classification.kind === "home"
+            ? {
+                accessPolicy: sql<MachineAccessPolicy>`devices.access_policy || ${JSON.stringify(mainComputerPolicyFixed)}::jsonb`,
+                accessPolicyRevision: sql<number>`case when devices.access_policy @> ${JSON.stringify(mainComputerPolicyFixed)}::jsonb
+                  then devices.access_policy_revision else devices.access_policy_revision + 1 end`,
+              }
+            : {}),
           ...(mergedHelloFacts
             ? {
                 asleepSince: null,
@@ -336,6 +476,34 @@ export async function upsertSelfDeviceInTransaction(
     })
     .onConflict((c) => c.doNothing())
     .execute();
+  if (
+    !existingDevice &&
+    runner.revokedAt === null &&
+    !runner.ephemeral &&
+    runner.ownerKind === "user" &&
+    runner.ownerUserId !== null &&
+    (classification.kind === "computer" || classification.kind === "phone")
+  ) {
+    const inserted = await transaction
+      .insertInto("deviceConnectedNotices")
+      .values({
+        deviceId: id,
+        ownerUserId: runner.ownerUserId,
+        deviceName: runner.name,
+        connectedAt: runner.enrolledAt ?? runner.createdAt,
+        dismissedAt: null,
+      })
+      .onConflict((c) => c.column("deviceId").doNothing())
+      .returning("deviceId")
+      .executeTakeFirst();
+    if (inserted) {
+      activePersonalMutation(transaction)?.react({
+        type: "deviceConnected",
+        deviceId: id,
+        ownerUserId: runner.ownerUserId,
+      });
+    }
+  }
 }
 
 export async function renameDevice(

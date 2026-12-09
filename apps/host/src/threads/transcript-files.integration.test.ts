@@ -14,7 +14,12 @@ import {
   resolveThreadOutputImages,
   readThreadOutputImage,
 } from "@opensteer/database";
-import { TranscriptFileOpenSchema, TranscriptFileContentSchema } from "@opensteer/protocol";
+import {
+  machineAccessPolicyDefault,
+  TranscriptFileOpenSchema,
+  TranscriptFileContentSchema,
+} from "@opensteer/protocol";
+import { sql } from "kysely";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
 import { AttachmentService } from "../attachments/attachment-service.js";
@@ -387,6 +392,12 @@ it("resolves a relative or ~/ path against Agent home only for a task on the Age
       runnerKind: "local",
       tokenSuffix: `transcript-${runnerId}`,
     });
+    // A new device starts with "Let agents use" off; adding it is where the person turns it on.
+    await f.store.database
+      .updateTable("devices")
+      .set({ accessPolicy: sql`${JSON.stringify(machineAccessPolicyDefault)}::jsonb` })
+      .where("id", "=", await f.store.requireSelfDeviceId(runnerId))
+      .execute();
     const harness = await f.store.createHarnessInstance({
       config: {},
       driverKind: HarnessIdSchema.parse("native"),

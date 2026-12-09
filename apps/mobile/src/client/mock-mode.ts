@@ -64,7 +64,6 @@ function mockConnection(input: {
   readonly origin: string;
 }): DeploymentConnectionInput {
   return DeploymentConnectionInputSchema.parse({
-    accountAccess: null,
     authority: {
       document: {
         canonicalOrigin: input.origin,

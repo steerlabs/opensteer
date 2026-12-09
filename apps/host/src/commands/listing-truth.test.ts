@@ -162,7 +162,13 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
           registry,
           face,
         );
-        const marked = new Set(answer === "now or ask" ? ["now", "ask"] : [answer]);
+        const marked = new Set(
+          answer === "now or ask"
+            ? ["now", "ask"]
+            : answer === "ask in person"
+              ? ["ask"]
+              : [answer],
+        );
         const listed = [...marked].sort().join("|");
         const done = [...outcomes].sort().join("|");
         // Where only the store can tell the face, dispatch takes the strictest: one of the marks.
@@ -183,6 +189,14 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // its lineage and the rule asks, before any handler is reached.
     // Installing an AI engine asks by rule (53 to 54): it runs the vendor's installer on the
     // work location's Runner.
+    // Removing pairing codes (`personal.remoteAccess.pairing.create`) dropped one ask-by-rule
+    // command (55 to 54).
+    // Adding a device asks in person (54 to 52): an agent never proves the person present.
+    // Changing what agents may use on a device asks in person too (one fewer in each list): turning
+    // something on needs the person present, and its handler decides that.
+    // Letting an agent do more (connecting or widening an agent, an app on a device, a plugin, a
+    // chat others can write in) asks in person as well: each already asked, by rule or for want
+    // of a handler, and now leaves these lists (72 and 51 to 69 and 46).
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

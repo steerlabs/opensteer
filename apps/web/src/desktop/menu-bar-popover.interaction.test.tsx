@@ -67,7 +67,7 @@ describe("header", () => {
   it("says this Mac has no Home yet, with no switches, Right now or Needs you", async () => {
     const view = await render(bridge(menuBarStates.noHome));
     try {
-      expect(view.text()).toContain("This Mac isn’t connected to a Home yet.");
+      expect(view.text()).toContain("This Mac isn’t added to Opensteer yet.");
       expect(view.node.querySelector("#menu-bar-this-mac")).toBeNull();
       expect(view.text()).not.toContain("Right now");
       expect(view.text()).not.toContain("need");
@@ -77,9 +77,12 @@ describe("header", () => {
   });
 
   it.each([
-    ["localHome", ["Home: MacBook Pro", "This Mac is your Home · Running"]],
-    ["remoteHome", ["Home: Office Mini", "Connected"]],
-    ["twoHomes", ["Home: MacBook Pro", "Home: Office Mini", "Can’t reach Office Mini"]],
+    ["localHome", ["Main computer: MacBook Pro", "This Mac is your main computer · Running"]],
+    ["remoteHome", ["Main computer: Office Mini", "Connected"]],
+    [
+      "twoHomes",
+      ["Main computer: MacBook Pro", "Main computer: Office Mini", "Office Mini is asleep"],
+    ],
   ] as const)("says which Home this Mac works for: %s", async (state, lines) => {
     const view = await render(bridge(menuBarStates[state]));
     try {
@@ -92,8 +95,8 @@ describe("header", () => {
   it("says a Home is unreachable and that Stop still works", async () => {
     const view = await render(bridge(menuBarStates.unreachable));
     try {
-      expect(view.text()).toContain("Can’t reach Office Mini");
-      expect(view.text()).toContain("Works even while Office Mini is unreachable.");
+      expect(view.text()).toContain("Office Mini is asleep");
+      expect(view.text()).toContain("Works even while Office Mini is asleep.");
     } finally {
       await view.close();
     }
@@ -194,14 +197,14 @@ describe("This Mac", () => {
     const value = bridge(menuBarStates.localHome);
     const view = await render(value);
     try {
-      const apps = view.node.querySelector<HTMLInputElement>("#menu-bar-switch-apps")!;
-      const input = apps.closest("li")!.querySelector("input")!;
+      const use = view.node.querySelector<HTMLInputElement>("#menu-bar-switch-use")!;
+      const input = use.closest("li")!.querySelector("input")!;
       await act(async () => input.click());
       expect(value.setSwitch).toHaveBeenCalledWith({
         deploymentId: "dep_home",
         machineId: "rnr_00000000-0000-4000-8000-000000000001",
-        capability: "apps",
-        on: true,
+        capability: "use",
+        on: false,
         revision: 7,
       });
     } finally {
@@ -215,7 +218,7 @@ describe("This Mac", () => {
     const view = await render(value);
     try {
       const input = view.node
-        .querySelector("#menu-bar-switch-apps")!
+        .querySelector("#menu-bar-switch-use")!
         .closest("li")!
         .querySelector("input")!;
       await act(async () => input.click());
@@ -231,19 +234,16 @@ describe("This Mac", () => {
     const view = await render(value);
     const saved = Promise.withResolvers<void>();
     try {
-      const input = (capability: string) =>
-        view.node
-          .querySelector(`#menu-bar-switch-${capability}`)!
-          .closest("li")!
-          .querySelector("input")!;
-      const apps = input("apps");
-      const browser = input("browser");
-      expect(browser.disabled).toBe(false);
+      const use = view.node
+        .querySelector("#menu-bar-switch-use")!
+        .closest("li")!
+        .querySelector("input")!;
+      expect(use.disabled).toBe(false);
       vi.mocked(value.setSwitch).mockImplementationOnce(() => {
-        browser.click();
+        use.click();
         return saved.promise;
       });
-      await act(async () => apps.click());
+      await act(async () => use.click());
       expect(value.setSwitch).toHaveBeenCalledOnce();
     } finally {
       await act(async () => saved.resolve());
@@ -253,31 +253,31 @@ describe("This Mac", () => {
 
   it("shows the saved switch even if the previous status arrives late", async () => {
     const base = menuBarStates.localHome;
-    const statusWithApps = (on: boolean, revision: number): MenuBarStatus => ({
+    const statusWithUse = (on: boolean, revision: number): MenuBarStatus => ({
       ...base,
       thisMac: {
         ...base.thisMac!,
         revision,
         switches: base.thisMac!.switches.map((item) =>
-          item.capability === "apps" ? { ...item, on } : item,
+          item.capability === "use" ? { ...item, on } : item,
         ),
       },
     });
-    const previous = statusWithApps(true, 7);
+    const previous = statusWithUse(true, 7);
     const value = bridge(previous);
     const saved = Promise.withResolvers<void>();
     value.setSwitch = vi.fn(() => saved.promise);
     const view = await render(value);
     try {
       const input = view.node
-        .querySelector("#menu-bar-switch-apps")!
+        .querySelector("#menu-bar-switch-use")!
         .closest("li")!
         .querySelector("input")!;
       expect(input.checked).toBe(true);
       await act(async () => input.click());
       expect(input.disabled).toBe(true);
       expect(input.checked).toBe(false);
-      vi.mocked(value.status).mockResolvedValue(statusWithApps(false, 8));
+      vi.mocked(value.status).mockResolvedValue(statusWithUse(false, 8));
       await act(async () => saved.resolve());
       await act(async () => value.push(previous));
       expect(input.disabled).toBe(false);
@@ -332,7 +332,7 @@ describe("Stop everything", () => {
       expect(view.text()).toContain("Couldn’t confirm everything stopped");
       expect(view.button("Resume")).toBeUndefined();
       expect(view.node.querySelector('[role="alert"]')?.textContent).toMatch(
-        /didn’t stop \(tasks on this Mac’s Home\)\. Press Stop everything to try again\./,
+        /didn’t stop \(tasks on your main computer\)\. Press Stop everything to try again\./,
       );
       await act(async () => view.button("Stop everything on this Mac")!.click());
       expect(value.stop).toHaveBeenCalledOnce();
@@ -392,7 +392,7 @@ describe("Stop everything", () => {
         problem: null,
         confirmed: null,
         waiting:
-          "Agents on this Mac are stopped. Checking that this Mac’s Home stopped everything too…",
+          "Agents on this Mac are stopped. Checking that your main computer stopped everything too…",
       },
     };
     const overdueState: MenuBarStatus = {
@@ -400,7 +400,7 @@ describe("Stop everything", () => {
       stop: {
         ...checkingState.stop,
         waiting:
-          "Agents on this Mac are stopped. Couldn’t confirm yet that this Mac’s Home stopped everything. Still checking.",
+          "Agents on this Mac are stopped. Couldn’t confirm yet that your main computer stopped everything. Still checking.",
         waitingOverdue: true,
       },
     };
@@ -408,7 +408,7 @@ describe("Stop everything", () => {
     const view = await render(value);
     try {
       expect(view.text()).toContain(
-        "Agents on this Mac are stopped. Checking that this Mac’s Home stopped everything too…",
+        "Agents on this Mac are stopped. Checking that your main computer stopped everything too…",
       );
       expect(view.text()).not.toContain("Couldn’t");
       expect(view.text()).not.toMatch(/Stopped everything on this Mac at/);
@@ -417,7 +417,7 @@ describe("Stop everything", () => {
 
       await act(async () => value.push(overdueState));
       expect(view.node.querySelector('[role="alert"]')?.textContent).toBe(
-        "Agents on this Mac are stopped. Couldn’t confirm yet that this Mac’s Home stopped everything. Still checking.",
+        "Agents on this Mac are stopped. Couldn’t confirm yet that your main computer stopped everything. Still checking.",
       );
       expect(view.text()).not.toMatch(/Stopped everything on this Mac at/);
       expect(view.button("Resume")).toBeDefined();

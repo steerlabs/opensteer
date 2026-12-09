@@ -3,6 +3,8 @@ import { HostClientRequestError } from "../host/client.js";
 import {
   browserPoolRefusalWords,
   clientIssue,
+  mainComputerAwayFor,
+  mainComputerAwayWords,
   presentClientIssue,
   presentConnectionDetail,
   presentConnectionGate,
@@ -53,7 +55,7 @@ describe("safe client issues", () => {
       } as ClientConnectionState);
     expect(say({ code: "sign-in", reason: "account-required" })).toEqual({
       title: "Sign in to your Opensteer account",
-      detail: "Use the Account linked to Mac mini.",
+      detail: "Use the account Mac mini belongs to.",
       action: "sign-in",
     });
     expect(say({ code: "login-storage-unavailable" })).toEqual({
@@ -83,7 +85,7 @@ describe("safe client issues", () => {
     ],
     [
       "computer-app-installation-invalid",
-      "The Host couldn't read this app's installation. Check for an Opensteer update on the Host.",
+      "Opensteer couldn't read this app's installation. Update Opensteer on your main computer.",
     ],
   ])("explains a computer app refusal (%s)", (reason, detail) => {
     const error = new HostClientRequestError({
@@ -188,7 +190,7 @@ describe("safe client issues", () => {
     });
     expect(JSON.stringify(localUnreachable).toLowerCase()).not.toContain("internet");
 
-    // Observed unreachable on a remote computer keeps the remote copy and offers retry.
+    // Observed unreachable on a remote computer: it is asleep, by name, with nothing to press.
     expect(
       presentConnectionGate({
         ...base,
@@ -198,10 +200,22 @@ describe("safe client issues", () => {
         issue: { code: "connection", reason: "unreachable", route: "connect" },
       }),
     ).toEqual({
-      title: "Can't reach Mac mini",
-      detail: "Make sure it's on and connected to the internet.",
-      action: "retry",
+      title: "Mac mini is asleep",
+      detail: "Opensteer continues when it wakes.",
+      action: null,
     });
+    // The pill, its details and an action refused beforehand all say the same.
+    const remote = {
+      code: "connection",
+      reason: "unreachable",
+      name: "Mac mini",
+      route: "connect",
+    } as const;
+    expect(presentClientIssue(remote).title).toBe("Mac mini is asleep");
+    expect(presentConnectionDetail(remote).title).toBe("Mac mini is asleep");
+    expect(
+      presentClientIssue({ code: "not-sent", reason: "unreachable", name: "Mac mini" }).title,
+    ).toBe("Mac mini is asleep");
 
     // Offline stays honest with no retry button.
     expect(
@@ -311,7 +325,7 @@ describe("safe client issues", () => {
               }
               for (const words of [presentClientIssue(issue), presentConnectionDetail(issue)])
                 said.push(words.title, ...(words.detail ? [words.detail] : []));
-              said.push(presentMessageDelivery("rejected", issue));
+              said.push(presentMessageDelivery(issue));
             }
     const lowercase = said.filter((words) =>
       words.split(/(?<=[.?!]) /u).some((sentence) => /^[a-z]/u.test(sentence)),
@@ -319,10 +333,10 @@ describe("safe client issues", () => {
     expect(lowercase).toEqual([]);
   });
   it("names the computer a refused message went to", () => {
-    expect(presentMessageDelivery("rejected", { code: "rejected" }, "Mac mini")).toBe(
+    expect(presentMessageDelivery({ code: "rejected" }, "Mac mini")).toBe(
       "Not sent. Mac mini didn't accept it.",
     );
-    expect(presentMessageDelivery("rejected", { code: "rejected" })).toBe(
+    expect(presentMessageDelivery({ code: "rejected" })).toBe(
       "Not sent. Your computer didn't accept it.",
     );
   });
@@ -462,5 +476,54 @@ describe("safe client issues", () => {
         reason,
       }),
     ).toEqual({ title, detail: null, action: null });
+  });
+});
+
+describe("the main computer while it is asleep", () => {
+  const state = {
+    issue: { code: "connection", reason: "unreachable", route: "connect" },
+    name: "Tim's MacBook Pro",
+    phase: "recovering",
+    route: "connect",
+    showInterruption: true,
+  } as const;
+
+  it("says one thing by its real name, and what a waiting message says", () => {
+    expect(mainComputerAwayWords("Tim's MacBook Pro")).toEqual({
+      title: "Tim's MacBook Pro is asleep",
+      detail: "Opensteer continues when it wakes.",
+      waiting: "Sends when Tim's MacBook Pro wakes",
+    });
+    expect(mainComputerAwayWords(null)).toEqual({
+      title: "Your computer is asleep",
+      detail: "Opensteer continues when it wakes.",
+      waiting: "Sends when your computer wakes",
+    });
+    expect(mainComputerAwayWords("Tim's MacBook Pro", true)).toEqual({
+      title: "Tim's MacBook Pro is signed out",
+      detail: "Sign in on Tim's MacBook Pro to continue.",
+      waiting: "Sends when you sign in on Tim's MacBook Pro",
+    });
+    expect(mainComputerAwayWords(null, true)).toEqual({
+      title: "Your computer is signed out",
+      detail: "Sign in on your computer to continue.",
+      waiting: "Sends when you sign in on your computer",
+    });
+  });
+
+  it("holds only once the computer can't be reached past the quiet moment", () => {
+    expect(mainComputerAwayFor(state)?.title).toBe("Tim's MacBook Pro is asleep");
+    expect(mainComputerAwayFor({ ...state, signedOut: true })).toEqual({
+      title: "Tim's MacBook Pro is signed out",
+      detail: "Sign in on Tim's MacBook Pro to continue.",
+      waiting: "Sends when you sign in on Tim's MacBook Pro",
+    });
+    expect(mainComputerAwayFor({ ...state, showInterruption: false })).toBeNull();
+    expect(mainComputerAwayFor({ ...state, phase: "ready" })).toBeNull();
+    expect(mainComputerAwayFor({ ...state, route: "same-computer" })).toBeNull();
+    expect(
+      mainComputerAwayFor({ ...state, issue: { code: "connection", reason: "offline" } }),
+    ).toBeNull();
+    expect(mainComputerAwayFor({ ...state, issue: null })).toBeNull();
   });
 });

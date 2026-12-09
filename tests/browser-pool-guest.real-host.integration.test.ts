@@ -363,10 +363,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
     // The pooled target is the Runner's, with this Home's coordinator for its pool.
     const targetResolver = {
       placements: (ids?: never) => router.placements(ids),
-      resolve: (placement: never) => {
-        const target = router.resolve(placement);
-        return target ? Object.assign(Object.create(target), { main: true }) : target;
-      },
+      resolve: (placement: never) => router.resolve(placement),
     };
     const newService = () => {
       const mediaHub: MediaHub = new MediaHub(mediaRouter((): BrowserService => service));

@@ -12,6 +12,7 @@
   "scripts": {
     "build": "pnpm build:bundles && pnpm --filter @opensteer/web exec vite build --outDir ../desktop/dist/web --emptyOutDir false && node scripts/verify-runtime-imports.mjs",
     "build:bundles": "tsup --config tsup.config.ts",
+    "build:chrome-native-host": "tsx scripts/build-chrome-native-host.ts",
     "build:computer-use-helper": "tsx scripts/build-computer-use-helper.ts",
     "build:passwords-broker": "tsx scripts/build-passwords-broker.ts",
     "build:process-supervisor": "tsx scripts/build-process-supervisor.ts",
@@ -20,10 +21,10 @@
     "package:linux": "tsx scripts/package-linux.ts",
     "package:mac": "tsx scripts/package-macos.ts",
     "package:win": "tsx scripts/package-windows.ts",
-    "prebuild": "pnpm build:process-supervisor && pnpm --filter @opensteer/browser-extension build",
+    "prebuild": "pnpm build:process-supervisor && pnpm build:chrome-native-host && pnpm --filter @opensteer/browser-extension build",
     "prepare:release-resources": "tsx scripts/prepare-release-resources.ts",
-    "preprepare:release-resources": "pnpm build:process-supervisor && pnpm build:iphone-bridge",
-    "pretest": "pnpm build:process-supervisor && pnpm test:process-supervisor && pnpm test:personal-runtime-launcher && pnpm test:iphone-bridge",
+    "preprepare:release-resources": "pnpm build:process-supervisor && pnpm build:chrome-native-host && pnpm build:iphone-bridge",
+    "pretest": "pnpm build:process-supervisor && pnpm build:chrome-native-host && pnpm test:process-supervisor && pnpm test:chrome-native-host && pnpm test:personal-runtime-launcher && pnpm test:iphone-bridge",
     "start": "electron dist/main.js",
     "test": "vitest run --config vitest.config.ts",
     "test:electron-host-transport": "tsup --config scripts/tsup.electron-smoke.config.ts && electron .electron-smoke/electron-host-transport-smoke.js",
@@ -77,6 +78,7 @@
     "build:dictation-helper": "tsx scripts/build-dictation-helper.ts",
     "build:passkeys-addon": "tsx scripts/build-passkeys-addon.ts",
     "build:iphone-bridge": "tsx scripts/build-iphone-bridge.ts",
+    "test:chrome-native-host": "go -C chrome-native-host test ./...",
     "test:iphone-bridge": "go -C iphone-bridge test ./... && go -C iphone-bridge/third_party/go-ios test ./..."
   },
   "dependencies": {

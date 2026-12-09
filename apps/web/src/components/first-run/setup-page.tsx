@@ -18,25 +18,21 @@ import {
   rememberSetupStep,
 } from "./setup-memory.js";
 import { usePersonalRemoteAccess } from "@opensteer/client/react";
-import { useWebRemoteAccess } from "../../account/remote-access-port.js";
-import { forgetRemoteAccessOnStart, useRemoteAccessOnStart } from "./remote-access-on-start.js";
 
 /**
  * First-run setup: confirm or connect an AI engine, then go straight into Home.
  * OS permissions and adding devices happen on demand or in Settings → Set up Opensteer.
  */
 export function SetupPage() {
-  const { deploymentAccess, desktopBridge, desktopDeployment, hostClient, placements, snapshot } =
-    useShell();
+  const { desktopBridge, desktopDeployment, hostClient, placements, snapshot } = useShell();
   const navigate = useNavigate();
   const onThisComputer =
     desktopBridge !== null &&
     desktopDeployment?.kind === "personal" &&
     desktopDeployment.onThisComputer;
   const deploymentId = onThisComputer ? snapshot.deploymentId : null;
+  // Reaching this Mac from other devices is desktop main's to keep on; Setup only reports it.
   const remote = usePersonalRemoteAccess(onThisComputer ? hostClient : null);
-  const connect = useWebRemoteAccess(remote);
-  useRemoteAccessOnStart(deploymentId, deploymentAccess?.account ?? null, connect);
   const emitOnboardingTelemetryRef = useRef(
     deploymentId === null || !hasCompletedSetupTelemetry(deploymentId),
   );
@@ -90,7 +86,6 @@ export function SetupPage() {
         emitFinished(0);
       }
     }
-    forgetRemoteAccessOnStart();
     if (deploymentId) forgetSetup(deploymentId);
     void navigate("/", { replace: true });
   };

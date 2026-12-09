@@ -169,7 +169,7 @@ const nativeRefusals: ReadonlyMap<string, readonly [BrowserActionErrorCode, stri
   ["browser-unavailable", ["target-suspended", "The phone's browser is temporarily unavailable."]],
   ["busy", ["target-suspended", "The phone's browser is busy."]],
   ["unavailable", ["target-suspended", "The phone's browser connection is unavailable."]],
-  ["host-unreachable", ["target-suspended", "The phone cannot reach the Home."]],
+  ["host-unreachable", ["target-suspended", "The phone can’t reach Opensteer."]],
   ["not-prepared", ["target-suspended", "The phone's browser connection is not ready."]],
   ["retired-stream", ["target-suspended", "The phone's browser stream has changed."]],
   ["lease-expired", ["target-suspended", "The phone's browser connection expired."]],

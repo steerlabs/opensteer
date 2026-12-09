@@ -22,6 +22,7 @@ describe("public MCP discovery boundaries", () => {
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      refreshKey: Buffer.alloc(32),
     });
     const connection = {
       connectionId: "mcn_test",
@@ -86,6 +87,7 @@ describe("public MCP discovery boundaries", () => {
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      refreshKey: Buffer.alloc(32),
     });
     const authenticate = vi.spyOn(oauth.authenticator, "authenticate");
     registerConnectionRoutes(app, {
@@ -121,6 +123,7 @@ describe("public MCP discovery boundaries", () => {
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      refreshKey: Buffer.alloc(32),
     });
     app.get("/.well-known/oauth-authorization-server", async () => ({
       issuer: "https://server.example",
@@ -196,6 +199,7 @@ describe("public MCP discovery boundaries", () => {
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      refreshKey: Buffer.alloc(32),
     });
     const connection = {
       connectionId: "mcn_mcp_test",

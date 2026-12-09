@@ -14,10 +14,7 @@ import {
   ActivatePersonalHostAccountLinkResponseSchema,
   ConnectProjectionRequestSchema,
   ConnectProjectionResponseSchema,
-  ControlPlaneAccountIdSchema,
   ControlPlaneErrorResponseSchema,
-  DirectoryProjectionRequestSchema,
-  DirectoryProjectionResponseSchema,
   PublishHostAuthorityRequestSchema,
   PublishHostAuthorityResponseSchema,
   RevokeConnectRequestSchema,
@@ -27,13 +24,13 @@ import {
   AccountProfileSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
+  accountPathWithUnderstanding,
   hostOwnerProfilePath,
   type AccountProfile,
   type UpdateAccountProfileRequest,
   type UpdateAccountProfileResponse,
   type ActivatePersonalHostAccountLinkRequest,
   type ActivatePersonalHostAccountLinkResponse,
-  type DirectoryProjectionRequest,
   type PersonalHostAccessRouteEnvelope,
   type PublishHostAuthorityRequest,
   type RevokeConnectRequest,
@@ -41,7 +38,6 @@ import {
   type UnlinkPersonalHostRequest,
 } from "@opensteer/control-plane-protocol";
 import { OpensteerError, type Deployment } from "@opensteer/core";
-import type { AccountDirectoryProjection } from "@opensteer/database";
 import type { HostDiscoveryEnvelope } from "@opensteer/deployment-authority";
 
 const maximumResponseBytes = 16 * 1_024;
@@ -63,39 +59,13 @@ export class AccountDirectoryClient {
 
   constructor(options: AccountDirectoryClientOptions) {
     if (options.deployment.lifecycle !== "active") {
-      throw new Error("Account directory publication requires active Deployment authority");
+      throw new Error("Account requests require active Deployment authority");
     }
     this.#authorityEnvelope = options.authorityEnvelope;
     this.#controlApiOrigin = exactOrigin(options.controlApiOrigin);
     this.#deployment = options.deployment;
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#hostCredential = hostCredential(options.hostCredential);
-  }
-
-  async publish(projection: AccountDirectoryProjection): Promise<void> {
-    const accountId = ControlPlaneAccountIdSchema.parse(projection.accountId);
-    const request = DirectoryProjectionRequestSchema.parse({
-      generation: projection.generation,
-      hostInstanceId: this.#deployment.activeHostInstanceId,
-      observedAt: projection.observedAt,
-      present: projection.present,
-    } satisfies DirectoryProjectionRequest);
-    const response = await this.#request(
-      `/v1/host/directory/${encodeURIComponent(accountId)}`,
-      "PUT",
-      request,
-      "Account directory",
-    );
-    const acknowledged = DirectoryProjectionResponseSchema.parse(
-      await readBoundedJson(response, boundedJsonOptions),
-    );
-    if (
-      acknowledged.accountId !== accountId ||
-      acknowledged.generation !== projection.generation ||
-      acknowledged.present !== projection.present
-    ) {
-      throw new Error("Account directory API acknowledged a different projection");
-    }
   }
 
   /**
@@ -127,7 +97,7 @@ export class AccountDirectoryClient {
   ): Promise<ActivatePersonalHostAccountLinkResponse> {
     const request = ActivatePersonalHostAccountLinkRequestSchema.parse(input);
     const response = await this.#request(
-      "/v1/host/personal-account-link/activate",
+      accountPathWithUnderstanding("/v1/host/personal-account-link/activate"),
       "POST",
       request,
       "Personal Account-link activation",

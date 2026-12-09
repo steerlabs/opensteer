@@ -140,6 +140,11 @@ const invalid = () =>
   new OpensteerError({ code: "not_found", message: "Plugin sign-in is unavailable or expired" });
 
 interface PluginOAuthServiceOptions {
+  /**
+   * Finishing a hosted exchange keeps tokens the other computer would need: counted until kept,
+   * or undefined while this Home is sealed for a move, when a poll only reads (`SealedHome.admit`).
+   */
+  admit?: () => (() => void) | undefined;
   plugins: PluginService;
   store: PluginOAuthStore;
   attempts: DefaultIntegrationAuthAttemptLifecycle;
@@ -676,39 +681,46 @@ export class PluginOAuthService {
     const localId = IntegrationAuthorizationAttemptIdSchema.parse(attemptId);
     let local = await this.options.attempts.status({ id: localId, ownerUserId: owner });
     if (!local) throw invalid();
-    if (["pending", "launched"].includes(local.status)) {
-      try {
-        await this.#current(session, owner);
-        if (session.broker) {
-          const remote = await this.options.broker!.client.status(session.broker.id);
-          if (remote.status === "denied") await this.options.attempts.fail(localId, "denied");
-          else if (["failed", "expired"].includes(remote.status))
-            await this.options.attempts.fail(localId, remote.failureCode ?? "expired");
-          else if (remote.status === "sealed") {
-            session.broker.proven = true;
-            await this.#saveSession(session, owner);
-            await this.#complete(session, owner, settlementSessionId);
+    const release = this.options.admit ? this.options.admit() : () => undefined;
+    // Released on every path: a poll that finishes an outside exchange is counted until it is
+    // kept; one made while sealed only reads.
+    try {
+      if (release && ["pending", "launched"].includes(local.status)) {
+        try {
+          await this.#current(session, owner);
+          if (session.broker) {
+            const remote = await this.options.broker!.client.status(session.broker.id);
+            if (remote.status === "denied") await this.options.attempts.fail(localId, "denied");
+            else if (["failed", "expired"].includes(remote.status))
+              await this.options.attempts.fail(localId, remote.failureCode ?? "expired");
+            else if (remote.status === "sealed") {
+              session.broker.proven = true;
+              await this.#saveSession(session, owner);
+              await this.#complete(session, owner, settlementSessionId);
+            }
           }
+        } catch (error) {
+          const bindingChanged = !same(await this.#account(owner), session.account);
+          if (
+            bindingChanged ||
+            (error instanceof PluginBrokerError && error.reason === "binding_changed")
+          )
+            await this.options.attempts.fail(localId, "account-link-mismatch");
+          else if (error instanceof OpensteerError && error.retryable) {
+            /* A transport outage leaves the attempt available. */
+          } else
+            await this.options.attempts.fail(
+              localId,
+              error instanceof PluginServiceError &&
+                (error.code === "consent-changed" || error.tag === "AccountConnectionTargetChanged")
+                ? "plugin-declaration-changed"
+                : "exchange-failed",
+            );
         }
-      } catch (error) {
-        const bindingChanged = !same(await this.#account(owner), session.account);
-        if (
-          bindingChanged ||
-          (error instanceof PluginBrokerError && error.reason === "binding_changed")
-        )
-          await this.options.attempts.fail(localId, "account-link-mismatch");
-        else if (error instanceof OpensteerError && error.retryable) {
-          /* A transport outage leaves the attempt available. */
-        } else
-          await this.options.attempts.fail(
-            localId,
-            error instanceof PluginServiceError &&
-              (error.code === "consent-changed" || error.tag === "AccountConnectionTargetChanged")
-              ? "plugin-declaration-changed"
-              : "exchange-failed",
-          );
+        local = (await this.options.attempts.status({ id: localId, ownerUserId: owner }))!;
       }
-      local = (await this.options.attempts.status({ id: localId, ownerUserId: owner }))!;
+    } finally {
+      release?.();
     }
     let account: string | null = null;
     if (local.status === "completed") {

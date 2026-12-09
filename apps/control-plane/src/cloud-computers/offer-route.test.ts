@@ -5,6 +5,7 @@ import {
 } from "@opensteer/control-plane-protocol";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { registerCloudComputerRoutes } from "./routes.js";
 import type { CloudComputerStore } from "./store.js";
 
@@ -102,5 +103,41 @@ describe("the signed-in Cloud Computer list", () => {
 
   it("still reads an older answer with no offer in it", () => {
     expect(CloudComputerListResponseSchema.parse({ computers: [], plan }).offer).toBeUndefined();
+  });
+
+  it("answers local-only Stable 0.1.808 Cloud Computer list and offer routes in 0.1.808 shapes", async () => {
+    // Exact desktop-v0.1.808 wire shapes for accounts with no Cloud Computer (empty list + offer).
+    const stable01808PlanSchema = z.strictObject({
+      name: z.string().trim().min(1).max(120),
+      currency: z.string().regex(/^[a-z]{3}$/u),
+      amountMinor: z.number().int().positive(),
+      interval: z.enum(["day", "week", "month", "year"]).optional(),
+    });
+    const stable01808EmptyListResponseSchema = z.strictObject({
+      computers: z.tuple([]),
+      plan: stable01808PlanSchema,
+      offer: stable01808PlanSchema.nullable().optional(),
+    });
+    const stable01808OfferResponseSchema = z.strictObject({
+      plan: stable01808PlanSchema.nullable(),
+    });
+
+    for (const offer of [plan, null] as const) {
+      const app = await serveList(offer);
+      const listResponse = await app.inject({ method: "GET", url: accountCloudComputersPath });
+      expect(listResponse.statusCode).toBe(200);
+      expect(stable01808EmptyListResponseSchema.parse(listResponse.json())).toEqual({
+        computers: [],
+        plan,
+        offer,
+      });
+
+      const offerResponse = await app.inject({ method: "GET", url: cloudComputerOfferPath });
+      expect(offerResponse.statusCode).toBe(200);
+      expect(stable01808OfferResponseSchema.parse(offerResponse.json())).toEqual({ plan: offer });
+
+      await close?.();
+      close = undefined;
+    }
   });
 });

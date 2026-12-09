@@ -45,6 +45,8 @@ export function createAppHandlers(
     | "resetSurface"
   >,
   gateway?: Pick<AppGateway, "entryUrl" | "requireAppAddress">,
+  /** Ends a move this Home is sealed for before a revocation applies (`SealedHome`). */
+  beforeNarrowing: () => Promise<void> = async () => {},
 ) {
   return {
     "apps.list": async (input: AppsListInput, context: HostApiServerContext) =>
@@ -89,10 +91,13 @@ export function createAppHandlers(
     "apps.api.revoke": async (
       input: { appId: AppId; version?: number | undefined },
       context: HostApiServerContext,
-    ) =>
-      rpcSuccess(
-        await apps.revokeApiAccess(requireSession(context).user.id, input.appId, input.version),
-      ),
+    ) => {
+      const ownerId = requireSession(context).user.id;
+      // The person's own app (not_found otherwise) before a move may stop for it.
+      await apps.read(ownerId, input.appId);
+      await beforeNarrowing();
+      return rpcSuccess(await apps.revokeApiAccess(ownerId, input.appId, input.version));
+    },
     "apps.rollback": async (
       input: { appId: AppId; version: number },
       context: HostApiServerContext,

@@ -11,6 +11,7 @@ import {
   connectionModeRefusal,
   chatGrantShape,
   OpensteerError,
+  agentConnectionWidened,
   agentGrantNarrowed,
   agentGrantResourceKey,
   everythingAgentGrant,
@@ -86,6 +87,12 @@ interface AgentConnectionEdit {
   readonly label?: string;
   readonly accessMode?: AgentConnection["accessMode"];
   readonly grant?: AgentGrant;
+  /**
+   * Called under the connection's row lock, against what is stored, when the edit lets the agent
+   * do more (`agentConnectionWidened`): the person's door asks them present there, so a concurrent
+   * edit cannot slip a widening past a check made on stale data. Narrowing and renaming never call it.
+   */
+  readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
 }
 
 /** What a new messaging bridge covers and who may speak to it, chosen on its consent. */
@@ -791,6 +798,14 @@ export class AgentConnectionStore {
     const [held, next] = await connectionGrantsAsHeld(tx, userId, [current.grant, grant]);
     const narrowed =
       agentGrantNarrowed(held!, next!) || !threadAccessModeAtMost(current.accessMode, accessMode);
+    if (
+      input.widens &&
+      agentConnectionWidened(
+        { grant: held!, accessMode: current.accessMode },
+        { grant: next!, accessMode },
+      )
+    )
+      await input.widens(tx);
     const changed = !isDeepStrictEqual(current.grant, grant) || current.accessMode !== accessMode;
     const row = await tx
       .updateTable("agentConnections")

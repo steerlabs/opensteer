@@ -65,8 +65,6 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   useSelectedHostClient: () => null,
 }));
 vi.mock("./welcome.js", () => ({ Welcome: () => null }));
-vi.mock("./setup-scanner.js", () => ({ useSetupScanner: () => null }));
-vi.mock("./add-deployment.js", () => ({ AccountIdentityRow: () => null }));
 // The row's "…" menu is a touch-sized control beside the words: drawn as one, so the words get
 // the width they have on a phone.
 vi.mock("./deployment-menu.js", async () => {
@@ -228,7 +226,7 @@ describe("a Home's status in the list", () => {
 });
 
 describe("what a Home's row says", () => {
-  const remoteAccessOff = "Remote access is off. Turn it on in Opensteer on that Mac.";
+  const remoteAccessOff = "Sign in to Opensteer on that Mac to use it from here.";
   for (const phone of layoutPhones)
     for (const fontScale of layoutTextSizes)
       it(`reads whole, never cut short, on ${phone.name} at text size ${fontScale}`, async () => {
@@ -269,7 +267,7 @@ describe("what a Home's row says", () => {
           textFaults(frames, { column: readingColumn(phone) }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
-        for (const words of [remoteAccessOff, "Home: Mac mini in the studio"]) {
+        for (const words of [remoteAccessOff, "Mac mini in the studio"]) {
           const text = [...container.querySelectorAll('[data-rn="Text"]')].find(
             (candidate) => candidate.textContent === words,
           );
@@ -287,7 +285,7 @@ describe("a Home that needs signing in to, as the picker showed it", () => {
   // Run 20261122T193239Z-59702488: at the largest size "computer" broke as "compu" / "ter" and
   // the sentence was cut after "Sign in to this Ope…". A word that fits the reading column but not
   // the column beside the mark and the controls; the earlier fixtures held none.
-  const sentence = "Sign in to this Opensteer to see your work.";
+  const sentence = "Sign in to Opensteer to see your work.";
   for (const phone of layoutPhones)
     for (const fontScale of layoutTextSizes)
       it(`reads whole on ${phone.name} at text size ${fontScale}`, async () => {
@@ -391,36 +389,28 @@ describe("a failure line above the Homes list", () => {
       });
 });
 
-/*
- * The list of Homes' bar, decided by whether the list can go back. What can go wrong: pushed from
- * a Home's own page it keeps the root's Settings beside Back, or as the root it loses Settings.
- */
+/* The list of Homes' bar: it is only ever the stack's root, so it always carries Settings. */
 describe("the list of Homes' bar", () => {
-  function bar(canGoBack: boolean) {
+  function bar() {
     const navigate = vi.fn();
-    const options = deploymentsOptions({ navigation: { canGoBack: () => canGoBack, navigate } });
+    const options = deploymentsOptions({ navigation: { navigate } });
     const items = (side: "unstable_headerLeftItems" | "unstable_headerRightItems") =>
-      (options[side]?.({ canGoBack }) ?? []) as readonly {
+      (options[side]?.({ canGoBack: false }) ?? []) as readonly {
         readonly label: string;
         readonly onPress: () => void;
       }[];
     return { items, navigate, options };
   }
 
-  it("carries Settings and Add as the stack's root, under the large title", () => {
-    const { items, navigate, options } = bar(false);
-    expect(options).toMatchObject({ headerLargeTitle: true, title: "Your Opensteers" });
+  it("carries Settings and no Add button as the stack's root, under the large title", () => {
+    const { items, navigate, options } = bar();
+    expect(options).toMatchObject({
+      headerLargeTitle: true,
+      title: "Choose where to open Opensteer",
+    });
     expect(items("unstable_headerLeftItems").map(({ label }) => label)).toEqual(["Settings"]);
-    expect(items("unstable_headerRightItems").map(({ label }) => label)).toEqual(["Add"]);
+    expect(items("unstable_headerRightItems")).toEqual([]);
     items("unstable_headerLeftItems")[0]!.onPress();
-    items("unstable_headerRightItems")[0]!.onPress();
-    expect(navigate.mock.calls).toEqual([["Settings"], ["Add"]]);
-  });
-
-  it("leaves the native Back and Add where it was pushed, with no Settings", () => {
-    const { items, options } = bar(true);
-    expect(options.headerLeft).toBeUndefined();
-    expect(items("unstable_headerLeftItems")).toEqual([]);
-    expect(items("unstable_headerRightItems").map(({ label }) => label)).toEqual(["Add"]);
+    expect(navigate.mock.calls).toEqual([["Settings"]]);
   });
 });

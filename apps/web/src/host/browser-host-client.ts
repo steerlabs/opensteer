@@ -9,6 +9,7 @@ import {
   type WebSocketClient,
 } from "@opensteer/client/host";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
+import { desktopPresenceProver } from "./desktop-presence.js";
 import type { DesktopMediaPortOpener } from "../media/media-viewer-client.js";
 import {
   disposeWebMediaViewer,
@@ -82,6 +83,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
           }
         : null;
     },
+    presence: desktopPresenceProver(desktopBridge, () => client.getSnapshot().deploymentId),
     ...(options.passkeys ? { passkeys: options.passkeys } : {}),
     ...(options.iphoneSetup ? { iphoneSetup: options.iphoneSetup } : {}),
     capabilities: options.capabilities ?? null,

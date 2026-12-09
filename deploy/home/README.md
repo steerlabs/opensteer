@@ -47,9 +47,11 @@ To add a Linux server as a task-execution computer of an existing Home (rather t
 - **CA roots:** Home Node services use Node's built-in roots and the container's system roots. The Home CLI loads only its explicit set of release Compose files. In a service's environment, `OPENSTEER_SYSTEM_CERTIFICATES=off` disables system roots. Explicit `NODE_EXTRA_CA_CERTS` still apply.
 - **Health problem reports (BYO):** off by default. To forward the 15-minute `Settings → General → Problems` report to your collector (`POST /v1/problem-reports`), set `OPENSTEER_HOME_PROBLEM_REPORTS_URL` (`https://`, or numeric loopback `127.0.0.0/8` / `[::1]`) and `OPENSTEER_HOME_PROBLEM_REPORTS_TOKEN` (16–512 printable chars; verify `Authorization: Bearer <token>` on your collector).
 
-## Backup and restore
+## Backup and restore (self-hosted Linux Homes)
 
-Daily backups run automatically once these mode-`0600` files exist in root-only `/etc/opensteer-home/secrets/` (keep independent copies off the VM):
+Managed Cloud Computers run always-on encrypted backups directly from the Host to the Opensteer Account and do not install the host-level restic backup timer.
+
+On a self-hosted Linux Home, daily restic backups run automatically once these mode-`0600` files exist in root-only `/etc/opensteer-home/secrets/` (keep independent copies off the VM):
 
 - `backup_repository` (e.g. `s3:https://s3.example.com/bucket/home`)
 - `backup_password` (restic password)
@@ -63,6 +65,16 @@ To restore on a destination prepared with the same hostname and release:
 2. Configure the repository secret files (or `RESTIC_*_FILE` / `AWS_*_FILE` overrides).
 3. Run `sudo opensteer-home restore --source-stopped [SNAPSHOT_ID]` (add `--replace` if overwriting a claimed Home; block in-flight claims during cutover).
 4. Move DNS once `sudo opensteer-home status` is healthy.
+
+## Cloud Computer address (managed Homes)
+
+A Cloud Computer is reached at its Opensteer's one stable address, `https://connect-<deployment id>.<connect domain>`, the same address a Mac main computer has, so a Change between them needs no new sign-in.
+The Host supervises the connector itself; there is no extra Compose service:
+
+- The `host` image carries a pinned `cloudflared` at `/usr/local/bin/cloudflared` (`deploy/container/Containerfile`).
+- Once the Home is claimed, the Host asks the Account for the route's token for its own loopback listener (`http://127.0.0.1:<port>`), writes it to a `0600` file under the container's temporary directory (never into the data directory, a backup, or a move), and runs `cloudflared tunnel run --token-file`.
+- The Host reports the route ready or offline from the connector's `/ready` endpoint on a loopback metrics port, every Connect liveness interval.
+- A Host whose computer has been superseded stops the connector at once; the next main computer holds the same address with a new token.
 
 ## Publishing a managed Home release (release owner)
 

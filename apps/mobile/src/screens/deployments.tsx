@@ -1,8 +1,5 @@
-import { cloudComputerWebsite } from "@opensteer/client/computers";
-import { useCloudComputer } from "@opensteer/client/react";
-import { useCopy } from "../ui/copy-mark.js";
-import { phoneShowsCloudComputerPrice } from "./cloud-computer-entry.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
+import type { AccountSignInProvider } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { hostsDeployment } from "@opensteer/client/computers";
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
@@ -66,11 +63,11 @@ import {
   useMobileState,
   useSelectedHostClient,
 } from "../ui/mobile-client-context.js";
+import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { AppText, Notice, RowGroup, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
-import { AccountIdentityRow } from "./add-deployment.js";
 import {
   accountDirectoryUnavailablePresentation,
   accountSignInFailureText,
@@ -80,13 +77,12 @@ import {
   deploymentOpenLabel,
   deploymentsPresentation,
   eligibleSingletonDeployment,
-  signedInDirectoryPresentation,
 } from "./account-door.js";
 import { deploymentInitial, deploymentTone, statusTone } from "./deployment-row.js";
 import { deploymentRecoveryLabel, runDeploymentRecovery } from "./deployment-recovery.js";
 import { DeploymentMenu } from "./deployment-menu.js";
 import { phoneLeaves } from "./device-page-model.js";
-import { useSetupScanner } from "./setup-scanner.js";
+import { signOutAccountInOrder } from "./settings-model.js";
 import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { deploymentsTitle } from "./deployments-title.js";
@@ -102,7 +98,7 @@ const signedInStatuses: ReadonlySet<DeploymentStatus> = new Set<DeploymentStatus
 ]);
 
 export const DeploymentListRow = memo(function DeploymentListRow(props: {
-  /** This computer's one read when the list opened; undefined until it answers. */
+  /** This computer's one read when the chooser opened; undefined until it answers. */
   readonly attention: ComputerAttention | null | undefined;
   readonly current: boolean;
   readonly onDetails: (row: DeploymentRow) => void;
@@ -111,7 +107,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
   readonly onRemove: (row: DeploymentRow) => void;
   readonly onSignOut: (row: DeploymentRow) => void;
   readonly row: DeploymentRow;
-  /** The Account says this Home is an Opensteer Cloud Computer. */
+  /** The Account says this computer is an Opensteer Cloud Computer. */
   readonly cloud?: boolean;
 }): ReactNode {
   const row = props.row;
@@ -119,7 +115,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
   const detail = deploymentStatusDetail(row);
   const tone = deploymentPaint[deploymentTone(row.deploymentId)];
   const open = useCallback(() => props.onOpen(row), [props.onOpen, row]);
-  const pair = useCallback(() => props.onPair(row), [props.onPair, row]);
+  const recover = useCallback(() => props.onPair(row), [props.onPair, row]);
   const details = useCallback(() => props.onDetails(row), [props.onDetails, row]);
   const remove = useCallback(() => props.onRemove(row), [props.onRemove, row]);
   const signOut = useCallback(() => props.onSignOut(row), [props.onSignOut, row]);
@@ -140,7 +136,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
   );
   const copy = (
     <View style={styles.copy}>
-      {/* A Home's name wraps: cut to "Mock…" at a large text size, two Homes read alike. */}
+      {/* A computer's name wraps: cut short at a large text size, two rows read alike. */}
       <AppText role="title">{row.name}</AppText>
       <View style={styles.statusLine}>
         <StatusDot
@@ -181,19 +177,19 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
   );
   const opens = {
     accessibilityHint: openable
-      ? "Opens this Opensteer and signs in when needed"
-      : "Explains what must be fixed before this Opensteer can open",
+      ? "Opens Opensteer on this computer and signs in when needed"
+      : "Explains what must be fixed before this computer can open",
     accessibilityLabel: deploymentOpenLabel(row),
     accessibilityRole: "button" as const,
     accessibilityState: { selected: props.current },
     onPress: open,
   };
   const trailing =
-    row.signIn === "pairing-code" ? (
+    row.signIn === "account-sign-in" ? (
       <Pressable
         accessibilityLabel={`${deploymentRecoveryLabel(row)} for ${row.name}`}
         accessibilityRole="button"
-        onPress={pair}
+        onPress={recover}
         style={({ pressed }) => [styles.pair, pressed && styles.pressed]}
       >
         <AppText
@@ -227,7 +223,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
   );
 
   // At an accessibility text size the mark and the controls take the top line and the words
-  // the full width under them: beside them, a column narrower than "Opensteer" broke it.
+  // the full width under them: beside them, a narrow column broke names.
   if (stacked)
     return (
       <View style={styles.stackedRow}>
@@ -266,8 +262,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
 
 /**
  * What a computer has waiting: its own Needs you count or unread dot. The shown computer
- * speaks from its live snapshot; another from the one read made when the list
- * opened. Personal and work computers read alike, so the other is a glance away.
+ * speaks from its live snapshot; another from the one read made when the chooser opened.
  */
 function ComputerSignals(props: {
   readonly computerId: string;
@@ -311,7 +306,7 @@ function ShownKind(props: {
   return <KindText text={homeLine(shown, props.name) ?? props.kindLabel} />;
 }
 
-/** The Home's kind, or the Mac it lives on: wraps, and moves to its own line when it must. */
+/** The computer's kind, or the Mac it lives on: wraps, and moves to its own line when it must. */
 function KindText(props: { readonly text: string }): ReactNode {
   return (
     <AppText role="caption" style={styles.kind} tone="muted">
@@ -367,7 +362,7 @@ function Badge(props: { readonly badge: AttentionBadge }): ReactNode {
 }
 
 /**
- * Each other computer's attention, asked once when the list opens (and again
+ * Each other computer's attention, asked once when the chooser opens (and again
  * only if the set of computers changes): one request each, in parallel, with a
  * short deadline and no retry.
  */
@@ -394,29 +389,23 @@ function useOtherComputersAttention(
 }
 
 /**
- * The list of Homes' bar. As the stack's root, before any Home is open, it carries Settings and
- * Add; pushed from a Home's own page it has the native Back and Add, and Settings is on that page.
+ * The root screen's bar, before Opensteer is open: Settings (AI sharing & Contact support).
+ * There is no manual Add button.
  */
 export function deploymentsOptions({
   navigation,
 }: {
   readonly navigation: {
-    readonly canGoBack: () => boolean;
-    readonly navigate: (name: "Add" | "Settings") => void;
+    readonly navigate: (name: "Settings") => void;
   };
 }): NativeStackNavigationOptions {
   return {
     ...headerActions({
-      ...(navigation.canGoBack()
-        ? {}
-        : {
-            left: {
-              icon: "gearshape",
-              label: "Settings",
-              onPress: () => navigation.navigate("Settings"),
-            },
-          }),
-      right: { icon: "plus", label: "Add", onPress: () => navigation.navigate("Add") },
+      left: {
+        icon: "gearshape",
+        label: "Settings",
+        onPress: () => navigation.navigate("Settings"),
+      },
     }),
     headerLargeTitle: true,
     title: deploymentsTitle,
@@ -424,58 +413,56 @@ export function deploymentsOptions({
 }
 
 /**
- * The catalog: every place this phone knows about, and what state it is in. It is the stack's
- * root until a Home is chosen; pushed from a Home's own page it lists that Home first, and
- * choosing it again goes back.
- *
- * The one memorable thing on the screen is the question on an empty list. With
- * deployments listed, the rows carry the weight and nothing competes with them:
- * a name, what kind of place it is, a status word with its dot, and the address.
- *
- * The rows sit inside one framed surface, hairline between each, exactly as the
- * web's directory does. The frame is what makes a stack of sentences read as a
- * list of places, and it is what gives a row a right-hand edge for what a row
- * can offer: the way in when it needs a sign-in, and the way to everything else
- * it can do.
+ * The root door before Opensteer is open, and a list when this phone still holds more than one
+ * openable entry from before one Account had one Opensteer:
+ * - Signed out: Welcome to Opensteer with one Sign in button.
+ * - Signed in, 1 openable entry (or directory loading): short "Opening…" state, then tasks.
+ * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a Mac or a Cloud Computer."
+ * - Signed in, unreachable directory / computer: unreachable state, never offering to add/create.
+ * - More than one openable entry: plain list named by computer.
  */
 export function DeploymentsScreen(): ReactNode {
   const client = useMobileClient();
+  const notifications = useOptionalMobileNotifications();
   const navigation = useNavigation();
-  const { account, directory, rows, selection } = useMobileState();
+  const { account, directory, rows, selection, signInHint } = useMobileState();
   const enrolledIn = useIphoneAppsState(useIphoneApps()).snapshot.enrollment?.deploymentId ?? null;
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
-  // Pushed from a Home's own page rather than the stack's root: that Home is open beneath it.
-  const pushed = navigation.canGoBack();
   const listInsets = useListContentInsets(space[32]);
   const column = useReadingColumn();
   const [refreshing, setRefreshing] = useState(false);
   const [startingAccountSignIn, setStartingAccountSignIn] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [failure, setFailure] = useState<ActionLineValue | null>(null);
   const accountFlowGeneration = useRef(0);
   const mounted = useRef(true);
   const pendingOpen = useRef<{ cancel: () => void } | null>(null);
-  // A background reread that fails keeps the list as it was and says nothing.
-  const refresh = useCallback(() => {
+  const autoOpenedId = useRef<string | null>(null);
+
+  const refresh = useCallback(async () => {
     setRefreshing(true);
     setFailure(null);
-    void client
-      .refreshDirectory()
-      .catch((error: unknown) =>
+    try {
+      await client.refreshDirectory();
+    } catch (error: unknown) {
+      if (mounted.current) {
         setFailure(
           failedLine(
             error,
             presentClientIssue({ code: "refresh-failed", resource: "your computers" }).title,
           ),
-        ),
-      )
-      .finally(() => setRefreshing(false));
+        );
+      }
+    } finally {
+      if (mounted.current) setRefreshing(false);
+    }
   }, [client]);
 
   const open = useCallback(
     (row: DeploymentRow) => {
       if (!deploymentCanOpen(row)) {
-        Alert.alert(row.name, deploymentStatusDetail(row) ?? "This Opensteer cannot open yet.", [
+        Alert.alert(row.name, deploymentStatusDetail(row) ?? "Opensteer cannot open yet.", [
           ...(row.verification === "host-too-old"
             ? [{ text: "Update", onPress: () => resetToDeployment(row.deploymentId) }]
             : []),
@@ -485,13 +472,9 @@ export function DeploymentsScreen(): ReactNode {
       }
       pendingOpen.current?.cancel();
       pendingOpen.current = null;
-      if (pushed && selection.deploymentId === row.deploymentId && row.signIn === null) {
-        navigation.goBack();
-        return;
-      }
       setFailure(null);
       // Move only after the durable local selection publishes. That happens
-      // before route verification, so an offline Host still opens promptly;
+      // before route verification, so an offline computer still opens promptly;
       // a failed device write stays on this screen where its error can be read.
       const attempt = {
         active: true,
@@ -519,16 +502,16 @@ export function DeploymentsScreen(): ReactNode {
         .then(openSelected)
         .catch((error: unknown) => {
           const line = failedLine(error, `Couldn't open ${row.name}.`);
-          // Selection resets the navigation tree before Host OAuth finishes.
+          // Selection resets the navigation tree before OAuth finishes.
           // An alert survives that reset, so a rejected callback does not
           // disappear with this screen's local state.
           if (line !== null && opened)
-            Alert.alert(line.text, `Try again from ${deploymentsTitle}.`, [{ text: "Done" }]);
+            Alert.alert(line.text, "Try opening Opensteer again.", [{ text: "Done" }]);
           else if (attempt.active) setFailure(line);
           attempt.cancel();
         });
     },
-    [client, navigation, pushed, selection.deploymentId],
+    [client],
   );
 
   const openFromRow = useCallback(
@@ -555,7 +538,7 @@ export function DeploymentsScreen(): ReactNode {
       accountFlowGeneration.current += 1;
       setStartingAccountSignIn(false);
       setFailure(null);
-      void runDeploymentRecovery(client, navigation, row).catch((error: unknown) => {
+      void runDeploymentRecovery(client, row).catch((error: unknown) => {
         if (!mounted.current || !navigation.isFocused()) return;
         setFailure(failedLine(error, "Sign-in didn't finish.", () => recover(row)));
       });
@@ -575,40 +558,94 @@ export function DeploymentsScreen(): ReactNode {
     [client, navigation],
   );
 
-  const signInAccount = useCallback(() => {
-    const generation = accountFlowGeneration.current + 1;
-    accountFlowGeneration.current = generation;
-    const expectedSelection = client.getSnapshot().selection.deploymentId;
-    const openingComputer = client.getSnapshot().pendingComputer !== null;
-    setFailure(null);
-    setStartingAccountSignIn(true);
-    void (async () => {
-      await client.signInAccount();
-      if (!accountFlowIsCurrent(generation, expectedSelection)) return;
-      await client.refreshDirectory();
-      if (!accountFlowIsCurrent(generation, expectedSelection)) return;
-      if (openingComputer || client.getSnapshot().pendingComputer !== null) return;
-      const singleton = eligibleSingletonDeployment(client.getSnapshot().rows);
-      if (singleton !== null) open(singleton);
-    })()
-      .catch((error: unknown) => {
+  const signInAccount = useCallback(
+    (providerHint?: AccountSignInProvider) => {
+      const generation = accountFlowGeneration.current + 1;
+      accountFlowGeneration.current = generation;
+      const expectedSelection = client.getSnapshot().selection.deploymentId;
+      const openingComputer = client.getSnapshot().pendingComputer !== null;
+      setFailure(null);
+      setStartingAccountSignIn(true);
+      void (async () => {
+        await client.signInAccount(providerHint ? { providerHint } : undefined);
         if (!accountFlowIsCurrent(generation, expectedSelection)) return;
-        setFailure(failedLine(error, accountSignInFailureText(error)));
+        await client.refreshDirectory();
+        if (!accountFlowIsCurrent(generation, expectedSelection)) return;
+        if (openingComputer || client.getSnapshot().pendingComputer !== null) return;
+        const singleton = eligibleSingletonDeployment(client.getSnapshot().rows);
+        if (singleton !== null) open(singleton);
+      })()
+        .catch((error: unknown) => {
+          if (!accountFlowIsCurrent(generation, expectedSelection)) return;
+          const message = accountSignInFailureText(error);
+          setFailure({ key: message, text: message, tone: "muted", haptic: "warning" });
+        })
+        .finally(() => {
+          if (mounted.current && accountFlowGeneration.current === generation) {
+            setStartingAccountSignIn(false);
+          }
+        });
+    },
+    [accountFlowIsCurrent, client, open],
+  );
+
+  const signOutAccount = useCallback(() => {
+    if (signingOut) return;
+    setFailure(null);
+    setSigningOut(true);
+    void signOutAccountInOrder(
+      async () => {
+        await client.clearAccountSavedViews();
+        if (notifications) await notifications.registration.signOut();
+      },
+      () => client.signOutAccount(),
+    )
+      .catch((error: unknown) => {
+        if (!mounted.current) return;
+        setFailure(
+          failedLine(error, "Sign-out didn’t finish. Try again while this phone is online."),
+        );
       })
       .finally(() => {
-        if (mounted.current && accountFlowGeneration.current === generation) {
-          setStartingAccountSignIn(false);
-        }
+        if (mounted.current) setSigningOut(false);
       });
-  }, [accountFlowIsCurrent, client, open]);
+  }, [client, notifications, signingOut]);
+
+  const switchSignIn = useCallback(
+    (provider: AccountSignInProvider) => {
+      if (signingOut) return;
+      setFailure(null);
+      setSigningOut(true);
+      void signOutAccountInOrder(
+        async () => {
+          await client.clearAccountSavedViews();
+          if (notifications) await notifications.registration.signOut();
+        },
+        () => client.signOutAccount(),
+      )
+        .then(() => {
+          if (!mounted.current) return;
+          setSigningOut(false);
+          signInAccount(provider);
+        })
+        .catch((error: unknown) => {
+          if (!mounted.current) return;
+          setSigningOut(false);
+          setFailure(
+            failedLine(error, "Sign-out didn’t finish. Try again while this phone is online."),
+          );
+        });
+    },
+    [client, notifications, signInAccount, signingOut],
+  );
 
   const confirmRemove = useCallback(
     (row: DeploymentRow) => {
       Alert.alert(
         `Remove ${row.name}?`,
         row.deploymentId === enrolledIn
-          ? `${phoneLeaves(thisPhoneNoun, row.name)} It also forgets the address and your sign-in.`
-          : `This ${thisPhoneNoun} forgets its address and your sign-in.`,
+          ? `${phoneLeaves(thisPhoneNoun, row.name)} It also forgets your sign-in.`
+          : `This ${thisPhoneNoun} forgets your sign-in for ${row.name}.`,
         [
           { style: "cancel", text: "Keep" },
           {
@@ -659,85 +696,122 @@ export function DeploymentsScreen(): ReactNode {
   const showDetails = useCallback((row: DeploymentRow): void => {
     Alert.alert(
       row.name,
-      `${row.kindLabel}\n${row.origin}${
-        row.accountManaged
-          ? "\n\nThis Opensteer is in your Opensteer account. Remove it there to stop it appearing here."
-          : ""
-      }`,
+      `${row.kindLabel}${row.accountManaged ? "\n\nIn your Opensteer account." : ""}`,
       [{ text: "Done" }],
     );
   }, []);
 
-  const visibleRows =
-    pushed && selection.deploymentId !== null
-      ? [
-          ...rows.filter((row) => row.deploymentId === selection.deploymentId),
-          ...rows.filter((row) => row.deploymentId !== selection.deploymentId),
-        ]
-      : rows;
-
   const identity = account.account.identity;
-  const presentation = deploymentsPresentation(rows.length, identity !== null);
-  const welcome = presentation !== "list" && !pushed;
+  const presentation = deploymentsPresentation({
+    rows,
+    hasAccountIdentity: identity !== null,
+    signInRequired: client.signInRequired,
+    directoryStatus: directory.status,
+    unavailableCount: directory.unavailable.length,
+  });
+  const singleton = eligibleSingletonDeployment(rows);
+  const fullScreen = presentation !== "list";
 
-  // The first run titles itself; a bar title above it would say it twice.
+  // Singleton auto-open: when there is exactly one openable entry and nothing is selected yet,
+  // open it directly instead of showing a one-row list.
+  useEffect(() => {
+    if (presentation !== "opening" || singleton === null) {
+      autoOpenedId.current = null;
+      return;
+    }
+    if (selection.deploymentId !== null || autoOpenedId.current === singleton.deploymentId) return;
+    autoOpenedId.current = singleton.deploymentId;
+    open(singleton);
+  }, [open, presentation, selection.deploymentId, singleton]);
+
+  // Welcome, Opening, empty, and unreachable states title themselves; a bar title above them
+  // would say it twice.
   useLayoutEffect(() => {
-    if (pushed) return;
-    navigation.setOptions({ headerLargeTitle: !welcome, title: welcome ? "" : deploymentsTitle });
-  }, [navigation, pushed, welcome]);
-
-  // A price is read only where the phone may show one (phoneShowsCloudComputerPrice).
-  const cloud = useCloudComputer(phoneShowsCloudComputerPrice ? client.cloudComputers : null);
-  const { copied, copy } = useCopy();
-  const enterAddress = useCallback(() => {
-    accountFlowGeneration.current += 1;
-    setStartingAccountSignIn(false);
-    navigation.navigate("Add", { screen: "AddPersonal" });
-  }, [navigation]);
-  const scan = useSetupScanner(enterAddress);
+    navigation.setOptions({
+      headerLargeTitle: !fullScreen,
+      title: fullScreen ? "" : deploymentsTitle,
+    });
+  }, [fullScreen, navigation]);
 
   if (presentation === "welcome") {
     return (
       <Welcome
-        portalOrigin={client.portalOrigin}
         account={account.account}
         failure={failure?.text ?? null}
-        onAccount={signInAccount}
-        onAddress={enterAddress}
-        onScan={() => {
-          accountFlowGeneration.current += 1;
-          setStartingAccountSignIn(false);
-          scan();
-        }}
+        mode="signed-out"
+        onAccount={() => signInAccount()}
+        portalOrigin={client.portalOrigin}
         signingIn={startingAccountSignIn || account.account.status === "authorizing"}
       />
     );
   }
 
-  if (presentation === "signed-in-empty") {
-    const cloudScreen = cloud.screen;
-    const listed = signedInDirectoryPresentation({
-      detail: directory.detail,
-      status: directory.status,
-      unavailableCount: directory.unavailable.length,
-    });
+  if (presentation === "opening") {
+    // An automatic open that failed says why, and Try again records a fresh attempt.
+    const retryOpen =
+      failure !== null && singleton !== null
+        ? () => {
+            autoOpenedId.current = singleton.deploymentId;
+            open(singleton);
+          }
+        : undefined;
     return (
-      <SignedInWaiting onRefresh={refresh}>
+      <Welcome
+        account={account.account}
+        failure={failure?.text ?? null}
+        mode="opening"
+        onAccount={() => signInAccount()}
+        {...(retryOpen ? { onRefresh: retryOpen } : {})}
+        portalOrigin={client.portalOrigin}
+        signedInAs={identity ? accountIdentityLabel(identity) : null}
+        signingIn={false}
+      />
+    );
+  }
+
+  if (presentation === "signed-in-empty") {
+    return (
+      <SignedInWaiting onRefresh={() => void refresh()}>
         <Welcome
           account={account.account}
-          failure={directory.status === "error" ? listed.detail : (failure?.text ?? null)}
-          onAccount={signInAccount}
-          onAddress={enterAddress}
-          onScan={scan}
+          failure={failure?.text ?? null}
+          mode="empty"
+          onAccount={() => signInAccount()}
+          onCloudComputer={() => navigation.navigate("CloudComputer")}
+          onRefresh={refresh}
+          onSignOut={signOutAccount}
+          onSwitchSignIn={switchSignIn}
           portalOrigin={client.portalOrigin}
-          signedInAs={accountIdentityLabel(identity!)}
+          refreshing={refreshing}
+          signInHint={signInHint}
+          signedInAs={identity ? accountIdentityLabel(identity) : null}
           signingIn={false}
-          cloudAddress={
-            client.portalOrigin ? cloudComputerWebsite(client.portalOrigin, "checkout") : null
+          signingOut={signingOut}
+        />
+      </SignedInWaiting>
+    );
+  }
+
+  if (presentation === "unreachable") {
+    return (
+      <SignedInWaiting onRefresh={() => void refresh()}>
+        <Welcome
+          account={account.account}
+          failure={
+            directory.status === "error"
+              ? (directory.detail ?? failure?.text ?? null)
+              : (failure?.text ?? null)
           }
-          cloudCopied={copied}
-          cloudPrice={cloudScreen.kind === "offer" ? (cloudScreen.plan?.line ?? null) : null}
-          onCopyCloudAddress={(address) => void copy(address)}
+          mode="unreachable"
+          onAccount={() => signInAccount()}
+          onRefresh={refresh}
+          onSignOut={signOutAccount}
+          portalOrigin={client.portalOrigin}
+          refreshing={refreshing}
+          signedInAs={identity ? accountIdentityLabel(identity) : null}
+          signingIn={false}
+          signingOut={signingOut}
+          unavailable={directory.unavailable}
         />
       </SignedInWaiting>
     );
@@ -750,24 +824,17 @@ export function DeploymentsScreen(): ReactNode {
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={
           account.account.status === "signed-in" ? (
-            <RefreshControl onRefresh={refresh} refreshing={refreshing} tintColor={color.muted} />
+            <RefreshControl
+              onRefresh={() => void refresh()}
+              refreshing={refreshing}
+              tintColor={color.muted}
+            />
           ) : undefined
         }
       >
         {failure === null ? null : <ActionLine line={failure} onDismiss={() => setFailure(null)} />}
-        {identity === null ? null : (
-          <RowGroup>
-            {[
-              <AccountIdentityRow
-                email={accountIdentityLabel(identity)}
-                issuer={identity.issuer}
-                key="account"
-              />,
-            ]}
-          </RowGroup>
-        )}
         <RowGroup>
-          {visibleRows.map((row) => (
+          {rows.map((row) => (
             <DeploymentListRow
               attention={attention.get(row.deploymentId)}
               current={selection.deploymentId === row.deploymentId}
@@ -814,10 +881,10 @@ function UnavailableAccountDeployments(props: {
   if (props.entries.length === 0) return null;
   return (
     <View style={styles.unavailable}>
-      <AppText role="secondaryMedium">Some Opensteers in your account need attention</AppText>
+      <AppText role="secondaryMedium">Some computers in your account need attention</AppText>
       {props.hasAvailableRows ? (
         <AppText role="secondary" tone="muted">
-          Opensteers this phone could verify are still shown above.
+          Computers this phone could reach are shown above.
         </AppText>
       ) : null}
       {props.entries.map((entry) => {
@@ -837,8 +904,7 @@ function UnavailableAccountDeployments(props: {
 
 /**
  * A device or Account step that failed, in the screen's own words; nothing
- * for a person who cancelled. These never reach the computer's own answer,
- * so there is no reason to read out, only what didn't happen.
+ * for a person who cancelled.
  */
 function failedLine(error: unknown, text: string, retry?: () => void): ActionLineValue | null {
   if (clientIssue(error, { operation: "action", label: text }) === null) return null;

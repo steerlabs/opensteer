@@ -27,20 +27,17 @@ export type PersonalAccessRouteOrigin = z.infer<typeof PersonalAccessRouteOrigin
 
 /**
  * Exact public authority carried in both Host discovery and a remote access
- * route attestation. It deliberately preserves the Personal Host's loopback
- * canonical origin; the separately signed route below never becomes canonical.
+ * route attestation: a Mac Home's explicit HTTP loopback origin, or a Cloud
+ * Computer's own HTTPS origin. Either way the separately signed route below,
+ * the one stable Opensteer address, never becomes canonical.
  */
 export const PersonalHostAccessAuthoritySchema = HostDiscoveryDocumentSchema.superRefine(
   (authority, context) => {
-    const canonical = new URL(authority.canonicalOrigin);
-    if (
-      canonical.protocol !== "http:" ||
-      !isLoopbackHostname(canonical.hostname) ||
-      !canonical.port
-    ) {
+    if (!isLoopbackPersonalAuthority(authority) && !isNetworkedPersonalAuthority(authority)) {
       context.addIssue({
         code: "custom",
-        message: "A Personal Host must retain an explicit HTTP loopback canonical origin",
+        message:
+          "A Personal Host must retain an explicit HTTP loopback or a public HTTPS canonical origin",
         path: ["canonicalOrigin"],
       });
     }
@@ -52,7 +49,7 @@ export type PersonalHostAccessAuthority = z.infer<typeof PersonalHostAccessAutho
  * The authority an Opensteer Account link names: a Mac Home's explicit HTTP
  * loopback origin, or a Home on its own server at its public HTTPS origin.
  * Only the first has Remote access routes, whose documents keep
- * `PersonalHostAccessAuthoritySchema`.
+ * `PersonalHostAccessAuthoritySchema` (and so does a Cloud Computer's networked one).
  */
 export const PersonalHostAccountAuthoritySchema = HostDiscoveryDocumentSchema.superRefine(
   (authority, context) => {
@@ -68,7 +65,10 @@ export const PersonalHostAccountAuthoritySchema = HostDiscoveryDocumentSchema.su
 );
 export type PersonalHostAccountAuthority = z.infer<typeof PersonalHostAccountAuthoritySchema>;
 
-/** A Home on its own server: no Remote access route, its canonical origin is its route. */
+/**
+ * A Home at its own public HTTPS origin: a Cloud Computer (reached at its Connect route like a
+ * Mac) or a Home on someone's own server (reached at this origin).
+ */
 export function isNetworkedPersonalAuthority(
   authority: Pick<
     z.infer<typeof HostDiscoveryDocumentSchema>,

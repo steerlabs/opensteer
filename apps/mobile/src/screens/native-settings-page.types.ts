@@ -63,6 +63,8 @@ export type NativeSettingsRow =
       readonly addressIn?: "label" | "detail";
       /** A person's round initial, leading an identity row. */
       readonly initial?: string;
+      /** A React Native view leading an identity row, such as a person's avatar picture. */
+      readonly lead?: ReactElement;
     }
   | {
       readonly key: string;

@@ -65,7 +65,7 @@ export function ConversationActivityScreen(props: ConversationActivityScreenProp
   const { anchorMessageId, deploymentId, runId, threadId, turnKey } = props.route.params;
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return <Unavailable detail="This Home is no longer open." />;
+    return <Unavailable detail="This Opensteer is no longer open." />;
   }
   return (
     <ReplyActivity

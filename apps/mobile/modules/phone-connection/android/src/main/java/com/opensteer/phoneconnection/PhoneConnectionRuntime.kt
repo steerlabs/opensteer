@@ -209,6 +209,14 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         return Wire.fields("runnerId" to current.getValue("runnerId"), "issuedAt" to JsonPrimitive(issuedAt),
             "signature" to JsonPrimitive(storage.sign(current, Proofs.deviceSessionBind(deploymentId, current.text("runnerId"), sessionId, issuedAt))))
     }
+    @Synchronized fun signPresence(deploymentId: String, sessionId: String, command: String, inputDigest: String): JsonObject {
+        val current = identity ?: throw Refused("not-prepared")
+        Wire.requireThat(current.text("state") == "enrolled", "not-prepared")
+        Wire.requireThat(current.text("deploymentId") == deploymentId, "wrong-deployment")
+        val issuedAt = iso(System.currentTimeMillis())
+        return Wire.fields("issuedAt" to JsonPrimitive(issuedAt),
+            "signature" to JsonPrimitive(storage.sign(current, Proofs.presence(deploymentId, sessionId, command, inputDigest, issuedAt))))
+    }
     @Synchronized fun disconnect(): JsonObject {
         val current = identity ?: return Wire.fields("deploymentId" to JsonNull, "runnerId" to JsonNull)
         val deploymentId = current.text("deploymentId")
@@ -524,7 +532,7 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         }
         close(reason)
         issue = when (reason) {
-            "removed", "host-mismatch", "needs-update", "enrollment-expired", "enrollment-refused", "protocol-error", "profile-mismatch", "remote-access-off" -> reason
+            "removed", "host-mismatch", "needs-update", "enrollment-expired", "enrollment-refused", "protocol-error", "profile-mismatch", "remote-access-off", "sign-in-required" -> reason
             else -> "host-unreachable"
         }
         if (reason == "removed") {
@@ -552,6 +560,7 @@ class PhoneConnectionRuntime private constructor(context: Context) {
             "runner-proof-format-mismatch" -> "needs-update"
             "runner-device-profile-mismatch" -> "profile-mismatch"
             "personal-remote-access-off" -> "remote-access-off"
+            "runner-sign-in-required" -> "sign-in-required"
             else -> "enrollment-refused"
         })
     }

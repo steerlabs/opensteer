@@ -1,5 +1,11 @@
 import { CloudComputerReasonCodeSchema } from "./cloud-computers.js";
+import { TransferViewSchema } from "./main-computer.js";
 import {
+  MainComputerRefusalReasonSchema,
+  MainComputerViewSchema,
+} from "./main-computer-completion.js";
+import {
+  AccountSignInProviderSchema,
   AuthSessionIdSchema,
   AuthAdmissionIdSchema,
   DeploymentIdSchema,
@@ -12,7 +18,9 @@ import {
   isBareOrigin,
   isSecureOrLoopbackOrigin,
   opensteerAccountDeleteOAuthScopes,
+  type AccountSignInProvider,
 } from "@opensteer/core";
+export { AccountSignInProviderSchema, type AccountSignInProvider };
 import { z } from "zod";
 import { OAuthBrokerPublicKeySchema, OAuthBrokerSealedEnvelopeSchema } from "./oauth-broker.js";
 // Subpath imports keep this schema surface loadable in sandboxed renderer and
@@ -40,8 +48,11 @@ export * from "./cloud-computer-deletion.js";
 export * from "./cloud-computer-copy.js";
 export * from "./home-kind-copy.js";
 export * from "./hosted-apps.js";
+export * from "./main-computer.js";
+export * from "./main-computer-completion.js";
 export * from "./notifications.js";
 export * from "./oauth-broker.js";
+export * from "./understands.js";
 export * from "./telemetry.js";
 
 export const HostAccountAdoptionProofIdSchema =
@@ -109,8 +120,6 @@ export const ConnectStateSchema = z.enum([
   "revoked",
 ]);
 export type ConnectState = z.infer<typeof ConnectStateSchema>;
-
-export const AccountDeploymentAccessSchema = z.enum(["owner", "member"]);
 
 export const AccountLinkGenerationSchema = z
   .string()
@@ -183,9 +192,12 @@ export const DeploymentConnectSchema = z
     }
   });
 
+export const AccountDeploymentAccessSchema = z.enum(["owner", "member"]);
+
 // Every projection below is an Account answer, never something the Account
 // parses as input, so each tolerates fields a newer Account adds.
 const AccountDeploymentBaseSchema = z.object({
+  // Always emitted as `"owner"` for Stable 0.1.808 apps that require `access`; newer apps ignore it.
   access: AccountDeploymentAccessSchema,
   generation: PublishedProjectionGenerationSchema,
   id: DeploymentIdSchema,
@@ -260,7 +272,22 @@ export const AccountDeploymentDirectoryAuthoritySchema = z.object({
   hostKeyFingerprint: HostKeyFingerprintSchema,
 });
 
+/**
+ * Where this Opensteer runs and how it can move. `epoch` rises by one each time the Account moves
+ * it to another computer; `mainComputer` is null until the main computer first renews its lease;
+ * `leaseExpired` is the Account's answer to "may it be restored elsewhere without the old main
+ * computer" (the 2-minute `lastSeenAt` of a routed Mac is only about reaching it now).
+ */
+const AccountDeploymentDirectoryMainComputerFields = {
+  epoch: z.number().int().min(1),
+  mainComputer: MainComputerViewSchema.nullable(),
+  leaseExpired: z.boolean(),
+  lastBackupAt: IsoDateTimeSchema.nullable(),
+  transfer: TransferViewSchema.nullable(),
+};
+
 const AccountDeploymentDirectoryCanonicalSchema = AccountDeploymentBaseSchema.extend({
+  ...AccountDeploymentDirectoryMainComputerFields,
   authority: AccountDeploymentDirectoryAuthoritySchema,
   // These are bounded JSON artifacts because their document versions belong
   // to the publishing Host. Exact schemas are applied per entry at the live
@@ -272,6 +299,7 @@ const AccountDeploymentDirectoryCanonicalSchema = AccountDeploymentBaseSchema.ex
 });
 
 const AccountDeploymentDirectoryRoutedSchema = AccountDeploymentBaseSchema.extend({
+  ...AccountDeploymentDirectoryMainComputerFields,
   accountLink: AccountDeploymentAccountLinkSchema,
   authority: AccountDeploymentDirectoryAuthoritySchema,
   authorityEnvelope: z.json(),
@@ -298,16 +326,17 @@ export type AccountDeploymentDirectoryEntry = z.infer<typeof AccountDeploymentDi
  * Directory and offline in the other.
  */
 
-/** Maximum active owned and shared Deployments visible to one Account. */
-export const maximumAccountDeployments = 100;
-
 /**
- * What an app declares on `GET /v1/account/deployments` that it understands.
- * A Home listed at its own HTTPS address (`canonical-personal`) is left out
- * for an app that does not say so: an older one could not open it.
+ * How many Opensteers (Deployments) one Account may hold: one. New creations are refused
+ * past it; Stable 0.1.808 accounts that have not moved to one Opensteer may still link and
+ * list up to `maximumAccountDeployments` Deployments.
  */
-export const accountDirectoryUnderstandsParameter = "understands";
-export const canonicalPersonalHomeUnderstanding = "canonical-personal";
+export const accountOpensteerCapacity = 1;
+/**
+ * Upper bound on Deployments listed (and linked by Stable 0.1.808 accounts that have not moved
+ * to one Opensteer) while `0047_one_opensteer_per_account` is held.
+ */
+export const maximumAccountDeployments = 100;
 
 /** Whether a directory entry is a personal Home listed at its own address. */
 export function isCanonicalPersonalHome(entry: {
@@ -626,11 +655,6 @@ export const UpdateAccountDeploymentNameResponseSchema = z.object({
   deployment: AccountDeploymentSchema,
 });
 
-export const RemoveAccountDeploymentResponseSchema = z.object({
-  deploymentId: DeploymentIdSchema,
-  removed: z.literal(true),
-});
-
 export const AccountHostSessionGrantSchema = z
   .string()
   .min(64)
@@ -678,58 +702,82 @@ const PersonalConnectAccountHostSessionGrantClaimsSchema = z.strictObject({
   targetKind: z.literal("personal-connect"),
 });
 
+function validateAccountHostSessionGrantClaims(
+  claims: z.infer<typeof PersonalConnectAccountHostSessionGrantClaimsSchema>,
+  context: z.RefinementCtx,
+): void {
+  if (
+    claims.exp <= claims.iat ||
+    claims.exp - claims.iat > accountHostSessionGrantLifetimeSeconds
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Account Host session grants may live for at most two minutes",
+      path: ["exp"],
+    });
+  }
+  if (claims.account.issuer !== claims.iss || claims.account.subject !== claims.sub) {
+    context.addIssue({ code: "custom", message: "Signed Account identity does not match" });
+  }
+  if (
+    claims.authority.canonicalOrigin !== claims.aud ||
+    claims.authority.deploymentId !== claims.deploymentId
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Grant audience and Deployment must equal the signed Host authority",
+      path: ["authority"],
+    });
+  }
+  if (claims.clientSurface === "browser" && claims.portalOrigin === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Browser grants require the exact portal origin",
+      path: ["portalOrigin"],
+    });
+  }
+  if (claims.clientSurface !== "browser" && claims.portalOrigin !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Application grants cannot carry a portal origin",
+      path: ["portalOrigin"],
+    });
+  }
+  if (
+    !sameDiscoveryDocument(claims.authority, claims.route.authority) ||
+    claims.routeGeneration !== claims.route.route.generation
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Personal session route must equal the signed Host authority and generation",
+      path: ["route"],
+    });
+  }
+}
+
 export const AccountHostSessionGrantClaimsSchema = z
   .strictObject(PersonalConnectAccountHostSessionGrantClaimsSchema.shape)
-  .superRefine((claims, context) => {
-    if (
-      claims.exp <= claims.iat ||
-      claims.exp - claims.iat > accountHostSessionGrantLifetimeSeconds
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Account Host session grants may live for at most two minutes",
-        path: ["exp"],
-      });
-    }
-    if (claims.account.issuer !== claims.iss || claims.account.subject !== claims.sub) {
-      context.addIssue({ code: "custom", message: "Signed Account identity does not match" });
-    }
-    if (
-      claims.authority.canonicalOrigin !== claims.aud ||
-      claims.authority.deploymentId !== claims.deploymentId
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Grant audience and Deployment must equal the signed Host authority",
-        path: ["authority"],
-      });
-    }
-    if (claims.clientSurface === "browser" && claims.portalOrigin === undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "Browser grants require the exact portal origin",
-        path: ["portalOrigin"],
-      });
-    }
-    if (claims.clientSurface !== "browser" && claims.portalOrigin !== undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "Application grants cannot carry a portal origin",
-        path: ["portalOrigin"],
-      });
-    }
-    if (
-      !sameDiscoveryDocument(claims.authority, claims.route.authority) ||
-      claims.routeGeneration !== claims.route.route.generation
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Personal session route must equal the signed Host authority and generation",
-        path: ["route"],
-      });
-    }
-  });
+  .superRefine(validateAccountHostSessionGrantClaims);
 export type AccountHostSessionGrantClaims = z.infer<typeof AccountHostSessionGrantClaimsSchema>;
+
+/**
+ * Session grant claims for a Home that holds a main-computer lease (`/v1/host/lease`): adds
+ * `signedInAt` so the Home knows when the person last signed in to the Account. Homes without a
+ * lease (including Stable 0.1.808) receive {@link AccountHostSessionGrantClaimsSchema} instead.
+ */
+export const LeasedAccountHostSessionGrantClaimsSchema = z
+  .strictObject({
+    ...PersonalConnectAccountHostSessionGrantClaimsSchema.shape,
+    /**
+     * When the person last signed in to the Account, in seconds: what the Home reads as a recent
+     * sign-in when a session bound to no device must show the person is present.
+     */
+    signedInAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  })
+  .superRefine(validateAccountHostSessionGrantClaims);
+export type LeasedAccountHostSessionGrantClaims = z.infer<
+  typeof LeasedAccountHostSessionGrantClaimsSchema
+>;
 
 export const IssuePersonalAccountHostSessionGrantRequestSchema = z
   .strictObject({
@@ -806,12 +854,26 @@ export const PersonProfileReceiptClaimsSchema = z
   );
 export type PersonProfileReceiptClaims = z.infer<typeof PersonProfileReceiptClaimsSchema>;
 
-export const AccountProfileSchema = z.strictObject({
+const accountProfileShape = {
   name: PersonNameSchema,
   revision: PersonProfileRevisionSchema,
   receipt: PersonProfileReceiptSchema,
-});
+} as const;
+
+export const AccountProfileSchema = z.strictObject(accountProfileShape);
 export type AccountProfile = z.infer<typeof AccountProfileSchema>;
+
+/**
+ * Signed-in caller view returned on `/v1/account/profile`: extends {@link AccountProfileSchema}
+ * with `signInProvider`. Host owner routes (`/v1/host/owner-profile`) keep returning
+ * {@link AccountProfileSchema} so Stable 0.1.808 Homes never see an unknown field.
+ */
+export const AccountSessionProfileSchema = z.strictObject({
+  ...accountProfileShape,
+  /** Which sign-in provider this session used, when known. */
+  signInProvider: AccountSignInProviderSchema.optional(),
+});
+export type AccountSessionProfile = z.infer<typeof AccountSessionProfileSchema>;
 
 /**
  * Applied only when `expectedRevision` is still current; otherwise `applied` is false and
@@ -828,6 +890,14 @@ export const UpdateAccountProfileResponseSchema = z.strictObject({
   profile: AccountProfileSchema,
 });
 export type UpdateAccountProfileResponse = z.infer<typeof UpdateAccountProfileResponseSchema>;
+
+export const UpdateAccountSessionProfileResponseSchema = z.strictObject({
+  applied: z.boolean(),
+  profile: AccountSessionProfileSchema,
+});
+export type UpdateAccountSessionProfileResponse = z.infer<
+  typeof UpdateAccountSessionProfileResponseSchema
+>;
 
 export const IssueHostAccountAdoptionProofRequestSchema = z
   .object({
@@ -977,25 +1047,6 @@ export const DeploymentProvisioningResultSchema = z
   .strict();
 export type DeploymentProvisioningResult = z.infer<typeof DeploymentProvisioningResultSchema>;
 
-export const DirectoryProjectionRequestSchema = z
-  .object({
-    hostInstanceId: HostInstanceIdSchema,
-    generation: PublishedProjectionGenerationSchema,
-    present: z.boolean(),
-    observedAt: IsoDateTimeSchema,
-  })
-  .strict();
-export type DirectoryProjectionRequest = z.infer<typeof DirectoryProjectionRequestSchema>;
-
-export const DirectoryProjectionResponseSchema = z
-  .object({
-    accountId: ControlPlaneAccountIdSchema,
-    generation: PublishedProjectionGenerationSchema,
-    present: z.boolean(),
-  })
-  .strict();
-export type DirectoryProjectionResponse = z.infer<typeof DirectoryProjectionResponseSchema>;
-
 export const ConnectProjectionRequestSchema = z
   .object({
     accessRoute: PersonalHostAccessRouteEnvelopeSchema.nullable().optional().default(null),
@@ -1142,6 +1193,8 @@ export type AccountOperationRefusalReason = z.infer<typeof AccountOperationRefus
 
 export const ControlPlaneErrorReasonSchema = z.enum([
   "personal-account-link-challenge-expired",
+  /** The issue an operation ID names expired before its answer was used: start a new one. */
+  "personal-account-link-issue-expired",
   ...AccountOperationRefusalReasonSchema.options,
   "personal-account-link-already-active",
   "personal-host-already-linked",
@@ -1152,6 +1205,7 @@ export const ControlPlaneErrorReasonSchema = z.enum([
   "device-limit",
   "account-deletion-in-progress",
   ...CloudComputerReasonCodeSchema.options,
+  ...MainComputerRefusalReasonSchema.options,
 ]);
 export type ControlPlaneErrorReason = z.infer<typeof ControlPlaneErrorReasonSchema>;
 

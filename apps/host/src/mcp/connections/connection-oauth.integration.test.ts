@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
-import { createId, type ThreadAccessMode } from "@opensteer/core";
+import { createId, presenceRequiredReason, type ThreadAccessMode } from "@opensteer/core";
 import {
   agentDirectoryJwtTyp,
   agentDirectoryPath,
@@ -11,25 +11,41 @@ import {
   type AgentDirectoryDocument,
 } from "@opensteer/control-plane-protocol";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { AgentConnectionStore } from "@opensteer/database";
+import {
+  AgentConnectionStore,
+  completeDeploymentAdoption,
+  deploymentPredecessorPublicOrigins,
+  deploymentPredecessorVerificationKeys,
+  deploymentTokenDerivationSalt,
+} from "@opensteer/database";
+import { createDatabase } from "@opensteer/database/connection";
+import { verificationKeySet, verificationPublicKey } from "@opensteer/deployment-archive";
 import {
   createStoreFixture,
   seedPersonalOwnerResources,
 } from "@opensteer/database/test-support/store";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { sql } from "kysely";
 import { join } from "node:path";
 import { ownTestDatabaseProducer } from "@opensteer/database/test-support/database";
 import { IdentityService } from "@opensteer/identity";
-import { rpcSuccess, type HostApiHandlers } from "@opensteer/protocol";
+import { rpcSuccess, type AgentConnectionRoute, type HostApiHandlers } from "@opensteer/protocol";
 import Fastify from "fastify";
-import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import {
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { HostAuthenticator } from "../../identity/auth.js";
 import { registerHostApi } from "../../server/host-api-registration.js";
 import { injectRpcRequest } from "../../server/test-host-api-request.js";
 import {
   ConnectionOAuth,
+  refreshSuccessorKey,
   mcpBrowserCookie,
   mcpSecureBrowserCookie,
   mcpIssuerPath,
@@ -48,6 +64,7 @@ import {
 } from "./connection-routes.js";
 import { credentialHash } from "./connection-authenticator.js";
 import { AgentDirectoryCache } from "./agent-directory.js";
+import { createPresenceCheck } from "../../commands/presence.js";
 
 // The integration launcher supplies isolated PostgreSQL; skip only when it is absent.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
@@ -60,6 +77,13 @@ async function fixture(
   options: {
     readonly directory?: AgentDirectoryDocument | null;
     readonly admit?: ConnectionRoutesOptions["admit"];
+    /** Public keys of the Host instances that ran this Deployment before it moved here. */
+    readonly predecessorVerificationKeys?: readonly KeyObject[];
+    /**
+     * The owner signed in moments ago (the default), so approving or widening finds them
+     * present; `false` leaves the session's sign-in stale, as the Mac's automatic claim does.
+     */
+    readonly signedInMomentsAgo?: boolean;
   } = {},
 ) {
   const fixture = await createStoreFixture();
@@ -89,6 +113,13 @@ async function fixture(
   await identity.initialize();
   const signedIn = await identity.claimLocalMachineOwner(enrollment, new Headers({ origin }));
   const owner = signedIn.data.session;
+  if (options.signedInMomentsAgo !== false)
+    await database
+      .updateTable("authSessions")
+      .set({ signedInAt: new Date() })
+      .where("userId", "=", owner.user.id)
+      .execute();
+  const presence = createPresenceCheck(database);
   const cookie = signedIn.headers
     .getSetCookie()
     .map((value) => value.split(";", 1)[0])
@@ -104,6 +135,8 @@ async function fixture(
   });
   const authenticator = new HostAuthenticator({ identity, publicUrl: new URL(origin) });
   const keys = generateKeyPairSync("ed25519");
+  /** The Opensteer's own refresh secret, which moves with it (from its credential key). */
+  const refreshKey = refreshSuccessorKey(randomBytes(32));
   const connections = new AgentConnectionStore(database, () => new Date(now));
   /** What the runtime does after the Home revokes a connection itself, as after a Disconnect. */
   const revocations: { userId: string; connectionId: string; cleaned: Promise<void> }[] = [];
@@ -114,6 +147,10 @@ async function fixture(
       store: connections,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      refreshKey,
+      ...(options.predecessorVerificationKeys
+        ? { predecessorVerificationKeys: options.predecessorVerificationKeys }
+        : {}),
       now: () => now,
       statusWaitMs: 2_000,
       onPendingChanged: () => {
@@ -167,7 +204,7 @@ async function fixture(
     ...createConnectionRpcHandlers(oauth),
     "commands.dispatch": async (command, context) => {
       if (!isConnectionCommand(command)) throw new Error("Unexpected command");
-      return rpcSuccess(await handleConnectionCommand(oauth, command, context, effects));
+      return rpcSuccess(await handleConnectionCommand(oauth, command, context, effects, presence));
     },
   } as HostApiHandlers);
   const mcp = new McpServer({ name: "connection-authority-test", version: "1" });
@@ -407,6 +444,9 @@ async function fixture(
     };
   }
   return {
+    deploymentId: deployment.id,
+    keys,
+    refreshKey,
     ...fixture,
     database,
     app,
@@ -687,6 +727,315 @@ integration("external MCP OAuth over HTTP", () => {
     }
   });
 
+  it("keeps a client registered by a Host this Deployment moved from, and no other", async () => {
+    const previous = generateKeyPairSync("ed25519");
+    const f = await fixture({ predecessorVerificationKeys: [previous.publicKey] });
+    const registeredBefore = (key: KeyObject) =>
+      new ConnectionOAuth({
+        deploymentId: f.deploymentId,
+        store: f.connections,
+        signingKey: key,
+        verificationKey: previous.publicKey,
+        refreshKey: f.refreshKey,
+      }).register({ client_name: "Earlier agent", redirect_uris: [redirectUri] }).client_id;
+    const clientId = registeredBefore(previous.privateKey);
+    const token = await f.exchange(await f.authorize("approval-required", { clientId }));
+    expect(token.statusCode, token.body).toBe(200);
+    const refreshed = await f.refresh({ refreshToken: token.json().refresh_token, clientId });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+
+    const stranger = registeredBefore(generateKeyPairSync("ed25519").privateKey);
+    const { authorization } = await f.request({ clientId: stranger });
+    expect(authorization.statusCode).toBe(400);
+    expect(authorization.json()).toEqual({ error: "invalid_client" });
+  });
+
+  it("keeps an agent signed in across Change main computer, a refresh whose answer was lost included", async () => {
+    const f = await fixture();
+    // Every main computer answers at the Opensteer's one stable address, which follows it.
+    const stable = `https://connect-${f.deploymentId}.opensteer.test`;
+    const address = "203.0.113.7";
+    /** A sign-in finished by calling the OAuth server directly, at `at` over `route`. */
+    async function signIn(oauth: ConnectionOAuth, at: string, route: AgentConnectionRoute) {
+      const clientId = oauth.register({
+        client_name: "Moving agent",
+        redirect_uris: [redirectUri],
+      }).client_id;
+      const started = await oauth.authorize(
+        at,
+        {
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: "code",
+          code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+          code_challenge_method: "S256",
+          resource: at + mcpResourcePath,
+        },
+        address,
+        route,
+      );
+      const requestId = new URL(started.location, at).searchParams.get("request")!;
+      const waiting = await oauth.status(requestId, at, started.browser, false, address);
+      if (waiting.status !== "waiting") throw new Error(waiting.status);
+      await oauth.decide(
+        {
+          type: "connection.authorize",
+          requestId,
+          idempotencyKey: `consent-${route}`,
+          decision: {
+            kind: "approve",
+            label: "Moving agent",
+            accessMode: "approval-required",
+            confirmationCode: waiting.code,
+          },
+        },
+        f.owner.user.id,
+        f.owner.id,
+        async () => undefined,
+      );
+      const code = new URL(oauth.complete(requestId, at, started.browser)).searchParams.get(
+        "code",
+      )!;
+      const tokens = await oauth.exchange(
+        at,
+        {
+          grant_type: "authorization_code",
+          code,
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+        },
+        route,
+      );
+      return { clientId, refreshToken: tokens.refresh_token };
+    }
+    const refreshAt = (
+      oauth: ConnectionOAuth,
+      at: string,
+      route: AgentConnectionRoute,
+      grant: { clientId: string; refreshToken: string },
+    ) =>
+      oauth.exchange(
+        at,
+        {
+          grant_type: "refresh_token",
+          refresh_token: grant.refreshToken,
+          client_id: grant.clientId,
+        },
+        route,
+      );
+
+    const remote = await signIn(f.oauth, stable, "remote");
+    const rotated = await refreshAt(f.oauth, stable, "remote", remote);
+    // The next refresh commits on the computer Opensteer is leaving, and its answer is lost.
+    const lost = await refreshAt(f.oauth, stable, "remote", {
+      clientId: remote.clientId,
+      refreshToken: rotated.refresh_token,
+    });
+    // A client that signed in at a Mac's own loopback address, which cannot follow a Change.
+    const loopback = await signIn(f.oauth, origin, "local");
+    const loopbackRotated = await refreshAt(f.oauth, origin, "local", loopback);
+    // An access token made for a script, whose answer is also lost before the move.
+    const tokenCommand = {
+      type: "connection.token.create" as const,
+      idempotencyKey: "token-before-the-move",
+      label: "Script",
+      accessMode: "approval-required" as const,
+      grant: { scope: "everything" as const },
+    };
+    const lostToken = await f.oauth.createToken(f.owner.user.id, tokenCommand);
+
+    // Change main computer: the database moves (with the credential key the refresh secret comes
+    // from); the new computer's Host has a signing key of its own and answers at another origin.
+    await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
+      f.database,
+    );
+    await sql`insert into deployment_adoption_in_progress (archive_id) values (${`arc_${randomUUID()}`})`.execute(
+      f.database,
+    );
+    const deployment = await f.database
+      .selectFrom("deployments")
+      .selectAll()
+      .executeTakeFirstOrThrow();
+    const adopting = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+    try {
+      await completeDeploymentAdoption(adopting, {
+        deploymentId: deployment.id,
+        archiveCreatedAt: new Date(),
+        kind: "change",
+        source: {
+          hostInstanceId: deployment.activeHostInstanceId,
+          epoch: deployment.epoch,
+          verificationKeys: [
+            {
+              algorithm: "Ed25519",
+              spki: f.keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+            },
+          ],
+        },
+        target: {
+          hostInstanceId: createId("hostInstance"),
+          canonicalOrigin: "http://target.example.invalid:4310",
+          deploymentShape: { kind: "personal" },
+          environmentId: createId("environment"),
+        },
+        links: { threadUrl: (threadId) => `/tasks/${threadId}` },
+      });
+    } finally {
+      await adopting.destroy();
+    }
+    const adoptedKeys = generateKeyPairSync("ed25519");
+    const revoked: string[] = [];
+    const adopted = new ConnectionOAuth({
+      deploymentId: f.deploymentId,
+      store: f.connections,
+      signingKey: adoptedKeys.privateKey,
+      verificationKey: adoptedKeys.publicKey,
+      refreshKey: f.refreshKey,
+      predecessorVerificationKeys: verificationKeySet(
+        await deploymentPredecessorVerificationKeys(f.database),
+      ).map(verificationPublicKey),
+      formerOrigins: [
+        "http://target.example.invalid:4310",
+        ...(await deploymentPredecessorPublicOrigins(f.database)),
+      ],
+      now: () => f.now(),
+      onRevoked: (_userId, connectionId) => revoked.push(connectionId),
+    });
+    try {
+      // The retry of the lost refresh gets the very pair it would have got before the move.
+      f.setNow(f.now() + 10_000);
+      const retried = await refreshAt(adopted, stable, "remote", {
+        clientId: remote.clientId,
+        refreshToken: rotated.refresh_token,
+      });
+      expect(retried).toEqual(lost);
+      // So does the retried create: the same connection and token, never a second connection.
+      expect(await adopted.createToken(f.owner.user.id, tokenCommand)).toEqual(lostToken);
+      const next = await refreshAt(adopted, stable, "remote", {
+        clientId: remote.clientId,
+        refreshToken: retried.refresh_token,
+      });
+      expect(next.refresh_token).not.toBe(retried.refresh_token);
+      expect(revoked).toEqual([]);
+
+      // The loopback client cannot reach its address any more. Its tokens presented at the stable
+      // address get the ordinary refusal that has an agent sign in again, never a revocation.
+      for (const refreshToken of [loopback.refreshToken, loopbackRotated.refresh_token])
+        await expect(
+          refreshAt(adopted, stable, "remote", { clientId: loopback.clientId, refreshToken }),
+        ).rejects.toMatchObject({ error: "invalid_grant" });
+      expect(revoked).toEqual([]);
+      expect(
+        await f.database
+          .selectFrom("agentConnections")
+          .select("revokedAt")
+          .where("revokedAt", "is not", null)
+          .execute(),
+      ).toEqual([]);
+
+      // A copy is still caught: the token whose successor the agent has since used, presented
+      // again, ends the connection as the person's Disconnect does.
+      await expect(
+        refreshAt(adopted, stable, "remote", {
+          clientId: remote.clientId,
+          refreshToken: rotated.refresh_token,
+        }),
+      ).rejects.toMatchObject({ error: "invalid_grant" });
+      expect(revoked).toHaveLength(1);
+
+      // Restore rotates deploymentTokenDerivationSalt so replaying a post-backup createToken
+      // command cannot mint the same bearer again.
+      const postBackupCommand = {
+        type: "connection.token.create" as const,
+        idempotencyKey: "token-after-backup",
+        label: "Post-backup script",
+        accessMode: "approval-required" as const,
+        grant: { scope: "everything" as const },
+      };
+      const credentialKey = randomBytes(32);
+      const beforeRestoreOAuth = new ConnectionOAuth({
+        deploymentId: f.deploymentId,
+        store: f.connections,
+        signingKey: adoptedKeys.privateKey,
+        verificationKey: adoptedKeys.publicKey,
+        refreshKey: refreshSuccessorKey(
+          credentialKey,
+          await deploymentTokenDerivationSalt(f.database),
+        ),
+        now: () => f.now(),
+      });
+      const mintedBeforeRestore = await beforeRestoreOAuth.createToken(
+        f.owner.user.id,
+        postBackupCommand,
+      );
+      beforeRestoreOAuth.close();
+      await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
+        f.database,
+      );
+      await sql`insert into deployment_adoption_in_progress (archive_id) values (${`arc_${randomUUID()}`})`.execute(
+        f.database,
+      );
+      const beforeRestoreDep = await f.database
+        .selectFrom("deployments")
+        .selectAll()
+        .executeTakeFirstOrThrow();
+      const restoring = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+      try {
+        await completeDeploymentAdoption(restoring, {
+          deploymentId: beforeRestoreDep.id,
+          archiveCreatedAt: new Date(),
+          kind: "restore",
+          source: {
+            hostInstanceId: beforeRestoreDep.activeHostInstanceId,
+            epoch: beforeRestoreDep.epoch,
+            verificationKeys: [
+              {
+                algorithm: "Ed25519",
+                spki: adoptedKeys.publicKey
+                  .export({ format: "der", type: "spki" })
+                  .toString("base64url"),
+              },
+            ],
+          },
+          target: {
+            hostInstanceId: createId("hostInstance"),
+            canonicalOrigin: "http://restored.example.invalid:4310",
+            deploymentShape: { kind: "personal" },
+            environmentId: createId("environment"),
+          },
+          links: { threadUrl: (threadId) => `/tasks/${threadId}` },
+        });
+      } finally {
+        await restoring.destroy();
+      }
+      const restoredKeys = generateKeyPairSync("ed25519");
+      const restoredOAuth = new ConnectionOAuth({
+        deploymentId: f.deploymentId,
+        store: f.connections,
+        signingKey: restoredKeys.privateKey,
+        verificationKey: restoredKeys.publicKey,
+        refreshKey: refreshSuccessorKey(
+          credentialKey,
+          await deploymentTokenDerivationSalt(f.database),
+        ),
+        now: () => f.now(),
+      });
+      try {
+        const replayedAfterRestore = await restoredOAuth.createToken(
+          f.owner.user.id,
+          postBackupCommand,
+        );
+        expect(replayedAfterRestore.token).not.toBe(mintedBeforeRestore.token);
+        expect(replayedAfterRestore.connection.id).not.toBe(mintedBeforeRestore.connection.id);
+      } finally {
+        restoredOAuth.close();
+      }
+    } finally {
+      adopted.close();
+    }
+  });
+
   it("grants a refreshable connection for no scope, opensteer or offline_access", async () => {
     const f = await fixture();
     for (const scope of [
@@ -836,7 +1185,7 @@ integration("external MCP OAuth over HTTP", () => {
 
   it("requires signed-in owner consent, protects mutations from CSRF and denies without a connection", async () => {
     const f = await fixture();
-    const registration = f.oauth.register(origin, { redirect_uris: [redirectUri] });
+    const registration = f.oauth.register({ redirect_uris: [redirectUri] });
     const query = new URLSearchParams({
       client_id: registration.client_id,
       response_type: "code",
@@ -2016,6 +2365,7 @@ integration("external MCP OAuth over HTTP", () => {
         },
         other,
         f.owner.id,
+        async () => undefined,
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
     // Still waiting for its owner, who reads it and may answer it.
@@ -2113,5 +2463,108 @@ integration("external MCP OAuth over HTTP", () => {
     expect(attempts.json().data.attempts).toContainEqual(
       expect.objectContaining({ agent: "cursor", reason: "no-credential", route: "local" }),
     );
+  });
+});
+
+integration("Confirm it's you for an agent's authority", () => {
+  const stale = (f: Awaited<ReturnType<typeof fixture>>) =>
+    f.database
+      .updateTable("authSessions")
+      .set({ signedInAt: new Date(Date.now() - 60 * 60_000) })
+      .where("userId", "=", f.owner.user.id)
+      .execute();
+  const signedInMomentsAgo = (f: Awaited<ReturnType<typeof fixture>>) =>
+    f.database
+      .updateTable("authSessions")
+      .set({ signedInAt: new Date() })
+      .where("userId", "=", f.owner.user.id)
+      .execute();
+  const dispatch = (f: Awaited<ReturnType<typeof fixture>>, command: Record<string, unknown>) =>
+    injectRpcRequest(f.app, "commands.dispatch", command, f.headers);
+
+  it("approving a sign-in asks; denying it never does", async () => {
+    const f = await fixture({ signedInMomentsAgo: false });
+    const first = await f.begin();
+    const approve = (requestId: string, code: string) =>
+      dispatch(f, {
+        type: "connection.authorize",
+        requestId,
+        idempotencyKey: `approve-${requestId}`,
+        decision: {
+          kind: "approve",
+          label: "My agent",
+          accessMode: "approval-required",
+          confirmationCode: code,
+        },
+      });
+    const refused = await approve(first.requestId, await f.codeOf(first.requestId));
+    expect(refused.statusCode, refused.body).toBe(403);
+    expect(refused.json().error.reason).toBe(presenceRequiredReason);
+    expect(await f.connections.list(f.owner.user.id)).toEqual([]);
+    // A wrong code is never read without the person present: no attempt is spent on it.
+    expect((await approve(first.requestId, "000000")).json().error.reason).toBe(
+      presenceRequiredReason,
+    );
+    const denied = await dispatch(f, {
+      type: "connection.authorize",
+      requestId: first.requestId,
+      idempotencyKey: "deny",
+      decision: { kind: "deny" },
+    });
+    expect(denied.statusCode, denied.body).toBe(200);
+
+    const second = await f.begin();
+    await signedInMomentsAgo(f);
+    const approved = await approve(second.requestId, await f.codeOf(second.requestId));
+    expect(approved.statusCode, approved.body).toBe(200);
+  });
+
+  it("widening a connection asks under its lock; renaming and narrowing never do", async () => {
+    const f = await fixture();
+    const selected = { scope: "selected", tasks: true, resources: [] } as const;
+    const grant = await f.authorize("approval-required");
+    expect((await f.exchange(grant)).statusCode).toBe(200);
+    const [connection] = await f.connections.list(f.owner.user.id);
+    expect(connection).toBeDefined();
+    let revision = connection!.grantRevision;
+    const update = async (key: string, change: Record<string, unknown>) => {
+      const answer = await dispatch(f, {
+        type: "connection.update",
+        connectionId: connection!.id,
+        expectedRevision: revision,
+        idempotencyKey: key,
+        ...change,
+      });
+      if (answer.statusCode === 200) revision = answer.json().data.connection.grantRevision;
+      return answer;
+    };
+
+    await stale(f);
+    expect((await update("rename", { label: "Renamed" })).statusCode).toBe(200);
+    expect((await update("to-selected", { grant: selected })).statusCode).toBe(200);
+    expect(
+      (await update("narrow", { grant: { scope: "selected", tasks: false, resources: [] } }))
+        .statusCode,
+    ).toBe(200);
+    for (const [key, change] of [
+      ["everything", { grant: { scope: "everything" } }],
+      ["tasks", { grant: selected }],
+      ["mode", { accessMode: "full-access" }],
+    ] as const) {
+      const refused = await update(key, change);
+      expect(refused.statusCode, `${key}: ${refused.body}`).toBe(403);
+      expect(refused.json().error.reason).toBe(presenceRequiredReason);
+    }
+    // Nothing of a refused widening was written.
+    const [kept] = await f.connections.list(f.owner.user.id);
+    expect(kept).toMatchObject({
+      grant: { scope: "selected", tasks: false },
+      accessMode: "approval-required",
+    });
+
+    await signedInMomentsAgo(f);
+    const widened = await update("everything-present", { grant: { scope: "everything" } });
+    expect(widened.statusCode, widened.body).toBe(200);
+    expect(widened.json().data.connection.grant).toEqual({ scope: "everything" });
   });
 });

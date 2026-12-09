@@ -310,7 +310,7 @@ function useSignInSections(input: {
         ...(end.kind === "account-link-required"
           ? {
               footer: {
-                text: "Link it in Settings → Account on the computer itself, then sign in again.",
+                text: "Sign in on the main computer, then try again.",
               },
             }
           : {}),

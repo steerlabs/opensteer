@@ -2,7 +2,9 @@ import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { runToolCapabilitiesFor } from "./browser-capability.js";
 import { promptCacheExpiresAt } from "@opensteer/core";
 import {
+  assertHomeMayStartWork,
   connectionIsWaiting,
+  isHomeWorkWaiting,
   triggerAnchorStopIsHeld,
   triggerChatIsWaiting,
   dispatchNodeStop,
@@ -534,6 +536,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             subject: { kind: "binding", bindingId: `run:${context.run.id}` },
           })
     ).catch((error: unknown) => {
+      if (isHomeWorkWaiting(error)) throw homeWorkWaitingHeld();
       // A chat that is only paused holds its Run until it is back; only an end fails it. The
       // read that refused it said which.
       if (runConnectionId !== null && connectionIsWaiting(error)) throw chatRunHeld();
@@ -834,6 +837,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     // a Stop included, cannot launch new work.
     const dispatch = {
       beforeSend: async () => {
+        try {
+          await assertHomeMayStartWork(this.#store.database);
+        } catch (error) {
+          if (isHomeWorkWaiting(error)) throw homeWorkWaitingHeld();
+          throw error;
+        }
         if (authority.agentConnection) {
           const connectionId = authority.agentConnection.agentConnectionId;
           try {
@@ -846,6 +855,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
               mode: authority.mode,
             });
           } catch (error) {
+            if (isHomeWorkWaiting(error)) throw homeWorkWaitingHeld();
             // Paused while the Run was being prepared: held for the chat, as at the first check.
             if (connectionIsWaiting(error)) throw chatRunHeld();
             // Its message's sender stopped being "me" since the claim: it ends, and the chat
@@ -948,6 +958,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       try {
         return await step();
       } catch (error) {
+        if (isHomeWorkWaiting(error)) throw homeWorkWaitingHeld();
         if (triggerChatIsWaiting(error)) throw chatRunHeld();
         if (triggerAnchorStopIsHeld(error)) throw anchorStopHeld();
         throw error;
@@ -1068,8 +1079,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         // Held here, the Runner never had it: the registry records it not admitted, which undoes
         // the running stamp, and the coordinator returns it to pending.
         beforeSend: async () => {
-          await heldIfWaiting(() =>
-            this.#triggers.assertActiveExecutionBinding({
+          await heldIfWaiting(async () => {
+            await assertHomeMayStartWork(this.#store.database);
+            await this.#triggers.assertActiveExecutionBinding({
               environmentId: context.anchorThread.environmentId,
               executionGeneration,
               occurrenceId: context.occurrence.id,
@@ -1078,8 +1090,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
               runnerBootId: identity.bootId,
               runnerId: identity.runnerId,
               threadId: context.anchorThread.id,
-            }),
-          );
+            });
+          });
         },
         // Z4: Stamp frame_sent_at at the point of no return inside RunnerRegistry.dispatch,
         // after every refusing check (offline, connection replaced, agents stopped, aborted).
@@ -1272,17 +1284,17 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
   ): Promise<void> {
     try {
       await validate();
-      const beforeSend =
-        reauthorize &&
-        (async () => {
-          try {
-            await reauthorize();
-          } catch (error) {
-            if (!(error instanceof OpensteerError) || error.code !== "forbidden") throw error;
-            throw new CommandDispatchError(error.message, "failed");
-          }
-        });
-      await this.#runners.dispatch(runnerCommand, signal, beforeSend ? { beforeSend } : undefined);
+      const beforeSend = async () => {
+        try {
+          await assertHomeMayStartWork(this.#store.database);
+          await reauthorize?.();
+        } catch (error) {
+          if (isHomeWorkWaiting(error)) throw homeWorkWaitingHeld();
+          if (!(error instanceof OpensteerError) || error.code !== "forbidden") throw error;
+          throw new CommandDispatchError(error.message, "failed");
+        }
+      };
+      await this.#runners.dispatch(runnerCommand, signal, { beforeSend });
     } catch (error) {
       if (!(error instanceof CommandDispatchError) || error.disposition !== "failed") throw error;
       await this.#store.refuseSteer(
@@ -1294,6 +1306,15 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     }
     await this.#store.succeedCommand(command.id);
   }
+}
+
+/** Work waits while this Home may not start work (lease, seal, moved): never failed. */
+function homeWorkWaitingHeld(): CommandDispatchError {
+  return new CommandDispatchError(
+    "Opensteer cannot start work on this computer right now; this waits until it can.",
+    "held",
+    { provenNotStarted: true },
+  );
 }
 
 /** A Run of a paused chat waits for the chat: no failure, no error, no timer; its resume wakes it. */

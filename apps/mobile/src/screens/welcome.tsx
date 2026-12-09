@@ -1,73 +1,81 @@
 import { useHeaderHeight } from "@react-navigation/elements";
-import { useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import type { ReactNode } from "react";
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { color, space } from "../theme.js";
-import {
-  AppText,
-  DisplayTitle,
-  PrimaryButton,
-  RowGroup,
-  SecondaryButton,
-  SectionLabel,
-} from "../ui/primitives.js";
+import { AddressText } from "../ui/address-text.js";
+import { AgentOrb } from "../ui/agent-orb.js";
+import { AppText, DisplayTitle, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
 import { Screen, useReadingColumn } from "../ui/screen.js";
-import { Symbol } from "../ui/symbol.js";
-import { thisPhoneNoun } from "../computers/phone-noun.js";
 import {
-  keylessWelcomeCopy,
   shareMacLink,
   welcomeCopy,
   welcomePresentation,
   type WelcomeProps,
 } from "./welcome-model.js";
-import { AddressText } from "../ui/address-text.js";
 
 /**
- * The first run on Android: the same form as iOS's, drawn with this app's own
- * rows, because the Android app has no native form to borrow.
+ * The root Welcome, Opening, Empty, and Unreachable states on Android (and tests).
  */
 export function Welcome(props: WelcomeProps): ReactNode {
   const view = welcomePresentation(props);
+  const hintSwitch = view.switchSignIn?.kind === "hint" ? view.switchSignIn : null;
   const column = useReadingColumn();
   const headerHeight = useHeaderHeight();
-  // On the door and on "where", the other ways in wait behind one small link.
-  const [otherWays, setOtherWays] = useState(false);
-  const keyless = view.mode === "keyless";
-  const otherRows = keyless
-    ? [<WelcomeRow key="address" label={keylessWelcomeCopy.address} onPress={props.onAddress} />]
-    : [
-        <WelcomeRow
-          detail={welcomeCopy.scanDetail}
-          key="scan"
-          label={welcomeCopy.scan}
-          onPress={props.onScan}
-        />,
-        <WelcomeRow
-          detail={welcomeCopy.addressDetail}
-          key="address"
-          label={welcomeCopy.address}
-          onPress={props.onAddress}
-        />,
-      ];
+  const canRefresh =
+    (view.mode === "empty" || view.mode === "unreachable") && props.onRefresh !== undefined;
+
   return (
     <Screen>
       <ScrollView
         contentContainerStyle={[styles.content, column, { paddingTop: headerHeight }]}
         contentInsetAdjustmentBehavior="never"
+        refreshControl={
+          canRefresh ? (
+            <RefreshControl
+              onRefresh={() => void props.onRefresh?.()}
+              refreshing={props.refreshing === true}
+              tintColor={color.muted}
+            />
+          ) : undefined
+        }
       >
         <View style={styles.intro}>
-          <Symbol name="laptopcomputer.and.iphone" size={40} tint={color.ember} />
-          <DisplayTitle style={styles.centred}>{view.title}</DisplayTitle>
-          <AppText role="body" style={styles.centred} tone="soft">
-            {view.sentence(thisPhoneNoun)}
-          </AppText>
+          <AgentOrb size={56} />
+          {view.mode === "opening" ? (
+            <>
+              {view.failure === null ? <ActivityIndicator color={color.muted} /> : null}
+              <AppText role="secondary" style={styles.centred} tone="muted">
+                {view.title}
+              </AppText>
+            </>
+          ) : (
+            <>
+              {view.signInLine === null ? null : (
+                <AppText role="secondary" style={styles.centred} tone="muted">
+                  {view.signInLine}
+                </AppText>
+              )}
+              {view.mismatchLine === null ? null : (
+                <AppText role="body" style={styles.centred} tone="soft">
+                  {view.mismatchLine}
+                </AppText>
+              )}
+              <DisplayTitle style={styles.centred}>{view.title}</DisplayTitle>
+              {view.detail === null ? null : (
+                <AppText role="body" style={styles.centred} tone="soft">
+                  {view.detail}
+                </AppText>
+              )}
+            </>
+          )}
         </View>
+
         {view.failure === null ? null : (
           <AppText role="secondary" style={styles.centred} tone="danger">
             {view.failure}
           </AppText>
         )}
-        {/* The Opensteer account finds a Home on a Mac or a Cloud Computer, so it leads. */}
+
         {view.account === null ? null : (
           <PrimaryButton
             busy={props.signingIn}
@@ -77,24 +85,48 @@ export function Welcome(props: WelcomeProps): ReactNode {
             prominent
           />
         )}
-        {keyless ? (
-          <>
-            {view.macLink === null ? null : (
+
+        {view.mode === "empty" ? (
+          <View style={styles.actions}>
+            {hintSwitch !== null && props.onSwitchSignIn !== undefined ? (
+              <PrimaryButton
+                busy={props.signingOut === true}
+                disabled={props.signingOut === true}
+                label={hintSwitch.label}
+                onPress={() => props.onSwitchSignIn?.(hintSwitch.provider)}
+                prominent
+              />
+            ) : null}
+            {view.macLink === null ? null : hintSwitch !== null ? (
+              <SecondaryButton
+                label={welcomeCopy.mac}
+                onPress={() => shareMacLink(view.macLink!)}
+              />
+            ) : (
               <PrimaryButton
                 label={welcomeCopy.mac}
                 onPress={() => shareMacLink(view.macLink!)}
                 prominent
               />
             )}
-            {view.macLink === null ? (
-              <PrimaryButton label={keylessWelcomeCopy.scan} onPress={props.onScan} prominent />
-            ) : (
-              <SecondaryButton label={keylessWelcomeCopy.scan} onPress={props.onScan} />
+            {props.onCloudComputer === undefined ? null : (
+              <SecondaryButton label={welcomeCopy.cloudComputer} onPress={props.onCloudComputer} />
             )}
-          </>
+          </View>
         ) : null}
-        {view.mode === "where" ? (
-          <>
+
+        {(view.mode === "unreachable" || (view.mode === "opening" && view.failure !== null)) &&
+        props.onRefresh !== undefined ? (
+          <PrimaryButton
+            busy={props.refreshing === true}
+            label={welcomeCopy.tryAgain}
+            onPress={() => void props.onRefresh?.()}
+            prominent
+          />
+        ) : null}
+
+        {view.mode === "empty" || view.mode === "unreachable" ? (
+          <View style={styles.accountFoot}>
             {view.signedInAs === null ? null : (
               <AddressText
                 role="secondary"
@@ -103,131 +135,35 @@ export function Welcome(props: WelcomeProps): ReactNode {
                 value={view.signedInAs}
               />
             )}
-            <View style={styles.section}>
-              <SectionLabel>{welcomeCopy.onMac}</SectionLabel>
-              <AppText role="secondary" tone="soft">
-                {welcomeCopy.onMacDetail}
-              </AppText>
-              {view.macLink === null ? null : (
-                <SecondaryButton
-                  label={welcomeCopy.mac}
-                  onPress={() => shareMacLink(view.macLink!)}
-                />
-              )}
-            </View>
-            {view.cloud === null ? null : (
-              <View style={styles.section}>
-                <SectionLabel>{welcomeCopy.onCloud}</SectionLabel>
-                <AppText role="secondary" tone="soft">
-                  {view.cloud.price === null
-                    ? view.cloud.detail
-                    : `${view.cloud.price}. ${view.cloud.detail}`}
-                </AppText>
-                {view.cloud.address === null ? null : (
-                  <RowGroup>
-                    {[
-                      <View key="address" style={[styles.row, styles.rowText]}>
-                        <AddressText
-                          role="body"
-                          style={styles.rowLabel}
-                          value={view.cloud.address}
-                        />
-                      </View>,
-                      <WelcomeRow
-                        key="copy"
-                        label={props.cloudCopied ? welcomeCopy.copied : welcomeCopy.copy}
-                        onPress={() => props.onCopyCloudAddress?.(view.cloud!.address!)}
-                      />,
-                    ]}
-                  </RowGroup>
-                )}
-              </View>
+            {props.onSignOut === undefined ? null : (
+              <SecondaryButton
+                disabled={props.signingOut === true}
+                label={
+                  props.signingOut
+                    ? welcomeCopy.signingOut
+                    : view.switchSignIn?.kind === "different"
+                      ? view.switchSignIn.label
+                      : welcomeCopy.signOut
+                }
+                onPress={props.onSignOut}
+              />
             )}
-          </>
-        ) : null}
-        <View style={styles.section}>
-          {keyless || otherWays ? (
-            <>
-              <SectionLabel>{welcomeCopy.otherWays}</SectionLabel>
-              <RowGroup>{otherRows}</RowGroup>
-            </>
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setOtherWays(true)}
-              style={styles.link}
-            >
-              <AppText role="secondaryMedium" tone="soft">
-                {welcomeCopy.otherWays}
+            {view.footer === null ? null : (
+              <AppText role="caption" style={styles.centred} tone="muted">
+                {view.footer}
               </AppText>
-            </Pressable>
-          )}
-          {view.footer === null ? null : (
-            <AppText role="caption" tone="muted">
-              {view.footer}
-            </AppText>
-          )}
-        </View>
+            )}
+          </View>
+        ) : null}
       </ScrollView>
     </Screen>
   );
 }
 
-function WelcomeRow(props: {
-  readonly busy?: boolean;
-  readonly detail?: string;
-  readonly disabled?: boolean;
-  readonly label: string;
-  readonly onPress: () => void;
-}): ReactNode {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ busy: props.busy ?? false, disabled: props.disabled ?? false }}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-    >
-      <View style={styles.rowLabel}>
-        <AppText role="body" tone={props.disabled ? "muted" : "default"}>
-          {props.label}
-        </AppText>
-        {props.detail === undefined ? null : (
-          <AppText role="caption" tone="muted">
-            {props.detail}
-          </AppText>
-        )}
-      </View>
-      {props.busy === true ? (
-        <ActivityIndicator color={color.muted} />
-      ) : (
-        <Symbol name="chevron.right" size={13} tint={color.mutedDim} />
-      )}
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
+  accountFoot: { gap: space[12] },
+  actions: { gap: space[12] },
   centred: { textAlign: "center" },
   content: { flexGrow: 1, gap: space[24], justifyContent: "center", paddingBottom: space[24] },
-  intro: { alignItems: "center", gap: space[8] },
-  // A link is still a touch: at least 44 points tall.
-  link: {
-    alignSelf: "center",
-    justifyContent: "center",
-    minHeight: 44,
-    paddingHorizontal: space[8],
-  },
-  pressed: { backgroundColor: color.surfacePressed },
-  row: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[12],
-    minHeight: 50,
-    paddingHorizontal: space[16],
-  },
-  rowLabel: { flex: 1 },
-  // A row of text that may wrap to several lines keeps clear of the rows beside it.
-  rowText: { paddingVertical: space[12] },
-  section: { gap: space[8] },
+  intro: { alignItems: "center", gap: space[12] },
 });

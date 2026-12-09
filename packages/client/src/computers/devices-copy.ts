@@ -1,26 +1,51 @@
 /**
- * Every word the Devices screens, the Device and Home pages and the asleep moment show, by
- * stable id. Web and phone both read these, so they say the same thing. `{name}` marks a
+ * Every word the Devices screens, the Device and main computer pages and the asleep moment show,
+ * by stable id. Web and phone both read these, so they say the same thing. `{name}` marks a
  * value filled in by `deviceWords`.
  */
 export const devicesCopy = {
   "devices.title": "Devices",
-  "devices.lead": "Your Opensteer lives on {home}. Agents reach your other devices through it.",
+  "devices.lead": "Opensteer runs on {home}. Agents reach your other devices through it.",
   "devices.lead.cloud": "your Cloud Computer",
-  "devices.section.home": "Home",
-  "devices.section.devices": "Devices",
+  "devices.intro": "Agents reach your other devices through your main computer.",
+  "devices.section.main": "Main computer",
+  "devices.section.computers": "Computers",
+  "devices.section.phones": "Phones",
   "devices.section.alsoSignedIn": "Also signed in",
+  "devices.alsoSignedIn.caption": "Signed in to Opensteer in a browser. Agents can’t use these.",
+  "devices.phones.empty": "No phones yet. Add a phone to use Opensteer on the go.",
+  "devices.tag.main": "Main",
+  "devices.tag.thisDevice": "This device",
   "devices.add": "Add a device",
-  "devices.home.thisMac": "This Mac · Home · Running",
-  "devices.home.mac": "Home · Online",
-  "devices.home.server": "Home · Server · Online",
-  "devices.home.cloud": "Home · Always on",
+  "add.mac": "Mac",
+  "add.mac.detail": "Install Opensteer on it and sign in with the same account.",
+  "add.mac.install": "Install Opensteer on the Mac.",
+  "add.mac.signIn": "Sign in with the same Opensteer account.",
+  "add.mac.add": "Choose Add this Mac there. You decide whether agents can use it.",
+  "add.mac.get": "Get Opensteer for Mac",
+  "add.mac.send": "Send me the Mac download",
+  "add.phone": "Phone",
+  "add.phone.detail": "Install the Opensteer app and sign in with the same account.",
+  "add.phone.steps":
+    "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
+  "add.phone.iphoneScreen": "Let agents control an iPhone’s screen",
+  "add.phone.iphoneScreenDetail":
+    "An iPhone your agent controls through your Mac, plugged in or on the same Wi‑Fi.",
+  "add.phone.agentPhone": "A phone only agents use",
+  "add.phone.agentPhoneDetail": "A spare Android phone plugged into a Mac, set up over USB.",
+  "add.phone.onMac": "Set these up in Opensteer on your Mac: Devices › Add a device › Phone.",
+  "devices.main.thisMac": "This Mac · Running",
+  "devices.main.mac": "Online",
+  "devices.main.server": "Online",
+  "devices.main.cloud": "Always on",
+  "devices.main.backedUp": "Backed up {time}",
   "devices.status.online": "Online",
   "devices.status.asleep": "Asleep · seen {time}",
   "devices.status.asleepNow": "Asleep",
   "devices.status.offline": "Offline · seen {time}",
   "devices.status.offlineNow": "Offline",
   "devices.status.needsUpdate": "Update Opensteer on {device}",
+  "devices.status.signInAgain": "Needs to sign in again",
   "devices.status.screenThrough": "iPhone Screen · through {device}",
   "devices.asleep.explain": "Its tabs and apps wait until it wakes. Agents can’t use it meanwhile.",
   "devices.temporary.badge": "Temporary",
@@ -32,8 +57,9 @@ export const devicesCopy = {
     "For a cloud machine you will shut down. A restart or a short network drop keeps it. Tasks still running there fail when it is removed.",
   "devices.temporary.away": "Offline · removed if not back within 10 minutes",
   "devices.switch.browser": "Browser",
-  "devices.switch.apps": "Apps",
-  "devices.switch.files": "Files and commands",
+  "devices.switch.apps": "Screen & apps",
+  "devices.switch.files": "Files",
+  "devices.switch.commands": "Run commands",
   "devices.switch.agents": "Run tasks",
   "devices.switch.footer":
     "Connected agents also need you to choose this device’s profile or app for them.",
@@ -43,19 +69,15 @@ export const devicesCopy = {
   "devices.reach.deployment": "Allow agents in this Opensteer",
   "devices.switch.browserDetail": "Open and use tabs",
   "devices.switch.appsDetail": "See and control apps",
-  "devices.switch.filesDetail": "Read files and run commands",
+  "devices.switch.filesDetail": "Read and change files",
+  "devices.switch.commandsDetail": "Run commands in a shell",
   "devices.switch.agentsDetail": "Start and run tasks here",
-  "home.remoteAccess": "Remote access",
-  "place.kind.cloud": "Cloud Computer",
+  "home.account": "Opensteer account",
   "home.thisMac": "Running on this Mac",
-  "home.kept.mac": "Your Opensteer lives on this Mac, so it can’t be removed.",
-  "home.kept.server": "Your Opensteer lives on this server, so it can’t be removed.",
-  "home.kept.cloud": "Your Opensteer lives on this Cloud Computer, so it can’t be removed.",
+  "main.kept": "This is your main computer, so it can’t be removed.",
   "home.address": "Address",
   "home.version": "Version",
   "home.owner": "Signed in as owner",
-  "asleep.gate":
-    "{device} isn’t reachable. It may be asleep or offline. Agents can’t use it until it’s back.",
   "asleep.activity": "Couldn’t reach {device}: asleep",
   "asleep.someDevice": "a device",
 } as const;
@@ -71,17 +93,7 @@ export function deviceWords(
   );
 }
 
-/**
- * Why the Home's own device can't be removed, said of what it is: a Mac, a server, or a
- * Cloud Computer. Never "this Mac" for a Home that isn't one.
- */
-export function homeKeptWords(home: "this-mac" | "mac" | "server" | "cloud"): string {
-  return deviceWords(homeKept[home]);
+/** Why the main computer can't be removed. */
+export function homeKeptWords(_home: "this-mac" | "mac" | "server" | "cloud"): string {
+  return deviceWords("main.kept");
 }
-
-const homeKept = {
-  "this-mac": "home.kept.mac",
-  mac: "home.kept.mac",
-  server: "home.kept.server",
-  cloud: "home.kept.cloud",
-} as const satisfies Record<string, DevicesCopyId>;

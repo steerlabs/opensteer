@@ -566,17 +566,28 @@ function assertStableIdentity(
   }
 }
 
-function assertCompatibleRuntimeTransition(
+export function isSupportedPostgresMajorUpgrade(fromMajor: number, toMajor: number): boolean {
+  return fromMajor === 17 && toMajor === 18;
+}
+
+export function assertCompatibleRuntimeTransition(
   previous: PersonalRuntimeIdentity,
   next: PersonalRuntimeIdentity,
 ): void {
   if (
     previous.operatingSystem !== next.operatingSystem ||
-    previous.architecture !== next.architecture ||
-    previous.postgresMajor !== next.postgresMajor
+    previous.architecture !== next.architecture
   ) {
     throw new PersonalRuntimeTransitionError(
-      "Personal runtime updates must retain the operating system, architecture, and PostgreSQL major version.",
+      "Personal runtime updates must retain the operating system and architecture.",
+    );
+  }
+  if (
+    previous.postgresMajor !== next.postgresMajor &&
+    !isSupportedPostgresMajorUpgrade(previous.postgresMajor, next.postgresMajor)
+  ) {
+    throw new PersonalRuntimeTransitionError(
+      `Personal runtime updates cannot migrate PostgreSQL major version ${previous.postgresMajor} to ${next.postgresMajor}.`,
     );
   }
   for (const [label, before, after] of [

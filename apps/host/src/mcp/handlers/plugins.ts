@@ -472,6 +472,7 @@ export class PluginToolHandlers {
           const live = await o.store.admitExecution({
             ownerUserId: caller.userId,
             subject: { kind: "binding", bindingId: `session:${row.agentSessionId}` },
+            allowWhileHomeHeld: true,
           });
           if (
             live.agentConnection?.grantRevision !== caller.grantRevision ||

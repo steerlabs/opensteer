@@ -139,11 +139,20 @@ describe("NativePersonalHostControl bootstrap", () => {
 
     await expect(
       control.claimOwner(hostOrigin, manifest(), token, new AbortController().signal),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatch(/^ses_/u);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(`${hostOrigin}/v1/rpc/auth.setup.claim`);
     expect(requests[0]?.headers.get("origin")).toBe(hostOrigin);
     await expect(requests[0]?.json()).resolves.toEqual({ kind: "local-machine-owner", token });
+    // After the person signed in to their account again, the claim says so, and nothing else.
+    await control.claimOwner(hostOrigin, manifest(), token, new AbortController().signal, {
+      present: true,
+    });
+    await expect(requests[1]?.json()).resolves.toEqual({
+      kind: "local-machine-owner",
+      token,
+      present: true,
+    });
   });
 
   it("names the rejected session instead of hanging when the Host refuses bootstrap", async () => {
@@ -570,6 +579,30 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     }
   });
 
+  it("sends main-computer lease release and renew requests with the supervisor capability", async () => {
+    const capability = `Bearer ${"c".repeat(43)}`;
+    const requests: Request[] = [];
+    const host = new NativePersonalRemoteHostControl({
+      executorAuthorization: () => capability,
+      fetch: async (_deploymentId, input, init) => {
+        requests.push(new Request(input, init));
+        return new Response(null, { status: 204 });
+      },
+    });
+    await host.releaseMainComputerLease(runtime, { timeoutMs: 3_000 });
+    await host.renewMainComputerLease(runtime, { timeoutMs: 3_000 });
+    expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual(
+      [
+        "DELETE /v1/personal-remote-access/executor/main-computer-lease",
+        "POST /v1/personal-remote-access/executor/main-computer-lease/renew",
+      ],
+    );
+    for (const request of requests) {
+      expect(request.headers.get("authorization")).toBe(capability);
+      expect(request.credentials).toBe("omit");
+    }
+  });
+
   it("maps a rejected grant to the refreshable recovery and nothing else to it", async () => {
     await expect(
       refusal("personal-account-link-grant-expired", 403).consumeAccountLink(runtime, consumeInput),
@@ -579,14 +612,18 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
   it.each([
     "personal-account-link-reservation-expired",
     "personal-account-link-cancelled",
-  ] as const)("surfaces %s as an actionable dead end on consume and resume", async (reason) => {
+  ] as const)("surfaces %s as the lost-reservation error on consume and resume", async (reason) => {
     await expect(
       refusal(reason, 409).consumeAccountLink(runtime, consumeInput),
     ).rejects.toMatchObject({ code: reason, name: "PersonalAccountLinkReservationLostError" });
-    await expect(refusal(reason, 409).resumeAccountLink(runtime)).rejects.toMatchObject({
+    const resumed = refusal(reason, 409).resumeAccountLink(runtime);
+    await expect(resumed).rejects.toMatchObject({
       code: reason,
-      // The message names the move the owner has, since no refresh can help.
-      message: expect.stringContaining("Unlink this Opensteer"),
+      message: expect.stringMatching(/^Adding this Mac to your account /u),
+    });
+    // The link coordinator starts afresh on its own, so the sentence names nothing to do.
+    await expect(resumed).rejects.not.toMatchObject({
+      message: expect.stringMatching(/Remove|remove/u),
     });
   });
 

@@ -65,12 +65,15 @@ export class AccountDeletionService {
         // Each step renews the fence, so a slow deletion keeps it and only a dead one lets go.
         await this.#store.renewAccountDeletion(accountId, attemptId);
         try {
-          await this.#connectLifecycle.revoke(accountId, deployment.id, {
-            hostInstanceId: deployment.activeHostInstanceId,
-            // A fresh identity per attempt: a replayed one that another device's
-            // provision superseded would refuse every retry.
-            operationId: ConnectOperationIdSchema.parse(`cop_${randomUUID()}`),
-          });
+          await this.#connectLifecycle.settleHandoff(deployment.id);
+          if (deployment.reachability === "routed") {
+            await this.#connectLifecycle.revoke(accountId, deployment.id, {
+              hostInstanceId: deployment.activeHostInstanceId,
+              // A fresh identity per attempt: a replayed one that another device's
+              // provision superseded would refuse every retry.
+              operationId: ConnectOperationIdSchema.parse(`cop_${randomUUID()}`),
+            });
+          }
         } catch (error) {
           // The Host unlinked itself first, which is what this step wanted.
           if (!isNotFound(error)) throw error;

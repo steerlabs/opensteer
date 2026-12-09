@@ -40,23 +40,23 @@ afterEach(() => {
 
 const flowOver = (base: { key: string; name: string; params?: object }) => ({
   index: 1,
-  routes: [base, { key: "add", name: "Add", params: { screen: "AddPersonal" } }],
+  routes: [base, { key: "setup-ai", name: "SetupAi" }],
 });
 
-describe("adding a Home", () => {
-  it("ends the whole flow when it lands on the Home it was opened over", () => {
+describe("modal work over the root stack", () => {
+  it("ends the modal flow when resetting to the Opensteer it was opened over", () => {
     root.state = flowOver({ key: "home", name: "Home", params: { deploymentId: "dep_one" } });
     resetToDeployment("dep_one");
     expect(root.resetRoot).toHaveBeenCalledWith(deploymentRoot("dep_one"));
   });
 
-  it("ends the whole flow when it lands on a new Home from the list of Homes", () => {
+  it("ends the modal flow when landing on Opensteer from the chooser", () => {
     root.state = flowOver({ key: "list", name: "Deployments" });
     resetToDeployment("dep_new");
     expect(root.resetRoot).toHaveBeenCalledWith(deploymentRoot("dep_new"));
   });
 
-  it("holds a selection change while the flow is open, and moves once it has closed", () => {
+  it("holds a selection change while the modal flow is open, and moves once it has closed", () => {
     const destinations = { reconciled: vi.fn(), selectionToReconcile: () => true };
     const selection = { deploymentId: "dep_two", status: "ready" };
     root.state = flowOver({ key: "home", name: "Home", params: { deploymentId: "dep_one" } });

@@ -11,26 +11,61 @@ it("does not tell the owner about a page whose bind returns after abort", async 
   const bound = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   const workingIn = vi.fn();
-  const openPage = vi.fn(async () => {
-    entered.resolve();
-    await bound.promise;
-    return { tabId, targetId: "target", sessionId: "channel" };
-  });
+  const threadId = createId("thread");
+  const attach = vi.fn(async () => ({
+    dispatch: async ({ method }: { method: string }) => {
+      if (method === "Target.attachToTarget") {
+        entered.resolve();
+        await bound.promise;
+        return { result: Promise.resolve({ sessionId: "channel" }) };
+      }
+      return { result: Promise.resolve({ targetId: "target", url: "about:blank", title: "Test" }) };
+    },
+    close: () => released.resolve(),
+  }));
   const service = new BrowserScriptService({
-    browser: { browserBindingEnded: () => false },
-    store: { admitExecution: async () => ({ agentConnection: { grantRevision: 1 } }) },
-    sharedChromeTabs: { browserUsePort: () => ({ openPage, release: () => released.resolve() }) },
+    browser: {
+      browserBindingEnded: () => false,
+      flushPendingTabDescriptors: async () => {},
+      attachCdpForAgent: attach,
+    },
+    store: {
+      admitExecution: async ({
+        subject,
+      }: Parameters<
+        ConstructorParameters<typeof BrowserScriptService>[0]["store"]["admitExecution"]
+      >[0]) => ({
+        subject,
+        threadId,
+        taskMode: "full-access",
+        mode: "full-access",
+        agentConnection: { grantRevision: 1 },
+      }),
+    },
+    tabs: {
+      bindBrowserScript: async () => ({
+        backend: "cdp",
+        sessionId: `bsn_${crypto.randomUUID()}`,
+        tabId,
+      }),
+    },
     workingIn,
   } as unknown as ConstructorParameters<typeof BrowserScriptService>[0]);
   const result = service
     .runBrowserScript({
       authority: { ownerId, agentBindingId: `session:${createId("agentSession")}` },
-      sharedChromeTabId: tabId,
       contextKey: "returning-bind",
       code: `await openPage(${JSON.stringify(tabId)});`,
       signal: abort.signal,
     })
-    .catch(() => undefined);
+    .then(
+      (output) => {
+        entered.reject(new Error(`Browser script ended before binding: ${JSON.stringify(output)}`));
+      },
+      (error: unknown) => {
+        entered.reject(error);
+      },
+    );
   try {
     await entered.promise;
     abort.abort(new Error("The person narrowed the grant."));

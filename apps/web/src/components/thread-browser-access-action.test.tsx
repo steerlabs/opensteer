@@ -69,12 +69,12 @@ describe("BrowserAccessBody", () => {
 
     expect(markup).not.toContain('checked=""');
     expect(markup).not.toContain(">Name<");
-    expect(markup).toContain('disabled="" type="button">Use profile');
+    expect(markup).toContain('disabled="" type="button">Allow');
   });
 
   it("uses any profile as is and creates a new one without a grant", () => {
     const existing = render(choices, { kind: "existing", profileId: personalId });
-    expect(existing).toContain(">Use profile<");
+    expect(existing).toContain(">Allow<");
     expect(existing).toContain("Your agent can use every browser profile you have");
     expect(render(choices, { kind: "new" })).toContain(">Create profile<");
   });

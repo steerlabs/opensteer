@@ -1,5 +1,19 @@
+import { handleProvePresence } from "./methods/presence.js";
+import {
+  handleCancelMoveHere,
+  handleCancelRestoreWait,
+  handleRetryMoveHere,
+  handleDismissMainComputerNotice,
+  handleRestoreHere,
+  handleStartNewHere,
+} from "./methods/main-computer-move.js";
 import { iphoneHandlers } from "./methods/iphone.js";
-import { handleOldPersonalData, handleStartFresh } from "./methods/personal-data-reset.js";
+import {
+  handleOldPersonalData,
+  handleCancelErase,
+  handlePrepareErase,
+  handleStartFresh,
+} from "./methods/personal-data-reset.js";
 import {
   DesktopIntegrationAuthorizationSubscriptionSchema,
   DesktopFinishIntegrationAuthorizationInputSchema,
@@ -72,11 +86,11 @@ import {
   handleReauthorize,
   handleCheckDeployments,
   handleRefreshDirectory,
-  handleRemoveFromAccount,
   handleRetry,
   handleSelect,
   handleSignIn,
   handleSignOut,
+  handleAddThisMac,
   handleUnlinkPersonal,
 } from "./methods/connections.js";
 import {
@@ -419,6 +433,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     : null;
   register(desktopBridgeChannels.personalOldData, handleOldPersonalData(context));
   register(desktopBridgeChannels.personalStartFresh, handleStartFresh(context));
+  register(desktopBridgeChannels.personalPrepareErase, handlePrepareErase(context));
+  register(desktopBridgeChannels.personalCancelErase, handleCancelErase(context));
   register(desktopBridgeChannels.cloudComputerRead, handleCloudComputerRead(context));
   register(desktopBridgeChannels.cloudComputerAct, handleCloudComputerAct(context));
   register(desktopBridgeChannels.webLinkDelivery, (event, envelope) => {
@@ -522,19 +538,29 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.reauthorize, handleReauthorize(context));
   register(desktopBridgeChannels.checkDeployments, handleCheckDeployments(context));
   register(desktopBridgeChannels.refreshDirectory, handleRefreshDirectory(context));
-  register(desktopBridgeChannels.removeFromAccount, handleRemoveFromAccount(context));
   register(desktopBridgeChannels.retry, handleRetry(context));
   register(desktopBridgeChannels.requestFullDiskAccess, handleRequestFullDiskAccess(context));
   register(desktopBridgeChannels.select, handleSelect(context));
   register(desktopBridgeChannels.sendHostWebSocket, handleSendHostWebSocket(context));
   register(desktopBridgeChannels.signIn, handleSignIn(context));
   register(desktopBridgeChannels.signOut, handleSignOut(context));
+  register(desktopBridgeChannels.addThisMac, handleAddThisMac(context));
+  register(desktopBridgeChannels.restoreHere, handleRestoreHere(context));
+  register(desktopBridgeChannels.startNewHere, handleStartNewHere(context));
+  register(desktopBridgeChannels.cancelRestoreWait, handleCancelRestoreWait(context));
+  register(desktopBridgeChannels.retryMoveHere, handleRetryMoveHere(context));
+  register(desktopBridgeChannels.cancelMoveHere, handleCancelMoveHere(context));
+  register(
+    desktopBridgeChannels.dismissMainComputerNotice,
+    handleDismissMainComputerNotice(context),
+  );
   register(desktopBridgeChannels.prepareDeviceSetup, handlePrepareDeviceSetup(context));
   register(desktopBridgeChannels.accountSignOutPreview, handleAccountSignOutPreview(context));
   register(desktopBridgeChannels.retryDeviceConnection, handleRetryDeviceConnection(context));
   register(desktopBridgeChannels.setUpDevice, handleSetUpDevice(context));
   register(desktopBridgeChannels.leaveDeployment, handleLeaveDeployment(context));
   register(desktopBridgeChannels.bindDeviceSession, handleBindDeviceSession(context));
+  register(desktopBridgeChannels.provePresence, handleProvePresence(context));
   register(desktopBridgeChannels.unlinkPersonal, handleUnlinkPersonal(context));
 
   return () => {

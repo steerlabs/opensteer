@@ -21,7 +21,6 @@ export class DesktopPersonalHostRemoteAdapter
   readonly #host: Pick<
     NativePersonalRemoteHostControl,
     | "configure"
-    | "issuePairingCode"
     | "publishConnectProjection"
     | "revokeConnectResource"
     | "removeAccountLinkForUnlink"
@@ -35,7 +34,6 @@ export class DesktopPersonalHostRemoteAdapter
     readonly host: Pick<
       NativePersonalRemoteHostControl,
       | "configure"
-      | "issuePairingCode"
       | "publishConnectProjection"
       | "revokeConnectResource"
       | "removeAccountLinkForUnlink"
@@ -81,10 +79,6 @@ export class DesktopPersonalHostRemoteAdapter
       routeOrigin,
       schemaVersion: 1,
     });
-  }
-
-  async issuePairingCode() {
-    return this.#host.issuePairingCode(await this.#requireRuntime());
   }
 
   async revokeAccountSessionsForUnlink(): Promise<void> {

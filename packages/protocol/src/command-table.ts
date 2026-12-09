@@ -101,6 +101,12 @@ export interface CommandFace {
   /** Its handler needs the person's signed-in session today: every agent asks. */
   readonly personSession?: true;
   /**
+   * The person's alone: no agent runs it or asks to, not at Full access and not through a
+   * proposal the person approves. Every agent reads it as not there (moving Opensteer to another
+   * computer, or backing it up to the Opensteer account).
+   */
+  readonly personOnly?: true;
+  /**
    * What it starts goes on after the command returns, in the governed thing's lineage. A
    * connection acting on another lineage's thing asks: its Stop and Disconnect would not reach it.
    */
@@ -231,6 +237,24 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * leaves its outcome unknown. Each row's reason, with its handler's line, is in the rows file.
    */
   readonly effect?: "database";
+  /**
+   * It runs only with the person present: the person's own call carries a presence proof for
+   * exactly this command and input (the door's one presence check, called by `dispatchCommand`
+   * or, for `if-the-change-needs-it`, by the handler), and an
+   * agent's call, whatever its access, is always put to the person, whose approval carries it.
+   * `unless-own-device`: not when the session's own device is the device it governs (removing
+   * the device in your hand). `unless-own-key`: not when the command carries the key of the
+   * device this session is bound to (`preparedIdentity`, the device in your hand setting itself
+   * up again); a key the session is not bound to is any other device, which needs presence.
+   * `if-the-change-needs-it`: the handler decides, inside the transaction that makes the change,
+   * against what is stored there, and calls the door's presence check only then: signing out a
+   * session bound to a device other than the main computer (and not the device in your hand),
+   * turning on something agents may use on a device, approving an agent's sign-in, widening a
+   * connection, or approving an app or "Allow any app" on a device (what widens is defined once,
+   * in `agent-grants.ts` and `machineAccessWidens`). A change that only narrows never asks.
+   * An agent's call is put to the person all the same, and approving it needs presence.
+   */
+  readonly presence?: true | "unless-own-device" | "unless-own-key" | "if-the-change-needs-it";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -699,6 +723,7 @@ export const commandTable: CommandTable = {
     face: stored,
     governsKinds: ["device"],
     governs: (c) => resource("device", "deviceId" in c ? c.deviceId : c.runnerId),
+    presence: "if-the-change-needs-it",
   },
   "machine.rename": {
     family: "devices",
@@ -716,6 +741,7 @@ export const commandTable: CommandTable = {
     faces: one("destroy"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.machineId),
+    presence: "unless-own-device",
   },
   "machine.access.session.stop": {
     family: "devices",
@@ -726,6 +752,15 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("device-session", c.sessionId),
   },
   "machine.session.bind": {
+    family: "devices",
+    scope: "home",
+    step: "none",
+    faces: [personView],
+    governsKinds: ["device"],
+    governs: (c) => resource("device", c.machineId),
+    effect: "database",
+  },
+  "machine.notice.dismiss": {
     family: "devices",
     scope: "home",
     step: "none",
@@ -773,6 +808,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
+    presence: "unless-own-key",
   },
   "runner.enrollment.createPhone": {
     family: "devices",
@@ -781,6 +817,7 @@ export const commandTable: CommandTable = {
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
+    presence: "unless-own-key",
   },
   "runner.enrollment.retire": {
     family: "devices",
@@ -811,6 +848,8 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("device-setup", c.setupRequestId),
     secretFields: ["secrets"],
     answersAsk: { faces: [0], of: (c) => ({ kind: "device-setup", id: c.setupRequestId }) },
+    // Allowing a new or raised approval, "Allow any app" or a server asks; denying never.
+    presence: "if-the-change-needs-it",
   },
   "integration.computer.setup.set": {
     family: "device-apps",
@@ -819,6 +858,8 @@ export const commandTable: CommandTable = {
     faces: one("approve"),
     governsKinds: ["device-app"],
     governs: () => resource("device-app"),
+    // A new or raised approval asks, under its row lock; lowering access never.
+    presence: "if-the-change-needs-it",
   },
   "integration.computer.setup.cancel": {
     family: "device-apps",
@@ -857,6 +898,7 @@ export const commandTable: CommandTable = {
     scope: "nameable",
     step: "none",
     faces: one("approve"),
+    presence: "if-the-change-needs-it",
     governsKinds: ["device-data"],
     governs: (c) => resource("device-data", c.input.connectionId),
   },
@@ -929,14 +971,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["home"],
     governs: home("remote-access"),
   },
-  "personal.remoteAccess.pairing.create": {
-    family: "home",
-    scope: "home",
-    step: "none",
-    faces: one("widen-other", { also: "secret" }),
-    governsKinds: ["home"],
-    governs: home("remote-access"),
-  },
   "personal.accountLink.approve": {
     family: "home",
     scope: "home",
@@ -969,6 +1003,33 @@ export const commandTable: CommandTable = {
     governsKinds: ["home"],
     governs: home("account-link"),
   },
+  "backup.run": {
+    family: "home",
+    scope: "home",
+    step: "none",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+  },
+  "mainComputer.change.start": {
+    family: "home",
+    scope: "home",
+    step: "none",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+
+    // Moving Opensteer pauses every agent: the person confirms it with Touch ID or Face ID.
+    presence: true,
+  },
+  "mainComputer.change.cancel": {
+    family: "home",
+    scope: "home",
+    step: "none",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+  },
   "session.revoke": {
     family: "home",
     scope: "home",
@@ -976,6 +1037,7 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["session"],
     governs: (c) => resource("session", c.sessionId),
+    presence: "if-the-change-needs-it",
   },
 
   // Connected agents
@@ -991,6 +1053,8 @@ export const commandTable: CommandTable = {
     answersAsk: { faces: [0], of: (c) => ({ kind: "consent", id: c.requestId }) },
     // The code shown where the sign-in started is the person's to type, never an agent's.
     secretFields: ["decision.confirmationCode"],
+    // Approving asks the person present (its handler, before the code is read); denying never.
+    presence: "if-the-change-needs-it",
   },
   "connection.intent.create": {
     family: "connections",
@@ -1010,6 +1074,7 @@ export const commandTable: CommandTable = {
     governsKinds: ["connection"],
     governs: () => resource("connection"),
     effect: "database",
+    presence: true,
   },
   "connection.update": {
     family: "connections",
@@ -1020,6 +1085,8 @@ export const commandTable: CommandTable = {
     face: stored,
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
+    // Widening (`agentConnectionWidened`, under the row lock) asks; renaming and narrowing never.
+    presence: "if-the-change-needs-it",
   },
   "connection.revoke": {
     family: "connections",
@@ -1087,6 +1154,8 @@ export const commandTable: CommandTable = {
     face: (c) => (c.access === "off" ? 0 : undefined),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
+    // Raising it (`pluginAgentAccessWidened`, under the setting's row lock) asks; lowering never.
+    presence: "if-the-change-needs-it",
   },
   "plugins.account.create": {
     family: "plugins",
@@ -1302,6 +1371,8 @@ export const commandTable: CommandTable = {
     faces: one("widen-other"),
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
+    // A chat is a new connection with its own grant, made on its consent: it always asks.
+    presence: true,
   },
   "channel.me.link": {
     family: "chats",
@@ -1717,6 +1788,19 @@ export function commandRow<K extends CommandType>(type: K): CommandRow<K> {
 export function commandFace(command: Command): number | undefined {
   const row = commandRow(command.type) as CommandRow;
   return row.face ? row.face(command) : 0;
+}
+
+/**
+ * Whether a command may take authority away or remove something: the face its input shows is
+ * `narrow` or `destroy`, or, where only the stored state can tell, one of its faces is.
+ */
+export function commandMayNarrow(command: Command): boolean {
+  if (!Object.hasOwn(commandTable, command.type)) return false;
+  const row = commandRow(command.type) as CommandRow;
+  const at = commandFace(command);
+  return (at === undefined ? row.faces : [row.faces[at]!]).some(
+    (face) => face.class === "narrow" || face.class === "destroy",
+  );
 }
 
 /** The face's step for one caller: a connection lineage, a selected grant, or neither. */

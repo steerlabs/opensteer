@@ -4,7 +4,6 @@ import type {
   RpcCallOptions,
 } from "@opensteer/protocol";
 import { NotificationPreviews } from "../notifications/notification-preview.js";
-import { addPersonalDeployment } from "./add-deployment.js";
 import { savedViewFixture } from "../../test-support/saved-views.js";
 import {
   HostSessionExchangeError,
@@ -540,6 +539,8 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       });
       try {
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -605,6 +606,8 @@ describe("MobileClient upgrades of Account-connected computers", () => {
     });
     try {
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
       });
@@ -628,6 +631,8 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       const reopened = open(port.factory, files, { accountOrigin, records }).client;
       try {
         vi.spyOn(reopened.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -664,6 +669,8 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       });
       try {
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -1244,6 +1251,51 @@ async function signedIn(client: MobileClient): Promise<unknown> {
 }
 
 describe("MobileClient startup selection", () => {
+  it("drops a selected row an older catalog recorded as a member's, with its login on this phone", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const records = createSecureRecordStore({
+      keyPrefix: "opensteer.auth",
+      secureStore: new MemorySecureStore(),
+    });
+    await records.write(`personal.${serverId}`, JSON.stringify(personalSession()));
+    const shared = testDeploymentConnection({
+      deploymentId: serverId,
+      kind: "personal",
+      name: "Studio",
+      route: { generation: 1, kind: "connect" },
+    });
+    files.put(
+      "/private/deployments.json",
+      JSON.stringify({
+        deployments: [
+          {
+            ...shared,
+            source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+            accountAccess: "member",
+          },
+        ],
+        revision: 1,
+        schemaVersion: 5,
+        selectedDeploymentId: serverId,
+        updatedAt: "2026-08-11T10:00:00.000Z",
+      }),
+    );
+    files.put(
+      "/private/selection.json",
+      JSON.stringify({ schemaVersion: 1, selectedDeploymentId: serverId }),
+    );
+    const { client } = open(testPort({ held: false }).factory, files, { accountOrigin, records });
+    try {
+      await client.initialize();
+
+      expect(client.getSnapshot().selection).toMatchObject({ deploymentId: null, status: "ready" });
+      expect(client.getSnapshot().rows).toEqual([]);
+      expect(await records.read(`personal.${serverId}`)).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("distinguishes local hydration from a settled empty selection", async () => {
     const { client } = open(testPort({ held: false }).factory);
 
@@ -1278,7 +1330,7 @@ describe("MobileClient startup selection", () => {
     client.dispose();
   });
 
-  it("honours an explicit choice to stay on the list even with one deployment", async () => {
+  it("auto-selects a single entry even when selection.json recorded null, while leaving multiple entries for the chooser", async () => {
     const files = new MemoryPrivateFilesystem();
     files.put(
       "/private/selection.json",
@@ -1292,9 +1344,103 @@ describe("MobileClient startup selection", () => {
     await client.initialize();
 
     expect(client.getSnapshot().selection).toMatchObject({
+      deploymentId: serverId,
+      status: "ready",
+    });
+    client.dispose();
+
+    const multiFiles = new MemoryPrivateFilesystem();
+    multiFiles.put(
+      "/private/selection.json",
+      JSON.stringify({ schemaVersion: 1, selectedDeploymentId: null }),
+    );
+    const multi = open(testPort({ held: false }).factory, multiFiles);
+    await multi.client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    await multi.client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId })),
+    );
+
+    await multi.client.initialize();
+
+    expect(multi.client.getSnapshot().selection).toMatchObject({
       deploymentId: null,
       status: "ready",
     });
+    multi.client.dispose();
+  });
+
+  it("opens a single legacy non-account entry directly when there is no account Opensteer", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const { client } = open(testPort({ held: false }).factory, files);
+    await client.catalog.upsert(
+      asInput(
+        testDeploymentConnection({
+          kind: "personal",
+          deploymentId: serverId,
+          name: "Legacy Mac",
+        }),
+      ),
+    );
+
+    await client.initialize();
+
+    expect(client.getSnapshot().account.account.status).toBe("signed-out");
+    expect(client.getSnapshot().selection).toMatchObject({
+      deploymentId: serverId,
+      status: "ready",
+    });
+    client.dispose();
+  });
+
+  it("opens nothing saved while this phone is signed out of its Opensteer account", async () => {
+    const files = new MemoryPrivateFilesystem();
+    files.put(
+      "/private/selection.json",
+      JSON.stringify({ schemaVersion: 1, selectedDeploymentId: serverId }),
+    );
+    const { client } = open(testPort({ held: false }).factory, files, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    await client.catalog.upsertAndSelect(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+
+    await client.initialize();
+
+    expect(client.getSnapshot().account.account.status).toBe("signed-out");
+    expect(client.getSnapshot().selection).toMatchObject({ deploymentId: null, status: "ready" });
+    client.dispose();
+  });
+
+  it("removes a saved entry the signed-in account does not own once it signs in", async () => {
+    const { client, opened } = open(
+      testPort({ held: false }).factory,
+      new MemoryPrivateFilesystem(),
+      {
+        accountOrigin,
+        fetch: accountFetch(),
+      },
+    );
+    await client.catalog.upsertAndSelect(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      mainComputers: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
+    await client.initialize();
+
+    await signInTestAccount(client, opened);
+    await vi.waitFor(() => expect(client.getSnapshot().directory.status).toBe("ready"));
+    await settle();
+
+    expect(client.getSnapshot().catalog.deployments).toEqual([]);
+    expect(client.getSnapshot().selection.deploymentId).toBeNull();
     client.dispose();
   });
 
@@ -1359,8 +1505,16 @@ describe("MobileClient startup selection", () => {
       .spyOn(client.sessionExchange, "establish")
       .mockResolvedValue(sessionExchangeResponse());
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
-      await client.catalog.upsert(connectComputer(1));
-      return { syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)], unavailable: [] };
+      await client.catalog.upsert({
+        ...connectComputer(1),
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      return {
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+      };
     });
     await client.initialize();
 
@@ -1454,6 +1608,8 @@ describe("MobileClient Account directory state", () => {
       fetch: accountFetch(),
     });
     const pending = deferred<{
+      readonly ownedDeploymentIds: readonly never[];
+      readonly mainComputers: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly never[];
     }>();
@@ -1473,7 +1629,12 @@ describe("MobileClient Account directory state", () => {
       unavailable: [],
     });
 
-    pending.resolve({ syncedDeploymentIds: [], unavailable: [] });
+    pending.resolve({
+      ownedDeploymentIds: [],
+      mainComputers: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
     await settle();
     expect(client.getSnapshot().directory).toEqual({
       detail: null,
@@ -1492,7 +1653,12 @@ describe("MobileClient Account directory state", () => {
     const sync = vi
       .spyOn(client.accountDirectory, "sync")
       .mockRejectedValueOnce(new Error("The Account directory did not answer."))
-      .mockResolvedValue({ syncedDeploymentIds: [], unavailable: [] });
+      .mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+      });
     await client.initialize();
     await signInTestAccount(client, opened);
     await settle();
@@ -1520,13 +1686,14 @@ describe("MobileClient Account directory state", () => {
     });
     const unavailable = [
       {
-        accountAccess: "owner" as const,
         deploymentId: DeploymentIdSchema.parse(serverId),
         name: "Unavailable Host",
         reason: "host-unavailable" as const,
       },
     ];
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable,
     });
@@ -1549,9 +1716,10 @@ describe("MobileClient Account directory state", () => {
       fetch: accountFetch(),
     });
     const pending = deferred<{
+      readonly ownedDeploymentIds: readonly never[];
+      readonly mainComputers: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly {
-        readonly accountAccess: "owner";
         readonly deploymentId: ReturnType<typeof DeploymentIdSchema.parse>;
         readonly name: string;
         readonly reason: "host-unavailable";
@@ -1570,10 +1738,11 @@ describe("MobileClient Account directory state", () => {
       unavailable: [],
     });
     pending.resolve({
+      ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [
         {
-          accountAccess: "owner",
           deploymentId: DeploymentIdSchema.parse(serverId),
           name: "Prior Account Host",
           reason: "host-unavailable",
@@ -2016,7 +2185,6 @@ describe("MobileClient cold saved launch", () => {
       });
       if (connection.reachability !== "routed" || !connection.personalAccessRoute)
         throw new Error("Expected a verified Personal access route");
-      const accessRoute = connection.personalAccessRoute;
       await client.initialize();
       const establish = vi.fn(async () => sessionExchangeResponse());
       vi.spyOn(client.sessionExchange, "establish").mockImplementation(establish);
@@ -2025,20 +2193,16 @@ describe("MobileClient cold saved launch", () => {
           await client.signIn(serverId);
           return;
         }
-        await addPersonalDeployment({
-          catalog: client.catalog,
-          sessions: client.sessions,
-          exchange: { establish },
-          name: connection.name,
-          pairingCode: "123456",
-          verified: {
-            bootstrapMethods: connection.bootstrapMethods,
-            capabilities: [],
-            discovery: connection.authority.document,
-            discoveryEnvelope: connection.authority,
-            endpoint: connection.endpoints[0]!,
-            accessRoute,
-          },
+        const exchanged = await establish();
+        if (exchanged.credentialDelivery !== "header")
+          throw new Error("Expected header credential delivery");
+        await client.catalog.upsertAndSelect(asInput(connection));
+        await client.sessions.save({
+          absoluteExpiresAt: exchanged.credential.absoluteExpiresAt,
+          deploymentId: DeploymentIdSchema.parse(serverId),
+          expiresAt: exchanged.credential.expiresAt,
+          token: exchanged.credential.token,
+          viewLoginId: clientLoginId(crypto.randomUUID()),
         });
         await client.reconcile();
       };
@@ -2085,6 +2249,8 @@ describe("MobileClient cold saved launch", () => {
         String(input).startsWith(accountOrigin) ? account(input, init) : testFetch(input),
     });
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
     });
@@ -2683,12 +2849,11 @@ describe("MobileClient sign-in", () => {
   });
 
   it.each<{
-    readonly door: "account-grant" | "pairing-code" | null;
+    readonly door: "account-grant" | null;
     readonly outcome: HostSessionExchangeFailure;
     readonly status: "needs-sign-in" | "offline";
   }>([
     { door: "account-grant", outcome: "account-required", status: "needs-sign-in" },
-    { door: "pairing-code", outcome: "pairing-required", status: "needs-sign-in" },
     { door: "account-grant", outcome: "blocked", status: "needs-sign-in" },
     { door: null, outcome: "unavailable", status: "offline" },
   ])(
@@ -2769,7 +2934,7 @@ describe("MobileClient sign-in", () => {
     await settle();
 
     expect(client.getSnapshot().selection.row?.status).toBe("needs-sign-in");
-    expect(client.getSnapshot().selection.row?.signIn).toBe("pairing-code");
+    expect(client.getSnapshot().selection.row?.signIn).toBe("account-sign-in");
     client.dispose();
   });
 
@@ -3471,6 +3636,35 @@ describe("MobileClient and this iPhone's apps", () => {
     second.client.dispose();
   });
 
+  it("signs out locally when the main computer is unreachable and records unconfirmed removal instead of claiming done", async () => {
+    const iphone = iphoneOn(serverId);
+    const files = new MemoryPrivateFilesystem();
+    const { client } = open(testPort({ held: false }).factory, files, {
+      iphoneApps: iphone.controller.owner,
+    });
+    await client.catalog.upsertAndSelect(
+      asInput(
+        testDeploymentConnection({
+          kind: "personal",
+          deploymentId: serverId,
+          source: { issuer: accountOrigin, kind: "account", subject: accountSubject },
+        }),
+      ),
+    );
+    await client.initialize();
+
+    await client.signOutAccount();
+    await settle();
+
+    expect(client.getSnapshot().selection.deploymentId).toBeNull();
+    expect(client.getSnapshot().rows).toEqual([]);
+    expect(iphone.fake.device.calls).toEqual(["leave", "disconnect"]);
+    expect(iphone.controller.owner.enrolledDeploymentId()).toBeNull();
+    expect(iphone.controller.getState().notice).toMatchObject({ kind: "not-told" });
+    iphone.controller.dispose();
+    client.dispose();
+  });
+
   it("leaves the iPhone sharing when another Deployment is signed out", async () => {
     const port = testPort({ held: false, realCredentials: true });
     const iphone = iphoneOn(otherId);
@@ -3859,6 +4053,55 @@ describe("pending computer destination", () => {
     client.dispose();
   });
 
+  it("remembers the QR sign-in hint locally, forwards login_hint, and reads signInProvider from profile", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const receipt = `${"a".repeat(24)}.${"b".repeat(24)}.${"c".repeat(24)}`;
+    const baseFetch = accountFetch();
+    const fetchWithProfile: MobileClientOptions["fetch"] = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === `${accountOrigin}/v1/account/profile`) {
+        return Response.json({ name: "Tim", revision: 1, receipt, signInProvider: "google" });
+      }
+      return baseFetch(input, init);
+    };
+    const first = open(testPort({ held: false }).factory, privateFiles, {
+      accountOrigin,
+      fetch: fetchWithProfile,
+    });
+    first.client.openComputer(serverId, "apple");
+    await first.client.initialize();
+    expect(first.client.getSnapshot().signInHint).toBe("apple");
+    first.client.dispose();
+
+    // A fresh launch remembers the hint locally and sends login_hint on sign-in.
+    const second = open(testPort({ held: false }).factory, privateFiles, {
+      accountOrigin,
+      fetch: fetchWithProfile,
+    });
+    await second.client.initialize();
+    expect(second.client.getSnapshot().signInHint).toBe("apple");
+
+    vi.spyOn(second.client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      mainComputers: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
+    // The test fixture's openAuthorization resolves immediately before the callback runs.
+    await second.client.signInAccount().catch(() => undefined);
+    expect(second.opened).toHaveLength(1);
+    const authorize = new URL(second.opened[0]!);
+    expect(authorize.searchParams.get("login_hint")).toBe("apple");
+    await second.client.oauth.handleCallback(
+      `${oauthIdentity.accountCallback}?code=account-code&iss=${encodeURIComponent(accountOrigin)}&state=${authorize.searchParams.get("state")!}`,
+    );
+    await second.client.refreshDirectory();
+    await vi.waitFor(() =>
+      expect(second.client.getSnapshot().account.account.identity?.signInProvider).toBe("google"),
+    );
+    second.client.dispose();
+  });
+
   it("opens the exact Account entry after sign-in without waiting for a Host", async () => {
     const verification = deferred<HostEpochAgreement>();
     const port = testPort({ held: false });
@@ -3870,7 +4113,7 @@ describe("pending computer destination", () => {
         fetch: accountFetch(),
       },
     );
-    client.openComputer(serverId);
+    client.openComputer(serverId, "apple");
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
       await client.catalog.upsert(
         asInput(
@@ -3880,7 +4123,12 @@ describe("pending computer destination", () => {
           }),
         ),
       );
-      return { syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)], unavailable: [] };
+      return {
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+      };
     });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -3888,9 +4136,43 @@ describe("pending computer destination", () => {
       timeout: 2000,
     });
     expect(client.getSnapshot().pendingComputer).toBeNull();
+    // The link is done, and the provider it hinted goes with it.
+    expect(client.getSnapshot().signInHint).toBeNull();
     verification.resolve("unreachable");
     client.dispose();
   });
+
+  it.each(["cancelled", "replaced by a link without a hint", "signed out"] as const)(
+    "forgets the provider a link hinted once that link is %s, here and after a relaunch",
+    async (end) => {
+      const files = new MemoryPrivateFilesystem();
+      const { client, opened } = open(testPort({ held: false }).factory, files, {
+        accountOrigin,
+        fetch: accountFetch(),
+      });
+      vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+      });
+      await client.initialize();
+      if (end === "signed out") await signInTestAccount(client, opened);
+      client.openComputer(serverId, "apple");
+      expect(client.getSnapshot().signInHint).toBe("apple");
+      if (end === "cancelled") client.cancelOpenComputer();
+      else if (end === "replaced by a link without a hint") client.openComputer(otherId);
+      else await client.signOutAccount();
+      expect(client.getSnapshot().signInHint).toBeNull();
+      await settle();
+      client.dispose();
+
+      const relaunched = open(testPort({ held: false }).factory, files, { accountOrigin });
+      await relaunched.client.initialize();
+      expect(relaunched.client.getSnapshot().signInHint).toBeNull();
+      relaunched.client.dispose();
+    },
+  );
 
   it.each(["not-listed", "offline"] as const)(
     "shows %s without selecting a manual entry",
@@ -3901,6 +4183,8 @@ describe("pending computer destination", () => {
       });
       client.openComputer(serverId);
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable:
           status === "offline"
@@ -3908,7 +4192,6 @@ describe("pending computer destination", () => {
                 {
                   deploymentId: DeploymentIdSchema.parse(serverId),
                   name: "Mac",
-                  accountAccess: "owner",
                   reason: "host-unavailable",
                 },
               ]
@@ -3926,6 +4209,34 @@ describe("pending computer destination", () => {
   );
 });
 
+describe("pending computer on an account with no Opensteer", () => {
+  it("gives way to the empty account, keeping the provider the Mac's link hinted", async () => {
+    const { client, opened } = open(testPort({ held: false }).factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      mainComputers: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
+    client.openComputer(serverId, "apple");
+    await client.initialize();
+    await signInTestAccount(client, opened);
+    await vi.waitFor(
+      () =>
+        expect(client.getSnapshot().pendingComputer).toEqual({
+          deploymentId: serverId,
+          status: "empty-account",
+        }),
+      { timeout: 2000 },
+    );
+    expect(client.getSnapshot().signInHint).toBe("apple");
+    client.dispose();
+  });
+});
+
 describe("pending computer fencing", () => {
   it.each(["sign-out", "newer-link", "cancel"] as const)(
     "discards directory completion after %s",
@@ -3935,6 +4246,8 @@ describe("pending computer fencing", () => {
         fetch: accountFetch(),
       });
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
       });
@@ -3960,7 +4273,7 @@ describe("pending computer fencing", () => {
           () =>
             expect(client.getSnapshot().pendingComputer).toEqual({
               deploymentId: otherId,
-              status: "not-listed",
+              status: "empty-account",
             }),
           { timeout: 2000 },
         );
@@ -3975,16 +4288,19 @@ it("restarts a pending computer link when an earlier selection lands mid-lookup"
     accountOrigin,
     fetch: accountFetch(),
   });
+  const thirdId = createId("deployment");
   vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
-    syncedDeploymentIds: [],
+    ownedDeploymentIds: [],
+    mainComputers: [],
+    syncedDeploymentIds: [DeploymentIdSchema.parse(otherId), thirdId],
     unavailable: [],
   });
-  const thirdId = createId("deployment");
+  const source = { kind: "account", issuer: accountOrigin, subject: accountSubject } as const;
   await client.catalog.upsert(
-    asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId })),
+    asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId, source })),
   );
   await client.catalog.upsert(
-    asInput(testDeploymentConnection({ kind: "personal", deploymentId: thirdId })),
+    asInput(testDeploymentConnection({ kind: "personal", deploymentId: thirdId, source })),
   );
   await client.initialize();
   await signInTestAccount(client, opened);
@@ -4215,6 +4531,8 @@ describe("durable mobile connection admission", () => {
       try {
         const write = vi.fn();
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });

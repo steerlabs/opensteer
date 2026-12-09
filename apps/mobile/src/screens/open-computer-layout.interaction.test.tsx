@@ -24,6 +24,7 @@ import {
 
 const geometry = vi.hoisted(() => ({
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
+  pending: { status: "not-listed" } as { status: string },
   window: { height: 0, width: 0 },
 }));
 
@@ -55,7 +56,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({}),
   useMobileState: () => ({
     account: { account: { available: true, detail: null } },
-    pendingComputer: { status: "not-listed" },
+    pendingComputer: geometry.pending,
   }),
 }));
 
@@ -68,6 +69,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
+  geometry.pending = { status: "not-listed" };
 });
 
 async function draw(phone: LayoutPhone, fontScale: number) {
@@ -103,4 +105,14 @@ describe("the Open your computer sheet", () => {
             `${answer} can't be reached`,
           ).toBe(true);
       });
+
+  it("gives way to the empty account's own screen when the account has no Opensteer", async () => {
+    geometry.pending = { status: "empty-account" };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<OpenComputer />));
+    expect(container.textContent).toBe("");
+  });
 });

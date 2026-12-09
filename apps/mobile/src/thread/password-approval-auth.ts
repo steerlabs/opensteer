@@ -1,4 +1,4 @@
-import * as LocalAuthentication from "expo-local-authentication";
+import { confirmOnThisPhone } from "../platform/device-presence.js";
 import { DeviceOwnerUnconfirmed } from "./device-owner.js";
 
 const purposes = {
@@ -17,14 +17,10 @@ const purposes = {
 export async function authenticatePasswordApproval(
   purpose: keyof typeof purposes = "login",
 ): Promise<boolean> {
-  const result = await LocalAuthentication.authenticateAsync({
-    promptMessage: purposes[purpose].prompt,
-    cancelLabel: "Cancel",
-    disableDeviceFallback: false,
-  });
-  if (!result.success && !["user_cancel", "app_cancel", "system_cancel"].includes(result.error))
+  const answer = await confirmOnThisPhone(purposes[purpose].prompt);
+  if (answer === "failed" || answer === "unavailable")
     throw new DeviceOwnerUnconfirmed(
       `Confirm with Face ID, fingerprint or your device passcode to ${purposes[purpose].refused}.`,
     );
-  return result.success;
+  return answer === "confirmed";
 }

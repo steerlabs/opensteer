@@ -1,7 +1,19 @@
+import {
+  presenceReason,
+  presenceSubject,
+  sendWithPresence,
+  type PresenceProver,
+} from "./presence.js";
+
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { deviceAccess, unsupportedVersionCloseCode } from "@opensteer/protocol";
-import type { PluginChange, PluginResourceCategory } from "@opensteer/protocol";
+import { deviceAllowed, unsupportedVersionCloseCode } from "@opensteer/protocol";
+import type {
+  PluginChange,
+  PluginResourceCategory,
+  RemovedDeviceSummary,
+} from "@opensteer/protocol";
+import { removedDeviceForEnvironment, removedDeviceLabel } from "./execution-computers.js";
 import {
   clientLoginId,
   clientScopeKey,
@@ -112,6 +124,9 @@ import {
   type ThreadVisit,
   type IconName,
   type MessageRevisionView,
+  archiveDownloadPresenceAction,
+  presenceHeader,
+  presenceRequiredReason,
 } from "@opensteer/core";
 import { apiVersionQueryParameter } from "@opensteer/deployment-authority";
 import {
@@ -240,6 +255,8 @@ export interface HttpHostClientOptions {
   readonly streamCache?: PersonalStreamCache;
   readonly cacheDeploymentId?: string;
   readonly passkeys?: BrowserPasskeyPort;
+  /** How this device proves the person present when the Home asks (`presence.ts`). */
+  readonly presence?: PresenceProver;
   /** The viewer's command platform for exact baseline shortcut projection. */
   readonly viewerPlatform?: "mac" | "pc";
   /** This app and device, stated with each message a person sends from it. */
@@ -247,6 +264,8 @@ export interface HttpHostClientOptions {
   /** Verified by the connection owner for this client’s attachment. Null is unknown. */
   readonly capabilities?: readonly HostCapability[] | null | HostCapabilityReader;
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
+  /** The Host said Opensteer moved to another computer: the app reads its account's list again. */
+  readonly onMoved?: () => void;
   /** The Host's origin. There is no ambient default: a React Native bundle has
    * no document to read one from, and a renderer may address another Host. */
   readonly baseUrl: string | URL;
@@ -280,6 +299,7 @@ type AttachmentRead = {
 };
 
 export class HttpHostClient {
+  readonly #presence: PresenceProver | undefined;
   readonly browserPasskeys: BrowserPasskeys;
   readonly iphoneSetup: IphoneSetupPort | undefined;
   readonly browserHistory: BrowserHistoryClient;
@@ -795,6 +815,45 @@ export class HttpHostClient {
       height: preview.height,
     };
   }
+  async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
+    const url = new URL("/maintenance/v1/archive", this.#baseUrl).toString();
+    // It holds the credential key: the Home asks for the person present, proven as for a command.
+    const subject = { type: archiveDownloadPresenceAction, input: {} };
+    const response = await sendWithPresence({
+      sessionId: this.#snapshot.sessionId ?? null,
+      prover: this.#presence,
+      subject: () => subject,
+      reason: (asked) => presenceReason(asked, () => null),
+      send: async (presence) => {
+        const sent = await this.#fetch(url, {
+          method: "POST",
+          ...(presence ? { headers: { [presenceHeader]: presence } } : {}),
+        });
+        if (sent.ok) return sent;
+        const body = (await sent.json().catch(() => null)) as {
+          readonly error?: { readonly reason?: unknown; readonly message?: unknown };
+        } | null;
+        throw new HostClientRequestError({
+          code:
+            sent.status === 403 ? "forbidden" : sent.status === 409 ? "conflict" : "unavailable",
+          status: sent.status,
+          ...(body?.error?.reason === presenceRequiredReason
+            ? { reason: presenceRequiredReason }
+            : {}),
+          message:
+            sent.status === 409 && typeof body?.error?.message === "string"
+              ? body.error.message
+              : "Couldn’t download everything. Try again in a moment.",
+        });
+      },
+    });
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const named = /filename="([^"]+)"/u.exec(disposition)?.[1];
+    return {
+      blob: await response.blob(),
+      filename: named ?? `opensteer-${new Date().toISOString().slice(0, 10)}.tar.gz`,
+    };
+  }
   async uploadTabPreview(
     tabId: string,
     bytes: Uint8Array,
@@ -873,6 +932,7 @@ export class HttpHostClient {
   readonly #origin: Omit<MessageOrigin, "timeZone"> | undefined;
   readonly #authorizationHeader: (() => string | null) | undefined;
   constructor(options: HttpHostClientOptions) {
+    this.#presence = options.presence;
     this.#origin = options.origin;
     this.#authorizationHeader = options.authorizationHeader;
     this.#prepareSocket = options.prepareSocket;
@@ -988,6 +1048,7 @@ export class HttpHostClient {
         this.#reverifyCapabilities();
       },
       onVersionMismatch: () => this.#reverifyCapabilities(),
+      ...(options.onMoved ? { onMoved: options.onMoved } : {}),
     });
     this.assetUrls = new AssetUrlStore(
       async (input, signal) =>
@@ -1410,7 +1471,12 @@ export class HttpHostClient {
     if (viewer !== this.#viewerGeneration || this.#disposed) return result;
     if ("thread" in result && "asOfSequence" in result) {
       const thread = this.#threadState.reconcile(
-        toThreadSummary(result.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+        toThreadSummary(
+          result.thread,
+          this.#snapshot.environments,
+          this.#snapshot.harnesses,
+          this.#snapshot.removedDevices,
+        ),
         result.asOfSequence,
       );
       this.#update({ ...this.#snapshot, threads: upsertThread(this.#snapshot.threads, thread) });
@@ -1791,7 +1857,12 @@ export class HttpHostClient {
         // A detail row always carries its whole Thread, nested or listed: never a shell row's.
         const thread = this.#threadState.reconcile(
           {
-            ...toThreadSummary(row.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+            ...toThreadSummary(
+              row.thread,
+              this.#snapshot.environments,
+              this.#snapshot.harnesses,
+              this.#snapshot.removedDevices,
+            ),
             // The published revision: an open connected agent's task reads its activity again
             // when it moves, as for an operation refused with nothing sent.
             revision: row.revision,
@@ -2313,6 +2384,8 @@ export class HttpHostClient {
         sessionSurface: session.sessionSurface,
       });
     }
+    const mainComputerChanged =
+      JSON.stringify(this.#snapshot.mainComputer) !== JSON.stringify(shell.mainComputer);
     const attentionChanged =
       old?.attention !== state.attention ||
       old.snapshot?.counts.pendingRequestCount !== shell.counts.pendingRequestCount ||
@@ -2328,6 +2401,7 @@ export class HttpHostClient {
       taskChanges ||
       visitsChanged ||
       attentionChanged ||
+      mainComputerChanged ||
       browserUsageDrop !== undefined ||
       connection !== this.#snapshot.connection
     ) {
@@ -2363,6 +2437,7 @@ export class HttpHostClient {
                 needsYouCount: shell.counts.needsYouCount,
               }
             : {}),
+          ...(mainComputerChanged ? { mainComputer: shell.mainComputer } : {}),
           ...(visitsChanged
             ? {
                 threadVisits: Object.fromEntries(
@@ -2612,9 +2687,18 @@ export class HttpHostClient {
       // A list read can start before a switch's receipt. Keep the newer policy and
       // take live details, including sessions, from the list that just arrived.
       const previous = new Map(this.#snapshot.machines.map(({ id, access }) => [id, access]));
+      const relabel = (thread: ThreadSummary): ThreadSummary => {
+        if (snapshot.environments.some((env) => env.id === thread.environmentId)) return thread;
+        const removed = removedDeviceForEnvironment(thread.environmentId, snapshot.removedDevices);
+        if (!removed) return thread;
+        const label = removedDeviceLabel(removed.name);
+        return thread.runnerLabel === label ? thread : { ...thread, runnerLabel: label };
+      };
+      const threadsChanged = snapshot.threads.some((thread) => relabel(thread) !== thread);
       snapshot = {
         ...snapshot,
         machineRevision: this.#snapshot.machineRevision + 1,
+        ...(threadsChanged ? { threads: snapshot.threads.map(relabel) } : {}),
         machines: snapshot.machines.map((machine) => {
           const access = previous.get(machine.id);
           if (!access || !machine.access || machine.access.revision >= access.revision)
@@ -2790,6 +2874,12 @@ export class HttpHostClient {
             data.machines,
             (row) => row.id,
           ),
+          ...(!append && data.notices !== undefined
+            ? { deviceConnectedNotices: data.notices }
+            : {}),
+          ...(!append && data.removedDevices !== undefined
+            ? { removedDevices: data.removedDevices }
+            : {}),
         };
       case "harness":
         return {
@@ -3663,7 +3753,12 @@ export class HttpHostClient {
     );
     return (
       this.#snapshot.threads.find(({ id }) => id === result.thread.id) ??
-      toThreadSummary(result.thread, this.#snapshot.environments, this.#snapshot.harnesses)
+      toThreadSummary(
+        result.thread,
+        this.#snapshot.environments,
+        this.#snapshot.harnesses,
+        this.#snapshot.removedDevices,
+      )
     );
   }
 
@@ -3731,6 +3826,7 @@ export class HttpHostClient {
         result.thread,
         this.#snapshot.environments,
         this.#snapshot.harnesses,
+        this.#snapshot.removedDevices,
       );
       if (generation === this.#viewerGeneration)
         renamed = this.#threadState.reconcile(renamed, result.asOfSequence);
@@ -3801,6 +3897,7 @@ export class HttpHostClient {
       result.thread,
       this.#snapshot.environments,
       this.#snapshot.harnesses,
+      this.#snapshot.removedDevices,
     );
     {
       await this.#rememberQuietly(
@@ -3835,6 +3932,7 @@ export class HttpHostClient {
       result.thread,
       this.#snapshot.environments,
       this.#snapshot.harnesses,
+      this.#snapshot.removedDevices,
     );
     await this.#rememberQuietly({ accessMode }, origin);
     return this.#snapshot.threads.find(({ id }) => id === threadId) ?? updated;
@@ -4130,11 +4228,14 @@ export class HttpHostClient {
       const existing = snapshot.machines.find(({ id }) => id === command.deviceId);
       const access = existing?.access;
       if (access?.revision === command.expectedRevision) {
-        const previous = deviceAccess(access.policy);
+        // As the Home stores it: a switch the change omits keeps its stored value.
+        const previous = deviceAllowed(access.policy);
         const policy = {
           ...command.policy,
+          use: command.policy.use ?? previous.use,
           browser: command.policy.browser ?? previous.browser,
           apps: command.policy.apps ?? previous.apps,
+          agents: command.policy.agents ?? previous.agents,
         };
         this.#update({
           ...snapshot,
@@ -4187,12 +4288,36 @@ export class HttpHostClient {
     command: HostApiCommandInput,
     expectedSessionId?: AuthSessionId,
   ): Promise<HostApiCommandOutput> {
-    return unwrapRpcResult(
-      await this.rpc["commands.dispatch"](
-        command,
-        expectedSessionId ? { expectedSessionId } : undefined,
-      ),
-    );
+    // A command that needs the person present is proven here, and only here, when the Home asks.
+    return sendWithPresence({
+      sessionId: this.#snapshot.sessionId ?? null,
+      prover: this.#presence,
+      subject: () =>
+        presenceSubject(
+          command as HostApiCommandInput & Readonly<Record<string, unknown>>,
+          (requestId) =>
+            this.#snapshot.waitingRequests.find((waiting) => waiting.request.id === requestId)
+              ?.request.command ?? null,
+        ),
+      reason: (subject) =>
+        presenceReason(
+          subject,
+          (deviceId) =>
+            this.#snapshot.machines.find((machine) => machine.id === deviceId)?.name ?? null,
+        ),
+      send: async (presence) =>
+        unwrapRpcResult(
+          await this.rpc["commands.dispatch"](
+            command,
+            expectedSessionId || presence
+              ? {
+                  ...(expectedSessionId ? { expectedSessionId } : {}),
+                  ...(presence ? { presence } : {}),
+                }
+              : undefined,
+          ),
+        ),
+    });
   }
 
   dispose(): void {
@@ -4628,7 +4753,12 @@ export class HttpHostClient {
       if (row && BigInt(row.revision) > asOf) return [this.#shellEntry(row)];
       const { originConnectionId, externalWork, work, ...task } = entry;
       const thread = {
-        ...toThreadSummary(entry.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+        ...toThreadSummary(
+          entry.thread,
+          this.#snapshot.environments,
+          this.#snapshot.harnesses,
+          this.#snapshot.removedDevices,
+        ),
         work: work ?? idleTaskWork,
         ...(originConnectionId ? { originConnectionId } : {}),
         ...(externalWork ? { externalWork } : {}),
@@ -4814,7 +4944,12 @@ export class HttpHostClient {
     if (generation !== this.#viewerGeneration) return;
     this.#mergeVisits([result.thread]);
     const thread = this.#threadState.reconcile(
-      toThreadSummary(result.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+      toThreadSummary(
+        result.thread,
+        this.#snapshot.environments,
+        this.#snapshot.harnesses,
+        this.#snapshot.removedDevices,
+      ),
       result.asOfSequence,
     );
     this.#update({
@@ -5894,6 +6029,8 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     quietTaskDays: null,
     identityConfig: null,
     machines: [],
+    deviceConnectedNotices: [],
+    removedDevices: [],
     ownerProfile: null,
     revision: 0,
     session: "checking",
@@ -5995,8 +6132,12 @@ function toThreadSummary(
   thread: Thread,
   environments: readonly EnvironmentSummary[],
   harnesses: readonly HarnessSummary[],
+  removedDevices?: readonly RemovedDeviceSummary[],
 ): ThreadSummary {
   const environment = environments.find((item) => item.id === thread.environmentId);
+  const removed = environment
+    ? null
+    : removedDeviceForEnvironment(thread.environmentId, removedDevices);
   const harness = harnesses.find((item) => item.id === thread.harnessInstanceId);
   return {
     returnHint: thread.returnHint,
@@ -6020,7 +6161,9 @@ function toThreadSummary(
     parentThreadId: thread.parentThreadId,
     pendingRequests: thread.pendingRequests,
     purpose: thread.purpose,
-    runnerLabel: environment?.name ?? "Unavailable work location",
+    runnerLabel:
+      environment?.name ??
+      (removed ? removedDeviceLabel(removed.name) : "Unavailable work location"),
     ...(thread.startedByOther ? { startedByOther: true } : {}),
     status: thread.status,
     work: idleTaskWork,
@@ -6167,6 +6310,31 @@ export function rpcErrorStatus(code: string): number {
 }
 export function mutationIdempotencyKey(prefix: string): string {
   return `${prefix}:${globalThis.crypto.randomUUID()}`;
+}
+
+export async function removeOtherDevice(
+  hostClient: Pick<HostClient, "dispatch">,
+  machineId: string,
+): Promise<void> {
+  const result = await hostClient.dispatch({
+    idempotencyKey: mutationIdempotencyKey(`device-remove:${machineId}`),
+    machineId: DeviceIdSchema.parse(machineId),
+    type: "machine.revoke",
+  });
+  if (result.type !== "machine.revoke") throw new Error("Removing it didn’t finish.");
+}
+
+export async function dismissDeviceConnectedNotice(
+  hostClient: Pick<HostClient, "dispatch">,
+  machineId: string,
+): Promise<void> {
+  const result = await hostClient.dispatch({
+    idempotencyKey: mutationIdempotencyKey(`device-notice-dismiss:${machineId}`),
+    machineId: DeviceIdSchema.parse(machineId),
+    type: "machine.notice.dismiss",
+  });
+  if (result.type !== "machine.notice.dismiss")
+    throw new Error("Dismissing the notice didn’t finish.");
 }
 
 export { HostClientRequestError as HostHttpError } from "./client.js";

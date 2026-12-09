@@ -46,7 +46,7 @@ export function machineReachOptions(input: {
   }
   if (input.ownership === "deployment") {
     options.push({
-      detail: "Agents working for anyone in this deployment.",
+      detail: "Agents working for anyone who uses this Opensteer.",
       label: `Everyone in ${input.deploymentName}`,
       reach: "deployment",
     });
@@ -193,9 +193,17 @@ export function machineAccessDraftIssues(policy: MachineAccessPolicy): readonly 
   return issues;
 }
 
-/** The policy a save sends: the folders as typed, with unfinished rows gone. */
+/**
+ * The policy a save sends: who may reach the device and the folders as typed, with unfinished rows
+ * gone. The device's switches are left out, so the Home keeps them as they stand.
+ */
 export function machineAccessPolicyToSave(policy: MachineAccessPolicy): MachineAccessPolicy {
-  return { ...policy, shares: policy.shares.filter((share) => share.path.trim() !== "") };
+  return {
+    reach: policy.reach,
+    commands: policy.commands,
+    forwarding: policy.forwarding,
+    shares: policy.shares.filter((share) => share.path.trim() !== ""),
+  };
 }
 
 /**
@@ -299,7 +307,7 @@ export function machineAccessEndReasonLabel(reason: ShellCloseReason): string {
     case "machine-disconnected":
       return "the computer went away";
     case "host-shutdown":
-      return "the deployment restarted";
+      return "Opensteer restarted";
     case "protocol-error":
       return "the connection broke";
     case "idle-timeout":

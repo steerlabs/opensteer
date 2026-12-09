@@ -50,6 +50,7 @@ import {
   configurePersonalRemoteAccess,
   enrollmentToken,
   createMachineAccessDatabase,
+  ownerSignedInMomentsAgo,
 } from "./personal-machine.test-support.js";
 export { freePort, configurePersonalRemoteAccess, enrollmentToken, createMachineAccessDatabase };
 export type MachineAccessDatabase = Awaited<ReturnType<typeof createMachineAccessDatabase>>;
@@ -113,6 +114,7 @@ export async function startPrivateMachineHost(
     | "runCapabilityLifetimeSeconds"
     | "runCapabilityNow"
     | "temporaryComputerGraceMs"
+    | "agentOperationHoldMs"
   > & {
     readonly remoteAccess?: boolean;
     readonly deploymentName?: string;
@@ -228,6 +230,7 @@ export async function startPrivateMachineHost(
       ownerEnvironmentId: config.personal!.environmentId,
       close,
     };
+    await ownerSignedInMomentsAgo(host);
     if (options.remoteAccess)
       await configurePersonalRemoteAccess(host, {
         schemaVersion: 1,

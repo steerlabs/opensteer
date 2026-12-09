@@ -70,7 +70,7 @@ describe("PluginSignInCompletion", () => {
     await act(async () => result.resolve(status("completed")));
 
     expect(container.textContent).toContain("Account authorization complete");
-    expect(container.textContent).toContain("The account is linked.");
+    expect(container.textContent).toContain("The account is connected.");
     expect(container.textContent).toContain("You can close this tab.");
   });
 

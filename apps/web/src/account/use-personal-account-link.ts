@@ -85,7 +85,7 @@ function personalAccountLinkOutcome(
     return settled(
       "needs-repair",
       false,
-      "This computer’s records and your account’s records disagree. Repair the account link before changing it.",
+      "This computer’s records and your account’s records disagree. Repair it before changing it.",
     );
   }
   if (status.status === "linked-elsewhere") {
@@ -106,11 +106,11 @@ function personalAccountLinkOutcome(
   }
   if (operation === "repair") {
     return status.status === "unlinked" || status.status === "linked"
-      ? settled("repaired", true, "The Account link records agree again.")
+      ? settled("repaired", true, "This computer and your account agree again.")
       : settled(
           "needs-repair",
           false,
-          "The Account link still needs repair. Try again, or reopen Opensteer.",
+          "This computer still needs repair. Try again, or reopen Opensteer.",
         );
   }
   if (status.status === "linked") {
@@ -122,7 +122,7 @@ function personalAccountLinkOutcome(
     return settled(
       "activation-pending",
       false,
-      "This computer is saved but not added yet. Choose Finish adding to complete it, or Cancel to undo it.",
+      "This computer is saved but not added yet. Try again to finish adding it.",
     );
   }
   if (status.status === "unavailable") {
@@ -152,7 +152,7 @@ export function settleAccountLinkOperation(
   const { bridge, operation, signal } = input;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new Error("The Account link change was interrupted. Try again."));
+      reject(new Error("That change was interrupted. Try again."));
       return;
     }
     let settled = false;
@@ -166,9 +166,9 @@ export function settleAccountLinkOperation(
       settle();
     };
     const onAbort = () =>
-      finish(() => reject(new Error("The Account link change was interrupted. Try again.")));
+      finish(() => reject(new Error("That change was interrupted. Try again.")));
     const timer = setTimeout(
-      () => finish(() => reject(new Error("The Account link change timed out. Try again."))),
+      () => finish(() => reject(new Error("That change took too long. Try again."))),
       input.timeoutMilliseconds ?? personalAccountLinkTimeoutMilliseconds,
     );
     const evaluate = (snapshot: DeploymentAccessSnapshot) => {
@@ -221,7 +221,7 @@ export function usePersonalAccountLink(
   const run = useCallback(
     async (operation: PersonalAccountLinkOperation) => {
       if (!bridge) throw new Error("Account listing is available in the Opensteer app.");
-      if (pendingRef.current) throw new Error("An Account link change is already in progress.");
+      if (pendingRef.current) throw new Error("Another change is already in progress.");
       setError(null);
       pendingRef.current = operation;
       setPending(operation);

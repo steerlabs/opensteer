@@ -7,7 +7,6 @@ import {
 import type { FastifyReply, FastifyRequest } from "fastify";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
-import { decodeJwt } from "jose";
 import { decodeBasicCredentials } from "@better-auth/core/oauth2";
 import { z } from "zod";
 import { HostedOAuthAttemptIdSchema } from "@opensteer/control-plane-protocol";
@@ -26,6 +25,7 @@ import {
   type ControlPlaneAuth,
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
+import { parseSignInProvider } from "../auth/sign-in-provider.js";
 import { escapeHtml, type BrowserPageFonts } from "@opensteer/shared/browserPage";
 import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
 import { ControlPlaneError } from "./errors.js";
@@ -37,6 +37,7 @@ import {
   consentBody,
   errorPageBody,
   sendBrowserPage,
+  appReviewSignInBody,
   signInBody,
 } from "../portal/pages.js";
 import { registerControlPlaneRoutes, toWebHeaders } from "../portal/routes.js";
@@ -61,12 +62,15 @@ import {
 } from "../telemetry/telemetry-routes.js";
 import type { TelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import {
+  registerMainComputerRoutes,
+  type MainComputerRouteDependencies,
+} from "../main-computer/routes.js";
+import {
   registerHostedAppPublishTokenRoute,
   type HostedAppsPublishingBridge,
 } from "../hosted-apps/publish-token.js";
 
 const maxHttpBodyBytes = 1 * 1_024 * 1_024;
-const IssuedIdTokenSchema = z.object({ id_token: z.string().min(1) });
 const OAuthClientBodySchema = z.object({ client_id: z.string() });
 const UiFormSchema = z
   .strictObject({
@@ -95,6 +99,7 @@ export async function createControlPlaneServer(
     readonly connectLifecycle: ConnectLifecycleService;
     readonly hostedOAuthBroker?: HostedOAuthBrokerService;
     readonly cloudComputers?: CloudComputerRouteOptions;
+    readonly mainComputer?: MainComputerRouteDependencies;
     readonly agentDirectory?: AgentDirectoryReader;
     readonly desktopDownloadUrl?: string;
     readonly iosAppUrl?: string;
@@ -193,10 +198,15 @@ export async function createControlPlaneServer(
   // Which one answered a request is decided by its Host header, before any
   // request is rewritten onto the Account public origin. The machine API under
   // /v1 and /healthz belongs to neither browser vhost and stays host-agnostic.
+  const afterDelete =
+    dependencies.cloudComputers?.kickBilling || dependencies.mainComputer?.kickBackupSweep
+      ? () => {
+          dependencies.cloudComputers?.kickBilling?.();
+          dependencies.mainComputer?.kickBackupSweep?.();
+        }
+      : undefined;
   const accountDeletion = new AccountDeletionService({
-    ...(dependencies.cloudComputers?.kickBilling
-      ? { afterDelete: dependencies.cloudComputers.kickBilling }
-      : {}),
+    ...(afterDelete ? { afterDelete } : {}),
     ...(dependencies.appleSignIn ? { appleSignIn: dependencies.appleSignIn } : {}),
     auth: dependencies.auth,
     connectLifecycle: dependencies.connectLifecycle,
@@ -243,6 +253,13 @@ export async function createControlPlaneServer(
     ...(dependencies.hostedAppsBridge ? { bridge: dependencies.hostedAppsBridge } : {}),
   });
   registerNotificationRoutes(app, dependencies);
+  if (dependencies.mainComputer)
+    registerMainComputerRoutes(
+      app,
+      dependencies.mainComputer,
+      dependencies.authenticator,
+      dependencies.connectLifecycle,
+    );
   if (dependencies.telemetry) {
     registerTelemetryRoutes(app, {
       store: dependencies.telemetry.store,
@@ -259,6 +276,9 @@ export async function createControlPlaneServer(
   if (dependencies.cloudComputers) {
     registerCloudComputerRoutes(app, {
       ...dependencies.cloudComputers,
+      ...(dependencies.mainComputer?.transfers
+        ? { transfers: dependencies.mainComputer.transfers }
+        : {}),
       authenticator: dependencies.authenticator,
       authenticateHostCredential: (authorization) =>
         dependencies.store.authenticateHostCredential(authorization),
@@ -356,25 +376,7 @@ export async function createControlPlaneServer(
     const clientId = candidates.find((client) => client?.startsWith("occ_"));
     if (clientId && candidates.some((candidate) => candidate && candidate !== clientId))
       throw new ControlPlaneError("bad_request", "Conflicting OAuth client identities");
-    const computers = dependencies.cloudComputers?.store;
-    const replacement =
-      token && request.method === "POST" && clientId
-        ? await computers?.pendingReplacementOwnerAccess(clientId)
-        : undefined;
     const response = await issue();
-    if (computers && clientId && replacement?.accountId && response.ok) {
-      const result = IssuedIdTokenSchema.safeParse(await response.clone().json());
-      if (result.success) {
-        const claims = decodeJwt(result.data.id_token);
-        if (
-          claims.iss === dependencies.publicOrigin.origin &&
-          claims.aud === clientId &&
-          claims.sub === replacement.accountId
-        ) {
-          await computers.recordReplacementOwnerAccess(clientId, replacement);
-        }
-      }
-    }
     void reply.header("cache-control", "no-store");
     return sendWebResponse(reply, response);
   };
@@ -441,27 +443,69 @@ function registerAccountPages(
       publicOrigin,
     );
     const oauthQuery = returnTo ? "" : rawQuery(request.url);
-    return sendSignInPage(reply, { returnTo, oauthQuery });
+    const providerHint = parseSignInProvider(signInUrl.searchParams.get("login_hint"));
+    return sendSignInPage(reply, {
+      returnTo,
+      oauthQuery,
+      ...(providerHint ? { providerHint } : {}),
+    });
   });
+  // The App Review account signs in at its own address, with the request the
+  // ordinary sign-in page would carry; that page never offers it.
+  if (appReviewSignIn)
+    app.get("/sign-in/app-review", async (request, reply) => {
+      requireAccountHost(request);
+      const signInUrl = new URL(request.url, publicOrigin);
+      if (signInUrl.searchParams.getAll("return_to").length > 1) {
+        throw new ControlPlaneError("bad_request", "Hosted OAuth sign-in return is invalid");
+      }
+      const returnTo = hostedOAuthLaunchReturnTo(
+        signInUrl.searchParams.get("return_to"),
+        publicOrigin,
+      );
+      return sendAppReviewSignInPage(reply, {
+        returnTo,
+        oauthQuery: returnTo ? "" : rawQuery(request.url),
+      });
+    });
+  const signInHiddenFields = (returnTo: URL | null, oauthQuery: string) =>
+    returnTo
+      ? `<input type="hidden" name="return_to" value="${escapeHtml(returnTo.toString())}">`
+      : `<input type="hidden" name="oauth_query" value="${escapeHtml(oauthQuery)}">`;
+  const sendAppReviewSignInPage = (
+    reply: FastifyReply,
+    input: { returnTo: URL | null; oauthQuery: string; failure?: string },
+  ) =>
+    sendAccountPage(
+      reply,
+      "Sign in · Opensteer",
+      appReviewSignInBody({
+        hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
+        ...(input.failure ? { failure: input.failure } : {}),
+      }),
+    );
   const sendSignInPage = (
     reply: FastifyReply,
-    input: { returnTo: URL | null; oauthQuery: string; appReviewFailure?: string },
+    input: {
+      returnTo: URL | null;
+      oauthQuery: string;
+      providerHint?: "apple" | "google";
+    },
   ) => {
+    const oauthParams = new URLSearchParams(input.oauthQuery);
     const reauthorization = new Set(
-      (new URLSearchParams(input.oauthQuery).get("prompt") ?? "").split(/\s+/u).filter(Boolean),
+      (oauthParams.get("prompt") ?? "").split(/\s+/u).filter(Boolean),
     ).has("login");
+    const providerHint = input.providerHint ?? parseSignInProvider(oauthParams.get("login_hint"));
     return sendAccountPage(
       reply,
       reauthorization ? "Confirm it’s you · Opensteer" : "Sign in · Opensteer",
       signInBody({
-        hiddenFields: input.returnTo
-          ? `<input type="hidden" name="return_to" value="${escapeHtml(input.returnTo.toString())}">`
-          : `<input type="hidden" name="oauth_query" value="${escapeHtml(input.oauthQuery)}">`,
+        hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
         reauthorization,
-        appReviewSignIn,
-        ...(input.appReviewFailure ? { appReviewFailure: input.appReviewFailure } : {}),
         ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
         ...(input.returnTo ? { hostedOAuth: true } : {}),
+        ...(providerHint ? { providerHint } : {}),
       }),
     );
   };
@@ -530,10 +574,10 @@ function registerAccountPages(
           : sendAuthorizationRestartPage(reply);
       }
       if (credentials && (response.status === 401 || response.status === 429)) {
-        return sendSignInPage(reply.code(response.status), {
+        return sendAppReviewSignInPage(reply.code(response.status), {
           returnTo,
           oauthQuery: form.oauth_query ?? "",
-          appReviewFailure:
+          failure:
             response.status === 429
               ? "Too many attempts. Try again in a minute."
               : "Email or password is incorrect.",

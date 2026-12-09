@@ -6,6 +6,7 @@ import { sanitizeCommandRequestWithSecretDigests } from "./secret-digest.js";
 import {
   admitCommand,
   assertCommandAdmitted,
+  assertHomeMayStartWork,
   commandAdmission,
   commandCallerHolder,
   commandHolds,
@@ -40,6 +41,7 @@ import type { AgentCaller } from "../mcp/agent-caller.js";
 import { isPersonActor, type Actor, type PersonActor } from "./actor.js";
 import type { CommandHandler, CommandRegistry } from "./registry.js";
 import type { CommandProposed } from "./requests.js";
+import { presenceRequired, type PresenceCheck } from "./presence.js";
 
 /**
  * What an agent's command came to. `done`: it ran, and `output` is what an agent may read of the
@@ -79,13 +81,30 @@ export type CommandAsk = Extract<AgentCommandOutcome, { readonly status: "ask" }
 export interface CommandDoor {
   readonly registry: CommandRegistry;
   /**
+   * The one presence check, for a command whose row says `presence`; without it such a command
+   * never runs for the person.
+   */
+  readonly presence?: PresenceCheck;
+  /**
    * After a person's own command succeeded, for a type whose row declares values only the person
    * types: what pending proposals it did (`CommandRequestService.settleDoneByPerson`).
    */
   readonly afterPerson?: (actor: PersonActor, command: HostApiCommand) => Promise<void>;
+  /**
+   * The one rule for the person's changes while this Home is sealed for a move
+   * (`SealedHome.run`): refused, or, when it only takes authority away, applied after the
+   * move ends.
+   */
+  readonly sealedHome?: <T>(command: HostApiCommand, apply: () => Promise<T>) => Promise<T>;
 }
 /** The door as an agent meets it: the same registry, and the one admission. */
 export interface AgentCommandDoor extends CommandDoor {
+  /**
+   * Counts this command as running from before its admission until it finishes
+   * (`SealedHome.count`), so a seal for a move waits for it and its change is in the
+   * snapshot.
+   */
+  readonly counted?: <T>(apply: () => Promise<T>) => Promise<T>;
   /** Private Host HMAC key (derived from credentialKey) for secret-field idempotency digests. */
   readonly secretDigestKey: Buffer;
   readonly admit: (
@@ -140,8 +159,12 @@ export function agentCommandScope(
 
 /** The last admission before an outside command acts, as the door admitted it (G3). */
 export function agentCommandReadmission(): NonNullable<AgentCommandDoor["readmit"]> {
-  return async (transaction, caller, command, subject) =>
-    assertCommandAdmitted(transaction, { ownerUserId: caller.userId, subject, command });
+  return async (transaction, caller, command, subject) => {
+    // An agent changes nothing while this Home is held (sealed for a move, or waiting for its
+    // lease), as its direct tools do not.
+    await assertHomeMayStartWork(transaction);
+    await assertCommandAdmitted(transaction, { ownerUserId: caller.userId, subject, command });
+  };
 }
 
 /** `admitCommand` for an agent the Home authenticated, from its live execution. */
@@ -149,8 +172,9 @@ export function agentCommandAdmission(
   database: Kysely<DatabaseSchema>,
   taskId?: string,
 ): AgentCommandDoor["admit"] {
-  return async (caller, command, holder) =>
-    admitCommand(database, {
+  return async (caller, command, holder) => {
+    await assertHomeMayStartWork(database);
+    return admitCommand(database, {
       ownerUserId: caller.userId,
       // Tree Stop readmits this subject inside the transaction that stops the task.
       subject:
@@ -168,6 +192,7 @@ export function agentCommandAdmission(
       command,
       ...(holder?.execution ? { execution: holder.execution } : {}),
     });
+  };
 }
 
 const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
@@ -202,10 +227,13 @@ export async function dispatchCommand(
     if (!isPersonActor(actor))
       throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
     if (!context) throw new OpensteerError({ code: "internal", message: "Missing request" });
+    await requirePresence(door, actor, command, context);
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
-    const output = await (handler.accepts === "person"
-      ? handler.run(actor, command as never, context)
-      : handler.run(actor, command as never, { context, authority: null }));
+    const apply = () =>
+      handler.accepts === "person"
+        ? handler.run(actor, command as never, context)
+        : handler.run(actor, command as never, { context, authority: null });
+    const output = await (door.sealedHome ? door.sealedHome(command, apply) : apply());
     // Only after the handler, and only for a type whose row declares values only the person
     // types: the person did what proposals of the same command asked (D3). Nothing before it.
     // It is a receipt of what already happened: if it cannot be written, the person's command
@@ -249,13 +277,27 @@ export async function dispatchCommand(
         .join("; ")}`.slice(0, 1_000),
     });
   }
-  command = parsed.data as HostApiCommand;
+  const admitted = parsed.data as HostApiCommand;
+  const act = () => dispatchAdmittedAgentCommand(door, actor, admitted, row, holder);
+  return door.counted ? door.counted(act) : act();
+}
+
+/** From the one admission to the answer: what the seal for a move waits for (`counted`). */
+async function dispatchAdmittedAgentCommand(
+  door: AgentCommandDoor,
+  actor: AgentCaller,
+  command: HostApiCommand,
+  row: CommandRow,
+  holder: CommandHolder,
+): Promise<AgentCommandOutcome> {
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
   const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
+  // An agent never proves the person present: such a command is always the person's to approve.
   const runsNow =
     admission.answer === "now" &&
     handler.accepts === "any" &&
+    row.presence === undefined &&
     agentRunsNow(row, admission.face, handler, holder?.scope ?? null);
   assertNoSecretPaths(row, command, runsNow);
   if (runsNow) {
@@ -299,8 +341,13 @@ export async function dispatchCommand(
       : undefined;
   const ask: CommandAsk = {
     status: "ask",
-    // A `now` whose handler is still the person's waits for the person too.
-    reason: admission.answer === "now" ? "step" : (admission.reason ?? "step"),
+    // A `now` that needs the person present, or whose handler is still the person's, waits too.
+    reason:
+      admission.answer === "now"
+        ? row.presence !== undefined
+          ? "presence"
+          : "step"
+        : (admission.reason ?? "step"),
     ...(answers ? { answers } : {}),
   };
   // An ask about an ask is not a new ask: the agent is pointed at the one the person has.
@@ -316,6 +363,43 @@ export async function dispatchCommand(
   )
     return { ...proposed, outcome: { status: "done", result: { type: command.type } } };
   return proposed.status === "pending" ? { ...proposed, reason: ask.reason } : proposed;
+}
+
+/**
+ * The person's command whose row says `presence` runs only with the person present for exactly
+ * this command and input, checked by the door's one presence check. The device removing itself
+ * needs none when the row says `unless-own-device`, and the device in your hand setting itself up
+ * with its own key needs none when the row says `unless-own-key`. A row that says
+ * `if-the-change-needs-it` is checked by its handler, in the transaction that makes the change;
+ * approving an agent's proposal of one (`approving`) needs the person present whatever it changes.
+ */
+export async function requirePresence(
+  door: CommandDoor,
+  actor: PersonActor,
+  command: HostApiCommand,
+  context: HostApiServerContext,
+  approving = false,
+): Promise<void> {
+  if (!Object.hasOwn(commandTable, command.type)) return;
+  const row = commandRow(command.type) as CommandRow;
+  if (row.presence === undefined) return;
+  if (row.presence === "if-the-change-needs-it" && !approving) return;
+  if (!door.presence) throw presenceRequired();
+  await door.presence.require({
+    session: actor.session,
+    name: command.type,
+    input: command as unknown as Readonly<Record<string, unknown>>,
+    request: context,
+    ...(row.presence === "unless-own-device"
+      ? {
+          unlessOwnDevice: (row.governs as (c: HostApiCommand) => { id: string | null })(command)
+            .id,
+        }
+      : {}),
+    ...(row.presence === "unless-own-key" && "preparedIdentity" in command
+      ? { unlessOwnKey: command.preparedIdentity?.publicKeyPem ?? null }
+      : {}),
+  });
 }
 
 /**

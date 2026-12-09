@@ -62,6 +62,7 @@ import {
   type PendingAgentEvent,
   type RunnerAuxiliaryFrameFence,
   agentSessionGuardsCapability,
+  machineAccessPolicyDefault,
 } from "@opensteer/protocol";
 import { releasedRunnerCapabilities } from "../computer-apps/released-runner.test-support.js";
 import { sql } from "kysely";
@@ -1127,7 +1128,15 @@ export async function createWorld(
         revokedAt: null,
       })
       .execute();
-    await upsertSelfDeviceInTransaction(database, runnerId);
+    // Set up for agents, as the person's setup leaves a device: "Let agents use" on, with Browser,
+    // Apps and tasks allowed. A device the Home merely meets starts off.
+    await upsertSelfDeviceInTransaction(database, runnerId, {
+      ...machineAccessPolicyDefault,
+      use: true,
+      browser: true,
+      apps: true,
+      agents: true,
+    });
     if (options.ownerUserId)
       await database
         .insertInto("runnerEnrollments")

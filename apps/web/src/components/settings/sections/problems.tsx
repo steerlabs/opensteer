@@ -28,14 +28,14 @@ export function problemDetail(problem: Problem): string {
   if (fields.service) parts.push(`The ${fields.service} service`);
   if (fields.disk) parts.push(fields.disk === "over-95" ? "More than 95% full" : "85–95% full");
   if (fields.updateTarget)
-    parts.push(fields.updateTarget === "desktop" ? "The desktop app" : "This Home");
+    parts.push(fields.updateTarget === "desktop" ? "The desktop app" : "This Opensteer");
   if (problem.count > 1) parts.push(`${problem.count} times`);
   parts.push(problemText(problem).next);
   return parts.join(" · ");
 }
 
 const fullReport =
-  "this Home’s kind and version; where this Home knows them, its disk as a range, each service’s health and its last backup and update with their times to the minute; and each problem’s code, its fixed details, how many times it happened and when, to the minute";
+  "what kind of Opensteer this is and its version; where it knows them, its disk as a range, each service’s health and its last backup and update with their times to the minute; and each problem’s code, its fixed details, how many times it happened and when, to the minute";
 const never = "Never a name, a page, a task, a file, an account or an error’s own words.";
 
 /** Said where nothing is sent: a person's own Home, and any Home with no collector set. */
@@ -53,7 +53,7 @@ export function reportWords(reporting: ProblemReporting): readonly string[] {
     ];
   if (reporting.destination === "own")
     return [
-      `Every 15 minutes, the address this Home’s operator set receives ${fullReport}. ${never}`,
+      `Every 15 minutes, the address the person who runs this Opensteer set receives ${fullReport}. ${never}`,
       "That address also sees the internet address the report comes from. What it keeps is up to whoever runs it.",
     ];
   return [nothingLeaves];
@@ -95,7 +95,7 @@ export function ProblemsGroup() {
   return (
     <SettingsGroup heading="Problems" headingId="settings-general-problems">
       {problems.length === 0 ? (
-        <SettingsRow detail="Opensteer has found nothing wrong on this Home." title="No problems" />
+        <SettingsRow detail="Opensteer has found nothing wrong." title="No problems" />
       ) : (
         problems.map((problem) => (
           <SettingsRow
@@ -113,7 +113,7 @@ export function ProblemsGroup() {
             <>
               {reporting.destination === "operator"
                 ? "Opensteer runs this Cloud Computer and receives its health report every 15 minutes."
-                : "This Home sends its health report every 15 minutes to the address its operator set."}{" "}
+                : "This Opensteer sends its health report every 15 minutes to the address the person who runs it set."}{" "}
               <button className="link" type="button" onClick={() => setShowing(true)}>
                 See what is sent
               </button>
@@ -122,7 +122,7 @@ export function ProblemsGroup() {
           title={
             reporting.destination === "operator"
               ? "What Opensteer can see about this computer"
-              : "Problem reports to this Home’s own address"
+              : "Problem reports to its own address"
           }
         />
       )}

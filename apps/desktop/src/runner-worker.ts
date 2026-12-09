@@ -152,6 +152,9 @@ void delivered
       onRevoked: () => {
         parent.postMessage({ type: "runner.worker.revoked" });
       },
+      onSignInRequired: () => {
+        parent.postMessage({ type: "runner.worker.sign-in-required" });
+      },
       onDeviceAsk: (ask) => {
         parent.postMessage({
           ask: {

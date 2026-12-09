@@ -79,7 +79,7 @@ export function requireDirectWork(sessions: AgentSessionService | undefined): Ag
   if (!sessions)
     throw new OpensteerError({
       code: "conflict",
-      message: "This Home does not run direct work for connected agents.",
+      message: "This Opensteer doesn’t run direct work for connected agents.",
     });
   return sessions;
 }

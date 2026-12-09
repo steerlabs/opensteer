@@ -1,5 +1,4 @@
 export * from "./thread-output-images.js";
-export * from "./account-directory-store.js";
 export * from "./run-tool-admission.js";
 export * from "./attachment-store.js";
 export * from "./app-store.js";
@@ -18,6 +17,7 @@ export * from "./integration-platform-store.js";
 export { listIntegrationConnections } from "./integration-connections.js";
 export * from "./integration-connections.js";
 export * from "./migrations.js";
+export * from "./deployment-adoption.js";
 export * from "./notification-state.js";
 export * from "./owner-profile-store.js";
 export * from "./notification-store.js";
@@ -139,6 +139,7 @@ export type {
 export * from "./plugin-agent-store.js";
 
 export * from "./device-inventory-store.js";
+export * from "./presence-store.js";
 export * from "./device-driver-store.js";
 export { deviceOwnershipIn } from "./machine-ownership.js";
 
@@ -162,8 +163,6 @@ export {
   releaseBrowserStandardCdpLease,
 } from "./browser-standard-cdp-lease.js";
 
-export * from "./shared-chrome-attempts.js";
-
 export {
   listBrowserProfiles,
   type BrowserSessionCut,
@@ -173,3 +172,4 @@ export * from "./browser-pool-store.js";
 export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
+export * from "./main-computer-store.js";

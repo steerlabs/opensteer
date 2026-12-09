@@ -80,7 +80,7 @@ describe("DesktopLocalRunnerTargetResolver", () => {
     });
 
     await expect(resolver.resolve(connection.authority.document.deploymentId)).rejects.toThrow(
-      "no live remote access route",
+      "can’t be reached from here right now",
     );
   });
 });

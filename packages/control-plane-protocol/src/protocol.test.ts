@@ -13,7 +13,6 @@ import {
   DeploymentProvisioningResultSchema,
   ListAccountDeploymentsResponseSchema,
   DeploymentOriginSchema,
-  DirectoryProjectionRequestSchema,
   PublishHostAuthorityRequestSchema,
   HostAccountAdoptionProofCredentialSchema,
   HostAccountAdoptionProofIdSchema,
@@ -42,6 +41,7 @@ describe("control-plane protocol", () => {
   it("publishes the exact machine reasons a client is expected to branch on", () => {
     expect(ControlPlaneErrorReasonSchema.options).toEqual([
       "personal-account-link-challenge-expired",
+      "personal-account-link-issue-expired",
       "personal-account-link-reservation-expired",
       "personal-account-link-cancelled",
       "personal-account-link-not-found",
@@ -56,6 +56,16 @@ describe("control-plane protocol", () => {
       "device-limit",
       "account-deletion-in-progress",
       ...CloudComputerReasonCodeSchema.options,
+      "main-computer-transfer-open",
+      "main-computer-restore-open",
+      "main-computer-no-backup",
+      "main-computer-transfer-not-ready",
+      "main-computer-transfer-claimed",
+      "main-computer-epoch-moved",
+      "main-computer-target-unavailable",
+      "main-computer-signed-out",
+      "main-computer-lease-ended",
+      "main-computer-clock-wrong",
     ]);
     expect(
       ControlPlaneErrorResponseSchema.safeParse({
@@ -112,27 +122,7 @@ describe("control-plane protocol", () => {
     );
   });
 
-  it("requires fenced positive generations for Host projections", () => {
-    const result = DirectoryProjectionRequestSchema.safeParse({
-      hostInstanceId: createId("hostInstance"),
-      generation: 0,
-      present: true,
-      observedAt: new Date().toISOString(),
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it("keeps Host identity out of membership projections", () => {
-    const projection = {
-      hostInstanceId: createId("hostInstance"),
-      generation: 1,
-      present: true,
-      observedAt: new Date().toISOString(),
-    };
-    expect(DirectoryProjectionRequestSchema.safeParse(projection).success).toBe(true);
-    expect(
-      DirectoryProjectionRequestSchema.safeParse({ ...projection, authorityEnvelope: {} }).success,
-    ).toBe(false);
+  it("requires a signed authority envelope to publish Host authority", () => {
     expect(PublishHostAuthorityRequestSchema.safeParse({}).success).toBe(false);
   });
 
@@ -170,8 +160,12 @@ describe("control-plane protocol", () => {
 
   it("bounds Account catalogs", () => {
     const deployment = {
-      access: "owner" as const,
       generation: 1,
+      epoch: 1,
+      lastBackupAt: null,
+      leaseExpired: false,
+      mainComputer: null,
+      transfer: null,
       reachability: "canonical" as const,
       id: createId("deployment"),
       lifecycle: "provisioning" as const,
@@ -210,6 +204,11 @@ describe("control-plane protocol", () => {
           },
           canonicalOrigin: "https://historical.example",
           generation: 1,
+          epoch: 1,
+          lastBackupAt: null,
+          leaseExpired: false,
+          mainComputer: null,
+          transfer: null,
           reachability: "canonical",
           id: deploymentId,
           lifecycle: "active",
@@ -425,6 +424,11 @@ describe("control-plane protocol", () => {
     const common = {
       access: "owner",
       generation: 1,
+      epoch: 1,
+      lastBackupAt: null,
+      leaseExpired: false,
+      mainComputer: null,
+      transfer: null,
       reachability: "routed",
       id: deploymentId,
       name: "Studio Mac",

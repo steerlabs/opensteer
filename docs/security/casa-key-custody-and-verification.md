@@ -24,7 +24,7 @@ Snapshots exclude the wrapping key and carry an `opensteer-oauth-restore-require
    (Clears plugin OAuth grants, tied projections, and pending auth attempts; preserves non-OAuth keys.)
 4. Stop maintenance PostgreSQL, remove `opensteer-oauth-restore-required` from the restored cluster only, retain the original snapshot per retention policy, start the compatible app, and verify restored OAuth accounts require explicit reconnect. On failure, leave the marker in place and keep the Home offline.
 
-Historical ciphertext remains in retained snapshots/WAL until those copies expire; record retention and legal holds per backup class. Demonstrate restore/revocation/key-mismatch evidence with synthetic identities and PostgreSQL 17 ([personal-database-snapshot-journey.ts](../../apps/desktop/scripts/personal-database-snapshot-journey.ts)).
+Historical ciphertext remains in retained snapshots/WAL until those copies expire; record retention and legal holds per backup class. Demonstrate restore/revocation/key-mismatch evidence with synthetic identities and PostgreSQL 18 ([personal-database-snapshot-journey.ts](../../apps/desktop/scripts/personal-database-snapshot-journey.ts)).
 
 ## Source and staging verification
 

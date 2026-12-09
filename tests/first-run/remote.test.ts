@@ -43,7 +43,7 @@ const snapshot = {
 function page(): Record<string, unknown> {
   return {
     document: {
-      body: { innerText: "Connect your phone" },
+      body: { innerText: "Use Opensteer from your phone" },
       querySelector: () => ({ textContent: " Your AI " }),
       querySelectorAll: () => [],
     },
@@ -99,7 +99,7 @@ const cases: Record<
     globals: page(),
   }),
   phoneStepSettled: () => ({
-    args: ["Connect your phone"],
+    args: ["Use Opensteer from your phone"],
     check: (result) => expect(result).toBe(true),
     globals: page(),
   }),

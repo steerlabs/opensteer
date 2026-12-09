@@ -20,6 +20,7 @@ import {
 import { createPrivateKey, type KeyObject } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { GoogleKmsKeyNameSchema } from "./main-computer/keyring.js";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
@@ -246,6 +247,21 @@ const AccountEnvironmentSchema = z
     OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY: z.string().trim().min(1).max(16_384).optional(),
     OPENSTEER_HOSTED_APPS_INTERNAL_TOKEN: z.string().trim().min(16).max(2_048).optional(),
     OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: z.coerce.number().int().min(1).max(500).optional(),
+    /** Backups of each Opensteer: a Google Cloud KMS key, or a local key outside production. */
+    OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY: z.string().trim().min(1).max(512).optional(),
+    OPENSTEER_DEPLOYMENT_BACKUP_LOCAL_KEY: Base64UrlKeySchema.optional(),
+    OPENSTEER_DEPLOYMENT_BACKUP_S3_ENDPOINT: BareOriginSchema.optional(),
+    OPENSTEER_DEPLOYMENT_BACKUP_S3_REGION: z.string().trim().min(1).max(64).optional(),
+    OPENSTEER_DEPLOYMENT_BACKUP_S3_BUCKET: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/u)
+      .optional(),
+    OPENSTEER_DEPLOYMENT_BACKUP_S3_PREFIX: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,62}$/u)
+      .default("deployment-backups"),
+    OPENSTEER_DEPLOYMENT_BACKUP_S3_ACCESS_KEY_ID: z.string().trim().min(1).max(256).optional(),
+    OPENSTEER_DEPLOYMENT_BACKUP_S3_SECRET_ACCESS_KEY: z.string().trim().min(1).max(512).optional(),
     OPENSTEER_CONTROL_PLANE_HOST: z.string().min(1).default("127.0.0.1"),
     OPENSTEER_CONTROL_PLANE_PORT: z.coerce.number().int().min(1).max(65_535).default(4142),
   })
@@ -309,6 +325,8 @@ export interface ControlPlaneConfig {
     };
   };
   readonly cloudComputers?: CloudComputerConfig;
+  /** Where each Opensteer's backups are kept and how their keys are wrapped; off when absent. */
+  readonly deploymentBackups?: DeploymentBackupConfig;
   /** Thin bridge to the standalone `apps/hosted-apps` service (Ed25519 JWT minting + account deletion hook). */
   readonly hostedApps?: {
     readonly publishApiUrl: string;
@@ -325,6 +343,20 @@ export interface ControlPlaneConfig {
   };
   readonly listenHost: string;
   readonly listenPort: number;
+}
+
+export interface DeploymentBackupConfig {
+  readonly keyring:
+    | { readonly kind: "google-kms"; readonly keyName: string }
+    | { readonly kind: "local"; readonly key: string };
+  readonly storage: {
+    readonly endpoint: string;
+    readonly region: string;
+    readonly bucket: string;
+    readonly prefix: string;
+    readonly accessKeyId: string;
+    readonly secretAccessKey: string;
+  };
 }
 
 interface ControlPlaneMigrationConfig {
@@ -394,6 +426,12 @@ export function loadControlPlaneConfig(
     cloudComputers.appsDomainTrial = checked.isTrial;
   }
   const hostedApps = hostedAppsConfig(parsed, cloudComputers);
+  const deploymentBackups = deploymentBackupConfig(parsed);
+  if (cloudComputers && !deploymentBackups) {
+    throw new Error(
+      "Cloud Computers need deployment backups: set OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY (or _LOCAL_KEY) and OPENSTEER_DEPLOYMENT_BACKUP_S3_*",
+    );
+  }
   const legacyConnectDomains = legacyManagedConnectDomainsConfig(
     parsed.OPENSTEER_CONNECT_LEGACY_DOMAINS,
     parsed.OPENSTEER_CONNECT_DOMAIN,
@@ -401,6 +439,7 @@ export function loadControlPlaneConfig(
   const config = {
     ...(cloudComputers ? { cloudComputers } : {}),
     ...(hostedApps ? { hostedApps } : {}),
+    ...(deploymentBackups ? { deploymentBackups } : {}),
     environment: parsed.NODE_ENV,
     databaseUrl: parsed.OPENSTEER_CONTROL_PLANE_DATABASE_URL,
     publicOrigin: parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL,
@@ -619,6 +658,43 @@ function hostedAppsConfig(
     tokenSigningKeyPem,
     internalToken,
     maxAppsPerAccount: parsed.OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT ?? 20,
+  };
+}
+
+function deploymentBackupConfig(
+  parsed: z.infer<typeof AccountEnvironmentSchema>,
+): DeploymentBackupConfig | undefined {
+  const kmsKey = parsed.OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY;
+  const localKey = parsed.OPENSTEER_DEPLOYMENT_BACKUP_LOCAL_KEY;
+  const endpoint = parsed.OPENSTEER_DEPLOYMENT_BACKUP_S3_ENDPOINT;
+  const region = parsed.OPENSTEER_DEPLOYMENT_BACKUP_S3_REGION;
+  const bucket = parsed.OPENSTEER_DEPLOYMENT_BACKUP_S3_BUCKET;
+  const accessKeyId = parsed.OPENSTEER_DEPLOYMENT_BACKUP_S3_ACCESS_KEY_ID;
+  const secretAccessKey = parsed.OPENSTEER_DEPLOYMENT_BACKUP_S3_SECRET_ACCESS_KEY;
+  const storageParts = [endpoint, region, bucket, accessKeyId, secretAccessKey];
+  if (!kmsKey && !localKey && storageParts.every((part) => part === undefined)) return undefined;
+  if (kmsKey && localKey)
+    throw new Error(
+      "Configure one of OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY and OPENSTEER_DEPLOYMENT_BACKUP_LOCAL_KEY",
+    );
+  if (localKey && parsed.NODE_ENV === "production")
+    throw new Error("OPENSTEER_DEPLOYMENT_BACKUP_LOCAL_KEY is refused in production");
+  if (kmsKey && !GoogleKmsKeyNameSchema.safeParse(kmsKey).success)
+    throw new Error("OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY must name a Cloud KMS crypto key");
+  if (!(kmsKey || localKey) || !endpoint || !region || !bucket || !accessKeyId || !secretAccessKey)
+    throw new Error(
+      "Deployment backups need a key (OPENSTEER_DEPLOYMENT_BACKUP_KMS_KEY or _LOCAL_KEY) and every OPENSTEER_DEPLOYMENT_BACKUP_S3_* setting together",
+    );
+  return {
+    keyring: kmsKey ? { kind: "google-kms", keyName: kmsKey } : { kind: "local", key: localKey! },
+    storage: {
+      endpoint: endpoint.origin,
+      region,
+      bucket,
+      prefix: parsed.OPENSTEER_DEPLOYMENT_BACKUP_S3_PREFIX,
+      accessKeyId,
+      secretAccessKey,
+    },
   };
 }
 

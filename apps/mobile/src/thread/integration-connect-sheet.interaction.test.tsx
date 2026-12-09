@@ -376,7 +376,7 @@ describe("IntegrationConnectCard", () => {
 
     expect(text()).toContain("No computer is offering Calendar yet");
     expect(text()).toContain(
-      "Open Opensteer on a Mac or an iPhone, open this deployment, then add it in Settings → Devices. Return here when it appears.",
+      "Open Opensteer on a Mac or an iPhone, then add it in Devices. Return here when it appears.",
     );
     expect(text()).not.toContain("desktop app");
     expect(text()).not.toContain("Add a device");
@@ -390,7 +390,7 @@ describe("IntegrationConnectCard", () => {
     await act(async () => client.setMachines([]));
 
     expect(text()).toContain(
-      "Open Opensteer on a Mac in the desktop app. Open this deployment, then Settings → Devices → Add a device and follow the steps. Return here when it appears.",
+      "Open Opensteer on a Mac, then choose Devices › Add a device and follow the steps. Return here when it appears.",
     );
   });
 

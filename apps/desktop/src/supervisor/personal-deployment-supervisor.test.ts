@@ -36,6 +36,8 @@ import {
 } from "../secrets/protected-json-file.js";
 import {
   NativePersonalLoopbackPorts,
+  PersonalAdoptionArchiveRefusedError,
+  PersonalAdoptionNeedsUpdateError,
   PersonalDeploymentSupervisor,
   PersonalPrivatePortUnavailableError,
   type PersonalLoopbackPortPort,
@@ -48,6 +50,8 @@ import type {
   PersonalLocalBrowserHandle,
   PersonalLocalRuntimePort,
 } from "./personal-local-runtime.js";
+import { PersonalDatabaseUpgradeError } from "./personal-postgres-upgrade.js";
+import type { PersonalHomeShelf } from "./personal-home-shelf.js";
 import type {
   PersonalChildProcess,
   PersonalProcessPort,
@@ -1010,15 +1014,100 @@ describe("PersonalDeploymentSupervisor", () => {
     await full.supervisor.stop();
   });
 
-  it("blocks PostgreSQL-major changes until an explicit data migration exists", async () => {
+  it("blocks unsupported PostgreSQL-major changes until an explicit data migration exists", async () => {
     const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
-    const incompatible = verifiedRelease({ postgresMajor: 18, postgresVersion: "18.1.0" });
+    const incompatible = verifiedRelease({ postgresMajor: 19, postgresVersion: "19.0.0" });
     const fixture = supervisorFixture(configured, undefined, incompatible);
 
     await expect(fixture.supervisor.resumeIfConfigured()).rejects.toThrow(/major migration/u);
     expect(fixture.supervisor.status).toMatchObject({ state: "update-required" });
     expect(fixture.processes.specs).toHaveLength(0);
     expect(fixture.files.manifest?.release).toEqual(configured.release);
+  });
+
+  it("blocks PostgreSQL 17 -> 18 when the runtime lacks a legacy PostgreSQL 17 binary", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const withoutLegacy = verifiedRelease({
+      legacyPostgres: null,
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
+    });
+    const fixture = supervisorFixture(configured, undefined, withoutLegacy);
+
+    await expect(fixture.supervisor.resumeIfConfigured()).rejects.toThrow(
+      /does not include a PostgreSQL 17 binary/u,
+    );
+    expect(fixture.supervisor.status).toMatchObject({ state: "update-required" });
+    expect(fixture.processes.specs).toHaveLength(0);
+    expect(fixture.files.manifest?.release).toEqual(configured.release);
+  });
+
+  it("automatically upgrades a PostgreSQL 17 deployment to 18 and commits the release before starting Host", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const pg18 = verifiedRelease({
+      legacyPostgres: {
+        major: 17,
+        postgres: "/release/postgres-legacy-17/bin/postgres",
+        version: "17.11.0",
+      },
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
+    });
+    const upgradePostgres = vi.fn(async () => ({
+      databases: ["postgres"],
+      snapshotName: "20261207T120000Z-1.2.3",
+    }));
+    const fixture = supervisorFixture(configured, undefined, pg18, undefined, { upgradePostgres });
+
+    await expect(fixture.supervisor.resumeIfConfigured()).resolves.toMatchObject({
+      state: "ready",
+    });
+    expect(upgradePostgres).toHaveBeenCalledOnce();
+    expect(fixture.files.snapshotDatabase).not.toHaveBeenCalled();
+    expect(fixture.files.manifest?.release).toEqual(pg18.identity);
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({
+        event: "personal-postgres-major-upgrade",
+        fromMajor: 17,
+        snapshot: "20261207T120000Z-1.2.3",
+        toMajor: 18,
+      }),
+    );
+    await fixture.supervisor.stop();
+  });
+
+  it("leaves the manifest on PostgreSQL 17 without starting Host if the 17 -> 18 upgrade fails, and retries cleanly", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const pg18 = verifiedRelease({
+      legacyPostgres: {
+        major: 17,
+        postgres: "/release/postgres-legacy-17/bin/postgres",
+        version: "17.11.0",
+      },
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
+    });
+    const upgradePostgres = vi
+      .fn()
+      .mockRejectedValueOnce(new PersonalDatabaseUpgradeError("pg_restore failed"))
+      .mockResolvedValueOnce({
+        databases: ["postgres"],
+        snapshotName: "20261207T120000Z-1.2.3",
+      });
+    const fixture = supervisorFixture(configured, undefined, pg18, undefined, { upgradePostgres });
+
+    await expect(fixture.supervisor.resumeIfConfigured()).rejects.toThrow(/pg_restore failed/u);
+    expect(fixture.supervisor.status).toMatchObject({
+      canStart: true,
+      issue: { code: "database-initialization-failed", component: "postgresql" },
+      state: "repair-required",
+    });
+    expect(fixture.files.manifest?.release).toEqual(configured.release);
+    expect(specsOf(fixture, "host")).toHaveLength(0);
+
+    await expect(fixture.supervisor.start()).resolves.toMatchObject({ state: "ready" });
+    expect(fixture.files.manifest?.release).toEqual(pg18.identity);
+    await fixture.supervisor.stop();
   });
 
   it("refuses to roll a committed Personal runtime backward", async () => {
@@ -2029,9 +2118,16 @@ function supervisorFixture(
     readonly onContainedBoot?: (mode: string) => void;
     readonly onUncontainedBoot?: (mode: string) => void;
     readonly stopProofPollMs?: number;
+    readonly upgradePostgres?: NonNullable<
+      ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["upgradePostgres"]
+    >;
     readonly checkPluginAgentWorkStopped?: NonNullable<
       PersonalHostControlPort["checkPluginAgentWorkStopped"]
     >;
+    readonly shelf?: PersonalHomeShelf;
+    readonly moveHoldsHome?: () => Promise<boolean>;
+    readonly onSuperseded?: (home: { deploymentId: string; hostInstanceId: string }) => void;
+    readonly superseded?: NonNullable<PersonalHostControlPort["superseded"]>;
   } = {},
 ) {
   const lifecycle: string[] = [];
@@ -2061,7 +2157,7 @@ function supervisorFixture(
       lifecycle.push("host.bootstrap");
       return { runnerEnrollmentToken: "runner-enrollment-token-12345" };
     }),
-    claimOwner: vi.fn(async () => undefined),
+    claimOwner: vi.fn<PersonalHostControlPort["claimOwner"]>(async () => "ses_owner"),
     ensureAgentHome: vi.fn(async () => {
       lifecycle.push("host.ensureAgentHome");
     }),
@@ -2088,6 +2184,7 @@ function supervisorFixture(
     ...(restarts.checkPluginAgentWorkStopped
       ? { checkPluginAgentWorkStopped: restarts.checkPluginAgentWorkStopped }
       : {}),
+    ...(restarts.superseded ? { superseded: restarts.superseded } : {}),
   } satisfies PersonalHostControlPort;
   const browsers: TestLocalBrowserHandle[] = [];
   const localRuntimes = {
@@ -2107,14 +2204,18 @@ function supervisorFixture(
   const catalog = {
     upsertAndSelect: vi.fn(async (_connection: DeploymentConnection) => ({}) as never),
   };
+  let currentCredentialKey = "k".repeat(43);
   const credentials = {
     ensure: vi.fn(async (): Promise<PersonalDeploymentSecrets> => ({
-      credentialKey: "k".repeat(43),
+      credentialKey: currentCredentialKey,
       databasePassword: "d".repeat(64),
       hostAuthSecret: "h".repeat(64),
       hostKeyFingerprint: `sha256:${"a".repeat(43)}`,
       messagingEnrollmentToken: "m".repeat(64),
     })),
+    adoptCredentialKey: vi.fn(async (_manifest, _paths, key: string) => {
+      currentCredentialKey = key;
+    }),
   };
   let nextPort = 4310;
   const logs: Record<string, unknown>[] = [];
@@ -2152,7 +2253,12 @@ function supervisorFixture(
     restartBackoffMs: restarts.restartBackoffMs ?? 1,
     shutdownTimeoutMs: 500,
     startupTimeoutMs: 500,
+    ...(restarts.upgradePostgres ? { upgradePostgres: restarts.upgradePostgres } : {}),
     ...(userEnvironment ? { userEnvironment } : {}),
+    ...(restarts.shelf ? { shelf: restarts.shelf } : {}),
+    ...(restarts.moveHoldsHome ? { moveHoldsHome: restarts.moveHoldsHome } : {}),
+    ...(restarts.onSuperseded ? { onSuperseded: restarts.onSuperseded } : {}),
+    supersededPollMs: 5,
   });
   return {
     browsers,
@@ -2445,8 +2551,11 @@ function verifiedRelease(
       VerifiedPersonalRuntimeRelease["identity"],
       "hostVersion" | "postgresMajor" | "postgresVersion" | "runnerVersion"
     >
-  > = {},
+  > & {
+    readonly legacyPostgres?: VerifiedPersonalRuntimeRelease["legacyPostgres"];
+  } = {},
 ): VerifiedPersonalRuntimeRelease {
+  const { legacyPostgres = null, ...identityOverrides } = overrides;
   const entrypoints = {
     browserHarness: "/release/browser-harness",
     channelRuntime: "/release/channel-runtime",
@@ -2454,8 +2563,11 @@ function verifiedRelease(
     initdb: "/release/initdb",
     nativeFsHelper: "/release/native-fs",
     node: "/release/node",
+    pgDump: "/release/pg-dump",
     pgIsReady: "/release/pg-isready",
+    pgRestore: "/release/pg-restore",
     postgres: "/release/postgres",
+    psql: "/release/psql",
     runner: "/release/runner",
   };
   const identity = {
@@ -2466,9 +2578,10 @@ function verifiedRelease(
     postgresMajor: 17,
     postgresVersion: "17.4.0",
     runnerVersion: "2.3.4",
-    ...overrides,
+    ...identityOverrides,
   };
-  identity.manifestSha256 = JSON.stringify(overrides) === "{}" ? "a".repeat(64) : "b".repeat(64);
+  identity.manifestSha256 =
+    JSON.stringify(identityOverrides) === "{}" ? "a".repeat(64) : "b".repeat(64);
   return {
     assets: {
       agentSkills: "/release/agent-skills",
@@ -2486,6 +2599,7 @@ function verifiedRelease(
       pi: "/release/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
     },
     identity,
+    legacyPostgres,
     manifest: {
       architecture: "arm64",
       assets: {
@@ -2503,8 +2617,11 @@ function verifiedRelease(
         initdb: "initdb",
         nativeFsHelper: "native-fs",
         node: "node",
+        pgDump: "pg-dump",
         pgIsReady: "pg-isready",
+        pgRestore: "pg-restore",
         postgres: "postgres",
+        psql: "psql",
         runner: "runner",
       },
       files: [
@@ -2515,11 +2632,15 @@ function verifiedRelease(
               ? "browser-harness"
               : name === "channelRuntime"
                 ? "channel-runtime"
-                : name === "pgIsReady"
-                  ? "pg-isready"
-                  : name === "nativeFsHelper"
-                    ? "native-fs"
-                    : name,
+                : name === "pgDump"
+                  ? "pg-dump"
+                  : name === "pgIsReady"
+                    ? "pg-isready"
+                    : name === "pgRestore"
+                      ? "pg-restore"
+                      : name === "nativeFsHelper"
+                        ? "native-fs"
+                        : name,
           sha256: "a".repeat(64),
         })),
         { mode: "executable" as const, path: "codex/bin/codex", sha256: "a".repeat(64) },
@@ -2552,8 +2673,8 @@ function verifiedRelease(
       postgresMajor: 17,
       postgresVersion: "17.4.0",
       runnerVersion: "2.3.4",
-      schemaVersion: 7,
-      ...overrides,
+      schemaVersion: 8,
+      ...identityOverrides,
     },
   };
 }
@@ -2848,4 +2969,230 @@ it("returns false when shutting down while looking for Stop proof so DesktopLoca
     localStop.dispose();
     await fixture.supervisor.stop();
   }
+});
+
+describe("this Mac's own Opensteer moving", () => {
+  function fakeShelf(current: { deploymentId: string; hostInstanceId: string } | null = null) {
+    return {
+      current: vi.fn(async () => current),
+      clearForAdoption: vi.fn(async () => undefined),
+      parkAdopted: vi.fn(async () => undefined),
+      setAsideMoved: vi.fn(async () => undefined),
+    };
+  }
+
+  it("adopts an archive into a new Home made with the move's Host instance and this Mac's device Runner, without starting its Host", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "adopt-"));
+    try {
+      const shelf = fakeShelf();
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        shelf: shelf as never,
+      });
+      const device = path.join(directory, "device-runner");
+      await mkdir(device, { recursive: true });
+      await writeFile(path.join(device, "identity.json"), "{}");
+      Object.assign(fixture.files.paths, {
+        runnerDataDirectory: path.join(directory, "home-runner"),
+        temporaryDirectory: path.join(directory, "tmp"),
+      });
+      await mkdir(path.join(directory, "tmp"), { recursive: true, mode: 0o700 });
+      const adoptedKey = "z".repeat(43);
+      const runProcess = fixture.processes.run.bind(fixture.processes);
+      fixture.processes.run = async (spec) => {
+        const result = await runProcess(spec);
+        const keyFlag = spec.arguments.indexOf("--credential-key-out");
+        if (keyFlag !== -1) {
+          await writeFile(spec.arguments[keyFlag + 1]!, `${adoptedKey}\n`, { mode: 0o600 });
+        }
+        return result;
+      };
+      const input = {
+        kind: "change" as const,
+        deploymentId: createId("deployment"),
+        name: "Tim’s Opensteer",
+        hostInstanceId: createId("hostInstance"),
+        transferId: "dtr_1",
+        archivePath: "/move/archive",
+        dataKeyPath: "/move/data-key",
+        completionTokenPath: "/move/completion-token",
+        fromEpoch: 4,
+        runner: {
+          runnerId: createId("runner"),
+          environmentId: createId("environment"),
+          identityDirectory: device,
+        },
+      };
+      await fixture.supervisor.adopt(input);
+      expect(shelf.clearForAdoption).toHaveBeenCalledWith(input.deploymentId, input.hostInstanceId);
+      expect(fixture.files.manifest).toMatchObject({
+        deploymentId: input.deploymentId,
+        hostInstanceId: input.hostInstanceId,
+        runnerId: input.runner.runnerId,
+        environmentId: input.runner.environmentId,
+        databaseInitialized: true,
+        ownerInitialized: true,
+      });
+      expect(await readFile(path.join(directory, "home-runner", "identity.json"), "utf8")).toBe(
+        "{}",
+      );
+      const adopt = fixture.processes.specs.find((spec) => spec.arguments.includes("adopt"))!;
+      expect(adopt.executable).toBe(fixture.releaseValue.entrypoints.node);
+      expect(adopt.arguments).toEqual([
+        path.join(fixture.releaseValue.directory, "services", "deployment-transfer.mjs"),
+        "adopt",
+        "--input",
+        "/move/archive",
+        "--kind",
+        "change",
+        "--data-key-file",
+        "/move/data-key",
+        "--transfer-id",
+        "dtr_1",
+        "--completion-token-file",
+        "/move/completion-token",
+        "--from-epoch",
+        "4",
+        "--credential-key-out",
+        path.join(directory, "tmp", "adopted-credential-key"),
+        "--promote-runner",
+        input.runner.runnerId,
+      ]);
+      expect(adopt.environment).toMatchObject({
+        OPENSTEER_DEPLOYMENT_ID: input.deploymentId,
+        OPENSTEER_HOST_INSTANCE_ID: input.hostInstanceId,
+        OPENSTEER_MAIN_COMPUTER: "mac",
+      });
+      expect(adopt.secretInput).toBeUndefined();
+      expect(adopt.secretEnvironment).toHaveProperty("OPENSTEER_DATABASE_URL");
+      // PostgreSQL ran for the adoption only; the Host never started.
+      expect(fixture.lifecycle).toContain("postgresql.spawn");
+      expect(fixture.lifecycle).not.toContain("host.spawn");
+      expect(fixture.lifecycle).toContain("postgresql.stop");
+      expect(fixture.supervisor.status.state).toBe("stopped");
+      // The adopted key replaced the placeholder key and the temporary key file was removed.
+      expect(fixture.credentials.adoptCredentialKey).toHaveBeenCalledWith(
+        expect.objectContaining({ deploymentId: input.deploymentId }),
+        expect.anything(),
+        adoptedKey,
+      );
+      await expect(
+        readFile(path.join(directory, "tmp", "adopted-credential-key"), "utf8"),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      // On the next start, the Host receives the adopted credential key on its startup pipe.
+      await fixture.supervisor.start();
+      const hostStart = fixture.processes.specs.find(
+        (spec) => spec.component === "host" && !spec.arguments.includes("adopt"),
+      );
+      expect(hostStart?.secretInput).toEqual({ OPENSTEER_PERSONAL_CREDENTIAL_KEY: adoptedKey });
+      await fixture.supervisor.stop();
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("says so when the archive needs a newer Opensteer", async () => {
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      shelf: fakeShelf() as never,
+    });
+    const run = fixture.processes.run.bind(fixture.processes);
+    fixture.processes.run = async (spec) =>
+      spec.arguments.includes("adopt")
+        ? {
+            code: 3,
+            signal: null,
+            stderr: "Its database was updated by a newer Opensteer",
+            stdout: "",
+          }
+        : run(spec);
+    await expect(
+      fixture.supervisor.adopt({
+        kind: "restore",
+        deploymentId: createId("deployment"),
+        name: "Opensteer",
+        hostInstanceId: createId("hostInstance"),
+        transferId: "dtr_1",
+        archivePath: "/a",
+        dataKeyPath: "/k",
+        completionTokenPath: "/t",
+        fromEpoch: 1,
+        runner: null,
+      }),
+    ).rejects.toBeInstanceOf(PersonalAdoptionNeedsUpdateError);
+  });
+
+  it("says so when the archive didn't authenticate", async () => {
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      shelf: fakeShelf() as never,
+    });
+    const run = fixture.processes.run.bind(fixture.processes);
+    fixture.processes.run = async (spec) =>
+      spec.arguments.includes("adopt")
+        ? { code: 4, signal: null, stderr: "The archive was altered", stdout: "" }
+        : run(spec);
+    await expect(
+      fixture.supervisor.adopt({
+        kind: "restore",
+        deploymentId: createId("deployment"),
+        name: "Opensteer",
+        hostInstanceId: createId("hostInstance"),
+        transferId: "dtr_1",
+        archivePath: "/a",
+        dataKeyPath: "/k",
+        completionTokenPath: "/t",
+        fromEpoch: 1,
+        runner: null,
+      }),
+    ).rejects.toBeInstanceOf(PersonalAdoptionArchiveRefusedError);
+  });
+
+  it("opens nothing while a move onto this Mac is adopting, not even a fresh Home", async () => {
+    for (const existing of [
+      // Adoption wrote this Home's record and quit before its database was made.
+      { ...deploymentManifest(), databaseInitialized: false, ownerInitialized: false },
+      // Adoption set the older Home aside and quit before writing the new record.
+      null,
+    ]) {
+      let held = true;
+      const fixture = supervisorFixture(existing, undefined, undefined, undefined, {
+        shelf: fakeShelf() as never,
+        moveHoldsHome: async () => held,
+      });
+      await fixture.supervisor.resumeIfConfigured();
+      await fixture.supervisor.start();
+      expect(fixture.processes.specs).toEqual([]);
+      expect(fixture.files.manifest).toEqual(existing);
+      expect(fixture.supervisor.status.state).not.toBe("ready");
+      // Once the move no longer holds it (its Home is made, and the move starts it), it opens.
+      held = false;
+      await fixture.supervisor.start();
+      expect(fixture.supervisor.status.state).toBe("ready");
+      await fixture.supervisor.stop();
+    }
+  });
+
+  it("hears the running Host say Opensteer moved, then stops it and sets it aside", async () => {
+    const existing = deploymentManifest();
+    const shelf = fakeShelf({
+      deploymentId: existing.deploymentId,
+      hostInstanceId: existing.hostInstanceId,
+    });
+    let moved = false;
+    const heard = deferred<{ deploymentId: string; hostInstanceId: string }>();
+    const fixture = supervisorFixture(existing, undefined, undefined, undefined, {
+      shelf: shelf as never,
+      superseded: async () => moved,
+      onSuperseded: (home) => heard.resolve(home),
+    });
+    await fixture.supervisor.start();
+    moved = true;
+    const home = await heard.promise;
+    expect(home).toEqual({
+      deploymentId: existing.deploymentId,
+      hostInstanceId: existing.hostInstanceId,
+    });
+    await fixture.supervisor.retireMoved(home);
+    expect(shelf.setAsideMoved).toHaveBeenCalledWith(home);
+    expect(fixture.supervisor.status).toMatchObject({ deploymentId: null, state: "stopped" });
+    expect(fixture.lifecycle).toContain("host.stop");
+  });
 });

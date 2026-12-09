@@ -1,24 +1,24 @@
 import { useState } from "react";
-import { Route, Routes } from "react-router";
+import { Link, Route, Routes } from "react-router";
 import type {
   DeploymentAccessSnapshot,
   DesktopAccountAuthStatus,
 } from "@opensteer/protocol/desktop";
+import { mainComputerWords } from "@opensteer/client/computers";
 import { accountPortalHref } from "../../../portal/account-portal.js";
 import { outcomeWords, runAction } from "../../use-action.js";
 import { useShell } from "../../app-shell.js";
 import { deploymentMutationsBlockedReason } from "../../deployment-operation.js";
-import { SignOutDialog } from "../../places/place-account.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { OwnerNameRow } from "./owner-name.js";
-import { RemoteAccessCard } from "./remote-access-card.js";
+import { BackupsAndExport } from "./backups.js";
 import { HomeAccountLinkCard } from "./home-account-link-card.js";
 import { CloudComputerEntryRow, CloudComputerPage } from "./cloud-computer.js";
 
 /**
- * The Opensteer Account: the one thing in the product anybody signs in to,
- * then whether this Opensteer can be used from anywhere. Where you're signed
- * in lives in Devices.
+ * The Opensteer Account: the one thing in the product anybody signs in to. Signed in, Opensteer
+ * is reachable from the person's other devices by itself, so there is no switch for it here.
+ * Where you're signed in lives in Devices.
  */
 export function AccountSection() {
   return (
@@ -51,30 +51,34 @@ function AccountHome() {
           />
         )}
       </SettingsGroup>
-      <RemoteAccessCard />
+      <BackupsAndExport />
       <HomeAccountLinkCard />
       <SettingsGroup heading={null} headingId="settings-account-cloud">
         <CloudComputerEntryRow />
       </SettingsGroup>
       {desktopBridge && signedIn && portalOrigin ? (
-        <p className="settings-footer-link">
-          <a
-            className="settings-link settings-link--danger"
-            href={`${portalOrigin}/account/delete`}
-            rel="noreferrer"
-            target="_blank"
-          >
-            Delete Account…
-          </a>
-        </p>
+        <>
+          {/* Deleting happens in the Opensteer account; Export, above, comes first. */}
+          <p className="settings-footnote">{mainComputerWords("deletion.exportFirst")}</p>
+          <p className="settings-footer-link">
+            <a
+              className="settings-link settings-link--danger"
+              href={`${portalOrigin}/account/delete`}
+              rel="noreferrer"
+              target="_blank"
+            >
+              Delete Account…
+            </a>
+          </p>
+        </>
       ) : null}
     </>
   );
 }
 
 /**
- * The Account row on Desktop. Signing out ends this app's Account session and
- * leaves every Deployment running exactly where it was.
+ * The Account row on Desktop: who is signed in, and signing in when nobody is. Signing out lives
+ * on the Account page alone, so this row points there instead of offering it a second time.
  */
 function AccountSessionRow({
   account,
@@ -84,18 +88,12 @@ function AccountSessionRow({
   const { deploymentAccess, desktopBridge } = useShell();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
   const blockedReason = deploymentMutationsBlockedReason(deploymentAccess);
   const action =
-    account?.status === "signed-in" ? "sign-out" : account?.available ? "sign-in" : null;
+    account?.status === "signed-in" ? "account" : account?.available ? "sign-in" : null;
 
   function act() {
-    if (!desktopBridge || !action || pending) return;
-    // Signing out hides things, so it says what it hides before it does.
-    if (action === "sign-out") {
-      setSigningOut(true);
-      return;
-    }
+    if (!desktopBridge || action !== "sign-in" || pending) return;
     setPending(true);
     setError(null);
     void runAction(null, {
@@ -117,7 +115,11 @@ function AccountSessionRow({
     <>
       <SettingsRow
         action={
-          action ? (
+          action === "account" ? (
+            <Link className="btn" to="/account">
+              Account…
+            </Link>
+          ) : action === "sign-in" ? (
             <button
               className="btn"
               disabled={pending || blockedReason !== null}
@@ -125,7 +127,7 @@ function AccountSessionRow({
               title={blockedReason ?? undefined}
               type="button"
             >
-              {action === "sign-out" ? "Sign out" : pending ? "Signing in…" : "Sign in"}
+              {pending ? "Signing in…" : "Sign in"}
             </button>
           ) : undefined
         }
@@ -133,14 +135,6 @@ function AccountSessionRow({
         title={account?.status === "signed-in" ? (account.email ?? copy.title) : copy.title}
       />
       <SettingsError message={error} />
-      {signingOut && desktopBridge ? (
-        <SignOutDialog
-          bridge={desktopBridge}
-          onClose={() => setSigningOut(false)}
-          onConfirm={() => desktopBridge.signOut()}
-          snapshot={deploymentAccess}
-        />
-      ) : null}
     </>
   );
 }
@@ -175,12 +169,12 @@ const accountStateCopy: Readonly<
   },
   error: {
     title: "Signed out",
-    detail: "Sign in again to see your other computers. They keep running.",
+    detail: "Sign in again. Opensteer keeps running meanwhile.",
   },
-  "signed-in": { title: "Opensteer account", detail: "Opensteer account" },
+  "signed-in": { title: "Opensteer account", detail: "Signed in" },
   "signed-out": {
     title: "Not signed in",
-    detail: "Sign in to open this computer from your phone and see your other computers.",
+    detail: "Sign in to use Opensteer.",
   },
   unknown: { title: "Checking…", detail: "Checking your Account…" },
 };

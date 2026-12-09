@@ -389,6 +389,16 @@ cleanup_backup() {
 backup_command() {
   local action=$1
   shift
+  if [[ -f "$home_dir/managed" ]]; then
+    if [[ $action == scheduled-backup ]]; then
+      # Managed Cloud Computers run always-on backups inside the Host itself.
+      rm -f -- "$home_dir/last-backup.json" "$home_dir/backup.failure"
+      return 0
+    fi
+    if [[ $action == backup ]]; then
+      fail "Managed Cloud Computers back up automatically through the Opensteer Account."
+    fi
+  fi
   local backup_mounts=() volume_args=() project hostname staging resume_after_backup=false cleanup_restore=false restored volume_set identity_secrets
   if ! backup_config; then
     [[ $action == scheduled-backup ]] && return 0

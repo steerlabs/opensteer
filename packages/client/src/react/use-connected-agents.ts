@@ -14,7 +14,6 @@ import { shownOperations } from "../host/approved-app-names.js";
 import { useApprovedAppNames } from "./use-approved-app-names.js";
 import { connectedAgentsClient, type ConnectedAgentsSnapshot } from "../host/connected-agents.js";
 import {
-  readChromeTabGrantCatalog,
   readAgentAppOptions,
   readAgentPluginOptions,
   type AppOption,
@@ -145,11 +144,6 @@ export function useAgentSignIns(
   const resource = useMemo(() => (client ? agentSignInsRead(client) : null), [client]);
   const state = useClientRead(resource);
   return state.status === "ready" ? state.data : null;
-}
-
-export function useChromeTabGrantCatalog(client: HostClient | null, wanted: boolean) {
-  const result = useLazyRead(client, wanted, readChromeTabGrantCatalog);
-  return result.status === "ready" ? result.data : undefined;
 }
 
 const selectActiveTasks = (snapshot: HostSnapshot) => snapshot.activeTasks;

@@ -260,7 +260,8 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
   it("names the site and the Chrome it signs in with", async () => {
     candidates = [{ name: "Chrome on Mac", sourceId: macId, status: "available" }];
     await render({ profileName: "Personal" });
-    expect(text()).toContain("Sign in to github.com");
+    // While it waits, the head is the question itself.
+    expect(text()).toContain("Use your Chrome sign-in for github.com?");
     expect(text()).toContain("Using your Chrome on Mac sign-in · saves to Personal");
     expect(primaryButton()).toBe("Allow");
     await click("Allow");
@@ -330,59 +331,8 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     expect(decisions()).toEqual([{ decision: "skip" }]);
   });
 
-  it("never sends an older Host a reconnect in place", async () => {
-    supportsReplaceSource = undefined;
-    candidates = [
-      {
-        name: "Helium on Mac",
-        reconnectReason: "route-changed",
-        sourceId: macId,
-        status: "offline",
-      },
-    ];
-    await render({ environment: desktop() });
-    await click("Reconnect");
-    expect(text()).toContain("Update Opensteer on this computer to reconnect in place");
-    const open = [...(container?.querySelectorAll("button") ?? [])].find((button) =>
-      button.textContent?.includes("Open in"),
-    );
-    expect(open?.disabled).toBe(true);
-    expect(pairCommands()).toEqual([]);
-  });
-
-  it("finishes a reconnect only on the Chrome its link created", async () => {
-    pairingId = "pairing-1";
-    candidates = [
-      {
-        name: "Helium on Mac",
-        reconnectReason: "route-changed",
-        sourceId: macId,
-        status: "offline",
-      },
-    ];
-    await render({ environment: desktop() });
-    await click("Reconnect");
-    await click("Open in Helium");
-
-    // Another Chrome connecting meanwhile, and this link's before its socket opens, don't count.
-    connectedSources = [
-      source(workId, "Work Chrome", { pairingId: "pairing-other" }),
-      source(newId, "Helium on Mac", { connected: false, pairingId }),
-    ];
-    await tick(1);
-    expect(text()).toContain("Finish in Helium");
-
-    connectedSources = [source(newId, "Helium on Mac", { pairingId })];
-    candidates = [{ name: "Helium on Mac", sourceId: newId, status: "available" }];
-    await tick(1);
-    expect(buttonLabels()).not.toContain("Cancel");
-    await click("Allow");
-    expect(allowedSources()).toEqual([newId]);
-  });
-
-  it("asks for the update first and says when Chrome came back outdated", async () => {
+  it("guides updating and waits for an up-to-date Chrome to reconnect on its own", async () => {
     bundledExtensionVersion = "1.4.0";
-    pairingId = "pairing-1";
     candidates = [
       {
         name: "Helium on Mac",
@@ -393,17 +343,21 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     ];
     await render({ environment: desktop() });
     await click("Reconnect");
-    expect(text()).toContain("Update the extension first to v1.4.0");
-    await click("Open in Helium");
+    expect(text()).toContain("Update the extension to v1.4.0");
+    expect(pairCommands()).toEqual([]);
 
-    connectedSources = [source(newId, "Helium on Mac", { extensionVersion: "1.3.0", pairingId })];
+    // An outdated connection does not satisfy the update requirement.
+    connectedSources = [source(newId, "Helium on Mac", { extensionVersion: "1.3.0" })];
     await tick(1);
-    expect(text()).toContain("That browser still connected with extension v1.3.0");
     expect(buttonLabels()).toContain("Cancel");
 
-    // Reconnecting again replaces the outdated connection it just made.
-    await click("Open in Helium");
-    expect(pairCommands().at(-1)?.replaceSourceId).toBe(newId);
+    // Once the updated extension connects on its own, the tray closes.
+    connectedSources = [source(newId, "Helium on Mac", { extensionVersion: "1.4.0" })];
+    candidates = [{ name: "Helium on Mac", sourceId: newId, status: "available" }];
+    await tick(1);
+    expect(buttonLabels()).not.toContain("Cancel");
+    await click("Allow");
+    expect(allowedSources()).toEqual([newId]);
   });
 
   it("makes Reconnect the answer when Opensteer’s address changed", async () => {
@@ -421,7 +375,7 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     expect(buttonLabels()).toContain("Sign in another way");
   });
 
-  it("reconnects in the card, in the browser the person picks, replacing the old Chrome", async () => {
+  it("closes the reconnect tray automatically once Chrome reconnects on its own", async () => {
     candidates = [
       {
         name: "Helium on Mac",
@@ -430,25 +384,10 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
         status: "offline",
       },
     ];
-    const openInChrome = vi.fn(async () => "opened" as const);
-    await render({ environment: desktop(openInChrome) });
+    await render({ environment: desktop() });
     await click("Reconnect");
-    // The browser the Chrome is named for is picked already; another can be.
-    expect(buttonLabels()).toContain("Open in Helium");
-    await click("Chrome");
-    expect(buttonLabels()).toContain("Open in Chrome");
-    await click("Helium");
-    await click("Open in Helium");
-
-    const pair = dispatch.mock.calls
-      .map(([command]) => command as { replaceSourceId?: string; type: string })
-      .find((command) => command.type === "browser.source.pair");
-    expect(pair?.replaceSourceId).toBe(macId);
-    expect(openInChrome).toHaveBeenCalledWith(
-      expect.stringContaining("/connect/chrome#opensteer-browser-source:test"),
-      "helium",
-    );
-    expect(text()).toContain("Finish in Helium");
+    expect(text()).toContain("It connects by itself while Opensteer is open and you’re signed in.");
+    expect(pairCommands()).toEqual([]);
 
     // The new connection appears; the card closes the tray and uses it.
     connectedSources = [

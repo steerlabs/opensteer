@@ -246,8 +246,8 @@ afterEach(() => {
  * How a saved-password sign-in Request could mislead on a phone:
  * - it falls through to "Answer this on a computer" instead of naming the Mac
  *   where the sign-in waits, or calls that Mac "this Mac";
- * - it offers anything but Don’t Allow, or the privacy line does not name the site;
- * - Don’t Allow sends `request.respond`, which the Host refuses for this kind;
+ * - it offers anything but Not now, or the privacy line does not name the site;
+ * - Not now sends `request.respond`, which the Host refuses for this kind;
  * - a retried decline mints a second idempotency key;
  * - the agent's reason is shown twice, or unlabelled as if Opensteer said it.
  */
@@ -279,7 +279,7 @@ describe("RequestSheetContent computer owner approvals", () => {
           null,
         );
         expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
-        expect(text()).toContain("Don't allow");
+        expect(text()).toContain("Not now");
         await click("Allow");
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -317,7 +317,7 @@ describe("RequestSheetContent computer owner approvals", () => {
       const review = computerAppReview(request);
       await render(surface(request), dispatch, { review });
       await click("Allow");
-      expect(text()).toContain("Don't allow");
+      expect(text()).toContain("Allow macos-app?");
       if (way === "the bar's Back") await click("Back");
       else
         await act(async () => {
@@ -325,7 +325,7 @@ describe("RequestSheetContent computer owner approvals", () => {
           await Promise.resolve();
         });
       // The Request again, under its own bar, and its Allow opens a fresh review.
-      expect(text()).not.toContain("Don't allow");
+      expect(text()).not.toContain("Allow macos-app?");
       expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).toBeNull();
       expect(hardwareBack.handlers.size).toBe(0);
       expect(button("Allow").disabled).toBe(false);
@@ -456,7 +456,7 @@ describe("saved card consent", () => {
       }));
       await render(surface(request), dispatch, { passwordRead });
       expect(text()).not.toContain("Sign in to");
-      await click("Allow card use");
+      await click("Allow");
       expect(authenticatePasswordApproval).toHaveBeenCalledWith("card");
       expect(dispatch).not.toHaveBeenCalled();
       if (mode === "settled")
@@ -585,7 +585,21 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     // A sign-in still running: one the Home says is gone has no time left to show.
     const passwordRead = vi.fn(async () => ({
       ok: true,
-      data: { stage: "approval", permissionVersion: 6, accounts: [] },
+      data: {
+        stage: "approval",
+        permissionVersion: 6,
+        accounts: [
+          {
+            id: "00000000-0000-4000-8000-000000000001",
+            revision: 1,
+            username: "person@example.com",
+            host: "github.com",
+            onPage: false,
+            updatedAt: new Date().toISOString(),
+            label: null,
+          },
+        ],
+      },
     }));
     await render(surface(passwordSignInRequest()), dispatch, { passwordRead });
     expect(text()).toContain("Sign in to github.com");
@@ -595,12 +609,14 @@ describe("RequestSheetContent saved-password sign-ins", () => {
       "Opensteer fills your saved login on github.com, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.",
     );
     expect(text()).toContain("Agent’s reason");
+    // A phone keeps no passwords: the sign-in names the Mac whose saved login it uses.
+    expect(text()).toContain("Saved on Studio");
     expect(text().split("Open the pull request").length - 1).toBe(1);
     expect(text()).toMatch(/Expires in \d+ minutes/u);
     expect(text()).not.toContain("this Mac");
     expect(text()).not.toContain("Answer this on a computer");
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       idempotencyKey: expect.any(String),
       expectedRevision: reviewedRevision,
@@ -614,6 +630,54 @@ describe("RequestSheetContent saved-password sign-ins", () => {
       answer?.({ status: "declined", type: "browser.password-sign-in.respond" }),
     );
   });
+
+  it.each([
+    [
+      "login",
+      { stage: "approval", permissionVersion: 6, accounts: [] },
+      "Nothing saved for github.com on Studio.",
+      "Add a login for github.com in Passwords on Studio, then ask the agent again.",
+    ],
+    [
+      "card",
+      { stage: "card-approval", permissionVersion: 7, cards: [] },
+      "No saved card on Studio.",
+      "Add a card in Passwords on Studio, then ask the agent again.",
+    ],
+  ] as const)(
+    "says plainly when the Mac has no saved %s, and offers only Not now",
+    async (kind, data, nothing, add) => {
+      const dispatch = vi.fn(async () => ({
+        type: "browser.password-sign-in.respond",
+        status: "declined",
+      }));
+      const passwordRead = vi.fn(async () => ({ ok: true, data }));
+      const request = passwordSignInRequest();
+      await render(
+        surface(
+          kind === "card"
+            ? ({ ...request, payload: { ...request.payload, credential: "card" } } as Request)
+            : request,
+        ),
+        dispatch,
+        { passwordRead },
+      );
+      await vi.waitFor(() => expect(text()).toContain(nothing));
+      expect(text()).toContain(add);
+      // Nothing here is saved, so nothing promises to fill or names where it is saved.
+      expect(text()).not.toContain("Saved on Studio");
+      expect(text()).not.toContain("Opensteer fills your saved");
+      expect(text()).not.toContain("Allow");
+      expect(text()).not.toContain("Only this time");
+      await click("Not now");
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "browser.password-sign-in.respond",
+          decision: { kind: "decline" },
+        }),
+      );
+    },
+  );
 
   it("requires successful device-owner authentication before allowing the pinned account", async () => {
     const account = {
@@ -655,7 +719,7 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     expect(passwordRead).toHaveBeenCalledTimes(1);
   });
 
-  it("offers only Allow once when a connected agent asks for a saved login", async () => {
+  it("offers only Allow when a connected agent asks for a saved login", async () => {
     const dispatch = vi.fn(async () => ({
       type: "browser.password-sign-in.respond",
       status: "fulfilled",
@@ -684,7 +748,7 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     };
     await render(surface(request), dispatch, { passwordRead });
     expect(text()).not.toContain("from now on");
-    await click("Allow once");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         decision: expect.objectContaining({ kind: "approve", remember: false }),
@@ -748,9 +812,9 @@ describe("RequestSheetContent saved-password sign-ins", () => {
       .mockResolvedValueOnce({ status: "declined", type: "browser.password-sign-in.respond" });
     await render(surface(passwordSignInRequest()), dispatch);
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(text()).toContain("Couldn't confirm your answer was sent.");
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(dispatch.mock.calls[0]?.[0].idempotencyKey).toBe(
       dispatch.mock.calls[1]?.[0].idempotencyKey,
@@ -851,7 +915,7 @@ describe("RequestSheetContent external requests", () => {
     }));
     await render(surface(request), dispatch, { machines: [laptop] });
     expect(text()).toContain("Let your agent use Apps on MacBook Pro (2)?");
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledWith({
       expectedRevision: 7,
       idempotencyKey: expect.any(String),
@@ -896,7 +960,7 @@ describe("RequestSheetContent external requests", () => {
       machine.access!.policy.shares = [{ path: "/current", mode: "read" }];
     });
     await render(surface(request), dispatch, { machines: [machine], refresh });
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(dispatch).toHaveBeenNthCalledWith(
       2,
@@ -907,13 +971,13 @@ describe("RequestSheetContent external requests", () => {
     );
     expect(refresh).toHaveBeenCalled();
     expect(text()).toContain("Couldn't confirm your answer was sent.");
-    expect(button("Turn it on").disabled).toBe(false);
+    expect(button("Allow").disabled).toBe(false);
     succeeds = true;
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ expectedRevision: machine.access!.revision }),
     );
-    expect(text()).not.toContain("Turn it on");
+    expect(text()).not.toContain("Not now");
   });
 
   it("restores Files without enabling commands or forwarding", async () => {
@@ -938,7 +1002,7 @@ describe("RequestSheetContent external requests", () => {
       revision: 8,
     }));
     await render(surface(files), dispatch, { machines: [laptop] });
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         policy: {
@@ -1001,9 +1065,8 @@ describe("RequestSheetContent external requests", () => {
     expect(text()).toContain("Allow on this device");
     expect(text()).toContain("Can see and control. You can give agents access to Studio here.");
     expect(text()).not.toContain("that Mac");
-    expect(text()).not.toContain("Not now");
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       idempotencyKey: expect.any(String),
       expectedRevision: reviewedRevision,
@@ -1086,7 +1149,7 @@ describe("RequestSheetContent external requests", () => {
     expect(text()).toContain("from Work Chrome.");
     expect(button("Allow").disabled).toBe(false);
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         decision: { decision: "decline" },
@@ -1260,7 +1323,7 @@ async function click(label: string): Promise<void> {
 
 function button(label: string): HTMLButtonElement {
   const buttons = [...document.querySelectorAll("button")];
-  // "Allow" is not "Don’t Allow", which now stands first on the line.
+  // "Allow" is not "Not now", which now stands first on the line.
   const target =
     buttons.find(
       (candidate) =>
@@ -1327,7 +1390,7 @@ describe("RequestSheetContent answers", () => {
         detail: "pnpm test",
         kind: "choice",
         options: [
-          { hint: "allow-once", id: "allow", label: "Allow once" },
+          { hint: "allow-once", id: "allow", label: "Allow" },
           { hint: "allow-for-run", id: "run", label: "Allow for this Run" },
           { hint: "reject-once", id: "reject", label: "Reject" },
         ],
@@ -1349,7 +1412,7 @@ describe("RequestSheetContent answers", () => {
       presentation: {
         kind: "choice",
         options: [
-          { hint: "allow-once", id: "allow", label: "Allow once" },
+          { hint: "allow-once", id: "allow", label: "Allow" },
           { hint: "reject-once", id: "reject", label: "Reject" },
         ],
         title: "Run this command?",
@@ -1617,7 +1680,7 @@ it.each(["live", "durable"] as const)(
       mode,
       presentation: {
         kind: "choice" as const,
-        options: [{ id: "allow", hint: "allow-once" as const, label: "Allow once" }],
+        options: [{ id: "allow", hint: "allow-once" as const, label: "Allow" }],
         risk: "medium" as const,
         title: "Read memory source?",
       },
@@ -1632,7 +1695,7 @@ it.each(["live", "durable"] as const)(
             },
             presentation: {
               kind: "choice" as const,
-              options: [{ id: "accept", hint: "allow-once" as const, label: "Allow once" }],
+              options: [{ id: "accept", hint: "allow-once" as const, label: "Allow" }],
               risk: "medium" as const,
               title: "Read memory source?",
               plugin: {
@@ -1672,7 +1735,7 @@ it.each(["live", "durable"] as const)(
     const dispatch = vi.fn(async () => undefined);
     await render(question!.surface, dispatch);
     // A plugin's approval reads as the system's Allow on a phone.
-    await click(mode === "durable" ? "Allow" : "Allow once");
+    await click(mode === "durable" ? "Allow" : "Allow");
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "request.respond", requestId: request.id }),
     );

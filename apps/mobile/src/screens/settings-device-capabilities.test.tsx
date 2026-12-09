@@ -28,7 +28,7 @@ vi.mock("../ui/action-line.js", () => ({
 }));
 const { SettingsDeviceCapabilities } = await import("./settings-device-capabilities.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-it("keeps Main nonremovable and fences Terminal changes with the read policy revision", async () => {
+it("keeps Main nonremovable and fences folder changes with the read policy revision", async () => {
   const host = new MockHostClient({ latencyMs: 0 });
   await host.load();
   const machine = {
@@ -57,15 +57,16 @@ it("keeps Main nonremovable and fences Terminal changes with the read policy rev
       ),
     );
     expect(container.textContent).not.toContain("Remove device");
-    const terminal = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(terminal).not.toBeNull();
-    await act(async () => terminal.click());
+    // Run commands is on the device page's Allowed list, never a switch here.
+    expect(container.textContent).not.toContain("Terminal");
     expect(container.textContent).toContain("Allow changes to /work");
+    const writable = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => writable.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "machine.access.update",
         expectedRevision: 9,
-        policy: expect.objectContaining({ commands: true }),
+        policy: expect.objectContaining({ shares: [{ path: "/work", mode: "read-write" }] }),
       }),
     );
   } finally {

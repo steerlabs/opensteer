@@ -42,13 +42,6 @@ const calendar = { bundleId: "com.apple.iCal", displayName: "Calendar", teamId: 
 const studio = { here: false, machineName: "Studio" };
 
 describe("Host-projected phone displays", () => {
-  const unsupported = {
-    supported: false,
-    enabled: false,
-    configurable: false,
-    state: "unsupported",
-    reason: { kind: "unsupported" },
-  };
   const ready = { state: "ready", reason: null };
   function screen() {
     return DeviceMachineSummarySchema.parse({
@@ -68,12 +61,7 @@ describe("Host-projected phone displays", () => {
       revocable: true,
       selfRunnerId: null,
       drivers: [],
-      capabilities: {
-        browser: unsupported,
-        files: unsupported,
-        apps: { ...ready, supported: true, enabled: true, configurable: true },
-        agents: unsupported,
-      },
+      capabilities: [{ ...ready, id: "apps", name: "Screen", allowed: true, revocable: true }],
       phoneDisplay: {
         definitionId: "iphone-screen",
         driver: {
@@ -183,7 +171,13 @@ describe("Host-projected Macs", () => {
       revocable: true,
       selfRunnerId: mac,
       drivers: [],
-      capabilities: { browser: on, files: on, apps: on, agents: on },
+      capabilities: (["browser", "files", "apps", "agents"] as const).map((id) => ({
+        ...on,
+        id,
+        name: id,
+        allowed: true,
+        revocable: true,
+      })),
       phoneDisplay: null,
       computerUse: report("ready", { displayStreamSupported: true }),
     });
