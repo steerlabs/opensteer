@@ -1,169 +1,106 @@
-import { iphoneSetupNeeds, iphoneSetupOnMacSteps } from "@opensteer/client/integrations";
+import { deviceWords } from "@opensteer/client/computers";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
+import { AddressSentence } from "../ui/address-text.js";
 import { AppText, SecondaryButton, SectionLabel } from "../ui/primitives.js";
+import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 /**
- * What Add a device says, by the thing being added. It is drawn inside the sheet's own scroll
- * view, as the sheet's other content is, so its first title sits under the sheet's header and
- * its last row scrolls into reach at every text size.
+ * What Add a device says on the phone: a Mac or a phone, as on the computer. A phone's two
+ * advanced kinds (an iPhone's screen, a phone only agents use) need a Mac, so they point there.
+ * It is drawn inside the sheet's own scroll view, as the sheet's other content is, so its first
+ * title sits under the sheet's header and its last row scrolls into reach at every text size.
  */
 export function addDeviceGuideSections(input: {
-  readonly onConnectSomethingElse: () => void;
   readonly mac: {
-    /** The name the Mac app lists this Home by, and asks to connect to. */
-    readonly homeName: string;
-    /** The Opensteer account's site, when this Home has one: it links to the Mac app. */
+    /** The Opensteer account's site, when this Opensteer has one: it links to the Mac app. */
     readonly portalOrigin: string | null;
+    /** Opensteer's own HTTPS address when it is reached there, with no account site. */
+    readonly publicOrigin?: string | null;
     readonly onShareLink: (link: string) => void;
   };
 }): readonly NativeSettingsSection[] {
   return [
-    {
-      key: "mac",
-      title: "A Mac",
-      rows: macRows(input.mac),
-    },
+    { key: "mac", title: deviceWords("add.mac"), rows: macRows(input.mac) },
     {
       key: "add-phone",
-      title: "A phone",
+      title: deviceWords("add.phone"),
+      rows: [{ key: "instructions", kind: "text", label: deviceWords("add.phone.steps") }],
+    },
+    {
+      key: "phone-advanced",
+      title: "Advanced",
       rows: [
         {
-          key: "instructions",
+          key: "iphone-screen",
           kind: "text",
-          label: "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
-        },
-      ],
-    },
-    {
-      key: "chrome",
-      title: "Chrome",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "Share tabs from your Chrome: connect it in Opensteer on your Mac, in Settings › Chrome.",
-        },
-      ],
-    },
-    {
-      key: "iphone-screen",
-      title: "iPhone screen control",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "Your agent sees and controls an iPhone’s screen through one of your Macs, plugged in or on the same Wi‑Fi. Setup happens in Opensteer on that Mac.",
-        },
-      ],
-    },
-    {
-      key: "iphone-screen-needs",
-      title: "You’ll need",
-      rows: iphoneSetupNeeds.map((need) => ({
-        key: need.id,
-        kind: "text" as const,
-        label: need.title,
-        detail: need.detail,
-      })),
-    },
-    {
-      key: "iphone-screen-steps",
-      title: "On your Mac",
-      rows: iphoneSetupOnMacSteps.map((step, index) => ({
-        key: `step-${index}`,
-        kind: "text" as const,
-        label: `${index + 1}. ${step}`,
-      })),
-    },
-    {
-      key: "agent-phone",
-      title: "Android Agent Phone",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "Connect your Android phone by USB to one of your Macs. Open Devices there and choose Set up Agent Phone.",
-        },
-      ],
-    },
-    {
-      key: "server",
-      title: "Linux server",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label: "Create a command above, then run it on the server you want to add.",
-        },
-      ],
-    },
-    {
-      key: "other",
-      title: "Something else",
-      rows: [
-        {
-          key: "instructions",
-          kind: "text",
-          label:
-            "A TV, speaker, light or anything else on your network. An agent sets it up in a new task.",
+          label: deviceWords("add.phone.iphoneScreen"),
+          detail: deviceWords("add.phone.iphoneScreenDetail"),
         },
         {
-          key: "connect",
-          kind: "button",
-          label: "Connect something else",
-          onPress: input.onConnectSomethingElse,
+          key: "agent-phone",
+          kind: "text",
+          label: deviceWords("add.phone.agentPhone"),
+          detail: deviceWords("add.phone.agentPhoneDetail"),
         },
+        { key: "on-mac", kind: "text", label: deviceWords("add.phone.onMac") },
       ],
     },
   ];
 }
 
 /**
- * Adding a Mac, in the order a person does it. With an Opensteer account behind this Home, the
- * app comes from the account's own link (`/mac`), sent to the Mac from here, and signing in there
- * lists this Home: opening it asks to connect this Mac, and Connect does. A Home with no
- * Opensteer account has no such link or list: a pairing code from that Home connects the Mac.
+ * Adding a Mac, in the order a person does it. With an Opensteer account, the app comes from the
+ * account's download page (`/mac`), sent to the Mac from here, and signing in there offers Add
+ * this Mac. Without an account site, Opensteer is opened directly at its own address.
  */
 function macRows(mac: {
-  readonly homeName: string;
   readonly portalOrigin: string | null;
+  readonly publicOrigin?: string | null;
   readonly onShareLink: (link: string) => void;
 }): readonly NativeSettingsRow[] {
+  if (mac.portalOrigin === null) {
+    if (mac.publicOrigin) {
+      const labelParts: readonly SentencePart[] = [
+        "Open ",
+        { address: mac.publicOrigin },
+        " on that Mac and sign in.",
+      ];
+      return [
+        {
+          key: "no-portal",
+          kind: "text" as const,
+          label: plainSentence(labelParts),
+          labelParts,
+        },
+      ];
+    }
+    return [
+      {
+        key: "no-portal",
+        kind: "text" as const,
+        label: "Adding another Mac requires an Opensteer account.",
+      },
+    ];
+  }
   const install = {
     key: "install",
     kind: "text" as const,
-    label: "1. Install Opensteer on the Mac.",
+    label: `1. ${deviceWords("add.mac.install")}`,
   };
-  if (mac.portalOrigin === null)
-    return [
-      install,
-      {
-        key: "pair",
-        kind: "text",
-        label: `2. Connect it with a pairing code: in Opensteer on ${mac.homeName}, choose Add a device › Advanced › Use a pairing code.`,
-      },
-    ];
   const link = new URL("/mac", mac.portalOrigin).toString();
   return [
     install,
     {
       key: "link",
       kind: "button",
-      label: "Send me the Mac link",
+      label: deviceWords("add.mac.send"),
       onPress: () => mac.onShareLink(link),
     },
-    { key: "sign-in", kind: "text", label: "2. Sign in with the same Opensteer account." },
-    {
-      key: "connect",
-      kind: "text",
-      label: `3. Open ${mac.homeName} there and choose Connect. You choose what your agent can use on the Mac.`,
-    },
+    { key: "sign-in", kind: "text", label: `2. ${deviceWords("add.mac.signIn")}` },
+    { key: "add", kind: "text", label: `3. ${deviceWords("add.mac.add")}` },
   ];
 }
 
@@ -189,7 +126,11 @@ function GuideRow(props: { readonly row: NativeSettingsRow }): ReactNode {
   if (row.kind === "button") return <SecondaryButton label={row.label} onPress={row.onPress} />;
   return (
     <View style={styles.row}>
-      <AppText role="body">{row.label}</AppText>
+      {"labelParts" in row && row.labelParts ? (
+        <AddressSentence parts={row.labelParts} role="body" />
+      ) : (
+        <AppText role="body">{row.label}</AppText>
+      )}
       {"detail" in row && row.detail ? (
         <AppText role="secondary" tone="muted">
           {row.detail}

@@ -4,6 +4,7 @@ import {
   OpensteerError,
   RunnerIdSchema,
   type AuthSessionId,
+  type DeviceId,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
@@ -12,6 +13,7 @@ import {
   type DeviceSessionBindingProof,
   type RunnerLeaveRequest,
   type MachineAccessPolicy,
+  type DevicePolicyCapability,
   type RunnerModuleName,
   type RunnerDescriptor,
 } from "@opensteer/protocol";
@@ -81,7 +83,44 @@ export async function bindDeviceSession(
       .set({ deviceId })
       .where("id", "=", input.sessionId)
       .execute();
+    // The owner signed in on this device and it proved its own key: after a restore, that is
+    // what lets its Runner in again.
+    await transaction
+      .updateTable("runners")
+      .set({ signInRequiredAt: null })
+      .where("id", "=", input.machineId)
+      .where("signInRequiredAt", "is not", null)
+      .execute();
   });
+}
+
+/**
+ * The device signing this session out removes: the device it is bound to, unless that is the main
+ * computer (whose sign-out ends only the session). Null when it removes none, or for a session
+ * that is not this person's.
+ */
+export async function deviceSignedOutWith(
+  database: Kysely<DatabaseSchema>,
+  sessionId: AuthSessionId,
+  userId: UserId,
+): Promise<{ readonly deviceId: DeviceId; readonly runnerId: RunnerId } | null> {
+  const session = await database
+    .selectFrom("authSessions")
+    .select("deviceId")
+    .where("id", "=", sessionId)
+    .where("userId", "=", userId)
+    .executeTakeFirst();
+  if (!session?.deviceId) return null;
+  const selfRunnerId = await getDeviceSelfRunnerId(database, session.deviceId);
+  const runner = selfRunnerId
+    ? await database
+        .selectFrom("runners")
+        .select(["id", "kind", "ownerKind"])
+        .where("id", "=", selfRunnerId)
+        .executeTakeFirst()
+    : undefined;
+  if (!runner || (runner.kind === "main" && runner.ownerKind === "deployment")) return null;
+  return { deviceId: session.deviceId, runnerId: runner.id };
 }
 
 export async function revokeDeviceSession(
@@ -90,33 +129,80 @@ export async function revokeDeviceSession(
   input: {
     readonly sessionId: AuthSessionId;
     readonly userId: UserId;
+    /**
+     * Signing out a session bound to a device removes that device: called with that device,
+     * as this transaction reads it, before anything is removed. It throws to refuse (the
+     * presence rule, which lets the device in your hand remove itself).
+     */
+    readonly removesDevice?: (deviceId: DeviceId, tx: Kysely<DatabaseSchema>) => Promise<void>;
   },
 ) {
   return commitPersonalMutation(database, async (transaction) => {
-    const session = await transaction
-      .selectFrom("authSessions")
-      .select("deviceId")
+    const removes = await deviceSignedOutWith(transaction, input.sessionId, input.userId);
+    if (removes) {
+      await input.removesDevice?.(removes.deviceId, transaction);
+      const removed = await revokeRunner(transaction, links, removes.runnerId, input.userId);
+      return { runnerId: removes.runnerId, removed, endedSessionIds: removed.endedSessionIds };
+    }
+    await transaction
+      .deleteFrom("authSessions")
       .where("id", "=", input.sessionId)
       .where("userId", "=", input.userId)
-      .executeTakeFirst();
-    if (!session) return { runnerId: null, removed: null, endedSessionIds: [input.sessionId] };
-    const selfRunnerId = session.deviceId
-      ? await getDeviceSelfRunnerId(transaction, session.deviceId)
-      : null;
-    const runner = selfRunnerId
-      ? await transaction
-          .selectFrom("runners")
-          .select(["id", "kind", "ownerKind"])
-          .where("id", "=", selfRunnerId)
-          .executeTakeFirst()
-      : undefined;
-    if (runner && !(runner.kind === "main" && runner.ownerKind === "deployment")) {
-      const removed = await revokeRunner(transaction, links, runner.id, input.userId);
-      return { runnerId: runner.id, removed, endedSessionIds: removed.endedSessionIds };
-    }
-    await transaction.deleteFrom("authSessions").where("id", "=", input.sessionId).execute();
+      .execute();
     return { runnerId: null, removed: null, endedSessionIds: [input.sessionId] };
   });
+}
+
+const leaveRefused = () =>
+  new OpensteerError({ code: "forbidden", message: "Device leave refused" });
+
+/**
+ * Checks a device's own sign-out (`POST /v1/runner/leave`) without changing anything: it is for
+ * this Home and signed with the key of the device it names, or of a device still being set up.
+ * Throws `forbidden` otherwise. `leaveDevice` checks it again where it writes; the route checks it
+ * first so that a request with no valid proof never stops a move (`SealedHome.beforeNarrowing`).
+ */
+export async function verifyDeviceLeave(
+  database: Kysely<DatabaseSchema>,
+  input: RunnerLeaveRequest,
+) {
+  const runnerId = RunnerIdSchema.parse(input.runnerId);
+  const deployment = await database
+    .selectFrom("deployments")
+    .select("id")
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirstOrThrow();
+  if (deployment.id !== input.deploymentId) throw leaveRefused();
+  const prepared = input.preparedIdentity;
+  if (
+    prepared &&
+    (prepared.runnerId !== runnerId || !verifyDeviceLeaveSignature(prepared.publicKeyPem, input))
+  )
+    throw leaveRefused();
+  const runner = await database
+    .selectFrom("runners")
+    .select(["publicKeyPem", "ownerUserId", "revokedAt"])
+    .where("id", "=", runnerId)
+    .executeTakeFirst();
+  if (runner) {
+    if (!verifyDeviceLeaveSignature(runner.publicKeyPem, input)) throw leaveRefused();
+    const owner = await machineOwnershipIn(database, runnerId);
+    const ownerId =
+      owner?.effectiveOwner ?? runner.ownerUserId ?? (await personalDeploymentOwner(database));
+    if (!ownerId) throw leaveRefused();
+    return { kind: "device", runnerId, ownerId, revokedAt: runner.revokedAt } as const;
+  }
+  const pending = await database
+    .selectFrom("runnerEnrollments")
+    .select(["id", "tokenHash", "preparedIdentity"])
+    .where(sql<boolean>`prepared_identity ->> 'runnerId' = ${input.runnerId}`)
+    .execute();
+  const own = pending.filter(
+    (row) =>
+      row.preparedIdentity && verifyDeviceLeaveSignature(row.preparedIdentity.publicKeyPem, input),
+  );
+  if (!own.length && (pending.length > 0 || !prepared)) throw leaveRefused();
+  return { kind: "setup", runnerId, enrollments: own } as const;
 }
 
 export async function leaveDevice(
@@ -124,47 +210,25 @@ export async function leaveDevice(
   links: ChannelLinks,
   input: RunnerLeaveRequest,
 ) {
-  const runnerId = RunnerIdSchema.parse(input.runnerId);
   return commitPersonalMutation(database, async (transaction) => {
-    const deployment = await transaction
-      .selectFrom("deployments")
-      .select("id")
-      .where("singletonKey", "=", "primary")
-      .executeTakeFirstOrThrow();
-    if (deployment.id !== input.deploymentId)
-      throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-    if (input.preparedIdentity) {
-      const prepared = input.preparedIdentity;
-      if (
-        prepared.runnerId !== runnerId ||
-        !verifyDeviceLeaveSignature(prepared.publicKeyPem, input)
-      )
-        throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
+    const leave = await verifyDeviceLeave(transaction, input);
+    const { runnerId } = leave;
+    if (input.preparedIdentity)
       await transaction
         .insertInto("deviceSetupRetirements")
-        .values({ runnerId, publicKeyPem: canonicalRunnerPublicKeyPem(prepared.publicKeyPem) })
+        .values({
+          runnerId,
+          publicKeyPem: canonicalRunnerPublicKeyPem(input.preparedIdentity.publicKeyPem),
+        })
         .onConflict((c) => c.columns(["runnerId", "publicKeyPem"]).doNothing())
         .execute();
-    }
-    const runner = await transaction
-      .selectFrom("runners")
-      .select(["publicKeyPem", "ownerUserId", "revokedAt"])
-      .where("id", "=", runnerId)
-      .executeTakeFirst();
-    if (runner) {
-      if (!verifyDeviceLeaveSignature(runner.publicKeyPem, input))
-        throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-      const owner = await machineOwnershipIn(transaction, runnerId);
-      const ownerId =
-        owner?.effectiveOwner ?? runner.ownerUserId ?? (await personalDeploymentOwner(transaction));
-      if (!ownerId)
-        throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-      const removed = await revokeRunner(transaction, links, runnerId, ownerId, {
+    if (leave.kind === "device") {
+      const removed = await revokeRunner(transaction, links, runnerId, leave.ownerId, {
         allowDeployment: true,
       });
       // The device's own sign-out (AD10): recorded as no person's act, so Activity can say the
       // device removed itself with its own key. The person removing a device is a door command.
-      if (runner.revokedAt === null)
+      if (leave.revokedAt === null)
         await transaction
           .insertInto("securityAudit")
           .values({
@@ -180,19 +244,7 @@ export async function leaveDevice(
           .execute();
       return { runnerId: runnerId, removed };
     }
-    const pending = await transaction
-      .selectFrom("runnerEnrollments")
-      .select(["id", "tokenHash", "preparedIdentity"])
-      .where(sql<boolean>`prepared_identity ->> 'runnerId' = ${input.runnerId}`)
-      .execute();
-    const own = pending.filter(
-      (row) =>
-        row.preparedIdentity &&
-        verifyDeviceLeaveSignature(row.preparedIdentity.publicKeyPem, input),
-    );
-    if (!own.length && (pending.length > 0 || !input.preparedIdentity))
-      throw new OpensteerError({ code: "forbidden", message: "Device leave refused" });
-    for (const enrollment of own) {
+    for (const enrollment of leave.enrollments) {
       await sql`select pg_advisory_xact_lock(hashtextextended(${enrollment.tokenHash}, 0))`.execute(
         transaction,
       );
@@ -208,7 +260,8 @@ export async function leaveDevice(
 }
 
 /**
- * Whether the Agents switch of an environment's computer is off, as SQL over an environment id:
+ * Whether the Agents switch of an environment's computer is off, or agents may not use that
+ * computer at all ("Let agents use this Mac" off), as SQL over an environment id:
  * that computer does not run tasks. A new task or delegation there is refused, and a Run queued
  * there is held, not failed, until it is on again. The Home's own computer always runs tasks.
  */
@@ -222,7 +275,8 @@ export function environmentAgentsOff(
     join devices switch_device on switch_device.id = switch_driver.device_id
     where switch_environment.id = ${environmentId}
       and switch_device.kind <> 'home'
-      and switch_device.access_policy->>'agents' = 'false')`;
+      and (switch_device.access_policy->>'agents' = 'false'
+        or switch_device.access_policy->>'use' = 'false'))`;
 }
 
 /** Said when a task would start on a computer whose Agents switch is off. */
@@ -230,15 +284,20 @@ export const agentsOffMessage =
   "Tasks are off on this computer. Ask the person to turn them on, or use another computer.";
 
 export type DeviceAccessState = "enabled" | "disabled" | "unsupported";
+/**
+ * Each policy-backed capability of a device as its Runner advertises it and its policy allows it,
+ * the master switch included (`deviceAccess`).
+ */
 export function deviceAccessStates(
   policy: MachineAccessPolicy,
   modules: readonly RunnerModuleName[],
   descriptors: RunnerDescriptor["modules"],
   home: boolean,
-) {
+): Record<DevicePolicyCapability, DeviceAccessState> {
   const access = deviceAccess(policy);
   const state = (supported: boolean, enabled: boolean): DeviceAccessState =>
     !supported ? "unsupported" : enabled ? "enabled" : "disabled";
+  const shell = modules.includes("shell") && descriptors.shell !== undefined;
   return {
     browser: state(
       modules.includes("browser") && descriptors.browser !== undefined,
@@ -248,9 +307,9 @@ export function deviceAccessStates(
       modules.includes("integrations") && descriptors.integrations !== undefined,
       access.apps,
     ),
-    files: home
-      ? ("enabled" as const)
-      : state(modules.includes("shell") && descriptors.shell !== undefined, access.files),
+    // The main computer's Files and Run commands are held only by agents with full access.
+    files: home ? ("enabled" as const) : state(shell, access.files),
+    commands: home ? ("enabled" as const) : state(shell, access.commands),
     // Tasks always run on the Home's own computer.
     agents: home
       ? ("enabled" as const)

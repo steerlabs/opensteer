@@ -196,7 +196,7 @@ export function registerCloudComputerPortal(
             kind: "computer",
             plan: store.plan,
             computer: current,
-            openHref: await open(account, current),
+            openAction: await open(account, current),
           }
         : {
             kind: "offer",

@@ -41,17 +41,15 @@ describe("Cloud Computer website pages", () => {
     expect(body).not.toContain("<form");
   });
 
-  it("says before buying that it starts as a new Home, with nothing moved across", () => {
+  it("says before buying what moves and what you do again", () => {
     const body = cloudComputerCheckoutBody({
       plan,
       requestId: "00000000-0000-4000-8000-000000000009",
       refusal: null,
     });
     for (const fact of [
-      "It starts as a new Home.",
-      "Connected agents connect again to its new address.",
+      "your Mac stays one of your devices",
       "You sign in to your sites again in its browser.",
-      "Your Mac can be added to it as a device.",
     ])
       expect(body).toContain(words(fact));
     expect(body).not.toContain(words("stays connected"));
@@ -75,7 +73,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: { id, egress: "pending", status: "preparing" },
       },
       refusal: null,
@@ -92,7 +90,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: {
           id,
           egress: "assigned",
@@ -118,7 +116,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: {
           id,
           egress: "pending",
@@ -139,7 +137,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: {
           id,
           egress: "unavailable",
@@ -158,6 +156,25 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain(words(cloudWords("cloud.ip.pausedDetail")));
     expect(body).toContain('role="alert"');
     expect(body).toMatch(/<details class="cloud-computer__confirm" open>/u);
+  });
+
+  it("shows an Account with Opensteer elsewhere why it cannot check out, in place", () => {
+    const refusal = cloudComputerRefusal(
+      "conflict",
+      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+      "account-opensteer-exists",
+    );
+    expect(refusal).toEqual({
+      sentence: "Opensteer already runs on another computer.",
+      next: "To move it there, choose Change… next to Main computer in Devices.",
+    });
+    const body = cloudComputerCheckoutBody({
+      plan,
+      requestId: "00000000-0000-4000-8000-000000000009",
+      refusal,
+    });
+    expect(body).toContain(words(refusal.sentence));
+    expect(body).toContain(words(refusal.next));
   });
 
   it("explains the next step for each kind of refusal", () => {

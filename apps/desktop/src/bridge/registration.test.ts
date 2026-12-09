@@ -863,6 +863,7 @@ function accessOperationMocks() {
   const operation = () => vi.fn(async () => undefined);
   return {
     addDirect: operation(),
+    addThisMac: vi.fn(async () => ({ opened: true })),
     cancel: operation(),
     checkDeployments: operation(),
     connectPrivate: operation(),
@@ -871,7 +872,6 @@ function accessOperationMocks() {
     linkPersonal: operation(),
     reauthorize: operation(),
     refreshDirectory: operation(),
-    removeFromAccount: operation(),
     retry: operation(),
     select: operation(),
     signIn: operation(),
@@ -914,7 +914,7 @@ function runnerController() {
     deploymentId,
     platform: "macos" as const,
     runner: {
-      detail: "This Mac is not in this Deployment.",
+      detail: "This Mac isn’t one of this Opensteer’s devices.",
       enrolled: false,
       environmentId: null,
       runnerId: null,
@@ -930,6 +930,7 @@ function runnerController() {
     accountSignOutPreview: vi.fn(async () => []),
     setUpDevice: vi.fn(async (input) => status(input.deploymentId)),
     bindDeviceSession: vi.fn(async () => "bound" as const),
+    presenceSigner: vi.fn(async () => null),
     leaveDeployment: vi.fn(async () => undefined),
     retryDeviceConnection: vi.fn(async () => undefined),
     recheckEngines: vi.fn(),
@@ -1015,7 +1016,6 @@ describe("a Home's own UI", () => {
     onThisComputer: false,
     access: "native",
     routes: [{ kind: "canonical", origin: `https://${name}.example.test`, selected: true }],
-    accountAccess: "owner",
     availableActions: [],
     failure: null,
     source: "account",
@@ -1045,7 +1045,6 @@ describe("a Home's own UI", () => {
       selectedDeploymentId: homeId,
       unavailable: [
         {
-          accountAccess: "owner",
           deploymentId: createId("deployment"),
           name: "Off",
           reason: "host-unavailable",

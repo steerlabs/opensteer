@@ -11,7 +11,6 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
-  AccountDirectoryStore,
   AgentConnectionStore,
   NotificationStateStore,
   NotificationStore,
@@ -79,26 +78,20 @@ integration("notification rechecks against committed PostgreSQL facts", () => {
       .select("ownerId")
       .executeTakeFirstOrThrow();
     recipientId = owner.ownerId;
-    await new AccountDirectoryStore(database).configureProvider({
-      issuer: "https://accounts.invalid",
-      providerId: "oidc:notifications",
-    });
+    const linkedAt = new Date();
     await database
-      .insertInto("authAccounts")
+      .insertInto("personalRemoteAccountLink")
       .values({
-        id: createId("authAccount"),
-        userId: recipientId,
-        accountId: `acct_${randomUUID()}`,
-        providerId: "oidc:notifications",
-        password: null,
-        accessToken: null,
-        refreshToken: null,
-        idToken: null,
-        accessTokenExpiresAt: null,
-        refreshTokenExpiresAt: null,
-        scope: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        challengeId: `phc_${randomUUID()}`,
+        grantId: `phg_${randomUUID()}`,
+        hostCredential: `osc_${"c".repeat(43)}`,
+        issuer: "https://accounts.invalid",
+        linkGeneration: "g".repeat(43),
+        linkedAt,
+        singletonKey: "opensteer-account",
+        state: "active",
+        subject: `acct_${randomUUID()}`,
+        updatedAt: linkedAt,
       })
       .execute();
   }, 120_000);

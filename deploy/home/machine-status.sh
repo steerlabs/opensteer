@@ -54,7 +54,10 @@ machine_status_json() {
   local services backup=null update=null
   services=$(machine_services_json "$@") || services=''
   [[ -n $services ]] || services='{}'
-  [[ -s "$home_dir/last-backup.json" ]] && backup=$(jq -c . "$home_dir/last-backup.json" 2>/dev/null || echo null)
+  # Managed Cloud Computers run always-on backups inside the Host; ignore any stale restic status.
+  if [[ ! -f "$home_dir/managed" && -s "$home_dir/last-backup.json" ]]; then
+    backup=$(jq -c . "$home_dir/last-backup.json" 2>/dev/null || echo null)
+  fi
   [[ -s "$home_dir/last-update.json" ]] && update=$(jq -c . "$home_dir/last-update.json" 2>/dev/null || echo null)
   jq -nc --argjson services "$services" --argjson backup "$backup" --argjson update "$update" '
     {services: $services}

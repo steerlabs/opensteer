@@ -1,9 +1,7 @@
 import {
   DesktopConfigurePersonalRemoteAccessInputSchema,
-  DesktopPersonalPairingCodeSchema,
   DesktopPersonalRemoteAccessStatusSchema,
   type DesktopConfigurePersonalRemoteAccessInput,
-  type DesktopPersonalPairingCode,
   type DesktopPersonalRemoteAccessStatus,
   type PersonalRemoteAccessStatus,
 } from "@opensteer/protocol";
@@ -43,11 +41,7 @@ export class DesktopPersonalRemoteAccessService {
   readonly #connectUnavailableDetail: string | null;
   readonly #host: Pick<
     DesktopPersonalHostRemoteAdapter,
-    | "configureConnect"
-    | "configureConnectPrivate"
-    | "disableConnect"
-    | "issuePairingCode"
-    | "status"
+    "configureConnect" | "configureConnectPrivate" | "disableConnect" | "status"
   >;
   readonly #listeners = new Set<Listener>();
   readonly #log: ((event: string, error: unknown) => void) | undefined;
@@ -65,11 +59,7 @@ export class DesktopPersonalRemoteAccessService {
     readonly connectUnavailableDetail?: string | null;
     readonly host: Pick<
       DesktopPersonalHostRemoteAdapter,
-      | "configureConnect"
-      | "configureConnectPrivate"
-      | "disableConnect"
-      | "issuePairingCode"
-      | "status"
+      "configureConnect" | "configureConnectPrivate" | "disableConnect" | "status"
     >;
     readonly log?: (event: string, error: unknown) => void;
     readonly mutations?: DesktopPersonalAccountMutationCoordinator;
@@ -226,24 +216,6 @@ export class DesktopPersonalRemoteAccessService {
     this.#handoffCheck.unref?.();
   }
 
-  issuePairingCode(): Promise<DesktopPersonalPairingCode> {
-    return this.#serialize(async () => {
-      await this.#requireRuntime();
-      const status = await this.#host.status();
-      if (status.mode !== "private" || !status.route) {
-        throw new Error("Enable Private network access before creating a pairing code.");
-      }
-      const code = await this.#host.issuePairingCode();
-      if (code.generation !== status.generation) {
-        throw new Error("The Private network route changed while creating its pairing code.");
-      }
-      return DesktopPersonalPairingCodeSchema.parse({
-        ...code,
-        routeOrigin: status.route.document.route.origin,
-      });
-    });
-  }
-
   rotate(operationId: ConnectOperationId): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#serialize(async () => {
       const runtime = await this.#requireRuntime();
@@ -350,9 +322,7 @@ export class DesktopPersonalRemoteAccessService {
     current: PersonalRemoteAccessStatus,
   ): Promise<DesktopPersonalRemoteAccessStatus> {
     if (current.accountLink?.state !== "active")
-      throw new Error(
-        "Link an Opensteer account from the device signing in before turning on Remote access.",
-      );
+      throw new Error("Sign in to your Opensteer account first.");
     return this.#enableConnect(runtime);
   }
 
@@ -365,7 +335,7 @@ export class DesktopPersonalRemoteAccessService {
     }
     this.#set(fromHost(runtime, await this.#host.status(), "linking-account", null, true));
     if ((await this.#host.status()).accountLink?.state !== "active")
-      throw new Error("Link an Opensteer account before turning on Remote access.");
+      throw new Error("Sign in to your Opensteer account first.");
     const current = await this.#host.status();
     if (current.mode === "private") await this.#host.disableConnect();
     this.#set(fromHost(runtime, await this.#host.status(), "provisioning", null, true));
@@ -380,7 +350,7 @@ export class DesktopPersonalRemoteAccessService {
 
   async #requireRuntime(): Promise<PersonalHostRuntimeRecord> {
     const runtime = await this.#runtime.current();
-    if (!runtime) throw new Error("Start This Computer before configuring remote access.");
+    if (!runtime) throw new Error("Opensteer isn’t running on this Mac yet.");
     return PersonalHostRuntimeRecordSchema.parse(runtime);
   }
 
@@ -505,6 +475,8 @@ function emptyStatus(): DesktopPersonalRemoteAccessStatus {
 }
 
 function publicError(error: unknown): string {
-  const value = error instanceof Error ? error.message : "Personal remote access failed.";
-  return value.replace(/[\r\n]+/gu, " ").slice(0, 1_000) || "Personal remote access failed.";
+  const value = error instanceof Error ? error.message : "Couldn’t finish this change. Try again.";
+  return (
+    value.replace(/[\r\n]+/gu, " ").slice(0, 1_000) || "Couldn’t finish this change. Try again."
+  );
 }

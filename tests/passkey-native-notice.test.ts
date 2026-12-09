@@ -37,7 +37,6 @@ it("keeps notice-mode native input with that person instead of offering another 
       hostKey: { algorithm: "Ed25519" },
       deploymentShape: { kind: "personal" },
     }),
-    accountAccess: null,
     bootstrapMethods: [],
     endpoints: [
       { kind: "canonical", origin: "http://127.0.0.1:4310", verifiedAt: new Date().toISOString() },

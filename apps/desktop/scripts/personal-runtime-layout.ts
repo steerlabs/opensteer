@@ -24,6 +24,7 @@ export const personalRuntimeLayout = {
   interpreter: "node/bin/node",
   nativeFsHelper: "bin/opensteer-native-fs",
   postgres: "postgres",
+  postgresLegacy17: "postgres-legacy-17",
   runnerLauncher: "bin/opensteer-runner",
   runnerScript: "services/runner.mjs",
   /** Native packages the Host and Runner services load from beside their scripts. */

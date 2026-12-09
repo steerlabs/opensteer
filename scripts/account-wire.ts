@@ -50,6 +50,18 @@ const shruggedOff: Readonly<Record<string, readonly string[]>> = {
   "desktop-v0.1.808": [
     // Every reader takes the error envelope through safeParse and falls back to a plain error.
     "ControlPlaneErrorResponseSchema/properties/error/properties/reason/enum changed",
+    // Nothing in 0.1.808 calls PUT /v1/host/directory/:accountId outside unit tests.
+    "DirectoryProjectionRequestSchema was removed",
+    "DirectoryProjectionResponseSchema was removed",
+    // Member-only route (DELETE /v1/account/deployments/:id); nobody shares a computer between two
+    // accounts and 0.1.808 never calls it for owners.
+    "RemoveAccountDeploymentResponseSchema was removed",
+    // No account has a Cloud Computer, so no 0.1.808 app or Home ever reads or sends these.
+    "CloudComputerBackupReportSchema was removed",
+    "CloudComputerBootResponseSchema/properties/adoptsDeploymentId was added where readers refuse unknown fields",
+    "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=needs_attention]/properties/reasonCode/enum changed",
+    "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=suspended]/properties/reasonCode/enum changed",
+    "CloudComputerListResponseSchema/properties/computers/items/oneOf[status=waiting-for-opensteer] was added",
   ],
 };
 

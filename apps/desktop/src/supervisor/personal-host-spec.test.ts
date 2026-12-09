@@ -23,7 +23,7 @@ function spec(extraCertificateAuthorities?: string | null) {
           manifestPath: "/runtime/web/manifest.json",
         },
       },
-      entrypoints: { host: "/runtime/host" },
+      entrypoints: { host: "/runtime/host", postgres: "/runtime/postgresql/bin/postgres" },
     } as never,
     {
       deploymentId: createId("deployment"),
@@ -62,6 +62,12 @@ describe("the Host's environment", () => {
     expect(environment.OPENSTEER_CREDENTIAL_KEY_PATH).toBe(personalCredentialKeySource);
     expect(secretInput).toEqual({ [personalCredentialKeySecret]: "c".repeat(43) });
     expect(JSON.stringify({ environment, secretEnvironment, args })).not.toContain("c".repeat(43));
+  });
+
+  it("starts this Mac's own Opensteer as a managed main computer with the bundled PostgreSQL tools", () => {
+    const { environment } = spec();
+    expect(environment.OPENSTEER_MAIN_COMPUTER).toBe("mac");
+    expect(environment.OPENSTEER_POSTGRES_BIN_DIR).toBe("/runtime/postgresql/bin");
   });
 
   it("carries the authorities added for Node when the app's environment did", () => {

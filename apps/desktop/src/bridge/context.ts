@@ -98,6 +98,7 @@ export interface DesktopBridgeOptions {
   readonly access: Pick<
     DeploymentAccessService,
     | "addDirect"
+    | "addThisMac"
     | "cancel"
     | "checkDeployments"
     | "connectPrivate"
@@ -105,7 +106,6 @@ export interface DesktopBridgeOptions {
     | "linkPersonal"
     | "reauthorize"
     | "refreshDirectory"
-    | "removeFromAccount"
     | "retry"
     | "select"
     | "signIn"
@@ -196,7 +196,22 @@ export interface DesktopBridgeOptions {
   readonly cloudComputers?: import("@opensteer/client/connections").CloudComputerAccount | null;
   readonly personalDataReset?: {
     oldData(): import("@opensteer/protocol/desktop").DesktopPersonalOldDataState | null;
-    startFresh(): Promise<void>;
+    prepareErase?(): Promise<import("@opensteer/protocol/desktop").DesktopPersonalOldDataState>;
+    cancelErase?(): void;
+    startFresh(): Promise<void | "cancelled">;
+  };
+  /** Touch ID in main, for an action that needs the person present. */
+  readonly presencePrompt?: import("../app/presence-prompt.js").MacHomePresencePrompt;
+  /** Opensteer moving onto this Mac: Restore here and Start new here, and their one sentence. */
+  readonly mainComputerMoves?: {
+    restoreHere(deploymentId: string): Promise<"started" | "cancelled">;
+    startNewHere(
+      deploymentId: string,
+    ): Promise<import("@opensteer/protocol/desktop").DesktopStartNewHereResult>;
+    cancelRestoreWait(): void;
+    retryMoveHere(): Promise<void>;
+    cancelMoveHere(): Promise<void>;
+    dismissNotice(): void;
   };
   readonly hostTransport: Pick<
     DesktopHostTransport,
@@ -257,6 +272,7 @@ export interface DesktopBridgeOptions {
     | "prepareDeviceSetup"
     | "accountSignOutPreview"
     | "bindDeviceSession"
+    | "presenceSigner"
     | "leaveDeployment"
     | "retryDeviceConnection"
   >;

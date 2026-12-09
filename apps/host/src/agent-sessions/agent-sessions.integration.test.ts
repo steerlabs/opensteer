@@ -2268,16 +2268,6 @@ describeStore("an external agent's direct work through sessions", (it) => {
         question: "Let “\u2068Test agent\u2069” use com.example.editor on Studio Mac?",
         line: "The app calls itself",
       },
-      {
-        tool: "browser_use",
-        target: {
-          device,
-          name: "Chrome tab on Studio Mac",
-          grant: { kind: "chrome-tabs", sourceId: createId("browserSource") },
-        },
-        question: "Run a script in Chrome tab on Studio Mac?",
-        line: "The page's title",
-      },
     ];
     for (const { tool, target, question, line } of cases) {
       const result = await s.sessions.run({
@@ -2964,8 +2954,10 @@ describeStore("an external agent's direct work through sessions", (it) => {
           },
         },
       });
-      const discovered = s.call("discover", {});
-      await reading.promise;
+      const discovered = s.call("discover", { id: createId("tab") });
+      expect(
+        await Promise.race([reading.promise.then(() => true), discovered.then(() => false)]),
+      ).toBe(true);
       const change = commands(storeFixture, s.f.userId, {
         afterStop: (connectionId, reason, cause) =>
           s.sessions.closeConnection(

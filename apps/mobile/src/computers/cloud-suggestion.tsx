@@ -91,9 +91,10 @@ export function useCloudSuggestion(input: {
 /**
  * The asleep moment: one quiet line and, when allowed, the Cloud Computer link and Not now.
  * `line` shows alone when `lineAlways`; otherwise the whole moment waits on the suggestion.
+ * Without a `line` (the gate already says it is asleep) only the suggestion shows.
  */
 export function AsleepMoment(props: {
-  readonly line: string;
+  readonly line: string | null;
   readonly lineAlways: boolean;
   readonly homeKind: HomeKind | null;
   readonly moment: string;
@@ -110,9 +111,11 @@ export function AsleepMoment(props: {
   const align = props.centered === true ? styles.centered : null;
   return (
     <View style={[styles.moment, props.centered === true ? styles.middle : null]}>
-      <AppText role="secondary" style={align} tone="muted">
-        {props.line}
-      </AppText>
+      {props.line === null ? null : (
+        <AppText role="secondary" style={align} tone="muted">
+          {props.line}
+        </AppText>
+      )}
       {suggestion.visible ? (
         <View style={[styles.actions, props.centered === true ? styles.middle : null]}>
           <QuietLink

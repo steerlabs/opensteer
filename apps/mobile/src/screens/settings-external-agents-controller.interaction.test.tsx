@@ -3,7 +3,7 @@
 import { act } from "react";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
-import { HostClientRequestError, reachStallMs } from "@opensteer/client/host";
+import { HostClientRequestError, remoteAccessStallMs } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
@@ -179,25 +179,36 @@ describe("Connected agents on the phone", () => {
     await open(new MockHostClient({ latencyMs: 0 }));
     await vi.waitFor(() => expect(section("notice")).toBeDefined());
     expect(lines("notice")).toEqual([
-      ["Couldn’t check Remote access", "The computer did not answer."],
+      ["Couldn’t check whether other devices can use Opensteer", "The computer did not answer."],
     ]);
     expect(connectRow().disabled).toBe(true);
   });
 
-  it("says Remote access is off, with the way to turn it on", async () => {
+  it("says Opensteer can't be reached while signed out, with Sign in", async () => {
     state.exposure = "loopback";
     state.remote = { status: { access: { mode: "off", route: null } }, error: null };
     await open(new MockHostClient({ latencyMs: 0 }));
     await vi.waitFor(() => expect(section("notice")).toBeDefined());
     expect(section("notice")?.rows.map((row) => row.label)).toEqual([
-      "Remote access is off",
-      "Turn on",
+      "Opensteer can’t be reached from other devices",
+      "Sign in",
     ]);
-    const turnOn = section("notice")!.rows[1] as Extract<NativeSettingsRow, { kind: "button" }>;
-    await act(async () => turnOn.onPress());
+    const signIn = section("notice")!.rows[1] as Extract<NativeSettingsRow, { kind: "button" }>;
+    await act(async () => signIn.onPress());
     expect(state.navigate).toHaveBeenCalledWith("SettingsAccount", {
       deploymentId: "deployment-a",
     });
+  });
+
+  it("says Connecting…, with nothing to press, while its computer is signed in and connects by itself", async () => {
+    state.exposure = "loopback";
+    state.remote = {
+      status: { access: { accountLink: { state: "active" }, mode: "off", route: null } },
+      error: null,
+    };
+    await open(new MockHostClient({ latencyMs: 0 }));
+    await vi.waitFor(() => expect(section("notice")).toBeDefined());
+    expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Connecting…"]);
   });
 
   it("after a refresh of the list fails, says so and starts no setup until it is read again", async () => {
@@ -258,7 +269,7 @@ describe("Connected agents on the phone", () => {
     const dispatch = vi.spyOn(client, "dispatch");
     await open(client);
     await vi.waitFor(() =>
-      expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Reconnecting…"]),
+      expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Connecting…"]),
     );
     await act(async () => connectRow().onPress());
     expect(state.sheet?.address).toBeNull();
@@ -284,7 +295,7 @@ describe("Connected agents on the phone", () => {
         { intent: { action: "repair" }, state: operation },
       );
       await act(async () => root!.render(<ExternalAgentsSettingsController />));
-      expect(repairRow()).toMatchObject({ label: "Reconnecting…", disabled: true });
+      expect(repairRow()).toMatchObject({ label: "Connecting…", disabled: true });
       await act(async () => repairRow().onPress());
       expect(dispatch.mock.calls.map(([command]) => command)).toEqual(repairs);
     }
@@ -303,12 +314,12 @@ describe("Connected agents on the phone", () => {
     state.exposure = "loopback";
     state.remote = healing({
       state: "connecting",
-      since: new Date(start.getTime() - reachStallMs + 5_000).toISOString(),
+      since: new Date(start.getTime() - remoteAccessStallMs + 5_000).toISOString(),
     });
     await open(new MockHostClient({ latencyMs: 0 }));
-    expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Reconnecting…"]);
+    expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Connecting…"]);
     await act(async () => vi.advanceTimersByTime(4_000));
-    expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Reconnecting…"]);
+    expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Connecting…"]);
     await act(async () => vi.advanceTimersByTime(1_100));
     expect(section("notice")?.rows.map((row) => row.label)).toEqual([
       "Can’t reach Opensteer right now.",

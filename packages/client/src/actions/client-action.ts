@@ -135,8 +135,9 @@ class SessionClientAction<I, O> implements ClientAction<I, O> {
               operation: "action",
               label: this.#spec.label,
             });
+            // The person cancelled the prompt to confirm it's them: nothing was sent.
             const kind =
-              issue?.code === "not-sent"
+              issue?.code === "not-sent" || failure.reason === "presence-cancelled"
                 ? ("not-sent" as const)
                 : failure.kind === "cancelled" ||
                     failure.outcomeUnknown ||

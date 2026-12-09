@@ -41,7 +41,7 @@ describe("DesktopPersonalRemoteAccessService", () => {
     await expect(turningOn).rejects.toBe(missing);
     const said = await turningOn.catch((error: unknown) => remoteAccessFailureDetail(error));
     expect(said).toBe(
-      "Remote access can’t start because part of Opensteer is missing or damaged on this Mac. Reinstall Opensteer, then turn it on again.",
+      "Opensteer can’t connect because part of it is missing or damaged on this Mac. Reinstall Opensteer, then sign in again.",
     );
     expect(said).not.toMatch(/ENOENT|release\.json|\//u);
   });
@@ -79,8 +79,16 @@ describe("DesktopPersonalRemoteAccessService", () => {
     fixture.host.accountLinked = false;
     await expect(
       fixture.service.configure({ mode: "connect", privateOrigin: null }),
-    ).rejects.toThrow("device signing in");
+    ).rejects.toThrow("Sign in to your Opensteer account first.");
     expect(fixture.events).toEqual([]);
+  });
+
+  it("moves a Host left on a private network to the account's route", async () => {
+    const fixture = remoteAccessFixture();
+    await fixture.host.configureConnectPrivate("https://studio.tail2f9.ts.net");
+    const result = await fixture.service.configure({ mode: "connect", privateOrigin: null });
+    expect(result.mode).toBe("connect");
+    expect(fixture.host.routeHistory.map(({ kind }) => kind)).toEqual(["private", "connect"]);
   });
 
   it("commits Host Off before revoking the external Connect resource", async () => {
@@ -445,10 +453,6 @@ class StatefulRemoteHost {
   async configureConnect(origin: string): Promise<PersonalHostAccessRouteEnvelope> {
     this.#commitConnect(origin);
     return this.#route!;
-  }
-
-  async issuePairingCode(): Promise<never> {
-    return undefined as never;
   }
 
   commitConnect(): void {

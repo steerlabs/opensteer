@@ -6,21 +6,12 @@ type DeploymentRecoveryClient = Pick<
   "openDeployment" | "refreshDirectory" | "signIn" | "signInAccount"
 >;
 
-type DeploymentRecoveryNavigation = {
-  navigate(route: "Add", params: { readonly screen: "AddPersonal" }): void;
-};
-
-/** Opens the proof door named by the row instead of retrying the failed proof. */
+/** Renews sign-in for a computer whose session ended or needs account authorization. */
 export async function runDeploymentRecovery(
   client: DeploymentRecoveryClient,
-  navigation: DeploymentRecoveryNavigation,
   row: DeploymentRow,
 ): Promise<void> {
-  if (row.signIn === "pairing-code") {
-    navigation.navigate("Add", { screen: "AddPersonal" });
-    return;
-  }
-  if (row.sessionFailure === "account-required") {
+  if (row.sessionFailure === "account-required" || row.signIn === "account-sign-in") {
     await client.signInAccount();
     await client.refreshDirectory();
     await client.openDeployment(row.deploymentId);
@@ -30,7 +21,8 @@ export async function runDeploymentRecovery(
 }
 
 export function deploymentRecoveryLabel(row: DeploymentRow): string {
-  if (row.signIn === "pairing-code") return "Enter a pairing code";
-  if (row.sessionFailure === "account-required") return "Sign in with Opensteer";
+  if (row.sessionFailure === "account-required" || row.signIn === "account-sign-in") {
+    return "Sign in with Opensteer";
+  }
   return row.signIn === null ? "Try again" : deploymentSignInLabel(row.signIn);
 }

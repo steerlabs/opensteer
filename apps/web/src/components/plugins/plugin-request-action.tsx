@@ -11,6 +11,7 @@ import {
   respondToPluginRequest,
   type PluginRequestView,
 } from "@opensteer/client/plugins";
+import { agentAskAnswers } from "@opensteer/client/host";
 import { integrationRequestStillPending } from "@opensteer/client/integrations";
 import { ActionLine } from "../action-line.js";
 import { requestAnswer, useAction } from "../use-action.js";
@@ -198,7 +199,7 @@ function ApprovalAction({
           onClick={() => respond("decline", pluginRequestResponses.decline)}
           type="button"
         >
-          {pending === "decline" ? "Declining…" : "Decline"}
+          {pending === "decline" ? "Declining…" : agentAskAnswers.notNow}
         </button>
         <button
           className="btn btn--primary"
@@ -206,7 +207,7 @@ function ApprovalAction({
           onClick={() => respond("approve", pluginRequestResponses.approve)}
           type="button"
         >
-          {pending === "approve" ? "Approving…" : "Allow once"}
+          {pending === "approve" ? agentAskAnswers.allowing : agentAskAnswers.allow}
         </button>
       </div>
       {line}

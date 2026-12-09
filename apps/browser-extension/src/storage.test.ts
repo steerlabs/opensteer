@@ -1,6 +1,15 @@
 import { BrowserSourceIdSchema } from "@opensteer/browser-source-wire/frozen";
 import { beforeEach, expect, it, vi } from "vitest";
-import { addConnection, loadConnections, loadQuarantine, migrateConnection } from "./storage.js";
+import {
+  addConnection,
+  forgetDisconnects,
+  loadConnections,
+  loadQuarantine,
+  mayConnectByItself,
+  migrateConnection,
+  rememberDisconnect,
+  updateConnection,
+} from "./storage.js";
 
 let stored: Record<string, unknown>;
 beforeEach(() => {
@@ -111,4 +120,31 @@ it("reconnecting after quarantine keeps that Deployment's spent budget once, and
 it("never defaults unreadable consent to empty", () => {
   expect(migrateConnection({ ...legacy(), stoppedSites: "broken" })).toBeNull();
   expect(migrateConnection({ ...legacy(), newShares: null })).toBeNull();
+});
+
+it("keeps the person's Disconnect across restarts until they choose Connect", async () => {
+  expect(await mayConnectByItself()).toBe(true);
+  await rememberDisconnect("dep_11111111-1111-4111-8111-111111111111");
+  // A restarted service worker reads the same storage: still withheld.
+  expect(await mayConnectByItself()).toBe(false);
+  await forgetDisconnects();
+  expect(await mayConnectByItself()).toBe(true);
+  stored.disconnected = "damaged";
+  expect(await mayConnectByItself()).toBe(false);
+});
+
+it("waits for the person after the Home ends a connection, unless it ended for having no device", async () => {
+  stored.connections = [legacy()];
+  const [connection] = await loadConnections();
+  expect(await mayConnectByItself()).toBe(true);
+  await updateConnection(connection!.sourceId, (item) => ({
+    connection: { ...item, held: { state: "ended" } },
+    result: true,
+  }));
+  expect(await mayConnectByItself()).toBe(false);
+  await updateConnection(connection!.sourceId, (item) => ({
+    connection: { ...item, held: { state: "ended", connectAgain: true } },
+    result: true,
+  }));
+  expect(await mayConnectByItself()).toBe(true);
 });

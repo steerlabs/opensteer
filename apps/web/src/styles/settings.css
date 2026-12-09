@@ -455,50 +455,6 @@
 
 /* Devices → Computers: the same flat groups as every other page. */
 
-/* ---- Remote access ---- */
-
-.settings-remote {
-  align-items: flex-start;
-}
-
-.settings-remote .card__row-title .status-dot {
-  margin-inline-end: var(--space-2);
-}
-
-.settings-remote__dot--ok {
-  background: var(--green);
-}
-
-.settings-remote__dot--busy {
-  background: var(--amber);
-}
-
-.settings-remote__dot--error {
-  background: var(--red);
-}
-
-.settings-remote__address {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  margin-top: var(--space-4);
-}
-
-.settings-remote__address code {
-  overflow-wrap: anywhere;
-  font-size: var(--text-sm);
-}
-
-.settings-remote__actions {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.settings-remote__private .text-input {
-  flex: 1;
-  min-width: 0;
-}
-
 .settings-steps {
   display: grid;
   gap: var(--space-6);
@@ -694,15 +650,6 @@ html.electron-shell .settings-navigation__header :is(a, button) {
 @media (max-width: 600px) {
   .settings-layout .card__row {
     padding: var(--space-12);
-  }
-
-  .settings-remote {
-    flex-wrap: wrap;
-  }
-
-  .settings-remote__actions {
-    flex: 1 1 100%;
-    flex-direction: row;
   }
 }
 
@@ -2147,7 +2094,11 @@ a.connected-agents__row:focus-visible {
 }
 
 /* A page's body while its last read failed (`ReadGate`): a plain group, disabled. */
+/* It stands between the page and its groups: it keeps the page's own spacing between them. */
 .read-gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
   border: 0;
   margin: 0;
   min-width: 0;
@@ -2277,4 +2228,72 @@ a.connected-agents__row:focus-visible {
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* ---- A page of its own beside the sidebar (Devices, Account) ----
+
+   Settings' type, rows and measure without its navigation: the column sits
+   in the middle of the main pane, as Automations and Apps do. */
+
+.settings-layout--page .settings-content__inner,
+.settings-layout--page .device-page__content {
+  margin-inline: auto;
+}
+
+@media (min-width: 901px) {
+  .settings-layout--page {
+    --settings-top: var(--space-32);
+  }
+}
+
+/* ---- Account ---- */
+
+.account-person {
+  display: flex;
+  align-items: center;
+  gap: var(--space-16);
+  min-width: 0;
+}
+
+.account-person__words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-layout .account-person__name {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.account-person__email {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.account-person__provider {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.account-person__brand {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+}
+
+.account-person__brand img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
 }

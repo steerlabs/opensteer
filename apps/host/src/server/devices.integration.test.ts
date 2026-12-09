@@ -75,6 +75,45 @@ async function enrolled() {
   return { ...keys, runnerId };
 }
 
+it("asks for the person present to turn on what agents may use on a device, and never to narrow it", async () => {
+  const { runnerId } = await enrolled();
+  const deviceId = DeviceIdSchema.parse(runnerId);
+  const signedIn = (at: Date) =>
+    host.store.database
+      .updateTable("authSessions")
+      .set({ signedInAt: at })
+      .where("userId", "=", host.ownerId)
+      .execute();
+  const access = async () => {
+    const read = await host.api["resources.detail.get"]({ kind: "machine" });
+    if (!read.ok || read.data.data.kind !== "machine") throw new Error("Missing devices");
+    return read.data.data.machines.find(({ id }) => id === runnerId)!.access!;
+  };
+  const set = async (key: string, apps: boolean) => {
+    const current = await access();
+    return host.api["commands.dispatch"]({
+      type: "machine.access.update",
+      idempotencyKey: key,
+      deviceId,
+      expectedRevision: current.revision,
+      policy: withDeviceSwitch(current.policy, "apps", apps),
+    });
+  };
+  // A sign-in from long ago, on a session no device can prompt for.
+  await signedIn(new Date(Date.now() - 60 * 60_000));
+  expect(await set("apps-on-absent", true)).toMatchObject({
+    ok: false,
+    error: { reason: "presence-required" },
+  });
+  expect((await access()).policy.apps).toBe(false);
+  await signedIn(new Date());
+  expect(await set("apps-on-present", true)).toMatchObject({ ok: true });
+  await signedIn(new Date(Date.now() - 60 * 60_000));
+  // Turning it off again only narrows: nothing to confirm.
+  expect(await set("apps-off", false)).toMatchObject({ ok: true, data: { outcome: "updated" } });
+  expect((await access()).policy.apps).toBe(false);
+});
+
 it("applies the Home's Apps receipt before a delayed machine read arrives", async () => {
   const { runnerId } = await enrolled();
   const read = () => host.api["resources.detail.get"]({ kind: "machine" });

@@ -91,7 +91,7 @@ export type SectionRows = PhoneLayoutRows | { readonly unavailable: string };
 /** The quiet lines a section shows instead of rows. */
 export const sectionLines = {
   off: "This plugin is off. Turn it on in Plugins to see this section.",
-  gone: "This section’s plugin is no longer on this Home.",
+  gone: "This section’s plugin is no longer in this Opensteer.",
   notRead: "This section’s tool is not a read tool.",
   failed: "Couldn’t load this section.",
   invalid: "This section’s plugin sent rows it can’t show.",

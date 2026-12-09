@@ -34,7 +34,6 @@ import {
 } from "./connected-agent-view.js";
 import type { ThreadSummary } from "./client.js";
 import {
-  agentWords,
   anyoneChatModeDescriptions,
   connectionModeDescriptions,
   ownerChatModeDescriptions,
@@ -770,9 +769,6 @@ describe("consent option sources", () => {
 
 describe("connected agents copy", () => {
   it("fills values and keeps the safety mode lines for connections", () => {
-    expect(agentWords("consent.chromeTabs.label", { device: "Work Mac" })).toBe(
-      "Tabs you share from Chrome on Work Mac",
-    );
     // No sentence promises what an engine does not do: nothing about reading, no "anything else".
     for (const sentence of [
       ...Object.values(connectionModeDescriptions),

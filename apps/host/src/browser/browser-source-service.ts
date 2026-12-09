@@ -1,12 +1,3 @@
-import {
-  BrowserSourcePairV6InputSchema,
-  browserSourceTabWire,
-  browserSourceTabDetachWire,
-  browserSourceTabDetachReplayWire,
-  browserSourceTabFrameBytes,
-  browserSourceTabBufferedBytes,
-} from "@opensteer/browser-source-wire/frames";
-import type { ChromeSharedTabs } from "./chrome-shared-tabs.js";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
@@ -17,7 +8,6 @@ import {
   browserSessionClosedReason,
   isLoopbackHostname,
   type BrowserSourceId,
-  type DeviceId,
   type Request,
   type RequestId,
   type RunId,
@@ -33,6 +23,7 @@ import type { BrowserSessionId } from "@opensteer/protocol";
 import {
   BrowserSignInRequestResponseSchema,
   BrowserSourceClientMessageSchema,
+  BrowserSourcePairInputSchema,
   browserSourceWireCurrent,
   browserSourceWireFloor,
   maxBrowserSourceFrameBytes,
@@ -60,6 +51,7 @@ import {
 import type {
   BrowserSignInActor,
   BrowserSignInReceipt,
+  BrowserSourcePairingCaller,
   BrowserSiteGrantRecord,
   BrowserSourceRecord,
   BrowserSourceStore,
@@ -94,6 +86,8 @@ const maxPairChallengesPerAddress = 30;
 const drainPageSize = 64;
 /** The first wire whose peers read frames tolerantly; wire-4 peers keep today's strict schemas. */
 const tolerantWire = 5;
+/** The refusal of a connection retired only for belonging to no device. */
+const connectAgainReason = "connect-again";
 
 type AgentCopyInput = {
   readonly ownerId: UserId;
@@ -110,8 +104,6 @@ type AgentCopyInput = {
 type ClientMessage = BrowserSourceClientMessage | BrowserSourceClientFrame;
 type SourceReply = Extract<ClientMessage, { operationId: string }>;
 type SourceSocket = {
-  tabRelay?: ReturnType<ChromeSharedTabs["connectSource"]>;
-  readonly liveTabsOnly: boolean;
   readonly sourceId: BrowserSourceId;
   readonly ownerId: UserId;
   readonly generation: number;
@@ -184,7 +176,6 @@ type SignInRequests = Pick<
  * checks the site scope, re-checks authority, and sends `state.import` itself.
  */
 export class BrowserSourceService {
-  readonly liveTabs: ChromeSharedTabs | undefined;
   readonly #deploymentId: DeploymentId;
   readonly #store: BrowserSourceStore;
   readonly #requests: SignInRequests;
@@ -213,16 +204,10 @@ export class BrowserSourceService {
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
-  readonly #computerName:
-    ((ownerId: UserId, deviceId: DeviceId) => Promise<string | null>) | undefined;
-  readonly #pairingDevice: ((ownerId: UserId) => Promise<DeviceId | undefined>) | undefined;
   readonly #refusesSite: (site: string) => Promise<boolean>;
   #closed = false;
 
   constructor(options: {
-    readonly liveTabs?: ChromeSharedTabs;
-    readonly computerName?: (ownerId: UserId, deviceId: DeviceId) => Promise<string | null>;
-    readonly pairingDevice?: (ownerId: UserId) => Promise<DeviceId | undefined>;
     readonly deploymentId: DeploymentId;
     readonly store: BrowserSourceStore;
     readonly requests: SignInRequests;
@@ -240,9 +225,6 @@ export class BrowserSourceService {
     readonly onError?: (error: unknown) => void;
     readonly now?: () => number;
   }) {
-    this.liveTabs = options.liveTabs;
-    this.#pairingDevice = options.pairingDevice;
-    this.#computerName = options.computerName;
     this.#deploymentId = options.deploymentId;
     this.#store = options.store;
     this.#requests = options.requests;
@@ -269,18 +251,21 @@ export class BrowserSourceService {
     this.#heartbeat.unref?.();
   }
 
-  /** `route` is the remote destination the invitation lists, if any. */
+  /**
+   * `route` is the remote destination the invitation lists, if any. The connection belongs to
+   * the device the store derives from `caller`, never one the caller names.
+   */
   async createPairing(input: {
     readonly ownerId: UserId;
+    readonly caller: BrowserSourcePairingCaller;
     readonly route: PersonalHostAccessRouteEnvelope | null;
     readonly replaceSourceId?: BrowserSourceId | null;
   }): Promise<{ readonly code: string; readonly expiresAt: string; readonly pairingId: string }> {
     const code = randomBytes(32).toString("base64url");
     const pairingId = randomUUID();
     const expiresAt = new Date(this.#now() + pairingLifetimeMs);
-    const deviceId = await this.#pairingDevice?.(input.ownerId);
     await this.#store.createPairing({
-      ...(deviceId ? { deviceId } : {}),
+      caller: input.caller,
       codeHash: digest(code),
       ownerId: input.ownerId,
       expiresAt,
@@ -297,13 +282,8 @@ export class BrowserSourceService {
     input: unknown,
     ingressOrigin: string,
   ): Promise<{ readonly sourceId: BrowserSourceId; readonly token: string }> {
-    const parsed = BrowserSourcePairV6InputSchema.parse(input);
-    if (
-      parsed.version < browserSourceWireFloor ||
-      parsed.version > browserSourceWireCurrent ||
-      (parsed.capability === "live-tabs" &&
-        (parsed.version < browserSourceTabWire || !this.liveTabs))
-    ) {
+    const parsed = BrowserSourcePairInputSchema.parse(input);
+    if (parsed.version < browserSourceWireFloor || parsed.version > browserSourceWireCurrent) {
       throw new OpensteerError({
         code: "bad_request",
         reason: "unsupported-version",
@@ -315,7 +295,6 @@ export class BrowserSourceService {
     const source = await this.#store.consumePairing({
       codeHash: digest(parsed.code),
       tokenHash: digest(token),
-      liveTabsOnly: parsed.capability === "live-tabs",
       name: parsed.name,
       origin: parsed.origin,
       routeGeneration: parsed.routeGeneration,
@@ -324,7 +303,6 @@ export class BrowserSourceService {
         : null,
     });
     for (const retiredId of source.replacedSourceIds) {
-      await this.liveTabs?.stopSource(retiredId);
       this.#endConnections(retiredId, source.ownerId);
     }
     this.#log("browser_source.paired", {
@@ -482,7 +460,7 @@ export class BrowserSourceService {
             clearTimeout(helloTimer);
             this.#sourceReady(connected);
           })
-          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge));
+          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge, tolerant));
         return;
       }
       if (message.type === "source.hello" || message.type === "source.challenge") {
@@ -500,44 +478,6 @@ export class BrowserSourceService {
           .finally(() => socket.close(1000, "Disconnected in Chrome"));
         return;
       }
-      if (
-        message.type === "tab.shared" ||
-        message.type === "tab.unshared" ||
-        message.type === "tab.detached" ||
-        message.type === "tab.result" ||
-        message.type === "tab.event"
-      ) {
-        if (!peer.tabRelay) return;
-        if (bytes.byteLength > browserSourceTabFrameBytes) {
-          socket.close(1009, "Chrome tab frame too large");
-          return;
-        }
-        try {
-          const recorded = peer.tabRelay.receive(message);
-          if (recorded && message.type === "tab.detached") {
-            const source = peer;
-            void recorded
-              .then(() => {
-                if (
-                  wire.kind === "negotiated" &&
-                  wire.wire >= browserSourceTabDetachReplayWire &&
-                  socket.readyState === WebSocket.OPEN &&
-                  this.#connections.get(source.sourceId) === source
-                )
-                  socket.send(JSON.stringify(message), (error) => {
-                    if (error) socket.close();
-                  });
-              })
-              .catch((error: unknown) => {
-                this.#onError(error);
-                socket.close(1011, "Chrome detach receipt could not be recorded");
-              });
-          }
-        } catch {
-          socket.close(1007, "Invalid Chrome tab frame");
-        }
-        return;
-      }
       const pending = peer.pending.get(message.operationId);
       // A source can finish after the caller's timeout. Its stale reply must
       // not disconnect unrelated concurrent operations.
@@ -552,7 +492,6 @@ export class BrowserSourceService {
       clearPending();
       if (!peer) return;
       if (this.#connections.get(peer.sourceId) === peer) this.#connections.delete(peer.sourceId);
-      peer.tabRelay?.close();
       this.#log("browser_source.disconnected", {
         sourceId: peer.sourceId,
         code,
@@ -565,29 +504,6 @@ export class BrowserSourceService {
     socket.on("error", () => socket.close());
   }
 
-  async grantableChromeTabs(ownerId: UserId) {
-    return (await this.chromeTabGrantCatalog(ownerId)).chromeTabs;
-  }
-
-  async chromeTabGrantCatalog(ownerId: UserId, sources?: readonly BrowserSourceRecord[]) {
-    const companions = (sources ?? (await this.#store.list(ownerId))).filter(
-      (source) => source.liveTabsOnly,
-    );
-    const entries = await Promise.all(
-      companions.map(async ({ id, name, deviceId }) => {
-        const computerName = deviceId && (await this.#computerName?.(ownerId, deviceId));
-        return computerName ? { sourceId: id, computerName, paired: true } : name;
-      }),
-    );
-    const chromeTabs = entries.filter((entry) => typeof entry !== "string");
-    const chromeTabsRepairNames = entries.filter((entry) => typeof entry === "string");
-    return {
-      chromeTabs,
-      chromeTabsNeedPairing: chromeTabsRepairNames.length > 0,
-      chromeTabsRepairNames,
-    };
-  }
-
   async listState(input: { readonly ownerId: UserId }): Promise<BrowserSourcesState> {
     const [sources, grants, currentRoute] = await Promise.all([
       this.#store.list(input.ownerId),
@@ -597,7 +513,6 @@ export class BrowserSourceService {
     const active = new Set(sources.map((source) => source.id));
     const bundledExtensionVersion = this.#bundledExtensionVersion();
     return {
-      ...(await this.chromeTabGrantCatalog(input.ownerId, sources)),
       ...(bundledExtensionVersion !== null ? { bundledExtensionVersion } : {}),
       extensionDirectory: this.#extensionDirectory,
       sources: sources.map((source) => {
@@ -612,7 +527,6 @@ export class BrowserSourceService {
         const reconnectReason = this.#reconnectReason(source, currentRoute);
         return {
           connected,
-          ...(source.liveTabsOnly ? { capability: "live-tabs" as const } : {}),
           createdAt: source.createdAt.toISOString(),
           ...(extensionInstallType !== null ? { extensionInstallType } : {}),
           ...(extensionVersion !== null ? { extensionVersion } : {}),
@@ -644,7 +558,7 @@ export class BrowserSourceService {
   }): Promise<BrowserSourceInspection> {
     const site = parseSignInSite(input.url);
     const [sources, currentRoute] = await Promise.all([
-      this.#cookieSources(input.ownerId),
+      this.#store.list(input.ownerId),
       this.#currentRoute(),
     ]);
     const candidates = await this.#candidates(sources, site);
@@ -683,11 +597,18 @@ export class BrowserSourceService {
   }): Promise<boolean> {
     const revoked = await this.#store.revoke(input);
     if (revoked) {
-      await this.liveTabs?.stopSource(input.sourceId);
-      this.liveTabs?.closeForSource(input.sourceId);
       this.#endConnections(input.sourceId, input.ownerId);
     }
     return revoked;
+  }
+
+  /** Ends live sockets for sources already revoked in the database (e.g. device removal). */
+  disconnectSources(
+    sources: readonly { readonly id: BrowserSourceId; readonly ownerId: UserId }[],
+  ): void {
+    for (const source of sources) {
+      this.#endConnections(source.id, source.ownerId);
+    }
   }
 
   /** Stops future sign-ins to the site; browsers already signed in stay signed in. */
@@ -794,7 +715,8 @@ export class BrowserSourceService {
       site,
       deploymentId: target.deploymentId,
     });
-    const sources = await this.#cookieSources(input.ownerId);
+    // Only Chrome on a device that lends to agents is inspected or used for an agent.
+    const sources = await this.#store.list(input.ownerId, { forAgents: true });
     const candidates = grant ? [] : await this.#candidates(sources, site);
     if (!this.#admitCall(input.runId, sessionId, site)) return unavailable(site, "rate-limited");
     if (candidates.length > 0 && candidates.every((candidate) => candidate.status === "no-state"))
@@ -831,7 +753,7 @@ export class BrowserSourceService {
     const asked = await ask();
     // A Chrome that connected after `candidates` may have run its check before
     // this Request was stored; check again for it.
-    const connectedSince = (await this.#cookieSources(input.ownerId)).some(
+    const connectedSince = (await this.#store.list(input.ownerId, { forAgents: true })).some(
       (source) =>
         this.#isConnected(source.id) &&
         !candidates.some(
@@ -922,8 +844,11 @@ export class BrowserSourceService {
     if (await this.#refusesSite(site)) return problem("not-allowed", site, null);
     const deliverDecision = input.decision;
     const delivered = await this.#inTurn(`request\0${request.id}`, async () => {
-      const source = await this.#store.get(deliverDecision.sourceId, input.ownerId);
-      if (!source || source.liveTabsOnly) {
+      // The sign-in goes into an agent's session, so the source's device must lend to agents.
+      const source = await this.#store.get(deliverDecision.sourceId, input.ownerId, {
+        forAgents: true,
+      });
+      if (!source) {
         throw new OpensteerError({
           code: "not_found",
           message: "That Chrome is no longer connected.",
@@ -967,7 +892,6 @@ export class BrowserSourceService {
     if (this.#closed) return;
     this.#closed = true;
     clearInterval(this.#heartbeat);
-    this.liveTabs?.close();
     for (const socket of this.#sockets) socket.close(1001, "Host stopping");
     this.#connections.clear();
   }
@@ -1001,7 +925,6 @@ export class BrowserSourceService {
         extensionInstallType: peer.extensionInstallType,
       }),
     ).catch(this.#onError);
-    if (peer.liveTabsOnly) return;
     const previous = this.#drains.get(peer.ownerId) ?? Promise.resolve();
     const drain = previous
       .then(() => this.#drain(peer.ownerId, peer.sourceId))
@@ -1028,7 +951,7 @@ export class BrowserSourceService {
         ownerId,
         sourceId,
       });
-      const sources = await this.#cookieSources(ownerId);
+      const sources = await this.#store.list(ownerId, { forAgents: true });
       const ready = sources.find((source) => source.id === sourceId);
       if (!ready) return;
       for (const request of page) {
@@ -1118,7 +1041,10 @@ export class BrowserSourceService {
     ownerId: UserId,
     site: string,
   ): Promise<BrowserSignInRequestResponse | null> {
-    const candidates = await this.#candidates(await this.#cookieSources(ownerId), site);
+    const candidates = await this.#candidates(
+      await this.#store.list(ownerId, { forAgents: true }),
+      site,
+    );
     if (
       candidates.length === 0 ||
       !candidates.every((candidate) => candidate.status === "no-state")
@@ -1329,7 +1255,7 @@ export class BrowserSourceService {
   ): Promise<SourceChoice> {
     if (sourceId) {
       const source = await this.#store.get(sourceId, ownerId);
-      if (!source || source.liveTabsOnly) {
+      if (!source) {
         throw new OpensteerError({
           code: "not_found",
           message: "That Chrome is no longer connected.",
@@ -1341,7 +1267,7 @@ export class BrowserSourceService {
     }
     const [grant, sources] = await Promise.all([
       this.#store.getGrant({ ownerId, site, deploymentId }),
-      this.#cookieSources(ownerId),
+      this.#store.list(ownerId),
     ]);
     const preferred = sources.find((source) => source.id === grant?.preferredSourceId);
     if (preferred && this.#isConnected(preferred.id)) return { source: preferred };
@@ -1430,6 +1356,7 @@ export class BrowserSourceService {
       return problem("session-closed", site, null);
     }
     const fence = await this.#store.fence({
+      forAgents: input.actor !== "owner",
       ownerId: input.ownerId,
       rememberSite: input.rememberSite,
       requestId: input.requestId,
@@ -1452,7 +1379,7 @@ export class BrowserSourceService {
     if (fence === "deployment-unavailable") {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Personal deployment is unavailable",
+        message: "Opensteer is unavailable right now",
       });
     }
     const admitted = await this.#browser.signInTarget({
@@ -1581,11 +1508,7 @@ export class BrowserSourceService {
 
   #isConnected(sourceId: BrowserSourceId): boolean {
     const peer = this.#connections.get(sourceId);
-    return peer?.ready === true && !peer.liveTabsOnly;
-  }
-
-  async #cookieSources(ownerId: UserId): Promise<readonly BrowserSourceRecord[]> {
-    return (await this.#store.list(ownerId)).filter((source) => !source.liveTabsOnly);
+    return peer?.ready === true;
   }
 
   async #admitDestination(
@@ -1623,13 +1546,22 @@ export class BrowserSourceService {
     socket.close(1008, "Source route changed");
   }
 
-  #sourceUnauthorized(socket: WebSocket): void {
+  /** `connectAgain` only to a wire >= 5 peer: a wire-4 extension reads the frame strictly. */
+  #sourceUnauthorized(socket: WebSocket, connectAgain = false): void {
     if (socket.readyState !== WebSocket.OPEN) return;
     socket.send(
-      JSON.stringify({
-        type: "source.error",
-        code: "source-unauthorized",
-      } satisfies BrowserSourceHostMessage),
+      JSON.stringify(
+        connectAgain
+          ? ({
+              type: "source.error",
+              code: "source-unauthorized",
+              connectAgain: true,
+            } satisfies BrowserSourceHostFrame)
+          : ({
+              type: "source.error",
+              code: "source-unauthorized",
+            } satisfies BrowserSourceHostMessage),
+      ),
     );
     socket.close(1008, "Browser source authorization ended");
   }
@@ -1638,6 +1570,7 @@ export class BrowserSourceService {
     socket: WebSocket,
     error: unknown,
     challenge: BrowserSourceChallenge | null,
+    tolerant = false,
   ): void {
     if (
       error instanceof OpensteerError &&
@@ -1650,8 +1583,12 @@ export class BrowserSourceService {
     }
     if (error instanceof OpensteerError && error.code === "forbidden") {
       if (error.message === "Invalid source credential") {
-        this.#log("browser_source.rejected", { reason: "source-unauthorized" });
-        this.#sourceUnauthorized(socket);
+        const connectAgain = tolerant && error.reason === connectAgainReason;
+        this.#log("browser_source.rejected", {
+          reason: "source-unauthorized",
+          ...(connectAgain ? { connectAgain } : {}),
+        });
+        this.#sourceUnauthorized(socket, connectAgain);
         return;
       }
       this.#log("browser_source.rejected", { reason: "forbidden" });
@@ -1676,9 +1613,17 @@ export class BrowserSourceService {
     wire: WireNegotiation,
   ): Promise<SourceSocket | null> {
     await this.#admitDestination(destination, ingressOrigin);
-    const source = await this.#store.authenticate(digest(message.token));
+    const tokenHash = digest(message.token);
+    const source = await this.#store.authenticate(tokenHash);
     if (!source || source.id !== message.sourceId)
-      throw new OpensteerError({ code: "forbidden", message: "Invalid source credential" });
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Invalid source credential",
+        // Ended only for belonging to no device: Chrome connects again through its Mac.
+        ...(!source && (await this.#store.retiredWithoutDevice(tokenHash))
+          ? { reason: connectAgainReason }
+          : {}),
+      });
     if (!(await this.#store.claimDestination({ sourceId: source.id, ...destination })))
       throw new OpensteerError({ code: "forbidden", message: "Browser source route changed" });
     if (wire.kind !== "negotiated" || message.version !== wire.wire) {
@@ -1710,15 +1655,6 @@ export class BrowserSourceService {
       socket.close(1008, "Browser extension update required");
       return null;
     }
-    const liveTabsOnly = "capability" in message && message.capability === "live-tabs";
-    if (
-      liveTabsOnly !== !!source.liveTabsOnly ||
-      (liveTabsOnly && (wire.wire < browserSourceTabWire || !this.liveTabs))
-    )
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "This Chrome extension cannot use that sharing mode.",
-      });
     const extensionVersion =
       "extensionVersion" in message
         ? (normalizeDottedVersion(message.extensionVersion) ?? undefined)
@@ -1726,7 +1662,6 @@ export class BrowserSourceService {
     const extensionInstallType = "installType" in message ? message.installType : undefined;
     const now = this.#now();
     const peer: SourceSocket = {
-      liveTabsOnly,
       sourceId: source.id,
       ownerId: source.ownerId,
       generation: source.generation,
@@ -1754,33 +1689,8 @@ export class BrowserSourceService {
       }
       const previous = this.#connections.get(source.id);
       if (previous) {
-        previous.tabRelay?.close();
         rejectPending(previous, new Error("Browser source superseded"));
         previous.socket.close(1008, "New connection");
-      }
-      if (liveTabsOnly && this.liveTabs) {
-        const fail = () => socket.close(1013, "Chrome tab transport overloaded");
-        peer.tabRelay = this.liveTabs.connectSource({
-          sourceId: source.id,
-          ownerId: source.ownerId,
-          name: source.name,
-          ...(source.deviceId ? { deviceId: source.deviceId } : {}),
-          detachReceipts: wire.wire >= browserSourceTabDetachWire,
-          detachReplay: wire.wire >= browserSourceTabDetachReplayWire,
-          fail,
-          write: (frame) => {
-            const data = JSON.stringify(frame);
-            if (socket.readyState !== WebSocket.OPEN) return false;
-            if (socket.bufferedAmount + Buffer.byteLength(data) > browserSourceTabBufferedBytes) {
-              fail();
-              return false;
-            }
-            socket.send(data, (error) => {
-              if (error) socket.close();
-            });
-            return true;
-          },
-        });
       }
       this.#connections.set(source.id, peer);
       peer.ready = true;
@@ -1788,7 +1698,6 @@ export class BrowserSourceService {
         JSON.stringify({
           type: "source.ready",
           sourceId: source.id,
-          ...(liveTabsOnly ? { capability: "live-tabs" as const } : {}),
         } satisfies BrowserSourceHostFrame),
       );
       return peer;
@@ -1801,11 +1710,6 @@ export class BrowserSourceService {
     peer: SourceSocket,
     message: Extract<BrowserSourceHostMessage, { operationId: string }>,
   ): Promise<SourceReply> {
-    if (peer.liveTabsOnly)
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "This Chrome connection shares live tabs.",
-      });
     if (!(await this.#destinationIsCurrent(peer))) {
       this.#routeChanged(peer.socket);
       throw new OpensteerError({ code: "runner_offline", message: "Browser source route changed" });
@@ -2007,7 +1911,7 @@ function digest(value: string): string {
 }
 
 function readSourceMessage(raw: string, wire: number): ClientMessage | UnknownMessage | null {
-  if (wire >= tolerantWire) return readClientMessage(raw, wire);
+  if (wire >= tolerantWire) return readClientMessage(raw);
   try {
     return BrowserSourceClientMessageSchema.parse(JSON.parse(raw));
   } catch {

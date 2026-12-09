@@ -333,10 +333,8 @@ integration("Opensteer web portal", () => {
     expect(empty.body).toContain("Where should your Opensteer live?");
     expect(empty.body).toContain("Free. Works while your Mac is awake.");
 
-    const ready = await registerDeployment("First <Server>", "first-server");
-    await publishPresence(ready);
-    const second = await registerDeployment("Second Server", "second-server");
-    await publishPresence(second);
+    await registerDeployment("First <Server>", "first-server");
+    await registerDeployment("Second Server", "second-server");
     const listed = await server.inject({
       headers: portalHeaders({ cookie }),
       method: "GET",
@@ -639,21 +637,6 @@ integration("Opensteer web portal", () => {
       })
       .executeTakeFirstOrThrow();
     return deploymentId;
-  }
-
-  async function publishPresence(deploymentId: DeploymentId): Promise<void> {
-    const now = new Date();
-    await database
-      .insertInto("deploymentDirectoryEntries")
-      .values({
-        accountId,
-        deploymentId,
-        generation: 1,
-        observedAt: now,
-        present: true,
-        updatedAt: now,
-      })
-      .executeTakeFirstOrThrow();
   }
 });
 

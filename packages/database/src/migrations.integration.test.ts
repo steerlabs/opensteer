@@ -1,4 +1,6 @@
 import { historicalPluginSchema } from "./migration-replay.test-support.js";
+import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
+import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { personTaskReader } from "./task-reader.js";
 import { requestFromRow } from "./request-persistence.js";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -8,6 +10,9 @@ import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import {
   AgentEventSchema,
   AgentEventViewSchema,
+  AgentGrantSchema,
+  AgentOperationViewSchema,
+  RequestSchema,
   createId,
   createToolOutput,
   parseReferenceHref,
@@ -62,9 +67,24 @@ import {
   retiredHarnessConfigKeys,
   retiredHarnessConfigMigrationName,
 } from "./retired-harness-config-migration.js";
-import { AccountDirectoryStore } from "./account-directory-store.js";
 import { resolvePersonalReferences } from "./reference-store.js";
-import { connectionAttempts, outstandingAttempts } from "./connection-disconnect.js";
+import {
+  claimConnectionCleanup,
+  completeCleanupIfSettled,
+  connectionAttempts,
+  outstandingAttempts,
+} from "./connection-disconnect.js";
+import {
+  createExternalWorkTask,
+  listAgentOperations,
+  operationAllow,
+  operationDecisionFieldId,
+  operationDeny,
+} from "./agent-session-store.js";
+import { BrowserSourceStore } from "./browser-source-store.js";
+import { RequestStore, requestInsert } from "./request-store.js";
+import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 
 let clone: TestDatabase;
@@ -1219,43 +1239,17 @@ describe("fresh personal/team lineage", () => {
       ).toEqual([{ messageId: input.message.id, freshContext: false }]);
     }
   });
-  it("projects Account ownership changes and fences an acknowledgement from before revocation", async () => {
+  it("keeps no Account directory: no projection queue, provider row or trigger feeding them", async () => {
     await migrateToLatest(database);
-    const { userId } = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
-    const directory = new AccountDirectoryStore(database);
-    await directory.configureProvider({
-      issuer: "https://accounts.invalid",
-      providerId: "oidc:account",
-    });
-    const accountId = "account-owner";
-    const id = createId("authAccount");
-    await database
-      .insertInto("authAccounts")
-      .values({ id, userId, providerId: "oidc:account", accountId })
-      .execute();
-    const [pending] = await directory.claimPending();
-    expect(pending).toMatchObject({ userId, present: true, generation: 1 });
-    if (!pending) throw new Error("Owner directory projection was not queued");
-    await directory.refreshUser(userId);
-    await database
-      .updateTable("users")
-      .set({ disabledAt: new Date() })
-      .where("id", "=", userId)
-      .execute();
-    await expect(directory.complete(pending)).resolves.toBe(false);
-    const [removed] = await directory.claimPending();
-    expect(removed).toMatchObject({ userId, present: false, generation: 2 });
-    await database
-      .updateTable("users")
-      .set({ disabledAt: null })
-      .where("id", "=", userId)
-      .execute();
-    const [restored] = await directory.claimPending();
-    expect(restored).toMatchObject({ userId, present: true, generation: 3 });
-    await database.deleteFrom("authAccounts").where("id", "=", id).execute();
-    expect(await directory.claimPending()).toEqual([
-      expect.objectContaining({ userId, present: false, generation: 4 }),
-    ]);
+    const left = await sql<{ name: string }>`
+      select table_name as name from information_schema.tables
+        where table_schema = 'public' and table_name like 'account_directory%'
+      union all
+      select tgname::text from pg_trigger where tgname like '%account_directory%'
+      union all
+      select proname::text from pg_proc where proname like '%account_directory%'
+    `.execute(database);
+    expect(left.rows).toEqual([]);
   });
   it("preserves personal operation journals and production upsert identities", async () => {
     await migrateToLatest(database);
@@ -1359,6 +1353,8 @@ describe("fresh personal/team lineage", () => {
     await migrateToLatest(database);
     expect(await policy()).toEqual({
       ...original,
+      // The main computer is always in use (0155).
+      use: true,
       browser: true,
       apps: true,
       reach: "owner",
@@ -2864,4 +2860,602 @@ it("normalizes nonterminal runs.background_deadline_at on upgrade while leaving 
   // Terminal runs are untouched in both phases.
   expect(rows.get("run_term_fg_interrupted" as never)?.backgroundDeadlineAt).toEqual(pastDeadline);
   expect(rows.get("run_term_bg_completed" as never)?.backgroundDeadlineAt).toEqual(pastDeadline);
+});
+
+it("migrates Chrome tab sharing data and preserves sign-ins and remaining authority", async () => {
+  await migrateToLatest(database, migrationsBefore(removeChromeTabsMigrationName));
+  const { userId, deploymentId } = await seedPersonalFixture(database, "/fixture/agent-home");
+  const sources = new BrowserSourceStore(database);
+  const connections = new AgentConnectionStore(database);
+  const requests = new RequestStore(database);
+  const origin = "http://127.0.0.1:4315";
+  const liveSource = createId("browserSource");
+  const signInSource = createId("browserSource");
+  const deviceId = createId("device");
+  const profileId = createId("browserProfile");
+  const profile = { kind: "browser-profile", profileId } as const;
+  const chrome = { kind: "chrome-tabs", sourceId: liveSource };
+  const selected = { scope: "selected", tasks: true, resources: [chrome, profile] };
+  const chromeOnly = { scope: "selected", tasks: false, resources: [chrome] };
+  const connection = async (label: string) => {
+    const { connection: row } = await connections.createToken({
+      connectionId: `mcn_${crypto.randomUUID()}`,
+      tokenHash: crypto.randomUUID(),
+      userId,
+      label,
+      grant: { scope: "everything" },
+      accessMode: "full-access",
+    });
+    return row;
+  };
+  const mixed = await connection("Mixed grant");
+  const stopping = await connection("Stopping Chrome");
+  const confirmed = await connection("Already detached");
+  const acknowledged = await connection("Already checked");
+  const unrelated = await connection("All access");
+
+  const threadId = await database
+    .transaction()
+    .execute((tx) => createExternalWorkTask(tx, userId, mixed.id, "full-access", "Mixed grant"));
+  const session = { id: createId("agentSession"), threadId };
+  await database
+    .insertInto("agentSessions")
+    .values({
+      id: session.id,
+      userId,
+      threadId,
+      connectionId: mixed.id,
+      status: "active",
+      endedAt: null,
+      endReason: null,
+      stopNoticeDeliveredAt: null,
+    })
+    .execute();
+  const { grantRevision } = await database
+    .selectFrom("agentConnections")
+    .select("grantRevision")
+    .where("id", "=", mixed.id)
+    .executeTakeFirstOrThrow();
+  const operationTarget = { grant: profile, name: "Work browser", device: null };
+  const operation = async (key: string) => {
+    const id = createId("agentOperation");
+    await database
+      .insertInto("agentOperations")
+      .values({
+        id,
+        userId,
+        connectionId: mixed.id,
+        sessionId: session.id,
+        operationKey: key,
+        tool: "browser_use",
+        argumentDigest: crypto.randomUUID(),
+        target: sql`${JSON.stringify(operationTarget)}::jsonb`,
+        targetGeneration: null,
+        grantRevision,
+        mode: "full-access",
+        effect: "write",
+        calls: "print(1)",
+        agentReason: null,
+        state: "admitted",
+        decision: null,
+        requestId: null,
+        handedOffAt: null,
+        completedAt: null,
+        outcome: null,
+        resultSummary: null,
+      })
+      .execute();
+    return { id };
+  };
+  const pending = await operation("pending");
+  const nowIso = new Date().toISOString();
+  const requestId = createId("request");
+  await database
+    .insertInto("requests")
+    .values({
+      ...requestInsert({
+        id: requestId,
+        callId: `operation:${pending.id}:${crypto.randomUUID()}`,
+        kind: "person.question",
+        mode: "durable",
+        status: "pending",
+        createdAt: nowIso,
+        resolvedAt: null,
+        resolvedBy: null,
+        cancellationReason: null,
+        response: null,
+        originatingRunId: null,
+        originatingOccurrenceId: null,
+        originatingWatchActivationId: null,
+        originatingAgentSessionId: session.id,
+        originatingThreadId: session.threadId,
+        requestedBy: userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Run a script?",
+          detail: "Run a script in Chrome",
+          detailFormat: "plain",
+          fields: [
+            {
+              id: operationDecisionFieldId,
+              prompt: "Allow this once?",
+              choices: [
+                { label: "Allow once", value: operationAllow },
+                { label: "Don't allow", value: operationDeny },
+              ],
+              custom: false,
+              multiSelect: false,
+              secret: false,
+            },
+          ],
+        },
+      } as never),
+      agentOperation: sql`${JSON.stringify({
+        operationId: pending.id,
+        connectionId: mixed.id,
+        summary: "Run a script in Chrome",
+        calls: "print(1)",
+        agentReason: null,
+        target: operationTarget,
+        decisionFieldId: operationDecisionFieldId,
+      })}::jsonb`,
+    })
+    .execute();
+  await database
+    .updateTable("agentOperations")
+    .set({ state: "pending", requestId })
+    .where("id", "=", pending.id)
+    .execute();
+  const handedOff = await operation("handed-off");
+  const remaining = await operation("remaining");
+  const proposal = { request: { id: createId("request") } };
+  await database
+    .insertInto("requests")
+    .values(
+      requestInsert({
+        id: proposal.request.id,
+        callId: "legacy-proposal",
+        kind: "person.question",
+        mode: "durable",
+        status: "pending",
+        createdAt: nowIso,
+        resolvedAt: null,
+        resolvedBy: null,
+        cancellationReason: null,
+        response: null,
+        originatingRunId: null,
+        originatingOccurrenceId: null,
+        originatingWatchActivationId: null,
+        originatingAgentSessionId: session.id,
+        originatingThreadId: session.threadId,
+        requestedBy: userId,
+        requiredActor: "owner",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Update access?",
+          detail: "",
+          fields: [
+            {
+              id: "decision",
+              prompt: "Update access?",
+              choices: [{ label: "Decline", value: "decline" }],
+              custom: false,
+              multiSelect: false,
+              secret: false,
+            },
+          ],
+        },
+      } as never),
+    )
+    .execute();
+  const retainedTarget = { grant: chrome, name: "Browser on Work Mac", device: null };
+  const attemptId = crypto.randomUUID();
+  const confirmedAt = "2026-01-01T00:00:00.000Z";
+  const attachment = { threadId: session.threadId, sourceId: liveSource, grantRevision: 1 };
+  const signInPairing = crypto.randomUUID();
+  const retiredPairing = crypto.randomUUID();
+
+  const seed = async (statement: ReturnType<typeof sql>) => statement.execute(database);
+  await seed(sql`insert into browser_sources (id, owner_id, name, token_hash, paired_origin, pairing_id, device_id, live_tabs_only)
+    values
+      (${liveSource}, ${userId}, 'Live source', 'old-token', ${origin}, ${retiredPairing}, ${deviceId}, true),
+      (${signInSource}, ${userId}, 'Sign-in source', 'sign-in-token', ${origin}, ${signInPairing}, null, false)`);
+  await seed(sql`insert into browser_source_pairings
+    (code_hash, owner_id, expires_at, consumed_at, canonical_origin, pairing_id, device_id, replace_source_id)
+    values
+      ('live', ${userId}, now() + interval '1 minute', now(), ${origin}, ${retiredPairing}, ${deviceId}, null),
+      ('replace-live', ${userId}, now() + interval '1 minute', null, ${origin}, null, ${deviceId}, ${liveSource}),
+      ('sign-in', ${userId}, now() + interval '1 minute', now(), ${origin}, ${signInPairing}, ${deviceId}, null),
+      ('new', ${userId}, now() + interval '1 minute', null, ${origin}, null, ${deviceId}, null),
+      ('no-device', ${userId}, now() + interval '1 minute', null, ${origin}, null, null, null)`);
+  await seed(sql`insert into browser_site_grants (id, owner_id, deployment_id, site, preferred_source_id)
+    values
+      (${crypto.randomUUID()}, ${userId}, ${deploymentId}, 'https://retired.example', ${liveSource}),
+      (${crypto.randomUUID()}, ${userId}, ${deploymentId}, 'https://kept.example', ${signInSource})`);
+  await seed(sql`insert into browser_sign_ins (id, owner_id, site, source_id, source_name, session_id, actor)
+    values
+      ('retired-receipt', ${userId}, 'https://retired.example', ${liveSource}, 'Live source', 'browser', 'owner'),
+      ('sign-in-receipt', ${userId}, 'https://kept.example', ${signInSource}, 'Sign-in source', 'browser', 'owner')`);
+  await seed(
+    sql`update agent_connections set "grant" = ${JSON.stringify(selected)}::jsonb where id = ${mixed.id}`,
+  );
+  await seed(sql`update agent_connections set "grant" = ${JSON.stringify(chromeOnly)}::jsonb,
+    revoked_at = now(), cleanup_reason = 'revoked', cleanup_requested_at = now(),
+    cleanup_claim_token = ${crypto.randomUUID()}::uuid, cleanup_claim_expires_at = now() + interval '1 hour',
+    shared_chrome_attempts = ${JSON.stringify({ [attemptId]: attachment })}::jsonb
+    where id = ${stopping.id}`);
+  await seed(sql`update agent_connections set shared_chrome_attempts =
+    ${JSON.stringify({ detached: { ...attachment, terminalEvidenceAt: confirmedAt } })}::jsonb
+    where id = ${confirmed.id}`);
+  await seed(sql`update agent_connections set acknowledged_uncertainty_at = ${confirmedAt}::timestamptz,
+    shared_chrome_attempts = ${JSON.stringify({ acknowledged: { ...attachment, contactLostAt: confirmedAt } })}::jsonb
+    where id = ${acknowledged.id}`);
+  await seed(sql`update agent_operations set target = ${JSON.stringify(retainedTarget)}::jsonb
+    where id in (${pending.id}, ${handedOff.id})`);
+  await seed(sql`update agent_operations set state = 'handed-off', handed_off_at = now()
+    where id = ${handedOff.id}`);
+  await seed(sql`update requests set agent_operation = jsonb_set(agent_operation, '{target}', ${JSON.stringify(retainedTarget)}::jsonb)
+    where id = ${requestId}`);
+  const proposedCommand = {
+    type: "connection.update",
+    connectionId: mixed.id,
+    expectedRevision: grantRevision,
+    grant: chromeOnly,
+  };
+  const proposalPart = {
+    type: proposedCommand.type,
+    family: "connections",
+    face: "widen-other",
+    summary: "Update access",
+    gives: null,
+    command: proposedCommand,
+    secretPaths: [],
+    governs: { kind: "connection", id: mixed.id },
+    askKey: "a".repeat(64),
+    argumentsDigest: "b".repeat(64),
+    proposer: { kind: "connection", key: mixed.id, name: mixed.label, taskTitle: null },
+    agentReason: null,
+    editor: null,
+  };
+  await seed(
+    sql`update requests set command = ${JSON.stringify(proposalPart)}::jsonb where id = ${proposal.request.id}`,
+  );
+  // The same proposal from outside any connected agent's lineage: its asker waits to hear how
+  // the question ended.
+  const ownProposalId = createId("request");
+  await seed(sql`insert into requests
+    select (jsonb_populate_record(null::requests, to_jsonb(r) || jsonb_build_object(
+      'id', ${ownProposalId}::text, 'call_id', 'own-proposal',
+      'originating_agent_session_id', null, 'originating_home_key', 'legacy-own-proposal',
+      'command', r.command || jsonb_build_object('askKey', repeat('c', 64))))).*
+    from requests r where r.id = ${proposal.request.id}`);
+  const commandId = createId("command");
+  const recorded = {
+    request: { decision: { kind: "approve", grant: selected } },
+    result: { connection: { grant: chromeOnly } },
+    output: { connection: { grant: selected } },
+  };
+  await seed(sql`insert into commands
+    (id, requested_by, actor_principal_id, authority_source, idempotency_key, type, payload, status)
+    select ${commandId}, ${userId}, id, '{"kind":"person"}'::jsonb, 'approve-chrome', 'connection.authorize',
+      ${JSON.stringify(recorded)}::jsonb, 'succeeded'
+    from principals where user_id = ${userId}`);
+  await seed(sql`insert into command_attempts
+    (id, requested_by, caller_key, type, idempotency_key, state, settled_at, outcome)
+    values ('legacy-attempt', ${userId}, 'person', 'connection.authorize', 'approve-chrome', 'done', now(),
+      ${JSON.stringify({ status: "done", result: recorded.result })}::jsonb)`);
+
+  await migrateToLatest(database);
+
+  const rows = await database.selectFrom("agentConnections").selectAll().execute();
+  const view = (id: string) => rows.find((row) => row.id === id)!;
+  for (const row of rows) AgentGrantSchema.parse(row.grant);
+  expect(view(mixed.id).grant).toEqual({ ...selected, resources: [profile] });
+  expect(view(stopping.id).grant).toEqual({ ...chromeOnly, resources: [] });
+  expect(view(unrelated.id).grant).toEqual({ scope: "everything" });
+  expect(view(confirmed.id).lastActionUncertainAt).toBeNull();
+  expect(view(acknowledged.id).lastActionUncertainAt).toBeNull();
+  expect(view(mixed.id).lastActionUncertain).toMatchObject({
+    attemptId: handedOff.id,
+    generation: grantRevision,
+    ending: "contact-lost",
+  });
+  expect(view(stopping.id)).toMatchObject({
+    cleanupCompletedAt: null,
+    cleanupClaimToken: null,
+    lastActionUncertainAt: expect.any(Date),
+    lastActionUncertain: { attemptId, taskId: session.threadId },
+  });
+  const claim = await claimConnectionCleanup(database, stopping.id);
+  expect(await completeCleanupIfSettled(database, claim!)).toBe(true);
+  const stopped = await database
+    .selectFrom("agentConnections")
+    .select(["cleanupCompletedAt", "lastActionUncertainAt"])
+    .where("id", "=", stopping.id)
+    .executeTakeFirstOrThrow();
+  expect(stopped.cleanupCompletedAt).toBeInstanceOf(Date);
+  expect(stopped.lastActionUncertainAt).toBeInstanceOf(Date);
+
+  const savedRequest = RequestSchema.parse(await requests.get(requestId));
+  expect(savedRequest).toMatchObject({
+    status: "cancelled",
+    cancellationReason: "resource-deleted",
+  });
+  expect(savedRequest.agentOperation).toBeUndefined();
+  const savedProposal = RequestSchema.parse(await requests.get(proposal.request.id));
+  expect(savedProposal).toMatchObject({
+    status: "cancelled",
+    command: { command: { grant: { ...chromeOnly, resources: [] } } },
+  });
+  expect(RequestSchema.parse(await requests.get(ownProposalId))).toMatchObject({
+    status: "cancelled",
+    cancellationReason: "resource-deleted",
+  });
+  // Only an asker outside a connected agent's lineage is told; that lineage gets no continuation.
+  const continuations = await database
+    .selectFrom("requestContinuations")
+    .select(["requestId", "status"])
+    .where("requestId", "in", [proposal.request.id, ownProposalId])
+    .execute();
+  expect(continuations).toEqual([{ requestId: ownProposalId, status: "waiting" }]);
+  const activity = await listAgentOperations(database, { userId, limit: 20 });
+  expect(activity.operations.map((item) => AgentOperationViewSchema.parse(item).id)).toEqual([
+    remaining.id,
+  ]);
+  const receipt = await database
+    .selectFrom("commands")
+    .select("payload")
+    .where("id", "=", commandId)
+    .executeTakeFirstOrThrow();
+  expect(receipt.payload).toEqual({
+    request: { decision: { kind: "approve", grant: { ...selected, resources: [profile] } } },
+    result: { connection: { grant: { ...chromeOnly, resources: [] } } },
+    output: { connection: { grant: { ...selected, resources: [profile] } } },
+  });
+  const commandAttempt = await database
+    .selectFrom("commandAttempts")
+    .select("outcome")
+    .where("id", "=", "legacy-attempt")
+    .executeTakeFirstOrThrow();
+  expect(commandAttempt.outcome).toMatchObject({
+    status: "done",
+    result: { connection: { grant: { ...chromeOnly, resources: [] } } },
+  });
+
+  // A connection made before connections belonged to a device belongs to none, so no device's
+  // removal or switch could govern it: it ends, and Chrome connects again through its Mac.
+  // Its sites, its preference and what it signed in stay.
+  expect(await sources.list(userId)).toEqual([]);
+  expect(
+    await database
+      .selectFrom("browserSources")
+      .select("revokedAt")
+      .where("id", "=", signInSource)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ revokedAt: expect.any(Date) });
+  await expect(
+    sources.getSignIn({ ownerId: userId, invocationId: "retired-receipt" }),
+  ).resolves.toBe(null);
+  await expect(
+    sources.getSignIn({ ownerId: userId, invocationId: "sign-in-receipt" }),
+  ).resolves.toMatchObject({ sourceId: signInSource });
+  expect(
+    await database
+      .selectFrom("browserSourcePairings")
+      .select(["codeHash", "deviceId"])
+      .orderBy("codeHash")
+      .execute(),
+  ).toEqual([
+    { codeHash: "new", deviceId },
+    { codeHash: "sign-in", deviceId },
+  ]);
+  expect(await sources.listGrants(userId)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ preferredSourceId: signInSource }),
+      expect.objectContaining({ preferredSourceId: null }),
+    ]),
+  );
+  // From here on, nothing is connected, or can be, without a device.
+  await expect(
+    sql`update browser_sources set revoked_at = null where id = ${signInSource}`.execute(database),
+  ).rejects.toMatchObject({ code: "23514" });
+  await expect(
+    sql`insert into browser_source_pairings (code_hash, owner_id, expires_at, canonical_origin)
+      values ('late-no-device', ${userId}, now() + interval '1 minute', ${origin})`.execute(
+      database,
+    ),
+  ).rejects.toMatchObject({ code: "23514" });
+  // A connection made for a device joins that device, so removing the device removes it.
+  await sql`insert into devices (id, deployment_id, owner_kind, owner_user_id, name, kind, access_policy)
+    select ${deviceId}, id, 'user', ${userId}, 'Mac', 'computer', '{}'::jsonb from deployments`.execute(
+    database,
+  );
+  await expect(
+    sources.consumePairing({
+      codeHash: "new",
+      tokenHash: "new-sign-in-token",
+      name: "New sign-in source",
+      origin,
+      routeGeneration: null,
+      replaces: null,
+    }),
+  ).resolves.toMatchObject({ deviceId });
+  expect(
+    (
+      await sql`select column_name from information_schema.columns
+      where table_schema='public' and column_name in ('live_tabs_only', 'shared_chrome_attempts')`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([]);
+});
+
+it("drops personal_remote_pairing_codes while preserving sessions created earlier by a pairing code", async () => {
+  await migrateToLatest(database, migrationsBefore(removePersonalPairingCodesMigrationName));
+  const owner = await seedPersonalFixture(database, "/tmp/opensteer-remove-pairing-codes");
+  const sessionId = createId("authSession");
+  const expiresAt = new Date("2027-01-01T00:00:00Z");
+  await sql`
+    insert into auth_sessions(id, user_id, token, device_label, expires_at, created_at, updated_at)
+    values (${sessionId}, ${owner.userId}, ${`tok_${sessionId}`}, 'Paired Mac', ${expiresAt}, now(), now())
+  `.execute(database);
+  await sql`
+    insert into personal_remote_sessions(auth_session_id, delivery, route_generation, route_kind, route_origin, created_at)
+    values (${sessionId}, 'header', 1, 'private', 'https://mac.tailnet.example', now())
+  `.execute(database);
+  await sql`
+    insert into personal_remote_pairing_codes(id, credential_hash, generation, issued_by_session_id, expires_at, created_at)
+    values ('prp_1', 'hash_1', 1, ${sessionId}, ${expiresAt}, now())
+  `.execute(database);
+
+  await migrateToLatest(database);
+
+  const table = await sql<{ exists: string | null }>`
+    select to_regclass('public.personal_remote_pairing_codes') as exists
+  `.execute(database);
+  expect(table.rows[0]?.exists).toBeNull();
+  const keptSession = await database
+    .selectFrom("personalRemoteSessions")
+    .select(["authSessionId", "routeKind", "routeOrigin"])
+    .where("authSessionId", "=", sessionId)
+    .executeTakeFirst();
+  expect(keptSession).toEqual({
+    authSessionId: sessionId,
+    routeKind: "private",
+    routeOrigin: "https://mac.tailnet.example",
+  });
+});
+
+it("gives every device its use switch, on where anything was on, and keeps what was allowed (0155)", async () => {
+  await migrateToLatest(database, migrationsBefore(deviceUseSwitchMigrationName));
+  await seedPersonalFixture(database, "/tmp/opensteer-device-use-switch");
+  const { id: deploymentId } = await database
+    .selectFrom("deployments")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  const nothingOn = { browser: false, apps: false, agents: false, reach: "nobody" };
+  const shell = { commands: true, forwarding: true, shares: [] };
+  const seed = async (id: string, kind: string, policy: Record<string, unknown>) =>
+    await sql`insert into devices(id, deployment_id, owner_kind, name, kind, access_policy, access_policy_revision)
+      values (${id}, ${deploymentId}, 'deployment', ${id}, ${kind}, ${JSON.stringify(policy)}::jsonb, 1)`.execute(
+      database,
+    );
+  const off = { ...nothingOn, ...shell };
+  await seed("dev_off", "computer", off);
+  await seed("dev_files", "computer", { ...off, reach: "owner" });
+  await seed("dev_legacy", "computer", { reach: "nobody", ...shell });
+  await seed("dev_main", "home", off);
+  // A phone attached only through a Mac's screen: it never ran tasks, so its omitted Run tasks
+  // was nothing it could provide.
+  await seed("dev_screen_phone", "phone", {
+    browser: false,
+    apps: false,
+    reach: "nobody",
+    commands: false,
+    forwarding: false,
+    shares: [],
+  });
+  // A Mac being added: its issuance input is replayed with the same key and must still match.
+  const initialAccess = { browser: true, apps: false, files: false };
+  await database
+    .insertInto("runnerEnrollments")
+    .values({
+      id: "enr_pending",
+      name: "Pending Mac",
+      tokenHash: "pending-token-hash",
+      allowedModules: jsonValue(["shell"]),
+      createdBy: null,
+      ownerKind: "deployment",
+      ownerUserId: null,
+      idempotencyKey: "pending-mac",
+      requestFingerprint: "pending-fingerprint",
+      runnerKind: "local",
+      expiresAt: new Date(Date.now() + 600_000),
+      consumedAt: null,
+      runnerId: null,
+      initialAccess: jsonValue(initialAccess),
+    } as never)
+    .execute();
+
+  await migrateToLatest(database);
+  expect(
+    (
+      await database
+        .selectFrom("runnerEnrollments")
+        .select("initialAccess")
+        .where("id", "=", "enr_pending")
+        .executeTakeFirstOrThrow()
+    ).initialAccess,
+  ).toEqual(initialAccess);
+
+  const policies = Object.fromEntries(
+    (
+      await database
+        .selectFrom("devices")
+        .select(["id", "accessPolicy"])
+        .where("id", "in", [
+          "dev_off",
+          "dev_files",
+          "dev_legacy",
+          "dev_main",
+          "dev_screen_phone",
+        ] as never[])
+        .execute()
+    ).map(({ id, accessPolicy }) => [id, accessPolicy]),
+  );
+  expect(policies).toEqual({
+    dev_off: { ...off, use: false },
+    // What was on stays allowed, and the device stays in use.
+    dev_files: { ...off, reach: "owner", use: true },
+    // An omitted switch read as on, so this device was in use.
+    dev_legacy: { reach: "nobody", ...shell, use: true },
+    // The main computer is always in use.
+    dev_main: { ...off, use: true },
+    dev_screen_phone: {
+      browser: false,
+      apps: false,
+      reach: "nobody",
+      commands: false,
+      forwarding: false,
+      shares: [],
+      use: false,
+    },
+  });
+});
+
+it("lists the iPhone app's own device as a phone (0162)", async () => {
+  await migrateToLatest(database, migrationsBefore(iphoneDeviceKindMigrationName));
+  await seedPersonalFixture(database, "/tmp/opensteer-iphone-device-kind");
+  const { id: deploymentId } = await database
+    .selectFrom("deployments")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  const seed = async (id: string, kind: string, platform: string | null, form: string | null) =>
+    await sql`insert into devices(id, deployment_id, owner_kind, name, kind, platform, form, access_policy, access_policy_revision)
+      values (${id}, ${deploymentId}, 'deployment', ${id}, ${kind}, ${platform}, ${form}, '{}'::jsonb, 1)`.execute(
+      database,
+    );
+  await seed("dev_iphone_app", "unknown", "ios", "phone");
+  await seed("dev_linux", "unknown", "linux", null);
+  await seed("dev_agent_phone", "agent-phone", "android", "phone");
+
+  await migrateToLatest(database);
+
+  const kinds = Object.fromEntries(
+    (
+      await database
+        .selectFrom("devices")
+        .select(["id", "kind"])
+        .where("id", "in", ["dev_iphone_app", "dev_linux", "dev_agent_phone"] as never[])
+        .execute()
+    ).map(({ id, kind }) => [id, kind]),
+  );
+  expect(kinds).toEqual({
+    dev_iphone_app: "phone",
+    dev_linux: "unknown",
+    dev_agent_phone: "agent-phone",
+  });
 });

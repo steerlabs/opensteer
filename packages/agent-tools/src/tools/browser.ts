@@ -32,7 +32,7 @@ export const card_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved card",
   description:
-    "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. With cardRef, focus each field and call fillCard(cardRef, field). Opensteer fills the card into the page without returning it; scripts in the page can read it, so never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase.",
+    "Ask the person to approve a saved card for this checkout site. Each Mac keeps its own cards, filled only in that Mac's browser. With cardRef, focus each field and call fillCard(cardRef, field). Opensteer fills the card into the page without returning it; scripts in the page can read it, so never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase.",
   input: z.strictObject({
     site: z
       .string()
@@ -82,7 +82,7 @@ export const saved_login_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved login",
   description:
-    'Sign in with a login saved in Opensteer Passwords, with the person\'s approval (websites in the Home computer\'s browser; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.',
+    'Sign in with a login saved in Opensteer Passwords, with the person\'s approval (websites in a Mac\'s browser, from that Mac\'s own saved logins; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.',
   input: z
     .strictObject({
       reason: ReasonInputSchema,
@@ -128,7 +128,7 @@ export const browser_use = defineAgentTool({
   name: "browser_use",
   title: "Run a browser script",
   description:
-    "Run a browser script in a granted profile or a Chrome tab the person shared (pass its tabId; its popups and signed-in sites are reachable, but creating or closing tabs needs a separate browser context). await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
+    "Run a browser script in a granted profile. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
   input: z.strictObject({
     code: z.string().min(1).max(65_536),
     ...browserPlace,
@@ -145,7 +145,7 @@ export const browser_connect = defineAgentTool({
   name: "browser_connect",
   title: "Connect to a browser profile",
   description:
-    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes) or a Chrome tab the person shared (pass its tabId; covers the tab and its popups). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
+    "Get a WebSocket endpoint for chromium.connectOverCDP() for a granted profile (your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes). Connect within a minute using the returned connect line exactly; it ends when time runs out or the person stops or disconnects you.",
   input: z.strictObject({ ...browserPlace, ...directInput }),
   output: z
     .object({

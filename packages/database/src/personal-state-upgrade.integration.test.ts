@@ -1,4 +1,23 @@
-import { assignmentCancellationMigrationName } from "./migrations.js";
+import { applyDeviceConnectedNotices } from "./device-connected-notices-migration.js";
+import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
+import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
+import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
+import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
+import {
+  assignmentCancellationMigrationName,
+  deviceConnectedNoticesMigrationName,
+  dropAccountDirectoryMigrationName,
+  mainComputerAutoMoveMigrationName,
+  mainComputerMigrationName,
+  restoreSignInMigrationName,
+  predecessorPublicOriginMigrationName,
+  mainComputerLeaseFenceMigrationName,
+  mainComputerPendingBackupsMigrationName,
+  deploymentTokenDerivationSaltMigrationName,
+  mainComputerLeaseTakenMigrationName,
+  sessionSignedInAtMigrationName,
+} from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { RequestSchema, TabIdSchema, createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -176,24 +195,40 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0146_sidebar_is_parentless_task_contract",
         appUnifiedHostedPublishingMigrationName,
         tabPreviewsMigrationName,
-        "0148_ui_builds_contract",
-        "0149_plugin_registry",
         retiredHarnessConfigMigrationName,
         agentHomeInstructionsMigrationName,
-        "0150_plugin_server_cutover",
-        pluginConnectionsMigrationName,
         taskWorkMigrationName,
         assignmentCancellationMigrationName,
-        "0152_hosted_plugin_versions_contract",
+        removeChromeTabsMigrationName,
+        deploymentTransferMigrationName,
+        deviceUseSwitchMigrationName,
+        removePersonalPairingCodesMigrationName,
+        dropAccountDirectoryMigrationName,
+        mainComputerMigrationName,
+        sessionSignedInAtMigrationName,
+        deviceConnectedNoticesMigrationName,
+        iphoneDeviceKindMigrationName,
+        restoreSignInMigrationName,
+        mainComputerAutoMoveMigrationName,
+        predecessorPublicOriginMigrationName,
+        mainComputerLeaseFenceMigrationName,
+        mainComputerPendingBackupsMigrationName,
+        deploymentTokenDerivationSaltMigrationName,
+        mainComputerLeaseTakenMigrationName,
+        "0184_ui_builds_contract",
+        "0185_plugin_registry",
+        "0186_plugin_server_cutover",
+        pluginConnectionsMigrationName,
+        "0188_hosted_plugin_versions_contract",
         pluginFinalCutoverMigrationName,
-        "0154_plugin_access_off_or_all",
-        "0155_plugin_parts_contract",
-        "0156_plugin_workflow_authority",
-        "0157_ui_build_connections",
-        "0158_plugin_server_admission",
-        "0159_default_plugins",
-        "0160_ui_updates",
-        "0161_phone_layouts_contract",
+        "0190_plugin_access_off_or_all",
+        "0191_plugin_parts_contract",
+        "0192_plugin_workflow_authority",
+        "0193_ui_build_connections",
+        "0194_plugin_server_admission",
+        "0195_default_plugins",
+        "0196_ui_updates",
+        "0197_phone_layouts_contract",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -971,6 +1006,16 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
     // store enrolls it, and it names whether a computer is temporary: that one later column is
     // added here as 0140 adds it (idempotent, so 0140 still runs below); 0125 does not read it.
     await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
+    await applyDeviceConnectedNotices(database);
+    // So does whether it has to be signed in again after a restore, as 0165 adds it.
+    await sql`alter table runners add column if not exists sign_in_required_at timestamptz`.execute(
+      database,
+    );
+    // And whether Opensteer is moving, which an enrollment asks of 0159's table: it stands in
+    // for this enrollment alone and goes again, so 0159 still creates it below.
+    await sql`create table main_computer (singleton_key text primary key, sealed_at timestamptz, superseded_epoch integer)`.execute(
+      database,
+    );
     const removedRunnerId = createId("runner");
     await enrollTestRunner(store, {
       createdBy: owner.userId,
@@ -982,6 +1027,7 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       allowedModules: personalComputerGrant,
       modules: { browser: { runtimeId: removedRunnerId, wireVersion: 2 } },
     });
+    await sql`drop table main_computer`.execute(database);
 
     const deletedLocalProfile = createId("browserProfile");
     const deletedCommandProfile = createId("browserProfile");

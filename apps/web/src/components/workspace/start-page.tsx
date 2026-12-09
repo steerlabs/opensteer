@@ -197,7 +197,7 @@ const appsShown = { first: 5, other: 3 } as const;
 
 /** A computer's own page: its apps, and the steps when it needs its owner. */
 function computerPage(machineId: string): string {
-  return `/settings/devices/${encodeURIComponent(machineId)}`;
+  return `/devices/${encodeURIComponent(machineId)}`;
 }
 
 /**
@@ -646,7 +646,7 @@ export const StartPage = memo(function StartPage({
                   No computer can browse right now.{" "}
                   <button
                     className="start-page__link"
-                    onClick={() => void navigate("/settings/devices")}
+                    onClick={() => void navigate("/devices")}
                     type="button"
                   >
                     Devices

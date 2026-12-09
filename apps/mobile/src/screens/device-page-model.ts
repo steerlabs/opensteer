@@ -1,105 +1,67 @@
 import {
-  deviceAccessRows,
   deviceAsleepDetail,
+  deviceCapabilitiesView,
   deviceRemovalProfiles,
   deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
   isHomeDevice,
-  type DeviceCapability,
+  type DeviceAllowedRow,
   type HomeKind,
 } from "@opensteer/client/computers";
 import type { MachineAccessReach, MachineSummary } from "@opensteer/protocol";
 
 export { deviceAsleepDetail, deviceTemporaryDetail, isHomeDevice as isHome };
-export type { DeviceCapability as DeviceSwitchKey };
 
-export interface DeviceSwitchRow {
-  readonly key: DeviceCapability;
-  readonly title: string;
-  readonly detail: string;
-  readonly fixed: boolean;
-  readonly value: boolean;
-  readonly disabled: boolean;
+/** A device page's Agents section: the one switch, what is allowed, and the words under it. */
+export interface DeviceAgentsView {
+  /** "Let agents use this iPhone"; null on the main computer, which has no switch. */
+  readonly use: { readonly title: string; readonly detail: string; readonly value: boolean } | null;
+  readonly allowed: readonly DeviceAllowedRow[];
+  /** What is set up on the device itself, such as an iPhone's Screen, with how. */
+  readonly setUp: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly detail: string;
+  }[];
+  /** Not yet, the main computer's protected line, and why nothing here can change, if so. */
+  readonly footer: string | null;
 }
 
-const copy: Readonly<
-  Record<DeviceCapability, { readonly title: string; readonly detail: string }>
-> = {
-  browser: {
-    title: deviceWords("devices.switch.browser"),
-    detail: deviceWords("devices.switch.browserDetail"),
-  },
-  apps: {
-    title: deviceWords("devices.switch.apps"),
-    detail: deviceWords("devices.switch.appsDetail"),
-  },
-  files: {
-    title: deviceWords("devices.switch.files"),
-    detail: deviceWords("devices.switch.filesDetail"),
-  },
-  agents: {
-    title: deviceWords("devices.switch.agents"),
-    detail: deviceWords("devices.switch.agentsDetail"),
-  },
-};
-
-export const homeFixed = "Always on. Opensteer lives on this computer.";
-
-export function deviceSwitches(
+export function deviceAgents(
   machine: MachineSummary,
   options: {
-    readonly devicesAvailable: boolean;
-    readonly noun?: string;
     /** What the Home is, so its footer never calls a server or Cloud Computer a Mac. */
     readonly homeKind?: HomeKind;
-  },
-): {
-  readonly rows: readonly DeviceSwitchRow[];
-  readonly footer: string | null;
-  /** Under the switches a person can change: what connected agents need besides them. */
-  readonly choose: string | null;
-} {
-  const rows = deviceAccessRows(machine, options.devicesAvailable).map((row): DeviceSwitchRow => {
-    const home = row.kind === "fixed" && row.reason === "home";
-    return {
-      key: row.capability,
-      title: copy[row.capability].title,
-      detail: home
-        ? homeFixed
-        : row.capability === "browser" && options.noun !== undefined
-          ? `Open and use tabs on this ${options.noun}`
-          : copy[row.capability].detail,
-      fixed: home,
-      value: row.kind === "fixed" || (row.on ?? false),
-      disabled: row.kind === "fixed" || row.on === null,
-    };
-  });
-  const footer = isHomeDevice(machine)
+  } = {},
+): DeviceAgentsView {
+  const view = deviceCapabilitiesView(machine);
+  const why = isHomeDevice(machine)
     ? homeKeptWords(options.homeKind ?? "mac")
     : !machine.access?.policy
       ? machine.status === "pending"
-        ? "These switches appear once this device has connected."
+        ? "What agents can use here appears once this device has connected."
         : "Update Opensteer on your Mac to change what agents can use here."
-      : !options.devicesAvailable && rows.some(({ key }) => key !== "files")
-        ? "Update Opensteer on your Mac to change Browser and Apps."
-        : null;
-  const choose = rows.some((row) => !row.fixed) ? deviceWords("devices.switch.footer") : null;
-  return { rows, footer, choose };
-}
-
-/** The switches' section footer: why they can't change, if so, then what agents also need. */
-export function deviceSwitchesFooter(switches: {
-  readonly footer: string | null;
-  readonly choose: string | null;
-}): string | null {
-  const text = [switches.footer, switches.choose].filter(Boolean).join(" ");
-  return text === "" ? null : text;
+      : null;
+  const footer = [
+    view.notYet,
+    view.protectedLine,
+    why,
+    view.use ? deviceWords("devices.switch.footer") : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" ");
+  return {
+    use: view.use ? { title: view.use.label, detail: view.summary, value: view.use.on } : null,
+    allowed: view.allowed,
+    setUp: view.setUp,
+    footer: footer === "" ? null : footer,
+  };
 }
 
 export type DeviceReach = MachineAccessReach;
 
-/** Who may use Terminal and shared folders on a computer: the choices the Host reads today. */
+/** Who may use Run commands and shared folders on a computer: the choices the Host reads today. */
 export function deviceReachChoices(access: {
   readonly ownerReachAvailable: boolean;
 }): readonly { readonly value: DeviceReach; readonly label: string }[] {
@@ -113,14 +75,17 @@ export function deviceReachChoices(access: {
 }
 
 export function deviceRemoval(
-  machine: MachineSummary,
+  machine: Pick<
+    MachineSummary,
+    "id" | "name" | "status" | "selfRunnerId" | "capabilities" | "kind" | "ownership" | "revocable"
+  >,
   options: {
     readonly thisDevice: boolean;
     readonly noun: string;
     readonly profiles: Parameters<typeof deviceRemovalProfiles>[1];
   },
 ): { readonly label: string; readonly title: string; readonly message: string } | null {
-  if (isHomeDevice(machine) || !machine.revocable) return null;
+  if (machine.kind === "home" || !machine.revocable) return null;
   if (options.thisDevice)
     return {
       label: `Sign out and remove this ${options.noun}`,

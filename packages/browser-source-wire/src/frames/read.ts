@@ -1,13 +1,4 @@
 import { z } from "zod";
-import {
-  BrowserSourceLiveTabsCapabilitySchema,
-  browserSourceTabClientSchemas,
-  browserSourceTabHostSchemas,
-  browserSourceTabWire,
-  browserSourceTabDetachWire,
-  browserSourceTabDetachReplayWire,
-} from "./tab.js";
-import { browserSourceWireCurrent } from "./versions.js";
 import { BrowserSourceOriginSchema } from "../frozen/browser-source.js";
 import { PersonalAccessRouteGenerationSchema } from "../frozen/personal-access-route.js";
 import { BrowserSourceIdSchema } from "../frozen/primitives.js";
@@ -58,7 +49,6 @@ const ExportProblemSchema = z
   });
 
 const hostMessageSchemas = {
-  ...browserSourceTabHostSchemas,
   "source.error": z.discriminatedUnion("code", [
     z.object({
       type: z.literal("source.error"),
@@ -70,7 +60,16 @@ const hostMessageSchemas = {
       code: z.literal("route-changed"),
       signature: SignatureSchema.optional(),
     }),
-    z.object({ type: z.literal("source.error"), code: z.literal("source-unauthorized") }),
+    z.object({
+      type: z.literal("source.error"),
+      code: z.literal("source-unauthorized"),
+      /**
+       * The Home ended this connection only because it belonged to no device; Chrome may connect
+       * again through its Mac's app by itself. Absent for every other end (Disconnect anywhere,
+       * the Mac removed), which waits for the person's Connect.
+       */
+      connectAgain: z.literal(true).optional(),
+    }),
   ]),
   "source.proof": z.object({
     type: z.literal("source.proof"),
@@ -82,7 +81,6 @@ const hostMessageSchemas = {
   "source.ready": z.object({
     type: z.literal("source.ready"),
     sourceId: BrowserSourceIdSchema,
-    capability: BrowserSourceLiveTabsCapabilitySchema.optional(),
   }),
   "source.inspect": z.object({
     type: z.literal("source.inspect"),
@@ -98,7 +96,6 @@ const hostMessageSchemas = {
 };
 
 const clientMessageSchemas = {
-  ...browserSourceTabClientSchemas,
   "source.challenge": z.object({
     type: z.literal("source.challenge"),
     origin: BrowserSourceOriginSchema,
@@ -111,7 +108,6 @@ const clientMessageSchemas = {
     sourceId: BrowserSourceIdSchema,
     token: TokenSchema,
     version: z.number().int().positive(),
-    capability: BrowserSourceLiveTabsCapabilitySchema.optional(),
     extensionVersion: z.string().min(1).max(64).optional(),
     installType: BrowserExtensionInstallTypeSchema.optional(),
   }),
@@ -137,26 +133,18 @@ export type BrowserSourceHostFrame = Known<typeof hostMessageSchemas>;
 export type BrowserSourceClientFrame = Known<typeof clientMessageSchemas>;
 
 /** One frame a wire >= 5 Host sent, as JSON text. */
-export function readHostMessage(
-  raw: string,
-  wire = browserSourceWireCurrent,
-): BrowserSourceHostFrame | UnknownMessage | null {
-  return readMessage(raw, hostMessageSchemas, wire, browserSourceTabDetachReplayWire);
+export function readHostMessage(raw: string): BrowserSourceHostFrame | UnknownMessage | null {
+  return readMessage(raw, hostMessageSchemas);
 }
 
 /** One frame a wire >= 5 extension sent, as JSON text. */
-export function readClientMessage(
-  raw: string,
-  wire = browserSourceWireCurrent,
-): BrowserSourceClientFrame | UnknownMessage | null {
-  return readMessage(raw, clientMessageSchemas, wire, browserSourceTabDetachWire);
+export function readClientMessage(raw: string): BrowserSourceClientFrame | UnknownMessage | null {
+  return readMessage(raw, clientMessageSchemas);
 }
 
 function readMessage<Schemas extends Record<string, z.ZodType>>(
   raw: string,
   schemas: Schemas,
-  wire: number,
-  detachWire: number,
 ): Known<Schemas> | UnknownMessage | null {
   let value: unknown;
   try {
@@ -167,9 +155,7 @@ function readMessage<Schemas extends Record<string, z.ZodType>>(
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const type: unknown = "type" in value ? value.type : undefined;
   if (typeof type !== "string") return null;
-  if ((wire < browserSourceTabWire && type.startsWith("tab.")) || !Object.hasOwn(schemas, type))
-    return { type: "unknown" };
-  if (wire < detachWire && type === "tab.detached") return { type: "unknown" };
+  if (!Object.hasOwn(schemas, type)) return { type: "unknown" };
   const parsed = schemas[type as keyof Schemas]!.safeParse(value);
   return parsed.success ? (parsed.data as Known<Schemas>) : null;
 }

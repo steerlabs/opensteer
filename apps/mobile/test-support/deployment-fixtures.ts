@@ -78,7 +78,6 @@ export function testDeploymentConnection(input: {
   const timestamps = { createdAt: verifiedAt, lastUsedAt: null, updatedAt: verifiedAt };
   const common = {
     ...timestamps,
-    accountAccess: null,
     authority,
     kind,
     name: input.name ?? "Alex's Mac mini",

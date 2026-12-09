@@ -32,7 +32,12 @@ import {
   renewConnectionCleanupClaim,
   settleLineageRequests,
 } from "./connection-disconnect.js";
-import { bindDeviceSession, revokeDeviceSession, leaveDevice } from "./device-store.js";
+import {
+  bindDeviceSession,
+  revokeDeviceSession,
+  leaveDevice,
+  verifyDeviceLeave,
+} from "./device-store.js";
 import { enqueueNodeStop } from "./node-control.js";
 import { listEligibleBrowserRunners } from "./browser-home-store.js";
 import { readAgentHomeSettings } from "./agent-home-settings-store.js";
@@ -148,6 +153,7 @@ import {
   type RunRecoveryOutcome,
 } from "./execution-recovery.js";
 import * as executionStore from "./execution-store.js";
+import { threadsExecutingOnRunner } from "./execution-authority.js";
 import { type RunDispatchContext } from "./execution-store.js";
 import * as harnessStore from "./harness-store.js";
 import {
@@ -433,6 +439,17 @@ export class OpensteerStore {
   async listDevices(input: Parameters<typeof deviceInventoryStore.listDevices>[1]) {
     return deviceInventoryStore.listDevices(this.#database, input);
   }
+  async listRemovedDevices(input: Parameters<typeof deviceInventoryStore.listRemovedDevices>[1]) {
+    return deviceInventoryStore.listRemovedDevices(this.#database, input);
+  }
+  async listDeviceConnectedNotices(ownerId: UserId, now?: Date) {
+    return deviceInventoryStore.listDeviceConnectedNotices(this.#database, ownerId, now);
+  }
+  async dismissDeviceConnectedNotice(
+    input: Parameters<typeof deviceInventoryStore.dismissDeviceConnectedNotice>[1],
+  ) {
+    return deviceInventoryStore.dismissDeviceConnectedNotice(this.#database, input);
+  }
   async getSelfDeviceId(input: Parameters<typeof deviceInventoryStore.getSelfDeviceId>[1]) {
     return deviceInventoryStore.getSelfDeviceId(this.#database, input);
   }
@@ -448,6 +465,10 @@ export class OpensteerStore {
     input: Parameters<typeof deviceInventoryStore.listDeviceDrivers>[1] = {},
   ) {
     return deviceInventoryStore.listDeviceDrivers(this.#database, input);
+  }
+  /** Every live iPhone row of this person: the rows an iPhone screen attach may join or fold. */
+  async iphoneDeviceIds(userId: UserId) {
+    return deviceDriverStore.iphoneDeviceIds(this.#database, userId);
   }
   async attachIphoneScreen(input: Parameters<typeof deviceDriverStore.attachIphoneScreen>[1]) {
     return deviceDriverStore.attachIphoneScreen(this.#database, input);
@@ -468,6 +489,10 @@ export class OpensteerStore {
   }
   async leaveDevice(input: Parameters<typeof leaveDevice>[2]) {
     return leaveDevice(this.#database, this.#links, input);
+  }
+  /** Reads only: whether `leaveDevice` would accept this proof (throws `forbidden` if not). */
+  async verifyDeviceLeave(input: Parameters<typeof verifyDeviceLeave>[1]): Promise<void> {
+    await verifyDeviceLeave(this.#database, input);
   }
   async renameRunner(
     runnerId: RunnerId,
@@ -1998,6 +2023,10 @@ export class OpensteerStore {
   ): Promise<import("./execution-authority.js").RunLineage> {
     return executionStore.assertActiveGrant(this.#database, input, this.#executionNow);
   }
+  /** The tasks with a Run executing on this Runner now. */
+  async threadsExecutingOnRunner(runnerId: RunnerId) {
+    return threadsExecutingOnRunner(this.#database, runnerId);
+  }
   async failActiveRunsForRunnerDisconnect(input: {
     readonly activeRunIds: readonly RunId[];
     readonly runnerBootId: string;
@@ -2231,7 +2260,7 @@ export { runnerAdvertisesItsEnvironmentBinding } from "./runner-store.js";
 export { personalComputerGrantRefusal } from "./runner-store.js";
 export { personalRemoteAccessRequiredRefusal } from "./runner-store.js";
 export { personalRemoteAccessRefusedReason } from "./runner-store.js";
-export { runnerIdentityRevokedReason } from "./runner-store.js";
+export { runnerIdentityRevokedReason, runnerSignInRequiredReason } from "./runner-store.js";
 export { runnerEnrollmentExpiredReason } from "./runner-store.js";
 export { personalComputerGrant, phoneRunnerGrant } from "./runner-store.js";
 export type { MachineAccessTargetRecord } from "./machine-store.js";

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { homesListTitle } from "@opensteer/client/computers";
 import { type DesktopPlaces } from "../../desktop/places-context.js";
 import { useComputerFacts } from "../../desktop/use-computer-facts.js";
 import { placeRows, thisComputerLabel } from "../../desktop/places.js";
@@ -12,22 +11,20 @@ import { PlaceSignInCard } from "./place-account.js";
 import { usePlaceCloudComputers } from "../settings/sections/cloud-computer.js";
 
 /**
- * Places in the switch dialog, checked while open. Choosing or adding one closes it. With
- * `severalOnly` (the sidebar's menu) it is a switcher, shown only when there is more than one
- * Opensteer to switch between; Settings shows it always.
+ * What the list of computers this account (or this Mac) can still open is called here. Each row
+ * is one computer running Opensteer, so the heading names computers, never "Opensteers".
  */
+export const switcherTitle = "Computers you can open";
+
+/** Places in Settings' switch dialog, checked while open. Choosing or adding one closes it. */
 export function PlaceMenuPlaces({
   onClose,
   places,
-  severalOnly = false,
 }: {
   readonly onClose: () => void;
   readonly places: DesktopPlaces;
-  readonly severalOnly?: boolean;
 }) {
   const computers = places.snapshot.deployments.filter((row) => row.kind === "personal");
-  // Nothing to switch between: nothing is mounted, read or listened for.
-  if (severalOnly && computers.length <= 1) return null;
   return <PlaceMenuBody computers={computers} onClose={onClose} places={places} />;
 }
 
@@ -62,7 +59,7 @@ function PlaceMenuBody({
     setError(null);
     void act(
       null,
-      { label: "change this place", done: "changed", happened: "this place changed" },
+      { label: "switch computers", done: "switched", happened: "the computer changed" },
       operation,
     )
       .then(then)
@@ -74,7 +71,7 @@ function PlaceMenuBody({
     <div className="picker__section place-menu__places">
       {/* A failed refresh says so on this line, so it never moves the menu open above it. */}
       <div className="picker__heading place-menu__heading">
-        <span aria-hidden>{homesListTitle}</span>
+        <span aria-hidden>{switcherTitle}</span>
         {signedIn && snapshot.directoryFailure ? (
           <span
             className="place-menu__note"
@@ -95,7 +92,7 @@ function PlaceMenuBody({
       <PlaceList
         busy={pending}
         explainCurrent
-        label={homesListTitle}
+        label={switcherTitle}
         onCheck={() => void bridge.checkDeployments().catch(() => undefined)}
         onOpen={(row) => {
           if (row.current) {
@@ -104,25 +101,25 @@ function PlaceMenuBody({
           }
           run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(row.id) }), onClose);
         }}
-        onRemove={(row) =>
-          run(() => bridge.removeFromAccount({ deploymentId: DeploymentIdSchema.parse(row.id) }))
-        }
         rows={rows}
       />
-      <button
-        className="place-panel__action"
-        onClick={() => {
-          onClose();
-          onAddPlace();
-        }}
-        type="button"
-      >
-        <span aria-hidden className="place-row__check" />
-        <span aria-hidden className="place-row__mark">
-          <Icon name="plus" />
-        </span>
-        <span className="place-row__name">Add a computer or server</span>
-      </button>
+      {/* With an account, Opensteer is opened through it: no door by address or pairing code. */}
+      {snapshot.account.available ? null : (
+        <button
+          className="place-panel__action"
+          onClick={() => {
+            onClose();
+            onAddPlace();
+          }}
+          type="button"
+        >
+          <span aria-hidden className="place-row__check" />
+          <span aria-hidden className="place-row__mark">
+            <Icon name="plus" />
+          </span>
+          <span className="place-row__name">Add a computer</span>
+        </button>
+      )}
       <PlaceSignInCard
         account={snapshot.account}
         onCancel={() => run(() => bridge.cancel())}

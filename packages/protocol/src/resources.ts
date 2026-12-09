@@ -22,6 +22,7 @@ import {
   BrowserProfilesViewSchema,
 } from "./browser.js";
 import { PluginEngineStateViewSchema, type PluginResourceCategory } from "./plugins.js";
+import { DeviceConnectedNoticeSchema, RemovedDeviceSummarySchema } from "./machines.js";
 import { TabBootstrapSchema } from "./tabs.js";
 
 export const pluginCategoryResources = {
@@ -115,7 +116,12 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     ownerProfile: OwnerProfileViewSchema.nullable(),
   }),
   z.object({ kind: z.literal("environment"), environments: PersonalEnvironmentsViewSchema }),
-  z.object({ kind: z.literal("machine"), machines: PersonalMachinesViewSchema }),
+  z.object({
+    kind: z.literal("machine"),
+    machines: PersonalMachinesViewSchema,
+    notices: z.array(DeviceConnectedNoticeSchema).max(100).optional(),
+    removedDevices: z.array(RemovedDeviceSummarySchema).max(400).optional(),
+  }),
   z.object({ kind: z.literal("harness"), harnesses: PersonalHarnessesViewSchema }),
   z.object({
     kind: z.literal("harness-catalog"),

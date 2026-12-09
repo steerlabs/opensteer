@@ -26,7 +26,7 @@ export class DesktopWebLinks {
     if (this.#recent.has(raw)) return true;
     if (this.#pending.length >= 20) {
       this.#notice(
-        "Opensteer is holding 20 web links. Additional links were not opened; please open them again after Personal is ready.",
+        "Opensteer is holding 20 web links. Additional links were not opened; open them again once Opensteer is ready.",
       );
       return true;
     }
@@ -35,9 +35,7 @@ export class DesktopWebLinks {
     this.#timer ??= setTimeout(() => {
       this.#timer = undefined;
       if (this.#pending.length)
-        this.#notice(
-          "Web links are waiting. Open your signed-in Personal deployment to open them in its browser.",
-        );
+        this.#notice("Web links are waiting. Open Opensteer to open them in its browser.");
     }, 15000);
     this.#deliver();
     return true;

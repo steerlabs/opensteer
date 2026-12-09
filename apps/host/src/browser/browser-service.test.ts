@@ -177,7 +177,6 @@ function runnerTarget(options: {
               return socket;
             },
             localProfileStorage: fixtureStorage,
-            main: true,
             ...(options.connectionCommands ? { connectionCommands: true } : {}),
             navigationVersion: options.navigationVersion ?? false,
             navigationAttributionVersion: options.navigationAttributionVersion ?? false,
@@ -5266,9 +5265,9 @@ describe("BrowserService", () => {
             withTimeout(
               attachment.request({ method, parameters: { loginRef: "ref", cardRef: "ref" } }),
               1_000,
-              { timeoutError: () => new Error("Off-main fill was not refused") },
+              { timeoutError: () => new Error("A fill without a vault was not refused") },
             ),
-          ).resolves.toEqual({ status: "unavailable", reason: "main-browser-required" });
+          ).resolves.toEqual({ status: "unavailable", reason: "no-passwords-in-this-browser" });
         }
         attachment.close();
       }
@@ -14005,7 +14004,6 @@ describe("pooled identity open authority precheck and outage refusal words (pool
                 });
                 return socket as unknown as WebSocket;
               },
-              main: true,
               cdpBoundary: true,
               surfaceState: 1,
               sharedControl: true,

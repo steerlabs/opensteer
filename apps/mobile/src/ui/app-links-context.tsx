@@ -1,17 +1,13 @@
 import { createContext, useContext } from "react";
-import type { MobilePairingDeepLink } from "@opensteer/core";
 
 /**
- * The app root's answers to a computer's codes, for a screen that reads one
- * itself. They are the same answers an operating-system link gets, so a
- * scanned code and a tapped link supersede earlier links in the same way.
+ * The app root's answers to an open-computer destination, so every trigger
+ * supersedes earlier links in the same way.
  */
 export interface AppLinks {
   readonly captureNavigationIntent: (externalIntent?: number) => () => boolean;
-  /** Opens a computer from its Connect code, through the Account. */
+  /** Opens a computer through the Account. */
   readonly openComputer: (deploymentId: string) => void;
-  /** Fills in the pairing form for the person to confirm. Never pairs on its own. */
-  readonly offerPairing: (offer: MobilePairingDeepLink) => void;
 }
 
 const AppLinksContext = createContext<AppLinks | null>(null);

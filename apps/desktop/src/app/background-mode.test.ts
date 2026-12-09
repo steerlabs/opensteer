@@ -184,7 +184,7 @@ describe("quit routing through the production app menu", () => {
     expect(declined.confirm).toHaveBeenCalledWith(
       {
         message: "Quit Opensteer?",
-        detail: expect.stringContaining("This Mac is your Home"),
+        detail: expect.stringContaining("This Mac is your main computer"),
       },
       declined.shutdown.signal,
     );
@@ -299,7 +299,7 @@ describe("quit confirmation", () => {
 
   it("adds that this Mac is the Home, and when it cannot tell what is using it", () => {
     expect(quitCompletelyConfirmation({ ...nothing, hostsHome: true, known: false })?.detail).toBe(
-      "Agents can’t use this Mac until you open it again. This Mac is your Home, so your phone and other devices can’t reach it until then either. Opensteer can’t tell right now whether agents are using this Mac.",
+      "Agents can’t use this Mac until you open it again. This Mac is your main computer, so your phone and other devices can’t use Opensteer until then either. Opensteer can’t tell right now whether agents are using this Mac.",
     );
   });
 });

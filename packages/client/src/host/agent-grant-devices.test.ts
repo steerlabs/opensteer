@@ -329,7 +329,6 @@ describe("what a connected agent may use, device first", () => {
       [macId, null, null, null, ["Calendar"]],
       [phoneId, null, null, null, ["Photos"]],
     ]);
-    expect(anyone.chrome).toBeNull();
     expect(anyone.unplaced).toBeNull();
     expect(anyone.accounts?.map(({ label }) => label)).toEqual(["GitHub", "Stripe"]);
     const owner = view({ draft: draft(), chat: chatGrantShape("owner") });

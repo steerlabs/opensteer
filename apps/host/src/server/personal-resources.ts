@@ -208,12 +208,21 @@ export class PersonalResources {
       const kind = input.kind;
       if (kind === "machine") {
         const asOf = new Date();
-        const rows = await readMachineResourceKeys(tx, ownerId, {
-          ...afterId,
-          ...targetId,
-          asOf,
-          limit: maxRows + 1,
-        });
+        const includeFirstPageMeta = !after && !input.id;
+        const [rows, notices, removedDevices] = await Promise.all([
+          readMachineResourceKeys(tx, ownerId, {
+            ...afterId,
+            ...targetId,
+            asOf,
+            limit: maxRows + 1,
+          }),
+          includeFirstPageMeta
+            ? store.listDeviceConnectedNotices(ownerId, asOf)
+            : Promise.resolve(undefined),
+          includeFirstPageMeta
+            ? store.listRemovedDevices({ ownerId, includeDeployment: true })
+            : Promise.resolve(undefined),
+        ]);
         const candidates = rows.slice(0, maxRows);
         const values = await this.#machines(session, {
           tx,
@@ -231,6 +240,26 @@ export class PersonalResources {
             const { pinnedThreads: _placed, ...held } = machine;
             return [held];
           }),
+          ...(notices !== undefined
+            ? {
+                notices: notices.map((notice) => ({
+                  deviceId: notice.deviceId,
+                  name: notice.name,
+                  connectedAt: notice.connectedAt.toISOString(),
+                })),
+              }
+            : {}),
+          ...(removedDevices !== undefined
+            ? {
+                removedDevices: removedDevices.map((device) => ({
+                  id: device.id,
+                  name: device.name,
+                  runnerId: device.runnerId,
+                  environmentIds: [...device.environmentIds],
+                  removedAt: device.removedAt.toISOString(),
+                })),
+              }
+            : {}),
         }));
       }
       if (kind === "tab") {

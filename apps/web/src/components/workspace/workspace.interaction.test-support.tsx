@@ -25,6 +25,9 @@ import { AppShell } from "../app-shell.js";
 import { AutomationDetailPage } from "../automations/automation-detail.js";
 import { AutomationsPage } from "../automations/automations-page.js";
 import { DevicePage } from "../devices/device-page.js";
+import { DevicesListPage } from "../devices/devices-list-page.js";
+import { AccountPage } from "../account/account-page.js";
+import { PageArea } from "../page-area.js";
 import { HomeRoute } from "../home/home-route.js";
 import { SettingsRedirect } from "../settings/settings-redirect.js";
 import { SettingsSectionRoute, SettingsShell } from "../settings/settings-shell.js";
@@ -208,8 +211,13 @@ async function mount(
                 <Route path="automations/:triggerId" element={<AutomationDetailPage />} />
                 <Route
                   path="computers/*"
-                  element={<SettingsRedirect from="/computers" to="/settings/devices" />}
+                  element={<SettingsRedirect from="/computers" to="/devices" />}
                 />
+                <Route element={<PageArea />}>
+                  <Route path="devices" element={<DevicesListPage />} />
+                  <Route path="devices/:deviceId" element={<DevicePage />} />
+                  <Route path="account" element={<AccountPage />} />
+                </Route>
                 <Route path="settings" element={<SettingsShell />}>
                   <Route
                     index
@@ -227,8 +235,10 @@ async function mount(
                     element={<SettingsSectionRoute section="external-agents" />}
                   />
                   <Route path="plugins/*" element={<SettingsSectionRoute section="plugins" />} />
-                  <Route path="devices" element={<SettingsSectionRoute section="devices" />} />
-                  <Route path="devices/:deviceId" element={<DevicePage />} />
+                  <Route
+                    path="devices/*"
+                    element={<SettingsRedirect from="/settings/devices" to="/devices" />}
+                  />
                 </Route>
               </Route>
             </Routes>

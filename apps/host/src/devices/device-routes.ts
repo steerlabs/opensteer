@@ -15,6 +15,7 @@ import {
   type HostApiHandlers,
   type HostApiServerContext,
 } from "@opensteer/protocol";
+import { presenceFor, type PresenceCheck, type PresenceWidensCheck } from "../commands/presence.js";
 import type { HostAuthenticator } from "../identity/auth.js";
 import { requirePersonalSession, requireSurface } from "../server/rpc-context.js";
 import {
@@ -34,6 +35,8 @@ export interface DeviceRpcOptions {
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
   readonly pluginsChanged?: (viewers: readonly UserId[]) => void;
+  /** The one presence check, asked when a change lets agents do more on a device. */
+  readonly presence?: PresenceCheck;
 }
 
 /** The device and local-server reads every client shows: connections, catalog, approvals, secrets. */
@@ -178,6 +181,9 @@ export async function handleDeviceCommand(
     userId: session.user.id,
     sessionId: session.id,
     requestId: context.requestId,
+    // Letting agents do more on a device needs the person present for exactly this command; the
+    // store calls it under the approval's row lock, only when the change widens.
+    widens: presenceFor(options.presence, session, command, context),
     // An allowed setup may carry secrets: the person's session must still be this one.
     reauthorize: async () => {
       const current = await options.authenticator.authenticateSession(context.headers, {
@@ -200,6 +206,7 @@ export interface DeviceCommandOwner {
   readonly sessionId: string | null;
   readonly requestId: string;
   readonly reauthorize?: () => Promise<void>;
+  readonly widens?: PresenceWidensCheck;
 }
 
 export async function deviceCommand(
@@ -221,6 +228,7 @@ async function executeDeviceCommand(
   const approvals = options.devices.computerAppApprovals;
   const session = { id: owner.sessionId ?? undefined, user: { id: owner.userId } };
   const context = { requestId: owner.requestId };
+  const widens = owner.widens;
   if (isDeviceAdministrationCommand(command))
     return executeDeviceAdministration(
       { devices: options.devices },
@@ -281,6 +289,7 @@ async function executeDeviceCommand(
         secrets: command.secrets,
         actorUserId: session.user.id,
         requestId: context.requestId,
+        ...(widens ? { widens } : {}),
         authorize: async () => {
           if (!owner.reauthorize)
             throw new OpensteerError({
@@ -292,12 +301,15 @@ async function executeDeviceCommand(
       });
       return { type: command.type };
     case "integration.computer.setup.set": {
-      const connection = await approvals.setComputerConnection({
-        ...command.input,
-        settlementSessionId: session.id,
-        actorUserId: session.user.id,
-        requestId: context.requestId,
-      });
+      const connection = await approvals.setComputerConnection(
+        {
+          ...command.input,
+          settlementSessionId: session.id,
+          actorUserId: session.user.id,
+          requestId: context.requestId,
+        },
+        ...(widens ? [{ widens }] : []),
+      );
       const self = connection?.computer
         ? await store.getDeviceSelfRunnerId(connection.computer.deviceId)
         : null;
@@ -318,6 +330,7 @@ async function executeDeviceCommand(
         installationId: input.installationId,
         isDefault: input.isDefault,
         ownerUserId: session.user.id,
+        ...(widens ? { widens } : {}),
       });
       return { grant, type: command.type };
     }

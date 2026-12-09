@@ -24,6 +24,11 @@ export const passwordsAppName = "Opensteer Passwords";
  * ------------------------------------------------------------------------- */
 
 /** The promise every sign-in card makes, word for word the same everywhere. */
+/** Which Mac's saved password or card a sign-in uses, for anyone not holding that Mac. */
+export function passwordsSavedOn(computerName: string): string {
+  return `Saved on ${computerName}`;
+}
+
 export function passwordSignInPrivacy(site: string): string {
   return `Opensteer fills your saved login on ${browserSiteLabel(site)}, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.`;
 }
@@ -31,8 +36,15 @@ export function passwordSignInConsent(site: string, account: string): string {
   return `Let your agents sign in to ${browserSiteLabel(site)} as ${account}. ${passwordSignInPrivacy(site)}`;
 }
 
-export function passwordSignInNoAccount(site: string): string {
-  return `No saved password for ${browserSiteLabel(site)}.`;
+/**
+ * A connected agent's sign-in asks the person even when the Mac has nothing saved for the site,
+ * so the agent cannot tell which: the card says so, and offers only Not now.
+ */
+export function passwordSignInNoAccount(site: string, mac: string): string {
+  return `Nothing saved for ${browserSiteLabel(site)} on ${mac}.`;
+}
+export function passwordSignInAddLogin(site: string, mac: string): string {
+  return `Add a login for ${browserSiteLabel(site)} in Passwords on ${mac}, then ask the agent again.`;
 }
 
 /** A saved login the card offers for a site, as the broker sends it: never its password. */
@@ -374,8 +386,8 @@ function savedLoginUnavailableMessage(
       return wordsOnly(passwordSignInResponseMessage({ outcome: "interrupted" }, { site }));
     case "busy":
       return sentence`Another agent is waiting for you to allow this site. Try again later`;
-    case "main-browser-required":
-      return sentence`Saved logins fill only in the browser on the computer that runs Opensteer`;
+    case "no-passwords-in-this-browser":
+      return sentence`Saved passwords and cards belong to each Mac, and this browser isn’t on a Mac that has them`;
     case "unsupported":
     case "session-closed":
     case "runtime-outdated":
@@ -572,31 +584,12 @@ export function passwordsSettingsState(status: DesktopPasswordsStatus): Password
  * phone, or the desktop app on another computer. Only a Personal Opensteer has
  * a Mac to keep them on.
  */
-export function passwordsElsewhere(input: {
-  readonly homeName: string;
-  readonly personal: boolean;
-  /**
-   * The Home is on the person's Mac. False for a Cloud Computer or a server:
-   * there is no Passwords there, and a site is signed in to in that Home's own browser.
-   */
-  readonly onMac?: boolean;
-}): string {
-  if (input.personal && input.onMac === false) return passwordsNotOnMac;
-  return input.personal
-    ? `Passwords are kept in the Opensteer app on ${input.homeName}. Set them up and manage them there.`
-    : "Saved-password sign-ins are available on a Personal Opensteer for now.";
-}
-
-/** What Passwords says on a Home that isn't on the person's Mac. */
-export const passwordsNotOnMac =
-  "Saved logins and cards work only when your Home is on your Mac. On this Home, sign in to a site in its own browser.";
+/**
+ * What Passwords says away from a Mac's own Opensteer app: each Mac keeps its own saved
+ * logins and cards, filled only in that Mac's browser.
+ */
+export const passwordsElsewhere =
+  "Each Mac keeps its own saved logins and cards in its Opensteer app, and fills them only in its own browser. Open Opensteer on a Mac to set up and manage that Mac’s passwords. A Cloud Computer has none: sign in to a site in its own browser.";
 
 /** The line under Passwords in a list of settings. */
-export function passwordsSettingsSubtitle(input: {
-  readonly homeName: string;
-  readonly personal: boolean;
-  readonly onMac?: boolean;
-}): string {
-  if (input.personal && input.onMac === false) return "Only on a Home on your Mac";
-  return input.personal ? `Kept on ${input.homeName}` : "Not available on this Opensteer";
-}
+export const passwordsSettingsSubtitle = "Kept on each Mac";

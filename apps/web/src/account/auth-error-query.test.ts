@@ -65,14 +65,14 @@ describe("authorizationErrorScreen", () => {
     expect(authorizationErrorScreen({ error: "another_account", description: null })).toEqual({
       action: "sign-in-as-owner",
       message: "Sign in with the Opensteer account that owns it.",
-      title: "This Home belongs to another Opensteer account",
+      title: "This Opensteer belongs to a different account",
     });
   });
 
   it("keeps every other failure on the general sentence and its Continue", () => {
     expect(authorizationErrorScreen({ error: "access_denied", description: null })).toEqual({
       action: "continue",
-      message: "This deployment turned down the authorization request.",
+      message: "Opensteer didn’t accept this sign-in. Start signing in again.",
       title: "Sign-in couldn’t be completed",
     });
     expect(

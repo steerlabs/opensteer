@@ -24,7 +24,7 @@ struct MacVideoRate: Equatable {
   static let maxBitrate = 20_000_000
   static let legacyBitrate = 2_500_000
   static let ceilingBitsPerPixel = 0.15
-  /// The Host's `macLegibleLongSide` shrinks the picture to keep this at the slowest cadence.
+  /// The Host's `legibleLongSide` shrinks display pictures to keep this at the slowest cadence.
   static let cadenceBitsPerPixel = 0.05
   static let cadences = [60, 30, 20, 15, 10]
 
@@ -69,47 +69,80 @@ struct MacVideoRate: Equatable {
 }
 
 /// This Mac's estimate of its own link to the Host. Loopback never queues; an
-/// enrolled Mac reaching a remote Host over a slow uplink does. Only delay beyond
-/// the path's own round trip is queueing, so a distant but fast Host keeps its
-/// budget: a quarter less on queueing, a tenth more after sustained healthy
-/// flow, and no estimate once back at the ceiling.
+/// enrolled Mac reaching a remote Host over a slow uplink does. Only sustained
+/// delay beyond the path's own round trip is queueing, so a distant fast Host
+/// or a single late ACK burst keeps its budget: a quarter less on confirmed
+/// queueing, a quarter more every two seconds of clear flow, and no estimate
+/// once back at the ceiling.
 struct MacVideoUplink: Equatable {
+  struct QueueObservation: Equatable {
+    let observedAt: TimeInterval
+    let since: TimeInterval
+  }
+
   static let queueing: TimeInterval = 0.25
+  static let clearThreshold: TimeInterval = 0.04
   static let reduceInterval: TimeInterval = 1
-  static let recoverAfter: TimeInterval = 8
+  static let recoverAfter: TimeInterval = 2
   static let baselineWindow: TimeInterval = 10
 
   private(set) var estimate: Int?
   private var reducedAt = -TimeInterval.infinity
   private var healthySince: TimeInterval?
+  private var queue: QueueObservation?
   /// Recent acknowledgement delays; their least is the path's round trip.
   private var delays: [(at: TimeInterval, delay: TimeInterval)] = []
 
   static func == (a: Self, b: Self) -> Bool {
-    a.estimate == b.estimate && a.reducedAt == b.reducedAt && a.healthySince == b.healthySince
+    a.estimate == b.estimate &&
+      a.reducedAt == b.reducedAt &&
+      a.healthySince == b.healthySince &&
+      a.queue == b.queue
   }
 
   /// Returns whether the estimate changed.
   mutating func acknowledged(delay: TimeInterval, now: TimeInterval, ceiling: Int) -> Bool {
     delays.removeAll { now - $0.at > Self.baselineWindow }
+    let previous = delays.last
     delays.append((now, delay))
     let baseline = delays.map(\.delay).min() ?? delay
-    if delay - baseline >= Self.queueing {
+    let excess = delay - baseline
+    if excess >= Self.queueing {
       healthySince = nil
-      guard now - reducedAt >= Self.reduceInterval else { return false }
+      let confirmWindow = max(0.4, 2 * baseline)
+      if previous == nil || (now - delay - previous!.at) > confirmWindow {
+        queue = nil
+      }
+      queue = QueueObservation(
+        observedAt: queue?.observedAt ?? now,
+        since: min(queue?.since ?? now, now - excess)
+      )
+      guard
+        let currentQueue = queue,
+        now - delay > currentQueue.observedAt,
+        now - currentQueue.since >= confirmWindow,
+        now - reducedAt >= Self.reduceInterval
+      else {
+        return false
+      }
       reducedAt = now
       let next = max(MacVideoRate.minBitrate, Int(Double(min(ceiling, estimate ?? .max)) * 0.75))
       defer { estimate = next }
       return next != estimate
     }
+    queue = nil
     guard let value = estimate else { return false }
+    if excess >= Self.clearThreshold {
+      healthySince = nil
+      return false
+    }
     guard let since = healthySince else {
       healthySince = now
       return false
     }
     guard now - since >= Self.recoverAfter else { return false }
     healthySince = now
-    let next = Int(Double(value) * 1.1)
+    let next = Int(Double(value) * 1.25)
     estimate = next >= ceiling ? nil : next
     return true
   }

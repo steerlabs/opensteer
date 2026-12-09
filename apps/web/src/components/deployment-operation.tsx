@@ -128,7 +128,7 @@ export function DeploymentOperationBanner({
             onClick={() => act("repair", () => bridge.linkPersonal())}
             type="button"
           >
-            {pending === "repair" ? "Repairing…" : "Repair account link"}
+            {pending === "repair" ? "Repairing…" : "Repair sign-in"}
           </button>
         ) : null}
         {presentation.canCancel ? (

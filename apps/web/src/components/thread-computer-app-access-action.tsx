@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import { requestSettlementLabel } from "@opensteer/client/host";
 import { ActionNote } from "./action-rows.js";
 import { useComputerAppApproval } from "./computer-apps/computer-app-approval.js";
@@ -113,7 +113,7 @@ export function ThreadComputerAppAccessAction({
             onClick={() => void allow()}
             type="button"
           >
-            {busy === "allow" ? "Allowing…" : "Allow"}
+            {busy === "allow" ? agentAskAnswers.allowing : agentAskAnswers.allow}
           </button>
         }
         <button
@@ -122,7 +122,7 @@ export function ThreadComputerAppAccessAction({
           onClick={() => void decline()}
           type="button"
         >
-          {busy === "decline" ? "Declining…" : "Decline"}
+          {busy === "decline" ? "Declining…" : agentAskAnswers.notNow}
         </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}

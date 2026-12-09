@@ -1,6 +1,19 @@
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
+import {
+  applyDeviceUseSwitch,
+  deviceUseSwitchMigrationName,
+} from "./device-use-switch-migration.js";
 import { DEVICE_DRIVERS_SQL, deviceDriversMigrationName } from "./device-model-migration.js";
 export { deviceDriversMigrationName } from "./device-model-migration.js";
+import {
+  applyRemoveChromeTabs,
+  removeChromeTabsMigrationName,
+} from "./remove-chrome-tabs-migration.js";
+import {
+  applyRemovePersonalPairingCodes,
+  removePersonalPairingCodesMigrationName,
+} from "./remove-personal-pairing-codes-migration.js";
+export { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import {
   APP_HOSTED_DEPLOYMENTS_SQL,
   appHostedDeploymentsMigrationName,
@@ -112,10 +125,69 @@ import {
 } from "./agent-home-instructions-migration.js";
 import { TASK_WORK_SQL, taskWorkMigrationName } from "./task-work-migration.js";
 export const assignmentCancellationMigrationName = "0152_assignment_cancellation_scope";
+import {
+  applyDropAccountDirectory,
+  dropAccountDirectoryMigrationName,
+} from "./drop-account-directory-migration.js";
+export { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
+import { applyMainComputer, mainComputerMigrationName } from "./main-computer-migration.js";
+export { mainComputerMigrationName } from "./main-computer-migration.js";
+import {
+  applySessionSignedInAt,
+  sessionSignedInAtMigrationName,
+} from "./session-signed-in-at-migration.js";
+export { sessionSignedInAtMigrationName } from "./session-signed-in-at-migration.js";
+import {
+  applyDeviceConnectedNotices,
+  deviceConnectedNoticesMigrationName,
+} from "./device-connected-notices-migration.js";
+export { deviceConnectedNoticesMigrationName } from "./device-connected-notices-migration.js";
+import {
+  applyIphoneDeviceKind,
+  iphoneDeviceKindMigrationName,
+} from "./iphone-device-kind-migration.js";
+export { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
+import { applyRestoreSignIn, restoreSignInMigrationName } from "./restore-sign-in-migration.js";
+export { restoreSignInMigrationName } from "./restore-sign-in-migration.js";
+import {
+  applyMainComputerAutoMove,
+  mainComputerAutoMoveMigrationName,
+} from "./main-computer-auto-move-migration.js";
+export { mainComputerAutoMoveMigrationName } from "./main-computer-auto-move-migration.js";
+import {
+  applyPredecessorPublicOrigin,
+  predecessorPublicOriginMigrationName,
+} from "./predecessor-public-origin-migration.js";
+export { predecessorPublicOriginMigrationName } from "./predecessor-public-origin-migration.js";
+import {
+  applyMainComputerLeaseFence,
+  mainComputerLeaseFenceMigrationName,
+} from "./main-computer-lease-fence-migration.js";
+export { mainComputerLeaseFenceMigrationName } from "./main-computer-lease-fence-migration.js";
+import {
+  applyMainComputerPendingBackups,
+  mainComputerPendingBackupsMigrationName,
+} from "./main-computer-pending-backups-migration.js";
+export { mainComputerPendingBackupsMigrationName } from "./main-computer-pending-backups-migration.js";
+import {
+  applyDeploymentTokenDerivationSalt,
+  deploymentTokenDerivationSaltMigrationName,
+} from "./deployment-token-derivation-salt-migration.js";
+export { deploymentTokenDerivationSaltMigrationName } from "./deployment-token-derivation-salt-migration.js";
+import {
+  applyMainComputerLeaseTaken,
+  mainComputerLeaseTakenMigrationName,
+} from "./main-computer-lease-taken-migration.js";
+export { mainComputerLeaseTakenMigrationName } from "./main-computer-lease-taken-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 export { pluginServerAdmissionMigrationName } from "./plugin-server-admission-migration.js";
 export { defaultPluginsMigrationName } from "./default-plugins-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
+import {
+  DEPLOYMENT_TRANSFER_SQL,
+  deploymentTransferMigrationName,
+} from "./deployment-transfer-migration.js";
+export { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -1398,20 +1470,12 @@ export function migrationProvider(options?: {
                   await sql.raw(TAB_PREVIEWS_SQL).execute(database);
                 },
               },
-              [uiBuildsMigrationName]: {
-                async up(database) {
-                  await sql.raw(UI_BUILDS_SQL).execute(database);
-                },
-              },
-              [pluginRegistryMigrationName]: { up: applyPluginRegistry },
               [retiredHarnessConfigMigrationName]: {
                 async up(database) {
                   await sql.raw(RETIRED_HARNESS_CONFIG_SQL).execute(database);
                 },
               },
               [agentHomeInstructionsMigrationName]: { up: applyAgentHomeInstructions },
-              [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
-              [pluginConnectionsMigrationName]: { up: applyPluginConnections },
               [taskWorkMigrationName]: {
                 async up(database) {
                   await sql.raw(TASK_WORK_SQL).execute(database);
@@ -1442,6 +1506,36 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [removeChromeTabsMigrationName]: { up: applyRemoveChromeTabs },
+              [deploymentTransferMigrationName]: {
+                async up(database) {
+                  await sql.raw(DEPLOYMENT_TRANSFER_SQL).execute(database);
+                },
+              },
+              [deviceUseSwitchMigrationName]: { up: applyDeviceUseSwitch },
+              [removePersonalPairingCodesMigrationName]: { up: applyRemovePersonalPairingCodes },
+              [dropAccountDirectoryMigrationName]: { up: applyDropAccountDirectory },
+              [mainComputerMigrationName]: { up: applyMainComputer },
+              [sessionSignedInAtMigrationName]: { up: applySessionSignedInAt },
+              [deviceConnectedNoticesMigrationName]: { up: applyDeviceConnectedNotices },
+              [iphoneDeviceKindMigrationName]: { up: applyIphoneDeviceKind },
+              [restoreSignInMigrationName]: { up: applyRestoreSignIn },
+              [mainComputerAutoMoveMigrationName]: { up: applyMainComputerAutoMove },
+              [predecessorPublicOriginMigrationName]: { up: applyPredecessorPublicOrigin },
+              [mainComputerLeaseFenceMigrationName]: { up: applyMainComputerLeaseFence },
+              [mainComputerPendingBackupsMigrationName]: { up: applyMainComputerPendingBackups },
+              [deploymentTokenDerivationSaltMigrationName]: {
+                up: applyDeploymentTokenDerivationSalt,
+              },
+              [mainComputerLeaseTakenMigrationName]: { up: applyMainComputerLeaseTaken },
+              [uiBuildsMigrationName]: {
+                async up(database) {
+                  await sql.raw(UI_BUILDS_SQL).execute(database);
+                },
+              },
+              [pluginRegistryMigrationName]: { up: applyPluginRegistry },
+              [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
+              [pluginConnectionsMigrationName]: { up: applyPluginConnections },
               [pluginHostedVersionsMigrationName]: { up: applyPluginHostedVersions },
               [pluginFinalCutoverMigrationName]: { up: applyPluginFinalCutover },
               [pluginAccessOffOrAllMigrationName]: { up: applyPluginAccessOffOrAll },
@@ -1450,7 +1544,7 @@ export function migrationProvider(options?: {
               [uiBuildConnectionsMigrationName]: { up: applyUiBuildConnections },
               [pluginServerAdmissionMigrationName]: { up: applyPluginServerAdmission },
               [defaultPluginsMigrationName]: { up: applyDefaultPlugins },
-              // Until the first release a migration may still change in place, as 0160 has; from
+              // Until the first release a migration may still change in place, as 0196 has; from
               // the first release on they are expand-only: a released one never changes, and a
               // new one adds tables and columns without altering or dropping any.
               [uiUpdatesMigrationName]: { up: applyUiUpdates },

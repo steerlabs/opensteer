@@ -32,6 +32,7 @@ import type {
   TelemetryReleaseChannel,
 } from "@opensteer/control-plane-protocol/telemetry";
 import type {
+  AccountSignInProvider,
   DeploymentId,
   HostInstanceId,
   HostKeyFingerprint,
@@ -95,6 +96,8 @@ export interface AuthSessionTable {
   expiresAt: Timestamp;
   ipAddress: string | null;
   userAgent: string | null;
+  /** Provider this session signed in with (`apple` or `google`), when known. */
+  signInProvider: Generated<AccountSignInProvider | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -283,6 +286,76 @@ export interface DeploymentTable {
   accountLink: JsonValue | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+  /** Rises by one each time the Account moves this Deployment to another computer. */
+  epoch: Generated<number>;
+  /** When the main computer's lease runs out, the Account's clock margin included. */
+  leaseExpiresAt: ColumnType<Date, Date | string | undefined, Date | string>;
+  mainComputerSeenAt: Generated<Date | null>;
+  mainComputerName: Generated<string | null>;
+  mainComputerKind: Generated<"mac" | "cloud-computer" | null>;
+  /** Set when the main computer deliberately released its lease at Sign out; cleared on next lease. */
+  mainComputerSignedOutAt: Generated<Date | null>;
+  /** The newest lease generation its Host renewed or released with; null after an epoch flip. */
+  mainComputerLeaseGeneration: Generated<number | null>;
+  /** The Host start that took that generation, so the same start asking twice is given it once. */
+  mainComputerLeaseStart: Generated<string | null>;
+  /** Earlier starts the current one replaced, oldest first; none of them takes a lease again. */
+  mainComputerLeaseStartsEnded: Generated<string[]>;
+}
+
+/** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */
+export interface DeploymentBackupTable {
+  id: string;
+  deploymentId: DeploymentId;
+  accountId: ControlPlaneAccountId;
+  epoch: number;
+  archiveId: string;
+  quiesced: boolean;
+  state: "uploading" | "completed";
+  objectKey: string;
+  uploadId: string | null;
+  wrappedKey: string;
+  manifest: JsonValue | null;
+  sizeBytes: ColumnType<string | null, number | null, number | null>;
+  createdAt: ColumnType<Date, Date | string, Date | string>;
+  completedAt: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+export interface DeploymentTransferTable {
+  id: string;
+  deploymentId: DeploymentId;
+  kind: "change" | "restore";
+  fromEpoch: number;
+  state: "preparing" | "ready" | "completed" | "cancelled";
+  target: JsonValue | null;
+  backupId: string | null;
+  claimantHash: string | null;
+  claimerKind: "mac" | "cloud-computer" | null;
+  claimerComputerId: string | null;
+  claimExpiresAt: NullableTimestamp;
+  completionTokenHash: string | null;
+  replacedCompletionTokenHashes: Generated<readonly string[]>;
+  completedHostInstanceId: string | null;
+  sealedResult: string | null;
+  createdAt: ColumnType<Date, Date | string, Date | string>;
+  readyAt: NullableTimestamp;
+  completedAt: NullableTimestamp;
+  cancelledAt: NullableTimestamp;
+}
+
+export interface DeploymentBackupPurgeTable {
+  objectKey: string;
+  uploadId: string | null;
+  queuedAt: ColumnType<Date, Date | string, Date | string>;
+  attemptedAt: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+export interface DeploymentFormerInstanceTable {
+  deploymentId: DeploymentId;
+  epoch: number;
+  hostInstanceId: HostInstanceId;
+  credentialHash: string;
+  supersededAt: Timestamp;
 }
 
 interface DeploymentCredentialTable {
@@ -341,21 +414,6 @@ interface HostedOAuthBrokerRefreshTable {
   updatedAt: Timestamp;
 }
 
-export interface DeploymentDirectoryEntryTable {
-  deploymentId: DeploymentId;
-  accountId: ControlPlaneAccountId;
-  generation: BigInteger<ProjectionGeneration>;
-  present: boolean;
-  observedAt: Timestamp;
-  updatedAt: Timestamp;
-}
-
-export interface DeploymentDirectoryVisibilityTable {
-  deploymentId: DeploymentId;
-  accountId: ControlPlaneAccountId;
-  hiddenAt: Timestamp;
-}
-
 export interface DeploymentConnectTable {
   deploymentId: DeploymentId;
   state: ConnectState;
@@ -410,8 +468,24 @@ export interface DeploymentConnectResourceTable {
   operationExpiresAt: NullableTimestamp;
   lastCompletedOperationId: ConnectOperationId | null;
   lastCompletedOperationKind: ConnectResourceOperationKind | null;
+  /** A revoke the Account owes after the Deployment moved to another computer. */
+  handoffOperationId: Generated<ConnectOperationId | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+/**
+ * Connect resources at the provider whose Deployment is gone (the one-Opensteer
+ * migration unlinked it). The Connect sweep removes them there, then the row.
+ */
+export interface DeploymentConnectOrphanTable {
+  deploymentId: DeploymentId;
+  hostname: string;
+  legacyHostname: string | null;
+  tunnelName: string;
+  tunnelId: string | null;
+  dnsRecordId: string | null;
+  createdAt: Generated<Date>;
 }
 
 export interface DeploymentConnectOperationTable {
@@ -573,13 +647,16 @@ export interface ControlPlaneDatabaseSchema {
   portalSessions: PortalSessionTable;
   deployments: DeploymentTable;
   deploymentCredentials: DeploymentCredentialTable;
+  deploymentFormerInstances: DeploymentFormerInstanceTable;
+  deploymentBackups: DeploymentBackupTable;
+  deploymentBackupPurges: DeploymentBackupPurgeTable;
+  deploymentTransfers: DeploymentTransferTable;
   hostedOAuthBrokerAttempts: HostedOAuthBrokerAttemptTable;
   hostedOAuthBrokerRefreshes: HostedOAuthBrokerRefreshTable;
-  deploymentDirectoryEntries: DeploymentDirectoryEntryTable;
-  deploymentDirectoryVisibility: DeploymentDirectoryVisibilityTable;
   deploymentConnect: DeploymentConnectTable;
   personalHostAccountLinkChallenges: PersonalHostAccountLinkChallengeTable;
   deploymentConnectResources: DeploymentConnectResourceTable;
+  deploymentConnectOrphans: DeploymentConnectOrphanTable;
   deploymentConnectOperations: DeploymentConnectOperationTable;
   deploymentAdoptionOperations: DeploymentAdoptionOperationTable;
   notificationDevices: NotificationDeviceTable;

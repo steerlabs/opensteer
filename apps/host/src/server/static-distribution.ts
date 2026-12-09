@@ -11,10 +11,7 @@ import {
   type UiBuildFile,
 } from "@opensteer/protocol";
 import type { UiBuildService } from "../ui/ui-build-service.js";
-import {
-  opensteerChromeExtensionId,
-  opensteerChromeLiveTabsExtensionId,
-} from "@opensteer/protocol/browser-sources";
+import { opensteerChromeExtensionId } from "@opensteer/protocol/browser-sources";
 
 const maximumStaticFileBytes = 64 * 1_024 * 1_024;
 
@@ -414,7 +411,7 @@ async function sendStaticFile(
  * runs in a blob worker, so `'self'` and `blob:` workers are allowed; neither
  * needs eval nor WebAssembly.
  */
-const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: chrome-extension://${opensteerChromeExtensionId} chrome-extension://${opensteerChromeLiveTabsExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
+const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: chrome-extension://${opensteerChromeExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
 
 export function applyStaticSecurityHeaders(reply: FastifyReply): void {
   void reply

@@ -395,7 +395,7 @@ describe("Slack on bridges, end to end", () => {
     for (const target of [
       { kind: "plugin", target: { kind: "installed", pluginId: "plugin_other" } },
       { kind: "browser-profile", profileId: createId("browserProfile") },
-      { kind: "chrome-tabs", sourceId: createId("browserSource") },
+      { kind: "browser-profile", profileId: createId("browserProfile") },
     ] as const)
       expect(authorizeTarget(admitted, target as never)).toBeNull();
     // A task made under it is in its lineage, and so has no personal context either.

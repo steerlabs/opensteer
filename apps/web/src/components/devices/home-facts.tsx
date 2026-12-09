@@ -28,6 +28,17 @@ export function useHomeKind(): HomeKindFact {
   });
 }
 
+/** The main computer's last backup time, when the client already holds one. */
+export function useMainComputerBackupAt(): string | null {
+  const { snapshot } = useShell();
+  const cloud = useCloudComputer(useCloudComputerAccount());
+  const deploymentId = snapshot.deploymentId;
+  if (!deploymentId || !cloud.views) return null;
+  return (
+    cloud.views.computers.find((view) => view.deploymentId === deploymentId)?.lastBackupAt ?? null
+  );
+}
+
 /** The Home page's own facts: running on this Mac, or a server's address, version and owner. */
 export function HomeFacts({ machine }: { readonly machine: MachineSummary }) {
   const { snapshot } = useShell();

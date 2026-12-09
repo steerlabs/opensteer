@@ -238,7 +238,7 @@ describe("desktop configuration", () => {
     expect(relative.ignored).toEqual([
       {
         name: "NODE_EXTRA_CA_CERTS",
-        reason: "not an absolute path, so not passed to this Mac's Home",
+        reason: "not an absolute path, so not passed to Opensteer on this Mac",
       },
     ]);
     expect(read({}).ignored).toEqual([]);

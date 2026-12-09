@@ -99,7 +99,7 @@ const runReal = (argv = args) => {
 const write = (file, bytes, mode) => {fs.mkdirSync(path.dirname(file), {recursive:true}); fs.writeFileSync(file, bytes, {mode});};
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const runtime = (directory) => {
-  const entrypoints = Object.fromEntries(['browserHarness','channelRuntime','host','initdb','nativeFsHelper','node','pgIsReady','postgres','runner'].map(name => [name,'bin/'+name]));
+  const entrypoints = Object.fromEntries(['browserHarness','channelRuntime','host','initdb','nativeFsHelper','node','pgDump','pgIsReady','pgRestore','postgres','psql','runner'].map(name => [name,'bin/'+name]));
   const harnessEntries = ${JSON.stringify(harnessCatalog.filter(shipsHarnessRuntimeBytes).map((entry) => ({ kind: entry.kind, path: entry.runtime.path, mode: entry.runtime.shape === "script" ? "code" : "executable" })))};
   const harnesses = Object.fromEntries(harnessEntries.map(entry => [entry.kind,entry.path]));
   const files = [];
@@ -111,7 +111,7 @@ const runtime = (directory) => {
   for (const [relative,bytes] of [['agent-skills/plugin.json','{}'],['agent-skills/skills/fixture/SKILL.md','# Fixture'],['web/index.html','<title>Fixture</title>'],['web/opensteer-web.json','{}']]) {
     write(path.join(directory,relative),bytes); files.push({path:relative,mode:'data',sha256:hash(bytes)});
   }
-  const manifest = JSON.stringify({schemaVersion:7,architecture:'arm64',operatingSystem:'darwin',entrypoints,harnesses,files,hostVersion:'1.2.3',runnerVersion:'1.2.3',postgresMajor:17,postgresVersion:'17.4.0',assets:{agentSkills:'agent-skills',webDistribution:{directory:'web',hostVersion:'1.2.3',manifest:'web/opensteer-web.json'}}});
+  const manifest = JSON.stringify({schemaVersion:8,architecture:'arm64',operatingSystem:'darwin',entrypoints,harnesses,files,hostVersion:'1.2.3',runnerVersion:'1.2.3',postgresMajor:18,postgresVersion:'18.7.0',assets:{agentSkills:'agent-skills',webDistribution:{directory:'web',hostVersion:'1.2.3',manifest:'web/opensteer-web.json'}}});
   write(path.join(directory,'release.json'),manifest);
   write(directory+'.provenance.json',JSON.stringify({schemaVersion:1,sourceRevision:state.revision,version:'1.2.3',runnerSourceRevision:env.OPENSTEER_RUNNER_SOURCE_REVISION ?? state.revision,releaseManifestSha256:hash(manifest)}));
 };
@@ -656,15 +656,15 @@ if (mode === "phase" && directory) {
   if (mode && !["install-only", "verify-only", "local-cli-only", "cleanup-only"].includes(mode))
     throw new Error("Expected no arguments, install-only or verify-only");
   const postgresScenarios = [
-    { name: "without-pg-config", output: "postgres (PostgreSQL) 17.11", version: "17.11.0" },
-    { name: "three-components", output: "postgres (PostgreSQL) 17.11.2", version: "17.11.2" },
+    { name: "without-pg-config", output: "postgres (PostgreSQL) 18.7", version: "18.7.0" },
+    { name: "three-components", output: "postgres (PostgreSQL) 18.7.2", version: "18.7.2" },
     { name: "missing", output: undefined },
-    { name: "exits", output: "postgres (PostgreSQL) 17.11", exitCode: 23 },
+    { name: "exits", output: "postgres (PostgreSQL) 18.7", exitCode: 23 },
     { name: "empty", output: "" },
-    { name: "unparseable", output: "PostgreSQL 17.11" },
-    { name: "prerelease", output: "postgres (PostgreSQL) 18beta1" },
-    { name: "extra-components", output: "postgres (PostgreSQL) 17.11.0.1" },
-    { name: "trailing-text", output: "postgres (PostgreSQL) 17.11 unexpected" },
+    { name: "unparseable", output: "PostgreSQL 18.7" },
+    { name: "prerelease", output: "postgres (PostgreSQL) 19beta1" },
+    { name: "extra-components", output: "postgres (PostgreSQL) 18.7.0.1" },
+    { name: "trailing-text", output: "postgres (PostgreSQL) 18.7 unexpected" },
   ];
   for (const scenario of ["local-cli-only", "cleanup-only"].includes(mode ?? "")
     ? []
@@ -1070,7 +1070,7 @@ process.exit(${scenario.exitCode ?? 0});
     if (scenario !== "local-cli-postgres-missing")
       await writeFile(
         path.join(inputs, "postgres/bin/postgres"),
-        `#!${process.execPath}\nconsole.log(${JSON.stringify(scenario === "local-cli-postgres-unparseable" ? "invalid version" : "postgres (PostgreSQL) 17.11")});\n`,
+        `#!${process.execPath}\nconsole.log(${JSON.stringify(scenario === "local-cli-postgres-unparseable" ? "invalid version" : "postgres (PostgreSQL) 18.7")});\n`,
         { mode: 0o755 },
       );
     const sdk = path.join(inputs, "android");

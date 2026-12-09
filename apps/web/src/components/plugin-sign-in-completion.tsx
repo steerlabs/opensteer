@@ -85,7 +85,7 @@ export function PluginSignInCompletion({
   if (state.kind === "checking") {
     return (
       <OnboardingCard
-        description="Checking the authorization result with this Opensteer deployment."
+        description="Checking the result with Opensteer."
         eyebrow="Authorization"
         title="Finishing authorization…"
         titleId="integration-authorization-heading"
@@ -108,7 +108,7 @@ export function PluginSignInCompletion({
   if (state.kind === "completed") {
     return (
       <OnboardingCard
-        description="The account is linked. Return to your original Opensteer tab."
+        description="The account is connected. Return to your original Opensteer tab."
         eyebrow="Authorization"
         footnote="You can close this tab."
         title="Account authorization complete"

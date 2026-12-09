@@ -1,4 +1,4 @@
-import { remoteAccessDisconnectWarning, unwrapRpcResult } from "@opensteer/client/host";
+import { mutationIdempotencyKey, unwrapRpcResult, type HostSnapshot } from "@opensteer/client/host";
 import { useClientRead, usePersonalRemoteAccess, useRemoteAccess } from "@opensteer/client/react";
 import { createClientRead } from "@opensteer/client/reads";
 import { sessionActivityLine, settingsSessionRows } from "@opensteer/client/settings";
@@ -8,7 +8,6 @@ import { useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking } from "react-native";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
-import { useIphoneApps, useIphoneAppsState } from "../iphone-apps/context.js";
 import { mobileRemoteAccessPort } from "../client/remote-access-port.js";
 import {
   notDone,
@@ -17,9 +16,9 @@ import {
   useScreenAction,
   failureWords,
 } from "../ui/client-feedback.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { useHostValue, useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { backupSections } from "./main-computer-model.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
-import { phoneLeaves } from "./device-page-model.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { accountSettingsModel, signOutAccountInOrder } from "./settings-model.js";
@@ -48,11 +47,7 @@ function AccountSettingsContent(props: {
   const navigation = useNavigation();
   const client = useMobileClient();
   const notifications = useMobileNotifications();
-  const { account, rows, selection } = useMobileState();
-  const enrolledIn = useIphoneAppsState(useIphoneApps()).snapshot.enrollment?.deploymentId;
-  // Only an Account-listed Opensteer leaves with the Account.
-  const enrolledVia =
-    rows.find((row) => row.deploymentId === enrolledIn && row.accountManaged) ?? null;
+  const { account, selection } = useMobileState();
   const host = selection.hostClient;
   const snapshot = useSettingsHost(host);
   // A Home on its own server has no Remote access: its Account link has its own card.
@@ -93,12 +88,24 @@ function AccountSettingsContent(props: {
         : { kind: "confirmed", value: undefined };
     },
   });
+  const mainComputer = useHostValue(host, selectMainComputer, undefined);
+  const backUp = useScreenAction(host, "backup-run", {
+    label: "back up Opensteer",
+    done: "backed up",
+    happened: "the backup started",
+    execute: () =>
+      host === null
+        ? Promise.reject(new Error("No Opensteer is open."))
+        : host.dispatch({
+            idempotencyKey: mutationIdempotencyKey("backup-run"),
+            type: "backup.run",
+          }),
+  });
   const removing = signOutDevice.running;
   const sessionsFooter = settingsFooter(signOutDevice.line) ?? sessionsLine;
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountWorking, setAccountWorking] = useState(false);
   const accountInFlight = useRef(false);
-  const [privateAddress, setPrivateAddress] = useState<string | null>(null);
   const computerName = snapshot?.identityConfig?.deployment.name ?? null;
   const computer = computerName ?? "This computer";
   const port = useMemo(() => mobileRemoteAccessPort(client), [client]);
@@ -127,34 +134,25 @@ function AccountSettingsContent(props: {
   }, []);
 
   const signOutAccount = () =>
-    Alert.alert(
-      "Sign out of your Opensteer account?",
-      [
-        enrolledVia === null ? null : phoneLeaves(thisPhoneNoun, enrolledVia.name),
-        `Opensteers your Account lists leave this ${thisPhoneNoun}. Ones you added yourself stay.`,
-      ]
-        .filter((part): part is string => part !== null)
-        .join(" "),
-      [
-        { style: "cancel", text: "Cancel" },
-        {
-          style: "destructive",
-          text: "Sign out",
-          onPress: () =>
-            runAccount(
-              () =>
-                signOutAccountInOrder(
-                  async () => {
-                    await client.clearAccountSavedViews();
-                    await notifications.registration.signOut();
-                  },
-                  () => client.signOutAccount(),
-                ),
-              "Sign-out didn’t finish. Try again while this phone is online.",
-            ),
-        },
-      ],
-    );
+    Alert.alert("Sign out?", `This ${thisPhoneNoun} will be removed from Opensteer’s devices.`, [
+      { style: "cancel", text: "Cancel" },
+      {
+        style: "destructive",
+        text: "Sign out",
+        onPress: () =>
+          runAccount(
+            () =>
+              signOutAccountInOrder(
+                async () => {
+                  await client.clearAccountSavedViews();
+                  await notifications.registration.signOut();
+                },
+                () => client.signOutAccount(),
+              ),
+            "Sign-out didn’t finish. Try again while this phone is online.",
+          ),
+      },
+    ]);
 
   const signOutSession = (session: AuthSessionSummary) =>
     Alert.alert(
@@ -188,11 +186,6 @@ function AccountSettingsContent(props: {
   const act = (row: RemoteAccessRowAction) => {
     if (row.kind === "reload") {
       props.onReload();
-      return;
-    }
-    if (row.kind === "private") {
-      const { view } = remoteAccess;
-      setPrivateAddress(view.state === "on-private" ? (view.address ?? "") : "");
       return;
     }
     const { action } = row;
@@ -316,6 +309,12 @@ function AccountSettingsContent(props: {
       ...(accountError ? { footer: { text: accountError, tone: "danger" as const } } : {}),
     });
   }
+  for (const section of backupSections({
+    status: mainComputer,
+    running: backUp.running,
+    onBackUp: () => void backUp.run(undefined),
+  }))
+    sections.push(backUp.line ? { ...section, footer: settingsFooter(backUp.line)! } : section);
   if (homeLink)
     sections.push(
       ...homeAccountLinkSections(homeLink.state, {
@@ -324,7 +323,7 @@ function AccountSettingsContent(props: {
         confirm: (question, proceed) =>
           Alert.alert(question, undefined, [
             { style: "cancel", text: "Cancel" },
-            { style: "destructive", text: "Unlink", onPress: proceed },
+            { style: "destructive", text: "Remove", onPress: proceed },
           ]),
       }),
     );
@@ -334,8 +333,6 @@ function AccountSettingsContent(props: {
         {
           view: remoteAccess.view,
           computer,
-          pairing: remoteAccess.pairing,
-          now: Date.now(),
         },
         act,
       ),
@@ -398,41 +395,7 @@ function AccountSettingsContent(props: {
       ],
     });
 
-  return (
-    <>
-      <NativeSettingsPage sections={sections} />
-      {privateAddress === null ? null : (
-        <NativeSettingsPage
-          sheet={{ title: "Private network", onClose: () => setPrivateAddress(null) }}
-          sections={[
-            {
-              key: "private",
-              title: "",
-              rows: [
-                {
-                  key: "address",
-                  kind: "input",
-                  label: "https://your-computer.example",
-                  value: privateAddress,
-                  onChange: setPrivateAddress,
-                },
-                {
-                  key: "apply",
-                  kind: "primary",
-                  label: "Use this address",
-                  disabled: !privateAddress.trim().startsWith("https://"),
-                  onPress: () => {
-                    const origin = privateAddress.trim();
-                    setPrivateAddress(null);
-                    remoteAccess.setPrivateNetwork(origin);
-                  },
-                },
-              ],
-              ...(remoteAccess.view.on ? { footer: { text: remoteAccessDisconnectWarning } } : {}),
-            },
-          ]}
-        />
-      )}
-    </>
-  );
+  return <NativeSettingsPage sections={sections} />;
 }
+
+const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;

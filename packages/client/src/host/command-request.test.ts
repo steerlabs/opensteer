@@ -73,7 +73,7 @@ describe("a command Request as the person reviews it", () => {
     expect(view.sentence).toBe("Change a connected agent's access: “Research”");
     expect(view.askedBy).toBe("Asked by the connected agent “Research”");
     expect(view.agentWords).toEqual({
-      label: "The connected agent says (its own words, not checked by the Home)",
+      label: "The connected agent says (its own words, not checked by Opensteer)",
       text: "I need your work profile to book the flight.",
     });
     expect(view.gives).toBe(part.gives);
@@ -95,8 +95,8 @@ describe("a command Request as the person reviews it", () => {
       "Only what is chosen",
     );
     expect(view.line).toBe(commandRequestWords.pending);
-    expect(view.approve).toEqual({ label: "Approve" });
-    expect(view.decline).toEqual({ label: "Decline" });
+    expect(view.approve).toEqual({ label: "Allow" });
+    expect(view.decline).toEqual({ label: "Not now" });
   });
 
   it("says whose ask it is, for which connected agent, how old, and what approving leads to", () => {
@@ -179,7 +179,7 @@ describe("a command Request as the person reviews it", () => {
       screen: { id: "plugin", label: "Plugins" },
     });
     expect(view.doneMyself).toEqual({ label: "I did it myself" });
-    expect(view.decline).toEqual({ label: "Decline" });
+    expect(view.decline).toEqual({ label: "Not now" });
     expect(view.line).toBe(commandRequestWords.personOnly);
     expect(commandDoneMyself(secret, "key-4")).toEqual({
       type: "request.respond",
@@ -268,7 +268,7 @@ describe("a command Request as the person reviews it", () => {
       settled("fulfilled", {
         status: "failed",
         code: "conflict",
-        message: "The Home refused it, so nothing changed.",
+        message: "Opensteer refused it, so nothing changed.",
       }).state,
     ).toBe("refused");
     const unknown = settled("fulfilled", { status: "unknown" });

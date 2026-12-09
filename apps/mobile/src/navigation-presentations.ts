@@ -20,8 +20,6 @@ export const screenPresentations = {
   PluginConnect: "modal",
   AgentAuthorization: "modal",
   FileViewer: "fullScreenModal",
-  // Adding a Home: one flow, whose steps are its own stack inside it.
-  Add: "modal",
 } as const satisfies Readonly<Record<string, NativeStackNavigationOptions["presentation"]>>;
 
 const presentations: Readonly<Record<string, NativeStackNavigationOptions["presentation"]>> =
@@ -100,16 +98,4 @@ export function layoutRoute<T extends { readonly name: string }>(state: {
 }): T | undefined {
   const from = presentedFrom(state);
   return state.routes[from === -1 ? state.index : from - 1];
-}
-
-/**
- * Whether the route `key` is the first step of its stack. In a flow that is its own stack, that
- * step carries the flow's one way out, whichever step the flow opened at; a step pushed after it
- * has the platform's own Back.
- */
-export function isFirstStep(
-  state: { readonly routes: readonly { readonly key: string }[] },
-  key: string,
-): boolean {
-  return state.routes[0]?.key === key;
 }

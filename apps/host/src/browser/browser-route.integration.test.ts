@@ -75,6 +75,8 @@ integration("Host browser broker vertical", () => {
         allowedModules: ["browser"],
         idempotencyKey: "browser-relay-computer",
         name: "Relay computer",
+        // Added for agents, as setup does: a new computer starts with "Let agents use" off.
+        access: { use: true, browser: true, apps: false, files: false },
         type: "runner.enrollment.createLocal",
       },
       { headers: sessionHeaders },

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { ComputerAppBundleIdSchema, ComputerAppTeamIdSchema } from "./computer-app.js";
 import { DeviceIdSchema, PhoneDisplayDefinitionIdSchema } from "./devices.js";
-import { BrowserProfileIdSchema, BrowserSourceIdSchema } from "./ids.js";
-import { ThreadAccessModeSchema, type ThreadAccessMode } from "./models.js";
+import { BrowserProfileIdSchema } from "./ids.js";
+import { ThreadAccessModeSchema, threadAccessModeAtMost, type ThreadAccessMode } from "./models.js";
 import type { ResourceAccessLevel } from "./resource-access.js";
 
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
@@ -42,7 +42,6 @@ export type AgentGrantAppIdentity = z.infer<typeof AgentGrantAppIdentitySchema>;
 
 export const AgentGrantResourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("browser-profile"), profileId: BrowserProfileIdSchema }),
-  z.strictObject({ kind: z.literal("chrome-tabs"), sourceId: BrowserSourceIdSchema }),
   /** The exact owner approval row on one Device, and the app it approved. */
   z.strictObject({
     kind: z.literal("computer-app"),
@@ -116,7 +115,6 @@ export const AgentGrantAppIdentityViewSchema = z.discriminatedUnion("kind", [
 ]);
 const [
   browserProfileGrant,
-  chromeTabsGrant,
   appGrant,
   pluginGrant,
   deviceGrant,
@@ -125,7 +123,6 @@ const [
 ] = AgentGrantResourceSchema.options;
 const AgentGrantResourceViewSchema = z.discriminatedUnion("kind", [
   z.object(browserProfileGrant.shape),
-  z.object(chromeTabsGrant.shape),
   z.object({ ...appGrant.shape, app: AgentGrantAppIdentityViewSchema }),
   z.object({ ...pluginGrant.shape, target: AgentGrantPluginTargetViewSchema }),
   z.object(deviceGrant.shape),
@@ -149,8 +146,6 @@ export function agentGrantResourceKey(resource: AgentGrantResource): string {
   switch (resource.kind) {
     case "browser-profile":
       return `browser-profile:${resource.profileId}`;
-    case "chrome-tabs":
-      return `chrome-tabs:${resource.sourceId}`;
     case "computer-app":
       return `computer-app:${resource.approvalId}`;
     case "plugin":
@@ -200,7 +195,6 @@ function canonicalAgentGrant(
 /** A concrete thing an effect touches, as the Home resolved it at use time. */
 export type AgentGrantTarget =
   | { readonly kind: "browser-profile"; readonly profileId: string }
-  | { readonly kind: "chrome-tabs"; readonly sourceId: string }
   | {
       readonly kind: "computer-app";
       readonly approvalId: string;
@@ -252,10 +246,6 @@ function resourceAccess(
   switch (target.kind) {
     case "browser-profile":
       return resource.kind === "browser-profile" && resource.profileId === target.profileId
-        ? "read-write"
-        : null;
-    case "chrome-tabs":
-      return resource.kind === "chrome-tabs" && resource.sourceId === target.sourceId
         ? "read-write"
         : null;
     case "computer-app":
@@ -329,7 +319,6 @@ export function agentGrantToolFamilies(grant: AgentGrant): ReadonlySet<AgentGran
   for (const resource of grant.resources)
     switch (resource.kind) {
       case "browser-profile":
-      case "chrome-tabs":
       case "guest-browser":
         families.add("browser");
         break;
@@ -373,7 +362,6 @@ export function agentGrantHolds(grant: AgentGrant, resource: AgentGrantResource)
       return access === "read-write" || (access === "read" && resource.access === "read");
     }
     case "browser-profile":
-    case "chrome-tabs":
     case "computer-app":
       return agentGrantAccess(grant, resource) !== null;
   }
@@ -392,6 +380,61 @@ export function agentGrantNarrowed(before: AgentGrant, after: AgentGrant): boole
   if (before.tasks && !after.tasks) return true;
   // Any change to one approval's terms (another Device or signer) withdraws the original.
   return before.resources.some((resource) => !agentGrantHolds(after, resource));
+}
+
+/**
+ * What lets agents do more than they could: the one definition every person-side change asks
+ * "Confirm it's you" by, decided against what is stored, under its lock. Narrowing, renaming,
+ * denying and revoking never widen.
+ *
+ * A grant widens when `after` allows anything `before` did not (`selected` to `everything`, a
+ * resource added or raised, tasks turned on): `agentGrantNarrowed` read the other way. Read
+ * over the grants as the Home holds them (`connectionGrantsAsHeld`), as narrowing is.
+ */
+export function agentGrantWidened(before: AgentGrant, after: AgentGrant): boolean {
+  return agentGrantNarrowed(after, before);
+}
+
+/** A connection widens when its grant does or its access mode goes up. */
+export function agentConnectionWidened(
+  before: { readonly grant: AgentGrant; readonly accessMode: ThreadAccessMode },
+  after: { readonly grant: AgentGrant; readonly accessMode: ThreadAccessMode },
+): boolean {
+  return (
+    agentGrantWidened(before.grant, after.grant) ||
+    !threadAccessModeAtMost(after.accessMode, before.accessMode)
+  );
+}
+
+/**
+ * An approval on a device (a Mac app, a phone screen) widens when there was none in force
+ * (`null`: never approved, removed or blocked) or its level goes up from `read` to `read-write`.
+ */
+export function deviceApprovalWidened(
+  before: ResourceAccessLevel | null,
+  after: ResourceAccessLevel,
+): boolean {
+  return before === null || (before === "read" && after === "read-write");
+}
+
+/** A computer's app approval widens when "Allow any app" (automatic) is turned on. */
+export function appApprovalModeWidened(
+  before: "ask" | "automatic",
+  after: "ask" | "automatic",
+): boolean {
+  return before !== "automatic" && after === "automatic";
+}
+
+/**
+ * What agents may do with one plugin, `off` < `read-only` < `all` (no setting reads `all`),
+ * widens when it goes up.
+ */
+export function pluginAgentAccessWidened(
+  before: "all" | "read-only" | "off",
+  after: "all" | "read-only" | "off",
+): boolean {
+  const order = ["off", "read-only", "all"] as const;
+  return order.indexOf(after) > order.indexOf(before);
 }
 
 export function minThreadAccessMode(
@@ -457,13 +500,7 @@ export function chatGrantShape(senders: "owner" | "anyone"): ChatGrantShape {
     ? { everything: false, resources: ["plugin"], tasks: "required" }
     : {
         everything: true,
-        resources: [
-          "browser-profile",
-          "chrome-tabs",
-          "computer-app",
-          "plugin",
-          ...agentGrantCoveringKinds,
-        ],
+        resources: ["browser-profile", "computer-app", "plugin", ...agentGrantCoveringKinds],
         tasks: "required",
       };
 }

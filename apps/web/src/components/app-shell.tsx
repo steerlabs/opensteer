@@ -131,13 +131,13 @@ import {
 } from "./workspace/navigation.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
 import { StandardInterfaceNotice } from "./settings/sections/interface.js";
-import { hostsDeployment } from "@opensteer/client/computers";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
 import {
   deviceNotificationsOn,
   migrateStoredDeviceNotificationsToDesktop,
 } from "./devices/device-preferences.js";
 import { FinishSetupBar, SetUpThisMac } from "./devices/set-up-this-mac.js";
+import { DeviceConnectedNoticeBar } from "./devices/device-connected-notice-bar.js";
 import { ThisDeviceProvider, useThisDeviceLifecycle } from "./devices/this-device.js";
 import {
   PaneResizeHandle,
@@ -153,6 +153,8 @@ import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
 import { thisComputerRunnerId } from "./this-computer.js";
+import { useAddedMacJoins } from "./places/added-mac-joins.js";
+import { OnboardingCard } from "./onboarding-card.js";
 
 interface TaskStartDraft {
   readonly draftKey: string | null;
@@ -830,6 +832,14 @@ export function AppShell({
   useEffect(() => {
     return hostClient.subscribeNotifications((notification) => {
       if (notification.threadId && isReadingThread(notification.threadId)) return;
+      if (
+        notification.kind === "device-connected" &&
+        notification.deviceId &&
+        thisMachineId !== null &&
+        notification.deviceId === thisMachineId
+      ) {
+        return;
+      }
       const viewed = hostClient.getSnapshot().deploymentId;
       if (nativeDesktopBridge && viewed && !deviceNotificationsOn(viewed)) return;
       // Parsed here because a notification addresses a destination: one that
@@ -837,6 +847,8 @@ export function AppShell({
       const target = DesktopNotificationTargetSchema.safeParse({
         body: notification.body,
         deploymentId: hostClient.getSnapshot().deploymentId,
+        ...(notification.deviceId ? { deviceId: notification.deviceId } : {}),
+        kind: notification.kind,
         messageId: notification.messageId,
         notificationId: notification.id,
         requestId: notification.requestId,
@@ -849,7 +861,7 @@ export function AppShell({
         // worth reporting: what it points at is unread in its Thread either way.
       });
     });
-  }, [hostClient, nativeDesktopBridge]);
+  }, [hostClient, nativeDesktopBridge, thisMachineId]);
 
   // Opening one notification: its conversation, at the exact message when it
   // names one. A request has no anchor of its own; its Thread shows it pending.
@@ -861,6 +873,10 @@ export function AppShell({
   const openNotification = useCallback(
     (target: DesktopNotificationTarget) => {
       if (!deploymentId || target.deploymentId !== deploymentId) return;
+      if (target.kind === "device-connected") {
+        void Promise.resolve(navigateTo("/settings/devices")).catch(reportActionError);
+        return;
+      }
       if (target.threadId === null) {
         openConversation("/");
         setNeedsYouNotification({ deploymentId: target.deploymentId, id: target.notificationId });
@@ -873,7 +889,7 @@ export function AppShell({
         target.messageId ? { messageId: target.messageId } : undefined,
       );
     },
-    [deploymentId, openConversation],
+    [deploymentId, navigateTo, openConversation, reportActionError],
   );
   useEffect(() => {
     // The Desktop's own activation is subscribed once, above the app; a second
@@ -942,6 +958,10 @@ export function AppShell({
     onLocalStatus: setLocalExecutionStatus,
     snapshot,
   });
+
+  // "Add this Mac to Opensteer" already asked its one question: this Mac joins with that answer,
+  // without the device setup screen asking again.
+  const addingThisMac = useAddedMacJoins(thisDevice, deploymentAccess?.account ?? null);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((collapsed) => {
@@ -1042,6 +1062,17 @@ export function AppShell({
           onConnectAgain={thisDevice.openSetup}
           unconfirmed={viewedLocalExecutionStatus?.membership?.leaveUnconfirmed === true}
         />
+      </ShellContext>
+    );
+  }
+  if (thisDevice && localBridge && addingThisMac) {
+    return (
+      <ShellContext value={shell}>
+        <OnboardingCard bare live title="Adding this Mac to Opensteer…">
+          <p className="desktop-entry__note" role="status">
+            This takes a moment.
+          </p>
+        </OnboardingCard>
       </ShellContext>
     );
   }
@@ -1171,13 +1202,8 @@ export function AppShell({
                       title={accountSignIn.title}
                     />
                   ) : null}
-                  {thisDevice ? (
-                    <FinishSetupBar
-                      device={thisDevice}
-                      homeId={snapshot.machines.find(hostsDeployment)?.id ?? null}
-                      onNavigate={(path) => void navigateTo(path)}
-                    />
-                  ) : null}
+                  {thisDevice ? <FinishSetupBar device={thisDevice} /> : null}
+                  <DeviceConnectedNoticeBar />
                   <VoiceIsland ask={<VoiceAsk />} />
                   <SidebarChromeProvider
                     onRestore={toggleSidebar}

@@ -269,7 +269,7 @@ it("runs a task on another computer in its own home with the Home's AGENTS.md re
       ok: false,
       error: {
         code: "bad_request",
-        message: "Relative task folders are only supported on the Home computer",
+        message: "A folder given by a relative path works only on the main computer",
       },
     });
 

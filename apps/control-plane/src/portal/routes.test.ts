@@ -7,6 +7,7 @@ import {
   PersonalHostAccountLinkOperationIdSchema,
   RevokeConnectResponseSchema,
   UnlinkPersonalHostResponseSchema,
+  accountPathWithUnderstanding,
 } from "@opensteer/control-plane-protocol";
 import { createId } from "@opensteer/core";
 import Fastify from "fastify";
@@ -135,8 +136,21 @@ describe("Host-authorized control-plane routes", () => {
 
     expect(result.statusCode).toBe(200);
     expect(result.json()).toEqual(response);
-    expect(activateLink).toHaveBeenCalledWith(`Bearer osc_${"a".repeat(43)}`, body);
+    expect(activateLink).toHaveBeenCalledWith(`Bearer osc_${"a".repeat(43)}`, body, {
+      allowLegacyMultiDeployment: true,
+    });
     expect(authenticateHostCredential).not.toHaveBeenCalled();
+
+    const modern = await app.inject({
+      headers: {
+        authorization: `Bearer osc_${"a".repeat(43)}`,
+      },
+      method: "POST",
+      payload: body,
+      url: accountPathWithUnderstanding("/v1/host/personal-account-link/activate"),
+    });
+    expect(modern.statusCode).toBe(200);
+    expect(activateLink).toHaveBeenLastCalledWith(`Bearer osc_${"a".repeat(43)}`, body, undefined);
   });
 
   it("cancels a pre-activation link operation with Account authority", async () => {
@@ -210,36 +224,5 @@ describe("Host-authorized control-plane routes", () => {
     expect(result.json()).toEqual(response);
     expect(unlinkPersonalHost).toHaveBeenCalledWith(`Bearer osc_${"a".repeat(43)}`, body);
     expect(authenticateHostCredential).not.toHaveBeenCalled();
-  });
-});
-
-describe("Account directory routes", () => {
-  it("removes only the authenticated Account's listing", async () => {
-    const deploymentId = createId("deployment");
-    const accountId = `acct_${crypto.randomUUID()}`;
-    const authenticate = vi.fn(async () => ({ accountId }));
-    const removeDeploymentFromDirectory = vi.fn(async () => undefined);
-    const app = Fastify();
-    registerControlPlaneRoutes(app, {
-      accountDeletion: {} as never,
-      authenticator: { authenticate } as never,
-      connectLifecycle: {} as never,
-      store: { removeDeploymentFromDirectory } as never,
-    });
-
-    const result = await app.inject({
-      headers: { authorization: `Bearer ${"a".repeat(32)}` },
-      method: "DELETE",
-      url: `/v1/account/deployments/${deploymentId}`,
-    });
-
-    expect(result.statusCode).toBe(200);
-    expect(result.json()).toEqual({ deploymentId, removed: true });
-    expect(authenticate).toHaveBeenCalledWith(expect.anything(), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    expect(removeDeploymentFromDirectory).toHaveBeenCalledWith(accountId, deploymentId);
-    await app.close();
   });
 });

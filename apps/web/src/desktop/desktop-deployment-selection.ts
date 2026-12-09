@@ -29,9 +29,6 @@ export function deploymentPanelEntries(
     ? [
         {
           ...fallback,
-          // The attached summary carries no Account relation, and a row whose
-          // relation is unknown offers no Account-listing action.
-          accountAccess: null,
           availableActions: [],
           failure: null,
           source: fallback.onThisComputer ? "this-device" : "manual",

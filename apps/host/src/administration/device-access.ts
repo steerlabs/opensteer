@@ -6,16 +6,17 @@ import {
   type DevicePermissionState,
   type RunnerId,
 } from "@opensteer/core";
-import type { DatabaseSchema } from "@opensteer/database";
+import { deviceSwitchAdmits, type DatabaseSchema } from "@opensteer/database";
 import { deviceAccess } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 
 /**
- * The switches a tool or a Run's target is refused by here. The Agents switch is not one of them:
- * the Home reads it where a task is placed (`environmentAgentsOff`: a new task there is refused, a
- * queued Run there is held).
+ * The capability a tool or a Run's target is refused by here, by its open id ("browser", "apps",
+ * "files", "commands", or an app's). The Agents switch is not one of them: the Home reads it where
+ * a task is placed (`environmentAgentsOff`: a new task there is refused, a queued Run there is
+ * held).
  */
-export type DeviceCapability = "browser" | "apps" | "files";
+export type DeviceCapability = string;
 export class DeviceAccessRefusal extends OpensteerError {
   override readonly reason:
     "device-access-off" | "device-asleep" | "device-offline" | "device-stopped";
@@ -23,11 +24,15 @@ export class DeviceAccessRefusal extends OpensteerError {
   readonly capability: DeviceCapability | undefined;
   /** The device's name, when the refusal knows it. */
   readonly machineName: string | undefined;
+  /** False when the device's "Let agents use" switch is off: nothing there can be asked for. */
+  readonly useOn: boolean;
   constructor(
     reason: "device-access-off" | "device-asleep" | "device-offline" | "device-stopped",
     machineId: DeviceId,
     capability: DeviceCapability | "agents",
     machineName?: string,
+    /** False when the device's "Let agents use" switch is off: agents can't ask for anything. */
+    useOn = true,
   ) {
     super({
       code:
@@ -42,21 +47,37 @@ export class DeviceAccessRefusal extends OpensteerError {
             ? "This device is asleep. Wait until it wakes before using it."
             : reason === "device-offline"
               ? "Device is offline. Do not request access."
-              : capability === "agents"
-                ? "Agents access is off. The person can turn it on in Opensteer."
-                : `${capability} is off. Use computer_access_request if needed.`,
+              : !useOn
+                ? `Agents can't use ${machineName ?? "this device"}. Do not request access.`
+                : capability === "agents"
+                  ? "Agents access is off. The person can turn it on in Opensteer."
+                  : `${capability} is off. Use computer_access_request if needed.`,
       details: {
         machineId,
         ...(capability === "agents" ? {} : { capability }),
         ...(machineName ? { machineName } : {}),
       },
+      ...(reason === "device-access-off" && !useOn
+        ? {
+            next: "Do not request access. Tell the person agents can't use that device; they can turn it on in Opensteer.",
+          }
+        : {}),
     });
     this.reason = reason;
     this.machineId = machineId;
     this.capability = capability === "agents" ? undefined : capability;
     this.machineName = machineName;
+    this.useOn = useOn;
   }
 }
+function useOn(accessPolicy: unknown): boolean {
+  return (
+    typeof accessPolicy === "object" &&
+    accessPolicy !== null &&
+    deviceAccess(accessPolicy as Parameters<typeof deviceAccess>[0]).use
+  );
+}
+
 /** A device's switches and name, as a read the caller already made of it gives them. */
 export interface KnownDevice {
   readonly accessPolicy: unknown;
@@ -92,8 +113,14 @@ export async function requireDeviceAccess(
       capability,
       runner.name,
     );
-  if (!deviceAccess(runner.accessPolicy as Parameters<typeof deviceAccess>[0])[capability])
-    throw new DeviceAccessRefusal("device-access-off", machineId, capability, runner.name);
+  if (!deviceSwitchAdmits(runner.accessPolicy, capability))
+    throw new DeviceAccessRefusal(
+      "device-access-off",
+      machineId,
+      capability,
+      runner.name,
+      useOn(runner.accessPolicy),
+    );
 }
 
 /**
@@ -133,11 +160,22 @@ export async function requireRunnerDeviceAccess(
       capability,
       runner.name,
     );
-  const access = deviceAccess(runner.accessPolicy);
-  if (!access[capability])
-    throw new DeviceAccessRefusal("device-access-off", runner.id, capability, runner.name);
-  if (options.agents && !access.agents)
-    throw new DeviceAccessRefusal("device-access-off", runner.id, "agents", runner.name);
+  if (!deviceSwitchAdmits(runner.accessPolicy, capability))
+    throw new DeviceAccessRefusal(
+      "device-access-off",
+      runner.id,
+      capability,
+      runner.name,
+      useOn(runner.accessPolicy),
+    );
+  if (options.agents && !deviceSwitchAdmits(runner.accessPolicy, "agents"))
+    throw new DeviceAccessRefusal(
+      "device-access-off",
+      runner.id,
+      "agents",
+      runner.name,
+      useOn(runner.accessPolicy),
+    );
 }
 
 export type DeviceNeedsEvaluationResult =
@@ -228,7 +266,19 @@ export async function evaluateDeviceNeeds(
       settledOn: "device",
     });
   }
-  if (!deviceAccess(device.accessPolicy as Parameters<typeof deviceAccess>[0])[input.capability]) {
+  // A device agents may not use takes no asks: refused, never queued.
+  if (!useOn(device.accessPolicy))
+    return {
+      kind: "refused",
+      refusal: new DeviceAccessRefusal(
+        "device-access-off",
+        input.deviceId,
+        input.capability,
+        device.name,
+        false,
+      ),
+    };
+  if (!deviceSwitchAdmits(device.accessPolicy, input.capability)) {
     needs.push({
       kind: "switch",
       deviceId: input.deviceId,

@@ -9,6 +9,7 @@ import {
   type DeviceComputerAppSetupRequest as ComputerAppSetupRequest,
 } from "@opensteer/integration-core";
 import type { DeviceComputerOption } from "./device-computer-gateway.js";
+import { DeviceAccessRefusal } from "../administration/device-access.js";
 import {
   ComputerAppApprovalService,
   type ComputerUseApprovalGateway,
@@ -89,13 +90,14 @@ function fixture(pending = request, compatibilityReason: string | null = null) {
   );
   const install = vi.fn(async () => undefined);
   const changed = vi.fn();
+  const computerApps = {
+    withAdmission: admission,
+    compatibilityReason: () => compatibilityReason,
+    attached: () => true,
+    requireAgentAccess: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
+  };
   const service = new ComputerAppApprovalService({
-    computerApps: {
-      withAdmission: admission,
-      compatibilityReason: () => compatibilityReason,
-      attached: () => true,
-      requireAgentAccess: async () => {},
-    } as never,
+    computerApps: computerApps as never,
     computerUse: computerUse as unknown as ComputerUseApprovalGateway,
     definitions: integrationDefinitions,
     installCatalogDefinition: install,
@@ -104,7 +106,7 @@ function fixture(pending = request, compatibilityReason: string | null = null) {
     onConnectionsChanged: changed,
     store: store as unknown as IntegrationPlatformStore,
   });
-  return { service, store, computerUse, admission, install, changed };
+  return { service, store, computerUse, computerApps, admission, install, changed };
 }
 const answer = {
   setupRequestId: request.id,
@@ -115,6 +117,26 @@ const answer = {
 };
 
 describe("owner-session computer app approvals", () => {
+  it("asks a switched-off Mac nothing about an app a task names", async () => {
+    const { service, computerUse, computerApps } = fixture();
+    computerApps.requireAgentAccess.mockRejectedValue(
+      new DeviceAccessRefusal("device-access-off", deviceId, "apps", "Work Mac", false),
+    );
+    await expect(
+      service.requestComputerAppAccess({
+        deviceId,
+        access: "read",
+        app: "Secret App",
+        reason: "Look",
+        ownerUserId,
+        originatingRunId: createId("run"),
+        threadId: createId("thread"),
+      }),
+    ).rejects.toMatchObject({ reason: "device-access-off" });
+    // Whether that app is installed there never left the Mac.
+    expect(computerUse.resolveApp).not.toHaveBeenCalled();
+  });
+
   it("requests the iPhone Device's display definition and retains its name in the owner's decision", async () => {
     const { service, store, computerUse } = fixture();
     const phoneId = DeviceIdSchema.parse(createId("device"));

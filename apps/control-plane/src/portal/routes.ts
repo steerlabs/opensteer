@@ -1,23 +1,20 @@
 import type { AccountDeletionService } from "../account/account-deletion.js";
 import {
+  AccountDeletionViewSchema,
   AcknowledgeHostAccountAdoptionRequestSchema,
   AcknowledgeHostAccountAdoptionResponseSchema,
   AdoptExistingDeploymentRequestSchema,
   AdoptExistingDeploymentResponseSchema,
   ConnectProjectionRequestSchema,
   ConnectProjectionResponseSchema,
-  ControlPlaneAccountIdSchema,
   DeleteAccountResponseSchema,
   IssueAccountHostSessionGrantResponseSchema,
-  DirectoryProjectionRequestSchema,
-  DirectoryProjectionResponseSchema,
   HostAccountAdoptionProofIdSchema,
   ListAccountDeploymentsResponseSchema,
-  accountDirectoryUnderstandsParameter,
-  canonicalPersonalHomeUnderstanding,
+  accountDeletionPath,
+  accountUnderstands,
   isCanonicalPersonalHome,
   RevokeAccountSessionsResponseSchema,
-  RemoveAccountDeploymentResponseSchema,
   ProvisionConnectRequestSchema,
   PublishHostAuthorityRequestSchema,
   PublishHostAuthorityResponseSchema,
@@ -40,8 +37,10 @@ import {
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   AccountProfileSchema,
+  AccountSessionProfileSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
+  UpdateAccountSessionProfileResponseSchema,
   accountProfilePath,
   hostOwnerProfilePath,
 } from "@opensteer/control-plane-protocol";
@@ -95,15 +94,27 @@ export function registerControlPlaneRoutes(
   app.get(accountProfilePath, async (request, reply) => {
     const principal = await profilePrincipal(toWebHeaders(request.headers), false);
     void reply.header("cache-control", "no-store");
-    return AccountProfileSchema.parse(await profiles().read(principal.accountId));
+    return AccountSessionProfileSchema.parse(
+      await profiles().read(principal.accountId, {
+        sessionId: principal.sessionId,
+        ...(principal.signInProvider !== undefined
+          ? { sessionSignInProvider: principal.signInProvider }
+          : {}),
+      }),
+    );
   });
 
   app.put(accountProfilePath, async (request, reply) => {
     const principal = await profilePrincipal(toWebHeaders(request.headers), true);
     const body = UpdateAccountProfileRequestSchema.parse(request.body);
     void reply.header("cache-control", "no-store");
-    return UpdateAccountProfileResponseSchema.parse(
-      await profiles().update(principal.accountId, body),
+    return UpdateAccountSessionProfileResponseSchema.parse(
+      await profiles().update(principal.accountId, body, {
+        sessionId: principal.sessionId,
+        ...(principal.signInProvider !== undefined
+          ? { sessionSignInProvider: principal.signInProvider }
+          : {}),
+      }),
     );
   });
 
@@ -112,26 +123,12 @@ export function registerControlPlaneRoutes(
       scope: "deployments:read",
     });
     void reply.header("cache-control", "no-store");
-    const understood = new URL(request.url, "http://account.invalid").searchParams.getAll(
-      accountDirectoryUnderstandsParameter,
-    );
     const deployments = await dependencies.store.listDeployments(principal.accountId);
     return ListAccountDeploymentsResponseSchema.parse({
-      deployments: understood.includes(canonicalPersonalHomeUnderstanding)
+      deployments: accountUnderstands(request.url, "canonical-personal")
         ? deployments
         : deployments.filter((deployment) => !isCanonicalPersonalHome(deployment)),
     });
-  });
-
-  app.delete("/v1/account/deployments/:deploymentId", async (request, reply) => {
-    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
-    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
-      mutation: true,
-      scope: "deployments:write",
-    });
-    await dependencies.store.removeDeploymentFromDirectory(principal.accountId, deploymentId);
-    void reply.header("cache-control", "no-store");
-    return RemoveAccountDeploymentResponseSchema.parse({ deploymentId, removed: true });
   });
 
   app.put("/v1/account/deployments/:deploymentId/name", async (request, reply) => {
@@ -173,6 +170,9 @@ export function registerControlPlaneRoutes(
     const response = await service.issueLinkChallenge(
       principal.accountId,
       IssuePersonalHostAccountLinkChallengeRequestSchema.parse(request.body),
+      accountUnderstands(request.url, "one-opensteer")
+        ? undefined
+        : { allowLegacyMultiDeployment: true },
     );
     void reply.code(201).header("cache-control", "no-store");
     return IssuePersonalHostAccountLinkChallengeResponseSchema.parse(response);
@@ -192,7 +192,13 @@ export function registerControlPlaneRoutes(
         "Account-link challenge path does not match proof",
       );
     }
-    const response = await service.completeLink(principal.accountId, body);
+    const response = await service.completeLink(
+      principal.accountId,
+      body,
+      accountUnderstands(request.url, "one-opensteer")
+        ? undefined
+        : { allowLegacyMultiDeployment: true },
+    );
     void reply.code(201).header("cache-control", "no-store");
     return CompletePersonalHostAccountLinkResponseSchema.parse(response);
   });
@@ -217,7 +223,7 @@ export function registerControlPlaneRoutes(
       const { deploymentId } = DeploymentParamsSchema.parse(request.params);
       const principal = await dependencies.authenticator.authenticate(
         toWebHeaders(request.headers),
-        { mutation: true, scope: "deployments:read" },
+        { mutation: true, scope: "deployments:read", signedInAt: true },
       );
       const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
       const grantRequest = IssuePersonalAccountHostSessionGrantRequestSchema.parse(request.body);
@@ -228,13 +234,14 @@ export function registerControlPlaneRoutes(
       if (grantRequest.clientSurface === "browser") {
         throw new ControlPlaneError(
           "forbidden",
-          "Open your Home from the Opensteer website to sign in through your browser.",
+          "Open Opensteer from the Opensteer website to sign in through your browser.",
         );
       }
       const response = await service.issueSessionGrant(
         principal.accountId,
         deploymentId,
         grantRequest,
+        principal.signedInAt,
       );
       void reply.header("cache-control", "no-store");
       return IssueAccountHostSessionGrantResponseSchema.parse(response);
@@ -359,22 +366,6 @@ export function registerControlPlaneRoutes(
     );
   });
 
-  app.put("/v1/host/directory/:accountId", async (request, reply) => {
-    const { accountId } = z
-      .strictObject({ accountId: ControlPlaneAccountIdSchema })
-      .parse(request.params);
-    const authority = await dependencies.store.authenticateHostCredential(
-      firstHeader(request.headers.authorization),
-    );
-    const response = await dependencies.store.projectDirectoryEntry(
-      authority,
-      accountId,
-      DirectoryProjectionRequestSchema.parse(request.body),
-    );
-    void reply.header("cache-control", "no-store");
-    return DirectoryProjectionResponseSchema.parse(response);
-  });
-
   app.delete("/v1/host/personal-account-link", async (request, reply) => {
     const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
     const response = await service.unlinkPersonalHost(
@@ -388,7 +379,13 @@ export function registerControlPlaneRoutes(
   app.post("/v1/host/personal-account-link/activate", async (request, reply) => {
     const body = ActivatePersonalHostAccountLinkRequestSchema.parse(request.body);
     const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
-    const response = await service.activateLink(firstHeader(request.headers.authorization), body);
+    const response = await service.activateLink(
+      firstHeader(request.headers.authorization),
+      body,
+      accountUnderstands(request.url, "one-opensteer")
+        ? undefined
+        : { allowLegacyMultiDeployment: true },
+    );
     void reply.header("cache-control", "no-store");
     return ActivatePersonalHostAccountLinkResponseSchema.parse(response);
   });
@@ -427,6 +424,15 @@ export function registerControlPlaneRoutes(
     await dependencies.store.revokeAccountSessions(principal.accountId);
     void reply.header("cache-control", "no-store");
     return RevokeAccountSessionsResponseSchema.parse({ revoked: true });
+  });
+
+  app.get(accountDeletionPath, async (request, reply) => {
+    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
+      scope: "deployments:read",
+    });
+    const view = await dependencies.store.accountDeletionView(principal.accountId);
+    void reply.header("cache-control", "no-store");
+    return AccountDeletionViewSchema.parse(view);
   });
 
   app.delete("/v1/account", async (request, reply) => {

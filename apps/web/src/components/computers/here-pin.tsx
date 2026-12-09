@@ -1,15 +1,6 @@
-import { Icon } from "../icon.js";
+import { deviceWords } from "@opensteer/client/computers";
 
-/**
- * The one mark that says which computer the reader is sitting at, like a
- * map's "you are here". It replaces "This Mac", which named a different
- * computer on every screen it appeared on.
- */
+/** The one mark that tags the device the reader is currently using. */
 export function HerePin() {
-  return (
-    <span className="here-pin">
-      <Icon name="pin" />
-      You’re here
-    </span>
-  );
+  return <span className="here-pin">{deviceWords("devices.tag.thisDevice")}</span>;
 }

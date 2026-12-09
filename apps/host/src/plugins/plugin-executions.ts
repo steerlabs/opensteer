@@ -1088,6 +1088,7 @@ export class PluginExecutions {
       .admitExecution({
         ownerUserId: caller.userId,
         subject: { kind: "binding", bindingId: `session:${operation.sessionId}` },
+        allowWhileHomeHeld: true,
       })
       .catch(() => null);
     const grant = live?.agentConnection?.grant;
@@ -1237,7 +1238,7 @@ export class PluginExecutions {
       if (!declined)
         throw new OpensteerError({
           code: "bad_request",
-          message: "Connect or link an account to fulfil this Request.",
+          message: "Connect an account to finish this request.",
           next: "Use the plugin account linking flow, or dismiss the Request.",
         });
       return this.#settle(input, "declined");

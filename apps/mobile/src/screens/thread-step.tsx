@@ -45,7 +45,7 @@ export function ThreadStepScreen(props: ThreadStepScreenProps): ReactNode {
   const { deploymentId, entryId, nodeId, threadId } = props.route.params;
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return <Missing detail="This Home is no longer open." />;
+    return <Missing detail="This Opensteer is no longer open." />;
   }
   if (nodeId !== undefined)
     return (

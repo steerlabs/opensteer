@@ -1,5 +1,4 @@
 import {
-  asleepGateLine,
   asleepToolFailure,
   cloudSuggestionDismissed,
   cloudSuggestionShown,
@@ -80,23 +79,20 @@ function Suggestion(props: { readonly onOpen: () => void; readonly onNotNow: () 
 }
 
 /**
- * Under the gate's own explanation when a Mac Home can't be reached: one quiet line and the
- * Cloud Computer offer, at most once every two weeks, never for any other kind of Home.
+ * Under the gate's own "is asleep" when a Mac Home can't be reached: the Cloud Computer offer,
+ * at most once every two weeks, never for any other kind of Home.
  */
 export function GateAsleepLine(props: {
-  readonly macName: string;
   readonly deploymentId: string;
   readonly homeKind: HomeKind | null;
-  /** Opens the Cloud Computer offer; without one, only the line shows. */
+  /** Opens the Cloud Computer offer; without one, nothing shows. */
   readonly onOpen: (() => void) | null;
 }) {
-  const line = asleepGateLine({ macName: props.macName, homeKind: props.homeKind });
   const suggestion = useCloudSuggestion(`gate:${props.deploymentId}`, props.homeKind);
-  if (line === null || !suggestion.visible) return null;
+  if (!props.onOpen || !suggestion.visible) return null;
   return (
     <p className="asleep-moment asleep-moment--gate">
-      <span>{line}</span>
-      {props.onOpen ? <Suggestion onNotNow={suggestion.dismiss} onOpen={props.onOpen} /> : null}
+      <Suggestion onNotNow={suggestion.dismiss} onOpen={props.onOpen} />
     </p>
   );
 }
@@ -130,7 +126,6 @@ export interface UnreachableHome {
   readonly exposure: "loopback" | "networked";
   readonly deploymentId: string;
   readonly hostedHere: boolean;
-  readonly macName: string;
   readonly portalOrigin: string | null;
 }
 
@@ -163,12 +158,5 @@ export function UnreachableHomeLine(props: {
         else window.open(url, "_blank", "noopener,noreferrer");
       }
     : null;
-  return (
-    <GateAsleepLine
-      deploymentId={home.deploymentId}
-      homeKind={kind}
-      macName={home.macName}
-      onOpen={open}
-    />
-  );
+  return <GateAsleepLine deploymentId={home.deploymentId} homeKind={kind} onOpen={open} />;
 }

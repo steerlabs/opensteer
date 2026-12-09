@@ -73,6 +73,10 @@ export class BoundedAsyncInbox<T> implements AsyncIterable<T> {
   close(error?: unknown): void {
     if (this.#closed !== undefined) return;
     this.#closed = error ?? null;
+    if (this.#paused && this.#flow) {
+      this.#paused = false;
+      this.#flow.resume();
+    }
     for (const waiter of this.#waiters.splice(0)) {
       if (error) waiter.reject(error);
       else waiter.resolve({ done: true, value: undefined });

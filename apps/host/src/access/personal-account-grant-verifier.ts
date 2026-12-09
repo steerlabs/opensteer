@@ -1,14 +1,14 @@
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { createPublicHttpsFetch } from "@opensteer/access/host";
 import {
-  AccountHostSessionGrantClaimsSchema,
   AccountHostSessionGrantSchema,
+  LeasedAccountHostSessionGrantClaimsSchema,
   ManagedHomeClaimClaimsSchema,
   ManagedHomeClaimRequestSchema,
   type ManagedHomeClaimClaims,
   PersonalHostAccountLinkCompletionGrantClaimsSchema,
   PersonalHostAccountLinkCompletionGrantSchema,
-  type AccountHostSessionGrantClaims,
+  type LeasedAccountHostSessionGrantClaims,
   type PersonalHostAccountLinkCompletionGrantClaims,
 } from "@opensteer/control-plane-protocol";
 import { OpensteerError } from "@opensteer/core";
@@ -46,7 +46,7 @@ interface CachedJwks {
 export interface PersonalAccountGrantVerifier {
   readonly issuer: string;
   verifyLink(grant: unknown): Promise<PersonalHostAccountLinkCompletionGrantClaims>;
-  verifySession(grant: unknown): Promise<AccountHostSessionGrantClaims>;
+  verifySession(grant: unknown): Promise<LeasedAccountHostSessionGrantClaims>;
   verifyManagedHomeClaim(assertion: unknown): Promise<ManagedHomeClaimClaims>;
 }
 
@@ -90,10 +90,10 @@ export class RemotePersonalAccountGrantVerifier implements PersonalAccountGrantV
     );
   }
 
-  verifySession(grant: unknown): Promise<AccountHostSessionGrantClaims> {
+  verifySession(grant: unknown): Promise<LeasedAccountHostSessionGrantClaims> {
     return this.#verify(
       AccountHostSessionGrantSchema.parse(grant),
-      AccountHostSessionGrantClaimsSchema,
+      LeasedAccountHostSessionGrantClaimsSchema,
       "Account Host session grant",
     );
   }

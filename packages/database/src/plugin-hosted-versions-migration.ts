@@ -1,7 +1,7 @@
 import { sql, type Kysely } from "kysely";
 
 /** Provisional number, assigned when the stages merge. A contract: it drops the legacy tables. */
-export const pluginHostedVersionsMigrationName = "0152_hosted_plugin_versions_contract";
+export const pluginHostedVersionsMigrationName = "0188_hosted_plugin_versions_contract";
 
 /**
  * The hosted cutover. The plugin's hosted row is written directly (the legacy `app_hosted_*`

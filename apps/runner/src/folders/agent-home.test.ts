@@ -401,7 +401,7 @@ describe("Agent home", () => {
         taskFolder: "taxes-2026",
         signal: signal(),
       }),
-    ).rejects.toThrow(/Relative task folders are only supported on the Home computer/);
+    ).rejects.toThrow(/A folder given by a relative path works only on the main computer/);
 
     const remoteRepo = join(f.root, "remote-repo");
     await mkdir(remoteRepo);

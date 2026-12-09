@@ -20,7 +20,6 @@ export function firstScreenOf(
   const texts = [...root.querySelectorAll("*")].map((e) => e.textContent?.trim() ?? "");
   if (buttons.includes(words.signIn)) return "sign-in";
   if (texts.includes(words.keychainTitle)) return "keychain-refused";
-  if (texts.includes(words.welcomeTitle) && texts.includes(words.connectExisting))
-    return "no-account";
+  if (texts.includes(words.welcomeTitle) && texts.includes(words.addByAddress)) return "no-account";
   return null;
 }

@@ -7,6 +7,7 @@ import {
   appOrigin,
   appStatus,
   markColorPaint,
+  resolveDeviceDisplayName,
   sameAppOrigin,
   type AppActionFailure,
   type HostClient,
@@ -142,15 +143,22 @@ const AppTile = memo(function AppTile({
   const cover = appCover(plugin, origin?.mark ?? null);
   const paint = markColorPaint[cover.color];
   const status = appStatus(plugin, opening ? "open" : null);
-  const computer = useHostSelector(hostClient, (snapshot) =>
-    snapshot.machines.length > 1 && plugin.server?.computerId
-      ? (snapshot.machines.find(
-          (machine) =>
-            machine.id === plugin.server?.computerId ||
-            machine.selfRunnerId === plugin.server?.computerId,
-        )?.name ?? null)
-      : null,
-  );
+  // Which computer runs it is worth saying only once there is more than one, or if removed.
+  const computer = useHostSelector(hostClient, (snapshot) => {
+    const computerId = plugin.server?.computerId ?? null;
+    if (!computerId) return null;
+    const deviceId =
+      snapshot.machines.find(
+        (machine) => machine.id === computerId || machine.selfRunnerId === computerId,
+      )?.id ?? computerId;
+    const name = resolveDeviceDisplayName({
+      deviceId,
+      machines: snapshot.machines,
+      removedDevices: snapshot.removedDevices,
+    });
+    if (name && name.endsWith(" (removed)")) return name;
+    return snapshot.machines.length > 1 ? name : null;
+  });
   const facts = appFacts(plugin, { computer, now: new Date(now) });
   return (
     <li aria-busy={opening} className="app-tile">

@@ -121,8 +121,8 @@ function lastConnected(at: number | null, now: Date): string | null {
 
 const routeWords = {
   "same-computer": "on this computer",
-  "private-network": "via your network",
-  connect: "via Connect",
+  "private-network": "on your network",
+  connect: "over the internet",
 } as const;
 
 function details(

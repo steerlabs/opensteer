@@ -72,6 +72,12 @@ describe("Cloud Computer provisioner wire contract", () => {
     expect(CloudComputerDesiredSchema.parse(computer)).toEqual(computer);
   });
 
+  it("round trips waitingToAdopt on desired state", () => {
+    const { bootstrapToken: _, ...tokenless } = desired;
+    const waiting = { ...tokenless, bootCompleted: false, waitingToAdopt: true };
+    expect(CloudComputerDesiredSchema.parse(waiting)).toEqual(waiting);
+  });
+
   it.each([
     { generation: 0 },
     { hostname: "home.example.com/surprise" },
@@ -196,8 +202,15 @@ describe("Cloud Computer view facts", () => {
       status: "suspended",
       reason: "Your subscription needs attention.",
       reasonCode: "cloud-computer-billing-problem",
+      lapseDeletesAt: "2027-02-14T00:00:00.000Z",
     };
     expect(CloudComputerViewSchema.parse(suspended)).toEqual(suspended);
+    const waiting = {
+      ...preparing,
+      status: "waiting-for-opensteer",
+      adoptsDeploymentId: identity.deploymentId,
+    };
+    expect(CloudComputerViewSchema.parse(waiting)).toEqual(waiting);
   });
 
   it.each([

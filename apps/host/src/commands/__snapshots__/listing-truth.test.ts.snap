@@ -2,7 +2,7 @@
 
 exports[`the listing tells the truth about dispatch (ruling 2) > asks only by the rule: nothing the rule runs now waits for an agent handler 1`] = `
 {
-  "byRule": 88,
+  "byRule": 93,
   "waiting": 0,
 }
 `;

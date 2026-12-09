@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createId, ThreadIdSchema } from "@opensteer/core";
+import { ThreadIdSchema } from "@opensteer/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -470,43 +470,6 @@ describe("one connected agent", () => {
     expect(earlier.querySelector(".connected-agent__history-row")).not.toBeNull();
   });
 
-  it.each([390, 1440])("reads and saves the paired Chrome grant at %d px", async (width) => {
-    const sourceId = createId("browserSource");
-    host = seeded();
-    const read = vi.fn(async () => ({
-      ok: true,
-      data: {
-        extensionDirectory: null,
-        sources: [],
-        sites: [],
-        chromeTabs: [{ paired: true, sourceId, computerName: "Work Mac" }],
-        chromeTabsRepairNames: ["Home Mac"],
-      },
-    }));
-    Object.defineProperty(host.rpc, "browser.sources.get", { value: read, configurable: true });
-    const dispatch = vi.spyOn(host, "dispatch");
-    vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
-    const page = await mount(host, `${base}/${grok}`);
-    page.style.width = `${width}px`;
-    await editAccess(page);
-    const option = page.querySelector<HTMLInputElement>(
-      '[aria-label="Tabs you share from Chrome on Work Mac"]',
-    )!;
-    expect(read).toHaveBeenCalled();
-    expect(option.checked).toBe(false);
-    expect(page.textContent).toContain("To share tabs from Chrome on Home Mac, pair it again.");
-    await act(async () => option.click());
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "connection.update",
-        grant: expect.objectContaining({
-          resources: expect.arrayContaining([{ kind: "chrome-tabs", sourceId }]),
-        }),
-      }),
-    );
-  });
-
   it("shows what it can use, who it says it is, and the honest empty activity", async () => {
     host = seeded();
     const page = await mount(host, `${base}/mcn_00000000-0000-4000-8000-000000000003`);
@@ -718,7 +681,7 @@ describe("one connected agent", () => {
     const page = await mount(host, `${base}/${grok}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Grok”"));
     expect(page.textContent).toContain(
-      "Update Opensteer on your Home to choose what this agent can use.",
+      "Update Opensteer on your main computer to choose what this agent can use.",
     );
     expect(page.querySelector('[aria-labelledby="agent-grant-tasks"]')).toBeNull();
   });
@@ -768,7 +731,7 @@ describe("a chat, as a connected agent", () => {
     const text = page.textContent ?? "";
     expect(text).toContain("You, as “Tim”");
     expect(text).toContain(
-      "Only messages you send as “Tim” give this agent work. To use another account, link it on Messaging: the new one replaces this one.",
+      "Only messages you send as “Tim” give this agent work. To use another account, add it on Messaging: the new one replaces this one.",
     );
     expect(text).toContain(
       "This is chosen when the chat is added and can’t be changed. To change it, disconnect this chat and add it again.",
@@ -1019,7 +982,6 @@ describe("a chat, as a connected agent", () => {
       "consent.scope.everything.label",
       "grant.profiles.title",
       "grant.apps.all",
-      "grant.chromeTabs.title",
     ] as const)
       expect(text, id).not.toContain(agentWords(id));
     // No device as a whole, no profiles or apps: only plugins, and data on the devices that hold it.
@@ -1080,9 +1042,9 @@ describe("a chat, as a connected agent", () => {
   it("says who can give a chat work when nobody is linked as you yet", async () => {
     host = chats();
     const page = await mount(host, `${base}/${chat(4)}`);
-    await vi.waitFor(() => expect(page.textContent).toContain("You, once you link your account"));
+    await vi.waitFor(() => expect(page.textContent).toContain("You, once you add your account"));
     expect(page.textContent).toContain(
-      "No Slack account is linked as you yet. Link yours on Messaging; until then, nothing sent here gives this agent work.",
+      "Opensteer doesn’t know which Slack account is yours yet. Add yours on Messaging; until then, nothing sent here gives this agent work.",
     );
   });
 
@@ -1246,12 +1208,11 @@ describe("a chat, as a connected agent", () => {
     expect(page.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("offers no Chrome pairing note and no Plugins where the chat's shape does not", async () => {
+  it("offers no Plugins where the chat's shape does not", async () => {
     const scene = mockConnectedAgents("chats");
     host = new MockHostClient({
       latencyMs: 0,
       ...scene,
-      chromeTabs: { chromeTabs: [], chromeTabsNeedPairing: true },
       connections: scene.connections.map((row) =>
         row.id === chat(3)
           ? {
@@ -1268,7 +1229,6 @@ describe("a chat, as a connected agent", () => {
     await vi.waitFor(() => expect(team.textContent).toContain("Disconnect “Slack · #team”"));
     await editAccess(team);
     expect(team.textContent).toContain(agentWords("grant.accounts.title"));
-    expect(team.textContent).not.toContain(agentWords("consent.chromeTabs.repair"));
     act(() => root?.unmount());
     const tasksOnly = await mount(host, `${base}/${chat(3)}`);
     await vi.waitFor(() => expect(tasksOnly.textContent).toContain("Disconnect “iMessage”"));

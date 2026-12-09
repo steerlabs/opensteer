@@ -1,4 +1,5 @@
-export const devicesRoute = "/settings/devices";
+/** The Devices list. Its detail pages live under it: `/devices/:deviceId`, `/devices/other/:pluginId`. */
+export const devicesRoute = "/devices";
 
 export function computerAppAnchorId(definitionId: string): string {
   return `computer-app-${definitionId}`;

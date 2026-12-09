@@ -150,6 +150,16 @@ public final class ActivityLog: @unchecked Sendable {
     }
   }
 
+  /// Removes the sign-in history file on disk.
+  public func clear() async {
+    await withCheckedContinuation { continuation in
+      queue.async { [self] in
+        if AtomicFile.exists(url) { try? FileManager.default.removeItem(at: url) }
+        continuation.resume()
+      }
+    }
+  }
+
   private func readNow() -> [ActivityEntry] {
     let data: Data?
     do {

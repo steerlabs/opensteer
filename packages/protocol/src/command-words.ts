@@ -66,6 +66,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "machine.revoke": "Remove a device",
   "machine.access.session.stop": "End a shell session on a device",
   "machine.session.bind": "Link this sign-in to its device",
+  "machine.notice.dismiss": "Dismiss a new device notice",
   "iphone.screen.attach": "Connect an iPhone screen",
   "iphone.screen.detach": "Disconnect an iPhone screen",
   "computer.view.close": "Close a live view",
@@ -84,12 +85,14 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "integration.grant.revoke": "Stop an app using a device's data",
   "integration.disconnect": "Disconnect a device app",
   "settings.plugin.enabled.set": "Turn a plugin, device app or skill on or off",
-  "personal.remoteAccess.request": "Change Remote access",
-  "personal.remoteAccess.pairing.create": "Make a pairing code",
-  "personal.accountLink.approve": "Link this Home to an Opensteer account",
-  "personal.accountLink.complete": "Finish linking an Opensteer account",
-  "personal.accountLink.resume": "Resume linking an Opensteer account",
-  "personal.accountLink.unlink": "Unlink the Opensteer account",
+  "personal.remoteAccess.request": "Change whether your devices reach Opensteer",
+  "personal.accountLink.approve": "Add Opensteer to an Opensteer account",
+  "personal.accountLink.complete": "Finish adding Opensteer to an Opensteer account",
+  "personal.accountLink.resume": "Resume adding Opensteer to an Opensteer account",
+  "personal.accountLink.unlink": "Remove Opensteer from its Opensteer account",
+  "backup.run": "Back up Opensteer now",
+  "mainComputer.change.start": "Move Opensteer to another main computer",
+  "mainComputer.change.cancel": "Stop moving Opensteer",
   "session.revoke": "Sign out another device",
   "connection.authorize": "Answer a connected agent's request to connect",
   "connection.update": "Change a connected agent's access",
@@ -208,6 +211,9 @@ const screenFor: Partial<Record<CommandType, CommandEditor>> = {
   "personal.accountLink.complete": { screen: "account-link" },
   "personal.accountLink.resume": { screen: "account-link" },
   "personal.accountLink.unlink": { screen: "account-link" },
+  "backup.run": { screen: "account-link" },
+  "mainComputer.change.start": { screen: "account-link" },
+  "mainComputer.change.cancel": { screen: "account-link" },
 };
 
 /** Where the person reviews this command, filled in; null where only a plain card can. */
@@ -241,6 +247,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Archive: "archived",
   Arrange: "arranged",
   Ask: "asked",
+  Back: "backed",
   Block: "blocked",
   Cancel: "cancelled",
   Change: "changed",
@@ -437,14 +444,12 @@ export function commandGives(
     case "machine.access.update":
       return "It turns on something agents may use on this device.";
     case "personal.remoteAccess.request":
-      return "Your other devices could reach this Home over the internet.";
-    case "personal.remoteAccess.pairing.create":
-      return "The code lets another device connect to this Home.";
+      return "Your other devices could reach Opensteer over the internet.";
     case "runner.enrollment.createLocal":
     case "runner.enrollment.createPhone":
       return "It adds a device your agents may then use.";
     case "browser.source.pair":
-      return "A Chrome could share its tabs with this Home.";
+      return "This Home could use approved site sign-ins from Chrome.";
     case "thread.access.update":
       return `Agents in this task would act with ${String(input.accessMode)} access.`;
     case "execution.preferences.remember":

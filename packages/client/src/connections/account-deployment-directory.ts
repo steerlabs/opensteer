@@ -1,5 +1,6 @@
 import { readBoundedText } from "@opensteer/shared/boundedJson";
 import {
+  AccountSessionProfileSchema,
   CancelPersonalHostAccountLinkOperationResponseSchema,
   CompletePersonalHostAccountLinkRequestSchema,
   CompletePersonalHostAccountLinkResponseSchema,
@@ -9,13 +10,14 @@ import {
   IssueAccountHostSessionGrantResponseSchema,
   IssuePersonalAccountHostSessionGrantRequestSchema,
   ListAccountDeploymentsResponseSchema,
-  accountDirectoryUnderstandsParameter,
-  canonicalPersonalHomeUnderstanding,
-  RemoveAccountDeploymentResponseSchema,
+  accountPathWithUnderstanding,
+  accountProfilePath,
+  declareAccountUnderstanding,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   type AccountDeployment,
   type AccountDeploymentDirectoryEntry,
+  type AccountSessionProfile,
   type CompletePersonalHostAccountLinkRequest,
   type CompletePersonalHostAccountLinkResponse,
   type ControlPlaneAccountId,
@@ -60,7 +62,6 @@ import {
 
 const directoryTimeoutMs = 15_000;
 const maximumDirectoryResponseBytes = 1 * 1_024 * 1_024;
-const maximumAccountDeployments = 100;
 const verificationConcurrency = 4;
 
 export class AccountRequestError extends ClientOperationError {
@@ -109,13 +110,45 @@ interface DirectoryVerificationFailure {
 }
 
 export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerificationFailure {
-  /** This Account's relation to the listing, which decides what it may do with it. */
-  readonly accountAccess: "owner" | "member";
   /** The directory's name for the place, since it never entered the local catalog. */
   readonly name: string;
+  /** True when the Account says the person signed out on this main computer. */
+  readonly signedOut?: boolean;
+}
+
+/** Where one listed Opensteer runs and whether it is moving, as the Account says. */
+export interface AccountDeploymentMainComputerFacts {
+  readonly deploymentId: DeploymentId;
+  readonly name: string;
+  readonly epoch: number;
+  /** The Host instance the Account pins as its main computer's. */
+  readonly activeHostInstanceId: string;
+  readonly mainComputer: AccountDeploymentDirectoryEntry["mainComputer"];
+  readonly leaseExpired: boolean;
+  readonly lastBackupAt: string | null;
+  readonly transfer: AccountDeploymentDirectoryEntry["transfer"];
+}
+
+export function accountDeploymentMainComputerFacts(
+  entry: AccountDeploymentDirectoryEntry,
+): AccountDeploymentMainComputerFacts {
+  return {
+    deploymentId: entry.id,
+    name: entry.name,
+    epoch: entry.epoch,
+    activeHostInstanceId: entry.authority.hostInstanceId,
+    mainComputer: entry.mainComputer,
+    leaseExpired: entry.leaseExpired,
+    lastBackupAt: entry.lastBackupAt,
+    transfer: entry.transfer,
+  };
 }
 
 export interface AccountDeploymentDirectorySync {
+  /** Every Deployment the Account lists (all are this Account's own), reachable or not. */
+  readonly ownedDeploymentIds: readonly DeploymentId[];
+  /** The same Deployments' main computers, as listed. */
+  readonly mainComputers: readonly AccountDeploymentMainComputerFacts[];
   readonly syncedDeploymentIds: readonly DeploymentId[];
   readonly unavailable: readonly AccountDeploymentDirectoryUnavailable[];
 }
@@ -173,6 +206,30 @@ export class AccountDeploymentDirectoryService {
     return this.#syncTail;
   }
 
+  /**
+   * The Account's list read now, only for where each Opensteer runs: nothing is verified or
+   * projected into the catalog, so it is cheap enough to ask while Opensteer moves.
+   */
+  async readMainComputers(): Promise<readonly AccountDeploymentMainComputerFacts[]> {
+    const accountOrigin = this.#accountOrigin;
+    if (accountOrigin === null) throw new Error("Opensteer account isn't available yet.");
+    const credential = await this.#authorization.accountAuthorizationLease();
+    if (!credential)
+      throw new AccountRequestError({
+        code: null,
+        status: 401,
+        message: "Sign in to your Opensteer account to continue.",
+      });
+    if (credential.issuer !== accountOrigin)
+      throw new Error("The signed-in Account issuer does not match this directory.");
+    const deployments = await this.#fetchDirectory(
+      accountOrigin,
+      credential.authorization,
+      credential.signal,
+    );
+    return deployments.map(accountDeploymentMainComputerFacts);
+  }
+
   get accountOrigin(): string | null {
     return this.#accountOrigin;
   }
@@ -187,13 +244,31 @@ export class AccountDeploymentDirectoryService {
     return credential ? { issuer: credential.issuer, subject: credential.subject } : null;
   }
 
+  async readAccountProfile(): Promise<{
+    readonly identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId };
+    readonly profile: AccountSessionProfile;
+  } | null> {
+    if (this.#accountOrigin === null) return null;
+    try {
+      const result = await this.#accountJsonWithLease(accountProfilePath, { method: "GET" });
+      const parsed = AccountSessionProfileSchema.safeParse(result.body);
+      if (!parsed.success) return null;
+      return { identity: result.identity, profile: parsed.data };
+    } catch {
+      return null;
+    }
+  }
+
   async issuePersonalHostAccountLinkChallenge(
     input: IssuePersonalHostAccountLinkChallengeRequest,
   ): Promise<IssuePersonalHostAccountLinkChallengeResponse> {
-    const response = await this.#accountJson("/v1/account/personal-host-links/challenges", {
-      body: JSON.stringify(IssuePersonalHostAccountLinkChallengeRequestSchema.parse(input)),
-      method: "POST",
-    });
+    const response = await this.#accountJson(
+      accountPathWithUnderstanding("/v1/account/personal-host-links/challenges"),
+      {
+        body: JSON.stringify(IssuePersonalHostAccountLinkChallengeRequestSchema.parse(input)),
+        method: "POST",
+      },
+    );
     return IssuePersonalHostAccountLinkChallengeResponseSchema.parse(response);
   }
 
@@ -202,7 +277,9 @@ export class AccountDeploymentDirectoryService {
     input: CompletePersonalHostAccountLinkRequest,
   ): Promise<CompletePersonalHostAccountLinkResponse> {
     const response = await this.#accountJson(
-      `/v1/account/personal-host-links/${encodeURIComponent(challengeId)}/complete`,
+      accountPathWithUnderstanding(
+        `/v1/account/personal-host-links/${encodeURIComponent(challengeId)}/complete`,
+      ),
       {
         body: JSON.stringify(CompletePersonalHostAccountLinkRequestSchema.parse(input)),
         method: "POST",
@@ -211,7 +288,7 @@ export class AccountDeploymentDirectoryService {
     const completion = CompletePersonalHostAccountLinkResponseSchema.safeParse(response);
     if (!completion.success)
       throw new Error(
-        "The Opensteer account service must be updated before this Host can be linked. Update the Account service, then try linking again.",
+        "Opensteer accounts need an update before this Opensteer can be added. Try again later.",
       );
     return completion.data;
   }
@@ -241,17 +318,6 @@ export class AccountDeploymentDirectoryService {
       },
     );
     return UpdateAccountDeploymentNameResponseSchema.parse(response).deployment;
-  }
-
-  async removeFromAccount(deploymentId: DeploymentId): Promise<void> {
-    const response = RemoveAccountDeploymentResponseSchema.parse(
-      await this.#accountJson(`/v1/account/deployments/${encodeURIComponent(deploymentId)}`, {
-        method: "DELETE",
-      }),
-    );
-    if (response.deploymentId !== deploymentId) {
-      throw new Error("Opensteer account removed a different deployment from the directory.");
-    }
   }
 
   async issuePersonalHostSessionGrant(
@@ -292,10 +358,6 @@ export class AccountDeploymentDirectoryService {
       credential.authorization,
       credential.signal,
     );
-    if (deployments.length > maximumAccountDeployments) {
-      throw new Error("This Account has more Hosts than this Desktop version can safely store.");
-    }
-
     const syncedDeploymentIds: DeploymentId[] = [];
     const unavailable: AccountDeploymentDirectoryUnavailable[] = [];
     const connections: ReturnType<typeof deploymentConnectionFromVerifiedEndpoints>[] = [];
@@ -314,10 +376,11 @@ export class AccountDeploymentDirectoryService {
           connections.push(result.connection);
           syncedDeploymentIds.push(result.deploymentId);
         } else {
+          const deployment = batch[index]!;
           unavailable.push({
             ...result,
-            accountAccess: batch[index]!.access,
-            name: batch[index]!.name,
+            name: deployment.name,
+            ...(deployment.mainComputer?.signedOut ? { signedOut: true } : {}),
           });
         }
       }
@@ -328,7 +391,12 @@ export class AccountDeploymentDirectoryService {
       directoryDeployments: deployments,
       source,
     });
-    return { syncedDeploymentIds, unavailable };
+    return {
+      ownedDeploymentIds: deployments.map(({ id }) => id),
+      mainComputers: deployments.map(accountDeploymentMainComputerFacts),
+      syncedDeploymentIds,
+      unavailable,
+    };
   }
 
   async #fetchDirectory(
@@ -336,9 +404,7 @@ export class AccountDeploymentDirectoryService {
     authorization: string,
     accountSignal: AbortSignal,
   ): Promise<readonly AccountDeploymentDirectoryEntry[]> {
-    const url = new URL("/v1/account/deployments", accountOrigin);
-    // This app understands a Home listed at its own HTTPS address.
-    url.searchParams.set(accountDirectoryUnderstandsParameter, canonicalPersonalHomeUnderstanding);
+    const url = declareAccountUnderstanding(new URL("/v1/account/deployments", accountOrigin));
     const endpoint = url.toString();
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -413,7 +479,11 @@ export class AccountDeploymentDirectoryService {
   async #accountJsonWithLease(
     path: string,
     input: { readonly method: "DELETE" | "GET" | "POST" | "PUT"; readonly body?: string },
-  ): Promise<{ readonly body: unknown; readonly signal: AbortSignal }> {
+  ): Promise<{
+    readonly body: unknown;
+    readonly identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId };
+    readonly signal: AbortSignal;
+  }> {
     const accountOrigin = this.#accountOrigin;
     if (accountOrigin === null) {
       throw new Error("Opensteer account isn't available yet.");
@@ -491,7 +561,11 @@ export class AccountDeploymentDirectoryService {
         }),
       ) as unknown;
       lease.signal.throwIfAborted();
-      return { body, signal: lease.signal };
+      return {
+        body,
+        identity: { issuer: lease.issuer, subject: lease.subject },
+        signal: lease.signal,
+      };
     } catch (error) {
       if (controller.signal.aborted) {
         throw controller.signal.reason instanceof Error
@@ -545,13 +619,13 @@ export class AccountDeploymentDirectoryService {
     } catch {
       return { deploymentId, reason: "identity-mismatch" };
     }
+    const signedOut = deployment.mainComputer?.signedOut === true;
     try {
       if (deployment.reachability === "routed") {
         const projected = deployment.connectRoute;
         if (!projected) {
           return {
             connection: DeploymentConnectionInputSchema.parse({
-              accountAccess: deployment.access,
               accountLivenessExpiresAt: null,
               authority: authorityEnvelope,
               bootstrapMethods: [],
@@ -563,6 +637,7 @@ export class AccountDeploymentDirectoryService {
                 },
               ],
               kind: "personal",
+              ...(signedOut ? { mainComputerSignedOut: true } : {}),
               name: deployment.name,
               personalAccessRoute: null,
               preferredEndpointOrigin: null,
@@ -582,11 +657,16 @@ export class AccountDeploymentDirectoryService {
         ) {
           return { deploymentId, reason: "identity-mismatch" };
         }
-        if (!deployment.lastSeenAt || Date.parse(deployment.lastSeenAt.expiresAt) <= Date.now()) {
+        if (
+          signedOut ||
+          !deployment.lastSeenAt ||
+          Date.parse(deployment.lastSeenAt.expiresAt) <= Date.now()
+        ) {
           return {
             connection: DeploymentConnectionInputSchema.parse({
-              accountAccess: deployment.access,
-              accountLivenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? deployment.updatedAt,
+              accountLivenessExpiresAt: signedOut
+                ? null
+                : (deployment.lastSeenAt?.expiresAt ?? deployment.updatedAt),
               authority: authorityEnvelope,
               bootstrapMethods: [],
               endpoints: [
@@ -597,6 +677,7 @@ export class AccountDeploymentDirectoryService {
                 }),
               ],
               kind: "personal",
+              ...(signedOut ? { mainComputerSignedOut: true } : {}),
               name: deployment.name,
               personalAccessRoute: accessRoute,
               preferredEndpointOrigin: null,
@@ -623,7 +704,6 @@ export class AccountDeploymentDirectoryService {
         }
         return {
           connection: deploymentConnectionFromVerifiedPersonalRoute({
-            accountAccess: deployment.access,
             accountLivenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? null,
             name: deployment.name,
             source,
@@ -650,10 +730,10 @@ export class AccountDeploymentDirectoryService {
       }
       return {
         connection: deploymentConnectionFromVerifiedEndpoints({
-          accountAccess: deployment.access,
           endpoints: [verified],
           // A Home on its own server is listed at its canonical origin.
           kind: "personal",
+          ...(signedOut ? { mainComputerSignedOut: true } : {}),
           name: deployment.name,
           source,
         }),

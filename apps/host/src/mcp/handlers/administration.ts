@@ -1,10 +1,11 @@
 import { projectMachines } from "../../runtime/machines.js";
 import {
   deviceAccessStates,
+  deviceSwitchAdmits,
   grantedDeviceApprovals,
   type PersonalEnvironmentRecord,
 } from "@opensteer/database";
-import { lentNow } from "../lent-now.js";
+import { lentNow, lentPhoneDisplay } from "../lent-now.js";
 import type { z } from "zod";
 import {
   OpensteerError,
@@ -15,9 +16,9 @@ import {
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
 } from "@opensteer/core";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { iphoneScreenDefinitionId, isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
-import { RunnerModuleNameSchema } from "@opensteer/protocol";
+import { deviceAccess, RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
 import { callerLineage, type AgentCaller } from "../agent-caller.js";
 import { computerIds } from "../computer-ids.js";
@@ -250,7 +251,7 @@ export class AdministrationToolHandlers {
             !screenRunner.revokedAt &&
             runners.identityForRunner(screenRunner.id)?.connectionGeneration ===
               screenRunner.connectionGeneration &&
-            hub.attached(device.id),
+            hub.attached(device.id, iphoneScreenDefinitionId),
           screenStatus: hub.deviceStatus(device.id),
           phoneAccess:
             connections.find(
@@ -284,28 +285,33 @@ export class AdministrationToolHandlers {
             : {
                 browser: "unsupported" as const,
                 files: "unsupported" as const,
-                apps: device.accessPolicy.apps ? ("enabled" as const) : ("disabled" as const),
+                apps: deviceAccess(device.accessPolicy).apps
+                  ? ("enabled" as const)
+                  : ("disabled" as const),
                 agents: "unsupported" as const,
               };
           // A selected grant learns only that a granted Device exists and whether it is
           // reachable: nothing of its other apps, drivers, switches, shells or capabilities.
           if (grantedDevices) {
-            const display = grantedPhones.has(device.id) ? summary?.phoneDisplay : null;
-            const driver = display?.driver;
-            const driverVisible =
-              driver &&
-              drivers.some(
-                (binding) =>
-                  binding.runnerId === driver.runnerId &&
-                  binding.role === "self" &&
-                  binding.detachedAt === null &&
-                  grantedDevices.has(binding.deviceId),
-              );
+            // "Let agents use" off, read as every tool's admission reads it: the device is still
+            // listed, so the agent can say the person may turn it on, but it is named and said to
+            // be off, with nothing it reports now (memory, load, power, running tasks, screen).
+            const agentsMayUse = deviceSwitchAdmits(device.accessPolicy, "use");
+            const display =
+              agentsMayUse && grantedPhones.has(device.id) ? summary?.phoneDisplay : null;
             const phoneDisplay =
-              display && !driverVisible
-                ? { ...display, driver: null, setup: { location: display.setup.location } }
-                : display;
+              display &&
+              lentPhoneDisplay(display, (runnerId) =>
+                drivers.some(
+                  (binding) =>
+                    binding.runnerId === runnerId &&
+                    binding.role === "self" &&
+                    binding.detachedAt === null &&
+                    grantedDevices.has(binding.deviceId),
+                ),
+              );
             const holdsDevice =
+              agentsMayUse &&
               self !== undefined &&
               selectedLent !== null &&
               agentGrantAllows(selectedLent.grant, { kind: "shell", deviceId: device.id }, "read");
@@ -329,7 +335,7 @@ export class AdministrationToolHandlers {
               access: {
                 browser: "unsupported" as const,
                 files: "unsupported" as const,
-                apps: "enabled" as const,
+                apps: agentsMayUse ? ("enabled" as const) : ("disabled" as const),
               },
               sessions: [],
             };

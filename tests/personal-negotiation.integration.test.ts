@@ -35,6 +35,9 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
       startPersonalRuntime({
         databaseUrl: database.url,
         agentHome: { computerId: createId("runner"), path: directory },
+        // Linked to an Account, as every Opensteer is: only then does the Home take the
+        // Account's sign-in form, the one browser post that carries no version.
+        personalAccountIssuer: new URL("https://account.negotiation.test"),
       }),
     );
     const descriptor = await (

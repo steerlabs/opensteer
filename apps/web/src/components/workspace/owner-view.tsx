@@ -197,7 +197,7 @@ export function OwnerView({
       );
       if (!result.activated) {
         const words = {
-          "deployment-changed": "Select this app’s place and try again.",
+          "deployment-changed": "Open the Opensteer this app belongs to and try again.",
           "not-local": "This app isn’t on this Mac.",
           "view-ended": "This view has ended. Open the app’s view again.",
           "app-changed": `${targetName} is no longer available on this Mac.`,

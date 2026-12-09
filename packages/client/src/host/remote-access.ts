@@ -19,13 +19,6 @@ import { remoteAccessDisconnectWarning } from "./personal-remote-access.js";
  * and the view reads its progress and outcome from the Host.
  */
 
-/**
- * The one switch for O3: a person signed in to their Opensteer account who starts Opensteer on
- * their Mac gets Remote access turned on in the same step, so their phone and connected agents
- * reach it at once. They can turn it off in Settings. Flip to false to leave it off.
- */
-export const remoteAccessOnWhenSignedInStart: boolean = true;
-
 /** The Account link as the computer's own app sees it; absent where only the Host is known. */
 export type RemoteAccessLink = DesktopPersonalAccountLinkStatus["status"];
 
@@ -37,8 +30,64 @@ export interface RemoteAccessFacts {
   /** Whether this device is signed in to the Opensteer account; null where linking signs in itself. */
   readonly signedIn: boolean | null;
   readonly computerName: string | null;
-  /** The last Add a device that failed, in a sentence; read errors stay in `statusUnreadable`. */
-  readonly pairingError?: string | null;
+  /** The computer's own app knows it is offline (false); null or absent where nobody knows. */
+  readonly online?: boolean | null;
+  /**
+   * Signed in on the computer's own app, Opensteer not turned on there yet, and "Connecting…"
+   * has gone on for `remoteAccessStallMs`: the screen stops waiting quietly and offers Try
+   * again, which finds the cause. (Once it is on, the Host's own report says when it stalled.)
+   */
+  readonly connectingStalled?: boolean;
+  /** The clock `remoteRoute` reads the Host's report against; now when absent. */
+  readonly now?: number;
+}
+
+/** How long "Connecting…" goes on before a screen says it couldn't connect and offers Try again. */
+export const remoteAccessStallMs = 60_000;
+
+/**
+ * Whether the person's other devices can open Opensteer right now, read from the Host's live
+ * report. This is the one reading: Account settings, the phone's Account section and Connected
+ * agents all take "Connected" and "Couldn't connect" from it, so none can say Connected while
+ * the Host says the route is down.
+ */
+export type RemoteRoute =
+  | { readonly kind: "off" }
+  | { readonly kind: "live" }
+  | {
+      readonly kind: "connecting";
+      /** When the Host's report entered its current state; null when it has none yet. */
+      readonly since: string | null;
+      /** The Host says it is down, or it has been connecting for `remoteAccessStallMs`. */
+      readonly stalled: boolean;
+    };
+
+export function remoteRoute(
+  status: Pick<PersonalRemoteAdministrationStatus, "access" | "reach">,
+  now: number = Date.now(),
+): RemoteRoute {
+  const { mode, route } = status.access;
+  if (mode === "off") return { kind: "off" };
+  if (route === null) return { kind: "connecting", since: null, stalled: false };
+  // A private address an earlier release set up has no live report: it answers when its
+  // network does.
+  if (mode !== "connect") return { kind: "live" };
+  const reach = status.reach ?? null;
+  if (reach?.state === "live") return { kind: "live" };
+  if (reach === null) return { kind: "connecting", since: null, stalled: false };
+  const since = Date.parse(reach.since);
+  return {
+    kind: "connecting",
+    since: reach.since,
+    stalled: reach.state === "down" || (!Number.isNaN(since) && now - since >= remoteAccessStallMs),
+  };
+}
+
+/** When a connecting route will have gone on long enough to offer Try again; null if never. */
+export function remoteRouteStallsAt(route: RemoteRoute): number | null {
+  if (route.kind !== "connecting" || route.stalled || route.since === null) return null;
+  const since = Date.parse(route.since);
+  return Number.isNaN(since) ? null : since + remoteAccessStallMs;
 }
 
 /**
@@ -64,10 +113,9 @@ export type RemoteAccessGoal =
   | "turn-off"
   | "reset-key"
   | "remove-link"
-  | "finish-adding"
   | "repair-link"
-  | "use-private"
-  | "recover";
+  /** Opensteer is on but the Host says other devices can't reach it: ask the Host to repair it. */
+  | "repair-route";
 
 export type RemoteAccessRunStep = "checking" | "sign-in" | "link" | "resume" | "repair" | "request";
 
@@ -82,41 +130,29 @@ export type RemoteAccessRunState =
       readonly kind: "failed";
       readonly goal: RemoteAccessGoal;
       readonly message: string;
-      /** The address a refused `use-private` asked for, so Try again sends it again. */
-      readonly privateOrigin?: string;
     };
 
 export type RemoteAccessState =
   | "loading"
   | "unreadable"
   | "connect-unavailable"
-  | "off"
   | "off-signed-out"
-  | "turning-on"
+  | "connecting"
+  | "offline"
+  | "connect-stalled"
   | "turning-off"
   | "resetting-key"
   | "removing-link"
   | "waiting-for-app"
   | "on-connect"
-  | "on-private"
   | "turn-on-failed"
   | "change-failed"
-  | "add-device-failed"
-  | "link-activating"
   | "link-needs-repair"
   | "linked-elsewhere";
 
+/** What a person can press. There is no switch: signing in is how Opensteer becomes reachable. */
 export type RemoteAccessActionId =
-  | "turn-on"
-  | "turn-off"
-  | "cancel"
-  | "try-again"
-  | "finish-adding"
-  | "repair-link"
-  | "remove-link"
-  | "reset-key"
-  | "use-account"
-  | "add-device";
+  "sign-in" | "try-again" | "repair-link" | "remove-link" | "reset-key";
 
 export interface RemoteAccessAction {
   readonly id: RemoteAccessActionId;
@@ -127,26 +163,17 @@ export interface RemoteAccessAction {
   readonly detail: string | null;
 }
 
-export interface RemoteAccessStep {
-  readonly label: string;
-  readonly state: "done" | "active" | "todo";
-}
-
 export interface RemoteAccessView {
   readonly state: RemoteAccessState;
   readonly tone: "neutral" | "busy" | "on" | "attention";
   /** One or two words: the status. */
   readonly title: string;
   readonly sentence: string;
-  /** Whether remote access is configured on; a switch shows this. */
+  /** Whether the Host holds a route other devices use (it may still be connecting). */
   readonly on: boolean;
   readonly primary: RemoteAccessAction | null;
-  readonly secondary: readonly RemoteAccessAction[];
   /** Rare, technical actions every surface keeps under Advanced. */
   readonly advanced: readonly RemoteAccessAction[];
-  /** Whether Advanced offers typing a private network address. */
-  readonly privateNetwork: boolean;
-  readonly steps: readonly RemoteAccessStep[] | null;
   /** The address it is reachable at, when on. */
   readonly address: string | null;
 }
@@ -160,9 +187,7 @@ const action = (
   confirm: string | null = null,
   detail: string | null = null,
 ): RemoteAccessAction => ({ confirm, detail, id, label });
-const turnOn = action("turn-on", "Turn on");
-const turnOff = action("turn-off", "Turn off", remoteAccessDisconnectWarning);
-const cancel = action("cancel", "Cancel");
+const signIn = action("sign-in", "Sign in");
 const tryAgain = action("try-again", "Try again");
 
 /** The Host's link, sharpened by what the computer's own app knows about it. */
@@ -183,27 +208,21 @@ function outstanding(
   return operation?.state === "pending" || operation?.state === "running";
 }
 
-function intentGoal(intent: PersonalRemoteAdministrationOperation["intent"]): RemoteAccessGoal {
-  if (intent.action === "configure")
-    return intent.mode === "connect"
-      ? "turn-on"
-      : intent.mode === "off"
-        ? "turn-off"
-        : "use-private";
+/** The goal a Host change carries out; null for a bare recover an earlier release left. */
+function intentGoal(
+  intent: PersonalRemoteAdministrationOperation["intent"],
+): RemoteAccessGoal | null {
+  // A private address an earlier release set up turns access on too; trying it again turns on
+  // through the account, the one way any surface offers now.
+  if (intent.action === "configure") return intent.mode === "off" ? "turn-off" : "turn-on";
   if (intent.action === "rotate") return "reset-key";
   if (intent.action === "unlink") return "remove-link";
-  return "recover";
+  if (intent.action === "repair") return "repair-route";
+  return null;
 }
 
-function goalIntent(
-  goal: RemoteAccessGoal,
-  privateOrigin: string | null,
-): PersonalRemoteAdministrationIntent | null {
+function goalIntent(goal: RemoteAccessGoal): PersonalRemoteAdministrationIntent | null {
   switch (goal) {
-    case "use-private":
-      return privateOrigin === null
-        ? null
-        : { action: "configure", mode: "private", privateOrigin };
     case "turn-on":
       return { action: "configure", mode: "connect", privateOrigin: null };
     case "turn-off":
@@ -212,6 +231,8 @@ function goalIntent(
       return { action: "rotate" };
     case "remove-link":
       return { action: "unlink" };
+    case "repair-route":
+      return { action: "repair" };
     default:
       return null;
   }
@@ -223,11 +244,7 @@ function sameIntent(
 ): boolean {
   if (left.action !== right.action) return false;
   if (left.action !== "configure") return true;
-  return (
-    right.action === "configure" &&
-    left.mode === right.mode &&
-    (left.mode !== "private" || left.privateOrigin === right.privateOrigin)
-  );
+  return right.action === "configure" && left.mode === right.mode;
 }
 
 /**
@@ -242,12 +259,27 @@ function standingFailure(
   return status.operation?.state === "failed" ? status.operation : null;
 }
 
+/**
+ * The Host's failed change a screen shows, with the goal its Try again runs. A failure Try
+ * again could do nothing about (what it tried is true anyway, or an earlier release left one
+ * that can't be tried again) is not shown: the screen says what is true now instead.
+ */
+function standingGoal(facts: RemoteAccessFacts): {
+  readonly goal: RemoteAccessGoal;
+  readonly operation: PersonalRemoteAdministrationOperation;
+} | null {
+  const operation = facts.status ? standingFailure(facts.status) : null;
+  const goal = operation ? intentGoal(operation.intent) : null;
+  if (!operation || !goal) return null;
+  // Which steps remain never depends on the port, only whether a step can run.
+  return nextRemoteAccessStep(goal, facts, {}).kind === "done" ? null : { goal, operation };
+}
+
 /** What `goal` needs next, from live state; `done` once nothing is left for this device. */
 export function nextRemoteAccessStep(
   goal: RemoteAccessGoal,
   facts: RemoteAccessFacts,
   port: Pick<RemoteAccessPort, "repair" | "signIn">,
-  privateOrigin: string | null = null,
 ):
   | { readonly kind: "done" }
   | { readonly kind: "checking" }
@@ -265,7 +297,7 @@ export function nextRemoteAccessStep(
   // for it: an equivalent one is this goal in progress, and anything else
   // must finish (or be turned off) first.
   if (outstanding(status.operation) && goal !== "turn-off") return { kind: "done" };
-  const intent = goalIntent(goal, privateOrigin);
+  const intent = goalIntent(goal);
   // Trying a failed change again keeps its identity, so a retried key reset
   // or Connect setup is the same change to the Account, not a second one.
   // It still has work left even when the mode already matches.
@@ -273,24 +305,26 @@ export function nextRemoteAccessStep(
   // Only the very change this goal names is tried again; another device's
   // failure is never replayed in its place.
   const retry = failed !== null && intent !== null && sameIntent(failed.intent, intent);
-  if (goal === "recover" && !retry) return { kind: "done" };
+  if (
+    goal === "repair-route" &&
+    !retry &&
+    (status.access.mode !== "connect" || remoteRoute(status, facts.now).kind === "live")
+  )
+    return { kind: "done" };
   if (goal === "repair-link") {
     if (link !== "needs-repair") return { kind: "done" };
     return port.repair ? { kind: "repair" } : { kind: "blocked", message: repairSentence(name) };
   }
-  if (goal === "turn-on" || goal === "finish-adding") {
-    if (goal === "turn-on" && status.access.mode === "connect" && !retry) return { kind: "done" };
-    if (goal === "turn-on" && status.accountIssuer === null)
+  if (goal === "turn-on") {
+    if (status.access.mode === "connect" && !retry) return { kind: "done" };
+    if (status.accountIssuer === null)
       return { kind: "blocked", message: connectUnavailableSentence };
     if (link === "linked-elsewhere") return { kind: "blocked", message: elsewhereSentence(name) };
     if (link === "needs-repair") return { kind: "blocked", message: repairSentence(name) };
     if (link === "unlinking") return { kind: "done" };
     if (link === "activating") return { kind: "resume" };
-    if (link === "unlinked") {
-      if (goal === "finish-adding") return { kind: "done" };
+    if (link === "unlinked")
       return facts.signedIn === false && port.signIn ? { kind: "sign-in" } : { kind: "link" };
-    }
-    if (goal === "finish-adding") return { kind: "done" };
   }
   if (goal === "turn-off") {
     if (outstanding(status.operation)) {
@@ -298,13 +332,6 @@ export function nextRemoteAccessStep(
       if (pending.action === "configure" && pending.mode === "off") return { kind: "done" };
     } else if (status.access.mode === "off" && !retry) return { kind: "done" };
   }
-  if (
-    goal === "use-private" &&
-    !retry &&
-    status.access.mode === "private" &&
-    status.access.route?.document.route.origin === privateOrigin
-  )
-    return { kind: "done" };
   if (
     goal === "remove-link" &&
     !retry &&
@@ -326,11 +353,11 @@ function capitalized(text: string): string {
 
 const unreadableSentence = "Couldn’t check this right now. Try again in a moment.";
 const connectUnavailableSentence =
-  "Opening Opensteer from anywhere isn’t available in this version. You can use a private network instead, in Advanced.";
+  "Opening Opensteer from anywhere isn’t available in this version.";
 const elsewhereSentence = (name: string) =>
-  `${capitalized(name)} is in a different Opensteer account. Remove the link to add it to yours.`;
+  `${capitalized(name)} is signed in to a different Opensteer account. Sign it out of that account to use it with yours.`;
 const repairSentence = (name: string) =>
-  `${capitalized(name)}’s link to your account needs repair before this can turn on.`;
+  `Opensteer on ${name} needs repair before your other devices can reach it.`;
 
 function stepFailureSentence(step: RemoteAccessRunStep, name: string): string {
   switch (step) {
@@ -340,7 +367,7 @@ function stepFailureSentence(step: RemoteAccessRunStep, name: string): string {
     case "resume":
       return `Couldn’t add ${name} to your account. Try again.`;
     case "repair":
-      return `Couldn’t repair ${name}’s link to your account. Try again.`;
+      return `Couldn’t repair Opensteer on ${name}. Try again.`;
     default:
       return somethingWentWrong;
   }
@@ -360,51 +387,31 @@ export class RemoteAccessPortError extends Error {
   }
 }
 
-function turnOnSteps(facts: RemoteAccessFacts, name: string): readonly RemoteAccessStep[] {
-  const link = remoteAccessLink(facts);
-  const linked = link === "linked";
-  const done = [
-    ...(facts.signedIn === null
-      ? []
-      : [{ label: "Sign in to your Opensteer account", done: linked || facts.signedIn === true }]),
-    { label: `Add ${name} to your account`, done: linked },
-    { label: "Turn on the connection", done: facts.status?.access.mode === "connect" },
-  ];
-  const active = done.findIndex((step) => !step.done);
-  return done.map((step, index) => ({
-    label: step.label,
-    state: step.done ? "done" : index === active ? "active" : "todo",
-  }));
-}
-
 function view(
   state: RemoteAccessState,
   tone: RemoteAccessView["tone"],
   title: string,
   sentence: string,
-  options: Partial<
-    Pick<
-      RemoteAccessView,
-      "address" | "advanced" | "on" | "primary" | "privateNetwork" | "secondary" | "steps"
-    >
-  > = {},
+  options: Partial<Pick<RemoteAccessView, "address" | "advanced" | "on" | "primary">> = {},
 ): RemoteAccessView {
   return {
     address: options.address ?? null,
     advanced: options.advanced ?? [],
     on: options.on ?? false,
     primary: options.primary ?? null,
-    privateNetwork: options.privateNetwork ?? false,
-    secondary: options.secondary ?? [],
     state,
-    steps: options.steps ?? null,
     sentence,
     title,
     tone,
   };
 }
 
-/** The one status, sentence and action every surface shows. */
+/**
+ * The one status, sentence and action every surface shows. Signed in is the only state a
+ * person manages: a signed-in Opensteer is kept reachable by the computer it runs on (the Mac
+ * app's main-computer reconciler, or a Cloud Computer's Home), so anything short of reachable
+ * while signed in reads "Connecting…" with nothing to press, and signed out offers Sign in.
+ */
 export function remoteAccessView(
   facts: RemoteAccessFacts,
   run: RemoteAccessRunState = idle,
@@ -415,14 +422,14 @@ export function remoteAccessView(
   if (!status)
     return facts.statusUnreadable
       ? view("unreadable", "attention", "Can’t check", unreadableSentence)
-      : view("loading", "neutral", "Checking…", `Checking how ${name} can be opened.`);
+      : view("loading", "neutral", "Checking…", `Checking whether your devices can reach ${name}.`);
   const { access } = status;
   const on = access.mode !== "off";
   const address = access.route?.document.route.origin ?? null;
   const link = remoteAccessLink(facts);
   const operation = status.operation;
-  // While on, Off is always one tap away; while turning on, Cancel is.
-  const stopping = on ? [turnOff] : [];
+  const connecting = (sentence: string): RemoteAccessView =>
+    view("connecting", "busy", "Connecting…", sentence, { on });
 
   const busy = (goal: RemoteAccessGoal, detail: string | null): RemoteAccessView => {
     switch (goal) {
@@ -430,8 +437,8 @@ export function remoteAccessView(
         return view(
           "turning-off",
           "busy",
-          "Turning off…",
-          `${Name} will stop opening from anywhere.`,
+          "Disconnecting…",
+          `${Name} will stop being reachable from your other devices.`,
           { on },
         );
       case "reset-key":
@@ -443,117 +450,70 @@ export function remoteAccessView(
           {
             address,
             on,
-            secondary: stopping,
           },
         );
       case "remove-link":
         return view(
           "removing-link",
           "busy",
-          "Removing…",
-          `Removing ${name} from your Opensteer account…`,
-          {
-            on,
-            secondary: stopping,
-          },
+          "Signing out…",
+          `Signing ${name} out of your Opensteer account…`,
+          { on },
         );
-      default: {
-        const step = run.kind === "running" ? run.step : null;
-        const linking =
-          step === "link" ||
-          step === "resume" ||
-          step === "repair" ||
-          ((goal === "turn-on" || goal === "finish-adding") && link !== "linked");
-        const sentence =
-          step === "sign-in"
-            ? "Finish signing in to your Opensteer account."
-            : linking
-              ? `Adding ${name} to your account…`
-              : (detail ?? "Setting up the connection…");
-        return view("turning-on", "busy", "Turning on…", sentence, {
-          on,
-          secondary: [cancel],
-          steps: goal === "turn-on" ? turnOnSteps(facts, name) : null,
-        });
-      }
+      default:
+        return run.kind === "running" && run.step === "sign-in"
+          ? connecting("Finish signing in in your browser.")
+          : connecting(reachingSentence(name));
     }
   };
 
   if (outstanding(operation)) {
     if (!status.executorConnected)
-      return view(
-        "waiting-for-app",
-        "busy",
-        "Waiting",
-        `Open Opensteer on ${name} to finish this change.`,
-        { on, secondary: [cancel] },
-      );
-    return busy(intentGoal(operation.intent), operation.detail);
+      return view("waiting-for-app", "busy", "Waiting", `Open Opensteer on ${name} to finish.`, {
+        on,
+      });
+    return busy(intentGoal(operation.intent) ?? "turn-on", null);
   }
   if (run.kind === "running" && run.step !== "checking") return busy(run.goal, null);
 
-  // Settled from here on: Advanced is open, and a private network can be set
-  // up without an Opensteer account.
-  const removeLink = action(
-    "remove-link",
-    "Remove from account",
-    remoteAccessDisconnectWarning,
-    "Your devices stop reaching this computer from anywhere.",
-  );
-  const linkedHere = access.accountLink !== null && link !== "linked-elsewhere";
   const settled = (
     state: RemoteAccessState,
     tone: RemoteAccessView["tone"],
     title: string,
     sentence: string,
     options: Parameters<typeof view>[4] = {},
-  ) =>
-    view(state, tone, title, sentence, {
-      address,
-      on,
-      privateNetwork: true,
-      ...options,
-    });
+  ) => view(state, tone, title, sentence, { address, on, ...options });
 
   const failure = (goal: RemoteAccessGoal, message: string): RemoteAccessView => {
-    if (
-      !on &&
-      (goal === "turn-on" ||
-        goal === "recover" ||
-        goal === "finish-adding" ||
-        goal === "use-private")
-    )
-      return settled("turn-on-failed", "attention", "Couldn’t turn on", message, {
-        primary: tryAgain,
-      });
+    if (goal === "turn-on" || goal === "repair-route")
+      return settled(
+        on ? "change-failed" : "turn-on-failed",
+        "attention",
+        "Couldn’t connect",
+        message,
+        {
+          primary: tryAgain,
+        },
+      );
     const title =
       goal === "turn-off"
-        ? "Couldn’t turn off"
+        ? "Couldn’t disconnect"
         : goal === "reset-key"
           ? "Couldn’t reset"
           : goal === "remove-link"
-            ? "Couldn’t remove"
-            : goal === "repair-link"
-              ? "Couldn’t repair"
-              : "Couldn’t finish";
-    const stillOn =
-      on && (goal === "turn-off" || goal === "reset-key" || goal === "remove-link")
-        ? ` ${Name} can still be opened from anywhere.`
-        : "";
-    return settled("change-failed", "attention", title, `${message}${stillOn}`, {
-      primary: tryAgain,
-      secondary: goal === "turn-off" ? [] : stopping,
-    });
+            ? "Couldn’t sign out"
+            : "Couldn’t repair";
+    return settled("change-failed", "attention", title, message, { primary: tryAgain });
   };
-  const standing = standingFailure(status);
+  const standing = standingGoal(facts);
   const failed =
     run.kind === "failed"
       ? run
       : standing && {
-          goal: intentGoal(standing.intent),
-          message: standing.detail ?? somethingWentWrong,
+          goal: standing.goal,
+          message: standing.operation.detail ?? somethingWentWrong,
         };
-  // A link only Remove link or Repair can fix outranks a change it blocked.
+  // Only Remove or Repair can fix these, so they outrank a change they blocked.
   const linkFirst =
     !on &&
     (link === "linked-elsewhere" || link === "needs-repair") &&
@@ -561,14 +521,25 @@ export function remoteAccessView(
     failed?.goal !== "repair-link";
   if (failed && !linkFirst) return failure(failed.goal, failed.message);
 
+  // On: Connected only once the Host says the route is up. Until then it is connecting by
+  // itself, unless this computer knows it is offline, or the Host says it stalled.
+  const route = remoteRoute(status, facts.now);
+  if (access.mode === "connect" && route.kind !== "live") {
+    if (facts.online === false)
+      return settled("offline", "attention", "Offline", offlineSentence(name));
+    if (route.kind === "connecting" && route.stalled)
+      return settled("connect-stalled", "attention", "Couldn’t connect", stalledSentence(name), {
+        primary: tryAgain,
+      });
+    return connecting(reachingSentence(name));
+  }
   if (access.mode === "connect")
     return settled(
       "on-connect",
       "on",
-      "On",
+      "Connected",
       `Your phone and signed-in computers can open ${name} from anywhere.`,
       {
-        primary: turnOff,
         advanced: [
           action(
             "reset-key",
@@ -576,124 +547,76 @@ export function remoteAccessView(
             remoteAccessDisconnectWarning,
             "Only if you think it leaked. Your devices reconnect on their own.",
           ),
-          removeLink,
         ],
       },
     );
-  if (access.mode === "private") {
-    const addDevice = action("add-device", "Add a device");
-    const advanced = [
-      ...(status.accountIssuer === null
-        ? []
-        : [
-            action(
-              "use-account",
-              "Use your Opensteer account instead",
-              remoteAccessDisconnectWarning,
-              "Open it from anywhere without your own network.",
-            ),
-          ]),
-      ...(linkedHere ? [removeLink] : []),
-    ];
-    if (facts.pairingError)
-      return settled(
-        "add-device-failed",
-        "attention",
-        "Couldn’t add a device",
-        facts.pairingError,
-        {
-          primary: { ...addDevice, label: "Try again" },
-          secondary: [turnOff],
-          advanced,
-        },
-      );
-    return settled(
-      "on-private",
-      "on",
-      "On",
-      `Devices on your private network can open ${name} at this address.`,
-      { primary: addDevice, secondary: [turnOff], advanced },
-    );
-  }
   if (link === "linked-elsewhere")
     return settled("linked-elsewhere", "attention", "Another account", elsewhereSentence(name), {
-      primary: action("remove-link", "Remove link", remoteAccessDisconnectWarning),
+      primary: action("remove-link", "Sign out of that account", remoteAccessDisconnectWarning),
     });
   if (link === "needs-repair")
     return settled("link-needs-repair", "attention", "Needs repair", repairSentence(name), {
       primary: action("repair-link", "Repair"),
     });
-  if (link === "activating")
-    return settled(
-      "link-activating",
-      "attention",
-      "Almost done",
-      `${Name} is saved to your account but not added yet.`,
-      {
-        primary: action("finish-adding", "Finish adding"),
-        secondary: [action("remove-link", "Remove")],
-      },
-    );
   if (status.accountIssuer === null)
     return settled("connect-unavailable", "neutral", "Off", connectUnavailableSentence);
-  const advanced = linkedHere ? [removeLink] : [];
-  if (facts.signedIn === false && link !== "linked")
+  // Signed in counts only from the computer's own app (where `link` is known): another device
+  // being signed in says nothing about the computer Opensteer runs on.
+  const signedInThere = facts.link !== null && facts.signedIn === true;
+  if (link === "unlinked" && !signedInThere)
     return settled(
       "off-signed-out",
       "neutral",
-      "Off",
-      `Only ${name} can use Opensteer. Turning this on asks you to sign in first.`,
-      { primary: turnOn, advanced },
+      "Signed out",
+      `Sign in to reach ${name} from your other devices.`,
+      { primary: signIn },
     );
-  return settled("off", "neutral", "Off", `Only ${name} can use Opensteer.`, {
-    primary: turnOn,
-    advanced,
-  });
+  // Signed in and not reachable yet: the computer it runs on is connecting it by itself, unless
+  // its own app knows it has no internet, or it has been trying for a while. A line that never
+  // resolves is never shown: it says what is true and offers Try again, which names the cause.
+  if (signedInThere && facts.online === false)
+    return settled("offline", "attention", "Offline", offlineSentence(name));
+  if (signedInThere && facts.connectingStalled)
+    return settled("connect-stalled", "attention", "Couldn’t connect", stalledSentence(name), {
+      primary: tryAgain,
+    });
+  return connecting(reachingSentence(name));
 }
+
+const offlineSentence = (name: string) =>
+  `${capitalized(name)} isn’t connected to the internet. Your other devices can reach it once it’s back online.`;
+const stalledSentence = (name: string) =>
+  `Your other devices can’t reach ${name} yet. Try again to see why.`;
+
+const reachingSentence = (name: string) =>
+  `Your other devices will be able to reach ${name} in a moment.`;
 
 /** The goal a view action starts, given the state it was offered in. */
-export interface RemoteAccessChoice {
-  readonly goal: RemoteAccessGoal;
-  /** The address `use-private` sets, including when trying a failed one again. */
-  readonly privateOrigin: string | null;
-}
-
 export function remoteAccessActionGoal(
   id: RemoteAccessActionId,
   facts: RemoteAccessFacts,
   run: RemoteAccessRunState,
-): RemoteAccessChoice | null {
-  const choice = (goal: RemoteAccessGoal): RemoteAccessChoice => ({ goal, privateOrigin: null });
+): RemoteAccessGoal | null {
   switch (id) {
-    case "turn-on":
-    case "use-account":
-      return choice("turn-on");
-    case "turn-off":
-    case "cancel":
-      return choice("turn-off");
+    case "sign-in":
+      return "turn-on";
     case "reset-key":
-      return choice("reset-key");
+      return "reset-key";
     case "remove-link":
-      return choice("remove-link");
-    case "finish-adding":
-      return choice("finish-adding");
+      return "remove-link";
     case "repair-link":
-      return choice("repair-link");
+      return "repair-link";
     case "try-again": {
-      if (run.kind === "failed")
-        return { goal: run.goal, privateOrigin: run.privateOrigin ?? null };
-      const failed = facts.status ? standingFailure(facts.status) : null;
-      if (!failed || failed.intent.action === "recover") return null;
-      return {
-        goal: intentGoal(failed.intent),
-        privateOrigin:
-          failed.intent.action === "configure" && failed.intent.mode === "private"
-            ? failed.intent.privateOrigin
-            : null,
-      };
+      // Try again does what the screen it was pressed on is about: the failure it shows, or
+      // for a connection that stalled, the step that is missing. That step's refusal, if any,
+      // is what the screen says next.
+      if (run.kind === "failed") return run.goal;
+      const standing = standingGoal(facts);
+      if (standing) return standing.goal;
+      const { state } = remoteAccessView(facts, run);
+      if (state !== "connect-stalled") return null;
+      return facts.status?.access.mode === "connect" ? "repair-route" : "turn-on";
     }
-    case "add-device":
-      return null;
   }
 }
 
@@ -763,23 +686,17 @@ export class RemoteAccessRunner {
     // A failure stops standing once what it tried is true anyway.
     if (
       this.#state.kind === "failed" &&
-      nextRemoteAccessStep(
-        this.#state.goal,
-        this.#current(),
-        this.#port,
-        this.#state.privateOrigin ?? null,
-      ).kind === "done"
+      nextRemoteAccessStep(this.#state.goal, this.#current(), this.#port).kind === "done"
     )
       this.#set(idle);
     for (const waiter of this.#waiters) waiter();
   }
 
-  /** `privateOrigin` is the address `use-private` sets. */
-  start(goal: RemoteAccessGoal, privateOrigin: string | null = null): void {
+  start(goal: RemoteAccessGoal): void {
     this.#run?.abort();
     const controller = new AbortController();
     this.#run = controller;
-    void this.#execute(goal, privateOrigin, controller.signal);
+    void this.#execute(goal, controller.signal);
   }
 
   /** Ends the steps not yet sent. */
@@ -797,11 +714,7 @@ export class RemoteAccessRunner {
     return { ...this.#facts, status: { ...status, operation: unseen.operation } };
   }
 
-  async #execute(
-    goal: RemoteAccessGoal,
-    privateOrigin: string | null,
-    signal: AbortSignal,
-  ): Promise<void> {
+  async #execute(goal: RemoteAccessGoal, signal: AbortSignal): Promise<void> {
     const tried = new Set<RemoteAccessRunStep>();
     let step: RemoteAccessRunStep = "checking";
     try {
@@ -814,7 +727,7 @@ export class RemoteAccessRunner {
       }
       for (;;) {
         signal.throwIfAborted();
-        let next = nextRemoteAccessStep(goal, this.#current(), this.#port, privateOrigin);
+        let next = nextRemoteAccessStep(goal, this.#current(), this.#port);
         // Off is the only way to know a change the Host may hold is not left running.
         if (
           next.kind === "done" &&
@@ -867,7 +780,7 @@ export class RemoteAccessRunner {
           await this.#until(
             () =>
               this.#unseen === null ||
-              nextRemoteAccessStep(goal, this.#facts, this.#port, privateOrigin).kind === "done",
+              nextRemoteAccessStep(goal, this.#facts, this.#port).kind === "done",
             signal,
           ).catch(() => signal.throwIfAborted());
           break;
@@ -901,7 +814,6 @@ export class RemoteAccessRunner {
           step === "request" || error instanceof RemoteAccessPortError
             ? remoteAccessFailureMessage(error)
             : stepFailureSentence(step, computerName(this.#facts)),
-        ...(goal === "use-private" && privateOrigin !== null ? { privateOrigin } : {}),
       });
     } finally {
       if (this.#run?.signal === signal) this.#run = null;

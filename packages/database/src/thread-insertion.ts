@@ -94,7 +94,7 @@ export async function prepareThreadInsertion(
     ) {
       throw new OpensteerError({
         code: "bad_request",
-        message: "Relative task folders are only supported on the Home computer",
+        message: "A folder given by a relative path works only on the main computer",
       });
     }
     const recent = await transaction

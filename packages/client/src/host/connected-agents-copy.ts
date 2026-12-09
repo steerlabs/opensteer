@@ -52,7 +52,7 @@ export const connectedAgentsCopy = {
   "agents.connect.copyPrompt": "Copy prompt",
   "agents.connect.address": "Address",
   "agents.connect.command": "Command",
-  "agents.connect.installLink": "Install link",
+  "agents.connect.installLink": "Add to {product}",
   "agents.connect.installHint":
     "Paste it into your browser’s address bar, then let it open {product}.",
   "agents.connect.waiting": "Waiting for {product}…",
@@ -71,10 +71,10 @@ export const connectedAgentsCopy = {
   "agents.connect.url.lead": "Streamable HTTP · OAuth",
   "agents.connect.thisMac": "This Mac only",
   "agents.connect.thisMacDetail": "For apps on this Mac. It doesn’t work from anywhere else.",
-  "agents.connect.lockedCloud": "{product} needs Remote access through your Opensteer account.",
-  "agents.connect.switch": "Switch",
-  "agents.connect.offLocal": "Remote access is off. Apps on this Mac can still connect.",
-  "agents.connect.lockedOff": "{product} connects from the cloud, so it needs Remote access.",
+  "agents.connect.offLocal":
+    "Opensteer can’t be reached from other devices. Apps on this Mac can still connect.",
+  "agents.connect.lockedOff":
+    "{product} connects over the internet, so Opensteer must be reachable from anywhere.",
   "agents.connect.unreachable": "Opensteer can’t be reached from outside right now.",
   "agents.token.name": "Name",
   "agents.token.namePlaceholder": "Which agent will use it",
@@ -98,16 +98,17 @@ export const connectedAgentsCopy = {
   "agents.section.waiting": "Waiting to connect",
   "agents.waiting.asked": "asked {time} ago",
   "agents.waiting.askedNow": "asked just now",
-  "remoteAccess.strip.off": "Remote access is off",
-  "remoteAccess.strip.offDetail": "Turn it on so agents can reach Opensteer.",
-  "remoteAccess.strip.on": "Turn on",
-  "remoteAccess.strip.signIn": "Sign in to turn on",
-  "remoteAccess.strip.turningOn": "Turning on…",
-  "remoteAccess.strip.healing": "Reconnecting…",
+  "remoteAccess.strip.off": "Opensteer can’t be reached from other devices",
+  "remoteAccess.strip.offDetail": "Sign in to connect an agent from another computer.",
+  /** The web's words for the same strip. */
+  "reach.strip.off": "Opensteer can’t be reached from other devices",
+  "remoteAccess.strip.signIn": "Sign in",
+  "remoteAccess.strip.turningOn": "Connecting…",
+  "remoteAccess.strip.healing": "Connecting…",
   "remoteAccess.strip.stalled": "Can’t reach Opensteer right now.",
-  "remoteAccess.panel.title": "Turn on Remote access",
+  "remoteAccess.panel.title": "Reach Opensteer from anywhere",
   "remoteAccess.panel.detail": "So Claude, ChatGPT and others can reach Opensteer.",
-  "remoteAccess.unreadable": "Couldn’t check Remote access",
+  "remoteAccess.unreadable": "Couldn’t check whether other devices can use Opensteer",
 
   "consent.origin.destination": "Access goes to {origin}. Anyone who runs that service gets it.",
   "consent.origin.localDestination":
@@ -137,14 +138,6 @@ export const connectedAgentsCopy = {
   "consent.browser.device.online": "{device} · Online",
   "consent.browser.device.offline": "{device} · Offline",
   "consent.browser.device.unknown": "Not opened on a device yet",
-  "consent.chromeTabs.label": "Tabs you share from Chrome on {device}",
-  "consent.chromeTabs.detail":
-    "It can act in a tab only while you share it from Chrome’s toolbar. In that tab it can navigate anywhere, use sites that Chrome is signed in to and read that tab’s own cookies. In this tab it can use what you already allowed the site in Chrome, such as the camera, microphone, location and notifications.",
-  "consent.chromeTabs.repair": "To share tabs with a connected agent, pair Chrome again.",
-  "consent.chromeTabs.repairOn": "To share tabs from Chrome on {device}, pair it again.",
-  "consent.chromeTabs.repairOnMultiple":
-    "To share tabs from Chrome on {devices}, pair Chrome again on each device.",
-  "agents.row.chromeTabs": "Shared Chrome tabs",
   "consent.apps.title": "Apps and phone screens",
   "consent.apps.none": "None",
   "consent.apps.phoneThrough": "through {device}",
@@ -255,7 +248,7 @@ export const connectedAgentsCopy = {
   "agent.status.paused": "Paused",
   "agent.status.unknown": "Not known to this app",
   "agent.status.unknownDetail":
-    "Your Home says something this version of Opensteer doesn’t know. Update Opensteer to see whether it can still act.",
+    "Opensteer reports something this app doesn’t know yet. Update this app to see whether it can still act.",
   "chat.paused.you": "You paused its messaging account.",
   "chat.paused.unknown": "This chat is paused.",
   "chat.paused.attention": "Paused because {account} needs attention.",
@@ -273,10 +266,10 @@ export const connectedAgentsCopy = {
   "chat.speakers.title": "Who can give it work",
   "chat.speakers.me": "You, as {identity}",
   "chat.speakers.meDetail":
-    "Only messages you send as {identity} give this agent work. To use another account, link it on Messaging: the new one replaces this one.",
-  "chat.speakers.meNone": "You, once you link your account",
+    "Only messages you send as {identity} give this agent work. To use another account, add it on Messaging: the new one replaces this one.",
+  "chat.speakers.meNone": "You, once you add your account",
   "chat.speakers.meNoneDetail":
-    "No {provider} account is linked as you yet. Link yours on Messaging; until then, nothing sent here gives this agent work.",
+    "Opensteer doesn’t know which {provider} account is yours yet. Add yours on Messaging; until then, nothing sent here gives this agent work.",
   "chat.speakers.anyone": "Anyone who can write in {conversation}",
   "chat.speakers.anyoneDetail":
     "Anyone who can write there can give this agent work. Their tasks run without your personal context, in a folder of their own instead of your Agent home. That folder is not a wall: a task can still reach other files on that computer, as far as its safety mode allows.",
@@ -327,17 +320,18 @@ export const connectedAgentsCopy = {
   "messaging.pausedNote": "Paused: its chats hold their replies until you resume it. {sent}",
   "messaging.me.title": "You on {provider}",
   "messaging.me.linked": "{identity} is you. Messages from it count as you in your chats.",
-  "messaging.me.none": "No {provider} account is linked as you yet.",
-  "messaging.me.link": "Link my account",
-  "messaging.me.relink": "Link another account",
+  "messaging.me.none": "Opensteer doesn’t know which {provider} account is yours yet.",
+  "messaging.me.link": "Add my account",
+  "messaging.me.relink": "Use another account",
   "messaging.me.code":
-    "Send {code} to {account} in a direct message from your own {provider} account. It works once, until {time}. Nothing is said in the chat; this page shows your account once it’s linked.",
-  "messaging.me.replaces": "Linking another account replaces {identity} as you.",
+    "Send {code} to {account} in a direct message from your own {provider} account. It works once, until {time}. Nothing is said in the chat; this page shows your account once it’s confirmed.",
+  "messaging.me.replaces": "Using another account replaces {identity} as you.",
   "messaging.computer.none":
     "No online Mac of yours has Messages turned on yet. Turn it on from that Mac’s Devices page first.",
   "messaging.me.whenFixed":
-    "Until this account is fixed, the code can’t link your account: fix its setup first, then send it.",
-  "messaging.me.whenResumed": "Once this account is resumed, sending the code links your account.",
+    "Until this account is fixed, the code can’t confirm your account: fix its setup first, then send it.",
+  "messaging.me.whenResumed":
+    "Once this account is resumed, sending the code confirms your account.",
   "messaging.chats.title": "Chats",
   "messaging.chats.empty": "No chat on this account yet.",
   "messaging.chats.add": "Add a chat",
@@ -349,7 +343,7 @@ export const connectedAgentsCopy = {
   "messaging.chat.channelName": "Channel name",
   "messaging.chat.speakers": "Who can give it work",
   "messaging.chat.me": "Only me",
-  "messaging.chat.meDetail": "Messages you send from your linked account.",
+  "messaging.chat.meDetail": "Messages you send from your own account.",
   "messaging.chat.anyone": "Anyone in the channel",
   "messaging.chat.anyoneDetail":
     "Anyone who can write there can give this agent work. Their tasks run without your personal context, in a folder of their own instead of your Agent home. That folder is not a wall: a task can still reach other files on that computer, as far as its safety mode allows.",
@@ -386,7 +380,7 @@ export const connectedAgentsCopy = {
   "agent.about.connected": "Added",
   "agent.about.expires": "Ends if unused",
   "agent.legacy":
-    "Update Opensteer on your Home to choose what this agent can use. Until then it can do everything Opensteer can.",
+    "Update Opensteer on your main computer to choose what this agent can use. Until then it can do everything Opensteer can.",
   "agent.notFound": "This agent isn’t connected anymore.",
   "agent.back": "Connected agents",
   "agent.disconnect": "Disconnect {agent}",
@@ -483,8 +477,6 @@ export const connectedAgentsCopy = {
   "grant.accounts.none": "No plugins installed.",
   "grant.level.label": "Access for {thing}",
   "grant.level.readOnly": "Read only",
-  "grant.chromeTabs.title": "Chrome tabs you share",
-  "grant.chromeTabs.caption": "Tabs you share one at a time from Chrome, on any computer.",
   "grant.tasks.title": "Tasks",
 } as const;
 

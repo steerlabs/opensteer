@@ -197,7 +197,7 @@ try {
       const second = await focused();
       await page.keyboard.press("ArrowUp");
       await page.keyboard.press("Enter");
-      await page.waitForURL((url) => url.pathname.startsWith("/settings/devices/"));
+      await page.waitForURL((url) => url.pathname.startsWith("/devices/"));
       const observed = { lines, readyPhone, first, second, path: new URL(page.url()).pathname };
       expectThat(
         observed,
@@ -222,7 +222,7 @@ try {
       );
       expectThat(
         observed,
-        observed.path === `/settings/devices/${encodeURIComponent(miniId)}`,
+        observed.path === `/devices/${encodeURIComponent(miniId)}`,
         "the line did not open its computer's page",
       );
       return observed;

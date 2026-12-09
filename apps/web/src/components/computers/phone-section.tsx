@@ -248,7 +248,7 @@ export function PhoneSection({
               <span className="card__row-detail card__row-detail--wrap">
                 {view.state.kind === "permission-required"
                   ? `Plug ${machine.name} into this computer to finish setup.`
-                  : `Plug ${machine.name} into this computer to install the Agent Phone app that comes with this Opensteer. It keeps its access and its place here.`}
+                  : `Plug ${machine.name} into this computer to install the Agent Phone app that comes with this Opensteer. It keeps its access and its settings here.`}
               </span>
             </span>
             <span className="card__row-actions">

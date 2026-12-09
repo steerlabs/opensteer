@@ -5,8 +5,8 @@
  */
 const addressReasons: readonly string[] = [
   "That address needs https.",
-  "That address belongs to a computer reached by Remote access. Pair it with a pairing code from that computer.",
-  "This Opensteer has no owner yet. Open the setup link from your server to claim it.",
+  "That address belongs to a Mac. Sign in with your Opensteer account to open it.",
+  "This Opensteer has no owner yet. Open the setup address shown where it was installed to claim it.",
 ];
 
 export const desktopConnectFallback =

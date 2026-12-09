@@ -3,6 +3,7 @@ import {
   RemoteAccessPortError,
   type HostClient,
 } from "@opensteer/client/host";
+import { declareAccountUnderstanding } from "@opensteer/control-plane-protocol";
 import {
   IssuePersonalHostAccountLinkChallengeResponseSchema,
   CompletePersonalHostAccountLinkResponseSchema,
@@ -28,6 +29,7 @@ export async function linkAccountThroughPortal(input: {
   const url = new URL("/personal-host-link", origin);
   url.searchParams.set("origin", window.location.origin);
   url.searchParams.set("nonce", nonce);
+  declareAccountUnderstanding(url);
   const popup = window.open(url, "_blank", "popup,width=520,height=640");
   if (!popup) throw new RemoteAccessPortError("Allow the sign-in window to open, then try again.");
   const pending = new Map<

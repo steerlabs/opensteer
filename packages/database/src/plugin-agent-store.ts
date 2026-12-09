@@ -1,5 +1,5 @@
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { OpensteerError, pluginAgentAccessWidened, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Insertable, type Transaction } from "kysely";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -108,11 +108,30 @@ export class PluginAgentStore {
       ),
     );
   }
-  async setAccess(owner: UserId, plugin: string, access: PluginAgentAccess) {
+  /**
+   * `widens` is called under the setting's row lock when the change lets agents do more
+   * (`pluginAgentAccessWidened`, against what is stored): the person's door asks them present.
+   */
+  async setAccess(
+    owner: UserId,
+    plugin: string,
+    access: PluginAgentAccess,
+    widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>,
+  ) {
     if (!["all", "off"].includes(access))
       throw new OpensteerError({ code: "bad_request", message: "Choose all or off." });
     await commitPersonalMutation(this.database, async (tx, mutation) => {
       await requirePersonalOwner(tx, owner);
+      if (widens) {
+        const stored = await tx
+          .selectFrom("pluginAgentSettings")
+          .select("access")
+          .where("ownerUserId", "=", owner)
+          .where("pluginId", "=", plugin)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        if (pluginAgentAccessWidened(stored?.access ?? "all", access)) await widens(tx);
+      }
       const changed = await tx
         .insertInto("pluginAgentSettings")
         .values({

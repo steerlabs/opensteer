@@ -112,10 +112,12 @@ export async function finalizeRunTransaction(
     });
   // A Run someone stopped ended because they stopped it, whatever the Host
   // found first: a lost Runner, an expired lease, a refused dispatch. What a
-  // Runner reports is its own record and stands.
+  // Runner reports is its own record and stands, and so does an end the Host
+  // cannot prove: a stop that was asked for and never confirmed is no stop.
   const input: FinalizeRunRequest =
     requested.source === "host" &&
     requested.status === "failed" &&
+    !outcomeUnproven(requested) &&
     (await runWasStopped(transaction, run.id))
       ? stoppedOutcome(requested)
       : requested;
@@ -694,18 +696,23 @@ async function finalizeRunOutcome(
         .execute();
     }
   }
+  // A queued Run whose end is unproven may have started after all: what it would have taken
+  // may have been taken, so it is neither cancelled nor offered again.
+  const queuedOutcome = outcomeUnproven(input)
+    ? ({ cancelReason: null, state: "unknown", updatedAt: input.completedAt } as const)
+    : ({
+        cancelReason:
+          input.queuedInputCancellation === "authority-cohort"
+            ? "execution-authority-unavailable"
+            : "run-ended-before-start",
+        state: "cancelled",
+        updatedAt: input.completedAt,
+      } as const);
   const cancelled =
     run.runStatus === "queued"
       ? await transaction
           .updateTable("threadInputs")
-          .set({
-            cancelReason:
-              input.queuedInputCancellation === "authority-cohort"
-                ? "execution-authority-unavailable"
-                : "run-ended-before-start",
-            state: "cancelled",
-            updatedAt: input.completedAt,
-          })
+          .set(queuedOutcome)
           .where("threadId", "=", run.threadId)
           .where("policy", "!=", "report")
           .$if(input.queuedInputCancellation === "authority-cohort", (query) =>
@@ -737,14 +744,7 @@ async function finalizeRunOutcome(
     cancelled.push(
       ...(await transaction
         .updateTable("threadInputs")
-        .set({
-          cancelReason:
-            input.queuedInputCancellation === "authority-cohort"
-              ? "execution-authority-unavailable"
-              : "run-ended-before-start",
-          state: "cancelled",
-          updatedAt: input.completedAt,
-        })
+        .set(queuedOutcome)
         .where("runId", "=", run.id)
         .where("policy", "!=", "report")
         .where("steerCommandId", "is", null)
@@ -813,7 +813,8 @@ async function finalizeRunOutcome(
     .where("id", "=", run.id)
     .executeTakeFirstOrThrow();
   if (!run.maintenance) mutation?.ownWorkChanged(run.threadId);
-  if (input.status === "failed" && input.failure?.code === runTerminationUnprovenCode) {
+  const unproven = input.status === "failed" && input.failure?.code === runTerminationUnprovenCode;
+  if (unproven) {
     await transaction
       .updateTable("threads")
       .set({ unconfirmedStopRunId: run.id })
@@ -831,7 +832,7 @@ async function finalizeRunOutcome(
         id: run.id,
         threadId: run.threadId,
       },
-      status: input.status,
+      status: unproven ? "unknown" : input.status,
     });
   }
   if (run.doneWhenFinished) {
@@ -930,6 +931,17 @@ function failureSummary(failure: RunFailure | undefined): string {
   if (message.length === 0) return "";
   const sentence = message.length > 240 ? `${message.slice(0, 239).trimEnd()}\u2026` : message;
   return /[.!?\u2026]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
+/**
+ * The Host ends a Run without knowing that it ended: its engine may still be running where it
+ * was. The Run holds its task (`unconfirmedStopRunId`) until its computer proves the stop.
+ */
+function outcomeUnproven(input: FinalizeRunRequest): boolean {
+  return (
+    input.source === "host" &&
+    input.status === "failed" &&
+    input.failure?.code === runTerminationUnprovenCode
+  );
 }
 function stoppedOutcome(requested: FinalizeRunRequest): FinalizeRunRequest {
   const { failure: _failure, ...stopped } = requested;

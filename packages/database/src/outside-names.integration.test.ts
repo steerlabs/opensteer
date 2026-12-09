@@ -1091,6 +1091,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
     for (const [index, name] of boundedNames.entries()) {
       const codeHash = `outside-source-code-${index}`;
       await sources.createPairing({
+        caller: { sessionId: null, onThisMac: true },
         codeHash,
         ownerId: f.userId,
         expiresAt: new Date(Date.now() + 60_000),

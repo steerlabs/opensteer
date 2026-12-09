@@ -48,6 +48,7 @@ import { agentCommandDoor } from "../../commands/agent-door.js";
 import {
   agentCommandScope,
   dispatchCommand,
+  type AgentCommandDoor,
   type AgentCommandOutcome,
   type CommandAuthority,
 } from "../../commands/dispatch.js";
@@ -65,7 +66,7 @@ import type { AdministrationToolHandlers } from "./administration.js";
 import { lentDevice, lentNow, lentMachineView } from "../lent-now.js";
 import type { ToolCall } from "./types.js";
 
-type Answer = "now" | "ask" | "now or ask";
+type Answer = "now" | "ask" | "now or ask" | "ask in person";
 const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
 
 /**
@@ -80,6 +81,7 @@ export class CommandTools {
   readonly #administration: AdministrationToolHandlers;
   readonly #reads: () => Readonly<Record<string, unknown>> | undefined;
   readonly #secretDigestKey: Buffer;
+  readonly #counted: AgentCommandDoor["counted"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
     readonly reads?: () => Readonly<Record<string, unknown>> | undefined;
@@ -88,6 +90,8 @@ export class CommandTools {
     readonly requests: () => CommandRequestService | undefined;
     readonly administration: AdministrationToolHandlers;
     readonly secretDigestKey: Buffer;
+    /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
+    readonly counted?: AgentCommandDoor["counted"];
   }) {
     this.#database = options.database;
     this.#registry = options.registry;
@@ -95,6 +99,7 @@ export class CommandTools {
     this.#administration = options.administration;
     this.#reads = options.reads ?? (() => undefined);
     this.#secretDigestKey = options.secretDigestKey;
+    this.#counted = options.counted;
   }
 
   /** What this caller holds, and how the Home answers each: from the rule, cut to the caller. */
@@ -158,7 +163,7 @@ export class CommandTools {
               {
                 family,
                 title: family,
-                now: commands.filter((entry) => entry.answer !== "ask").length,
+                now: commands.filter((entry) => entry.answer.startsWith("now")).length,
                 ask: commands.filter((entry) => entry.answer !== "now").length,
               },
             ]
@@ -321,6 +326,7 @@ export class CommandTools {
       database: this.#database,
       registry,
       secretDigestKey: this.#secretDigestKey,
+      ...(this.#counted ? { counted: this.#counted } : {}),
       ...(taskId ? { taskId } : {}),
       ...(requests
         ? {
@@ -430,6 +436,12 @@ export class CommandTools {
           grantedDeviceApprovals(this.#database, owner, lineageGrant),
         );
         const shown = lentDevice(lent);
+        // A Mac named in a phone's screen is told only when it is itself one of these devices.
+        const lentRunners = new Set(
+          machines.flatMap(({ id, selfRunnerId }) =>
+            selfRunnerId && shown(id) ? [selfRunnerId] : [],
+          ),
+        );
         return {
           area: input.area,
           view: {
@@ -446,6 +458,7 @@ export class CommandTools {
                       "read",
                     ),
                     canRunTasks: takesTasks(machine.selfRunnerId ?? machine.id),
+                    lentRunner: (runnerId) => lentRunners.has(runnerId),
                   },
                 ),
               ),
@@ -659,6 +672,7 @@ export class CommandTools {
       database: this.#database,
       registry,
       secretDigestKey: this.#secretDigestKey,
+      ...(this.#counted ? { counted: this.#counted } : {}),
       ...(requests
         ? {
             propose: async (agent, command, ask, face) =>
@@ -822,6 +836,8 @@ export function commandMark(
       if (rule.answer !== "not_found") answers.add(rule.answer);
     }
   });
+  // The one door puts every such command to the person, whose approval proves them present.
+  if (row.presence !== undefined && answers.size > 0) return { answer: "ask in person" };
   return { answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask" };
 }
 

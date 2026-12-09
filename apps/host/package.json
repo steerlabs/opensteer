@@ -28,6 +28,7 @@
     "@opensteer/control-plane-protocol": "workspace:*",
     "@opensteer/core": "workspace:*",
     "@opensteer/database": "workspace:*",
+    "@opensteer/deployment-archive": "workspace:*",
     "@opensteer/deployment-authority": "workspace:*",
     "@opensteer/harness": "workspace:*",
     "@opensteer/identity": "workspace:*",

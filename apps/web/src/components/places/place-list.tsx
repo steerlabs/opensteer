@@ -18,7 +18,6 @@ export interface PlaceListProps {
   readonly label: string;
   readonly onCheck: () => void;
   readonly onOpen: (row: PlaceRow) => void;
-  readonly onRemove?: ((row: PlaceRow) => void) | null;
   readonly rows: readonly PlaceRow[];
 }
 
@@ -36,7 +35,6 @@ export function PlaceList({
   label,
   onCheck,
   onOpen,
-  onRemove = null,
   rows,
 }: PlaceListProps) {
   const [explained, setExplained] = useState<string | null>(null);
@@ -46,10 +44,7 @@ export function PlaceList({
         const explains = row.current
           ? explainCurrent && !plainStatus(row.status) && Boolean(row.status.reason)
           : !row.opens || !plainStatus(row.status);
-        // A healthy place shared with this person opens on its row, so the
-        // way to drop it from their list sits beside it instead.
-        const more = !explains && row.removable;
-        const open = (explains || more) && explained === row.id;
+        const open = explains && explained === row.id;
         return (
           <li className="place-list__item" key={row.id}>
             <div className="place-row-line">
@@ -78,17 +73,6 @@ export function PlaceList({
                 {row.facts ? <PlaceSignals facts={row.facts} /> : null}
                 <PlaceStatus status={row.status} />
               </button>
-              {more ? (
-                <button
-                  aria-expanded={open}
-                  aria-label={`More for ${row.name}`}
-                  className="place-row__more"
-                  onClick={() => setExplained(open ? null : row.id)}
-                  type="button"
-                >
-                  <Icon name="more" />
-                </button>
-              ) : null}
             </div>
             {open ? (
               <div className="place-row__explain">
@@ -108,16 +92,6 @@ export function PlaceList({
                   <button className="btn btn--small" onClick={onCheck} type="button">
                     Check again
                   </button>
-                  {row.removable && onRemove ? (
-                    <button
-                      className="btn btn--small btn--ghost"
-                      disabled={busy}
-                      onClick={() => onRemove(row)}
-                      type="button"
-                    >
-                      Remove from your list
-                    </button>
-                  ) : null}
                 </div>
               </div>
             ) : null}

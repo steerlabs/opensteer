@@ -1,6 +1,7 @@
 import { createId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
+  deviceKind,
   DeviceCapabilityReasonSchema,
   normalizeDeviceCapabilityReason,
   PhoneDisplayViewSchema,
@@ -10,13 +11,6 @@ import { hostApi } from "./host-api.js";
 import { DeviceMachineSummarySchema, MachineSummarySchema } from "./machines.js";
 
 const ready = { state: "ready", reason: null };
-const unsupported = {
-  supported: false,
-  enabled: false,
-  configurable: false,
-  state: "unsupported",
-  reason: { kind: "unsupported" },
-};
 const phone = {
   definitionId: "iphone-screen",
   driver: {
@@ -83,17 +77,16 @@ describe("Device projection and commands", () => {
       allowedModules: [],
       selfRunnerId: null,
       drivers: [phone.driver],
-      capabilities: {
-        browser: unsupported,
-        files: unsupported,
-        apps: {
-          supported: true,
-          enabled: false,
-          configurable: true,
-          state: "disabled",
-          reason: { kind: "access-off" },
+      capabilities: [
+        {
+          id: "apps",
+          name: "Screen",
+          allowed: false,
+          revocable: false,
+          state: "disabled" as const,
+          reason: { kind: "access-off" as const },
         },
-      },
+      ],
       phoneDisplay: phone,
     };
     expect(DeviceMachineSummarySchema.parse(device)).toEqual(device);
@@ -117,7 +110,12 @@ describe("Device projection and commands", () => {
         target: { kind: "existing", deviceId, expectedGeneration: 3 },
       }),
     ).toMatchObject({ target: { deviceId, expectedGeneration: 3 } });
+    // From an iPhone's own page: the screen joins the phone's own row.
+    expect(
+      dispatch.payload.parse({ ...command, target: { kind: "phone", deviceId } }),
+    ).toMatchObject({ target: { kind: "phone", deviceId } });
     for (const target of [
+      { kind: "phone" },
       { kind: "existing", deviceId },
       { kind: "new", name: "Phone", udid: "forbidden" },
       { kind: "existing", deviceId, expectedGeneration: 0 },
@@ -142,5 +140,30 @@ describe("Device projection and commands", () => {
           ...(type === "machine.rename" ? { name: "Phone" } : {}),
         }).success,
       ).toBe(true);
+  });
+});
+
+describe("deviceKind", () => {
+  const phoneGrant = ["browser", "integrations"] as const;
+  it("names the iPhone app's own device a phone, whatever its grant", () => {
+    for (const allowedModules of [phoneGrant, ["integrations"] as const])
+      expect(
+        deviceKind({
+          main: false,
+          allowedModules,
+          device: { form: "phone", platform: "ios" },
+        }),
+      ).toBe("phone");
+  });
+  it("keeps every other kind as the device reports it", () => {
+    const kind = (device: Parameters<typeof deviceKind>[0]["device"], main = false) =>
+      deviceKind({ main, allowedModules: phoneGrant, device });
+    expect(kind({ form: "laptop", platform: "macos", app: "opensteer" }, true)).toBe("home");
+    expect(kind({ form: "phone", platform: "android" })).toBe("agent-phone");
+    expect(kind({ form: "phone", platform: "android", app: "opensteer" })).toBe("phone");
+    expect(kind({ form: "laptop", platform: "macos", app: "opensteer" })).toBe("computer");
+    expect(kind({ form: "server", platform: "linux" })).toBe("server");
+    expect(kind({ form: null, platform: "linux" })).toBe("unknown");
+    expect(kind(null)).toBe("unknown");
   });
 });

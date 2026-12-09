@@ -62,6 +62,31 @@ describe("HTTP Host rpc response parsing", () => {
     });
   });
 
+  it("tells the app when a Host says Opensteer moved to another computer", async () => {
+    const onMoved = vi.fn();
+    const client = createHttpHostApiClient({
+      baseUrl: new URL("https://opensteer.example"),
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "conflict",
+              message: "Opensteer moved to another computer.",
+              reason: "opensteer-moved",
+              retryable: false,
+            },
+            ok: false,
+          }),
+          { status: 409 },
+        ),
+      onAuthenticationRequired: vi.fn(),
+      onMoved,
+    });
+
+    await expect(client["auth.config"]({})).resolves.toMatchObject({ ok: false });
+    expect(onMoved).toHaveBeenCalledTimes(1);
+  });
+
   it("tells a method an older Host lacks apart from a broken answer", async () => {
     const answering = (body: string, status: number) =>
       createHttpHostApiClient({

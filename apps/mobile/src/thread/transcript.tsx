@@ -12,7 +12,7 @@ import {
   providerRetryLabel,
 } from "@opensteer/client/host";
 import { presentMessageDelivery } from "@opensteer/client/feedback";
-import { useClientConnectionName } from "@opensteer/client/react";
+import { useClientConnectionName, useMainComputerAway } from "@opensteer/client/react";
 import {
   incomingMessageAction,
   activityStepHead,
@@ -1800,7 +1800,9 @@ function OwnMessage(props: {
   readonly waiting?: React.ComponentProps<typeof Message>["hold"];
 }) {
   const controls = useContext(MessageDeliveryContext);
-  const computer = useClientConnectionName(useSelectedHostClient()?.connection ?? null);
+  const connection = useSelectedHostClient()?.connection ?? null;
+  const computer = useClientConnectionName(connection);
+  const away = useMainComputerAway(connection);
   const { entry } = props;
   const delivery = entry.localDelivery;
   const key = entry.clientSendKey ?? entry.id;
@@ -1838,14 +1840,13 @@ function OwnMessage(props: {
       }
       phase={delivery?.phase ?? "delivered"}
       rejection={
-        delivery?.phase === "rejected"
-          ? presentMessageDelivery("rejected", delivery.issue, computer)
-          : null
+        delivery?.phase === "rejected" ? presentMessageDelivery(delivery.issue, computer) : null
       }
       showStatus={controls?.statusShown(key) ?? true}
       since={Number.isNaN(since) ? Date.now() : since}
       style={styles.ownStack}
       unconfirmed={unconfirmed}
+      waiting={away?.waiting}
     >
       <MessagePages pages={entry.pages ?? []} />
       <MessagePlaces places={entry.places ?? []} />

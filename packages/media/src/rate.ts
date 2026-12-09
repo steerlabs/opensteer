@@ -8,9 +8,18 @@
 export const MEDIA_MIN_BITRATE_BPS = 150_000;
 export const MEDIA_MAX_BITRATE_BPS = 20_000_000;
 export const MEDIA_INITIAL_BITRATE_BPS = 2_500_000;
+/**
+ * Maximum cap an idle/app-limited link may probe up to before saturated traffic
+ * proves higher capacity (covers 2560x1600 @ 30 fps = 6.14 Mbps with headroom).
+ */
+export const MEDIA_UNPROVEN_CEILING_BPS = 8_000_000;
 export const MEDIA_CEILING_BPP = 0.15;
 export const MEDIA_CADENCE_BPP = 0.05;
 export const MEDIA_CADENCES_FPS = [60, 30, 20, 15, 10] as const;
+
+const RESOLUTION_RUNGS = [
+  640, 800, 960, 1120, 1280, 1440, 1600, 1920, 2240, 2560, 3200, 3840,
+] as const;
 
 const CLEAR_MS = 40;
 
@@ -155,9 +164,28 @@ export class MediaRatePlan {
   }
 }
 
+function rawLegibleLongSide(
+  bitrateBps: number,
+  aspectWidth: number,
+  aspectHeight: number,
+  targetFps: number,
+): number {
+  const ratio = Math.min(aspectWidth, aspectHeight) / Math.max(aspectWidth, aspectHeight);
+  const maxPixels = bitrateBps / (MEDIA_CADENCE_BPP * Math.max(1, targetFps));
+  return Math.sqrt(maxPixels / Math.max(0.1, ratio));
+}
+
+function snapToRungDown(rawLongSide: number, minLongSide: number, maxLongSide: number): number {
+  let snapped = minLongSide;
+  for (const rung of RESOLUTION_RUNGS) {
+    if (rung <= rawLongSide && rung <= maxLongSide) snapped = Math.max(snapped, rung);
+  }
+  return Math.max(minLongSide, Math.min(maxLongSide, snapped));
+}
+
 /**
  * Computes the largest legible long-side resolution that keeps at least
- * `MEDIA_CADENCE_BPP` at the slowest cadence (`10 fps`) for a given bitrate.
+ * `MEDIA_CADENCE_BPP` at `targetFps` (default `10 fps`) for a given bitrate.
  */
 export function legibleLongSide(
   bitrateBps: number | null,
@@ -165,14 +193,43 @@ export function legibleLongSide(
   aspectHeight: number,
   minLongSide = 640,
   maxLongSide = 3840,
+  targetFps = 10,
 ): number {
   if (bitrateBps === null || aspectWidth <= 0 || aspectHeight <= 0) return maxLongSide;
-  const ratio = Math.min(aspectWidth, aspectHeight) / Math.max(aspectWidth, aspectHeight);
-  const maxPixels = bitrateBps / (MEDIA_CADENCE_BPP * 10);
-  const rawLongSide = Math.sqrt(maxPixels / Math.max(0.1, ratio));
+  const rawLongSide = rawLegibleLongSide(bitrateBps, aspectWidth, aspectHeight, targetFps);
   // Quantize to multiples of 64 to avoid tiny jitter reconfigures.
   const quantized = Math.floor(rawLongSide / 64) * 64;
   return Math.max(minLongSide, Math.min(maxLongSide, quantized));
+}
+
+/**
+ * Motion-first resolution ladder that prefers keeping interactive cadence (>= 30 fps)
+ * over holding high-DPI pixels at 10 fps:
+ * 1. If 30 fps fits at or above `oneXFloor`, use discrete rungs up to `maxLongSide`.
+ * 2. Else if 15 fps fits at `oneXFloor`, hold `oneXFloor` (letting cadence sit at 15-20 fps).
+ * 3. Else shrink down to `minLongSide` using the 10 fps legibility target.
+ */
+export function motionFirstLongSide(
+  bitrateBps: number | null,
+  aspectWidth: number,
+  aspectHeight: number,
+  minLongSide: number,
+  oneXFloor: number,
+  maxLongSide: number,
+): number {
+  if (bitrateBps === null || aspectWidth <= 0 || aspectHeight <= 0) return maxLongSide;
+  const boundedMin = Math.min(minLongSide, maxLongSide);
+  const boundedOneX = Math.max(boundedMin, Math.min(maxLongSide, oneXFloor));
+
+  const raw30 = rawLegibleLongSide(bitrateBps, aspectWidth, aspectHeight, 30);
+  if (raw30 >= maxLongSide) return maxLongSide;
+  if (raw30 >= boundedOneX) return snapToRungDown(raw30, boundedOneX, maxLongSide);
+
+  const raw15 = rawLegibleLongSide(bitrateBps, aspectWidth, aspectHeight, 15);
+  if (raw15 >= boundedOneX) return boundedOneX;
+
+  const raw10 = rawLegibleLongSide(bitrateBps, aspectWidth, aspectHeight, 10);
+  return snapToRungDown(raw10, boundedMin, boundedOneX);
 }
 
 export interface MediaLinkEstimatorLimits {
@@ -186,10 +243,10 @@ export const defaultLinkEstimatorLimits: MediaLinkEstimatorLimits = {
 };
 
 const QUEUED_MS = 120;
-const LAN_INITIAL_BITRATE_BPS = 6_000_000;
+const LAN_INITIAL_BITRATE_BPS = MEDIA_UNPROVEN_CEILING_BPS;
 const BANDWIDTH_SAMPLES = 10;
 const BASE_RTT_WINDOW_MS = 10_000;
-const CEILING_RELAX_MS = 30_000;
+const CEILING_RELAX_MS = 15_000;
 
 interface BandwidthSample {
   readonly number: number;
@@ -357,7 +414,9 @@ export class MediaLinkEstimator {
           this.#provenCeiling = { bitrateBps: peak * 8_000, atMs: nowMs };
         }
         this.#clear(nowMs, baseRtt, frame.appLimited);
-      } else this.#clearSinceMs = null;
+      }
+      // In the neutral [CLEAR_MS, QUEUED_MS] band, skip probing without wiping out
+      // accumulated clear-link progress so mild jitter does not stall ceiling relaxation.
     }
   }
 
@@ -430,8 +489,13 @@ export class MediaLinkEstimator {
 
   #clear(nowMs: number, baseRtt: number, appLimited: boolean): void {
     if (this.capBps === null) return;
-    // Never probe above an unproven starting rate on app-limited (idle/cursor) ACKs.
-    if (this.#provenCeiling === null && appLimited) return;
+    const unprovenLimit =
+      this.#provenCeiling === null && appLimited
+        ? Math.min(MEDIA_UNPROVEN_CEILING_BPS, this.#limits.maximumBitrateBps)
+        : null;
+    // Allow clear app-limited delivery to climb out of the conservative WAN start up to
+    // MEDIA_UNPROVEN_CEILING_BPS, but require saturated proof above that ceiling.
+    if (unprovenLimit !== null && this.capBps >= unprovenLimit) return;
     this.#clearSinceMs ??= nowMs;
     const fast = baseRtt < 20;
     if (
@@ -441,13 +505,14 @@ export class MediaLinkEstimator {
       return;
     const probe = this.capBps * (fast ? 2 : 1.25);
     const proven = this.#provenCeiling;
-    // Sparse ACKs do not erase measured capacity. After 30 s of clear delivery,
+    // Sparse ACKs do not erase measured capacity. After CEILING_RELAX_MS of clear delivery,
     // the ceiling grows gradually so a static page can recover from a transient cut.
     const clearForMs = proven ? nowMs - Math.max(proven.atMs, this.#clearSinceMs) : 0;
     const relaxation = 2 ** (Math.max(0, clearForMs - CEILING_RELAX_MS) / CEILING_RELAX_MS);
-    const next = Math.round(
+    let next = Math.round(
       proven ? Math.min(probe, proven.bitrateBps * (fast ? 2 : 1.25) * relaxation) : probe,
     );
+    if (unprovenLimit !== null) next = Math.min(next, unprovenLimit);
     if (next <= this.capBps) return;
     this.capBps = next >= this.#limits.maximumBitrateBps ? null : next;
     this.#decidedAtMs = nowMs;

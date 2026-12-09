@@ -1,5 +1,10 @@
 import type { AgentCommandActivity } from "@opensteer/core";
 import type { CommandActivityOf, CommandActivitySpan } from "../../commands/activity.js";
+import {
+  presenceFor,
+  type PresenceCheck,
+  type PresenceWidensCheck,
+} from "../../commands/presence.js";
 import { agentOperationCursor, listAgentOperations } from "@opensteer/database";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { ConnectionCaller } from "../agent-caller.js";
@@ -8,7 +13,6 @@ import { OpensteerError } from "@opensteer/core";
 import {
   AgentConnectionConsentSchema,
   rpcSuccess,
-  type AgentConnectionConsent,
   type AgentConnectionRoute,
   type HostApiHandlers,
   type HostApiCommand,
@@ -304,10 +308,7 @@ export function registerConnectionRoutes(
       const address = await addressOf(request, origin);
       await admit("register", address);
       oauth.attempts.signInStarted(address);
-      return reply
-        .code(201)
-        .header("cache-control", "no-store")
-        .send(oauth.register(origin, request.body));
+      return reply.code(201).header("cache-control", "no-store").send(oauth.register(request.body));
     });
     routes.get(`${mcpIssuerPath}/authorize`, async (request, reply) => {
       const parameters = new URL(request.url, options.canonicalOrigin).searchParams;
@@ -434,11 +435,6 @@ function uniqueParameters(parameters: URLSearchParams): Record<string, string> {
 
 export function createConnectionRpcHandlers(
   oauth: ConnectionOAuth,
-  chromeTabGrantCatalog?: (
-    ownerId: UserId,
-  ) => Promise<
-    Pick<AgentConnectionConsent, "chromeTabs" | "chromeTabsNeedPairing" | "chromeTabsRepairNames">
-  >,
   /** The commands agents sent through the door: activity's second source (C5). */
   commandActivityOf?: (
     input: { readonly userId: UserId } & CommandActivityOf & CommandActivitySpan,
@@ -518,7 +514,6 @@ export function createConnectionRpcHandlers(
         AgentConnectionConsentSchema.parse({
           ...consent,
           grantsAvailable: true,
-          ...(await chromeTabGrantCatalog?.(ownerId)),
         }),
       );
     },
@@ -593,12 +588,16 @@ export async function handleConnectionCommand(
   command: ConnectionCommand,
   context: HostApiServerContext,
   effects: ConnectionCommandEffects = {},
+  presence?: PresenceCheck,
 ) {
   const session = requireOwner(context);
+  // Letting an agent do more needs the person present for exactly this command (the door's one
+  // check); without a check to ask, it is refused, never let through.
+  const present = presenceFor(presence, session, command, context);
   return connectionCommand(
     oauth,
     command,
-    { userId: session.user.id, sessionId: session.id },
+    { userId: session.user.id, sessionId: session.id, present },
     effects,
   );
 }
@@ -610,10 +609,15 @@ export async function handleConnectionCommand(
 export async function connectionCommand(
   oauth: ConnectionOAuth,
   command: ConnectionCommand,
-  owner: { readonly userId: UserId; readonly sessionId: AuthSessionId | null },
+  owner: {
+    readonly userId: UserId;
+    readonly sessionId: AuthSessionId | null;
+    readonly present?: PresenceWidensCheck;
+  },
   effects: ConnectionCommandEffects = {},
 ) {
   const session = { user: { id: owner.userId } };
+  const present = owner.present;
   switch (command.type) {
     case "connection.revoke":
       // Authority ends when this commits; a retry still finishes stopping the lineage.
@@ -627,6 +631,7 @@ export async function connectionCommand(
         ...(command.label !== undefined ? { label: command.label } : {}),
         ...(command.accessMode !== undefined ? { accessMode: command.accessMode } : {}),
         ...(command.grant !== undefined ? { grant: command.grant } : {}),
+        ...(present ? { widens: present } : {}),
       });
       if (narrowed) await effects.stopLineage?.(session.user.id, command.connectionId, "narrowed");
       // The connection as the list draws it (a chat with its account, who is you, its tasks), so
@@ -647,9 +652,9 @@ export async function connectionCommand(
       await oauth.store.acknowledgeUncertain(session.user.id, command.connectionId);
       return { type: "connection.uncertain.acknowledge" as const };
     case "connection.authorize":
-      if (owner.sessionId === null)
+      if (owner.sessionId === null || !present)
         throw new OpensteerError({ code: "internal", message: "A consent is the person's answer" });
-      return oauth.decide(command, session.user.id, owner.sessionId);
+      return oauth.decide(command, session.user.id, owner.sessionId, present);
     case "connection.intent.create":
       return {
         type: "connection.intent.create" as const,

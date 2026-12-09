@@ -303,7 +303,7 @@ it("says a page can't open on a Home with no separate address for pages, with no
   try {
     app("nothing");
     expect(document.body.textContent).toContain(
-      "Pages can’t open on this Home: it has no separate address for them.",
+      "Pages can’t open in this Opensteer: it has no separate address for them.",
     );
     expect(document.body.textContent).not.toContain("Tap to retry");
   } finally {

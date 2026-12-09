@@ -176,6 +176,8 @@ function asking(
 async function render(
   surface: SurfaceModel,
   options: {
+    /** The main computer's asleep line, as the composer passes it down. */
+    readonly away?: string;
     readonly composer?: boolean;
     readonly onStop?: () => void;
     readonly offline?: boolean;
@@ -193,7 +195,7 @@ async function render(
   } as never;
   const gate = createThreadMutationGate(null, () => undefined);
   const shared = {
-    canRespond: !options.offline,
+    canRespond: !options.offline && options.away === undefined,
     canStartResponse: () => true,
     hostClient,
     surface,
@@ -210,7 +212,7 @@ async function render(
           {...shared}
           composer={composer ? "answer" : null}
           deploymentId="dep"
-          disabledReason={null}
+          disabledReason={options.away ?? null}
           highlighted={false}
           mutationGate={gate}
           running={options.onStop !== undefined}
@@ -218,6 +220,7 @@ async function render(
         {composer ? (
           <AnswerBar
             {...shared}
+            awayReason={options.away ?? null}
             gate={gate}
             onStop={options.onStop ?? null}
             stopBusy={false}
@@ -359,6 +362,18 @@ describe("answering a question", () => {
     await tap("S3");
     expect(() => control("Stop this run")).toThrow();
     expect(control("Answer").disabled).toBe(false);
+  });
+
+  it("turns off Stop and the answers while the main computer is asleep, and says why", async () => {
+    const stop = vi.fn();
+    const dispatch = await render(asking([backends]), {
+      away: "Studio Mac is asleep",
+      onStop: stop,
+    });
+    expect(document.body.textContent).toContain("Studio Mac is asleep");
+    expect(control("Stop this run").disabled).toBe(true);
+    await tap("S3");
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("shows an untrusted title as literal text in a Request", async () => {

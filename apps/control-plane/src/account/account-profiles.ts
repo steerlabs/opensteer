@@ -1,24 +1,33 @@
 import {
   AccountDeploymentAccountLinkSchema,
   AccountProfileSchema,
+  AccountSessionProfileSchema,
   ControlPlaneAccountIdSchema,
   PersonProfileReceiptClaimsSchema,
   PersonProfileReceiptSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
+  UpdateAccountSessionProfileResponseSchema,
   personProfileReceiptAudience,
   personProfileReceiptLifetimeSeconds,
   type AccountProfile,
+  type AccountSessionProfile,
   type ControlPlaneAccountId,
   type UpdateAccountProfileRequest,
   type UpdateAccountProfileResponse,
+  type UpdateAccountSessionProfileResponse,
 } from "@opensteer/control-plane-protocol";
-import { normalizePersonName, personNameFromEmail } from "@opensteer/core";
+import {
+  normalizePersonName,
+  personNameFromEmail,
+  type AccountSignInProvider,
+} from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
+import { resolveSessionSignInProvider } from "../auth/sign-in-provider.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { requireCurrentAuthority, type HostAuthority } from "../database/store.js";
 import { ControlPlaneError } from "../server/errors.js";
-import { personalReachability } from "./personal-host-proof.js";
+import { personalReachabilityFits } from "./personal-host-proof.js";
 
 type Database = Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>;
 
@@ -52,17 +61,38 @@ export class AccountProfiles {
     this.#sign = input.sign;
   }
 
-  async read(accountIdInput: ControlPlaneAccountId): Promise<AccountProfile> {
+  async read(
+    accountIdInput: ControlPlaneAccountId,
+    session?: {
+      readonly sessionId?: string;
+      readonly sessionSignInProvider?: AccountSignInProvider | null;
+    },
+  ): Promise<AccountSessionProfile> {
     const accountId = ControlPlaneAccountIdSchema.parse(accountIdInput);
-    return this.#profile(accountId, await this.#row(this.#database, accountId));
+    const [row, signInProvider] = await Promise.all([
+      this.#row(this.#database, accountId),
+      resolveSessionSignInProvider(this.#database, { accountId, ...session }),
+    ]);
+    return this.#sessionProfile(accountId, row, signInProvider);
   }
 
   async update(
     accountIdInput: ControlPlaneAccountId,
     request: UpdateAccountProfileRequest,
-  ): Promise<UpdateAccountProfileResponse> {
+    session?: {
+      readonly sessionId?: string;
+      readonly sessionSignInProvider?: AccountSignInProvider | null;
+    },
+  ): Promise<UpdateAccountSessionProfileResponse> {
     const accountId = ControlPlaneAccountIdSchema.parse(accountIdInput);
-    return this.#answer(accountId, await this.#write(this.#database, accountId, request));
+    const [written, signInProvider] = await Promise.all([
+      this.#write(this.#database, accountId, request),
+      resolveSessionSignInProvider(this.#database, { accountId, ...session }),
+    ]);
+    return UpdateAccountSessionProfileResponseSchema.parse({
+      applied: written.applied,
+      profile: await this.#sessionProfile(accountId, written.row, signInProvider),
+    });
   }
 
   /** The owner of the personal Host holding `authority`, while its Account link is active. */
@@ -85,7 +115,10 @@ export class AccountProfiles {
         const accountId = await this.#hostOwner(transaction, authority);
         return { accountId, written: await this.#write(transaction, accountId, request) };
       });
-    return this.#answer(accountId, written);
+    return UpdateAccountProfileResponseSchema.parse({
+      applied: written.applied,
+      profile: await this.#profile(accountId, written.row),
+    });
   }
 
   async #write(
@@ -109,16 +142,6 @@ export class AccountProfiles {
     const row = written ?? (await this.#row(database, accountId));
     // Asking for the name that is already current is done, whoever saved it.
     return { applied: written !== undefined || row.displayName === request.name, row };
-  }
-
-  async #answer(
-    accountId: ControlPlaneAccountId,
-    written: Written,
-  ): Promise<UpdateAccountProfileResponse> {
-    return UpdateAccountProfileResponseSchema.parse({
-      applied: written.applied,
-      profile: await this.#profile(accountId, written.row),
-    });
   }
 
   async #hostOwner(
@@ -148,7 +171,7 @@ export class AccountProfiles {
     const link = AccountDeploymentAccountLinkSchema.safeParse(deployment.accountLink);
     // Only a personal Host linked to its owner speaks for that person.
     if (
-      deployment.reachability !== personalReachability(deployment.authorityEnvelope) ||
+      !personalReachabilityFits(deployment.reachability, deployment.authorityEnvelope) ||
       deployment.lifecycle !== "active" ||
       !link.success ||
       link.data.issuer !== this.#issuer ||
@@ -172,7 +195,7 @@ export class AccountProfiles {
   async #profile(
     accountId: ControlPlaneAccountId,
     row: { readonly displayName: string; readonly email: string; readonly nameRevision: string },
-  ) {
+  ): Promise<AccountProfile> {
     // Names stored before the canonical form existed are shown in it, never refused.
     const name = normalizePersonName(row.displayName) ?? personNameFromEmail(row.email);
     const revision = Number(row.nameRevision);
@@ -180,6 +203,18 @@ export class AccountProfiles {
       name,
       revision,
       receipt: await this.#receipt({ accountId, name, revision }),
+    });
+  }
+
+  async #sessionProfile(
+    accountId: ControlPlaneAccountId,
+    row: { readonly displayName: string; readonly email: string; readonly nameRevision: string },
+    signInProvider?: AccountSignInProvider,
+  ): Promise<AccountSessionProfile> {
+    const base = await this.#profile(accountId, row);
+    return AccountSessionProfileSchema.parse({
+      ...base,
+      ...(signInProvider ? { signInProvider } : {}),
     });
   }
 

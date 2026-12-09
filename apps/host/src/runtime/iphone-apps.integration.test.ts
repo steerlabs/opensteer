@@ -65,6 +65,7 @@ import {
   waitForCondition,
   type MachineAccessWireHost,
 } from "./machine-access-protocol.test-support.js";
+import { ownerSignedInMomentsAgo } from "./personal-machine.test-support.js";
 
 // H1–H16, written before implementation. The phone is scripted, not Swift/EventKit.
 const baseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
@@ -621,7 +622,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       .execute();
     const off = await agentPluginCall(agent, world.macPath());
     expect(JSON.stringify(off.raw)).toContain(
-      "Apps access is off on Studio Mac. The person can turn it on in Opensteer.",
+      "Screen & apps access is off on Studio Mac. The person can turn it on in Opensteer.",
     );
     expect(JSON.stringify(off.raw)).not.toContain("computer_access_request");
     // Discover says the same reason, word for word, on the app, its tools and a tool by id.
@@ -1284,6 +1285,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       type: "runner.enrollment.createPhone",
       name: "Test iPhone",
       idempotencyKey: "iphone",
+      access: phoneSetUpForAgents,
     });
     expect(conflict.status).toBe(409);
     await mint(host, "android-first", null);
@@ -1294,6 +1296,7 @@ integration.sequential("iPhone integrations Host contract", () => {
           profile: "iphone",
           name: "Test iPhone",
           idempotencyKey: "android-first",
+          access: phoneSetUpForAgents,
         })
       ).status,
     ).toBe(409);
@@ -1977,7 +1980,14 @@ integration.sequential("iPhone integrations Host contract", () => {
   }, 120_000);
 });
 
+/** Commands that may let agents do more: the owner sending one signed in moments before. */
+const widening = new Set(["integration.computer.setup.respond", "integration.computer.setup.set"]);
 async function command(host: MachineAccessWireHost, input: unknown, headers = host.ownerHeaders) {
+  if (
+    headers === host.ownerHeaders &&
+    widening.has((input as { readonly type?: string }).type ?? "")
+  )
+    await ownerSignedInMomentsAgo(host);
   return testRpcRequest(
     host.origin,
     "commands.dispatch",
@@ -1999,6 +2009,11 @@ function answerSetup(
     decision,
   });
 }
+/**
+ * What phone setup sends: the person's app choices turn on "Let agents use" (a new phone starts
+ * off), with Screen & apps allowed.
+ */
+const phoneSetUpForAgents = { use: true, browser: true, apps: true, files: false } as const;
 async function mint(
   host: MachineAccessWireHost,
   idempotencyKey: string,
@@ -2011,6 +2026,7 @@ async function mint(
       type: "runner.enrollment.createPhone",
       idempotencyKey,
       name: "Test iPhone",
+      access: phoneSetUpForAgents,
       ...(profile ? { profile } : {}),
     },
     { headers: host.ownerHeaders },

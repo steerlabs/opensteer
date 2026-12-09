@@ -447,6 +447,9 @@ describe("the preview Home answers as the Home does", () => {
     const owner = {
       session: { id: "parity-session", user: { id: userId, disabledAt: null } },
     } as unknown as HostApiServerContext;
+    // The script's person is at the screen: a widening step is confirmed, as the preview assumes.
+    // Asking for that is tested in connection-oauth.integration.test.ts.
+    const present = { require: async () => undefined };
     // What the Home does after a Disconnect: its cleanup worker takes the chat at once.
     const cleanups = {
       stopLineage: async () => {
@@ -553,6 +556,7 @@ describe("the preview Home answers as the Home does", () => {
             } as never,
             owner,
             cleanups,
+            present,
           )) as { connection: Parameters<typeof chatParityChat>[0] };
           answer = { ok: true, chat: chatParityChat(connection) };
         } else if (command.kind === "connection.revoke" || command.kind === "connection.remove") {

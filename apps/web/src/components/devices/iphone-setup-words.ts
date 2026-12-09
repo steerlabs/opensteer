@@ -190,7 +190,7 @@ export function iphoneSetupWords(
       return {
         cue: "On the iPhone",
         detail:
-          "Another iPhone is already paired under this device on another Mac. Plug in that same iPhone, or add this one as a separate device.",
+          "Another iPhone is already set up as this device on another Mac. Plug in that same iPhone, or add this one as a separate device.",
         recovery: "restart",
         title: "A different iPhone is plugged in",
         yours: true,
@@ -224,12 +224,12 @@ export function iphoneSetupWords(
       };
     case "wifi-pairing-required":
       return {
-        action: "Pair again",
+        action: "Connect again",
         cue: "On the iPhone",
         detail:
           "Keep it unlocked and plugged into this Mac. If it asks, tap Trust and enter its passcode.",
         recovery: "check",
-        title: "Pair the iPhone for Wi‑Fi",
+        title: "Set up the iPhone for Wi‑Fi",
         waiting: "Waiting for the iPhone…",
         yours: true,
       };
@@ -250,7 +250,7 @@ export function iphoneSetupWords(
           lines: ["Restart the iPhone, plug it back in, and try again."],
         },
         recovery: "check",
-        title: "Wi‑Fi pairing didn’t finish",
+        title: "Wi‑Fi setup didn’t finish",
         yours: true,
       };
     case "wifi-transport-unsupported":
@@ -262,9 +262,9 @@ export function iphoneSetupWords(
       };
     case "wifi-identity-mismatch":
       return {
-        action: "Pair again",
+        action: "Connect again",
         detail:
-          "Another phone on this network answered for it, so Opensteer didn’t use it. Keep this iPhone plugged in and pair again.",
+          "Another phone on this network answered for it, so Opensteer didn’t use it. Keep this iPhone plugged in and connect again.",
         recovery: "check",
         title: "A different iPhone answered on Wi‑Fi",
         yours: false,
@@ -332,10 +332,10 @@ export function iphoneSetupWords(
       };
     case "pairing-failed":
       return {
-        detail: "The iPhone and this Mac didn’t finish pairing.",
+        detail: "The iPhone and this Mac didn’t finish connecting.",
         recovery: "check",
         steps: replugSteps,
-        title: "Pairing didn’t finish",
+        title: "Connecting didn’t finish",
         yours: false,
       };
     case "phone-locked":
@@ -574,7 +574,7 @@ export function iphoneSetupWords(
 const stageWords: Readonly<Record<DesktopIphoneSetupStage, string>> = {
   mac: "checking this Mac",
   connect: "finding the iPhone",
-  trust: "pairing with the iPhone",
+  trust: "asking the iPhone to trust this Mac",
   "developer-mode": "checking Developer Mode",
   prepare: "getting the iPhone ready",
   wifi: "setting up Wi‑Fi access",

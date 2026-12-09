@@ -42,7 +42,11 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 export const localInstallConfigSchema = z.strictObject({
   stateDirectory: absolutePath,
   agentPhone: agentPhoneSigningConfigSchema,
-  runtimeInputs: z.strictObject({ postgres: absolutePath, node: absolutePath }),
+  runtimeInputs: z.strictObject({
+    postgres: absolutePath,
+    legacyPostgres17: absolutePath.optional(),
+    node: absolutePath,
+  }),
   mac: localMacConfigSchema,
 });
 const localReceiptSchema = z.strictObject({
@@ -133,6 +137,12 @@ Successful verification removes installer-owned old/prepared app copies.
         env: {
           ...options.env,
           OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE: config.runtimeInputs.postgres,
+          ...(config.runtimeInputs.legacyPostgres17
+            ? {
+                OPENSTEER_PERSONAL_RUNTIME_LEGACY_POSTGRES_17_SOURCE:
+                  config.runtimeInputs.legacyPostgres17,
+              }
+            : {}),
           OPENSTEER_PERSONAL_RUNTIME_NODE_SOURCE: config.runtimeInputs.node,
         },
       });

@@ -49,7 +49,11 @@ import {
   type MachineAccessUpdateInput,
 } from "../host/device-commands.js";
 import { deviceDriverKey } from "../host/device-projection.js";
-import { mockDeviceMachine } from "./mock-device-machine.js";
+import {
+  mockDeviceMachine,
+  refreshMockPolicyCapabilities,
+  withMockCapability,
+} from "./mock-device-machine.js";
 import { mockPendingRequestsRevision } from "./mock-scoped-personal.js";
 import {
   mockIphoneScreenDevice,
@@ -289,6 +293,9 @@ import {
   hostApi,
   messageRevisionsPageSize,
   machineAccessPolicyDefault,
+  deviceAllowed,
+  mainComputerPolicyRefusal,
+  isDevicePolicyCapability,
   previousReleaseEligibility,
   rpcSuccess,
   taskPageEntryView,
@@ -1972,8 +1979,6 @@ export interface MockHostClientOptions {
    * its starting page shows and when it arrived; `arriveSignIn` adds one later.
    */
   pendingSignIns?: readonly MockPendingSignIn[];
-  /** Which paired Chromes can share tabs with a connected agent, as `browser.sources.get` says. */
-  chromeTabs?: import("../host/connected-agent-options.js").ChromeTabGrantCatalog;
   /** More apps approved for agents, listed after the computers' own (`integration.computer.apps.approved`). */
   approvedComputerApps?: readonly import("@opensteer/protocol").ApprovedComputerApp[];
   /** Whether the connection reads report grants support. Defaults to true. */
@@ -2373,8 +2378,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     },
     "browser.password-sign-in.get": async ({ requestId }) =>
       rpcSuccess(client.passwordSignInCard(requestId)),
-    "browser.sources.get": async () =>
-      rpcSuccess({ ...client.chrome.state(), ...client.chromeTabs }),
+    "browser.sources.get": async () => rpcSuccess(client.chrome.state()),
     "browser.sources.inspect": async (input) => {
       try {
         return rpcSuccess(client.chrome.inspect(input.url));
@@ -3486,6 +3490,9 @@ async function executeMockCommand(
     case "machine.session.bind":
       await client.bindDeviceSession(command.machineId);
       return rpcSuccess({ type: command.type });
+    case "machine.notice.dismiss":
+      await client.dismissDeviceConnectedNotice(command.machineId);
+      return rpcSuccess({ type: command.type });
     case "machine.access.update": {
       const revision = await client.updateMachineAccess(
         "deviceId" in command
@@ -3532,18 +3539,15 @@ async function executeMockCommand(
       for (const listener of client.remoteAdministrationListeners) listener();
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
-    case "personal.remoteAccess.pairing.create": {
-      if (client.remoteAdministration.access.mode !== "private")
-        throw mockConflict("Enable Private network access before creating a pairing code");
-      return rpcSuccess({
-        type: command.type,
-        pairing: {
-          code: `osp_${"m".repeat(43)}` as import("@opensteer/protocol").PersonalPairingCode,
-          expiresAt: new Date(Date.now() + 600000).toISOString(),
-          generation: client.remoteAdministration.access.generation,
-          schemaVersion: 1 as const,
-        },
-      });
+    case "backup.run":
+      client.mainComputerCommand(command);
+      return rpcSuccess({ type: command.type });
+    case "mainComputer.change.start":
+    case "mainComputer.change.cancel": {
+      const mainComputer = client.mainComputerCommand(command);
+      return mainComputer
+        ? rpcSuccess({ type: command.type, mainComputer })
+        : rpcNotFound("This Opensteer has no main computer to move.");
     }
     case "personal.accountLink.unlink":
       client.remoteAdministration = {
@@ -4118,6 +4122,59 @@ type MockHistoryWindow = {
   readonly after: import("@opensteer/protocol/transcript").TranscriptOrderCursor | null;
 };
 
+/** Main computer states the preview opens on (`?mock-main=` on web). */
+export const mockMainComputerScenes = [
+  "ok",
+  "never",
+  "backing-up",
+  "moving",
+  "moving-backup",
+  "moving-waiting",
+  "stopping",
+  "paused",
+  "moved",
+] as const;
+export type MockMainComputerScene = (typeof mockMainComputerScenes)[number];
+
+export function mockMainComputerStatus(
+  scene: MockMainComputerScene,
+  now = Date.now(),
+): import("@opensteer/protocol/personal-sync").MainComputerStatus {
+  const lastBackupAt = new Date(now - 2 * 60 * 60_000).toISOString();
+  const ok = { state: "ok" as const, lastBackupAt, backingUp: false, change: null, target: null };
+  const to = { kind: "mac" as const, name: "Alex's MacBook Pro" };
+  switch (scene) {
+    case "ok":
+      return ok;
+    case "never":
+      return { ...ok, lastBackupAt: null };
+    case "backing-up":
+      return { ...ok, backingUp: true };
+    case "moving":
+      return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
+    case "moving-backup":
+      return {
+        ...ok,
+        state: "moving",
+        change: { step: "backing-up", fraction: 0.4 },
+        target: to,
+      };
+    case "moving-waiting":
+      return {
+        ...ok,
+        state: "moving",
+        change: { step: "waiting-for-other-computer" },
+        target: to,
+      };
+    case "stopping":
+      return { ...ok, state: "moving", change: { step: "stopping" }, target: to };
+    case "paused":
+      return { ...ok, state: "waiting-to-confirm" };
+    case "moved":
+      return { state: "moved", lastBackupAt: null, backingUp: false, change: null, target: to };
+  }
+}
+
 export class MockHostClient implements HostClient {
   #ownsConnection: boolean;
   #scopeProvider: (() => ClientScope | null) | undefined;
@@ -4560,9 +4617,19 @@ export class MockHostClient implements HostClient {
   setPersonalRemoteAccessStatus(
     access: import("@opensteer/protocol").PersonalRemoteAccessStatus,
   ): void {
+    // As a Home reports it: a live report only while Connect is on, reachable unless a test
+    // says otherwise (`setPersonalRemoteReach`).
+    const reach =
+      access.mode !== "connect"
+        ? null
+        : (this.#state.remoteAdministration.reach ?? {
+            since: new Date().toISOString(),
+            state: "live" as const,
+          });
     this.#state.remoteAdministration = {
       ...this.#state.remoteAdministration,
       access,
+      reach,
       revision: this.#state.remoteAdministration.revision + 1,
     };
     for (const listener of this.#state.remoteAdministrationListeners) listener();
@@ -5402,6 +5469,20 @@ export class MockHostClient implements HostClient {
     this.#state.mockDeviceStates();
   }
 
+  /** A light theme in use (`?mock-theme=light` in the web preview), for light screenshots. */
+  /** The main computer in one state (`?mock-main=` in the web preview). */
+  mockMainComputer(scene: MockMainComputerScene): void {
+    this.#state.mockMainComputer(scene);
+  }
+
+  /** The mock Home's export: a small file standing in for everything. */
+  async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
+    return {
+      blob: new Blob(["opensteer"], { type: "application/gzip" }),
+      filename: `opensteer-${new Date().toISOString().slice(0, 10)}.tar.gz`,
+    };
+  }
+
   /**
    * The preview's Notes session on the Mac mini, held by another task instead, with the apps
    * given (in the order it took them) and the ones it acted in last.
@@ -5478,7 +5559,7 @@ export class MockHostClient implements HostClient {
     };
     for (const listener of this.#state.remoteAdministrationListeners) listener();
   }
-  /** How reachable Connect is now, as the Home reports it; null reads as reachable. */
+  /** How reachable Connect is now, as the Home reports it; null is no report yet (connecting). */
   setPersonalRemoteReach(reach: import("@opensteer/protocol").PersonalRemoteReach | null): void {
     this.#state.remoteAdministration = {
       ...this.#state.remoteAdministration,
@@ -6011,6 +6092,15 @@ export class MockHostClient implements HostClient {
     return this.#state.connectLocalRunner(token);
   }
 
+  /** Preview-only: records a new device-connected notice. */
+  recordDeviceConnectedNotice(input: {
+    readonly deviceId: string;
+    readonly name: string;
+    readonly connectedAt?: string;
+  }): void {
+    this.#state.recordDeviceConnectedNotice(input);
+  }
+
   async bindDeviceSession(input: {
     readonly machineId: string;
     readonly proof: import("@opensteer/protocol").DeviceSessionBindingProof;
@@ -6500,7 +6590,6 @@ class MockHostState {
   /** The tokens each account was added or last replaced with, as its provider checks them. */
   readonly #channelTokens = new Map<string, Readonly<Record<string, string>>>();
   private pendingConnectionConsent: import("@opensteer/protocol").AgentConnectionConsent | null;
-  readonly chromeTabs: import("../host/connected-agent-options.js").ChromeTabGrantCatalog;
   readonly approvedComputerApps: readonly import("@opensteer/protocol").ApprovedComputerApp[];
   private connectionDecision: { requestId: string; fingerprint: string } | null = null;
   /** Every waiting sign-in by request id: its code, arrival and wrong tries, as the Home keeps. */
@@ -7816,7 +7905,6 @@ class MockHostState {
       this.#channelTokens.set(connectionId, tokens);
     // The Home cleans a client's name where it registers; the preview's consent is that answer.
     this.pendingConnectionConsent = mockConsent(options.connectionConsent);
-    this.chromeTabs = options.chromeTabs ?? {};
     this.approvedComputerApps = options.approvedComputerApps ?? [];
     this.#consentChange = mockConsent(options.connectionConsentChange);
     for (const p of options.agentPlugins ?? []) {
@@ -8551,7 +8639,6 @@ class MockHostState {
             }
           : connection,
       );
-    this.tabCatalog.markSharedFromChrome(TabIdSchema.parse("mock-tab-0-0"));
     const at = this.now().toISOString();
     // When the task's work took each tab up (two-tabs: the earlier tab a minute before).
     const taken: Readonly<Record<string, string>> =
@@ -8823,6 +8910,56 @@ class MockHostState {
           : machine,
       ),
     });
+  }
+
+  mockMainComputer(scene: MockMainComputerScene): void {
+    this.update({ ...this.snapshot, mainComputer: mockMainComputerStatus(scene) });
+  }
+
+  /** `mainComputer.change.start`, `.cancel` and `backup.run`, as the Home answers them. */
+  mainComputerCommand(
+    command:
+      | { readonly type: "backup.run" }
+      | {
+          readonly type: "mainComputer.change.start";
+          readonly target:
+            | { readonly kind: "device"; readonly deviceId: string }
+            | { readonly kind: "cloud-computer"; readonly computerId: string };
+        }
+      | { readonly type: "mainComputer.change.cancel" },
+  ): import("@opensteer/protocol/personal-sync").MainComputerStatus | null {
+    const status = this.snapshot.mainComputer;
+    if (!status) return null;
+    if (command.type === "backup.run") {
+      this.update({ ...this.snapshot, mainComputer: { ...status, backingUp: true } });
+      setTimeout(() => {
+        const now = this.snapshot.mainComputer;
+        if (now)
+          this.update({
+            ...this.snapshot,
+            mainComputer: { ...now, backingUp: false, lastBackupAt: new Date().toISOString() },
+          });
+      }, 1_500);
+      return this.snapshot.mainComputer ?? null;
+    }
+    if (command.type === "mainComputer.change.cancel") {
+      const next = { ...status, state: "ok" as const, change: null, target: null };
+      this.update({ ...this.snapshot, mainComputer: next });
+      return next;
+    }
+    const target = command.target;
+    const name =
+      target.kind === "device"
+        ? (this.snapshot.machines.find(({ id }) => id === target.deviceId)?.name ?? "your Mac")
+        : null;
+    const next = {
+      ...status,
+      state: "moving" as const,
+      change: { step: "preparing" as const },
+      target: name === null ? { kind: "cloud-computer" as const } : { kind: "mac" as const, name },
+    };
+    this.update({ ...this.snapshot, mainComputer: next });
+    return next;
   }
 
   mockDeviceStates(): void {
@@ -10743,15 +10880,20 @@ class MockHostState {
     if (target.kind === "new" && (!target.name || target.name.length > 120))
       throw mockBadRequest("Device name is invalid");
     const prior =
-      target.kind === "existing"
+      target.kind !== "new"
         ? this.snapshot.machines.find(({ id }) => id === target.deviceId)
         : null;
     if (
-      target.kind === "existing" &&
-      (!prior ||
-        prior.selfRunnerId !== null ||
-        (prior.ownership !== "mine" && prior.kind !== "home") ||
-        prior.phoneDisplay?.definitionId !== "iphone-screen")
+      (target.kind === "existing" &&
+        (!prior ||
+          (prior.ownership !== "mine" && prior.kind !== "home") ||
+          prior.phoneDisplay?.definitionId !== "iphone-screen")) ||
+      // The iPhone's own row: the app signed in on it.
+      (target.kind === "phone" &&
+        (!prior ||
+          prior.selfRunnerId === null ||
+          prior.kind !== "phone" ||
+          prior.device?.platform !== "ios"))
     )
       throw new HostClientRequestError({
         code: "forbidden",
@@ -10842,6 +10984,7 @@ class MockHostState {
       ...prior,
       id: deviceId,
       name: target.kind === "new" ? target.name : prior!.name,
+      ...(prior?.kind === "phone" ? { kind: prior.kind } : {}),
       drivers: [primaryDriver],
       computerUse:
         keepExistingActive && prior?.computerUse
@@ -10864,10 +11007,11 @@ class MockHostState {
     const control = enabled
       ? phone.phoneDisplay.control
       : { state: "disabled" as const, reason: { kind: "access-off" as const } };
-    phone.capabilities = {
-      ...phone.capabilities!,
-      apps: { ...phone.capabilities!.apps, enabled, ...control },
-    };
+    phone.capabilities = withMockCapability(
+      phone.capabilities?.filter(({ id }) => id !== "iphone-screen"),
+      "apps",
+      { allowed: enabled, revocable: enabled, ...control },
+    );
     phone.phoneDisplay = { ...phone.phoneDisplay, control };
     this.update({
       ...this.snapshot,
@@ -11023,10 +11167,7 @@ class MockHostState {
       ...machine,
       status: "offline",
       drivers: [driver],
-      capabilities: {
-        ...machine.capabilities!,
-        apps: { ...machine.capabilities!.apps, ...availability },
-      },
+      capabilities: withMockCapability(machine.capabilities, "apps", availability),
       phoneDisplay: {
         ...display,
         driver,
@@ -11055,12 +11196,24 @@ class MockHostState {
 
   async revokeMachine(machineId: string): Promise<void> {
     if (this.snapshot.machines.find((machine) => machine.id === machineId)?.kind === "home")
-      throw new Error("Home cannot be removed");
+      throw new Error("Change the main computer first, or sign out.");
     const machine = this.snapshot.machines.find((machine) => machine.id === machineId);
     const selfRunnerId = machine ? mockDeviceMachine(machine).selfRunnerId : null;
     this.#screenConnections.delete(machineId);
     this.sessions = this.sessions.filter((session) => session.deviceId !== machineId);
     let snapshot = this.snapshot;
+    const removedEnvironmentIds = snapshot.environments
+      .filter((env) => selfRunnerId !== null && env.runnerId === selfRunnerId)
+      .map((env) => env.id);
+    const removedSummary = machine
+      ? {
+          id: DeviceIdSchema.parse(machine.id),
+          name: machine.name,
+          runnerId: selfRunnerId ? RunnerIdSchema.parse(selfRunnerId) : null,
+          environmentIds: removedEnvironmentIds.map((id) => EnvironmentIdSchema.parse(id)),
+          removedAt: this.now().toISOString(),
+        }
+      : null;
     for (const request of Object.values(snapshot.requests).flat()) {
       if (
         request.status !== "pending" ||
@@ -11080,6 +11233,16 @@ class MockHostState {
         snapshot,
       );
     }
+    const nextRemovedDevices = removedSummary
+      ? [
+          removedSummary,
+          ...(snapshot.removedDevices ?? []).filter((entry) => entry.id !== removedSummary.id),
+        ]
+      : (snapshot.removedDevices ?? []);
+    const relabel = (thread: ThreadSummary): ThreadSummary =>
+      removedSummary && removedEnvironmentIds.includes(thread.environmentId)
+        ? { ...thread, runnerLabel: `${removedSummary.name} (removed)` }
+        : thread;
     // The profiles that live on it go with it, as the Host deletes them.
     this.update({
       ...snapshot,
@@ -11087,6 +11250,12 @@ class MockHostState {
       browserProfiles: snapshot.browserProfiles.filter(
         (profile) => selfRunnerId === null || profile.homeRunnerId !== selfRunnerId,
       ),
+      deviceConnectedNotices: (snapshot.deviceConnectedNotices ?? []).filter(
+        (notice) => notice.deviceId !== machineId,
+      ),
+      removedDevices: nextRemovedDevices,
+      environments: snapshot.environments.filter((env) => !removedEnvironmentIds.includes(env.id)),
+      threads: snapshot.threads.map(relabel),
       machines: snapshot.machines
         .filter((machine) => machine.id !== machineId)
         .map((machine) => {
@@ -11107,6 +11276,33 @@ class MockHostState {
           );
           return this.detachedScreen(machine, maxGen + 1, selfRunnerId);
         }),
+    });
+  }
+
+  async dismissDeviceConnectedNotice(machineId: string): Promise<void> {
+    this.update({
+      ...this.snapshot,
+      deviceConnectedNotices: (this.snapshot.deviceConnectedNotices ?? []).filter(
+        (notice) => notice.deviceId !== machineId,
+      ),
+    });
+  }
+
+  recordDeviceConnectedNotice(input: {
+    readonly deviceId: string;
+    readonly name: string;
+    readonly connectedAt?: string;
+  }): void {
+    const deviceId = DeviceIdSchema.parse(input.deviceId);
+    const connectedAt = input.connectedAt ?? this.now().toISOString();
+    this.update({
+      ...this.snapshot,
+      deviceConnectedNotices: [
+        { deviceId, name: input.name, connectedAt },
+        ...(this.snapshot.deviceConnectedNotices ?? []).filter(
+          (notice) => notice.deviceId !== deviceId,
+        ),
+      ],
     });
   }
 
@@ -12216,16 +12412,16 @@ class MockHostState {
   ): Promise<number | null> {
     const machine = this.snapshot.machines.find((entry) => entry.id === machineId);
     if (!machine?.access || machine.access.revision !== expectedRevision) return null;
-    if (machine.kind === "home" && !deviceAccess(policy).browser)
-      throw new Error("Home's browser is always available to your agent.");
-    if (machine.kind === "home" && !deviceAccess(policy).agents)
-      throw new Error("Tasks can always run on your Home.");
+    const mainRefusal = machine.kind === "home" ? mainComputerPolicyRefusal(policy) : null;
+    if (mainRefusal) throw new Error(mainRefusal);
     const revision = machine.access.revision + 1;
     const mergedPolicy: MachineAccessPolicy = {
       ...machine.access.policy,
       ...policy,
-      browser: policy.browser ?? deviceAccess(machine.access.policy).browser,
-      apps: policy.apps ?? deviceAccess(machine.access.policy).apps,
+      use:
+        machine.kind === "home" ? true : (policy.use ?? deviceAllowed(machine.access.policy).use),
+      browser: policy.browser ?? deviceAllowed(machine.access.policy).browser,
+      apps: policy.apps ?? deviceAllowed(machine.access.policy).apps,
       ...(policy.agents !== undefined
         ? { agents: policy.agents }
         : machine.access.policy.agents !== undefined
@@ -12252,30 +12448,8 @@ class MockHostState {
                 policy: mergedPolicy,
                 revision,
               },
-              ...(entry.capabilities?.agents
-                ? {
-                    capabilities: {
-                      ...entry.capabilities,
-                      agents: {
-                        ...entry.capabilities.agents,
-                        enabled: entry.capabilities.agents.supported && nextAgents,
-                        state: !entry.capabilities.agents.supported
-                          ? "unsupported"
-                          : !nextAgents
-                            ? "disabled"
-                            : entry.status === "online"
-                              ? "ready"
-                              : "unavailable",
-                        reason: !entry.capabilities.agents.supported
-                          ? { kind: "unsupported" }
-                          : !nextAgents
-                            ? { kind: "access-off" }
-                            : entry.status === "online"
-                              ? null
-                              : { kind: "driver-offline" },
-                      },
-                    },
-                  }
+              ...(entry.capabilities
+                ? { capabilities: refreshMockPolicyCapabilities(entry, mergedPolicy) }
                 : {}),
             }
           : entry,
@@ -12296,10 +12470,7 @@ class MockHostState {
             ? machine
             : {
                 ...machine,
-                capabilities: {
-                  ...machine.capabilities!,
-                  apps: { ...machine.capabilities!.apps, enabled, ...availability },
-                },
+                capabilities: withMockCapability(machine.capabilities, "apps", availability),
                 phoneDisplay: {
                   ...machine.phoneDisplay!,
                   control: availability,
@@ -12322,6 +12493,7 @@ class MockHostState {
         request.status === "pending" &&
         request.payload.kind === "device.access" &&
         request.payload.machineId === machineId &&
+        isDevicePolicyCapability(request.payload.access) &&
         enabled[request.payload.access]
       )
         await this.resolveRequest(
@@ -14426,6 +14598,7 @@ class MockHostState {
           !deviceAccessUpdated ||
           value?.decision !== "fulfilled" ||
           !machine?.access ||
+          !isDevicePolicyCapability(request.payload.access) ||
           !deviceAccess(machine.access.policy)[request.payload.access]
         )
           throw mockConflict("Turn device access on through its access settings.");
@@ -16383,6 +16556,8 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
       signupPolicy: "closed",
     },
     machines: mockMachines.map((machine) => ({ ...machine })),
+    deviceConnectedNotices: [],
+    removedDevices: [],
     ownerProfile: { name: "Alex", accountBacked: false, version: null },
     role: "owner",
     session: "authenticated",

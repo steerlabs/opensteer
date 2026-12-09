@@ -75,7 +75,7 @@ describeStore("a Runner that goes away mid-work", (it) => {
     expect(marked.map((row) => row.contactLostAt !== null)).toEqual([true, true]);
   });
 
-  it("marks every shared-Chrome attempt a restart cut off contact-lost, rows taken in order", async ({
+  it("marks every standard CDP attempt a restart cut off contact-lost, rows taken in order", async ({
     storeFixture,
   }) => {
     const { database, store } = storeFixture;

@@ -48,12 +48,12 @@ vi.mock("../phone-setup/phone-setup.js", () => ({ phoneMembership: () => ({ stat
 vi.mock("../phone-setup/move-phone-here.js", () => ({ movePhoneHere: async () => undefined }));
 vi.mock("./open-task.js", () => ({ useOpenTask: () => ({}) }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
+vi.mock("./change-main-computer.js", () => ({ ChangeMainComputer: () => null }));
 // The sheet draws nothing here, so neither does what it holds.
 vi.mock("./add-device-guide.js", () => ({
   AddDeviceGuide: () => null,
   addDeviceGuideSections: () => [],
 }));
-vi.mock("./settings-computer-enrollment.js", () => ({ SettingsComputerEnrollment: () => null }));
 vi.mock("./device-app-setup-sheet.js", () => ({
   DeviceAppSetupSheet: ({ definition }: { definition: { id: string } }) => {
     state.settingUp = definition.id;
@@ -62,7 +62,7 @@ vi.mock("./device-app-setup-sheet.js", () => ({
 }));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
-    if (props.sections.some(({ key }) => key === "home")) state.page = props;
+    if (props.sections.some(({ key }) => key === "main")) state.page = props;
     return null;
   },
 }));
@@ -117,23 +117,27 @@ it("opens Apple Messages setup from Device data tools", async () => {
   });
 });
 
-it("leads with the Home, says where Opensteer lives, then lists every other Device", async () => {
+it("leads with Main computer, then lists Computers (with Main first) and Phones", async () => {
   await render({ kind: "mac", from: "exposure" }, async () => {
-    const home = section("home");
-    expect(home?.title).toBe("Home");
-    expect(home?.rows.map(label)).toEqual(["Mac mini — Home · Online"]);
-    expect(home?.footer?.text).toBe(
-      "Your Opensteer lives on Mac mini. Agents reach your other devices through it.",
+    const main = section("main");
+    expect(main?.title).toBe("Main computer");
+    expect(main?.rows.map(label)).toEqual(["Mac mini — Online"]);
+    expect(main?.footer?.text).toBe(
+      "Opensteer runs on Mac mini. Agents reach your other devices through it.",
     );
-    const devices = section("devices");
-    expect(devices?.title).toBe("Devices");
-    const lines = devices!.rows.map(label);
+    const computers = section("computers");
+    expect(computers?.title).toBe("Computers");
+    const lines = computers!.rows.map(label);
+    expect(lines[0]).toMatch(/^Mac mini — Main · Online/u);
     expect(lines.some((line) => line.startsWith("Alex's MacBook Pro — Online"))).toBe(true);
     expect(lines.some((line) => line.startsWith("Studio iMac — Offline"))).toBe(true);
-    expect(lines.some((line) => line.startsWith("Mac mini"))).toBe(false);
 
-    const row = home!.rows[0];
-    if (row?.kind !== "button") throw new Error("The Home row does not open");
+    const phones = section("phones");
+    expect(phones?.title).toBe("Phones");
+    expect(phones?.rows.length).toBeGreaterThan(0);
+
+    const row = main!.rows[0];
+    if (row?.kind !== "button") throw new Error("The Main computer row does not open");
     await act(async () => row.onPress());
     expect(state.navigated).toEqual([
       {
@@ -147,8 +151,8 @@ it("leads with the Home, says where Opensteer lives, then lists every other Devi
   });
 });
 
-it("names a Cloud Computer Home for what it is", async () => {
+it("names a Cloud Computer main computer for what it is", async () => {
   await render({ kind: "cloud", from: "account" }, async () => {
-    expect(section("home")?.rows.map(label)).toEqual(["Cloud Computer — Home · Always on"]);
+    expect(section("main")?.rows.map(label)).toEqual(["Cloud Computer — Always on"]);
   });
 });

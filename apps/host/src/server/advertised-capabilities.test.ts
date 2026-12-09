@@ -80,7 +80,6 @@ it("fits a fully enabled Personal Host in the shipped deployment parsers", () =>
     name: "Mac mini",
     onThisComputer: true,
     routes: [{ kind: "canonical", origin, selected: true }],
-    accountAccess: "owner",
     availableActions: ["select"],
     capabilities,
     failure: null,

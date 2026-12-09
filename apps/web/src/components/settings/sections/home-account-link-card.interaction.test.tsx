@@ -49,7 +49,7 @@ const idle = { error: null, actionError: null, working: false } as const;
 describe("the Opensteer account card on a Home at its own address", () => {
   it("links a Home that isn't linked", async () => {
     const { container, onLink } = await mount({ ...idle, status: status(null) });
-    expect(container.textContent).toContain("Not linked to an Opensteer account");
+    expect(container.textContent).toContain("Signed out");
     await act(async () => button(container)!.click());
     expect(onLink).toHaveBeenCalledOnce();
   });
@@ -58,7 +58,7 @@ describe("the Opensteer account card on a Home at its own address", () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     const { container, onUnlink } = await mount({ ...idle, status: status("active") });
-    expect(container.textContent).toContain("Linked to your Opensteer account");
+    expect(container.textContent).toContain("Signed in");
     await act(async () => button(container)!.click());
     expect(confirm).toHaveBeenCalledOnce();
     expect(onUnlink).not.toHaveBeenCalled();
@@ -70,10 +70,10 @@ describe("the Opensteer account card on a Home at its own address", () => {
   it("offers nothing to change on a Cloud Computer, and says a failure plainly", async () => {
     const { container } = await mount({
       ...idle,
-      actionError: "A Cloud Computer stays linked to the Opensteer account that owns it.",
+      actionError: "A Cloud Computer always stays in the Opensteer account that owns it.",
       status: status("active", true),
     });
     expect(button(container)).toBeNull();
-    expect(container.textContent).toContain("stays linked to the Opensteer account that owns it");
+    expect(container.textContent).toContain("always stays in the Opensteer account that owns it");
   });
 });

@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { ActivityIndicator, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
 import { AppText, Notice, SecondaryButton, SectionLabel, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
@@ -198,7 +199,7 @@ export function ComputerUseBlock(props: {
             }
           />
           <SecondaryButton
-            label="Decline"
+            label={agentAskAnswers.notNow}
             disabled={disabled}
             onPress={() =>
               run(pending.request.id, () => cancelComputerUseSetup(hostClient, pending.request.id))

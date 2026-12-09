@@ -69,7 +69,7 @@ function discoveryAt(canonicalOrigin: string, kind: "personal") {
   );
 }
 
-describe("Add a Home by address", () => {
+describe("Add an Opensteer by address", () => {
   it.each([["a Home on its own server", "https://home.example.com", "personal"]] as const)(
     "adds %s through the bridge's own schema",
     async (_name, origin, kind) => {
@@ -87,12 +87,6 @@ describe("Add a Home by address", () => {
           String(request).includes("/v1/rpc/auth.config")
             ? Response.json({ ok: true, data: { setupState: "complete" } })
             : Response.json(testHostDescriptor(discovery)),
-        sessions: {
-          establish: vi.fn(async () => {
-            throw new Error("An address is never paired");
-          }),
-          probe: vi.fn(async () => "unauthenticated" as const),
-        },
       });
       await service.connect(bridged);
       const listed = (await catalog.load()).deployments;

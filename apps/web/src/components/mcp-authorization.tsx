@@ -27,7 +27,6 @@ import {
   connectionDestination,
   connectionModeDescriptions,
   consentVerificationChanged,
-  draftForCatalog,
   createDedicatedProfile,
   grantFromDraft,
   signInAgentPart,
@@ -43,6 +42,7 @@ import {
   agentSignInStatus,
   consentFinePrintId,
   waitForAgentSignIn,
+  isPresenceCancelled,
 } from "@opensteer/client/host";
 import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
 import { AgentGrantEditor, ConnectionModeChoices } from "./settings/agent-grant-editor.js";
@@ -314,6 +314,11 @@ export function AgentConsent({
       setBusy(null);
     } catch (reason) {
       if (stale()) return;
+      // The person cancelled "Confirm it's you": nothing was answered, and nothing is an error.
+      if (isPresenceCancelled(reason)) {
+        setBusy(null);
+        return;
+      }
       const refusal = signInCodeRefusal(reason);
       if (refusal !== null) {
         if (refusal === "mismatch") wrongCodes.current += 1;
@@ -347,7 +352,7 @@ export function AgentConsent({
     }
   }
 
-  /** Shows the consent as the Home now presents it, keeping the choices it still offers. */
+  /** Shows the consent as the Home now presents it, keeping the person’s choices. */
   async function reviewAgain(id: string, ownCode: string | null, stale: () => boolean) {
     try {
       const fresh = unwrapRpcResult(
@@ -355,7 +360,6 @@ export function AgentConsent({
       );
       if (stale()) return;
       setLoad({ kind: "ready", consent: fresh, ownCode });
-      setDraft((current) => current && draftForCatalog(current, fresh));
       setChanged(true);
     } catch (reason) {
       if (stale()) return;
@@ -687,7 +691,6 @@ function ConsentForm({
           <AgentGrantEditor
             agent={agent}
             browser={grants.browser}
-            chromeTabs={consent}
             client={grants.client}
             disabled={disabled}
             draft={grants.draft}

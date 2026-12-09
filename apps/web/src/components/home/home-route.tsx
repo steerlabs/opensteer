@@ -36,6 +36,8 @@ import { act, ActionNotDone, failureWords } from "../use-action.js";
 import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
+import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
+import { PhoneCard } from "./phone-card.js";
 import { TasksHome } from "./tasks-home.js";
 import { belongsToPreviousLogin, heldTaskStart } from "./task-start.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
@@ -79,17 +81,20 @@ export function HomeRoute() {
       agentHome={snapshot.personalSettings?.agentHome.path ?? null}
       computer={selectedComputer}
       composer={
-        <NewTaskComposer
-          draftId={draftId}
-          folder={initialFolder}
-          key={draftId}
-          onClearFolder={clearFolderParam}
-          onComputerChange={setSelectedComputer}
-          onSuggestionApplied={(key) =>
-            setSuggestion((current) => (current?.key === key ? null : current))
-          }
-          suggestion={suggestionDraftKey === draftKey ? suggestion : null}
-        />
+        <>
+          <MainComputerHeldNotice />
+          <NewTaskComposer
+            draftId={draftId}
+            folder={initialFolder}
+            key={draftId}
+            onClearFolder={clearFolderParam}
+            onComputerChange={setSelectedComputer}
+            onSuggestionApplied={(key) =>
+              setSuggestion((current) => (current?.key === key ? null : current))
+            }
+            suggestion={suggestionDraftKey === draftKey ? suggestion : null}
+          />
+        </>
       }
       firstRun={firstRun}
       header={<AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />}
@@ -513,6 +518,7 @@ function NewTaskComposer({
         selection={selection}
       />
       <SignInInvite />
+      <PhoneCard />
     </>
   );
 }

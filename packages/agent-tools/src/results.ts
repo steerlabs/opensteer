@@ -1,7 +1,8 @@
 /** A refused or failed call, as its caller should read it. */
 export interface AgentToolFailure {
   readonly computerId?: string | undefined;
-  readonly capability?: "browser" | "apps" | "files" | undefined;
+  /** The device capability refused, by its open id ("browser", "files", "apple-calendar", …). */
+  readonly capability?: string | undefined;
   readonly code: string;
   readonly message: string;
   /** What to do about it, naming the tool and parameter. */

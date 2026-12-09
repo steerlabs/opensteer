@@ -27,7 +27,7 @@ import { integrationAccessCovers } from "@opensteer/integration-core/access";
 import { computerAppApprovalChangedReason } from "@opensteer/integration-core/computer-app-setup";
 import { OpensteerError, createId, type RequestId, type UserId } from "@opensteer/core";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { type Selectable, type Transaction, sql } from "kysely";
+import { type Kysely, type Selectable, type Transaction, sql } from "kysely";
 import type { DatabaseSchema, IntegrationConnectionTable } from "./schema.js";
 import {
   fulfillPendingIntegrationAccessRequestsInTransaction,
@@ -58,6 +58,12 @@ export interface SetComputerConnectionInput {
   readonly requestId: string;
   readonly deviceId: DeviceId;
   readonly tools: (connectionId: IntegrationConnectionId) => readonly IntegrationToolMaterial[];
+  /**
+   * Called under the app's approval row lock when the change lets agents do more
+   * (`deviceApprovalWidened`, or another app identity on the same approval): the person's door
+   * asks them present there. Lowering access never calls it.
+   */
+  readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
 }
 
 export interface SetComputerConnectionResult {

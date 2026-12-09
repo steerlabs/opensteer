@@ -8,8 +8,17 @@ describe("Settings models", () => {
     expect(redirectSettingsPath(`${from}/child${tail}`)).toBe(
       `${to}${to === "/settings/plugins" || to === "/settings/account" ? "" : "/child"}${tail}`,
     );
+    // A sibling with a longer name is not this page; it follows its parent's redirect, if any.
+    const parent = settingsRedirects.find(
+      ([other]) => other !== from && from.startsWith(`${other}/`),
+    );
+    const parentTo = parent?.[1];
     expect(redirectSettingsPath(`${from}-other`)).toBe(
-      from.startsWith("/settings/apps/") ? "/settings/plugins" : null,
+      parent && parentTo
+        ? parentTo === "/settings/plugins" || parentTo === "/settings/account"
+          ? parentTo
+          : `${parentTo}${from.slice(parent[0].length)}-other`
+        : null,
     );
   });
 });

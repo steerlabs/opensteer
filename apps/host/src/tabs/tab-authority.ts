@@ -119,6 +119,7 @@ async function admitTabActor(
     ownerUserId: tabOwner(actor),
     subject: authoritySubject(scope(actor)),
     ...(actor.kind === "browser-binding" ? { threadId: actor.threadId } : {}),
+    allowWhileHomeHeld: required === "read",
   });
   // Work from a bridge anyone may speak to never sees the person's tabs; it is read from the
   // connection row this admission already read, and the person's own Run reads nothing more.

@@ -2,14 +2,17 @@ import { RequestIdSchema, ThreadIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 
-/** How the Home answers a command for this caller: it runs, it asks the person, or it depends. */
-const CommandAnswerSchema = z.enum(["now", "ask", "now or ask"]);
+/**
+ * How the Home answers a command for this caller: it runs, it asks the person, or it depends.
+ * `ask in person`: it always asks, and the person approves it only at one of their own devices.
+ */
+const CommandAnswerSchema = z.enum(["now", "ask", "now or ask", "ask in person"]);
 
 export const opensteer_commands = defineAgentTool({
   name: "opensteer_commands",
   title: "List what you can change",
   description:
-    "List what you can change in Opensteer: no input lists families, family lists its commands (each runs now or asks the person), type gives one command's input. A command not listed is unavailable. Current setup is in opensteer_state.",
+    "List what you can change in Opensteer: no input lists families, family lists its commands (each runs now, asks the person, or asks in person: approved only at their own device), type gives one command's input. A command not listed is unavailable. Current setup is in opensteer_state.",
   input: z.strictObject({
     family: z.string().min(1).max(40).optional(),
     type: z.string().min(1).max(100).optional(),

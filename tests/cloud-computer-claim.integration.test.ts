@@ -27,7 +27,7 @@ import {
 } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer as createHttpsServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -75,6 +75,7 @@ import {
   managedHomeClaimPath,
   ListAccountDeploymentsResponseSchema,
   accountCloudComputerCheckoutPath,
+  accountPathWithUnderstanding,
   cloudComputerBootCompletePath,
   cloudComputerBootPath,
   cloudComputerLeaseHeader,
@@ -87,17 +88,11 @@ import {
   type CloudComputerDesired,
   type ControlPlaneAccountId,
 } from "../packages/control-plane-protocol/src/index.js";
-import { createId, type EnvironmentId } from "../packages/core/src/index.js";
+import { createId } from "../packages/core/src/index.js";
 import { freePort } from "../packages/shared/src/loopbackPort.test-support.js";
-import { testRunnerDescriptor } from "../packages/database/src/runner-fixture.test-support.js";
-import {
-  hashRunnerEnrollmentToken,
-  runnerPublicKeyFingerprint,
-} from "../packages/runner-auth/src/index.js";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
-  type TestDatabase,
 } from "../packages/database/src/test-database.test-support.js";
 import {
   apiVersionHeaders,
@@ -495,25 +490,13 @@ async function report(
   expect(response.status, await response.text()).toBe(200);
 }
 
-type HomeSnapshot = {
-  readonly database: TestDatabase;
-  readonly directory: string;
-  readonly authSecret: string;
-  readonly environmentId: EnvironmentId;
-};
-
-async function startManagedHome(booted: CloudComputerBootResponse, snapshot?: HomeSnapshot) {
+async function startManagedHome(booted: CloudComputerBootResponse) {
   const managed = booted.managedHome;
   if (!managed) throw new Error("Expected managed Home bootstrap data");
   const directory = await mkdtemp(join(scratch, "home-"));
-  const homeDatabase = await cloneTestDatabase(
-    "host",
-    snapshot ? { fromSnapshotOf: snapshot.database } : {},
-  );
-  if (snapshot)
-    await cp(join(snapshot.directory, "host"), join(directory, "host"), { recursive: true });
-  const authSecret = snapshot?.authSecret ?? randomBytes(32).toString("base64url");
-  const environmentId = snapshot?.environmentId ?? createId("environment");
+  const homeDatabase = await cloneTestDatabase("host");
+  const authSecret = randomBytes(32).toString("base64url");
+  const environmentId = createId("environment");
   const messagingToken = randomBytes(32).toString("base64url");
   const homeOrigin = `https://${booted.hostname}`;
   const homePort = await freePort();
@@ -560,16 +543,7 @@ async function startManagedHome(booted: CloudComputerBootResponse, snapshot?: Ho
   });
   await host.app.listen({ host: "127.0.0.1", port: homePort });
   homeFront.target = homePort;
-  return {
-    host,
-    homeOrigin,
-    close,
-    database: homeDatabase,
-    directory,
-    authSecret,
-    environmentId,
-    messagingToken,
-  };
+  return { host, homeOrigin, close };
 }
 
 /**
@@ -577,7 +551,7 @@ async function startManagedHome(booted: CloudComputerBootResponse, snapshot?: Ho
  * `/boot`, a Home started from exactly what it returned, `boot-complete` with
  * the identity that Home's discovery proves, readiness, and the claimer.
  */
-async function bootAndClaim(id: string, snapshot?: HomeSnapshot & { readonly snapshotId: string }) {
+async function bootAndClaim(id: string) {
   const computer = await desired(id);
   await report(computer, "provisioning", null);
   const boot = await operator.request(
@@ -588,9 +562,9 @@ async function bootAndClaim(id: string, snapshot?: HomeSnapshot & { readonly sna
   expect(boot.status, bootBody).toBe(200);
   const booted = CloudComputerBootResponseSchema.parse(JSON.parse(bootBody));
   expect(booted.managedHome).toBeDefined();
-  expect(booted.restoreSnapshot).toBe(snapshot?.snapshotId);
+  expect(booted.restoreSnapshot).toBeUndefined();
 
-  const home = await startManagedHome(booted, snapshot);
+  const home = await startManagedHome(booted);
   const { homeOrigin } = home;
 
   // What the VM reports: the identity the Home's own discovery proves.
@@ -843,22 +817,21 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       authority: { canonicalOrigin: homeOrigin, ...identity },
     });
 
-    // The Home is in the buyer's directory, at its own address.
-    // An app that hasn't said it understands a Home at its own address isn't shown one.
+    // The Cloud Computer is the buyer's main computer, listed routed (reached at its one Connect
+    // address, like every main computer), so even an app that states no understanding sees it.
     const older = await buyer.browser.request(account("/v1/account/deployments"));
     expect(
       ListAccountDeploymentsResponseSchema.parse(await older.json()).deployments.map(
-        (deployment) => deployment.id,
+        (deployment) => [deployment.id, deployment.reachability],
       ),
-    ).not.toContain(identity.deploymentId);
+    ).toContainEqual([identity.deploymentId, "routed"]);
     const listed = await buyer.browser.request(
-      account("/v1/account/deployments?understands=canonical-personal"),
+      account(accountPathWithUnderstanding("/v1/account/deployments")),
     );
     expect(listed.status, await listed.clone().text()).toBe(200);
     expect(ListAccountDeploymentsResponseSchema.parse(await listed.json()).deployments).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          access: "owner",
           authority: expect.objectContaining({
             canonicalOrigin: homeOrigin,
             deploymentId: identity.deploymentId,
@@ -898,55 +871,21 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
     expect(refused.status).toBe(401);
     expect(await host.store.database.selectFrom("users").select("id").execute()).toEqual([owner]);
 
-    const runnerId = createId("runner");
-    const publicKeyPem = generateKeyPairSync("ed25519")
-      .publicKey.export({ format: "pem", type: "spki" })
-      .toString();
-    const enrollmentRequest = {
-      descriptor: {
-        ...testRunnerDescriptor({
-          runnerKind: "managed",
-          runnerId,
-          name: "Messaging service",
-          environmentId: source.environmentId,
-          modules: {},
-        }),
-        capabilities: [],
-      },
-      enrollmentTokenHash: hashRunnerEnrollmentToken(source.messagingToken),
-      publicKeyPem,
-      publicKeyFingerprint: runnerPublicKeyFingerprint(publicKeyPem),
-    };
-    await host.store.enrollRunnerConnection(enrollmentRequest);
-    const enrollment = await host.store.database
-      .selectFrom("runnerEnrollments")
-      .where("idempotencyKey", "=", "deployment-managed-messaging-runner")
-      .select(["id", "tokenHash", "runnerId"])
-      .executeTakeFirstOrThrow();
-    const snapshotId = "aabbccdd";
-    await source.close();
-    await cloud.mutate(id, "replace", undefined, snapshotId);
-    const restored = await bootAndClaim(id, { ...source, snapshotId });
-    expect(restored.identity).toEqual(identity);
-    expect(restored.receipt.document.claim.generation).toBe(receipt.document.claim.generation + 1);
-    expect(restored.receipt.document.linkGeneration).not.toBe(receipt.document.linkGeneration);
-    expect(
-      await restored.host.store.database
-        .selectFrom("runnerEnrollments")
-        .select(["id", "tokenHash", "runnerId"])
-        .where("idempotencyKey", "=", "deployment-managed-messaging-runner")
-        .execute(),
-    ).toEqual([enrollment]);
-    expect(
-      await restored.host.store.database
-        .selectFrom("runners")
-        .select("id")
-        .where("id", "=", runnerId)
-        .executeTakeFirst(),
-    ).toEqual({ id: runnerId });
-    const replacementSession = await signInToHome(await accountBrowser(buyer.id), homeOrigin);
-    expect(replacementSession.status, replacementSession.trail).toBe(200);
-    expect(await replacementSession.json()).toMatchObject({ session: { user: { id: owner.id } } });
+    // Replacing this Cloud Computer's VM restores Opensteer from its newest backup onto a fresh
+    // one, never from a copy of its disk (cloud-computers.integration.test.ts follows that
+    // through). With no backup yet it is refused, changes nothing, and the owner still signs in.
+    const placement = () =>
+      database
+        .selectFrom("cloudComputers")
+        .select(["generation", "deploymentId", "adoptDeploymentId"])
+        .where("id", "=", id as never)
+        .executeTakeFirstOrThrow();
+    const before = await placement();
+    await expect(cloud.mutate(id, "replace")).rejects.toThrow("This Opensteer has no backup");
+    expect(await placement()).toEqual(before);
+    const againSession = await signInToHome(await accountBrowser(buyer.id), homeOrigin);
+    expect(againSession.status, againSession.trail).toBe(200);
+    expect(await againSession.json()).toMatchObject({ session: { user: { id: owner.id } } });
     const wrongCredential = `osc_${randomBytes(32).toString("base64url")}`;
     const issuedAt = Math.floor(Date.now() / 1000);
     const assertion = (
@@ -960,11 +899,11 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
             iat: issuedAt,
             exp: issuedAt + 120,
             jti: `mhc_${randomUUID()}`,
-            authority: restored.receipt.document.authority,
-            claim: restored.receipt.document.claim,
+            authority: receipt.document.authority,
+            claim: receipt.document.claim,
             owner: { email: "stranger@example.test", displayName: "Stranger", emailVerified: true },
             link: {
-              generation: restored.receipt.document.linkGeneration,
+              generation: receipt.document.linkGeneration,
               hostCredentialSha256: createHash("sha256")
                 .update(wrongCredential)
                 .digest("base64url"),
@@ -983,9 +922,7 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       }),
     );
     expect(refusedClaim.status, await refusedClaim.clone().text()).toBe(409);
-    expect(await restored.host.store.database.selectFrom("users").select("id").execute()).toEqual([
-      owner,
-    ]);
+    expect(await host.store.database.selectFrom("users").select("id").execute()).toEqual([owner]);
   },
   240_000,
 );
@@ -1056,10 +993,6 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       .executeTakeFirstOrThrow();
     const origin = `https://${hostname}`;
     const listing = async (fingerprint: string, canonicalOrigin: string, token: string) => {
-      await database
-        .deleteFrom("deploymentDirectoryEntries")
-        .where("deploymentId", "=", third.identity.deploymentId as never)
-        .execute();
       await database
         .deleteFrom("deploymentCredentials")
         .where("deploymentId", "=", third.identity.deploymentId as never)
@@ -1232,7 +1165,7 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       accountLink: null,
     });
     const listed = await person.browser.request(
-      account("/v1/account/deployments?understands=canonical-personal"),
+      account(accountPathWithUnderstanding("/v1/account/deployments")),
     );
     expect(
       ListAccountDeploymentsResponseSchema.parse(await listed.json()).deployments.map(

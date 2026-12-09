@@ -70,7 +70,8 @@ export function nextKnownSetupStep(input: {
   readonly known: readonly string[];
   readonly previous: string | null;
 }): string | null {
-  const title = document.querySelector(".setup-frame__title")?.textContent?.trim() ?? "";
+  const title =
+    document.querySelector(".setup-frame__title, .phone-card__title")?.textContent?.trim() ?? "";
   return input.known.includes(title) && title !== input.previous ? title : null;
 }
 

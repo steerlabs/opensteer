@@ -48,8 +48,8 @@ export function TasksHome({
     computer && !computer.home
       ? `Tasks start on ${computer.name}.`
       : agentHome === null
-        ? "Tasks start on your Home."
-        : `Tasks start on your Home, in ${agentHome}.`;
+        ? "Tasks start on your main computer."
+        : `Tasks start on your main computer, in ${agentHome}.`;
   return (
     <div className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}>
       {header}

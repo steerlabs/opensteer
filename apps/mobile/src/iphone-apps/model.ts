@@ -1,5 +1,4 @@
-import { deploymentsTitle } from "../screens/deployments-title.js";
-import { presentClientIssue } from "@opensteer/client/feedback";
+import { mainComputerAwayWords, presentClientIssue } from "@opensteer/client/feedback";
 import {
   computerAppAccessLabel,
   type IntegrationAccess,
@@ -202,14 +201,8 @@ export function addIphoneFailureText(
 ): string {
   switch (failure.kind) {
     case "remote-access-off":
-      return `Turn on remote access on ${opensteer} first, then try again.`;
     case "host-unreachable":
-      return presentClientIssue({
-        code: "not-sent",
-        done: "added",
-        name: opensteer,
-        reason: "unreachable",
-      }).title;
+      return `${mainComputerAwayWords(opensteer).title}. Try again when it wakes.`;
     case "host-mismatch":
       return `That address now belongs to a different Opensteer, so this ${noun} didn't connect. Try again later.`;
     case "too-long":
@@ -217,7 +210,7 @@ export function addIphoneFailureText(
     case "needs-update":
       return `Update Opensteer on this ${noun}, then try again.`;
     case "profile-mismatch":
-      return `This ${noun} couldn't be added. Remove it from ${deploymentsTitle} on another device, then add it again.`;
+      return `This ${noun} couldn't be added. Remove it from Devices on another device, then add it again.`;
     case "host-update":
       return addIphoneNeedsUpdate(opensteer, noun);
     case "enrolled-elsewhere":
@@ -257,13 +250,13 @@ export function iphoneStatusLine(
 ): IphoneStatusLine {
   switch (snapshot.issue) {
     case "remote-access-off":
-      return { text: `${opensteer} has remote access turned off`, tone: "amber" };
+      return { text: mainComputerAwayWords(opensteer).title, tone: "amber" };
     case "needs-update":
       return { text: `Update Opensteer on this ${noun}`, tone: "amber" };
     case "protocol-error":
       return { text: `Update Opensteer here and on ${opensteer}, then reopen it`, tone: "amber" };
     case "host-unreachable":
-      return { text: `Can't reach ${opensteer} · Trying again`, tone: "amber" };
+      return { text: mainComputerAwayWords(opensteer).title, tone: "amber" };
     case "host-mismatch":
       return {
         text: `That address now belongs to a different Opensteer, so this ${noun} didn't connect.`,
@@ -271,9 +264,11 @@ export function iphoneStatusLine(
       };
     case "profile-mismatch":
       return {
-        text: `This ${noun} couldn't be added. Remove it from ${deploymentsTitle} on another device, then add it again.`,
+        text: `This ${noun} couldn't be added. Remove it from Devices on another device, then add it again.`,
         tone: "amber",
       };
+    case "sign-in-required":
+      return { text: `Sign in again to keep using this ${noun} with Opensteer.`, tone: "amber" };
     case "enrollment-expired":
     case "enrollment-refused":
     case "failed":
@@ -290,7 +285,7 @@ export function iphoneStatusLine(
     case "connecting":
       return { text: `Connecting to ${opensteer}…`, tone: "amber" };
     case "retrying":
-      return { text: `Can't reach ${opensteer} · Trying again`, tone: "amber" };
+      return { text: mainComputerAwayWords(opensteer).title, tone: "amber" };
     case "background":
     case "none":
     case "stopped":
@@ -662,7 +657,7 @@ export function iphoneAnswerFailure(outcome: IphoneAnswerOutcome, name: string):
         : `iPhone Settings doesn't let Opensteer use ${name}, so it wasn't allowed. Allow it in Settings, or don't allow the request.`;
     case "not-offered":
       return outcome.by === "host"
-        ? `Opensteer on this Deployment no longer offers ${name}. Update it or decline this request.`
+        ? `This Opensteer no longer offers ${name}. Update it or decline this request.`
         : `This version of Opensteer on this iPhone doesn't offer ${name}. Update it to answer; the request is still waiting.`;
     case "unknown":
       return "Opensteer may or may not have this answer. This page shows it once Opensteer can be reached.";
@@ -708,7 +703,7 @@ export function iphoneNotTold(
   readonly title: string;
 } {
   return {
-    detail: `${name} stopped sharing, but ${opensteer} couldn't be told. Remove it from ${deploymentsTitle} on another device.`,
+    detail: `${name} stopped sharing, but ${opensteer} couldn't be told. Remove it from Devices on another device.`,
     title: `Finish removing ${name}`,
   };
 }

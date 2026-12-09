@@ -63,7 +63,6 @@ it("matches the caller-visible MCP context byte budget", async () => {
   metrics["opensteer.run.deferredProxy.toolsJsonBytes"] = bytes(deferredProxy.toolsJson);
   metrics["opensteer.run.deferredProxy.toolCount"] = deferredProxy.tools.length;
   const resourcesByCase = {
-    chromeTabs: { kind: "chrome-tabs", sourceId: createId("browserSource") },
     tasksOnly: null,
     oneReadWritePlugin: {
       kind: "plugin",

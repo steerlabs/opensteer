@@ -501,9 +501,14 @@ export class DeviceService {
   }
 
   /** Why this device refuses agents now, worded for a connected agent when `connection` is set. */
-  async localDeviceAccessBlocked(deviceId: DeviceId, connection = false, known?: KnownDevice) {
+  async localDeviceAccessBlocked(
+    deviceId: DeviceId,
+    connection = false,
+    known?: KnownDevice,
+    definitionId?: string,
+  ) {
     try {
-      await this.#deviceApps.requireAgentAccess(deviceId, known);
+      await this.#deviceApps.requireAgentAccess(deviceId, known, definitionId);
     } catch (error) {
       const blocked = deviceAccessBlocked(error, connection);
       if (!blocked) throw error;
@@ -563,8 +568,8 @@ export class DeviceService {
     const { connectionFor } = facts;
     const readRuntime = (deviceId: DeviceId, definitionId: string) =>
       Promise.all([
-        this.#deviceApps.attached(deviceId),
-        this.#targetConnected(deviceId),
+        this.#deviceApps.attached(deviceId, definitionId),
+        this.#targetConnected(deviceId, definitionId),
         this.#deviceApps.appStatus(deviceId, definitionId),
       ]).then(([attached, runnerConnected, status]) => ({ attached, runnerConnected, status }));
     const runtime = new Map<string, ReturnType<typeof readRuntime>>();
@@ -773,9 +778,11 @@ export class DeviceService {
     return self ? this.#computerUseVersion(self) : undefined;
   }
 
-  async #targetConnected(deviceId: DeviceId): Promise<boolean> {
+  async #targetConnected(deviceId: DeviceId, definitionId?: string): Promise<boolean> {
+    if (definitionId === iphoneScreenDefinitionId)
+      return this.#deviceApps.attached(deviceId, iphoneScreenDefinitionId);
     const self = await this.#store.getDeviceSelfRunnerId(deviceId);
-    return self ? this.#isRunnerConnected(self) : this.#deviceApps.attached(deviceId);
+    return self ? this.#isRunnerConnected(self) : this.#deviceApps.attached(deviceId, definitionId);
   }
 
   /** The same catalog pin and fresh admission fence for every computer row. */
@@ -850,6 +857,8 @@ export class DeviceService {
         const blocked = await this.localDeviceAccessBlocked(
           connection.deviceId,
           caller.session !== undefined || caller.agentBindingId.startsWith("session:"),
+          undefined,
+          definition.id,
         );
         if (blocked) throw new ToolBlockedError(blocked);
         if (
@@ -1300,7 +1309,7 @@ export class DeviceService {
     } = await this.#computerAuthority(callable, caller);
     const computerUse = this.#computerUse;
     const mac = definition.id === computerUseDefinitionId;
-    if (!(await this.#deviceApps.attached(placement.deviceId))) {
+    if (!(await this.#deviceApps.attached(placement.deviceId, definition.id))) {
       await admit(async () => undefined);
       throw new ComputerUseError(
         "offline",
@@ -1308,7 +1317,7 @@ export class DeviceService {
           ? computerAppTransportUnavailableDetail(
               placement.connection.computer?.app?.displayName ?? callable.installation.title,
               placement.runnerName,
-              await this.#targetConnected(placement.deviceId),
+              await this.#targetConnected(placement.deviceId, definition.id),
             )
           : phoneAvailabilityDetail({
               attached: false,
@@ -1317,7 +1326,7 @@ export class DeviceService {
               availability:
                 (await this.#deviceApps.availability?.(placement.deviceId)) ?? undefined,
               phone: placement.runnerName,
-              runnerConnected: await this.#targetConnected(placement.deviceId),
+              runnerConnected: await this.#targetConnected(placement.deviceId, definition.id),
               status: null,
             })!,
       );
@@ -1735,7 +1744,12 @@ export class DeviceService {
     if (grant.kind !== "computer-app" || !currentGrant || !agentGrantAccess(currentGrant, grant))
       notThisSessionsTarget();
     // The device's refusal, worded for the connected agent: read once, for the driver and the call.
-    const blocked = await this.localDeviceAccessBlocked(placement.deviceId, true);
+    const blocked = await this.localDeviceAccessBlocked(
+      placement.deviceId,
+      true,
+      undefined,
+      placement.connection.definitionId ?? undefined,
+    );
     const driver = await this.#sessionDeviceDriver(placement, true, { blocked });
     const bundleId = computer?.app?.bundleId;
     // The name the person approved the app under: the alias a grant recorded, else the name the
@@ -1770,7 +1784,14 @@ export class DeviceService {
     entry = false,
     known?: { readonly blocked: Awaited<ReturnType<DeviceService["localDeviceAccessBlocked"]>> },
   ) {
-    const blocked = known ? known.blocked : await this.localDeviceAccessBlocked(placement.deviceId);
+    const blocked = known
+      ? known.blocked
+      : await this.localDeviceAccessBlocked(
+          placement.deviceId,
+          false,
+          undefined,
+          placement.connection.definitionId ?? undefined,
+        );
     if (blocked?.code === "computer_stopped") {
       if (entry) throw new ToolBlockedError(blocked);
       throw new DeviceAccessRefusal(
@@ -2050,7 +2071,11 @@ export class DeviceService {
               session.driver,
               session,
             )
-          : undefined,
+          : this.runInventoryAuthority(
+              connection.deviceId,
+              row.server.transport.definitionId,
+              request.signal,
+            ),
       );
       return { value: z.json().parse(installed) };
     }
@@ -2072,11 +2097,12 @@ export class DeviceService {
     read: (authority: ComputerInventoryAuthority) => Promise<Result>,
   ): Promise<Result> {
     // Only a connected agent's direct work reads a device's inventory here.
-    const blocked = await this.localDeviceAccessBlocked(deviceId, true);
-    if (blocked) throw new ToolBlockedError(blocked);
     const driver =
       session?.driver ??
       (!session ? await this.#computerDriver?.(deviceId, computerUseDefinitionId) : undefined);
+    const definitionId = driver?.role === "screen" ? iphoneScreenDefinitionId : undefined;
+    const blocked = await this.localDeviceAccessBlocked(deviceId, true, undefined, definitionId);
+    if (blocked) throw new ToolBlockedError(blocked);
     const work = this.#beginConnectedComputerWork(deviceId, driver, signal);
     try {
       work.signal.throwIfAborted();
@@ -2117,7 +2143,41 @@ export class DeviceService {
           if (grant?.scope !== "everything") notThisSessionsTarget();
           await caller.recheck();
         }
-        const blocked = await this.localDeviceAccessBlocked(deviceId, true);
+        const blocked = await this.localDeviceAccessBlocked(
+          deviceId,
+          true,
+          undefined,
+          driver?.role === "screen" ? iphoneScreenDefinitionId : undefined,
+        );
+        if (blocked) throw new ToolBlockedError(blocked);
+        signal.throwIfAborted();
+      },
+    };
+  }
+
+  /**
+   * A Run's read of a device's installed apps: the device's own refusal (its "Let agents use"
+   * switch, its Apps switch, agents stopped) is read again in the admission turn the frame leaves
+   * in, exactly as for a connected agent. Only the person's own Devices screen reads without one.
+   */
+  runInventoryAuthority(
+    deviceId: DeviceId,
+    definitionId: string | undefined,
+    signal: AbortSignal = new AbortController().signal,
+    recheck?: () => Promise<void>,
+  ): ComputerInventoryAuthority {
+    return {
+      signal,
+      admit: (send) => this.#deviceApps.withAdmission(deviceId, send),
+      assertCurrent: async () => {
+        signal.throwIfAborted();
+        await recheck?.();
+        const blocked = await this.localDeviceAccessBlocked(
+          deviceId,
+          false,
+          undefined,
+          definitionId,
+        );
         if (blocked) throw new ToolBlockedError(blocked);
         signal.throwIfAborted();
       },

@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const pluginPartsContractMigrationName = "0155_plugin_parts_contract";
+export const pluginPartsContractMigrationName = "0191_plugin_parts_contract";
 
 /** Run in the migrator transaction after 0154 has converted plugin access to All or Off. */
 export async function applyPluginPartsContract(database: Kysely<unknown>): Promise<void> {

@@ -1,4 +1,11 @@
-import { DeviceFactsSchema, DeviceKindSchema } from "@opensteer/core";
+import {
+  DeviceFactsSchema,
+  DeviceIdSchema,
+  DeviceKindSchema,
+  EnvironmentIdSchema,
+  IsoDateTimeSchema,
+  RunnerIdSchema,
+} from "@opensteer/core";
 import { DeviceViewSchema } from "./devices.js";
 import { MachineComputerUseSchema } from "./computer-use.js";
 import { z } from "zod";
@@ -44,7 +51,14 @@ export const MachineAppStatusSchema = z.object({
   // Host responses are forward tolerant at every reachable object. A newer
   // Host may add operation facts without making an older app reject the
   // entire machines list.
-  operations: z.array(z.object(ComputerAppOperationStatusSchema.shape)).max(64),
+  operations: z
+    .array(
+      z.object({
+        ...ComputerAppOperationStatusSchema.shape,
+        access: ComputerAppOperationStatusSchema.shape.access.catch(undefined),
+      }),
+    )
+    .max(64),
 });
 export type MachineAppStatus = z.infer<typeof MachineAppStatusSchema>;
 
@@ -179,6 +193,11 @@ export const MachineSummarySchema = z.object({
    * Runner has been gone past a grace. Absent on every other device.
    */
   lifecycle: z.literal("temporary").optional(),
+  /**
+   * Opensteer was restored from a backup, and this device is refused until its owner signs in on
+   * it again. Absent otherwise, and while it is connected.
+   */
+  signInRequired: z.literal(true).optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummarySchema>;
 
@@ -218,3 +237,19 @@ export const DeviceMachineSummarySchema = MachineSummarySchema.extend({
     "A Device without a self Runner has no execution modules or runtime",
   );
 export type DeviceMachineSummary = z.infer<typeof DeviceMachineSummarySchema>;
+
+export const DeviceConnectedNoticeSchema = z.object({
+  deviceId: DeviceIdSchema,
+  name: z.string().min(1).max(120),
+  connectedAt: IsoDateTimeSchema,
+});
+export type DeviceConnectedNotice = z.infer<typeof DeviceConnectedNoticeSchema>;
+
+export const RemovedDeviceSummarySchema = z.object({
+  id: DeviceIdSchema,
+  name: z.string().min(1).max(120),
+  runnerId: RunnerIdSchema.nullable(),
+  environmentIds: z.array(EnvironmentIdSchema).max(32),
+  removedAt: IsoDateTimeSchema,
+});
+export type RemovedDeviceSummary = z.infer<typeof RemovedDeviceSummarySchema>;

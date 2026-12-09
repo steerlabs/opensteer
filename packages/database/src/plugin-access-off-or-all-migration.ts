@@ -1,7 +1,7 @@
 import { sql, type Kysely } from "kysely";
 
 /** Provisional number, assigned when the stages merge. */
-export const pluginAccessOffOrAllMigrationName = "0154_plugin_access_off_or_all";
+export const pluginAccessOffOrAllMigrationName = "0190_plugin_access_off_or_all";
 
 /**
  * A plugin's access is Off or All. Read-only is gone: what an agent may do with a plugin's tools is

@@ -192,7 +192,7 @@ describe("Connected agents: the page", () => {
     );
   });
 
-  it("says Remote access is off away from the Home's computer, and turns it on without leaving Connect", async () => {
+  it("says Opensteer can't be reached away from its computer, and connects in place once it can", async () => {
     host = new MockHostClient({ latencyMs: 0 });
     const away = {
       ...view,
@@ -200,12 +200,15 @@ describe("Connected agents: the page", () => {
     } as unknown as SettingsView;
     const page = await mount(host, base, away);
     await vi.waitFor(() => expect(page.querySelector(".reach-strip")).not.toBeNull());
-    expect(page.querySelector(".reach-strip")?.textContent).toContain("Remote access is off");
+    expect(page.querySelector(".reach-strip")?.textContent).toContain(
+      "Opensteer can’t be reached from other devices",
+    );
     await act(async () =>
       buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
     );
     const panel = dialog()!.querySelector(".connect-turn-on")!;
-    expect(panel.textContent).toContain("Turn on Remote access");
+    expect(panel.textContent).toContain("Reach Opensteer from anywhere");
+    expect(panel.textContent).not.toMatch(/remote access|turn on/iu);
     // Nothing here could be given an address that works.
     expect(dialog()!.querySelector('[role="tablist"]')).toBeNull();
     expect(dialog()!.textContent).not.toContain("127.0.0.1");
@@ -217,10 +220,10 @@ describe("Connected agents: the page", () => {
     expect(dialog()!.querySelector("code")?.textContent).toBe("https://mac.connect.example/mcp");
   });
 
-  it("on the Home's own computer without Remote access, connects apps here and makes tokens", async () => {
+  it("signed out on Opensteer's own computer, connects apps here, offers Sign in, and makes tokens", async () => {
     host = new MockHostClient({ latencyMs: 0 });
     const loopback = "http://127.0.0.1:4315/mcp";
-    // A Home that can turn on Remote access through an Opensteer account, still off.
+    // An Opensteer that becomes reachable by signing in to an Opensteer account, signed out.
     const read = await host.rpc["personal.remoteAccess.get"]({});
     if (!read.ok) throw new Error("No status");
     const status = { ...read.data, accountIssuer: "https://account.opensteer.invalid" };
@@ -233,26 +236,27 @@ describe("Connected agents: the page", () => {
     await act(async () =>
       buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
     );
-    // One line above the tabs turns Remote access on; the tabs work with this computer's address.
+    // One line above the tabs offers Sign in; the tabs work with this computer's address.
     expect(dialog()!.querySelector(".connect-turn-on")).toBeNull();
     expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull();
     const banner = dialog()!.querySelector(".connect-reach")!;
     expect(banner.textContent).toContain(
-      "Remote access is off. Apps on this Mac can still connect.",
+      "Opensteer can’t be reached from other devices. Apps on this Mac can still connect.",
     );
-    expect(buttonIn(banner, "Turn on").disabled).toBe(false);
-    // Agents that connect from the cloud are locked, with Turn on Remote access in their card.
+    expect(buttonIn(banner, "Sign in").disabled).toBe(false);
+    expect(page.querySelector(".reach-strip")?.textContent).toContain(
+      "Sign in to connect an agent from another computer.",
+    );
+    // Agents that connect from the cloud are locked, with Sign in in their card.
     const locked = [...dialog()!.querySelectorAll(".connect-tile")]
       .filter((tile) => tile.querySelector(".connect-tile__lock"))
       .map((tile) => tile.textContent);
     expect(locked).toEqual(["Claude", "ChatGPT", "Grok"]);
     await pick("Claude");
     expect(dialog()!.textContent).toContain(
-      "Claude connects from the cloud, so it needs Remote access.",
+      "Claude connects over the internet, so Opensteer must be reachable from anywhere.",
     );
-    expect(
-      buttonIn(dialog()!.querySelector(".connect-setup")!, "Turn on Remote access"),
-    ).toBeTruthy();
+    expect(buttonIn(dialog()!.querySelector(".connect-setup")!, "Sign in")).toBeTruthy();
     expect(dialog()!.querySelector("code")).toBeNull();
     await act(async () => buttonIn(dialog()!, "All agents").click());
     // An agent that runs here gets this computer's address.
@@ -286,7 +290,7 @@ describe("Connected agents: the page", () => {
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host);
     await vi.waitFor(() =>
-      expect(page.querySelector(".reach-strip")?.textContent).toContain("Reconnecting…"),
+      expect(page.querySelector(".reach-strip")?.textContent).toContain("Connecting…"),
     );
     await openConnect(page);
     await act(async () => tab("Command").click());
@@ -312,11 +316,11 @@ describe("Connected agents: the page", () => {
         .filter(({ type }) => type === "personal.remoteAccess.request");
     expect(repairs()).toEqual([expect.objectContaining({ intent: { action: "repair" } })]);
     // Admitted is not done: Try again stays busy, here and on the page, until the repair settles.
-    const busy = () => buttonIn(dialog()!.querySelector(".connect-reach")!, "Reconnecting…");
+    const busy = () => buttonIn(dialog()!.querySelector(".connect-reach")!, "Connecting…");
     await vi.waitFor(() => expect(busy().disabled).toBe(true));
     await act(async () => host!.setPersonalRemoteOperationState("running"));
     expect(busy().disabled).toBe(true);
-    expect(buttonIn(page.querySelector(".reach-strip")!, "Reconnecting…").disabled).toBe(true);
+    expect(buttonIn(page.querySelector(".reach-strip")!, "Connecting…").disabled).toBe(true);
     await act(async () => busy().click());
     expect(repairs()).toHaveLength(1);
     await act(async () => host!.setPersonalRemoteOperationState("failed"));
@@ -335,12 +339,13 @@ describe("Connected agents: the page", () => {
     );
   });
 
-  it("locks agents that connect from the cloud on a private network, and offers the account route", async () => {
+  it("locks agents that connect from the cloud behind an earlier app's private address, and offers Sign in", async () => {
     host = new MockHostClient({ latencyMs: 0 });
     const read = await host.rpc["personal.remoteAccess.get"]({});
     if (!read.ok) throw new Error("No status");
     const status = {
       ...read.data,
+      accountIssuer: "https://account.opensteer.invalid",
       access: {
         ...read.data.access,
         generation: 1,
@@ -364,8 +369,9 @@ describe("Connected agents: the page", () => {
     expect(locked).toEqual(["Claude", "ChatGPT", "Grok"]);
     await pick("ChatGPT");
     expect(dialog()!.textContent).toContain(
-      "ChatGPT needs Remote access through your Opensteer account.",
+      "ChatGPT connects over the internet, so Opensteer must be reachable from anywhere.",
     );
+    expect(buttonIn(dialog()!.querySelector(".connect-setup")!, "Sign in")).toBeTruthy();
     expect(dialog()!.querySelector("code")).toBeNull();
   });
 });

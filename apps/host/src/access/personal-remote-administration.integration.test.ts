@@ -200,7 +200,6 @@ describe("Personal remote administration intents", () => {
     "complete-replay",
     "configure",
     "configure-noop",
-    "pairing",
     "resume",
     "revoke-sessions",
     "unlink",
@@ -249,7 +248,6 @@ describe("Personal remote administration intents", () => {
             { session },
             { mode: "private", routeOrigin: "https://private.test", schemaVersion: 1 },
           ),
-        pairing: () => access.issuePairingCode({ session }),
         resume: () => access.resumeAccountLink({ session }, { schemaVersion: 1 }),
         "revoke-sessions": () => access.revokeAccountSessions({ session }),
         unlink: () => access.removeAccountLink({ session }),
@@ -324,9 +322,6 @@ describe("Personal remote administration intents", () => {
           await database.selectFrom("personalRemoteAccountLink").selectAll().execute(),
         ).toEqual(linksBefore);
         expect(await access.status()).toEqual(accessBefore);
-        expect(
-          await database.selectFrom("personalRemotePairingCodes").selectAll().execute(),
-        ).toEqual([]);
         expect(fixture.fetch).not.toHaveBeenCalled();
       } finally {
         release();
@@ -765,7 +760,7 @@ describe("Personal remote administration intents", () => {
         { status: 401 },
       );
     const linkGone = (input: Parameters<typeof fetch>[0]) =>
-      /(activate|personal-account-link)$/u.test(input.toString())
+      /(activate|personal-account-link)$/u.test(new URL(input.toString()).pathname)
         ? Response.json(
             {
               error: {
@@ -828,7 +823,9 @@ describe("Personal remote administration intents", () => {
       const paths: string[] = [];
       fixture.fetch.mockImplementation(async (input, init) => {
         paths.push(`${init?.method} ${new URL(input.toString()).pathname}`);
-        return input.toString().endsWith("/activate") ? originalFetch(input, init) : refused();
+        return new URL(input.toString()).pathname.endsWith("/activate")
+          ? originalFetch(input, init)
+          : refused();
       });
 
       await expect(
@@ -1753,7 +1750,7 @@ async function sealedLinkCompletion() {
     if (input.toString().endsWith("/authority"))
       return Response.json({ deploymentId: authority.deploymentId, published: true });
     return Response.json(
-      input.toString().endsWith("/activate")
+      new URL(input.toString()).pathname.endsWith("/activate")
         ? {
             activated: true,
             deploymentId: authority.deploymentId,

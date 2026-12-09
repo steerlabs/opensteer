@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const pluginWorkflowAuthorityMigrationName = "0156_plugin_workflow_authority";
+export const pluginWorkflowAuthorityMigrationName = "0192_plugin_workflow_authority";
 
 /**
  * Saves each workflow's starter for step admission. Existing runs have no recorded starter,

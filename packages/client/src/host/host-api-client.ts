@@ -15,7 +15,7 @@ import {
   type RpcOutput,
 } from "@opensteer/protocol";
 import { apiVersionHeaders } from "@opensteer/deployment-authority";
-import { attachmentMaxBytes } from "@opensteer/core";
+import { attachmentMaxBytes, opensteerMovedReason, presenceHeader } from "@opensteer/core";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { formatIssues } from "@opensteer/shared/validationIssues";
 import { z } from "zod";
@@ -61,6 +61,8 @@ export interface HttpHostApiClientOptions {
   readonly onSignedOut?: () => void;
   readonly onAuthenticationRequired: (method: keyof typeof hostApi) => void;
   readonly onVersionMismatch?: () => void;
+  /** The Host said Opensteer moved to another computer: read the account's list again. */
+  readonly onMoved?: () => void;
 }
 
 const scopedReadLimits = {
@@ -286,6 +288,9 @@ async function request<Name extends keyof typeof hostApi>(
           ...(call?.expectedSessionId
             ? { [expectedMutationSessionHeader]: call.expectedSessionId }
             : {}),
+          ...(call?.presence && name === "commands.dispatch"
+            ? { [presenceHeader]: call.presence }
+            : {}),
           // Every rpc request states the versions this app speaks. It is sent from
           // here alone so no caller can reach a Host without having negotiated.
           ...apiVersionHeaders(options.personalVersion),
@@ -361,6 +366,7 @@ async function request<Name extends keyof typeof hostApi>(
         ["unsupported-version", "api-version-mismatch"].includes(parsed.data.error.reason ?? "")
       )
         options.onVersionMismatch?.();
+      if (!parsed.data.ok && parsed.data.error.reason === opensteerMovedReason) options.onMoved?.();
       return parsed.data as RpcOutput<(typeof hostApi)[Name]>;
     }
     if (authenticationRequired) return authenticationRefusal();

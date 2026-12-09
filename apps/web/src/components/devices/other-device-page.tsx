@@ -47,7 +47,7 @@ export function OtherDevicePage() {
                       <span className="card__row-title">{`Through ${device.computer.name}`}</span>
                       <span className="card__row-detail">
                         {device.computer.status === "online"
-                          ? "Its server runs there"
+                          ? "Online"
                           : `Waiting for ${device.computer.name}`}
                       </span>
                     </span>

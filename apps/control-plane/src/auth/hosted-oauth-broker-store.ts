@@ -169,19 +169,7 @@ export class HostedOAuthBrokerStore {
         .where("deployment.reachability", "=", input.binding.reachability)
         .where("attempt.returnProofHash", "=", input.returnProofHash)
         .where("attempt.expiresAt", ">", input.now)
-        .where((builder) =>
-          builder.or([
-            builder("deployment.ownerAccountId", "=", builder.ref("attempt.accountSubject")),
-            builder.exists(
-              builder
-                .selectFrom("deploymentDirectoryEntries as member")
-                .select("member.deploymentId")
-                .whereRef("member.deploymentId", "=", "attempt.deploymentId")
-                .whereRef("member.accountId", "=", "attempt.accountSubject")
-                .where("member.present", "=", true),
-            ),
-          ]),
-        )
+        .whereRef("deployment.ownerAccountId", "=", "attempt.accountSubject")
         .returning("attempt.status as status")
         .executeTakeFirst()) ?? null
     );
@@ -205,19 +193,7 @@ export class HostedOAuthBrokerStore {
         })
         .whereRef("deployment.id", "=", "attempt.deploymentId")
         .where("attempt.accountSubject", "=", input.accountId as never)
-        .where((builder) =>
-          builder.or([
-            builder("deployment.ownerAccountId", "=", input.accountId as never),
-            builder.exists(
-              builder
-                .selectFrom("deploymentDirectoryEntries as member")
-                .select("member.deploymentId")
-                .whereRef("member.deploymentId", "=", "attempt.deploymentId")
-                .where("member.accountId", "=", input.accountId as never)
-                .where("member.present", "=", true),
-            ),
-          ]),
-        )
+        .where("deployment.ownerAccountId", "=", input.accountId as never)
         .where("attempt.attemptId", "=", input.attemptId)
         .where("attempt.expiresAt", ">", input.now)
         .where("attempt.launchTicketHash", "=", input.launchTicketHash)
@@ -548,17 +524,12 @@ export class HostedOAuthBrokerStore {
     deploymentId: DeploymentId,
     accountId: ControlPlaneAccountId,
   ): Promise<boolean> {
-    const access = await this.#database
-      .selectFrom("deployments as deployment")
-      .leftJoin("deploymentDirectoryEntries as member", (join) =>
-        join
-          .onRef("member.deploymentId", "=", "deployment.id")
-          .on("member.accountId", "=", accountId),
-      )
-      .select(["deployment.ownerAccountId", "member.present"])
-      .where("deployment.id", "=", deploymentId)
+    const deployment = await this.#database
+      .selectFrom("deployments")
+      .select("ownerAccountId")
+      .where("id", "=", deploymentId)
       .executeTakeFirst();
-    return access?.ownerAccountId === accountId || access?.present === true;
+    return deployment?.ownerAccountId === accountId;
   }
 
   async purgeExpired(now: Date): Promise<void> {

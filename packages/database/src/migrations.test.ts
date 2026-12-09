@@ -1,3 +1,19 @@
+import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
+import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
+import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
+import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
+import { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
+import { mainComputerMigrationName } from "./main-computer-migration.js";
+import { sessionSignedInAtMigrationName } from "./session-signed-in-at-migration.js";
+import { deviceConnectedNoticesMigrationName } from "./device-connected-notices-migration.js";
+import { restoreSignInMigrationName } from "./restore-sign-in-migration.js";
+import { mainComputerAutoMoveMigrationName } from "./main-computer-auto-move-migration.js";
+import { predecessorPublicOriginMigrationName } from "./predecessor-public-origin-migration.js";
+import { mainComputerLeaseFenceMigrationName } from "./main-computer-lease-fence-migration.js";
+import { mainComputerPendingBackupsMigrationName } from "./main-computer-pending-backups-migration.js";
+import { deploymentTokenDerivationSaltMigrationName } from "./deployment-token-derivation-salt-migration.js";
+import { mainComputerLeaseTakenMigrationName } from "./main-computer-lease-taken-migration.js";
 import { expect, it } from "vitest";
 import {
   browserSourceHealthMigrationName,
@@ -157,14 +173,30 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     sidebarTaskMigrationName,
     appUnifiedHostedPublishingMigrationName,
     tabPreviewsMigrationName,
-    uiBuildsMigrationName,
-    pluginRegistryMigrationName,
     retiredHarnessConfigMigrationName,
     agentHomeInstructionsMigrationName,
-    pluginServerCutoverMigrationName,
-    pluginConnectionsMigrationName,
     taskWorkMigrationName,
     assignmentCancellationMigrationName,
+    removeChromeTabsMigrationName,
+    deploymentTransferMigrationName,
+    deviceUseSwitchMigrationName,
+    removePersonalPairingCodesMigrationName,
+    dropAccountDirectoryMigrationName,
+    mainComputerMigrationName,
+    sessionSignedInAtMigrationName,
+    deviceConnectedNoticesMigrationName,
+    iphoneDeviceKindMigrationName,
+    restoreSignInMigrationName,
+    mainComputerAutoMoveMigrationName,
+    predecessorPublicOriginMigrationName,
+    mainComputerLeaseFenceMigrationName,
+    mainComputerPendingBackupsMigrationName,
+    deploymentTokenDerivationSaltMigrationName,
+    mainComputerLeaseTakenMigrationName,
+    uiBuildsMigrationName,
+    pluginRegistryMigrationName,
+    pluginServerCutoverMigrationName,
+    pluginConnectionsMigrationName,
     pluginHostedVersionsMigrationName,
     pluginFinalCutoverMigrationName,
     pluginAccessOffOrAllMigrationName,

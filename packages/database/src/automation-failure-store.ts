@@ -21,7 +21,10 @@ export type AutomationFailureReason =
   | "overran-schedule"
   | "watch-crash-loop"
   | "watch-halted"
-  | "outcome-unknown";
+  | "outcome-unknown"
+  | "skipped-after-restore"
+  | "skipped-overdue"
+  | "skipped-after-move";
 
 /**
  * Records, in the transaction that ended it, that an automation stopped

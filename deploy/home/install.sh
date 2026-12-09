@@ -154,11 +154,18 @@ finish_managed_boot() {
   if [[ -L "$home_dir/current" ]]; then release_dir=$(current_release); fi
   durable_marker "$home_dir/boot/$outcome"
   original=$(cat "$home_dir/boot/original-token-path")
-  rm -f -- "$original" "$token_path" "$home_dir/boot/token.new" "$home_dir/boot/"{result.json,result.json.new}
+  rm -f -- "$original" "$token_path" "$home_dir/boot/token.new" "$home_dir/boot/"{result.json,result.json.new,adopting,adopting.new}
+  rm -rf -- "$home_dir/boot/adopt"
   sync "${original%/*}" "$home_dir/boot"
   if [[ $outcome == refused ]]; then
     if [[ -f "$home_dir/config.env" ]]; then compose down; fi
     exit 78
+  fi
+  # Opensteer moved away from this Cloud Computer: stay stopped on reboot without looping or
+  # re-initialising a fresh Home.
+  if [[ -f "$home_dir/superseded" ]]; then
+    if [[ -f "$home_dir/config.env" && -n $(pod_snapshot 2>/dev/null) ]]; then compose down; fi
+    exit 0
   fi
   if [[ ! -f "${OPENSTEER_HOME_UNIT_DIR:-/etc/systemd/system}/$unit_prefix.service" ]]; then
     "$release_dir/install-scheduler.sh" "$home_dir" "$unit_prefix"
@@ -186,26 +193,36 @@ printf '%s\n' "$unit_prefix" > "$home_dir/unit-prefix"
 if ! $prepare && owns_operator_command; then
   ln -sfn -- "$home_dir/current/opensteer-home" /usr/local/bin/opensteer-home
 fi
+adopting_deployment=''
+resuming_adoption=false
 if [[ -n $managed ]]; then
-  if $resume_managed; then result="$home_dir/boot/result.json"; else result="$staging/result.json"; fi
-  # A saved answer is used again only while nothing was installed from it and it still holds
-  # what this Home needs (a pooled one's pool network); otherwise the boot is asked again.
-  if [[ -s $result && ! -f "$home_dir/config.env" ]]; then
-    usable_boot_answer "$result" || rm -f -- "$result"
-  fi
-  if [[ ! -s $result ]]; then
-    if "$source_dir/managed-boot.sh" boot "$managed" "$token_path" "$result"; then
-      :
-    else
-      status=$?
-      if $resume_managed && [[ $status == 78 ]]; then finish_managed_boot refused; fi
-      exit "$status"
+  if $resume_managed && [[ -s "$home_dir/boot/adopting" && -f "$home_dir/config.env" ]]; then
+    # Adoption already persisted config.env and OIDC credentials from /boot; do not replay /boot
+    # (the bootstrap token may have expired while waiting for the person to start the move).
+    adopting_deployment=$(cat "$home_dir/boot/adopting")
+    resuming_adoption=true
+  else
+    if $resume_managed; then result="$home_dir/boot/result.json"; else result="$staging/result.json"; fi
+    # A saved answer is used again only while nothing was installed from it and it still holds
+    # what this Home needs (a pooled one's pool network); otherwise the boot is asked again.
+    if [[ -s $result && ! -f "$home_dir/config.env" ]]; then
+      usable_boot_answer "$result" || rm -f -- "$result"
     fi
-  fi
-  OPENSTEER_HOME_RELEASE_MANIFEST_URL=$(jq -r '.releaseManifestUrl // empty' "$result")
-  if [[ ! -f "$home_dir/config.env" && -n $OPENSTEER_HOME_RELEASE_MANIFEST_URL ]]; then
-    managed_feed_resolution "$OPENSTEER_HOME_RELEASE_MANIFEST_URL" >/dev/null ||
-      fail 'The Account update feed must resolve only to public HTTPS addresses.'
+    if [[ ! -s $result ]]; then
+      if "$source_dir/managed-boot.sh" boot "$managed" "$token_path" "$result"; then
+        :
+      else
+        status=$?
+        if $resume_managed && [[ $status == 78 ]]; then finish_managed_boot refused; fi
+        exit "$status"
+      fi
+    fi
+    adopting_deployment=$(jq -r '.adoptsDeploymentId // empty' "$result")
+    OPENSTEER_HOME_RELEASE_MANIFEST_URL=$(jq -r '.releaseManifestUrl // empty' "$result")
+    if [[ ! -f "$home_dir/config.env" && -n $OPENSTEER_HOME_RELEASE_MANIFEST_URL ]]; then
+      managed_feed_resolution "$OPENSTEER_HOME_RELEASE_MANIFEST_URL" >/dev/null ||
+        fail 'The Account update feed must resolve only to public HTTPS addresses.'
+    fi
   fi
 fi
 
@@ -213,7 +230,7 @@ if [[ -f "$home_dir/config.env" ]]; then
   configured_host=$(compose config --format json | jq -er .services.gateway.environment.OPENSTEER_HOME_HOSTNAME)
   if [[ -n $managed ]]; then
     hostname=$(jq -er .hostname "$managed")
-    follow_account_app_host_suffix "$result"
+    if ! $resuming_adoption; then follow_account_app_host_suffix "$result"; fi
   fi
   [[ $hostname == "$configured_host" ]] || fail "This installation already uses $configured_host."
 else
@@ -270,9 +287,13 @@ else
     if valid_managed_egress "$result"; then
       save_managed_egress "$result"
     fi
-    for item in repository password accessKeyId secretAccessKey; do
-      jq -er ".backup.$item" "$result" > "$home_dir/secrets/backup_$item"
-    done
+    # Managed Cloud Computers run always-on backups inside the Host; write restic credentials only
+    # when restoring a legacy restic snapshot onto a replacement VM.
+    if jq -e '.restoreSnapshot != null' "$result" >/dev/null; then
+      for item in repository password accessKeyId secretAccessKey; do
+        jq -er ".backup.$item" "$result" > "$home_dir/secrets/backup_$item"
+      done
+    fi
     OPENSTEER_HOME_APP_HOST_SUFFIX=$(account_app_host_suffix "$result")
     # A Cloud Computer's Home is claimed by its Account and signs its owner in with it.
     # shellcheck disable=SC2034 # Written to config.env through ${!key} below.
@@ -331,17 +352,47 @@ if [[ -f "$staging/config.env" ]]; then
   sync -f "$home_dir"
   publish_file "$staging/config.env" "$home_dir/config.env"
 fi
+if $resume_managed && [[ -n $adopting_deployment && ! -s "$home_dir/boot/adopting" ]]; then
+  printf '%s\n' "$adopting_deployment" > "$staging/adopting"
+  publish_file "$staging/adopting" "$home_dir/boot/adopting"
+  original=$(cat "$home_dir/boot/original-token-path")
+  rm -f -- "$original" "$token_path" "$home_dir/boot/token.new" "$home_dir/boot/"{result.json,result.json.new}
+  sync "${original%/*}" "$home_dir/boot"
+fi
 write_caddyfile
 if $prepare; then
   install_sandbox_policies
 else
-  plan_inventory "$local_images"
-  fetch_release_images "$release_dir/images.env" "$local_images"
-  if $local_images; then touch "$home_dir/local-images"; fi
-  if $resume_managed; then check_release_stamps "$release_dir/images.env"; fi
-  pin_release || fail "The release's images are not all on this machine."
+  if ! $resuming_adoption || [[ ! -f "$release_dir/images.used" ]] || ! images_present; then
+    plan_inventory "$local_images"
+    fetch_release_images "$release_dir/images.env" "$local_images"
+    if $local_images; then touch "$home_dir/local-images"; fi
+    if $resume_managed; then check_release_stamps "$release_dir/images.env"; fi
+    pin_release || fail "The release's images are not all on this machine."
+  fi
   install_sandbox_policies
   if $resume_managed; then
+    if [[ -n $adopting_deployment ]]; then
+      # Adopting an existing Opensteer: never initialise a fresh Home or call /boot-complete.
+      adopt_origin=$(sed -n "s/^OPENSTEER_HOME_ACCOUNT_ORIGIN='\([^']*\)'$/\1/p" "$home_dir/config.env")
+      adopt_computer_id=$(sed -n "s/^OPENSTEER_HOME_MANAGED_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
+      adopt_client_id=$(sed -n "s/^OPENSTEER_HOME_OIDC_CLIENT_ID='\([^']*\)'$/\1/p" "$home_dir/config.env")
+      adopt_status=0
+      python3 -I "$release_dir/managed-adopt.py" \
+        --home-dir "$home_dir" \
+        --account-origin "$adopt_origin" \
+        --cloud-computer-id "$adopt_computer_id" \
+        --oidc-client-id "$adopt_client_id" \
+        --oidc-client-secret-file "$home_dir/secrets/oidc_client_secret" \
+        --adopts-deployment-id "$adopting_deployment" \
+        --ops-cmd "$release_dir/managed-adopt.sh" || adopt_status=$?
+      if ((adopt_status == 0)); then
+        finish_managed_boot completed
+      fi
+      # Exit 78 stops the managed unit without recording a permanent boot/refused marker so a
+      # later billing-resume power-on can still check Account again.
+      exit "$adopt_status"
+    fi
     snapshot=$(jq -r '.restoreSnapshot // empty' "$result")
     if [[ -n $snapshot ]]; then
       # shellcheck source=deploy/home/backup.sh

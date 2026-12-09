@@ -1,3 +1,4 @@
+import { keepsLease } from "../main-computer/lease.js";
 import { cancelAndRefundCheckout } from "./checkout-compensation.js";
 import {
   CloudComputerCancelledLate,
@@ -18,8 +19,12 @@ import { purgeBackupObjects, type BackupPurgeStep } from "./backup-purge.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   hostOidcCallbackPath,
+  cloudComputerAdoptionCancelledError,
+  cloudComputerAdoptionReplacedError,
+  cloudComputerOpensteerStaysError,
   cloudComputerSetupIssue,
   cloudWords,
+  type CloudComputerTransferNotHoldingRequest,
   type ManagedHomeClaimReceipt,
   CloudComputerBootReleaseSchema,
   CloudComputerBrowserPoolNetworkSchema,
@@ -30,7 +35,6 @@ import {
   CloudComputerEgressAddressSchema,
   type CloudComputerPreparationStep,
   CloudComputerIdSchema,
-  CloudComputerSnapshotSchema,
   type BrowserPoolHostBootCompleteRequest,
   type BrowserPoolHostBootRequest,
   type BrowserPoolHostCheck,
@@ -41,18 +45,19 @@ import {
   type BrowserPoolSlotCheck,
   type BrowserPoolSlotId,
   type BrowserPoolSlotReport,
-  type CloudComputerBackupReport,
   type CloudComputerBootCompleteRequest,
   type CloudComputerCheck,
   type CloudComputerBootRequest,
   type CloudComputerBootResponse,
   type CloudComputerDesired,
   type CloudComputerId,
+  accountOpensteerCapacity,
   type CloudComputerReport,
   type CloudComputerView,
   type ManagedBrowserPoolRegistrationRequest,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
+import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
 import { BrowserPoolStore } from "./pool-store.js";
 import {
   egressEndpointInvalidReason,
@@ -76,11 +81,16 @@ import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import type { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { ControlPlaneError } from "../server/errors.js";
 import {
+  accountOpensteerSlots,
+  lockAccountDeploymentCapacity,
+} from "../account/account-deployment-capacity.js";
+import {
   createHostCredential,
   createOAuthClientSecret,
   hashCredential,
 } from "../auth/credentials.js";
 import { cloudComputerRegion, type CloudComputerConfig } from "./config.js";
+import { connectHostname } from "../account/connect-lifecycle.js";
 import {
   billingStatus,
   matchesPrice,
@@ -183,8 +193,16 @@ interface StoreOptions {
   readonly backupKeyVault?: BackupKeyVault;
   readonly purgeBackupStep?: BackupPurgeStep;
   readonly onBillingAttention?: (message: string) => void;
+  /** Whether the Account has deployment backup/transfer storage wired for moves onto Cloud Computers. */
+  readonly transfersAvailable?: boolean;
   /** Where Stripe's checkout and billing pages send the person back. */
   readonly returnUrl?: URL;
+  /**
+   * The managed Connect domain: a ready Cloud Computer's address is its Opensteer's stable
+   * Connect address there, never the VM's own hostname (which only its boot, claim and hosted
+   * Apps use). Absent only in tests that never show an address.
+   */
+  readonly connectDomain?: string;
 }
 
 export class CloudComputerStore {
@@ -220,43 +238,6 @@ export class CloudComputerStore {
   /** The plan a checkout would sell now, or null while Stripe hasn't confirmed the offer. */
   get offer() {
     return this.#offerValid ? this.plan : null;
-  }
-
-  pendingReplacementOwnerAccess(clientId: string) {
-    return this.#db
-      .selectFrom("cloudComputers")
-      .select(["id", "generation", "accountId"])
-      .where("oidcClientId", "=", clientId)
-      .where("state", "=", "active")
-      .where("phase", "=", "ready")
-      .where("restoreSnapshot", "is not", null)
-      .where("bootCompletedAt", "is not", null)
-      .where("bootstrapReceiptAt", "is not", null)
-      .where("deletionRequestedAt", "is", null)
-      .where("ownerAccessAt", "is", null)
-      .executeTakeFirst();
-  }
-
-  async recordReplacementOwnerAccess(
-    clientId: string,
-    target: Pick<Computer, "id" | "generation" | "accountId">,
-  ) {
-    if (!target.accountId) return;
-    await this.#db
-      .updateTable("cloudComputers")
-      .where("id", "=", target.id)
-      .where("generation", "=", target.generation)
-      .where("oidcClientId", "=", clientId)
-      .where("accountId", "=", target.accountId)
-      .where("state", "=", "active")
-      .where("phase", "=", "ready")
-      .where("restoreSnapshot", "is not", null)
-      .where("bootCompletedAt", "is not", null)
-      .where("bootstrapReceiptAt", "is not", null)
-      .where("deletionRequestedAt", "is", null)
-      .where("ownerAccessAt", "is", null)
-      .set({ ownerAccessAt: this.#now() })
-      .executeTakeFirst();
   }
 
   #vault(project = this.#options.config.backupKeyProject): BackupKeyVault {
@@ -310,6 +291,8 @@ export class CloudComputerStore {
     }
     const outcome = await this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
+      // The Account's one Opensteer slot is reserved here, before payment, never after.
+      await lockAccountDeploymentCapacity(tx, accountId);
       if (!(await lockOwner(tx, accountId, now))) throw missing();
       const attempts = tx
         .selectFrom("cloudComputerCheckouts")
@@ -348,6 +331,19 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "You already have a checkout in progress.", {
             reason: "cloud-computer-checkout-in-progress",
           });
+        const adopts = await requireOpensteerSlotForCloudComputer(
+          tx,
+          accountId,
+          requestId,
+          existing,
+          now,
+        );
+        if (adopts && !this.#options.transfersAvailable)
+          throw new ControlPlaneError(
+            "unavailable",
+            "Moving Opensteer to a Cloud Computer is not available right now",
+            { reason: "cloud-computer-sales-not-open" },
+          );
         if (!existing) {
           const target = await tx
             .selectFrom("cloudComputerBackupTargets")
@@ -384,6 +380,7 @@ export class CloudComputerStore {
             createdAt: now,
             lastStripeAttemptAt: now,
             targetComputerId: existing?.id ?? null,
+            adoptDeploymentId: adopts ?? null,
             expiresAt,
             returnUrl: this.#options.returnUrl?.toString() ?? null,
           })
@@ -393,6 +390,19 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "This checkout expired", {
             reason: "cloud-computer-checkout-expired",
           });
+        const adopts = await requireOpensteerSlotForCloudComputer(
+          tx,
+          accountId,
+          requestId,
+          existing,
+          now,
+        );
+        if (adopts && !this.#options.transfersAvailable)
+          throw new ControlPlaneError(
+            "unavailable",
+            "Moving Opensteer to a Cloud Computer is not available right now",
+            { reason: "cloud-computer-sales-not-open" },
+          );
         await tx
           .updateTable("cloudComputerCheckouts")
           .where("accountId", "=", accountId)
@@ -568,6 +578,13 @@ export class CloudComputerStore {
 
   async #applyStripeEvent(db: Database, event: StripeEvent): Promise<void> {
     await db.transaction().execute(async (tx) => {
+      if (
+        event.operation !== "ignore" &&
+        event.operation !== "billing" &&
+        event.checkout.metadata.account_id === event.checkout.client_reference_id
+      ) {
+        await lockAccountDeploymentCapacity(tx, event.checkout.metadata.account_id);
+      }
       const recorded = await tx
         .insertInto("cloudComputerStripeEvents")
         .values({ id: event.id, type: event.type, receivedAt: this.#now() })
@@ -613,6 +630,16 @@ export class CloudComputerStore {
         .where("id", "=", accountId)
         .forNoKeyUpdate()
         .executeTakeFirst();
+      const owned =
+        owner && paid
+          ? await tx
+              .selectFrom("deployments")
+              .select(["id", "mainComputerKind"])
+              .where("ownerAccountId", "=", accountId)
+              .orderBy("id", "asc")
+              .forKeyShare()
+              .executeTakeFirst()
+          : undefined;
       const attempt = await tx
         .selectFrom("cloudComputerCheckouts")
         .selectAll()
@@ -715,26 +742,46 @@ export class CloudComputerStore {
           else await defer();
           return;
         }
+        if (
+          !existing.deploymentId &&
+          !existing.adoptDeploymentId &&
+          owned &&
+          (!this.#options.transfersAvailable || !keepsLease(owned))
+        ) {
+          await refund();
+          return;
+        }
         const billing = billingStatus(subscription);
+        const now = this.#now();
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
           .set({
+            ...(!existing.deploymentId && !existing.adoptDeploymentId && owned
+              ? { adoptDeploymentId: owned.id }
+              : {}),
             stripeCheckoutId: checkout.id,
             stripeCustomerId: payment.customer,
             stripeSubscriptionId: payment.subscription,
             stripePriceId: attempt.stripePriceId,
             billingCurrency: attempt.currency,
             billingStatus: billing,
+            billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
-            ...transition(existing, desiredState(existing, billing), this.#now(), this.#stableMs),
-            updatedAt: this.#now(),
+            ...transition(existing, desiredState(existing, billing), now, this.#stableMs),
+            updatedAt: now,
           })
           .executeTakeFirst();
         await writeAttempt
           .set({ status: "completed", stripeSessionId: checkout.id })
           .executeTakeFirst();
         await releaseCheckoutTarget(tx, accountId, requestId);
+        return;
+      }
+      // An Opensteer that keeps no lease (on the owner's own server) never moves: nothing proves
+      // it stopped. Refund rather than adopt it, as the checkout itself would have refused.
+      if (owned && (!this.#options.transfersAvailable || !keepsLease(owned))) {
+        await refund();
         return;
       }
       const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
@@ -763,6 +810,7 @@ export class CloudComputerStore {
       await this.#createComputer(tx, {
         id,
         accountId,
+        adoptDeploymentId: owned?.id ?? null,
         billing,
         renewsAt: subscriptionRenewal(subscription, billing),
         stripeCheckoutId: checkout.id,
@@ -813,6 +861,7 @@ export class CloudComputerStore {
     paid: {
       id: CloudComputerId;
       accountId: ControlPlaneAccountId;
+      adoptDeploymentId?: string | null;
       billing: BillingStatus;
       renewsAt?: Date | null;
       stripeCheckoutId: string;
@@ -830,6 +879,7 @@ export class CloudComputerStore {
       .values({
         id: paid.id,
         accountId: paid.accountId,
+        adoptDeploymentId: paid.adoptDeploymentId ?? null,
         stripeCheckoutId: paid.stripeCheckoutId,
         stripeCustomerId: paid.stripeCustomerId,
         stripeSubscriptionId: paid.stripeSubscriptionId,
@@ -867,6 +917,7 @@ export class CloudComputerStore {
         lastError: null,
         operatorSuspension: null,
         billingStatus: paid.billing,
+        billingLapsedAt: paid.billing === "active" ? null : now,
         renewsAt: paid.renewsAt ?? null,
         createdAt: now,
         updatedAt: now,
@@ -883,6 +934,16 @@ export class CloudComputerStore {
    * has its subscription cancelled whatever else is open: a checkout keeps its own path.
    */
   async #refreshSubscription(tx: TransactionDb, id: string) {
+    const candidate = await tx
+      .selectFrom("cloudComputers")
+      .select(["id", "adoptDeploymentId"])
+      .where("stripeSubscriptionId", "=", id)
+      .executeTakeFirst();
+    if (!candidate) return;
+    const adoptingDeploymentId = candidate.adoptDeploymentId;
+    const adoptingTransfers = adoptingDeploymentId
+      ? await lockAdoptingTransfers(tx, adoptingDeploymentId)
+      : [];
     const row = await tx
       .selectFrom("cloudComputers")
       .selectAll()
@@ -896,8 +957,11 @@ export class CloudComputerStore {
     }
     const billing = billingStatus(subscription);
     if (row.deletionRequestedAt) {
+      if (row.adoptDeploymentId && row.adoptDeploymentId !== adoptingDeploymentId)
+        throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       if (billing !== "canceled") await this.#options.stripe.cancel(id);
       const now = this.#now();
+      if (row.adoptDeploymentId) await cancelComputerTransfers(tx, row.id, adoptingTransfers, now);
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", row.id)
@@ -920,15 +984,34 @@ export class CloudComputerStore {
         ? "inactive"
         : billing;
     const renewsAt = subscriptionRenewal(subscription, status);
-    if (status === row.billingStatus && renewsAt?.getTime() === row.renewsAt?.getTime()) return;
+    const now = this.#now();
+    const nextState = desiredState(row, status);
+    if (nextState !== "active" && row.adoptDeploymentId) {
+      if (row.adoptDeploymentId !== adoptingDeploymentId)
+        throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+      await cancelComputerTransfers(tx, row.id, adoptingTransfers, now);
+    }
+    const billingLapsedAt =
+      status === "active"
+        ? null
+        : row.billingStatus === "active"
+          ? now
+          : (row.billingLapsedAt ?? now);
+    if (
+      status === row.billingStatus &&
+      renewsAt?.getTime() === row.renewsAt?.getTime() &&
+      billingLapsedAt?.getTime() === row.billingLapsedAt?.getTime()
+    )
+      return;
     await tx
       .updateTable("cloudComputers")
       .where("id", "=", row.id)
       .set({
         billingStatus: status,
+        billingLapsedAt,
         renewsAt,
-        ...transition(row, desiredState(row, status), this.#now(), this.#stableMs),
-        updatedAt: this.#now(),
+        ...transition(row, nextState, now, this.#stableMs),
+        updatedAt: now,
       })
       .executeTakeFirst();
   }
@@ -989,13 +1072,16 @@ export class CloudComputerStore {
       .leftJoin("cloudComputerHealth", "cloudComputerHealth.computerId", "cloudComputers.id")
       .select([
         "id",
+        "deploymentId",
         "phase",
         "lastError",
         "claimError",
         "readinessStartedAt",
         "bootstrapReceiptAt",
         "bootCompletedAt",
-        "lastBackupAt",
+        "adoptDeploymentId",
+        "oidcClientId",
+        "sealedOidcClientSecret",
         "readyAt",
         "downAt",
         "unstableSince",
@@ -1008,8 +1094,14 @@ export class CloudComputerStore {
       .where("tombstonedAt", "is", null)
       .orderBy("id")
       .execute();
+    const lastBackups = await latestDeploymentBackups(
+      db,
+      rows.map((row) => row.deploymentId),
+    );
     const minutesSince = (at: Date) => Math.max(0, Math.floor((now - at.getTime()) / 60_000));
     for (const row of rows) {
+      // Waiting to take over the account's Opensteer is not being late to set up.
+      if (waitingToAdopt(row)) continue;
       const claim = operatorClaimError(row.claimError);
       const code = cloudComputerSetupFailure(row.lastError, claim);
       const claimed = row.bootstrapReceiptAt !== null;
@@ -1072,7 +1164,8 @@ export class CloudComputerStore {
           computerId: row.id,
           minutes: minutesSince(reported),
         });
-      const backedUp = row.lastBackupAt ?? row.bootCompletedAt;
+      const backedUp =
+        (row.deploymentId ? lastBackups.get(row.deploymentId) : null) ?? row.bootCompletedAt;
       if (
         row.phase === "ready" &&
         claimed &&
@@ -1137,6 +1230,22 @@ export class CloudComputerStore {
       await run(() =>
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
+    // Lapsed for longer than kept: let the Opensteer go (its backups stay), then delete.
+    const lapsed = await db
+      .selectFrom("cloudComputers")
+      .select("id")
+      .where(
+        "billingLapsedAt",
+        "<=",
+        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
+      )
+      .where("billingStatus", "!=", "active")
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .orderBy("id")
+      .execute();
+    for (const row of lapsed)
+      await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
     // Deleted, not yet settled with Stripe.
     const deleted = await db
       .selectFrom("cloudComputers")
@@ -1218,6 +1327,74 @@ export class CloudComputerStore {
     if (this.#now().getTime() - since.getTime() >= unsettledDeletionMs)
       onError(new CloudComputerDeletionUnsettled(id, step, { cause: failure }));
     else throw failure;
+  }
+
+  /**
+   * Deletes a Cloud Computer whose billing lapsed longer than it is kept. The account's Opensteer
+   * it ran is let go first, not deleted with it: it stays listed with its backups, its Host
+   * credential replaced so the computer can no longer act for it, and its lease runs out, so the
+   * owner can restore it onto a Mac.
+   */
+  async #endLapse(db: Database, id: CloudComputerId) {
+    await db.transaction().execute(async (tx) => {
+      const candidate = await tx
+        .selectFrom("cloudComputers")
+        .select("deploymentId")
+        .where("id", "=", id)
+        .executeTakeFirst();
+      const deploymentId = candidate?.deploymentId
+        ? DeploymentIdSchema.parse(candidate.deploymentId)
+        : undefined;
+      if (deploymentId) {
+        await tx
+          .selectFrom("deployments")
+          .select("id")
+          .where("id", "=", deploymentId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        await tx
+          .selectFrom("deploymentCredentials")
+          .select("deploymentId")
+          .where("deploymentId", "=", deploymentId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+      }
+      const row = await lockedComputer(tx, id);
+      const now = this.#now();
+      if (
+        row.deletionRequestedAt ||
+        row.tombstonedAt ||
+        row.billingStatus === "active" ||
+        !row.billingLapsedAt ||
+        row.billingLapsedAt.getTime() + billingLapseKeptMilliseconds > now.getTime() ||
+        row.deploymentId !== (deploymentId ?? null)
+      )
+        return;
+      if (deploymentId) {
+        await tx
+          .updateTable("deployments")
+          .set({ oidcClientId: null, updatedAt: now })
+          .where("id", "=", deploymentId)
+          .where("oidcClientId", "=", row.oidcClientId)
+          .execute();
+        await tx
+          .updateTable("deploymentCredentials")
+          .set({ tokenHash: hashCredential(createHostCredential()), rotatedAt: now })
+          .where("deploymentId", "=", deploymentId)
+          .execute();
+      }
+      await tx
+        .updateTable("cloudComputers")
+        .set({
+          adoptDeploymentId: null,
+          deploymentId: null,
+          hostKeyFingerprint: null,
+          deletionRequestedAt: now,
+          updatedAt: now,
+        })
+        .where("id", "=", id)
+        .execute();
+    });
   }
 
   /** Remembers that cancelling a deleted Cloud Computer's subscription failed at least once. */
@@ -1457,6 +1634,15 @@ export class CloudComputerStore {
       )
         return;
       if (!validBoot(row, id, input, this.#now())) throw invalidBoot();
+      // A computer taking over the account's Opensteer makes none of its own: it adopts by a move.
+      if (row.adoptDeploymentId)
+        throw new ControlPlaneError(
+          "conflict",
+          "This Cloud Computer adopts an existing Opensteer",
+          {
+            reason: "main-computer-target-unavailable",
+          },
+        );
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", id)
@@ -1527,12 +1713,9 @@ export class CloudComputerStore {
               }
             : {}),
           ipv6Enabled: row.ipv6Enabled,
-          restoreSnapshot: row.restoreSnapshot ?? undefined,
           bootCompleted: row.bootCompletedAt !== null,
+          ...(waitingToAdopt(row) ? { waitingToAdopt: true } : {}),
           ...(row.dnsQuarantined ? { dnsQuarantined: true } : {}),
-          replacementVerified:
-            !row.restoreSnapshot ||
-            Boolean(row.bootCompletedAt && row.bootstrapReceiptAt && row.ownerAccessAt),
           ...(row.pendingProviderWrites.length
             ? {
                 pendingProviderWrites:
@@ -1608,15 +1791,17 @@ export class CloudComputerStore {
       // (a retried copy, one judged before a Resume, a replacement or the outage after it). One
       // that names the current attempt of a row still ready is the first news of an outage: the
       // provisioner read the clock while the row was ready, so it is recorded as booting, and the
-      // outage and a new attempt begin; any later copy of it names a past attempt. One that names
-      // the current attempt of a row already down is accepted: failed. The account owns the
-      // clock, so this is decided here, under the row lock.
+      // outage and a new attempt begin; any later copy of it names a past attempt. One for a row
+      // already waiting to adopt is likewise stale (it raced with `/boot`, or came from an older
+      // provisioner): waiting to adopt has no readiness deadline, so it stays booting without an
+      // error. One that names the current attempt of any other row already down is accepted:
+      // failed. The account owns the clock, so this is decided here, under the row lock.
       const deadline = report.lastError === cloudComputerReadinessDeadline;
       const judged = report.judgedReadinessStartedAt;
       const current =
         judged !== undefined && Date.parse(judged) === row.readinessStartedAt.getTime();
       if (deadline && !current) return { recorded: true, kick: false, newlyFailed: false };
-      const stale = deadline && row.phase === "ready";
+      const stale = deadline && (row.phase === "ready" || waitingToAdopt(row));
       const phase = stale ? "booting" : report.phase;
       const lastError = stale ? null : report.lastError;
       const ready = phase === "ready";
@@ -1911,8 +2096,10 @@ export class CloudComputerStore {
       const { endpoint: backupEndpoint, bucket, prefix } = backup;
       return {
         managedHome,
+        ...(row.adoptDeploymentId
+          ? { adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId) }
+          : {}),
         ipv6Enabled: row.ipv6Enabled,
-        ...(row.restoreSnapshot ? { restoreSnapshot: row.restoreSnapshot } : {}),
         hostname: row.hostname,
         appHostSuffix: this.#appHostSuffix(row),
         accountOrigin: this.#options.accountOrigin.origin,
@@ -2067,6 +2254,223 @@ export class CloudComputerStore {
     return row;
   }
 
+  #verifyHomeOidcCredentials(
+    id: CloudComputerId,
+    row: Computer | undefined,
+    authorization: string | undefined,
+  ): {
+    readonly accountId: ControlPlaneAccountId;
+    readonly claimantKey: string;
+    readonly row: Computer;
+  } {
+    const basic = /^Basic ([A-Za-z0-9+/]{1,256}={0,2})$/iu.exec(authorization ?? "");
+    const [clientId, clientSecret, extra] = basic
+      ? Buffer.from(basic[1]!, "base64").toString("utf8").split(":")
+      : [];
+    const credentials =
+      extra === undefined
+        ? CloudComputerManagedHomeSchema.shape.oidc.safeParse({ clientId, clientSecret })
+        : undefined;
+    const unauthorized = () => new ControlPlaneError("unauthorized", "Invalid Home credentials");
+    if (!credentials?.success) throw unauthorized();
+    const expected = row?.sealedOidcClientSecret
+      ? digestSecret(
+          this.#options.cipher.open(`oidc:${id}`, row.generation, row.sealedOidcClientSecret),
+        )
+      : emptyDigest;
+    if (
+      !row ||
+      !equalSecretDigests(digestSecret(credentials.data.clientSecret), expected) ||
+      row.deletionRequestedAt ||
+      row.tombstonedAt ||
+      row.state !== "active" ||
+      row.billingStatus !== "active" ||
+      row.oidcClientId !== credentials.data.clientId ||
+      !row.accountId
+    )
+      throw unauthorized();
+    return {
+      accountId: row.accountId,
+      claimantKey: cloudComputerClaimantKey(row.generation, credentials.data.clientSecret),
+      row,
+    };
+  }
+
+  /**
+   * The Home on a computer waiting to take over the account's Opensteer, by the same OIDC client
+   * credentials its other calls present; it has not finished booting a Home of its own. Its
+   * claimant key is derived from that secret, so its retries are recognised as the same claimer.
+   */
+  async adoptingHome(id: CloudComputerId, authorization: string | undefined) {
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirst();
+      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
+      return {
+        accountId: verified.accountId,
+        deploymentId: verified.row.adoptDeploymentId
+          ? DeploymentIdSchema.parse(verified.row.adoptDeploymentId)
+          : null,
+        claimantKey: verified.claimantKey,
+      };
+    });
+  }
+
+  /**
+   * Authenticates an adopted Cloud Computer checking its transfer status, including after a flip
+   * has moved `adoptDeploymentId` onto `deploymentId` so a winning target still learns it won.
+   */
+  async transferStatusHome(id: CloudComputerId, authorization: string | undefined) {
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirst();
+      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
+      const targetDeploymentId = verified.row.adoptDeploymentId ?? verified.row.deploymentId;
+      return {
+        accountId: verified.accountId,
+        deploymentId: targetDeploymentId ? DeploymentIdSchema.parse(targetDeploymentId) : null,
+        claimantKey: verified.claimantKey,
+      };
+    });
+  }
+
+  /**
+   * Marks an adopting Cloud Computer as needing attention because its transfer was cancelled or
+   * taken over by another computer, after the controller has stopped waiting and cleared its local
+   * attempt volumes. Re-verifies the transfer state under lock so a computer holding Opensteer can
+   * never mark itself as not holding it.
+   */
+  async recordAdoptionNotHolding(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: CloudComputerTransferNotHoldingRequest,
+  ): Promise<{ readonly recorded: true; readonly waiting?: true }> {
+    const candidate = await this.#db
+      .selectFrom("cloudComputers")
+      .select(["adoptDeploymentId", "deploymentId"])
+      .where("id", "=", id)
+      .executeTakeFirst();
+    const lockDeploymentId = candidate?.adoptDeploymentId ?? candidate?.deploymentId ?? null;
+    return this.#db.transaction().execute(async (tx) => {
+      if (lockDeploymentId) {
+        await tx
+          .selectFrom("deployments")
+          .select("id")
+          .where("id", "=", lockDeploymentId as never)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+      }
+      const transfer = lockDeploymentId
+        ? await tx
+            .selectFrom("deploymentTransfers")
+            .select([
+              "id",
+              "deploymentId",
+              "state",
+              "claimerKind",
+              "claimerComputerId",
+              "claimantHash",
+            ])
+            .where("id", "=", input.transferId)
+            .where("deploymentId", "=", lockDeploymentId as never)
+            .forNoKeyUpdate()
+            .executeTakeFirst()
+        : undefined;
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
+      if (
+        verified.row.adoptDeploymentId === null &&
+        verified.row.deploymentId === null &&
+        (verified.row.claimError === cloudComputerAdoptionReplacedError ||
+          verified.row.claimError === cloudComputerAdoptionCancelledError)
+      ) {
+        return { recorded: true as const };
+      }
+      if (verified.row.deploymentId !== null) {
+        throw new ControlPlaneError("conflict", "This Cloud Computer already holds Opensteer");
+      }
+      if (
+        !verified.row.adoptDeploymentId ||
+        !transfer ||
+        transfer.deploymentId !== verified.row.adoptDeploymentId
+      ) {
+        throw new ControlPlaneError("not_found", "Transfer not found");
+      }
+      const expectedClaimantHash = createHash("sha256")
+        .update(`cloud-computer\0${verified.claimantKey}`)
+        .digest("base64url");
+      const holdsCurrentClaim =
+        transfer.claimerKind === "cloud-computer" &&
+        transfer.claimerComputerId === id &&
+        transfer.claimantHash !== null &&
+        equalSecretDigests(digestSecret(transfer.claimantHash), digestSecret(expectedClaimantHash));
+      // A late report for a transfer another has replaced (the source cancelled it and began a new
+      // one for this computer, or a restore it could adopt is open): this computer still waits.
+      // Asked before the report itself is judged, so a report whose reason is out of date by now
+      // (the transfer it names was cancelled since) still sends the computer back to waiting.
+      const open = await tx
+        .selectFrom("deploymentTransfers")
+        .select(["kind", "target"])
+        .where("deploymentId", "=", verified.row.adoptDeploymentId as never)
+        .where("id", "!=", transfer.id)
+        .where("state", "in", ["preparing", "ready"])
+        .execute();
+      if (
+        open.some((other) => {
+          if (other.kind === "restore") return true;
+          const target = TransferTargetSchema.safeParse(other.target);
+          return (
+            target.success && target.data.kind === "cloud-computer" && target.data.computerId === id
+          );
+        })
+      )
+        return { recorded: true as const, waiting: true as const };
+      // This computer still holds the claim of a transfer that is still open, so what it kept of
+      // that claim is out of date (its own late request replaced the token it saved, or it
+      // reported too soon). It is still the computer Opensteer moves to: it waits and claims again.
+      if (holdsCurrentClaim && (transfer.state === "preparing" || transfer.state === "ready"))
+        return { recorded: true as const, waiting: true as const };
+      // What the transfer is now decides, not the reason the computer recorded when it stopped:
+      // it does not hold a cancelled transfer, nor one that is ready or completed under another
+      // claim.
+      const notHolding =
+        transfer.state === "cancelled" ||
+        ((transfer.state === "ready" || transfer.state === "completed") && !holdsCurrentClaim);
+      if (!notHolding) {
+        throw new ControlPlaneError(
+          "conflict",
+          "This Cloud Computer's transfer state does not match the reported reason",
+        );
+      }
+      const now = this.#now();
+      await tx
+        .updateTable("cloudComputers")
+        .set({
+          adoptDeploymentId: null,
+          claimError:
+            transfer.state === "cancelled"
+              ? cloudComputerAdoptionCancelledError
+              : cloudComputerAdoptionReplacedError,
+          claimNextAt: null,
+          updatedAt: now,
+        })
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      return { recorded: true as const };
+    });
+  }
+
   async egressForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       await this.#requireBootedHome(tx, id, authorization, "share");
@@ -2122,26 +2526,9 @@ export class CloudComputerStore {
     });
   }
 
-  async reportBackupForHome(
-    id: CloudComputerId,
-    authorization: string | undefined,
-    report: CloudComputerBackupReport,
-  ) {
-    await this.#db.transaction().execute(async (tx) => {
-      const row = await this.#requireBootedHome(tx, id, authorization, "update");
-      const completedAt = new Date(report.completedAt);
-      if (row.lastBackupAt && completedAt <= row.lastBackupAt) return;
-      await tx
-        .updateTable("cloudComputers")
-        .set({ lastBackupAt: completedAt, lastBackupSnapshotId: report.snapshotId })
-        .where("id", "=", id)
-        .executeTakeFirst();
-    });
-  }
-
   /**
-   * Keeps a Cloud Computer's latest health report, sent with the credentials its backup report
-   * uses, in place of the one before. Returns the codes in it that need someone now.
+   * Keeps a Cloud Computer's latest health report, sent with the Home's OIDC credentials, in
+   * place of the one before. Returns the codes in it that need someone now.
    */
   async reportHealthForHome(
     id: CloudComputerId,
@@ -2282,6 +2669,7 @@ export class CloudComputerStore {
         .where("deletionRequestedAt", "is", null)
         .where("deploymentId", "is not", null)
         .where("accountId", "is not", null)
+        .where("adoptDeploymentId", "is", null)
         .where((eb) => eb.or([eb("claimNextAt", "is", null), eb("claimNextAt", "<=", now)]))
         .orderBy("readinessStartedAt")
         .limit(1)
@@ -2361,8 +2749,8 @@ export class CloudComputerStore {
   }
 
   /**
-   * Records the Home's signed receipt and lists the Home in its owner's
-   * directory, in one transaction. Idempotent: a receipt already recorded is
+   * Records the Home's signed receipt and lists the Home for its owner, in one
+   * transaction. Idempotent: a receipt already recorded is
    * left as it is.
    */
   async recordClaim(
@@ -2371,6 +2759,7 @@ export class CloudComputerStore {
     authorityEnvelope: HostDiscoveryEnvelope,
   ): Promise<void> {
     await this.#db.transaction().execute(async (tx) => {
+      await lockAccountDeploymentCapacity(tx, job.accountId);
       await tx
         .selectFrom("users")
         .select("id")
@@ -2393,18 +2782,32 @@ export class CloudComputerStore {
         row.deploymentId !== job.deploymentId ||
         row.accountId !== job.accountId ||
         row.tombstonedAt !== null ||
+        row.adoptDeploymentId !== null ||
         !row.sealedHostCredential
       )
         throw new CloudComputerClaimSupersededError();
       if (row.bootstrapReceiptAt) return;
       const now = this.#now();
       const deploymentId = DeploymentIdSchema.parse(job.deploymentId);
-      const listed = await tx
+      const matching = await tx
         .selectFrom("deployments")
-        .select(["canonicalOrigin", "hostKeyFingerprint", "ownerAccountId"])
-        .where("id", "=", deploymentId)
+        .select([
+          "id",
+          "canonicalOrigin",
+          "hostKeyFingerprint",
+          "ownerAccountId",
+          "mainComputerKind",
+        ])
+        .where((eb) =>
+          eb.or([eb("id", "=", deploymentId), eb("ownerAccountId", "=", job.accountId)]),
+        )
+        .orderBy("id", "asc")
         .forNoKeyUpdate()
-        .executeTakeFirst();
+        .execute();
+      const listed = matching.find((candidate) => candidate.id === deploymentId);
+      const existingOther = matching.find(
+        (candidate) => candidate.ownerAccountId === job.accountId && candidate.id !== deploymentId,
+      );
       if (listed && listed.ownerAccountId !== job.accountId)
         throw new ControlPlaneError("conflict", "This Home is already listed for another Account");
       // The owner's own listing is accepted only as this very Home with this very credential.
@@ -2428,7 +2831,19 @@ export class CloudComputerStore {
         )
           throw new ControlPlaneError("conflict", "This Home is already listed as another Home");
       }
-      if (!listed) {
+      if (!listed && existingOther && !keepsLease(existingOther)) {
+        // The account's Opensteer keeps no lease (it runs on the owner's own server), so it is
+        // never moved onto this computer and no second one is listed beside it. The claim stops
+        // here with a reason the person sees; that Opensteer and its data stay as they are.
+        await tx
+          .updateTable("cloudComputers")
+          .where((eb) => claimFence(eb, job))
+          .where("bootstrapReceiptAt", "is", null)
+          .set({ claimError: cloudComputerOpensteerStaysError, claimNextAt: null, updatedAt: now })
+          .executeTakeFirst();
+        return;
+      }
+      if (!listed && !existingOther) {
         await tx
           .insertInto("deployments")
           .values({
@@ -2443,13 +2858,18 @@ export class CloudComputerStore {
             createdAt: now,
             directoryGeneration: 1,
             hostKeyFingerprint: HostKeyFingerprintSchema.parse(job.hostKeyFingerprint),
-            reachability: "canonical",
+            // Reached at its one stable Connect address, like every main computer.
+            reachability: "routed",
             id: deploymentId,
             lifecycle: "active",
             name: "Cloud Computer",
             oidcClientId: row.oidcClientId,
             ownerAccountId: job.accountId,
             updatedAt: now,
+            // A Cloud Computer keeps a lease (`keepsLease`), from its claim on.
+            mainComputerKind: "cloud-computer",
+            mainComputerName: "Cloud Computer",
+            mainComputerSeenAt: now,
           })
           .executeTakeFirstOrThrow();
         await tx
@@ -2479,17 +2899,15 @@ export class CloudComputerStore {
             updatedAt: now,
           })
           .executeTakeFirstOrThrow();
+      }
+      if (!listed && existingOther && row.oidcClientId) {
         await tx
-          .insertInto("deploymentDirectoryEntries")
-          .values({
-            accountId: job.accountId,
-            deploymentId,
-            generation: 1,
-            observedAt: now,
-            present: true,
-            updatedAt: now,
-          })
-          .executeTakeFirstOrThrow();
+          .selectFrom("oauthClients")
+          .select("id")
+          .where("clientId", "=", row.oidcClientId)
+          // FOR UPDATE: lock the OAuth client before revoking it for a fresh adoption generation.
+          .forUpdate()
+          .executeTakeFirst();
       }
       const pinned = await lockedComputer(tx, job.id);
       if (
@@ -2499,12 +2917,68 @@ export class CloudComputerStore {
         pinned.state !== "active" ||
         pinned.deletionRequestedAt ||
         pinned.tombstonedAt ||
+        pinned.adoptDeploymentId !== null ||
         pinned.deploymentId !== job.deploymentId ||
         pinned.hostKeyFingerprint !== job.hostKeyFingerprint ||
-        pinned.sealedHostCredential !== row.sealedHostCredential
+        pinned.sealedHostCredential !== row.sealedHostCredential ||
+        pinned.oidcClientId !== row.oidcClientId
       )
         throw new CloudComputerClaimSupersededError();
       if (pinned.bootstrapReceiptAt) return;
+      if (!listed && existingOther) {
+        // The account already owns an Opensteer: rebuild onto a fresh VM generation in adoption
+        // mode so the replacement boots into the adoption controller instead of reusing a fresh
+        // install whose boot marker skips adoption.
+        const generation = pinned.generation + 1;
+        const setupCode = newSecret();
+        await tx
+          .updateTable("cloudComputers")
+          .set({
+            ...clearBootToken,
+            generation,
+            generationReady: false,
+            dnsQuarantined: false,
+            adoptDeploymentId: existingOther.id,
+            deploymentId: null,
+            hostKeyFingerprint: null,
+            previousProviderServerId: pinned.providerServerId ?? pinned.previousProviderServerId,
+            previousProviderServerRef: pinned.providerServerRef ?? pinned.previousProviderServerRef,
+            providerServerId: null,
+            providerServerRef: null,
+            ipv4: null,
+            ipv6: null,
+            bootCompletedAt: null,
+            completedBootDigest: null,
+            createAttempted: false,
+            bootstrapReceipt: null,
+            bootstrapReceiptAt: null,
+            restoreSnapshot: null,
+            ownerAccessAt: null,
+            phase: "provisioning",
+            readinessStartedAt: now,
+            ...outageBegin(pinned, now, this.#stableMs),
+            reportedAt: null,
+            setupCodeDigest: digestSecret(setupCode),
+            sealedSetupCode: this.#options.cipher.seal(pinned.id, generation, setupCode),
+            egressUnavailable: false,
+            oidcClientId: null,
+            sealedOidcClientSecret: null,
+            sealedHostCredential: null,
+            claimAttempt: 0,
+            claimNextAt: null,
+            claimError: null,
+            lastError: null,
+            updatedAt: now,
+          })
+          .where("id", "=", row.id)
+          .executeTakeFirstOrThrow();
+        if (pinned.oidcClientId)
+          await tx
+            .deleteFrom("oauthClients")
+            .where("clientId", "=", pinned.oidcClientId)
+            .executeTakeFirst();
+        return;
+      }
       await tx
         .updateTable("cloudComputers")
         .set({
@@ -2638,21 +3112,31 @@ export class CloudComputerStore {
 
   async #views(rows: readonly Computer[]) {
     if (rows.length === 0) return [];
-    const endpoints = await this.#db
-      .selectFrom("cloudComputerEgressEndpoints")
-      .select(["computerId", "publicAddress"])
-      .where(
-        "computerId",
-        "in",
-        rows.map(({ id }) => id),
-      )
-      .execute();
+    const [endpoints, lastBackups] = await Promise.all([
+      this.#db
+        .selectFrom("cloudComputerEgressEndpoints")
+        .select(["computerId", "publicAddress"])
+        .where(
+          "computerId",
+          "in",
+          rows.map(({ id }) => id),
+        )
+        .execute(),
+      latestDeploymentBackups(
+        this.#db,
+        rows.map((row) => row.deploymentId),
+      ),
+    ]);
     const assigned = new Map(endpoints.map((endpoint) => [endpoint.computerId, endpoint]));
     const now = this.#now();
-    return Promise.all(
-      rows.map(async (row) => {
-        return view(row, assigned.get(row.id), this.#options.config, now);
-      }),
+    return rows.map((row) =>
+      view(
+        row,
+        assigned.get(row.id),
+        row.deploymentId ? (lastBackups.get(row.deploymentId) ?? null) : null,
+        this.#options,
+        now,
+      ),
     );
   }
 
@@ -2663,24 +3147,147 @@ export class CloudComputerStore {
     reason?: string,
   ) {
     const subscription = await this.#db.transaction().execute(async (tx) => {
-      if (action === "delete") {
+      let adoptingTransfers: readonly OpenTransferRow[] = [];
+      let adoptingDeploymentId: string | null = null;
+      if (action === "delete" || action === "suspend" || action === "operator-suspend") {
         const target = await tx
           .selectFrom("cloudComputers")
-          .select("accountId")
+          .select(["accountId", "adoptDeploymentId"])
           .where("id", "=", id)
           .executeTakeFirst();
-        if (target?.accountId)
+        if (action === "delete" && target?.accountId)
           await tx
             .selectFrom("users")
             .select("id")
             .where("id", "=", target.accountId)
             .forNoKeyUpdate()
             .executeTakeFirst();
+        if (target?.adoptDeploymentId) {
+          adoptingDeploymentId = target.adoptDeploymentId;
+          adoptingTransfers = await lockAdoptingTransfers(tx, target.adoptDeploymentId);
+        }
       }
-      const forgotten =
-        action === "reissue" || action === "replace" ? await lockHomeReferences(tx, id) : undefined;
+      let replaceState:
+        | {
+            readonly deploymentId: string | null;
+            readonly oidcClientId: string | null;
+            readonly deployment:
+              | {
+                  readonly id: DeploymentId;
+                  readonly epoch: number;
+                  readonly ownerAccountId: ControlPlaneAccountId;
+                  readonly lifecycle: string;
+                }
+              | undefined;
+            readonly openTransfers: readonly {
+              readonly id: string;
+              readonly kind: "change" | "restore";
+            }[];
+            readonly newestBackupId: string | undefined;
+          }
+        | undefined;
+      let reissueState:
+        | {
+            readonly adoptDeploymentId: string | null;
+            readonly deploymentId: string | null;
+            readonly oidcClientId: string | null;
+          }
+        | undefined;
+      if (action === "replace") {
+        const target = await tx
+          .selectFrom("cloudComputers")
+          .select(["deploymentId", "oidcClientId"])
+          .where("id", "=", id)
+          .executeTakeFirst();
+        let deployment:
+          | {
+              readonly id: DeploymentId;
+              readonly epoch: number;
+              readonly ownerAccountId: ControlPlaneAccountId;
+              readonly lifecycle: string;
+            }
+          | undefined;
+        let openTransfers: readonly { readonly id: string; readonly kind: "change" | "restore" }[] =
+          [];
+        let newestBackupId: string | undefined;
+        if (target?.deploymentId) {
+          const depId = DeploymentIdSchema.parse(target.deploymentId);
+          deployment = await tx
+            .selectFrom("deployments")
+            .select(["id", "epoch", "ownerAccountId", "lifecycle"])
+            .where("id", "=", depId)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
+          openTransfers = await tx
+            .selectFrom("deploymentTransfers")
+            .select(["id", "kind"])
+            .where("deploymentId", "=", depId)
+            .where("state", "in", ["preparing", "ready"])
+            .orderBy("id")
+            .forNoKeyUpdate()
+            .execute();
+          const newest = await tx
+            .selectFrom("deploymentBackups")
+            .select("id")
+            .where("deploymentId", "=", depId)
+            .where("state", "=", "completed")
+            .orderBy("completedAt", "desc")
+            .limit(1)
+            .forKeyShare()
+            .executeTakeFirst();
+          newestBackupId = newest?.id;
+        }
+        if (target?.oidcClientId) {
+          await tx
+            .selectFrom("oauthClients")
+            .select("id")
+            .where("clientId", "=", target.oidcClientId)
+            // FOR UPDATE: lock the OAuth client before revoking it for the replacement generation.
+            .forUpdate()
+            .executeTakeFirst();
+        }
+        replaceState = target
+          ? {
+              deploymentId: target.deploymentId,
+              oidcClientId: target.oidcClientId,
+              deployment,
+              openTransfers,
+              newestBackupId,
+            }
+          : undefined;
+      } else if (action === "reissue") {
+        const target = await tx
+          .selectFrom("cloudComputers")
+          .select(["adoptDeploymentId", "deploymentId", "oidcClientId"])
+          .where("id", "=", id)
+          .executeTakeFirst();
+        if (target && !target.adoptDeploymentId && target.deploymentId) {
+          await tx
+            .selectFrom("deployments")
+            .select("id")
+            .where("id", "=", DeploymentIdSchema.parse(target.deploymentId))
+            // FOR UPDATE: lock the fresh Home's deployment before forgetHome deletes it.
+            .forUpdate()
+            .executeTakeFirst();
+        }
+        if (target?.oidcClientId) {
+          await tx
+            .selectFrom("oauthClients")
+            .select("id")
+            .where("clientId", "=", target.oidcClientId)
+            // FOR UPDATE: lock the OAuth client before revoking it.
+            .forUpdate()
+            .executeTakeFirst();
+        }
+        reissueState = target;
+      }
       const row = await lockedComputer(tx, id);
-      if (forgotten && !sameHomeReferences(forgotten, row))
+      if (
+        (replaceState && !sameHomeReferences(replaceState, row)) ||
+        (reissueState &&
+          (!sameHomeReferences(reissueState, row) ||
+            reissueState.adoptDeploymentId !== row.adoptDeploymentId))
+      )
         throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       if (accountId && row.accountId !== accountId) throw missing();
       if (row.state === "deleted") {
@@ -2693,19 +3300,23 @@ export class CloudComputerStore {
       const now = this.#now();
       let changes: Updateable<CloudComputerTable>;
       if (action === "delete") {
+        // Cancelling an adopting Cloud Computer also cancels any open move targeting it so the
+        // Mac learns on its next lease renewal and unseals back to normal.
+        if (row.adoptDeploymentId) {
+          if (row.adoptDeploymentId !== adoptingDeploymentId)
+            throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+          await cancelComputerTransfers(tx, id, adoptingTransfers, now);
+        }
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", id)
           .set({ deletionRequestedAt: row.deletionRequestedAt ?? now, updatedAt: now })
           .executeTakeFirst();
         return row.stripeSubscriptionId;
-      } else if (
-        action === "reissue" &&
-        (row.ownerAccessAt || (row.generationReady && !row.restoreSnapshot))
-      ) {
+      } else if (action === "reissue" && row.generationReady) {
         throw new ControlPlaneError(
           "conflict",
-          "A working Home can only be replaced from a named backup snapshot",
+          "A Cloud Computer that is still working can only be replaced from its backup",
         );
       } else if (
         action === "reissue" &&
@@ -2724,41 +3335,71 @@ export class CloudComputerStore {
           readinessStartedAt: now,
           ...outageBegin(row, now, this.#stableMs),
         };
-      } else if (action === "reissue" || action === "replace") {
-        if (row.state !== "active")
+      } else if (action === "replace") {
+        if (row.state !== "active" || row.billingStatus !== "active")
           throw new ControlPlaneError("conflict", "Resume the Cloud Computer before rebuilding");
-        const snapshot =
-          action === "replace" ? CloudComputerSnapshotSchema.safeParse(reason) : undefined;
-        if (snapshot && (!snapshot.success || !row.everReady)) {
-          throw new ControlPlaneError(
-            "bad_request",
-            "Replacing a ready Home requires a valid backup snapshot ID",
-          );
-        }
-        if (action === "replace" && row.restoreSnapshot && !row.ownerAccessAt)
+        if (!row.everReady || !row.deploymentId || !row.accountId)
           throw new ControlPlaneError(
             "conflict",
-            "Use bootstrap reissue to recover this unverified replacement",
+            "This Cloud Computer has no ready Opensteer to replace",
           );
-        const credentialsIssued = Boolean(row.sealedHostCredential);
-        let staged: { targetId: string; password: string } | undefined;
-        if (action === "reissue" && credentialsIssued && row.restoreSnapshot) {
-          const parsed = reissueRestoreSchema.safeParse(reason);
-          if (!parsed.success)
-            throw new ControlPlaneError(
-              "conflict",
-              "Supply a fresh backup target containing the named snapshot and a new repository password",
-            );
-          staged = parsed.data;
-          const previousPassword =
-            row.backupKeyVersion &&
-            (await this.#vault(row.backupKeyProject ?? undefined).read(id, row.backupKeyVersion));
-          if (staged.password === previousPassword)
-            throw new ControlPlaneError(
-              "conflict",
-              "The staged backup must use a new repository password",
-            );
+        const deployment = replaceState?.deployment;
+        if (
+          !replaceState ||
+          !deployment ||
+          deployment.ownerAccountId !== row.accountId ||
+          deployment.lifecycle !== "active"
+        )
+          throw new ControlPlaneError(
+            "conflict",
+            "This Cloud Computer has no active Opensteer to replace",
+          );
+        const openChange = replaceState.openTransfers.find((t) => t.kind === "change");
+        if (openChange)
+          throw new ControlPlaneError("conflict", "A move of this Opensteer is open", {
+            reason: "main-computer-transfer-open",
+          });
+        const openRestore = replaceState.openTransfers.find((t) => t.kind === "restore");
+        if (!openRestore) {
+          const backupId = replaceState.newestBackupId;
+          if (!backupId)
+            throw new ControlPlaneError("conflict", "This Opensteer has no backup", {
+              reason: "main-computer-no-backup",
+            });
+          await tx
+            .insertInto("deploymentTransfers")
+            .values({
+              id: `dtr_${randomUUID()}`,
+              deploymentId: deployment.id,
+              kind: "restore",
+              fromEpoch: deployment.epoch,
+              state: "ready",
+              target: null,
+              backupId,
+              claimantHash: null,
+              claimerKind: null,
+              claimerComputerId: null,
+              claimExpiresAt: null,
+              completionTokenHash: null,
+              completedHostInstanceId: null,
+              sealedResult: null,
+              createdAt: now,
+              readyAt: now,
+              completedAt: null,
+              cancelledAt: null,
+            })
+            .execute();
         }
+        // Replacing a Cloud Computer's VM keeps the Deployment and all its recovery backups intact:
+        // detach the old VM's OIDC client and boot a fresh generation in adoption mode to restore
+        // the newest Deployment backup once the old VM's lease lapses.
+        if (row.oidcClientId)
+          await tx
+            .updateTable("deployments")
+            .set({ oidcClientId: null, updatedAt: now })
+            .where("id", "=", deployment.id)
+            .where("oidcClientId", "=", row.oidcClientId)
+            .execute();
         const generation = row.generation + 1;
         const setupCode = newSecret();
         changes = {
@@ -2766,12 +3407,13 @@ export class CloudComputerStore {
           generation,
           generationReady: false,
           dnsQuarantined: false,
+          adoptDeploymentId: deployment.id,
           bootCompletedAt: null,
           completedBootDigest: null,
           createAttempted: false,
           previousProviderServerId: row.providerServerId ?? row.previousProviderServerId,
           previousProviderServerRef: row.providerServerRef ?? row.previousProviderServerRef,
-          restoreSnapshot: snapshot?.success ? snapshot.data : row.restoreSnapshot,
+          restoreSnapshot: null,
           ownerAccessAt: null,
           phase: "provisioning",
           readinessStartedAt: now,
@@ -2789,27 +3431,70 @@ export class CloudComputerStore {
           bootstrapReceipt: null,
           bootstrapReceiptAt: null,
           egressUnavailable: false,
+          oidcClientId: null,
           sealedOidcClientSecret: null,
           sealedHostCredential: null,
           claimAttempt: 0,
           claimNextAt: null,
           claimError: null,
         };
-        // The next generation is a new Home; the Account forgets the one it replaces.
-        await forgetHome(tx, row, action === "reissue");
-        // Restored from a snapshot it is the same Home (its deployment and profiles come back
-        // with its database), and keeps its browser slot. A fresh Home does not have the old
-        // one's profiles: that slot is erased and the fresh Home gets its own.
-        if (!changes.restoreSnapshot) await this.#pool.retireSlotForFreshHome(tx, id, now);
-        if (action === "reissue" && credentialsIssued) {
+      } else if (action === "reissue") {
+        if (row.state !== "active")
+          throw new ControlPlaneError("conflict", "Resume the Cloud Computer before rebuilding");
+        const credentialsIssued = Boolean(row.sealedHostCredential);
+        const generation = row.generation + 1;
+        const setupCode = newSecret();
+        changes = {
+          ...clearBootToken,
+          generation,
+          generationReady: false,
+          dnsQuarantined: false,
+          bootCompletedAt: null,
+          completedBootDigest: null,
+          createAttempted: false,
+          previousProviderServerId: row.providerServerId ?? row.previousProviderServerId,
+          previousProviderServerRef: row.providerServerRef ?? row.previousProviderServerRef,
+          restoreSnapshot: null,
+          ownerAccessAt: null,
+          phase: "provisioning",
+          readinessStartedAt: now,
+          ...outageBegin(row, now, this.#stableMs),
+          reportedAt: null,
+          setupCodeDigest: digestSecret(setupCode),
+          sealedSetupCode: this.#options.cipher.seal(id, generation, setupCode),
+          providerServerId: null,
+          providerServerRef: null,
+          ipv4: null,
+          ipv6: null,
+          deploymentId: null,
+          hostKeyFingerprint: null,
+          lastError: null,
+          bootstrapReceipt: null,
+          bootstrapReceiptAt: null,
+          egressUnavailable: false,
+          oidcClientId: null,
+          sealedOidcClientSecret: null,
+          sealedHostCredential: null,
+          claimAttempt: 0,
+          claimNextAt: null,
+          claimError: null,
+        };
+        if (!row.adoptDeploymentId) {
+          // A fresh Home that never became ready is forgotten and its browser slot is retired.
+          await forgetHome(tx, row, true);
+          await this.#pool.retireSlotForFreshHome(tx, id, now);
+        }
+        if (credentialsIssued) {
           await tx
             .updateTable("cloudComputerEgressEndpoints")
             .where("computerId", "=", id)
             .set({ computerId: null, needsRotation: true })
             .executeTakeFirst();
-          let available = freeBackupTargets(tx).select("id");
-          if (staged) available = available.where("id", "=", staged.targetId);
-          const candidate = await available.orderBy("id").limit(1).executeTakeFirst();
+          const candidate = await freeBackupTargets(tx)
+            .select("id")
+            .orderBy("id")
+            .limit(1)
+            .executeTakeFirst();
           const locked = candidate
             ? await tx
                 .selectFrom("cloudComputerBackupTargets")
@@ -2844,9 +3529,7 @@ export class CloudComputerStore {
             .where("id", "=", replacement.id)
             .set({ computerId: id })
             .executeTakeFirst();
-          changes.backupKeyVersion = staged
-            ? await this.#vault(row.backupKeyProject ?? undefined).issue(id, staged.password)
-            : null;
+          changes.backupKeyVersion = null;
         }
       } else {
         const ownerSuspended = action === "suspend" || (action !== "resume" && row.ownerSuspended);
@@ -2856,15 +3539,19 @@ export class CloudComputerStore {
             : action === "operator-unsuspend"
               ? null
               : row.operatorSuspension;
+        const nextState = desiredState(
+          { ...row, operatorSuspension, ownerSuspended },
+          row.billingStatus,
+        );
+        if (nextState !== "active" && row.adoptDeploymentId) {
+          if (row.adoptDeploymentId !== adoptingDeploymentId)
+            throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+          await cancelComputerTransfers(tx, id, adoptingTransfers, now);
+        }
         changes = {
           ownerSuspended,
           operatorSuspension,
-          ...transition(
-            row,
-            desiredState({ ...row, operatorSuspension, ownerSuspended }, row.billingStatus),
-            now,
-            this.#stableMs,
-          ),
+          ...transition(row, nextState, now, this.#stableMs),
         };
       }
       await tx
@@ -2872,6 +3559,15 @@ export class CloudComputerStore {
         .set({ ...changes, updatedAt: now })
         .where("id", "=", id)
         .executeTakeFirst();
+      if (
+        row.oidcClientId &&
+        (action === "replace" || (action === "reissue" && row.adoptDeploymentId !== null))
+      ) {
+        await tx
+          .deleteFrom("oauthClients")
+          .where("clientId", "=", row.oidcClientId)
+          .executeTakeFirst();
+      }
       return undefined;
     });
     if (subscription) {
@@ -3312,23 +4008,6 @@ function operatorClaimError(reason: string | null) {
   return "claim-failed";
 }
 
-const reissueRestoreSchema = z
-  .string()
-  .transform((value, ctx) => {
-    try {
-      return JSON.parse(value) as unknown;
-    } catch {
-      ctx.addIssue({ code: "custom", message: "Invalid backup target JSON" });
-      return z.NEVER;
-    }
-  })
-  .pipe(
-    z.strictObject({
-      targetId: z.uuid(),
-      password: CloudComputerBootResponseSchema.shape.backup.shape.password,
-    }),
-  );
-
 const backupTargetSchema = z.strictObject({
   ...CloudComputerBootResponseSchema.shape.backup.pick({
     endpoint: true,
@@ -3406,6 +4085,64 @@ export function managedHomeLinkGeneration(job: Pick<CloudComputerClaimJob, "id" 
   return createHash("sha256")
     .update(`opensteer-managed-home-link\0${job.id}\0${job.generation}`)
     .digest("base64url");
+}
+
+/** Stable transfer claimant key bound to one Cloud Computer generation and its OIDC secret. */
+export function cloudComputerClaimantKey(generation: number, clientSecret: string): string {
+  return createHash("sha256")
+    .update(`opensteer-cloud-computer-claimant-v1\0${generation}\0${clientSecret}`)
+    .digest("base64url");
+}
+
+interface OpenTransferRow {
+  readonly id: string;
+  readonly target: unknown;
+  readonly claimerKind: "mac" | "cloud-computer" | null;
+  readonly claimerComputerId: string | null;
+}
+
+async function lockAdoptingTransfers(
+  tx: TransactionDb,
+  adoptDeploymentId: string,
+): Promise<readonly OpenTransferRow[]> {
+  await tx
+    .selectFrom("deployments")
+    .select("id")
+    .where("id", "=", adoptDeploymentId as never)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  return tx
+    .selectFrom("deploymentTransfers")
+    .select(["id", "target", "claimerKind", "claimerComputerId"])
+    .where("deploymentId", "=", adoptDeploymentId as never)
+    .where("state", "in", ["preparing", "ready"])
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+}
+
+async function cancelComputerTransfers(
+  tx: TransactionDb,
+  computerId: CloudComputerId,
+  transfers: readonly OpenTransferRow[],
+  now: Date,
+): Promise<void> {
+  for (const transfer of transfers) {
+    const target =
+      transfer.target && typeof transfer.target === "object"
+        ? (transfer.target as { kind?: unknown; computerId?: unknown })
+        : null;
+    if (
+      (target?.kind === "cloud-computer" && target.computerId === computerId) ||
+      (transfer.claimerKind === "cloud-computer" && transfer.claimerComputerId === computerId)
+    ) {
+      await tx
+        .updateTable("deploymentTransfers")
+        .set({ state: "cancelled", cancelledAt: now })
+        .where("id", "=", transfer.id)
+        .execute();
+    }
+  }
 }
 
 async function lockHomeReferences(tx: TransactionDb, id: CloudComputerId) {
@@ -3505,6 +4242,70 @@ function needsVm(row: Computer) {
     !row.bootCompletedAt &&
     !row.deploymentId
   );
+}
+
+/** Booted on this generation and waiting for the account's Opensteer to move onto it. */
+function waitingToAdopt(
+  row: Pick<
+    Computer,
+    "adoptDeploymentId" | "oidcClientId" | "sealedOidcClientSecret" | "bootCompletedAt"
+  >,
+) {
+  return Boolean(
+    row.adoptDeploymentId && row.oidcClientId && row.sealedOidcClientSecret && !row.bootCompletedAt,
+  );
+}
+
+/**
+ * Refuses a checkout when the Account's one Opensteer is something other than this Account's own
+ * Cloud Computer or this very checkout. Holding the capacity lock, the open checkout it leaves
+ * behind is the slot, so a Personal link cannot take it while payment is pending.
+ */
+async function requireOpensteerSlotForCloudComputer(
+  tx: TransactionDb,
+  accountId: ControlPlaneAccountId,
+  requestId: string,
+  existing: Pick<Computer, "id" | "deploymentId"> | undefined,
+  now: Date,
+) {
+  // Buying a Cloud Computer while Opensteer runs on a Mac means moving it there: same one slot.
+  const movable = existing?.deploymentId ? undefined : await movableDeployment(tx, accountId);
+  const held = await accountOpensteerSlots(tx, accountId, {
+    excludingCheckoutRequestId: requestId,
+    ...(existing
+      ? {
+          excludingCloudComputerId: existing.id,
+          ...(existing.deploymentId ? { excludingDeploymentId: existing.deploymentId } : {}),
+        }
+      : {}),
+    ...(movable ? { excludingDeploymentId: movable } : {}),
+    now,
+  });
+  if (held >= accountOpensteerCapacity)
+    throw new ControlPlaneError(
+      "conflict",
+      `${cloudWords("cloud.reason.account-opensteer-exists")} ${cloudWords("cloud.next.account-opensteer-exists")}`,
+      { reason: "account-opensteer-exists" },
+    );
+  return movable;
+}
+
+/**
+ * The account's Opensteer when it runs on a Mac: anywhere but one of its Cloud Computers, and
+ * keeping a lease (a self-hosted Home never moves).
+ */
+async function movableDeployment(
+  tx: TransactionDb,
+  accountId: ControlPlaneAccountId,
+): Promise<string | undefined> {
+  const row = await tx
+    .selectFrom("deployments")
+    .select(["id", "mainComputerKind"])
+    .where("ownerAccountId", "=", accountId)
+    .where("oidcClientId", "is", null)
+    .orderBy("id")
+    .executeTakeFirst();
+  return row && keepsLease(row) ? row.id : undefined;
 }
 
 async function lockOwner(tx: TransactionDb, accountId: ControlPlaneAccountId, now: Date) {
@@ -3627,12 +4428,30 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
   ];
 }
 
+async function latestDeploymentBackups(
+  db: Database,
+  deploymentIds: readonly (string | null)[],
+): Promise<Map<string, Date | null>> {
+  const ids = [...new Set(deploymentIds.filter((id): id is string => id !== null))];
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .selectFrom("deploymentBackups")
+    .select(["deploymentId", (eb) => eb.fn.max("completedAt").as("completedAt")])
+    .where("deploymentId", "in", ids as never)
+    .where("state", "=", "completed")
+    .groupBy("deploymentId")
+    .execute();
+  return new Map(rows.map((row) => [row.deploymentId, row.completedAt]));
+}
+
 function view(
   row: Computer,
   assigned: { publicAddress: string | null } | undefined,
-  config: CloudComputerConfig,
+  lastBackupAt: Date | null,
+  options: Pick<StoreOptions, "config" | "connectDomain">,
   now: Date,
 ): CloudComputerView {
+  const config = options.config;
   const egress = assigned ? "assigned" : row.egressUnavailable ? "unavailable" : "pending";
   const region = cloudComputerRegion(row.region, config);
   const deletion = deletionView(row);
@@ -3644,7 +4463,17 @@ function view(
       ? { deploymentId: DeploymentIdSchema.parse(row.deploymentId) }
       : {}),
     ...(region ? { region } : {}),
-    ...(row.lastBackupAt ? { lastBackupAt: row.lastBackupAt.toISOString() } : {}),
+    ...(lastBackupAt ? { lastBackupAt: lastBackupAt.toISOString() } : {}),
+    ...(row.adoptDeploymentId
+      ? { adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId) }
+      : {}),
+    ...(row.billingLapsedAt && !row.deletionRequestedAt && row.state !== "deleted"
+      ? {
+          lapseDeletesAt: new Date(
+            row.billingLapsedAt.getTime() + billingLapseKeptMilliseconds,
+          ).toISOString(),
+        }
+      : {}),
     ...(assigned?.publicAddress ? { egressAddress: assigned.publicAddress } : {}),
     ...(row.state !== "deleted" && !row.deletionRequestedAt && row.renewsAt && row.renewsAt > now
       ? { renewsAt: row.renewsAt.toISOString() }
@@ -3686,9 +4515,40 @@ function view(
       reasonCode: "cloud-computer-billing-problem",
     };
   }
+  // Waiting for the account's Opensteer to move onto it.
+  if (row.adoptDeploymentId) {
+    if (row.phase === "failed")
+      return {
+        ...base,
+        status: "needs_attention",
+        reason: cloudComputerSetupIssue(row.lastError),
+        reasonCode: "cloud-computer-provisioning-failed",
+      };
+    if (waitingToAdopt(row))
+      return {
+        ...base,
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId),
+      };
+    if (row.bootstrapExpiresAt && row.bootstrapExpiresAt <= now)
+      return {
+        ...base,
+        status: "needs_attention",
+        reason: cloudWords("cloud.reason.bootstrap-expired"),
+        reasonCode: "cloud-computer-bootstrap-expired",
+      };
+    return { ...base, status: "preparing", steps: preparationSteps(row) };
+  }
   // Ready means claimed for its Account.
   if (row.phase === "ready" && row.bootstrapReceiptAt)
-    return { ...base, status: "ready", address: `https://${row.hostname}` };
+    return {
+      ...base,
+      status: "ready",
+      address:
+        options.connectDomain && row.deploymentId
+          ? `https://${connectHostname(DeploymentIdSchema.parse(row.deploymentId), options.connectDomain)}`
+          : `https://${row.hostname}`,
+    };
   if (row.claimError)
     return {
       ...base,
@@ -3713,6 +4573,9 @@ function view(
     };
   return { ...base, status: "preparing", steps: preparationSteps(row) };
 }
+
+/** How long a Cloud Computer whose billing lapsed is kept before it is deleted. */
+export const billingLapseKeptMilliseconds = 30 * 24 * 60 * 60 * 1_000;
 
 function missing() {
   return new ControlPlaneError("not_found", "Cloud Computer was not found", {

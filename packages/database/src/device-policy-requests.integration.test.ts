@@ -85,7 +85,7 @@ async function device(f: StoreFixture, run: Started, phone: "ios" | "android" | 
     ownerId: run.userId,
     allowDeployment: true,
     expectedRevision: 1,
-    policy: { ...machineAccessPolicyDefault, browser: false, apps: false },
+    policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: false },
   });
   return runnerId;
 }
@@ -94,7 +94,7 @@ function ask(
   run: Started,
   machineId: RunnerId,
   callId = "ask",
-  access: "browser" | "apps" | "files" = "browser",
+  access: "browser" | "apps" | "files" | "commands" | "agents" = "browser",
   online = true,
 ) {
   return f.store.requests.createDeviceAccessRequest(
@@ -112,6 +112,86 @@ function ask(
 }
 const decline = { kind: "external", value: { decision: "declined" } } as const;
 describeStore("device access Requests", (it) => {
+  it("refuses, never queues, an ask for a device agents may not use", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("device-use-off");
+    const target = await device(f, run);
+    const { revision } = await f.database
+      .selectFrom("devices")
+      .select("accessPolicyRevision as revision")
+      .where("id", "=", DeviceIdSchema.parse(target))
+      .executeTakeFirstOrThrow();
+    await f.store.updateMachineAccessPolicy({
+      runnerId: target,
+      ownerId: run.userId,
+      allowDeployment: true,
+      expectedRevision: revision,
+      policy: { ...machineAccessPolicyDefault, use: false, browser: false, apps: false },
+    });
+    await expect(ask(f, run, target, "off-browser")).rejects.toMatchObject({
+      code: "forbidden",
+      reason: "device-access-off",
+      details: { machineId: target, capability: "browser" },
+    });
+    expect(
+      await f.database
+        .selectFrom("requests")
+        .select("id")
+        .where("kind", "=", "device.access")
+        .where("originatingThreadId", "=", run.thread.id)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("asks only for a capability the device reports", async ({ storeFixture: f }) => {
+    const run = await f.startRunFixture("device-commands-ask");
+    // The laptop's Runner advertises no shell, so it reports no Run commands.
+    const target = await device(f, run);
+    await expect(ask(f, run, target, "commands-ask", "commands")).rejects.toMatchObject({
+      code: "conflict",
+      reason: "device-access-unsupported",
+    });
+  });
+
+  it("asks for Run tasks on another computer, and never on the main computer", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("device-agents-ask");
+    // Another computer of this Opensteer; `device` sets up its remote access first.
+    await device(f, run);
+    const runnerId = createId("runner");
+    await enrollTestRunner(f.store, {
+      runnerId,
+      runnerKind: "local",
+      createdBy: run.userId,
+      name: "Studio",
+      environmentId: createId("environment"),
+      allowedModules: personalComputerGrant,
+      tokenSuffix: runnerId,
+    });
+    const { revision } = await f.database
+      .selectFrom("devices")
+      .select("accessPolicyRevision as revision")
+      .where("id", "=", DeviceIdSchema.parse(runnerId))
+      .executeTakeFirstOrThrow();
+    await f.store.updateMachineAccessPolicy({
+      runnerId,
+      ownerId: run.userId,
+      allowDeployment: true,
+      expectedRevision: revision,
+      policy: { ...machineAccessPolicyDefault, use: true, agents: false },
+    });
+    const opened = await ask(f, run, runnerId, "agents-ask", "agents");
+    expect(opened.request).toMatchObject({
+      kind: "device.access",
+      payload: { machineId: runnerId, access: "agents" },
+    });
+    await expect(ask(f, run, run.runnerId, "home-agents", "agents")).rejects.toMatchObject({
+      reason: "device-access-on",
+    });
+  });
+
   it("lists a device Request on every read of pending Requests", async ({ storeFixture: f }) => {
     const run = await f.startRunFixture("device-every-read");
     const target = await device(f, run);
@@ -226,7 +306,7 @@ describeStore("device access Requests", (it) => {
       ownerId: run.userId,
       allowDeployment: true,
       expectedRevision: 2,
-      policy: { ...machineAccessPolicyDefault, browser: true },
+      policy: { ...machineAccessPolicyDefault, use: true, browser: true },
     });
     await expect(ask(f, run, target, "already-on")).rejects.toMatchObject({
       reason: "device-access-on",
@@ -258,7 +338,7 @@ describeStore("device access Requests", (it) => {
       ownerId: run.userId,
       allowDeployment: true,
       expectedRevision: 2,
-      policy: { ...machineAccessPolicyDefault, browser: true },
+      policy: { ...machineAccessPolicyDefault, use: true, browser: true },
       idempotency: { key: "enable", requestedBy: run.userId },
     };
     await expect(
@@ -369,6 +449,7 @@ describeStore("device access Requests", (it) => {
     await commitPersonalMutation(f.database, (tx) =>
       fulfillDeviceAccessRequestsInTransaction(tx, DeviceIdSchema.parse(nextTarget), {
         ...machineAccessPolicyDefault,
+        use: true,
         browser: true,
       }),
     );

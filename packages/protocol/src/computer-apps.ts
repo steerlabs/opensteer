@@ -122,6 +122,11 @@ export const ComputerAppRemedySchema = z.enum([
 export type ComputerAppRemedy = z.infer<typeof ComputerAppRemedySchema>;
 
 export const ComputerAppOperationStatusSchema = z.strictObject({
+  /**
+   * How much of the app the device shares when it is less than all of it, as iOS says it: only
+   * the photos or contacts chosen ("limited"), or adding without reading ("write-only").
+   */
+  access: z.enum(["limited", "write-only"]).optional(),
   detail: z.string().min(1).max(1_000).nullable(),
   operation: McpIdentifierSchema,
   remedy: ComputerAppRemedySchema.nullable(),

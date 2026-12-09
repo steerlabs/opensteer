@@ -10,19 +10,18 @@ import type {
 
 /**
  * One catalog row as the Desktop presents it, plus the facts the access service
- * needs that the renderer mostly never sees. `accountAccess` is the exception:
- * it reaches the renderer, because the Account relation decides which listing
- * this person may drop.
+ * needs that the renderer never sees.
  */
 export interface DeploymentAccessCatalogDeployment extends DesktopDeploymentSummary {
   readonly authorityKey?: string | undefined;
   readonly capabilities?: readonly HostCapability[] | null;
-  readonly accountAccess: "owner" | "member" | null;
   /** Which Opensteer account listed this row; null for a row no account listed. */
   readonly accountOwner: { readonly issuer: string; readonly subject: string } | null;
   readonly accountLivenessExpiresAt: string | null;
   readonly hasAccountConnectRoute: boolean;
   readonly hasVerifiedAccountRoute: boolean;
+  /** True when the Account listing says the person signed out on the main computer. */
+  readonly mainComputerSignedOut?: boolean;
   /** The attachment key, or null for a row with no live route. */
   readonly key: string | null;
   readonly source: "account" | "manual" | "this-device";
@@ -73,9 +72,6 @@ export class DesktopAccessProjection {
         return {
           access: facts.access,
           capabilities: facts.key === null ? null : (connection.capabilities ?? null),
-          // The Account relation, not a route: it says what this Account may do
-          // with the listing, which the live access kind never answers.
-          accountAccess: fromAccount ? connection.accountAccess : null,
           accountOwner:
             connection.source.kind === "account"
               ? { issuer: connection.source.issuer, subject: connection.source.subject }
@@ -85,6 +81,7 @@ export class DesktopAccessProjection {
           canonicalOrigin: document.canonicalOrigin,
           hasAccountConnectRoute: fromAccount && facts.hasSignedRoute,
           hasVerifiedAccountRoute: fromAccount && facts.hasVerifiedRoute,
+          ...(facts.mainComputerSignedOut ? { mainComputerSignedOut: true } : {}),
           id: document.deploymentId,
           key: facts.key,
           authorityKey: JSON.stringify([

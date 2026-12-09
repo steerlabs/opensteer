@@ -34,12 +34,6 @@ const descriptions = {
     "Ask the person one single-choice question: the decision in title, the prepared work in detail. Give at least two options, or omit options for Done and Unable to do it. Never ask for secrets.",
 } satisfies Partial<Record<AgentToolName, string>>;
 
-export function connectionHasBrowserProfiles(grant: AgentGrant) {
-  return (
-    grant.scope === "everything" || grant.resources.some(({ kind }) => kind === "browser-profile")
-  );
-}
-
 /** What a grant, as the Home holds it, lets `computer_use` reach: Mac apps, phone screens. */
 export function connectionComputerKinds(grant: AgentGrant) {
   return {
@@ -52,10 +46,6 @@ export function connectionComputerKinds(grant: AgentGrant) {
       grant.scope === "everything" ||
       grant.resources.some((r) => r.kind === "computer-app" && r.app.kind === "phone-screen"),
   };
-}
-
-export function connectionHasChromeTabs(grant: AgentGrant) {
-  return grant.scope === "everything" || grant.resources.some(({ kind }) => kind === "chrome-tabs");
 }
 
 export const connectionDirectTools: ReadonlySet<string> = new Set([
@@ -95,8 +85,6 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
 function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
   if (tool.name === "opensteer_state")
     return connectionStateDescription(connectionStateAreas(grant), grant.scope === "everything");
-  const profile = connectionHasBrowserProfiles(grant);
-  const chrome = connectionHasChromeTabs(grant);
   const { apps, phones } = connectionComputerKinds(grant);
   if (
     tool.name === "plugin_call" &&
@@ -120,30 +108,12 @@ function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
   if (tool.name === "browser_use")
     return [
       `Run one browser script, up to ${callsLimit} characters. Await pages(), openPage(tabId), page.goto() and page.locator() actions (Playwright names where supported). print() results; help() shows the full API.`,
-      ...(profile
-        ? [
-            "In a shared profile, await newPage(url, {profileId}) opens a tab and await page.close() closes it.",
-          ]
-        : []),
-      ...(chrome
-        ? [
-            "For a Chrome tab the person shared, pass its tabId; you can follow its popups but not create or close tabs there.",
-          ]
-        : []),
+      "In a shared profile, await newPage(url, {profileId}) opens a tab and await page.close() closes it.",
     ].join(" ");
   if (tool.name === "browser_connect")
     return [
-      "Use the returned connect line with stock Playwright (chromium.connectOverCDP(endpoint, { noDefaults: true })) or Puppeteer; context.newCDPSession(page) works. Attach within a minute; renew with the returned tabId.",
-      ...(profile
-        ? [
-            "A profile connection controls your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes; without tabId it opens a blank tab.",
-          ]
-        : []),
-      ...(chrome
-        ? [
-            "For a Chrome tab the person shared, pass its tabId; access covers the tab and its popups.",
-          ]
-        : []),
+      "Use the returned connect line with stock Playwright (chromium.connectOverCDP(endpoint)) or Puppeteer; context.newCDPSession(page) works. Attach within a minute; renew with the returned tabId.",
+      "A profile connection controls your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes; without tabId it opens a blank tab.",
     ].join(" ");
   return descriptions[tool.name as keyof typeof descriptions] ?? tool.description;
 }
@@ -207,11 +177,6 @@ export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodOb
       input = connectionTaskCreateInput;
       break;
   }
-  if (
-    (tool.name === "browser_use" || tool.name === "browser_connect") &&
-    !connectionHasBrowserProfiles(grant)
-  )
-    input = z.strictObject(input.shape).omit({ profileId: true }).required({ tabId: true });
   if (connectionTaskKind(tool.name) === "person-agent" && "taskId" in input.shape)
     input = z.strictObject(input.shape).required({ taskId: true });
   return input;

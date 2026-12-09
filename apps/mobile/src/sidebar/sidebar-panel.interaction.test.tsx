@@ -20,7 +20,28 @@ const harness = vi.hoisted(() => ({
   order: [] as string[],
   /** The tabs an agent is acting in right now. */
   acting: new Set<string>(),
-  rows: [] as { deploymentId: string; name: string; signIn: null; status: string }[],
+  account: {
+    available: true,
+    detail: null,
+    identity: {
+      email: "tim@example.com",
+      issuer: "https://accounts.example.com",
+      subject: "acct_1",
+    },
+    status: "signed-in",
+  } as {
+    available: boolean;
+    detail: string | null;
+    identity: { email?: string; issuer: string; subject: string } | null;
+    status: string;
+  },
+  rows: [] as {
+    deploymentId: string;
+    kindLabel: string;
+    name: string;
+    signIn: null;
+    status: string;
+  }[],
   host: null as unknown,
 }));
 
@@ -69,20 +90,15 @@ vi.mock("../ui/pane.js", () => ({
 vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
 vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
-vi.mock("../threads/deployment-mark.js", () => ({ DeploymentMarkView: () => null }));
-vi.mock("../screens/deployment-row.js", () => ({ statusTone: () => "green" }));
-vi.mock("../layout.js", () => ({ sidebarBottom: () => 0, sidebarTop: () => 0 }));
-vi.mock("../threads/deployment-identity.js", () => ({
-  deploymentIdentity: (rows: readonly { deploymentId: string; name: string }[], id: string) => {
-    const row = rows.find((candidate) => candidate.deploymentId === id);
-    return {
-      mark: { initial: "S", tone: "violet" },
-      name: row?.name ?? "Deployment",
-      status: "Connected",
-    };
-  },
-  sameDeploymentIdentity: (a: { name: string }, b: { name: string }) => a.name === b.name,
+vi.mock("../account/person-avatar.js", () => ({
+  PersonAvatar: (props: { person: { initials: string; image: string | null } }) => (
+    <span data-avatar={props.person.image ?? props.person.initials} />
+  ),
 }));
+vi.mock("../ui/agent-orb.js", () => ({
+  AgentOrb: () => <span data-opensteer-mark />,
+}));
+vi.mock("../layout.js", () => ({ sidebarBottom: () => 0, sidebarTop: () => 0 }));
 vi.mock("../threads/task-row.js", () => ({
   setTaskDone: () => undefined,
   taskTextInset: 44,
@@ -105,6 +121,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
     useMobileClient: () => client,
     useMobileSelector: (select: (snapshot: unknown) => unknown) =>
       select({
+        account: { account: harness.account },
         rows: harness.rows,
         selection: { deploymentId: "dep_1", hostClient: harness.host },
       }),
@@ -137,12 +154,22 @@ afterEach(() => {
   harness.acting = new Set();
 });
 
-function hostWaiting(needsYou: number): MockHostClient {
+function hostWaiting(needsYou: number, ownerName: string | null = "Tim Jang"): MockHostClient {
   const client = new MockHostClient({ latencyMs: 0 });
   const base = client.getSnapshot();
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
+    ownerProfile:
+      ownerName === null ? null : { accountBacked: true, name: ownerName, version: "1" },
     session: "authenticated",
+    user: {
+      disabledAt: null,
+      displayName: "Timothy",
+      email: "tim@example.com",
+      emailVerified: true,
+      id: "usr_00000000-0000-4000-8000-000000000001" as never,
+      image: null,
+    },
     needsYou: {
       count: needsYou,
       entries: [],
@@ -172,18 +199,25 @@ function actions(): Actions {
 
 async function panel(
   options: {
+    readonly deploymentId?: string | null;
     readonly destination?: "Deployment" | "Tabs" | null;
     readonly docked?: boolean;
     readonly needsYou?: number;
-    readonly named?: boolean;
+    readonly ownerName?: string | null;
+    readonly status?: string;
     readonly visible?: boolean;
   } = {},
 ) {
-  harness.rows =
-    options.named === false
-      ? []
-      : [{ deploymentId: "dep_1", name: "Studio Mac", signIn: null, status: "connected" }];
-  harness.host = hostWaiting(options.needsYou ?? 0);
+  harness.rows = [
+    {
+      deploymentId: "dep_1",
+      kindLabel: "Mac",
+      name: "Studio Mac",
+      signIn: null,
+      status: options.status ?? "connected",
+    },
+  ];
+  harness.host = hostWaiting(options.needsYou ?? 0, options.ownerName);
   const chosen = actions();
   const container = document.createElement("div");
   document.body.append(container);
@@ -198,7 +232,7 @@ async function panel(
           actions={chosen}
           clearanceBottom={0}
           clearanceTop={0}
-          deploymentId="dep_1"
+          deploymentId={options.deploymentId === undefined ? "dep_1" : options.deploymentId}
           destination={options.destination ?? null}
           docked={options.docked ?? false}
           scroll={scroll}
@@ -284,25 +318,40 @@ describe("the Tabs row", () => {
   });
 });
 
-describe("the Home's row at the foot", () => {
-  it("opens the Home's own page and is marked while that page is in front", async () => {
+describe("the person row at the foot", () => {
+  it("shows the person's avatar and name (not the computer's) with no status word when all is well", async () => {
     const { actions: chosen, container } = await panel({ destination: "Deployment" });
-    const row = control(container, /^Studio Mac\b/u);
+    const row = control(container, /^Tim Jang$/u);
     expect(row.getAttribute("aria-selected")).toBe("true");
-    expect(row.dataset["hint"]).toMatch(/^Opens this Home’s page/u);
+    expect(row.dataset["hint"]).toBe("Opens Account");
+    expect(row.querySelector('[data-avatar="TJ"]')).not.toBeNull();
+    expect(row.textContent).not.toContain("Studio Mac");
+    expect(row.textContent).not.toContain("Connected");
     expect(row.querySelector('[data-symbol="chevron.right"]')).not.toBeNull();
-    expect(row.querySelector('[data-symbol="gearshape"]')).toBeNull();
     act(() => row.click());
     expect(chosen.onDeployment).toHaveBeenCalledOnce();
     expect(chosen.onSettings).not.toHaveBeenCalled();
+
     const elsewhere = await panel();
-    expect(control(elsewhere.container, /^Studio Mac\b/u).getAttribute("aria-selected")).toBe(
-      "false",
+    expect(control(elsewhere.container, /^Tim Jang$/u).getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("shows a status word in the footer only when something is wrong", async () => {
+    const asleep = await panel({ status: "unavailable" });
+    const asleepRow = control(asleep.container, /^Tim Jang, Asleep$/u);
+    expect(asleepRow.textContent).toContain("Asleep");
+
+    const offline = await panel({ status: "offline" });
+    expect(control(offline.container, /^Tim Jang, Offline$/u).textContent).toContain("Offline");
+
+    const signInAgain = await panel({ status: "needs-sign-in" });
+    expect(control(signInAgain.container, /^Tim Jang, Sign in again$/u).textContent).toContain(
+      "Sign in again",
     );
   });
 
-  it("opens Settings for a Home the phone cannot name", async () => {
-    const { actions: chosen, container } = await panel({ named: false });
+  it("opens Settings when no Opensteer is selected", async () => {
+    const { actions: chosen, container } = await panel({ deploymentId: null });
     const row = control(container, /^Settings$/u);
     act(() => row.click());
     expect(chosen.onSettings).toHaveBeenCalledOnce();

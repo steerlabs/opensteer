@@ -62,7 +62,7 @@ it("reports sleep only from a current capable Runner until it wakes", async () =
     const enrollment = async () => {
       const response = await home.api["commands.dispatch"]({
         allowedModules: ["shell"],
-        access: { apps: false, browser: false, files: true },
+        access: { use: true, apps: false, browser: false, files: true },
         idempotencyKey: randomUUID(),
         name: "Studio MacBook",
         type: "runner.enrollment.createLocal",
@@ -83,7 +83,9 @@ it("reports sleep only from a current capable Runner until it wakes", async () =
       const mac = await readMac(runnerId);
       expect(mac.status).toBe("offline");
       expect(mac.asleepSince).toBeUndefined();
-      expect(mac.capabilities?.files.reason).toEqual({ kind: "driver-offline" });
+      expect(mac.capabilities?.find(({ id }) => id === "files")?.reason).toEqual({
+        kind: "driver-offline",
+      });
     };
     const dataDirectory = join(home.config.dataDirectory, "power-runner");
     const identityStore = new FileRunnerIdentityStore({ dataDirectory, environmentless: true });
@@ -137,7 +139,9 @@ it("reports sleep only from a current capable Runner until it wakes", async () =
     expect(await readMac(identity.runnerId)).toMatchObject({
       status: "offline",
       asleepSince: new Date(clock.now()).toISOString(),
-      capabilities: { files: { reason: { kind: "driver-asleep" } } },
+      capabilities: expect.arrayContaining([
+        expect.objectContaining({ id: "files", reason: { kind: "driver-asleep" } }),
+      ]),
     });
 
     await startRunner();

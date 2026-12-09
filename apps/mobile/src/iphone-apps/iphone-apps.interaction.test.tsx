@@ -653,7 +653,7 @@ describe("Location and Photos on this iPhone", () => {
       expect(rowLabels()[2]).toBe("Location, Off · Turn it on in Opensteer on Alex's iPhone"),
     );
 
-    await click(button("Decline Photos"));
+    await click(button("Not now: Photos"));
     await vi.waitFor(() =>
       expect(rowLabels()[3]).toBe("Photos, Off · Turn it on in Opensteer on Alex's iPhone"),
     );
@@ -714,7 +714,7 @@ describe("A request waiting on this iPhone", () => {
     await vi.waitFor(() =>
       expect(section(opensteer)?.textContent).toContain("Let agents see and change Calendar?"),
     );
-    await click(button("Don't allow"));
+    await click(button("Not now"));
     await vi.waitFor(() => expect(section(opensteer)).toBeNull());
     expect(phone.fake.device.calls.at(-1)).toBe(
       `ownerDecision:${phone.lastRequestId()}:deny:apple-calendar:read-write`,
@@ -751,7 +751,7 @@ describe("An iPhone seen from another device", () => {
     // From here, less is all there is: with nothing below Can read, no menu.
     expect(levels("Calendar")).toEqual(["Can read: current", "Can read and change"]);
 
-    await click(button("Decline Reminders"));
+    await click(button("Not now: Reminders"));
     await vi.waitFor(() =>
       expect(rowLabels()[4]).toBe("Reminders, Off · Turn it on in Opensteer on Alex's iPhone"),
     );
@@ -770,7 +770,7 @@ describe("An iPhone seen from another device", () => {
         "Reminders, Paused · Can read · Alex's iPhone is offline · More access waiting for approval",
       ]),
     );
-    expect(maybeButton("Decline Reminders")?.disabled).toBe(false);
+    expect(maybeButton("Not now: Reminders")?.disabled).toBe(false);
     expect(switchFor("Reminders").disabled).toBe(false);
 
     await toggle("Reminders");

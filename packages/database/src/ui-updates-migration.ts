@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const uiUpdatesMigrationName = "0160_ui_updates";
+export const uiUpdatesMigrationName = "0196_ui_updates";
 
 /**
  * Each interface build records the interface epoch and upstream revision of the source it was

@@ -1,7 +1,7 @@
 import { useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { OtherDevice } from "@opensteer/protocol";
 import {
   computerGlyph,
   deviceWords,
@@ -9,13 +9,10 @@ import {
   hostsDeployment,
   type DeviceRowTone,
   type DeviceScreenRow,
-  type HomeRowView,
-  type HomeSymbol,
   type SignedInDeviceRow,
 } from "@opensteer/client/computers";
 import { otherDeviceLine } from "@opensteer/client/settings";
 import { unwrapRpcResult } from "@opensteer/client/host";
-import { isAgentPhone } from "@opensteer/client/integrations";
 import { act, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
 import { computerIcon } from "../computers/device-art.js";
@@ -35,7 +32,8 @@ import { useToast } from "../toast.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import { DeviceDataSetup } from "./device-data-setup.js";
-import { useHomeKind } from "./home-facts.js";
+import { MainComputerCard, MainComputerMovedNotice } from "./main-computer-card.js";
+import { useHomeKind, useMainComputerBackupAt } from "./home-facts.js";
 import { deviceRoute, otherDeviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 
@@ -52,6 +50,7 @@ const deviceKinds = ["machine"] as const;
 export function DevicesSection() {
   const { desktopBridge, hostClient, snapshot } = useShell();
   const home = useHomeKind();
+  const lastBackupAt = useMainComputerBackupAt();
   const toast = useToast();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
@@ -78,7 +77,10 @@ export function DevicesSection() {
     void reread.current.sessions.reload();
     void reread.current.overview.reload();
   }, [snapshot.machineRevision]);
-  const homeName = snapshot.machines.find(hostsDeployment)?.name ?? "Home";
+  const homeName =
+    snapshot.machines.find(hostsDeployment)?.name ??
+    snapshot.identityConfig?.deployment.name ??
+    "Opensteer";
   const view = devicesScreen({
     machines: snapshot.machines,
     sessions: sessions.data?.sessions ?? [],
@@ -86,6 +88,8 @@ export function DevicesSection() {
     home,
     deploymentName: homeName,
     devicesAvailable: snapshot.devicesAvailable === true,
+    lastBackupAt,
+    mainComputer: snapshot.mainComputer,
   });
   const otherDevices = overview.data?.otherDevices ?? [];
   const machinesRead = useUnreadableResources(hostClient, deviceKinds);
@@ -136,7 +140,7 @@ export function DevicesSection() {
             </button>
           </span>
         }
-        lead={view.lead}
+        lead={deviceWords("devices.intro")}
         title={view.title}
       />
       {/* With devices held they stay, with their controls, under the error. */}
@@ -147,26 +151,38 @@ export function DevicesSection() {
         <SettingsUnreadable label="your devices" onRetry={machinesRead.retry} />
       ) : (
         <>
-          <section aria-labelledby="devices-home-title" className="settings-group">
-            <h2 className="settings-group__title" id="devices-home-title">
-              {deviceWords("devices.section.home")}
-            </h2>
-            <ul className="card devices-list">
-              <HomeListRow here={view.home.machineId === hereId} row={view.home} />
-            </ul>
-          </section>
-          {view.devices.length > 0 ? (
-            <section aria-labelledby="devices-devices-title" className="settings-group">
-              <h2 className="settings-group__title" id="devices-devices-title">
-                {deviceWords("devices.section.devices")}
+          <MainComputerMovedNotice home={home} />
+          <MainComputerCard
+            glyph={view.computers.find((row) => row.main)?.machine ?? null}
+            home={home}
+            main={view.main}
+          />
+          {view.computers.length > 0 ? (
+            <section aria-labelledby="devices-computers-title" className="settings-group">
+              <h2 className="settings-group__title" id="devices-computers-title">
+                {deviceWords("devices.section.computers")}
               </h2>
               <ul className="card devices-list">
-                {view.devices.map((row) => (
+                {view.computers.map((row) => (
                   <DeviceListRow key={row.machine.id} row={row} />
                 ))}
               </ul>
             </section>
           ) : null}
+          {view.phones.length > 0 ? (
+            <section aria-labelledby="devices-phones-title" className="settings-group">
+              <h2 className="settings-group__title" id="devices-phones-title">
+                {deviceWords("devices.section.phones")}
+              </h2>
+              <ul className="card devices-list">
+                {view.phones.map((row) => (
+                  <DeviceListRow key={row.machine.id} row={row} />
+                ))}
+              </ul>
+            </section>
+          ) : (
+            <p className="settings-footnote">{deviceWords("devices.phones.empty")}</p>
+          )}
         </>
       )}
       {sessions.data === null && !sessions.error ? (
@@ -198,7 +214,7 @@ export function DevicesSection() {
                       label={`Sign out ${title}`}
                       onConfirm={() => signOut(row)}
                       pending={signingOut !== null}
-                      warning={`${title} loses access. Your agent, files and tasks stay on this Opensteer.`}
+                      warning={`${title} loses access. Your agents, files and tasks stay in Opensteer.`}
                     />
                   </span>
                 </li>
@@ -217,18 +233,6 @@ export function DevicesSection() {
   );
 }
 
-function deviceBadge(machine: MachineSummary): string | null {
-  if (isAgentPhone(machine) || machine.kind === "agent-phone") return "Agent Phone";
-  if (machine.kind === "server") return "Server";
-  return null;
-}
-
-const homeIcons: Readonly<Record<HomeSymbol, IconName>> = {
-  laptop: "laptop",
-  server: "server",
-  cloud: "cloud",
-};
-
 /** One status word, one dot: asleep and needs-update are amber, offline is quiet. */
 const toneDots: Readonly<Record<DeviceRowTone, string>> = {
   online: "ok",
@@ -238,38 +242,8 @@ const toneDots: Readonly<Record<DeviceRowTone, string>> = {
   offline: "muted",
 };
 
-function HomeListRow({ here, row }: { readonly here: boolean; readonly row: HomeRowView }) {
-  const body = (
-    <>
-      <span aria-hidden className="devices-row__glyph">
-        <Icon name={homeIcons[row.symbol]} />
-      </span>
-      <span className="card__row-body">
-        <span className="card__row-title devices-row__title">
-          <span className="devices-row__name">{row.title}</span>
-          {here ? <HerePin /> : null}
-        </span>
-        <span className="card__row-detail devices-row__status">{row.detail}</span>
-      </span>
-    </>
-  );
-  return (
-    <li className="devices-list__item">
-      {row.machineId ? (
-        <Link className="card__row devices-row" to={deviceRoute(row.machineId)}>
-          {body}
-          <Icon className="devices-row__chevron" name="chevron-right" />
-        </Link>
-      ) : (
-        <span className="card__row devices-row">{body}</span>
-      )}
-    </li>
-  );
-}
-
 function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
   const { machine } = row;
-  const badge = row.thisDevice ? null : deviceBadge(machine);
   const away = row.tone === "offline";
   return (
     <li className="devices-list__item">
@@ -283,8 +257,10 @@ function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
         <span className="card__row-body">
           <span className="card__row-title devices-row__title">
             <span className="devices-row__name">{row.title}</span>
+            {row.main ? (
+              <span className="devices-row__tag">{deviceWords("devices.tag.main")}</span>
+            ) : null}
             {row.thisDevice ? <HerePin /> : null}
-            {badge ? <span className="chip devices-row__badge">{badge}</span> : null}
             {row.temporary ? (
               <span className="chip devices-row__badge">
                 {deviceWords("devices.temporary.badge")}

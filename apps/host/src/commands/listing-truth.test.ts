@@ -174,7 +174,13 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
           { scope: grant?.scope ?? null, mode: agent.accessMode },
           face,
         );
-        const marked = new Set(answer === "now or ask" ? ["now", "ask"] : [answer]);
+        const marked = new Set(
+          answer === "now or ask"
+            ? ["now", "ask"]
+            : answer === "ask in person"
+              ? ["ask"]
+              : [answer],
+        );
         const listed = [...marked].sort().join("|");
         const done = [...outcomes].sort().join("|");
         // Where only the store can tell the face, dispatch takes the strictest: one of the marks.
@@ -189,11 +195,13 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
   it("asks only by the rule: nothing the rule runs now waits for an agent handler", () => {
     // A connected agent with everything at Full access. Every command the rule may run now has a
     // handler that takes the agent (the step column is gone); what still asks is the rule's own
-    // ask: secrets, account sign-in, identity, raising a mode, and answering a Request.
+    // ask (secrets, account sign-in, identity, raising a mode, answering a Request) or commands
+    // that need the person present (an agent never proves presence).
     const mark = (type: CommandType) =>
       commandMark(type, { scope: "everything", mode: "full-access" }).answer;
     const waiting = types.filter(
-      (type) => mark(type) !== "ask" && registry[type].accepts !== "any",
+      (type) =>
+        mark(type) !== "ask" && mark(type) !== "ask in person" && registry[type].accepts !== "any",
     );
     const byRule = types.filter((type) => mark(type) !== "now");
     expect(waiting).toEqual([]);

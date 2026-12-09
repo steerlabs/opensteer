@@ -5,13 +5,15 @@ import type {
   MachineSummary,
 } from "@opensteer/protocol";
 import { agentWho, agentWhoName } from "../host/agent-identity.js";
-import { deviceAccessRows, type DeviceCapability } from "./devices.js";
-import { menuBarWords, type MenuBarCopyId } from "./menu-bar-copy.js";
+import { deviceCapabilitiesView, isHomeDevice } from "./devices.js";
+import { mainComputerAwayWords } from "../feedback/client-issue.js";
+import { menuBarWords } from "./menu-bar-copy.js";
 
 export const menuBarMaxHomes = 3;
 export const menuBarMaxRows = 3;
 
-const MenuBarCapabilitySchema = z.enum(["browser", "apps", "files", "agents"]);
+/** The menu bar's one switch: "Let agents use this Mac". */
+const MenuBarCapabilitySchema = z.enum(["use"]);
 const MenuBarRowKindSchema = z.enum(["browser", "apps", "files", "task"]);
 const Text = z.string().min(1).max(600);
 
@@ -279,7 +281,7 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
       confirmed:
         input.stop.phase === "stopped" && input.thisMac?.machine?.agentsStoppedSince
           ? menuBarWords("menubar.stopped.confirmed", {
-              home: homeNames(input).get(input.thisMac.deploymentId) ?? "Your Home",
+              home: homeNames(input).get(input.thisMac.deploymentId) ?? "Your Opensteer",
             })
           : null,
       ...(input.stop.phase === "stopped" &&
@@ -358,7 +360,7 @@ export function menuBarNeedsYou(input: MenuBarInput): MenuBarStatus["needsYou"] 
     };
   if (!unread) return null;
   return {
-    line: menuBarWords("menubar.needsYouUnread", { home: homes.get(unread) ?? "your Home" }),
+    line: menuBarWords("menubar.needsYouUnread", { home: homes.get(unread) ?? "your Opensteer" }),
     deploymentId: unread,
     partial: true,
   };
@@ -571,7 +573,7 @@ function deviceStatus(
       ? {
           tone: "attention",
           reachable: false,
-          status: menuBarWords("menubar.status.unreachable", { home: home.name }),
+          status: mainComputerAwayWords(home.name).title,
         }
       : { tone: "off", reachable: true, status: menuBarWords("menubar.status.paused") };
   if (home.runner === "running")
@@ -580,58 +582,41 @@ function deviceStatus(
     return {
       tone: "attention",
       reachable: false,
-      status: menuBarWords("menubar.status.unreachable", { home: home.name }),
+      status: mainComputerAwayWords(home.name).title,
     };
   return { tone: "busy", reachable: false, status: menuBarWords("menubar.status.reconnecting") };
 }
 
-const switchLabel = {
-  browser: "devices.switch.browser",
-  apps: "devices.switch.apps",
-  files: "devices.switch.files",
-  agents: "devices.switch.agents",
-} as const satisfies Record<DeviceCapability, MenuBarCopyId>;
-const switchDetail = {
-  browser: "devices.switch.browserDetail",
-  apps: "devices.switch.appsDetail",
-  files: "devices.switch.filesDetail",
-  agents: "devices.switch.agentsDetail",
-} as const satisfies Record<DeviceCapability, MenuBarCopyId>;
-
 function switchesFor(entry: MenuBarInput["thisMac"]): MenuBarStatus["thisMac"] {
   const machine = entry?.machine;
   if (!entry || !machine) return null;
-  const switches = deviceAccessRows(machine, entry.devicesAvailable).flatMap(
-    (row): MenuBarSwitch[] => {
-      const label = menuBarWords(switchLabel[row.capability]);
-      if (row.kind === "fixed")
-        return [
+  const view = deviceCapabilitiesView(machine);
+  const detail = (text: string) => (text.length > 120 ? `${text.slice(0, 119)}…` : text);
+  const switches: MenuBarSwitch[] = isHomeDevice(machine)
+    ? [
+        {
+          capability: "use",
+          label: "Let agents use this Mac",
+          on: true,
+          fixed: true,
+          detail: menuBarWords("menubar.switch.fixedHome"),
+        },
+      ]
+    : view.use
+      ? [
           {
-            capability: row.capability,
-            label,
-            on: true,
-            fixed: true,
-            detail: menuBarWords(
-              row.reason === "home" ? "menubar.switch.fixedHome" : "menubar.switch.fixed",
+            capability: "use",
+            label: view.use.label,
+            on: view.use.on,
+            fixed: false,
+            detail: detail(
+              view.use.on && needsMacos(machine)
+                ? menuBarWords("menubar.switch.needsMacos")
+                : view.summary,
             ),
           },
-        ];
-      if (row.on === null) return [];
-      return [
-        {
-          capability: row.capability,
-          label,
-          on: row.on,
-          fixed: false,
-          detail: menuBarWords(
-            row.on && needsMacos(machine, row.capability)
-              ? "menubar.switch.needsMacos"
-              : switchDetail[row.capability],
-          ),
-        },
-      ];
-    },
-  );
+        ]
+      : [];
   return {
     deploymentId: entry.deploymentId,
     machineId: machine.id,
@@ -641,9 +626,12 @@ function switchesFor(entry: MenuBarInput["thisMac"]): MenuBarStatus["thisMac"] {
   };
 }
 
-function needsMacos(machine: MachineSummary, capability: DeviceCapability): boolean {
+/** An allowed capability on this Mac still waits for a macOS permission. */
+function needsMacos(machine: MachineSummary): boolean {
   if (machine.device?.platform !== "macos") return false;
-  if (capability === "apps") return machine.computerUse?.state === "permission-required";
-  if (capability === "files") return machine.fullDiskAccess === false;
-  return false;
+  const allowed = new Set(deviceCapabilitiesView(machine).allowed.map(({ id }) => id));
+  return (
+    (allowed.has("apps") && machine.computerUse?.state === "permission-required") ||
+    (allowed.has("files") && machine.fullDiskAccess === false)
+  );
 }

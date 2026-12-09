@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
+import { MockHostClient } from "@opensteer/client/mock";
 import type { TabId } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
@@ -194,17 +194,11 @@ const outside = [
   "Inventory sync",
 ];
 
-async function mount(
-  screen: "tabs" | "sheet" = "tabs",
-  sharedChrome = false,
-  threadId: string | null = null,
-) {
+async function mount(screen: "tabs" | "sheet" = "tabs", threadId: string | null = null) {
   const host = new MockHostClient({
     automations: "absent",
     latencyMs: 0,
-    ...(sharedChrome ? mockConnectedAgents("seeded") : {}),
   });
-  if (sharedChrome) host.mockAgentWork();
   hosts.push(host);
   await host.load();
   // The world holds still: an agent acts in a tab only when this test says so.
@@ -326,24 +320,6 @@ async function search(container: HTMLElement, text: string): Promise<void> {
 }
 
 describe("one mixed grid", () => {
-  it.each([390, 1440])(
-    "names a shared Chrome tab and its connected agent at %d px",
-    async (width) => {
-      const viewport = vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
-      try {
-        const { host, container } = await mount("tabs", true);
-        const tab = [...host.getSnapshot().tabs.rows.values()].find((tab) => tab.sharedByPerson)!;
-        // Found wherever it is grouped.
-        await search(container, tab.title);
-        const label = row(container, `Chrome · ${tab.title}`).getAttribute("aria-label")!;
-        expect(label).toContain(`Shared from ${tab.computer.name}`);
-        expect(label).toContain("Used by Grok");
-      } finally {
-        viewport.mockRestore();
-      }
-    },
-  );
-
   // A list it had shown went under the connecting gate when the connection dropped: the Host's
   // client keeps the rows and marks the inventory no longer known complete (`syncing`), and the
   // screen took "syncing and not ready" for "never listed".
@@ -734,11 +710,7 @@ describe("the tab sheet over a tab", () => {
   });
 
   it("starts on the tabs of the conversation the tab was opened from, and its count is theirs", async () => {
-    const { container, host } = await mount(
-      "sheet",
-      false,
-      "thr_00000000-0000-4000-8000-000000000001",
-    );
+    const { container, host } = await mount("sheet", "thr_00000000-0000-4000-8000-000000000001");
     const used = [...host.getSnapshot().tabs.rows.values()].filter(
       (tab) =>
         tab.title === "Your reading list" ||

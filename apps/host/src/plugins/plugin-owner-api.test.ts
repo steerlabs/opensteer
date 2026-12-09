@@ -1113,7 +1113,7 @@ describe("the person's plugin API", () => {
       access: "off",
     });
     expect(result).toEqual({ type: "plugins.access.set", access: "off" });
-    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "off");
+    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "off", undefined);
     await run(
       api,
       { type: "plugins.workflow.start", pluginId: "p0", workflow: "w", input: { a: 1 } },

@@ -207,7 +207,7 @@ it.each(["ios", "android"])("sends every Messaging change from the phone on %s",
   expect(row("Needs attention").kind).toBe("status");
   expect(row("Slack says the token was revoked.").kind).toBe("text");
   expect(rows().some((candidate) => candidate.label === "Pause")).toBe(false);
-  await press("Link my account");
+  await press("Add my account");
   expect(commands.at(-1)).toMatchObject({ type: "channel.me.link", accountId });
   const { Alert } = await import("react-native");
   await press("Remove account");
@@ -286,7 +286,7 @@ it.each(["ios", "android"])(
     expect(rows().filter((candidate) => candidate.label === "Fix setup")).toHaveLength(1);
     const me = rows().find((candidate) => candidate.label === "You on Slack");
     expect(me && "detail" in me ? me.detail : null).toBe(
-      "“Tim” is you. Messages from it count as you in your chats. Linking another account replaces “Tim” as you.",
+      "“Tim” is you. Messages from it count as you in your chats. Using another account replaces “Tim” as you.",
     );
     const sections = [...state.pages.values()].flatMap((page) => page.sections);
     expect(
@@ -295,13 +295,13 @@ it.each(["ios", "android"])(
       ),
     ).toBe(true);
     await act(async () => {
-      const link = rows().find((candidate) => candidate.label === "Link another account");
+      const link = rows().find((candidate) => candidate.label === "Use another account");
       if (link?.kind === "button") link.onPress();
     });
     await vi.waitFor(() =>
       expect(
         rows().some((candidate) =>
-          /^Send MOCKCODE to “Workshop” in a direct message from your own Slack account\. It works once, until .+\. Nothing is said in the chat; this page shows your account once it’s linked\.$/u.test(
+          /^Send MOCKCODE to “Workshop” in a direct message from your own Slack account\. It works once, until .+\. Nothing is said in the chat; this page shows your account once it’s confirmed\.$/u.test(
             candidate.label,
           ),
         ),
@@ -521,10 +521,10 @@ it.each(["ios", "android"])(
         });
       });
       await vi.waitFor(() =>
-        expect(rows().filter((r) => r.label === "Link another account")).toHaveLength(2),
+        expect(rows().filter((r) => r.label === "Use another account")).toHaveLength(2),
       );
       // The second account is the paused iMessage one.
-      const link = rows().filter((r) => r.label === "Link another account")[1]!;
+      const link = rows().filter((r) => r.label === "Use another account")[1]!;
       if (link.kind !== "button") throw new Error("Not a button");
       await act(async () => link.onPress());
       await vi.waitFor(() =>
@@ -532,7 +532,8 @@ it.each(["ios", "android"])(
       );
       expect(
         rows().some(
-          (r) => r.label === "Once this account is resumed, sending the code links your account.",
+          (r) =>
+            r.label === "Once this account is resumed, sending the code confirms your account.",
         ),
       ).toBe(true);
       const before = reads;
@@ -629,9 +630,9 @@ it.each(["ios", "android"])(
     state.os = os;
     await openChats("chats");
     await vi.waitFor(() =>
-      expect(rows().filter((r) => r.label === "Link my account")).toHaveLength(1),
+      expect(rows().filter((r) => r.label === "Add my account")).toHaveLength(1),
     );
-    await press("Link my account");
+    await press("Add my account");
     await vi.waitFor(() =>
       expect(rows().some((r) => r.label.startsWith("Send MOCKCODE to “On-call”"))).toBe(true),
     );
@@ -639,7 +640,7 @@ it.each(["ios", "android"])(
       rows().some(
         (r) =>
           r.label ===
-          "Until this account is fixed, the code can’t link your account: fix its setup first, then send it.",
+          "Until this account is fixed, the code can’t confirm your account: fix its setup first, then send it.",
       ),
     ).toBe(true);
   },
@@ -657,9 +658,9 @@ it.each(["ios", "android"])(
       root!.render(<SettingsMessagingScreen route={{ params: { deploymentId: "deployment" } }} />),
     );
     await vi.waitFor(() =>
-      expect(rows().some((r) => r.label === "Link another account")).toBe(true),
+      expect(rows().some((r) => r.label === "Use another account")).toBe(true),
     );
-    const retained = row("Link another account");
+    const retained = row("Use another account");
     const dispatch = vi.spyOn(host, "dispatch");
     await act(async () => host.connection.stop());
     if (retained.kind !== "button") throw new Error("Missing link action");

@@ -23,7 +23,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const refusal = () =>
   new Error(
-    "Error invoking remote method 'opensteer.desktop.access.sign-in': system-ui-required: Opensteer's own UI does this, not the Home's UI.",
+    "Error invoking remote method 'opensteer.desktop.access.sign-in': system-ui-required: Opensteer's own UI does this, not a custom UI.",
   );
 
 function activation(isActive: boolean) {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
+import { archivedTreeDeletions } from "../../transfer/archived-tree-deletions.js";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -283,7 +284,8 @@ export class PagesPart {
         if (!digestName.test(name) || keep.has(name)) continue;
         const target = join(directory, name);
         const info = await stat(target).catch(() => null);
-        if (info && info.mtimeMs <= cutoff) await rm(target, { force: true });
+        if (info && info.mtimeMs <= cutoff)
+          await archivedTreeDeletions.delete(() => rm(target, { force: true }));
       }
     };
     await sweep(this.#directory, await readdir(this.#directory), await referenced.html());

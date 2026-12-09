@@ -31,7 +31,6 @@ vi.mock("@opensteer/client/react", async (original) => ({
   ...(await original<typeof import("@opensteer/client/react")>()),
   usePersonalRemoteAccess: () => ({
     status: state.remote,
-    pairing: null,
     error: null,
     working: false,
     request: state.request,
@@ -52,6 +51,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
     rows: [],
     selection: { hostClient: state.host, deploymentId: "deployment" },
   }),
+  useHostValue: <T,>(_host: unknown, _select: unknown, detached: T) => detached,
 }));
 vi.mock("../ui/notifications-context.js", () => ({ useMobileNotifications: () => ({}) }));
 vi.mock("./native-settings-page.js", () => ({

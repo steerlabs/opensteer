@@ -193,6 +193,22 @@ describe("NativeOAuthManager", () => {
     fixture.manager.dispose();
   });
 
+  it("says when a sign-out left the Account credential saved", async () => {
+    const fixture = await managerFixture();
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    const clear = vi
+      .spyOn(fixture.store, "clearAccount")
+      .mockRejectedValueOnce(new Error("storage unavailable"));
+    await fixture.manager.signOutAccount();
+    expect(fixture.manager.accountCredentialRetained).toBe(true);
+    clear.mockRestore();
+    await fixture.signInAccount();
+    await fixture.manager.signOutAccount();
+    expect(fixture.manager.accountCredentialRetained).toBe(false);
+    fixture.manager.dispose();
+  });
+
   it("hydrates the saved Account without retiring its browser credential", async () => {
     const fixture = await managerFixture();
     await fixture.manager.initialize();
@@ -479,6 +495,36 @@ describe("NativeOAuthManager", () => {
     await vi.waitFor(() => expect(fixture.revocations).toHaveLength(1));
     expect(fixture.revocations[0]?.form.get("token")).toMatch(/^account-refresh-1-/u);
     expect(fixture.exchanges).toHaveLength(2);
+  });
+
+  it("confirms it's the person by a fresh sign-in to the same account, with ordinary scopes", async () => {
+    const fixture = await managerFixture();
+    await fixture.manager.initialize();
+    // No account signed in here: nothing to sign in to again.
+    await expect(fixture.manager.reverifyAccount()).resolves.toBe(false);
+    await fixture.manager.beginAccountSignIn();
+    const initial = new URL(fixture.opened[0]!);
+    await fixture.manager.handleCallback(
+      callbackUrl("account", initial.searchParams.get("state")!, "account-code"),
+    );
+
+    const confirmed = fixture.manager.reverifyAccount();
+    await vi.waitFor(() => expect(fixture.opened).toHaveLength(2));
+    const fresh = new URL(fixture.opened[1]!);
+    expect(fresh.searchParams.get("prompt")).toBe("login");
+    expect(fresh.searchParams.get("max_age")).toBe("0");
+    // Not the account-deletion scopes a "Verify it's you" for deleting asks for.
+    expect(fresh.searchParams.get("scope")).toBe(initial.searchParams.get("scope"));
+    await fixture.manager.handleCallback(
+      callbackUrl("account", fresh.searchParams.get("state")!, "account-reverify-code"),
+    );
+    await expect(confirmed).resolves.toBe(true);
+
+    // Replaced by another sign-in before it answered: not confirmed.
+    const replaced = fixture.manager.reverifyAccount();
+    await vi.waitFor(() => expect(fixture.opened).toHaveLength(3));
+    await fixture.manager.beginAccountReauthorization();
+    await expect(replaced).resolves.toBe(false);
   });
 
   it("never publishes Host state while Account credentials authorize or refresh", async () => {
@@ -1398,6 +1444,34 @@ describe("NativeOAuthManager credential boundaries", () => {
       },
     });
     await expect(fixture.store.load()).resolves.toMatchObject({ account: null });
+  });
+
+  it("carries login_hint when requested and tracks signInProvider per active account session", async () => {
+    const f = await managerFixture();
+    await f.manager.initialize();
+    await f.manager.beginAccountSignIn({ loginHint: "apple" });
+    const authorize = new URL(f.opened[0]!);
+    expect(authorize.searchParams.get("login_hint")).toBe("apple");
+    await f.manager.handleCallback(
+      callbackUrl("account", authorize.searchParams.get("state")!, "code"),
+    );
+
+    const identity = f.manager.accountIdentity();
+    expect(identity).not.toBeNull();
+    expect(identity?.signInProvider).toBeUndefined();
+
+    const emitted: Array<string | undefined> = [];
+    f.manager.subscribe((state) => emitted.push(state.account.identity?.signInProvider));
+    await f.manager.setAccountSignInProvider(
+      { issuer: identity!.issuer, subject: identity!.subject },
+      "apple",
+    );
+    expect((await f.manager.state()).account.identity?.signInProvider).toBe("apple");
+    expect(emitted).toEqual(["apple"]);
+
+    await f.manager.signOutAccount();
+    expect((await f.manager.state()).account.identity).toBeNull();
+    f.manager.dispose();
   });
 });
 

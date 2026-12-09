@@ -157,7 +157,21 @@ const reads = {
       },
     ],
   },
-  login: { stage: "approval", permissionVersion: 6, accounts: [] },
+  login: {
+    stage: "approval",
+    permissionVersion: 6,
+    accounts: [
+      {
+        id: "00000000-0000-4000-8000-000000000043",
+        revision: 1,
+        username: "octocat",
+        host: "github.com",
+        onPage: false,
+        updatedAt: "2026-10-11T09:00:00.000Z",
+        label: null,
+      },
+    ],
+  },
 } as const;
 
 async function draw(phone: LayoutPhone, fontScale: number, request: Request, read: object) {
@@ -285,13 +299,11 @@ describe("the saved login and card sheets", () => {
             expect(reachable(frames, text, phone.window), `"${words}" can't be reached`).toBe(true);
           }
           const decline = [...container.querySelectorAll("[data-pressable]")].find((control) =>
-            /Don.t Allow|Don't allow/u.test(control.textContent ?? ""),
+            /Don.t Allow|Not now/u.test(control.textContent ?? ""),
           );
-          if (!decline) throw new Error(`No Don't Allow: ${container.textContent}`);
+          if (!decline) throw new Error(`No Not now: ${container.textContent}`);
           expect(frames.frame(decline).height).toBeGreaterThanOrEqual(43.5);
-          expect(reachable(frames, decline, phone.window), "Don't Allow can't be reached").toBe(
-            true,
-          );
+          expect(reachable(frames, decline, phone.window), "Not now can't be reached").toBe(true);
           // The sheets' one bar: its name whole, one Close at full size, clear of the vertical
           // bar and of the heading under it.
           const closes = container.querySelectorAll('[aria-label="Close"]');
@@ -438,7 +450,7 @@ describe("a Mac app's review, a step of the sheet", () => {
             );
           await vi.waitFor(() => expect(allow()).toBeDefined());
           await act(async () => allow()!.click());
-          await vi.waitFor(() => expect(container.textContent).toContain("Don't allow"));
+          await vi.waitFor(() => expect(container.textContent).toContain("Not now"));
           const frames = await layout(container, window);
           expect(frames.settled, "the layout never comes to rest").toBe(true);
           expect(
@@ -460,7 +472,7 @@ describe("a Mac app's review, a step of the sheet", () => {
             expect(Math.min(frame.width, frame.height)).toBeGreaterThanOrEqual(44);
             expect(inside(frame, side), "a bar control is past the sheet's side").toBe(true);
           }
-          for (const label of ["Don't allow", "Allow"]) {
+          for (const label of ["Not now", "Allow"]) {
             const answer = [...container.querySelectorAll("[data-pressable]")].find(
               (control) => control.textContent === label,
             )!;

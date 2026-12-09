@@ -21,6 +21,7 @@ import { browserPoolMigration } from "../cloud-computers/pool-migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
 import { organizationsMigrationBeforeRemoval } from "./one-person-account-migration.test-support.js";
+import { oneOpensteerPerAccountMigration } from "./one-opensteer-migration.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
@@ -172,6 +173,376 @@ integration("control-plane owner directory visibility migration", () => {
   });
 });
 
+integration("one Opensteer per Account migration", () => {
+  const databaseName = `opensteer_control_one_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  let maintenance: Pool;
+  let database: Kysely<ControlPlaneDatabaseSchema>;
+  const urlForDatabase = (name: string) => {
+    const url = new URL(databaseUrl ?? "postgres://unconfigured");
+    url.pathname = `/${name}`;
+    return url.toString();
+  };
+  const uuid = (digit: string) =>
+    `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+  const account = (digit: string) => `acct_${uuid(digit)}`;
+  const deployment = (digit: string) => `dep_${uuid(digit)}`;
+
+  beforeAll(async () => {
+    maintenance = new Pool({ connectionString: urlForDatabase("postgres") });
+    await maintenance.query(`drop database if exists ${databaseName}`);
+    await maintenance.query(`create database ${databaseName}`);
+    database = createControlPlaneDatabase({
+      connectionString: urlForDatabase(databaseName),
+      maxConnections: 2,
+    });
+    await migrateControlPlaneTo(database, "0045_drop_hosted_apps");
+  });
+
+  afterAll(async () => {
+    await database?.destroy();
+    await maintenance?.query(`drop database if exists ${databaseName}`);
+    await maintenance?.end();
+  });
+
+  async function insertDeployment(input: {
+    readonly id: string;
+    readonly owner: string;
+    readonly updatedAt: string;
+    readonly observedAt?: string;
+    /** The published authority's shape; unset leaves the authority unpublished. */
+    readonly shape?: "personal" | "team";
+  }) {
+    const digit = input.id.slice(4, 5);
+    const envelope = input.shape
+      ? JSON.stringify({ document: { deploymentShape: { kind: input.shape } } })
+      : null;
+    await sql`
+      insert into public.deployments(
+        id, owner_account_id, name, reachability, active_host_instance_id,
+        canonical_origin, host_key_fingerprint, account_link, authority_envelope,
+        created_at, updated_at
+      ) values (
+        ${input.id}, ${input.owner}, ${`Home ${digit}`}, 'routed', ${`hst_${uuid(digit)}`},
+        ${`https://home-${digit}.example.test`}, ${`sha256:${digit.repeat(43)}`},
+        ${JSON.stringify({
+          generation: "g".repeat(43),
+          issuer: "https://accounts.example.test",
+          subject: input.owner,
+        })}::jsonb,
+        ${envelope}::jsonb,
+        '2026-01-01T00:00:00Z', ${input.updatedAt}
+      )
+    `.execute(database);
+    await sql`
+      insert into public.deployment_credentials(deployment_id, token_hash)
+      values (${input.id}, ${`hash-${digit}`})
+    `.execute(database);
+    await sql`
+      insert into public.deployment_connect(deployment_id, observed_at)
+      values (${input.id}, ${input.observedAt ?? null})
+    `.execute(database);
+  }
+
+  it("keeps one Opensteer per Account, unlinks the rest as unlink does, and drops memberships", async () => {
+    // A: two Macs, the older-looking one seen online most recently. B: a Mac and its Cloud
+    // Computer. C: one Mac, untouched, that A was also a member of.
+    for (const digit of ["a", "b", "c"])
+      await sql`
+        insert into public.users(id, display_name, email)
+        values (${account(digit)}, ${`Person ${digit}`}, ${`${digit}@example.test`})
+      `.execute(database);
+    await insertDeployment({
+      id: deployment("1"),
+      owner: account("a"),
+      updatedAt: "2026-05-01T00:00:00Z",
+      observedAt: "2026-06-01T00:00:00Z",
+    });
+    await insertDeployment({
+      id: deployment("2"),
+      owner: account("a"),
+      updatedAt: "2026-05-15T00:00:00Z",
+    });
+    await insertDeployment({
+      id: deployment("3"),
+      owner: account("b"),
+      updatedAt: "2026-06-30T00:00:00Z",
+      observedAt: "2026-06-30T00:00:00Z",
+    });
+    await insertDeployment({
+      id: deployment("4"),
+      owner: account("b"),
+      updatedAt: "2026-01-02T00:00:00Z",
+    });
+    await insertDeployment({
+      id: deployment("5"),
+      owner: account("c"),
+      updatedAt: "2026-01-02T00:00:00Z",
+    });
+    await sql`
+      insert into public.cloud_computers (
+        id, account_id, generation, state, hostname, region, server_type, release,
+        readiness_started_at, phase, stripe_checkout_id, stripe_customer_id,
+        stripe_subscription_id, stripe_price_id, billing_currency, billing_status,
+        deployment_id, created_at, updated_at
+      ) values (
+        ${`cc_${uuid("b")}`}, ${account("b")}, 1, 'active', 'cc-b.home.example.test', 'us-central1-a',
+        'default', '{}'::jsonb, now(), 'ready', 'cs_b', 'cus_b', 'sub_b', 'price_1', 'usd',
+        'active', ${deployment("4")}, now(), now()
+      )
+    `.execute(database);
+    await sql`
+      insert into public.personal_host_account_link_challenges(
+        challenge_id, owner_account_id, credential_hash, name, authority, reserved_deployment_id,
+        reserved_host_instance_id, reserved_host_key_fingerprint, proof_fingerprint, state,
+        challenge_expires_at, result_expires_at, activated_at, host_credential_hash,
+        link_generation, operation_id
+      ) values (
+        ${`phc_${uuid("2")}`}, ${account("a")}, ${"c".repeat(43)}, 'Home 2', '{}'::jsonb,
+        ${deployment("2")}, ${`hst_${uuid("2")}`}, ${`sha256:${"2".repeat(43)}`}, ${"p".repeat(43)},
+        'activated', now(), now(), now(), ${"h".repeat(43)}, ${"g".repeat(43)}, ${`plo_${uuid("2")}`}
+      )
+    `.execute(database);
+    await sql`
+      insert into public.deployment_directory_entries(
+        deployment_id, account_id, generation, present, observed_at, updated_at
+      ) values (${deployment("5")}, ${account("a")}, 1, true, now(), now())
+    `.execute(database);
+    const ownerDeviceId = uuid("c");
+    const formerMemberDeviceId = uuid("a");
+    await sql`
+      insert into public.notification_devices(
+        id, account_id, installation_id, application, platform, aps_environment,
+        token_ciphertext, token_hash, approvals_enabled, run_outcomes_enabled
+      ) values
+        (${ownerDeviceId}, ${account("c")}, 'install-owner-device-c', 'mobile', 'ios',
+         'production', 'sealed-c', ${"c".repeat(43)}, true, true),
+        (${formerMemberDeviceId}, ${account("a")}, 'install-member-device-a', 'mobile', 'ios',
+         'production', 'sealed-a', ${"a".repeat(43)}, true, true)
+    `.execute(database);
+    const ownerNotificationId = `ntf_${uuid("c")}`;
+    const memberNotificationId = `ntf_${uuid("a")}`;
+    await sql`
+      insert into public.notification_deliveries(
+        notification_id, device_id, deployment_id, thread_id, kind, expires_at, status,
+        lease_token, lease_expires_at, preview
+      ) values
+        (${ownerNotificationId}, ${ownerDeviceId}, ${deployment("5")}, 'thr_c', 'request-opened',
+         now() + interval '5 minutes', 'pending', null, null, '{"secret":"owner"}'::jsonb),
+        (${memberNotificationId}, ${formerMemberDeviceId}, ${deployment("5")}, 'thr_a', 'request-opened',
+         now() + interval '5 minutes', 'pending', ${"l".repeat(43)}, now() + interval '1 minute',
+         '{"secret":"member"}'::jsonb)
+    `.execute(database);
+
+    await migrateControlPlaneToLatest(database);
+
+    // Held destructive migration 0047_one_opensteer_per_account must NOT run during
+    // migrateControlPlaneToLatest: existing multi-Deployment owner rows stay untouched for 0.1.808,
+    // while member-only deployment_directory_* tables are dropped by 0046_drop_deployment_directory.
+    const keptBeforeHeld = await sql<{ id: string }>`
+      select id from public.deployments order by id
+    `.execute(database);
+    expect(keptBeforeHeld.rows).toHaveLength(5);
+    const tablesBeforeHeld = await sql<{ name: string }>`
+      select table_name as name from information_schema.tables
+      where table_schema = 'public' and table_name like 'deployment_directory%'
+    `.execute(database);
+    expect(tablesBeforeHeld.rows).toHaveLength(0);
+
+    // Still verify the held cleanup migration directly for when it runs after Stable promotion.
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const deliveries = await sql<{
+      readonly notificationId: string;
+      readonly status: string;
+      readonly preview: unknown;
+      readonly leaseToken: string | null;
+      readonly leaseExpiresAt: Date | null;
+      readonly providerOutcome: string | null;
+      readonly completedAt: Date | null;
+    }>`
+      select notification_id, status, preview, lease_token, lease_expires_at,
+        provider_outcome, completed_at
+      from public.notification_deliveries
+      order by notification_id
+    `.execute(database);
+    expect(deliveries.rows).toEqual([
+      {
+        completedAt: expect.any(Date),
+        leaseExpiresAt: null,
+        leaseToken: null,
+        notificationId: memberNotificationId,
+        preview: null,
+        providerOutcome: "not-deployment-owner",
+        status: "dropped",
+      },
+      {
+        completedAt: null,
+        leaseExpiresAt: null,
+        leaseToken: null,
+        notificationId: ownerNotificationId,
+        preview: { secret: "owner" },
+        providerOutcome: null,
+        status: "pending",
+      },
+    ]);
+
+    const kept = async () =>
+      (
+        await sql<{ id: string; owner: string }>`
+          select id, owner_account_id as owner from public.deployments order by id
+        `.execute(database)
+      ).rows;
+    // A keeps the Mac seen most recently; B keeps its live Cloud Computer's; C keeps its own.
+    expect(await kept()).toEqual([
+      { id: deployment("1"), owner: account("a") },
+      { id: deployment("4"), owner: account("b") },
+      { id: deployment("5"), owner: account("c") },
+    ]);
+    // What hung off the unlinked ones went with them; their link record is an unlinked tombstone.
+    const credentials = await sql<{ deploymentId: string }>`
+      select deployment_id from public.deployment_credentials order by deployment_id
+    `.execute(database);
+    expect(credentials.rows.map((row) => row.deploymentId)).toEqual([
+      deployment("1"),
+      deployment("4"),
+      deployment("5"),
+    ]);
+    const link = await sql<{ state: string }>`
+      select state from public.personal_host_account_link_challenges
+    `.execute(database);
+    expect(link.rows).toEqual([{ state: "unlinked" }]);
+    const tables = await sql<{ name: string }>`
+      select table_name as name from information_schema.tables
+      where table_schema = 'public' and table_name like 'deployment_directory%'
+    `.execute(database);
+    expect(tables.rows).toEqual([]);
+
+    // Running it again changes nothing.
+    await oneOpensteerPerAccountMigration.up(database);
+    expect(await kept()).toHaveLength(3);
+  });
+
+  it("keeps the Opensteer the Account's directory lists, never a legacy team one", async () => {
+    // D: a published Mac and a team Deployment seen more recently, which no directory lists.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("d")}, 'Person d', 'd@example.test')
+    `.execute(database);
+    await insertDeployment({
+      id: deployment("6"),
+      owner: account("d"),
+      updatedAt: "2026-02-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: deployment("7"),
+      owner: account("d"),
+      updatedAt: "2026-07-01T00:00:00Z",
+      observedAt: "2026-07-01T00:00:00Z",
+      shape: "team",
+    });
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("d")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: deployment("6") }]);
+  });
+
+  it("gives a Cloud Computer priority only while it is paid for and running", async () => {
+    // E: a canceled, suspended Cloud Computer, and a Mac active more recently.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("e")}, 'Person e', 'e@example.test')
+    `.execute(database);
+    await insertDeployment({
+      id: deployment("8"),
+      owner: account("e"),
+      updatedAt: "2026-03-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: deployment("9"),
+      owner: account("e"),
+      updatedAt: "2026-06-01T00:00:00Z",
+      shape: "personal",
+    });
+    await sql`
+      insert into public.cloud_computers (
+        id, account_id, generation, state, hostname, region, server_type, release,
+        readiness_started_at, phase, stripe_checkout_id, stripe_customer_id,
+        stripe_subscription_id, stripe_price_id, billing_currency, billing_status,
+        deployment_id, created_at, updated_at
+      ) values (
+        ${`cc_${uuid("e")}`}, ${account("e")}, 1, 'suspended', 'cc-e.home.example.test',
+        'us-central1-a', 'default', '{}'::jsonb, now(), 'ready', 'cs_e', 'cus_e', 'sub_e',
+        'price_1', 'usd', 'canceled', ${deployment("8")}, now(), now()
+      )
+    `.execute(database);
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("e")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: deployment("9") }]);
+  });
+
+  it("leaves an unlinked Deployment's provider resources as Connect clean-up work", async () => {
+    // F: the losing Mac still has a tunnel and DNS record at the provider.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("f")}, 'Person f', 'f@example.test')
+    `.execute(database);
+    const kept = `dep_${uuid("f")}`;
+    const lost = `dep_${uuid("0")}`;
+    await insertDeployment({
+      id: kept,
+      owner: account("f"),
+      updatedAt: "2026-06-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: lost,
+      owner: account("f"),
+      updatedAt: "2026-03-01T00:00:00Z",
+      shape: "personal",
+    });
+    await sql`
+      insert into public.deployment_connect_resources(
+        deployment_id, provider, state, hostname, tunnel_name, tunnel_id, dns_record_id,
+        local_origin, credential_generation, legacy_hostname
+      ) values (
+        ${lost}, 'cloudflare', 'ready', 'connect-lost.example.test', 'opensteer-lost',
+        '22222222-2222-4222-8222-222222222222', ${"e".repeat(32)}, 'http://127.0.0.1:1', 1,
+        'connect-lost.legacy.example.test'
+      )
+    `.execute(database);
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("f")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: kept }]);
+    const orphans = await sql`
+      select deployment_id, hostname, legacy_hostname, tunnel_name, tunnel_id, dns_record_id
+      from public.deployment_connect_orphans
+    `.execute(database);
+    expect(orphans.rows).toEqual([
+      {
+        deploymentId: lost,
+        dnsRecordId: "e".repeat(32),
+        hostname: "connect-lost.example.test",
+        legacyHostname: "connect-lost.legacy.example.test",
+        tunnelId: "22222222-2222-4222-8222-222222222222",
+        tunnelName: "opensteer-lost",
+      },
+    ]);
+  });
+});
+
 integration("control-plane baseline", () => {
   const database = createControlPlaneDatabase({
     connectionString: databaseUrl ?? "postgresql://unconfigured",
@@ -255,8 +626,10 @@ integration("Better Auth 1.7 Account migration", () => {
         '["openid", "email", "offline_access", "deployments:read"]');
     `.execute(database);
     await betterAuth17Migration.up(database);
-    // The one column of a later migration this release's sign-in reads: the synthetic mark (0039).
+    // Columns of later migrations this release's sign-in reads: synthetic mark (0039) and
+    // session sign-in provider (0048).
     await sql`alter table public.users add column synthetic_at timestamptz`.execute(database);
+    await sql`alter table public.auth_sessions add column sign_in_provider text`.execute(database);
   });
   afterAll(async () => {
     await database?.destroy();

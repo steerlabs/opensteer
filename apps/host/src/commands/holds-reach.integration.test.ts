@@ -194,7 +194,6 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
           target: { kind: "installed", pluginId: reservation.appId },
           access: "read-write",
         },
-        ...sampleIds("chrome").map((sourceId) => ({ kind: "chrome-tabs" as const, sourceId })),
         ...sampleIds("plugin").map((pluginId) => ({
           kind: "plugin" as const,
           target: { kind: "installed" as const, pluginId },

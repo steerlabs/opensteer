@@ -232,11 +232,11 @@ describeStore("a connected agent's reads stay within their statement budgets", (
     // TaskWork adds a grant check and a batched read in one read transaction on the
     // first settled or timed-out wait snapshot and on task read.
     expect({ ...counts, discoverQueries }).toEqual({
-      discover: 25,
+      discover: 22,
       childWaitSettled: 86,
       childWaitTimedOut: 86,
       taskRead: 32,
-      discoverQueries: { lending: 1, standing: 5, owner: 4, home: 3 },
+      discoverQueries: { lending: 1, standing: 4, owner: 3, home: 2 },
     });
   });
 });

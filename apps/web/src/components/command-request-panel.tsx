@@ -26,18 +26,18 @@ const approveAction = {
 /** Where each screen that performs a command is, in this app. */
 const screenPaths: Readonly<Record<string, string>> = {
   "account-link": "/settings/account",
-  "add-device": "/settings/devices",
+  "add-device": "/devices",
   "ai-engines": "/settings/ai",
   automation: "/automations",
   "browser-profiles": "/settings/sign-ins/browsers",
   chrome: "/settings/sign-ins/chrome",
   "connected-agent": "/settings/external-agents",
-  "device-access": "/settings/devices",
-  "device-apps": "/settings/devices",
+  "device-access": "/devices",
+  "device-apps": "/devices",
   "general-settings": "/settings/general",
   messaging: "/settings/messaging",
   plugin: "/settings/plugins",
-  "remote-access": "/settings/devices",
+  "remote-access": "/devices",
 };
 
 /**

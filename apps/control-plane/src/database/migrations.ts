@@ -25,6 +25,44 @@ import {
   hostedAppOperationsMigration,
   hostedAppsMigration,
 } from "../hosted-apps/migration.js";
+import {
+  deploymentConnectOrphansMigration,
+  deploymentConnectOrphansMigrationName,
+  dropDeploymentDirectoryMigration,
+  dropDeploymentDirectoryMigrationName,
+} from "./one-opensteer-migration.js";
+import {
+  mainComputerLeaseMigration,
+  mainComputerLeaseMigrationName,
+} from "../main-computer/migration.js";
+import {
+  deploymentBackupsMigration,
+  deploymentBackupsMigrationName,
+} from "../main-computer/backup-migration.js";
+import {
+  deploymentTransfersMigration,
+  deploymentTransfersMigrationName,
+} from "../main-computer/transfer-migration.js";
+import {
+  cloudComputerAdoptionMigration,
+  cloudComputerAdoptionMigrationName,
+} from "../main-computer/adoption-migration.js";
+import {
+  mainComputerSignedOutMigration,
+  mainComputerSignedOutMigrationName,
+} from "../main-computer/sign-out-migration.js";
+import {
+  mainComputerLeaseGenerationMigration,
+  mainComputerLeaseGenerationMigrationName,
+} from "../main-computer/lease-generation-migration.js";
+import {
+  deploymentTransferReplacedTokensMigration,
+  deploymentTransferReplacedTokensMigrationName,
+} from "../main-computer/transfer-replaced-tokens-migration.js";
+import {
+  mainComputerLeaseStartMigration,
+  mainComputerLeaseStartMigrationName,
+} from "../main-computer/lease-start-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -551,6 +589,21 @@ const migrationProvider = {
       "0043_hosted_app_operations": hostedAppOperationsMigration,
       "0044_connect_legacy_domains": connectLegacyDomainsMigration,
       "0045_drop_hosted_apps": dropHostedAppsMigration,
+      [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
+      // Held until after the next Stable promotion (would delete legacy multi-Deployment owner
+      // rows while 0.1.808 Macs still link separate Deployments): 0047_one_opensteer_per_account.
+      [deploymentConnectOrphansMigrationName]: deploymentConnectOrphansMigration,
+      "0048_auth_session_sign_in_provider": authSessionSignInProviderMigration,
+      [mainComputerLeaseMigrationName]: mainComputerLeaseMigration,
+      [deploymentBackupsMigrationName]: deploymentBackupsMigration,
+      [deploymentTransfersMigrationName]: deploymentTransfersMigration,
+      [cloudComputerAdoptionMigrationName]: cloudComputerAdoptionMigration,
+      "0053_device_connected_notifications": deviceConnectedNotificationsMigration,
+      [mainComputerSignedOutMigrationName]: mainComputerSignedOutMigration,
+      "0056_cloud_computers_routed": cloudComputersRoutedMigration,
+      [mainComputerLeaseGenerationMigrationName]: mainComputerLeaseGenerationMigration,
+      [deploymentTransferReplacedTokensMigrationName]: deploymentTransferReplacedTokensMigration,
+      [mainComputerLeaseStartMigrationName]: mainComputerLeaseStartMigration,
     };
   },
 };
@@ -871,6 +924,56 @@ export const connectLegacyDomainsMigration: Migration = {
       alter table public.deployment_connect_resources
         add column if not exists legacy_hostname text,
         add column if not exists legacy_until timestamptz
+    `.execute(database);
+  },
+};
+
+/** Records which provider (`apple` or `google`) signed in an Account session. */
+export const authSessionSignInProviderMigration: Migration = {
+  async up(database) {
+    await sql`
+      alter table public.auth_sessions
+        add column if not exists sign_in_provider text
+          check (sign_in_provider is null or sign_in_provider in ('apple', 'google'))
+    `.execute(database);
+  },
+};
+
+/** Allow device-connected push alerts (threadless, targeting the Devices page). */
+export const deviceConnectedNotificationsMigration: Migration = {
+  async up(database) {
+    for (const table of ["notification_publications", "notification_deliveries"]) {
+      await sql`alter table ${sql.table(table)}
+      drop constraint ${sql.id(`${table}_kind_check`)},
+      add constraint ${sql.id(`${table}_kind_check`)} check(kind in ('reply-published','request-opened','run-failed','device-connected','report-published','run-completed','run-interrupted','team-message','team-agent-needs-you','team-agent-completed','team-notice','team-ready')),
+      drop constraint ${sql.id(`${table}_target_check`)},
+      add constraint ${sql.id(`${table}_target_check`)} check((kind like 'team-%' and thread_id is null and team_target is not null) or (kind in ('device-connected','request-opened') and thread_id is null and team_target is null) or (kind not like 'team-%' and kind <> 'device-connected' and thread_id is not null and team_target is null))`.execute(
+        database,
+      );
+    }
+  },
+};
+
+/**
+ * Every main computer is reached at its Opensteer's one stable Connect address, a Cloud Computer
+ * as a Mac: its Deployment is listed `routed` with its Account link. A Cloud Computer's claim
+ * always wrote the link and a move onto one kept it, so every such row has one; a row somehow
+ * without it is left as it was rather than given a link nobody proved. The existing check
+ * (`reachability = 'canonical' or account_link is not null`) is already the rule: only a Home on
+ * its own server is canonical, with or without a link. Cloud Computer app sessions made at the
+ * VM's own hostname end once, at this switch (docs/known-limits.md).
+ */
+export const cloudComputersRoutedMigration: Migration = {
+  async up(database) {
+    await sql`
+      update public.deployments as deployment
+      set reachability = 'routed', directory_generation = deployment.directory_generation + 1
+      where deployment.reachability = 'canonical'
+        and deployment.account_link is not null
+        and exists (
+          select 1 from public.cloud_computers as computer
+          where computer.deployment_id = deployment.id and computer.tombstoned_at is null
+        )
     `.execute(database);
   },
 };

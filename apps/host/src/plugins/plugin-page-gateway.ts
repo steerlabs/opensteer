@@ -297,7 +297,7 @@ export class PluginPageGateway {
     if (this.#options.realOrigins) return;
     throw new OpensteerError({
       code: "conflict",
-      message: "Apps can’t open on this Home yet: it has no separate address for them.",
+      message: "Apps can’t open in this Opensteer yet: it has no separate address for them.",
       reason: appAddressUnavailableReason,
     });
   }

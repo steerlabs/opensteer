@@ -444,7 +444,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
               ]
             : [],
         resolve: (placement) => ({
-          main: runtime.main,
           localProfileStorage: {
             storageInstanceId: "20000000-0000-4000-8000-000000000001",
             engine: runtime.engine,
@@ -469,7 +468,9 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
           computer: { name: "Test Mac", runnerId: placement.runnerId },
           placementKey: `runner:${placement.runnerId}:browser`,
           runtimeId: "browser",
+          // A Mac's browser with Passwords fills both logins and cards.
           signIn: runtime.signIn,
+          cardFill: runtime.signIn,
           stateImport: runtime.supportsImport,
         }),
       },
@@ -482,7 +483,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     });
     passwords = new PasswordSignInService({
       authority: passwordAuthority,
-      resolveAuthority: resolvePasswordAuthority,
+      resolveVault: resolvePasswordVault,
       onDeadlineChanged: () => passwordDeadlines.wake(),
       agentWaitMs: 40,
       declineAnswerMs: 400,
@@ -515,11 +516,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       deploymentId,
       browser,
       canonicalOrigin: sourceOrigin,
-      computerName: async (ownerId, deviceId) =>
-        ownerId === personal.userId &&
-        deviceId === (await store.requireSelfDeviceId(personal.runnerId))
-          ? "Work Mac"
-          : null,
       currentRoute: async () => {
         if (routeFault) throw routeFault;
         return currentRoute;
@@ -532,6 +528,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     logins = new SavedLoginService({
       passwords,
       browser,
+      appVault: async () => runtime.runnerId,
       requests: store.requests,
       canonicalOrigin: sourceOrigin,
       currentRoute: async () => {
@@ -551,7 +548,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
   let routeFault: Error | null = null;
   let ingressOrigin = sourceOrigin;
   const runtime = {
-    main: true,
     engine: "electron" as import("@opensteer/protocol").BrowserEngine,
     connections: [] as FakeRuntimeConnection[],
     runnerId: null as RunnerId | null,
@@ -625,9 +621,9 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         : { type: "unavailable" };
     },
   };
-  const resolvePasswordAuthority = async () =>
-    runtime.runnerId && passwordAuthority.passwordSignInSupported(runtime.runnerId)
-      ? { runnerId: runtime.runnerId, name: "Test Mac" }
+  const resolvePasswordVault = async (_ownerId: UserId, runnerId: RunnerId) =>
+    runtime.runnerId === runnerId && passwordAuthority.passwordSignInSupported(runnerId)
+      ? { runnerId, name: "Test Mac" }
       : null;
   let browser: BrowserService;
 
@@ -661,7 +657,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     routeFault = null;
     ingressOrigin = sourceOrigin;
     runtime.supportsImport = true;
-    runtime.main = true;
     runtime.engine = "electron";
     openFault = false;
     beforeOpen = null;
@@ -706,12 +701,14 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  /** The Personal Home is on this Mac; a pairing asked for over its loopback origin is the main computer's. */
+  const thisMac = { sessionId: null, onThisMac: true } as const;
   async function pairChrome(
     ownerId: UserId,
     name: string,
     replaces: { readonly sourceId: string; readonly token: string } | null = null,
   ) {
-    const pairing = await service.createPairing({ ownerId, route: null });
+    const pairing = await service.createPairing({ caller: thisMac, ownerId, route: null });
     return service.pair(
       {
         ...sourceDestination,
@@ -1062,38 +1059,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ).length;
   }
 
-  it("offers a verified Chrome and names the one that needs pairing again", async () => {
-    const deviceId = await store.requireSelfDeviceId(personal.runnerId);
-    const pair = async (name: string, verified: boolean) => {
-      const codeHash = randomUUID();
-      await sourceStore.createPairing({
-        ownerId: personal.userId,
-        codeHash,
-        expiresAt: new Date(Date.now() + 60_000),
-        canonicalOrigin: sourceOrigin,
-        ...(verified ? { deviceId } : {}),
-        remoteOrigin: null,
-        remoteGeneration: null,
-      });
-      return sourceStore.consumePairing({
-        codeHash,
-        name,
-        tokenHash: randomUUID(),
-        origin: sourceOrigin,
-        routeGeneration: null,
-        liveTabsOnly: true,
-        replaces: null,
-      });
-    };
-    const verified = await pair("Work Chrome", true);
-    await pair("Home Mac", false);
-    expect(await service.chromeTabGrantCatalog(personal.userId)).toEqual({
-      chromeTabs: [{ sourceId: verified.id, computerName: "Work Mac", paired: true }],
-      chromeTabsNeedPairing: true,
-      chromeTabsRepairNames: ["Home Mac"],
-    });
-  });
-
   it("returns and replays autonomous joins without a Request or continuation", async () => {
     const ready = await passwordScene();
     ready.connection.onStart = (message) =>
@@ -1133,21 +1098,20 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
   });
 
   it.each([true, false])(
-    "refuses off-main saved logins and cards without asking or suggesting an update (stateImport=%s)",
+    "refuses saved logins and cards in a browser on no Mac with Passwords, without asking or suggesting an update (stateImport=%s)",
     async (stateImport) => {
-      runtime.main = false;
       runtime.supportsImport = stateImport;
       const ready = await scene();
       const input = { ...ready.agent, callId: randomUUID(), site: "https://remote-checkout.test" };
       expect(await logins.useSavedLogin(input)).toEqual({
         status: "unavailable",
         site: input.site,
-        reason: "main-browser-required",
+        reason: "no-passwords-in-this-browser",
       });
       expect(await logins.useCard({ ...input, callId: randomUUID() })).toEqual({
         status: "unavailable",
         site: input.site,
-        reason: "main-browser-required",
+        reason: "no-passwords-in-this-browser",
       });
       expect(ready.connection.signInStarts()).toEqual([]);
       expect(await pendingSignIns(ready.ownerId)).toEqual([]);
@@ -1551,6 +1515,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     await expect(
       passwords.request({
         ...ready.agent,
+        vaultRunnerId: target.computer!.runnerId,
         callId: randomUUID(),
         site: "https://invalid-requester.test",
         reason: "",
@@ -2181,7 +2146,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     const orphan = await startedPasswordSignIn("https://restart.test");
     const restarted = new PasswordSignInService({
       authority: passwordAuthority,
-      resolveAuthority: resolvePasswordAuthority,
+      resolveVault: resolvePasswordVault,
       describe: async () => ({
         deploymentId: "dep_test",
         deploymentName: "Test",
@@ -2203,7 +2168,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
 
   it("pairs and proves canonical HTTPS authority through a proxy without forwarded protocol", async () => {
     const ownerId = personal.userId;
-    const pairing = await service.createPairing({ ownerId, route: null });
+    const pairing = await service.createPairing({ caller: thisMac, ownerId, route: null });
     const host = Fastify();
     await host.register(websocket);
     registerBrowserSourceWire(host, service, sourceOrigin);
@@ -2337,7 +2302,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         document: { route: { origin: remoteOrigin, generation } },
       }) as unknown as PersonalHostAccessRouteEnvelope;
     currentRoute = route(1);
-    const pairing = await service.createPairing({ ownerId, route: currentRoute });
+    const pairing = await service.createPairing({ caller: thisMac, ownerId, route: currentRoute });
     currentRoute = route(2);
     await expect(
       service.pair(
@@ -2376,7 +2341,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       sourceOrigin,
     );
     expect(local.token).toBeTruthy();
-    const fresh = await service.createPairing({ ownerId, route: currentRoute });
+    const fresh = await service.createPairing({ caller: thisMac, ownerId, route: currentRoute });
     const remote = await service.pair(
       {
         code: fresh.code,
@@ -2567,6 +2532,71 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       inputGeneration: 0,
       inputSequence: 1,
     });
+    await chrome.close();
+  });
+
+  /*
+   * "Let agents use this device" governs a Mac's Chrome for agents: a remembered site on a Mac
+   * switched off is neither inspected nor copied for an agent, and a switch turned off while
+   * Chrome exports stops the import. The person's own sign-in is not an agent's.
+   */
+  it("copies no Chrome sign-in for an agent from a Mac whose device switch is off", async () => {
+    const { agent, connection, ownerId, sessionId } = await scene();
+    const paired = await pairChrome(ownerId, "Chrome on Work Mac");
+    const chrome = await connectChrome(paired);
+    const site = "https://example.test";
+    // That Chrome belongs to another Mac of this Opensteer, a device with its own switch.
+    const workMac = createId("device");
+    await sql`insert into devices (id, deployment_id, owner_kind, owner_user_id, name, kind, access_policy)
+      values (${workMac}, ${personal.deploymentId}, 'user', ${ownerId}, 'Work Mac', 'computer',
+        '{"reach":"nobody","use":false}'::jsonb)`.execute(database);
+    await sql`update browser_sources set device_id = ${workMac} where id = ${paired.sourceId}`.execute(
+      database,
+    );
+    const setUse = (use: boolean) =>
+      sql`update devices set access_policy = access_policy || jsonb_build_object('use', ${use}::boolean)
+        where id = ${workMac}`.execute(database);
+    // The person signs in themselves, which remembers the site with this Chrome preferred.
+    expect(
+      await service.sessionSignIn({
+        idempotencyKey: randomUUID(),
+        ownerId,
+        sessionId,
+        sourceId: null,
+        url: site,
+      }),
+    ).toMatchObject({ status: "applied" });
+    const exported = chrome.exports;
+    const imported = connection.imports().length;
+
+    expect(
+      await service.agentCopyChromeCookies({ ...agent, callId: randomUUID(), site }),
+    ).toMatchObject({ status: "pending" });
+    expect(chrome.exports).toBe(exported);
+    expect(connection.imports()).toHaveLength(imported);
+
+    await setUse(true);
+    expect(
+      await service.agentCopyChromeCookies({
+        ...agent,
+        callId: randomUUID(),
+        site: "x.example.test",
+      }),
+    ).toMatchObject({ status: "copied" });
+    expect(connection.imports()).toHaveLength(imported + 1);
+
+    // Switched off after Chrome exported, before import: nothing lands.
+    chrome.holdExports = true;
+    const fenced = service.agentCopyChromeCookies({
+      ...agent,
+      callId: randomUUID(),
+      site: "y.example.test",
+    });
+    await waitFor(() => chrome.held.length === 1);
+    await setUse(false);
+    chrome.releaseExports();
+    expect(await fenced).not.toMatchObject({ status: "copied" });
+    expect(connection.imports()).toHaveLength(imported + 1);
     await chrome.close();
   });
 
@@ -3279,6 +3309,36 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ]);
   });
 
+  /*
+   * A connection ended only for belonging to no device (0153) tells a current extension to
+   * connect again through its Mac; every other end (Disconnect, the Mac removed) does not, and a
+   * wire-4 extension, which reads frames strictly, is never sent the field.
+   */
+  it("tells only a connection retired for lacking a device to connect again", async () => {
+    const ownerId = personal.userId;
+    const legacy = await pairChrome(ownerId, "Chrome before devices");
+    const disconnected = await pairChrome(ownerId, "Chrome disconnected");
+    // As 0153 left a connection made before connections belonged to a device.
+    await sql`update browser_sources set revoked_at = now(), generation = generation + 1,
+      device_id = null where id = ${legacy.sourceId}`.execute(database);
+    expect(await sourceStore.revoke({ ownerId, sourceId: disconnected.sourceId })).toBe(true);
+    const wire = `wire=${browserSourceWireCurrent}`;
+    const legacyEnd = await handshake(legacy, { query: wire, version: browserSourceWireCurrent });
+    expect(legacyEnd.outcome).toBe("closed");
+    expect(legacyEnd.frames.at(-1)).toEqual({
+      type: "source.error",
+      code: "source-unauthorized",
+      connectAgain: true,
+    });
+    const personEnd = await handshake(disconnected, {
+      query: wire,
+      version: browserSourceWireCurrent,
+    });
+    expect(personEnd.frames.at(-1)).toEqual({ type: "source.error", code: "source-unauthorized" });
+    const v4 = await handshake(legacy);
+    expect(v4.frames.at(-1)).toEqual({ type: "source.error", code: "source-unauthorized" });
+  });
+
   it("bounds unauthenticated frames before parsing source state", async () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected socket server port");
@@ -3302,7 +3362,11 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
   });
 
   it("pairs an extension of any wire version this Host supports", async () => {
-    const pairing = await service.createPairing({ ownerId: personal.userId, route: null });
+    const pairing = await service.createPairing({
+      caller: thisMac,
+      ownerId: personal.userId,
+      route: null,
+    });
     const pair = (version: number) =>
       service.pair(
         { ...sourceDestination, code: pairing.code, name: "Chrome", replaces: null, version },
@@ -3845,6 +3909,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
 
     // Owner starts a targeted repair pairing; extension lost its old token (`replaces: null`).
     const repair = await service.createPairing({
+      caller: thisMac,
       ownerId,
       route: null,
       replaceSourceId: broken.sourceId,
@@ -3964,7 +4029,11 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     // 4. Remote route change derives route-changed on listState and inspect.
     const remoteOrigin = "https://remote-health.test";
     currentRoute = remoteRoute(remoteOrigin, 1);
-    const remotePairing = await service.createPairing({ ownerId, route: currentRoute });
+    const remotePairing = await service.createPairing({
+      caller: thisMac,
+      ownerId,
+      route: currentRoute,
+    });
     const remoteSource = await service.pair(
       {
         origin: remoteOrigin,
@@ -4009,6 +4078,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     });
 
     const repair = await service.createPairing({
+      caller: thisMac,
       ownerId,
       route: null,
       replaceSourceId: personalChrome.sourceId,
@@ -4061,6 +4131,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
 
     // A fresh targeted repair on Work persists pairingId so clients can match the exact source.
     const workRepair = await service.createPairing({
+      caller: thisMac,
       ownerId,
       route: null,
       replaceSourceId: workChrome.sourceId,

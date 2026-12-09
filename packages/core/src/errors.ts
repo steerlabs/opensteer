@@ -31,6 +31,11 @@ export const browserSessionClosedReason = "browser-session-closed";
  * the reason is what a UI branches on to say which side needs updating.
  */
 export const unsupportedVersionReason = "unsupported-version";
+/**
+ * This Host was Opensteer's until Opensteer moved to another computer; it refuses everything but
+ * saying so. The caller reads its Opensteer's listing again and goes to the computer it moved to.
+ */
+export const opensteerMovedReason = "opensteer-moved";
 
 const beforeEffect = new WeakSet<object>();
 /**

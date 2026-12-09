@@ -1,36 +1,42 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import type { MachineSummary } from "@opensteer/protocol";
-import { deviceWords, withDeviceSwitch } from "@opensteer/client/computers";
+import {
+  deviceCapabilitiesView,
+  deviceWords,
+  revokeDeviceCapability,
+  withDeviceSwitch,
+  type DeviceAllowedRow,
+  type DeviceSwitchName,
+} from "@opensteer/client/computers";
 import type { HostClient } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
-import {
-  capabilityLabel,
-  deviceSwitchDetail,
-  type DeviceCapability,
-  type DeviceSwitch,
-} from "./device-access.js";
+import { waitingForMacos } from "./device-access.js";
 
-const accessConflictNotice = "This changed on another device. The switches show what’s set now.";
+const accessConflictNotice = "This changed on another device. The page shows what’s set now.";
 
-type PendingSwitch = { readonly capability: DeviceCapability; readonly on: boolean };
+type PendingChange =
+  | { readonly kind: "switch"; readonly name: DeviceSwitchName; readonly on: boolean }
+  | { readonly kind: "revoke"; readonly id: string };
+
+type Notice = { readonly conflict: boolean; readonly text: string };
 
 /** A stale revision means another device changed it first: nothing is written; the page reloads. */
 export function useAccessSwitch(
-  hostClient: Pick<HostClient, "connection" | "refresh" | "updateMachineAccess">,
+  hostClient: Pick<
+    HostClient,
+    "connection" | "dispatch" | "getSnapshot" | "refresh" | "updateMachineAccess"
+  >,
   machine: MachineSummary,
 ) {
-  const [pending, setPending] = useState<PendingSwitch | null>(null);
-  const [notice, setNotice] = useState<{
-    readonly conflict: boolean;
-    readonly text: string;
-  } | null>(null);
+  const [pending, setPending] = useState<PendingChange | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const busy = useRef(false);
   const set = useCallback(
-    async (capability: DeviceCapability, on: boolean): Promise<boolean> => {
+    async (name: DeviceSwitchName, on: boolean): Promise<boolean> => {
       const access = machine.access;
       if (!access || busy.current) return false;
       busy.current = true;
-      setPending({ capability, on });
+      setPending({ kind: "switch", name, on });
       setNotice(null);
       try {
         const result = await act(
@@ -39,7 +45,7 @@ export function useAccessSwitch(
           () =>
             hostClient.updateMachineAccess({
               expectedRevision: access.revision,
-              policy: withDeviceSwitch(access.policy, capability, on),
+              policy: withDeviceSwitch(access.policy, name, on),
               deviceId: machine.id,
             }),
         );
@@ -62,116 +68,177 @@ export function useAccessSwitch(
     },
     [hostClient, machine.access, machine.id],
   );
-  return { notice, pending, set };
+  const revoke = useCallback(
+    async (row: DeviceAllowedRow): Promise<boolean> => {
+      if (!row.revoke || busy.current) return false;
+      const revoking = row.revoke;
+      busy.current = true;
+      setPending({ kind: "revoke", id: row.id });
+      setNotice(null);
+      try {
+        await act(hostClient, { label: `revoke ${row.name}`, done: "revoked" }, () =>
+          revokeDeviceCapability(hostClient, machine.id, revoking),
+        );
+        await hostClient.refresh({ resources: ["machine"] });
+        return true;
+      } catch (reason) {
+        setNotice({
+          conflict: false,
+          text: failureWords(reason) ?? "That didn’t work. Try again.",
+        });
+        return false;
+      } finally {
+        busy.current = false;
+        setPending(null);
+      }
+    },
+    [hostClient, machine.id],
+  );
+  return { notice, pending, revoke, set };
 }
 
-export function DeviceAccessSwitches({
+/**
+ * A device's page section for agents: the one switch, what the person allowed (each with
+ * Revoke), and what agents still ask for first.
+ */
+export function DeviceCapabilitiesSection({
   editors,
   machine,
   notice,
-  onSet,
+  onRevoke,
+  onSetUse,
   pending,
   remedy,
-  switches,
-  thisDevice,
+  setUp = {},
 }: {
-  readonly editors: Partial<Record<DeviceCapability, ReactNode>>;
+  /** What sets up a capability the device still needs set up, beside its row. */
+  readonly setUp?: Readonly<Record<string, ReactNode>>;
+  /** What manages an allowed capability further, under its row. */
+  readonly editors: Readonly<Record<string, ReactNode>>;
   readonly machine: MachineSummary;
-  readonly notice: { readonly conflict: boolean; readonly text: string } | null;
-  readonly onSet: (capability: DeviceCapability, on: boolean) => void;
-  readonly pending: PendingSwitch | null;
+  readonly notice: Notice | null;
+  readonly onRevoke: (row: DeviceAllowedRow) => void;
+  readonly onSetUse: (on: boolean) => void;
+  readonly pending: PendingChange | null;
   /** What fixes a missing macOS grant, where this window can. */
-  readonly remedy: Partial<Record<DeviceCapability, ReactNode>>;
-  readonly switches: readonly DeviceSwitch[];
-  readonly thisDevice: boolean;
+  readonly remedy: Readonly<Record<string, ReactNode>>;
 }) {
-  if (switches.length === 0) return null;
+  const view = deviceCapabilitiesView(machine);
+  if (!view.use && view.allowed.length === 0 && !view.notYet && view.setUp.length === 0)
+    return null;
+  const changingUse = pending?.kind === "switch" && pending.name === "use";
+  const useOn = view.use ? (changingUse ? pending.on : view.use.on) : true;
   return (
     <section aria-labelledby="device-uses-title" className="settings-group device-uses">
       <h2 className="settings-group__title" id="device-uses-title">
-        Agents can use
+        Agents
       </h2>
-      <div className="card device-uses__card">
-        {switches.map((item) => {
-          const on = item.kind === "fixed" || item.on;
-          const editor = on ? editors[item.capability] : null;
-          const waiting = item.kind === "switch" && item.needsMacos;
-          return (
-            <div className="device-uses__item" key={item.capability}>
-              <DeviceAccessSwitchRow
-                item={item}
-                machine={machine}
-                onSet={onSet}
-                pending={pending}
-                thisDevice={thisDevice}
+      {view.use ? (
+        <div className="card device-uses__card">
+          <div className="card__row device-uses__row">
+            <span className="card__row-body">
+              <span className="card__row-title" id="device-use-use">
+                {view.use.label}
+              </span>
+              <span className="card__row-detail" id="device-use-use-detail">
+                {changingUse ? "Saving…" : view.summary}
+              </span>
+            </span>
+            <span className="card__row-actions">
+              <input
+                aria-describedby="device-use-use-detail"
+                aria-labelledby="device-use-use"
+                checked={useOn}
+                className="switch"
+                disabled={pending !== null || !machine.access}
+                onChange={(event) => onSetUse(event.currentTarget.checked)}
+                role="switch"
+                type="checkbox"
               />
-              {waiting && remedy[item.capability] ? (
-                <div className="device-uses__remedy">{remedy[item.capability]}</div>
-              ) : null}
-              {editor ? <div className="device-uses__editor">{editor}</div> : null}
+            </span>
+          </div>
+        </div>
+      ) : null}
+      {view.allowed.length > 0 ? (
+        <>
+          <h3 className="settings-group__title device-uses__subtitle" id="device-allowed-title">
+            Allowed
+          </h3>
+          <div
+            aria-labelledby="device-allowed-title"
+            className="card device-uses__card"
+            role="list"
+          >
+            {view.allowed.map((row) => {
+              const waiting = useOn && waitingForMacos(machine, row.id);
+              const revoking = pending?.kind === "revoke" && pending.id === row.id;
+              return (
+                <div className="device-uses__item" key={row.id} role="listitem">
+                  <div className="card__row device-uses__row">
+                    <span className="card__row-body">
+                      <span className="card__row-title" id={`device-use-${row.id}`}>
+                        {row.name}
+                      </span>
+                      {revoking || waiting || row.detail ? (
+                        <span
+                          className={`card__row-detail${waiting ? " device-uses__waiting" : ""}`}
+                        >
+                          {revoking ? "Revoking…" : waiting ? "Needs macOS permission" : row.detail}
+                        </span>
+                      ) : null}
+                    </span>
+                    {row.revoke ? (
+                      <span className="card__row-actions">
+                        <button
+                          aria-label={`Revoke ${row.name}`}
+                          className="btn btn--small"
+                          disabled={pending !== null}
+                          onClick={() => onRevoke(row)}
+                          type="button"
+                        >
+                          Revoke
+                        </button>
+                      </span>
+                    ) : null}
+                  </div>
+                  {waiting && remedy[row.id] ? (
+                    <div className="device-uses__remedy">{remedy[row.id]}</div>
+                  ) : null}
+                  {editors[row.id] ? (
+                    <div className="device-uses__editor">{editors[row.id]}</div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
+      {view.setUp.length > 0 ? (
+        <div className="card device-uses__card" role="list">
+          {view.setUp.map((row) => (
+            <div className="device-uses__item" key={row.id} role="listitem">
+              <div className="card__row device-uses__row">
+                <span className="card__row-body">
+                  <span className="card__row-title">{row.name}</span>
+                  <span className="card__row-detail">{row.detail}</span>
+                </span>
+                {setUp[row.id] ? <span className="card__row-actions">{setUp[row.id]}</span> : null}
+              </div>
             </div>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      ) : null}
+      {view.notYet ? (
+        <p className="settings-group__caption device-uses__not-yet">{view.notYet}</p>
+      ) : null}
+      {view.protectedLine ? <p className="settings-group__caption">{view.protectedLine}</p> : null}
       <p className="settings-group__caption">{deviceWords("devices.switch.footer")}</p>
       {notice ? <DeviceAccessNotice notice={notice} /> : null}
     </section>
   );
 }
 
-export function DeviceAccessSwitchRow({
-  item,
-  machine,
-  onSet,
-  pending,
-  thisDevice,
-}: {
-  readonly item: DeviceSwitch;
-  readonly machine: MachineSummary;
-  readonly onSet: (capability: DeviceCapability, on: boolean) => void;
-  readonly pending: PendingSwitch | null;
-  readonly thisDevice: boolean;
-}) {
-  const waiting = item.kind === "switch" && item.needsMacos;
-  const changing = pending?.capability === item.capability;
-  return (
-    <div className="card__row device-uses__row">
-      <span className="card__row-body">
-        <span className="card__row-title" id={`device-use-${item.capability}`}>
-          {capabilityLabel[item.capability]}
-        </span>
-        <span
-          className={`card__row-detail${waiting ? " device-uses__waiting" : ""}`}
-          id={`device-use-${item.capability}-detail`}
-        >
-          {changing ? "Saving…" : deviceSwitchDetail(item, machine, thisDevice)}
-        </span>
-      </span>
-      <span className="card__row-actions">
-        {item.kind === "fixed" ? (
-          <span className="chip chip--ok">On</span>
-        ) : (
-          <input
-            aria-describedby={`device-use-${item.capability}-detail`}
-            aria-labelledby={`device-use-${item.capability}`}
-            checked={changing ? pending.on : item.on}
-            className="switch"
-            disabled={pending !== null || !machine.access}
-            onChange={(event) => onSet(item.capability, event.currentTarget.checked)}
-            role="switch"
-            type="checkbox"
-          />
-        )}
-      </span>
-    </div>
-  );
-}
-
-export function DeviceAccessNotice({
-  notice,
-}: {
-  readonly notice: { readonly conflict: boolean; readonly text: string };
-}) {
+export function DeviceAccessNotice({ notice }: { readonly notice: Notice }) {
   return (
     <p
       className={notice.conflict ? "notice device-uses__notice" : "notice notice--error"}

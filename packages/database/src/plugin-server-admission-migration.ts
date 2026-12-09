@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const pluginServerAdmissionMigrationName = "0158_plugin_server_admission";
+export const pluginServerAdmissionMigrationName = "0194_plugin_server_admission";
 
 /** Preserves the task's admission mode for native server attempts without a connection. */
 export async function applyPluginServerAdmission(database: Kysely<unknown>): Promise<void> {

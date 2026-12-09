@@ -148,7 +148,7 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-d
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const dayMs = 24 * 60 * 60 * 1000;
 
-/** "Last connected 9:41 · via Connect": the time today, else the day; the route when known. */
+/** "Last connected 9:41 · over the internet": the time today, else the day; the route when known. */
 export function connectionMeta(
   state: Pick<ClientConnectionState, "lastConnectedAt" | "route">,
   now = new Date(),
@@ -171,9 +171,9 @@ export function connectionMeta(
   if (state.route !== null)
     parts.push(
       state.route === "connect"
-        ? "via Connect"
+        ? "over the internet"
         : state.route === "private-network"
-          ? "via your network"
+          ? "on your network"
           : "on this computer",
     );
   return parts.length === 0 ? null : parts.join(" · ");

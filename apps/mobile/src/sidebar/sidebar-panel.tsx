@@ -54,8 +54,17 @@ import {
   View,
 } from "react-native";
 import { ActingDot } from "../browser/acting-dot.js";
+import { PersonAvatar } from "../account/person-avatar.js";
+import {
+  footerStatus,
+  sameFooterStatus,
+  sameShellPerson,
+  shellPerson,
+  type FooterStatus,
+  type ShellPerson,
+} from "../account/shell-person.js";
+import { AgentOrb } from "../ui/agent-orb.js";
 import { sidebarBottom, sidebarTop } from "../layout.js";
-import { statusTone } from "../screens/deployment-row.js";
 import {
   color,
   material,
@@ -65,15 +74,13 @@ import {
   touchTarget,
   type,
 } from "../theme.js";
-import { DeploymentMarkView } from "../threads/deployment-mark.js";
-import { deploymentIdentity, sameDeploymentIdentity } from "../threads/deployment-identity.js";
-import { setTaskDone, taskTextInset, TaskRowView } from "../threads/task-row.js";
 import {
   useHostUserId,
   useMobileClient,
   useMobileSelector,
   useSavedSurface,
 } from "../ui/mobile-client-context.js";
+import { setTaskDone, taskTextInset, TaskRowView } from "../threads/task-row.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
@@ -227,29 +234,56 @@ function useUnsentReplies(deploymentId: string | null, userId: string | null): R
   return useSnapshotSelector(source, read, sameDraftSummary).threadIds;
 }
 
-/** The open Deployment's identity, held across unrelated client updates. */
-function useDeploymentIdentity(deploymentId: string | null) {
-  const select = useCallback(
-    ({ rows }: MobileClientState) => {
-      const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-      return row === undefined
-        ? null
-        : {
-            identity: deploymentIdentity(rows, row.deploymentId),
-            status: row.status,
-          };
+/** The person and any problem status for the drawer footer, held across unrelated updates. */
+function useFooterIdentity(
+  deploymentId: string | null,
+  hostClient: HostClient | null,
+): { readonly person: ShellPerson | null; readonly status: FooterStatus | null } {
+  const selectMobile = useCallback(
+    ({ account, rows }: MobileClientState) => {
+      const row = rows.find((candidate) => candidate.deploymentId === deploymentId) ?? null;
+      return {
+        account: account.account,
+        status: footerStatus({ account: account.account, row }),
+      };
     },
     [deploymentId],
   );
-  return useMobileSelector(
-    select,
-    (left, right) =>
-      left === right ||
-      (left !== null &&
-        right !== null &&
-        left.status === right.status &&
-        sameDeploymentIdentity(left.identity, right.identity)),
+  const mobile = useMobileSelector(
+    selectMobile,
+    (left, right) => left.account === right.account && sameFooterStatus(left.status, right.status),
   );
+  const subscribe = useCallback(
+    (listener: () => void) => hostClient?.subscribe(listener) ?? (() => undefined),
+    [hostClient],
+  );
+  const cached = useRef<{
+    readonly account: typeof mobile.account;
+    readonly ownerProfile: HostSnapshot["ownerProfile"] | null;
+    readonly person: ShellPerson | null;
+    readonly user: HostSnapshot["user"] | null;
+  } | null>(null);
+  const readPerson = useCallback((): ShellPerson | null => {
+    const snapshot = hostClient?.getSnapshot() ?? null;
+    const user = snapshot?.user ?? null;
+    const ownerProfile = snapshot?.ownerProfile ?? null;
+    const current = cached.current;
+    if (
+      current !== null &&
+      current.account === mobile.account &&
+      current.user === user &&
+      current.ownerProfile === ownerProfile
+    ) {
+      return current.person;
+    }
+    const next = shellPerson({ user, ownerProfile, account: mobile.account });
+    const stable =
+      current !== null && sameShellPerson(current.person, next) ? current.person : next;
+    cached.current = { account: mobile.account, ownerProfile, person: stable, user };
+    return stable;
+  }, [hostClient, mobile.account]);
+  const person = useSyncExternalStore(subscribe, readPerson, readPerson);
+  return { person, status: mobile.status };
 }
 
 /**
@@ -317,8 +351,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     (threadId: string) => hostClient?.warmThreadCheckpoint?.(threadId),
     [hostClient],
   );
-  const deployment = useDeploymentIdentity(deploymentId);
-  const identity = deployment?.identity ?? null;
+  const footer = useFooterIdentity(deploymentId, hostClient);
+  const footerName = footer.person?.name ?? "Opensteer";
   const userId = useHostUserId(hostClient);
   const replies = useUnsentReplies(deploymentId, userId);
   const client = useMobileClient();
@@ -595,7 +629,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           },
         ]}
       >
-        {identity === null || deployment === null ? (
+        {deploymentId === null ? (
           <DestinationRow
             accessibilityHint="Opens Settings"
             current={false}
@@ -604,10 +638,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             onPress={actions.onSettings}
           />
         ) : (
-          // Which Home this is and how it is, and the way into its own page.
+          // Who is signed in, with a status word only when something is wrong; opens Account.
           <Pressable
-            accessibilityHint="Opens this Home’s page: its devices, Apps, Automations and settings"
-            accessibilityLabel={`${identity.name}, ${identity.status}`}
+            accessibilityHint="Opens Account"
+            accessibilityLabel={
+              footer.status === null ? footerName : `${footerName}, ${footer.status.label}`
+            }
             accessibilityRole="button"
             accessibilityState={{ selected: destination === "Deployment" }}
             onPress={actions.onDeployment}
@@ -617,7 +653,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               pressed && styles.pressed,
             ]}
           >
-            <DeploymentMarkView mark={identity.mark} />
+            {footer.person === null ? (
+              <AgentOrb size={28} />
+            ) : (
+              <PersonAvatar person={footer.person} size={28} />
+            )}
             <View style={styles.statusLine}>
               <AppText
                 maxFontSizeMultiplier={controlFontScaleLimit}
@@ -625,22 +665,20 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 role="secondaryMedium"
                 style={styles.deploymentName}
               >
-                {identity.name}
+                {footerName}
               </AppText>
-              <StatusDot
-                live={deployment.status === "connecting" || deployment.status === "reconnecting"}
-                tone={statusTone(deployment.status)}
-              />
-              {/* Colour alone never carries a problem, so only being connected goes unsaid. */}
-              {deployment.status === "connected" ? null : (
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  numberOfLines={1}
-                  role="caption"
-                  tone="muted"
-                >
-                  {identity.status}
-                </AppText>
+              {footer.status === null ? null : (
+                <>
+                  <StatusDot live={footer.status.live === true} tone={footer.status.tone} />
+                  <AppText
+                    maxFontSizeMultiplier={controlFontScaleLimit}
+                    numberOfLines={1}
+                    role="caption"
+                    tone="muted"
+                  >
+                    {footer.status.label}
+                  </AppText>
+                </>
               )}
             </View>
             <Symbol name="chevron.right" size={13} tint={color.muted} weight="semibold" />

@@ -16,7 +16,6 @@ import { discoverHandler } from "./discover.js";
 import type { ToolCall } from "./types.js";
 
 const browserId = createId("browserProfile");
-const chromeId = createId("browserSource");
 const macId = createId("device");
 const phoneId = createId("device");
 const taskId = createId("thread");
@@ -34,46 +33,8 @@ const connection: ConnectionCaller = {
   grant: { scope: "everything" },
 };
 
-function chromeLookup(visible: boolean) {
-  return {
-    browserSources: {
-      grantableChromeTabs: async () => [
-        { sourceId: chromeId, computerName: "Studio", paired: true as const },
-      ],
-    },
-    store: {
-      admitExecution: async ({
-        ownerUserId,
-        subject,
-      }: {
-        ownerUserId: ConnectionCaller["userId"];
-        subject: import("@opensteer/database").AuthoritySubject;
-      }) => ({
-        ownerUserId,
-        subject,
-        actor: "agent" as const,
-        threadId: null,
-        runId: null,
-        taskMode: null,
-        runMode: null,
-        mode: connection.accessMode,
-        agentConnection: {
-          agentConnectionId: connection.connectionId,
-          grantRevision: 1,
-          consentVersion: 2,
-          grant: visible
-            ? connection.grant
-            : { scope: "selected" as const, tasks: false, resources: [] },
-          accessMode: connection.accessMode,
-        },
-      }),
-    },
-  };
-}
-
 function fixture(
   visible = true,
-  chromeHasTabs = true,
   windows = 1,
   project?: () => Promise<{ tabs: Tab[]; layout: { revision: number; items: [] } }>,
   pluginsUnavailable = false,
@@ -97,12 +58,6 @@ function fixture(
     profile: { profileId: browserId, name: "Research" },
     url: "https://example.test/",
   };
-  const chrome: Tab = {
-    ...page,
-    tabId: TabIdSchema.parse("tab_chrome"),
-    profile: null,
-    sharedByPerson: { sourceId: chromeId, computerName: "Studio" },
-  };
   const window: Tab = {
     ...common,
     usedBy: [],
@@ -114,7 +69,6 @@ function fixture(
   const tabs = visible
     ? [
         page,
-        ...(chromeHasTabs ? [chrome] : []),
         ...Array.from({ length: windows }, (_, index) =>
           index ? { ...window, tabId: TabIdSchema.parse(`tab_window_${index}`) } : window,
         ),
@@ -246,7 +200,6 @@ function fixture(
       },
     },
     {
-      ...chromeLookup(visible),
       tabs: { project: project ?? (async () => ({ tabs, layout: { revision: 0, items: [] } })) },
     },
   );
@@ -266,11 +219,10 @@ function fixture(
 
 describe("discover before registration", () => {
   it("keeps the rest of discovery available when installed plugins cannot be listed", async () => {
-    const { read } = fixture(true, true, 1, undefined, true);
+    const { read } = fixture(true, 1, undefined, true);
     const result = await read();
     expect(result.items?.map(({ kind }) => kind)).toEqual([
       "browser-profile",
-      "chrome-tabs",
       "app",
       "phone",
       "task",
@@ -295,7 +247,6 @@ describe("discover before registration", () => {
     const result = await read();
     expect(result.items!.map(({ kind }) => kind)).toEqual([
       "browser-profile",
-      "chrome-tabs",
       "app",
       "phone",
       "plugin",
@@ -305,21 +256,21 @@ describe("discover before registration", () => {
       id: browserId,
       use: { tool: "browser_use", argument: "profileId", value: browserId },
     });
-    expect(result.items![4]).toMatchObject({ access: "read-only", id: "tools.calendar" });
+    expect(result.items![3]).toMatchObject({ access: "read-only", id: "tools.calendar" });
     expect(result).not.toHaveProperty("taskId");
     expect(result).not.toHaveProperty("operationId");
     expect(JSON.stringify(result)).not.toContain("not-part-of-discovery");
     expect(tabList).not.toHaveBeenCalled();
-    const chromeOnly: ConnectionCaller = {
+    const profileOnly: ConnectionCaller = {
       ...connection,
       grant: {
         scope: "selected",
         tasks: false,
-        resources: [{ kind: "chrome-tabs", sourceId: chromeId }],
+        resources: [{ kind: "browser-profile", profileId: browserId }],
       },
     };
     // Nothing to list says so, naming nothing the selected grant does not hold.
-    const empty = await fixture(false).read({}, chromeOnly);
+    const empty = await fixture(false).read({}, profileOnly);
     expect(empty).toEqual({
       items: [],
       nextCursor: null,
@@ -327,25 +278,9 @@ describe("discover before registration", () => {
     });
   });
 
-  it("keeps a paired Chrome source reachable by ID even when it has no visible tabs", async () => {
-    const { read, tabList } = fixture(true, false);
-    const list = await read();
-    expect(list.items!.find((entry) => entry.id === chromeId)).toMatchObject({
-      kind: "chrome-tabs",
-      reachable: false,
-    });
-    expect(tabList).not.toHaveBeenCalled();
-    expect(await read({ id: chromeId })).toMatchObject({
-      item: { id: chromeId },
-      items: [],
-      nextCursor: null,
-    });
-  });
-
-  it.each([
-    [browserId, "tab_profile"],
-    [chromeId, "tab_chrome"],
-  ])("uses the recorded tab handler for %s", async (id, tabId) => {
+  it("uses the recorded tab handler for a profile", async () => {
+    const id = browserId;
+    const tabId = "tab_profile";
     const { read, tabList } = fixture();
     const result = await read({ id, taskId: directTask });
     expect(tabList).toHaveBeenCalledExactlyOnceWith(
@@ -448,7 +383,6 @@ describe("discover before registration", () => {
         }),
       },
       {
-        ...chromeLookup(false),
         tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
       },
     );
@@ -541,7 +475,7 @@ describe("discover before registration", () => {
   });
 
   it("checks the cursor only after resolving the visible id", async () => {
-    const { read, tabList } = fixture(true, true, 51);
+    const { read, tabList } = fixture(true, 51);
     const { nextCursor } = await read({ id: macId });
     expect(nextCursor).toEqual(expect.any(String));
     for (const id of ["", createId("browserProfile")]) {
@@ -583,7 +517,7 @@ describe("discover before registration", () => {
   });
 
   it("pages beyond 50 windows before proceeding to apps", async () => {
-    const { read } = fixture(true, true, 51);
+    const { read } = fixture(true, 51);
     const first = await read({ id: macId });
     expect(first.items).toHaveLength(50);
     expect(first.items?.every((entry) => entry.kind === "tab")).toBe(true);
@@ -619,7 +553,7 @@ describe("discover before registration", () => {
 
   it("keeps a recorded read's receipt when a later step of the same call fails", async () => {
     const later = new OpensteerError({ code: "conflict", message: "Tabs are unavailable." });
-    const { read, computerApps } = fixture(true, true, 1, async () => {
+    const { read, computerApps } = fixture(true, 1, async () => {
       throw later;
     });
     const original = computerApps.getMockImplementation()!;
@@ -703,7 +637,6 @@ describe("discover before registration", () => {
     expect(new Set(items.map(({ kind }) => kind))).toEqual(
       new Set([
         "browser-profile",
-        "chrome-tabs",
         "tab",
         "app",
         "phone",
@@ -770,7 +703,6 @@ describe("discover before registration", () => {
     });
     for (const id of [
       browserId,
-      chromeId,
       "tab_profile",
       macId,
       macApp.id,

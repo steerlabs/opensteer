@@ -3,6 +3,7 @@ import { desktopDeploymentPaths } from "../app/application-paths.js";
 import {
   verifyDeviceLeaveSignature,
   verifyDeviceSessionBindingSignature,
+  verifyPresenceSignature,
 } from "@opensteer/runner-auth";
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -53,6 +54,7 @@ import {
   type DesktopLocalRunnerTargetAuthority,
 } from "./local-runner-authority.js";
 import {
+  hostFollows,
   LocalRunnerService,
   type LocalRunnerServiceDependencies,
   type UtilityProcessLike,
@@ -501,7 +503,7 @@ describe("LocalRunnerService", () => {
         await running.service.reconcile();
         expect(running.fork).toHaveBeenCalledOnce();
         await expect(running.service.start(startInput(target.deploymentId))).rejects.toThrow(
-          "Connect again",
+          "Add it again",
         );
       }
     },
@@ -649,6 +651,58 @@ describe("LocalRunnerService", () => {
     expect(hasStopMessage(childFor(running.children, manual.hostUrl))).toBe(false);
   });
 
+  it("proves presence on the main Mac with its main computer's key, binding the window's session first", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const home = targets.add("https://main-mac.opensteer.test");
+    const config = await configuration(directory);
+    const key = generateKeyPairSync("ed25519");
+    const publicKeyPem = key.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const runnerId = RunnerIdSchema.parse(createId("runner"));
+    const session: FakeSession = {
+      id: createId("authSession"),
+      deviceId: null,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    const running = fixture(config, targets, undefined, undefined, {
+      currentSession: async () => session,
+      mainComputer: async (deploymentId) =>
+        deploymentId === home.deploymentId
+          ? { runnerId, privateKey: key.privateKey, origin: home.hostUrl }
+          : null,
+    });
+    // Not this window's session: nothing signs.
+    await expect(
+      running.service.presenceSigner(home.deploymentId, createId("authSession")),
+    ).resolves.toBeNull();
+    const sign = await running.service.presenceSigner(home.deploymentId, session.id);
+    expect(sign).not.toBeNull();
+    const [bind] = running.host.binds;
+    expect(bind).toMatchObject({ deploymentId: home.deploymentId, machineId: runnerId });
+    expect(
+      verifyDeviceSessionBindingSignature(publicKeyPem, {
+        ...bind!.proof,
+        deploymentId: home.deploymentId,
+        runnerId,
+        sessionId: session.id,
+      }),
+    ).toBe(true);
+    const proof = sign!({ command: "machine.revoke", inputDigest: "digest" });
+    expect(
+      verifyPresenceSignature(publicKeyPem, {
+        deploymentId: home.deploymentId,
+        sessionId: session.id,
+        command: "machine.revoke",
+        inputDigest: "digest",
+        ...proof,
+      }),
+    ).toBe(true);
+    // Bound once: the next proof signs without binding again.
+    await running.service.presenceSigner(home.deploymentId, session.id);
+    expect(running.host.binds).toHaveLength(1);
+  });
+
   it("binds its own session with only this Deployment's key and keeps removed attempts fenced until explicit setup", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();
@@ -704,10 +758,10 @@ describe("LocalRunnerService", () => {
     await removing;
     expect(clear).toHaveBeenCalledWith(first.deploymentId);
     await expect(running.service.assertSessionAllowed(first.deploymentId)).rejects.toThrow(
-      "Connect again",
+      "Add it again",
     );
     await expect(running.service.bindDeviceSession(first.deploymentId)).rejects.toThrow(
-      "not an active device",
+      "devices right now",
     );
     expect(running.host.binds).toHaveLength(1);
     await expect(
@@ -1070,6 +1124,232 @@ describe("LocalRunnerService", () => {
     }
   });
 
+  it("after a restore, binds a new session with its own key by itself while the account is signed in here", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://restored.opensteer.test");
+    const cleared: string[] = [];
+    const fresh = (): FakeSession => ({
+      id: createId("authSession"),
+      deviceId: null,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    let session = fresh();
+    const running = fixture(config, targets, undefined, undefined, {
+      // A session cleared here is a new one the next time: the account signs this Mac in again.
+      clearDeploymentSession: async (id) => {
+        cleared.push(id);
+        session = fresh();
+      },
+      currentSession: async () => session,
+    });
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    const runnerId = readTestIdentity(child.dataDirectory)!.runnerId;
+    await running.service.bindDeviceSession(target.deploymentId);
+    try {
+      // The Mac's old session ended with the restore: the confirmation it starts is answered by
+      // the Host keeping this device but wanting a new sign-in.
+      const ending = running.service.sessionLost(target.deploymentId);
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+      await ending;
+      await eventually(() => running.children.length === 2);
+      const confirming = childAt(running.children, 1);
+      confirming.emit("message", { type: "runner.worker.sign-in-required" });
+      confirming.emit("message", { type: "runner.worker.sign-in-required" });
+      await eventually(() => running.host.binds.length === 2);
+      expect(running.host.binds[1]).toMatchObject({ machineId: runnerId });
+      expect(cleared).toContain(target.deploymentId);
+      await eventually(
+        async () =>
+          (await running.service.status(target.deploymentId)).membership?.sessionState === "ready",
+      );
+      await expect(
+        running.service.assertSessionAllowed(target.deploymentId),
+      ).resolves.toBeUndefined();
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("after a restore, asks to sign in again when nothing is signed in here, and never for a removed Mac", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://restored-signed-out.opensteer.test");
+    const removed = targets.add("https://restored-removed.opensteer.test");
+    const running = fixture(config, targets, undefined, undefined, {
+      currentSession: async () => null,
+    });
+    try {
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      child.emit("message", { type: "runner.worker.sign-in-required" });
+      await eventually(
+        async () =>
+          (await running.service.status(target.deploymentId)).membership?.sessionState ===
+          "sign-in-again",
+      );
+      expect(running.host.binds).toEqual([]);
+
+      // Removal reached this Mac: it erased its key and left, so nothing signs it in again.
+      const removing = running.service.start(startInput(removed.deploymentId));
+      await eventually(() => running.children.length === 2);
+      const gone = childAt(running.children, 1);
+      connect(gone);
+      await removing;
+      gone.emit("message", { type: "runner.worker.revoked" });
+      await eventually(
+        async () =>
+          (await running.service.status(removed.deploymentId)).membership?.state === "removed",
+      );
+      gone.emit("message", { type: "runner.worker.sign-in-required" });
+      await eventually(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return (await running.service.status(removed.deploymentId)).membership?.state === "removed";
+      });
+      expect(running.host.binds).toEqual([]);
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("carries on as the same device of an Opensteer that moved away from this Mac", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://moved.opensteer.test");
+    // The old Home's own Runner, in the copy set aside when Opensteer moved.
+    const movedRunner = path.join(directory, "moved", "runner");
+    await mkdir(movedRunner, { recursive: true });
+    writeTestIdentity(movedRunner, true);
+    const former = readTestIdentity(movedRunner)!;
+    const running = fixture(config, targets);
+    try {
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: movedRunner,
+        runnerName: "Studio Mac",
+      });
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      // Its own identity, enrolled already: no enrollment and no new key.
+      expect(readTestIdentity(child.dataDirectory)).toEqual(former);
+      expect(child.environment).not.toHaveProperty("OPENSTEER_ENROLLMENT_TOKEN");
+      connect(child);
+      expect([...(await running.service.joinedDeploymentIds())]).toEqual([target.deploymentId]);
+      await eventually(
+        async () => (await running.service.status(target.deploymentId)).runner.state === "running",
+      );
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
+        state: "active",
+        runnerId: former.runnerId,
+        sessionState: "ready",
+      });
+      // Copied, never moved: the copy set aside keeps it too. Asking again changes nothing.
+      expect(readTestIdentity(movedRunner)).toEqual(former);
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: movedRunner,
+        runnerName: "Studio Mac",
+      });
+      expect(running.children).toHaveLength(1);
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("ends a device membership without erasing anything once a Change makes this Mac the main computer", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://promoted.opensteer.test");
+    const running = fixture(config, targets);
+    try {
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      const runnerId = readTestIdentity(child.dataDirectory)!.runnerId;
+      await running.service.becameMain(target.deploymentId, createId("runner"));
+      expect([...(await running.service.joinedDeploymentIds())]).toEqual([target.deploymentId]);
+
+      const ending = running.service.becameMain(target.deploymentId, runnerId);
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+      await ending;
+      expect([...(await running.service.joinedDeploymentIds())]).toEqual([]);
+      expect(readTestIdentity(`${child.dataDirectory}.main-${runnerId}`)?.runnerId).toBe(runnerId);
+      // Nothing finds that identity again and calls this Mac a device of its own Opensteer.
+      await running.service.accountSignOutPreview();
+      expect(
+        (await readMemberships(path.join(directory, "runner", "desktop-runner.json"))).runners,
+      ).toEqual({});
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("follows the account's Opensteer to its new Host, and keeps one added by address pinned", async () => {
+    const pinned = mutableTargetAuthority();
+    const before = pinned.add("https://old.opensteer.test");
+    const moved = mutableTargetAuthority().add("https://new.opensteer.test");
+    const account = {
+      kind: "account",
+      issuer: "https://accounts.opensteer.test",
+      subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+    } as const satisfies DeploymentConnectionSource;
+    const after = {
+      ...moved,
+      deploymentId: before.deploymentId,
+      authority: signTestDiscoveryEnvelope(
+        { ...moved.authority.document, deploymentId: before.deploymentId },
+        testHostAuthorityKeys(),
+      ),
+    };
+    const membership = { hostAuthority: before.authority, provenance: account };
+    expect(hostFollows(membership, { ...before, source: account })).toBe(true);
+    expect(hostFollows(membership, { ...after, source: account })).toBe(true);
+    expect(
+      hostFollows(membership, {
+        ...after,
+        source: {
+          ...account,
+          subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      hostFollows(
+        { hostAuthority: before.authority, provenance: { kind: "manual" } },
+        { ...after, source: { kind: "manual" } },
+      ),
+    ).toBe(false);
+    expect(hostFollows(membership, { ...moved, source: account })).toBe(false);
+  });
+
   it("records at startup a session the Host already bound, without a window and without binding again", async () => {
     const directory = await temporaryDirectory();
     const config = await configuration(directory);
@@ -1116,7 +1396,7 @@ describe("LocalRunnerService", () => {
         (await running.service.status(target.deploymentId)).membership?.state === "removed",
     );
     await expect(running.service.assertSessionAllowed(target.deploymentId)).rejects.toThrow(
-      "Connect again",
+      "Add it again",
     );
     await running.service.shutdown();
     running.service.dispose();
@@ -1541,7 +1821,7 @@ describe("LocalRunnerService", () => {
     });
     const fresh = running.service.bindDeviceSession(target.deploymentId);
     expect(fresh).not.toBe(stale);
-    await expect(fresh).rejects.toThrow("not an active device");
+    await expect(fresh).rejects.toThrow("devices right now");
     reply.resolve();
     expect(await settled).toBeInstanceOf(Error);
     expect(
@@ -1877,12 +2157,12 @@ describe("LocalRunnerService", () => {
     // preference alone would read the status mid-reconcile.
     await eventually(async () => {
       const status = await running.service.status(target.deploymentId);
-      return status.runner.detail === "Waiting for this Deployment's verified route.";
+      return status.runner.detail === "Waiting for this Opensteer to be reachable.";
     });
 
     await expect(running.service.hasEnrolledRunners()).resolves.toBe(true);
     await expect(running.service.status(target.deploymentId)).resolves.toMatchObject({
-      runner: { detail: "Waiting for this Deployment's verified route.", state: "disabled" },
+      runner: { detail: "Waiting for this Opensteer to be reachable.", state: "disabled" },
     });
   });
 
@@ -2362,7 +2642,7 @@ describe("LocalRunnerService", () => {
 
     await expect(removeDevice(relaunched.service, target.deploymentId)).resolves.toMatchObject({
       membership: { state: "removed" },
-      runner: { detail: "This Mac was removed from this Deployment.", state: "disabled" },
+      runner: { detail: "This Mac was removed from this Opensteer’s devices.", state: "disabled" },
     });
     await expect(relaunched.service.hasEnrolledRunners()).resolves.toBe(false);
     await expect(
@@ -2606,7 +2886,7 @@ describe("LocalRunnerService", () => {
       await eventually(
         async () =>
           (await running.service.status(target.deploymentId)).runner.detail ===
-          "This Mac was removed from this Deployment.",
+          "This Mac was removed from this Opensteer’s devices.",
       );
       await expect(lstat(dataDirectory)).rejects.toThrow();
       await expect(running.service.hasEnrolledRunners()).resolves.toBe(false);
@@ -2624,6 +2904,41 @@ describe("LocalRunnerService", () => {
       expect(running.fork).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("erases saved passwords and cards when this Mac is removed, and retries if erasure fails once", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://revoked-passwords.opensteer.test");
+    let attempts = 0;
+    const erasePasswords = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("broker busy");
+    });
+    const running = fixture(await configuration(directory), targets, () => 0, undefined, {
+      erasePasswords,
+    });
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+
+    child.emit("message", { type: "runner.worker.revoked" });
+    await eventually(() => hasStopMessage(child));
+    child.emit("exit", 0);
+    await eventually(() => erasePasswords.mock.calls.length === 1);
+
+    // A transient passwords erasure failure leaves erasePending true so the next reconcile retries it.
+    await eventually(async () => {
+      await running.service.reconcile().catch(() => undefined);
+      return erasePasswords.mock.calls.length === 2;
+    });
+    await eventually(
+      async () =>
+        (await running.service.status(target.deploymentId)).runner.detail ===
+        "This Mac was removed from this Opensteer’s devices.",
+    );
+  });
 
   it("waits for an in-flight profile erasure before shutdown resolves", async () => {
     const directory = await temporaryDirectory();
@@ -2756,7 +3071,7 @@ describe("LocalRunnerService", () => {
 
     await expect(removing).resolves.toMatchObject({
       runner: {
-        detail: "This Mac was removed from this Deployment.",
+        detail: "This Mac was removed from this Opensteer’s devices.",
         enrolled: false,
         environmentId: null,
         runnerId: null,
@@ -2789,7 +3104,7 @@ describe("LocalRunnerService", () => {
 
     await expect(removing).resolves.toMatchObject({ runner: { state: "disabled" } });
     await expect(startOutcome).resolves.toMatchObject({
-      message: "This Mac left the Deployment before its Runner connected.",
+      message: "This Mac was removed before it finished connecting.",
     });
     await expect(running.service.hasEnrolledRunners()).resolves.toBe(false);
   });
@@ -3443,12 +3758,14 @@ function fixture(
     readonly clearDeploymentSession?: LocalRunnerServiceDependencies["clearDeploymentSession"];
     readonly computerUse?: LocalRunnerServiceDependencies["computerUse"];
     readonly profileErasure?: DesktopBrowserProfileErasure;
+    readonly erasePasswords?: LocalRunnerServiceDependencies["erasePasswords"];
     /** A worker that answers neither the stop message nor the kill. */
     readonly stubborn?: boolean;
     readonly stopTimeouts?: LocalRunnerServiceDependencies["stopTimeouts"];
     readonly agentsStoppedSince?: LocalRunnerServiceDependencies["agentsStoppedSince"];
     readonly onUncontainedBoot?: LocalRunnerServiceDependencies["onUncontainedBoot"];
     readonly userEnvironment?: LocalRunnerServiceDependencies["userEnvironment"];
+    readonly mainComputer?: LocalRunnerServiceDependencies["mainComputer"];
   } = {},
 ) {
   const children: FakeUtilityProcess[] = [];
@@ -3478,6 +3795,7 @@ function fixture(
   const service = new LocalRunnerService(config, {
     ...(options.assertAccountSource ? { assertAccountSource: options.assertAccountSource } : {}),
     hostApi: host.api,
+    ...(options.mainComputer ? { mainComputer: options.mainComputer } : {}),
     ...(options.leaveFetch ? { leaveFetch: options.leaveFetch } : {}),
     ...(options.fenceDeployment ? { fenceDeployment: options.fenceDeployment } : {}),
     ...(options.clearDeploymentSession
@@ -3486,6 +3804,7 @@ function fixture(
     ...(browser ? { browser } : {}),
     computerName: async () => "Studio Mac",
     ...(options.profileErasure ? { profileErasure: options.profileErasure } : {}),
+    ...(options.erasePasswords ? { erasePasswords: options.erasePasswords } : {}),
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
     fork,
     inspectIdentity: async (dataDirectory: string) => readTestIdentity(dataDirectory),

@@ -721,6 +721,212 @@ describe("TabCaptureService", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await ready(service)).not.toBe(w6);
   });
+
+  it("uses chromeMediaSource:'tab' via getMediaSourceId, pumps debugger-free stills while locked, and promotes seamlessly on unlock", async () => {
+    vi.useFakeTimers();
+    let locked = true;
+    const lockListeners = new Set<(next: boolean) => void>();
+    const lockState = {
+      isLocked: () => locked,
+      subscribe: (listener: (next: boolean) => void) => {
+        lockListeners.add(listener);
+        return () => lockListeners.delete(listener);
+      },
+    };
+    const setLocked = (next: boolean) => {
+      locked = next;
+      for (const listener of lockListeners) listener(next);
+    };
+
+    const { service, diagnostic } = makeService({ lockState, stillPumpIntervalMs: 250 });
+    const { lease, diagnostic: leaseDiagnostic } = makeLease(service);
+    const window = await ready(service);
+
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]);
+    const frame = { isDestroyed: vi.fn(() => false) };
+    const capturePage = vi.fn(async () => ({
+      isEmpty: () => false,
+      toJPEG: vi.fn(() => jpegBytes),
+    }));
+    const getMediaSourceId = vi.fn(() => "web-contents-media-stream://tab-42");
+    const tab = {
+      frame,
+      webContents: {
+        mainFrame: frame,
+        isDestroyed: vi.fn(() => false),
+        invalidate: vi.fn(),
+        capturePage,
+        getMediaSourceId,
+      },
+    };
+
+    // Start while OS screen is locked -> sends trackless: true, skips getMediaSourceId.
+    const attempt = capture(lease, tab);
+    const started = await startMessage(window);
+    expect(started.payload).toMatchObject({ type: "start", trackless: true });
+    expect(started.payload).not.toHaveProperty("mediaSourceId");
+    expect(getMediaSourceId).not.toHaveBeenCalled();
+
+    // Renderer reports started in still mode -> resolves session and starts debugger-free capturePage pump!
+    rendererEvent(window, {
+      ...started.payload,
+      type: "started",
+      sourceMode: "still",
+      reason: "screen-locked",
+    });
+    const session = await attempt.result;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(capturePage).toHaveBeenCalledWith(undefined, { stayHidden: true });
+    expect(commands(window)).toContainEqual({
+      type: "still",
+      captureId: started.payload.captureId,
+      jpeg: new Uint8Array(jpegBytes),
+      forceKey: true,
+    });
+    expect(leaseDiagnostic).toHaveBeenCalledWith({
+      event: "media.capture.still-mode-entered",
+      owner: "home-a",
+      stream: 1,
+      reason: "screen-locked",
+    });
+    expect(attempt.request.onEnded).not.toHaveBeenCalled();
+
+    // Unchanged 2nd tick at 250ms skips sending a duplicate still and backs off to 500ms!
+    await vi.advanceTimersByTimeAsync(250);
+    expect(capturePage).toHaveBeenCalledTimes(2);
+    expect(commands(window).filter((c) => (c as EncoderMessage).type === "still")).toHaveLength(1);
+
+    // Changing pixels at +500ms emits a delta still (forceKey: false) and resets backoff to 250ms.
+    const changedBytes = Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]);
+    capturePage.mockResolvedValueOnce({
+      isEmpty: () => false,
+      toJPEG: vi.fn(() => changedBytes),
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(capturePage).toHaveBeenCalledTimes(3);
+    expect(commands(window)).toContainEqual({
+      type: "still",
+      captureId: started.payload.captureId,
+      jpeg: new Uint8Array(changedBytes),
+      forceKey: false,
+    });
+
+    // Unlock OS -> immediately enqueues swap-source with mediaSourceId and grants video-only media permission.
+    setLocked(false);
+    await vi.waitFor(() =>
+      expect(commands(window)).toContainEqual({
+        type: "swap-source",
+        captureId: started.payload.captureId,
+        mediaSourceId: "web-contents-media-stream://tab-42",
+        maxFps: 30,
+        maxLongSide: 1920,
+      }),
+    );
+    expect(getMediaSourceId).toHaveBeenCalledWith(window.webContents);
+
+    // Permission check handler grants video or unspecified mediaType (Electron tab capture) and denies audio.
+    expect(
+      partition().handlers.permissionCheck!(
+        window.webContents as unknown as WebContents,
+        "media",
+        "",
+        { isMainFrame: true } as Electron.PermissionCheckHandlerHandlerDetails,
+      ),
+    ).toBe(true);
+    expect(
+      partition().handlers.permissionCheck!(
+        window.webContents as unknown as WebContents,
+        "media",
+        "",
+        { isMainFrame: true, mediaType: "audio" } as Electron.PermissionCheckHandlerHandlerDetails,
+      ),
+    ).toBe(false);
+
+    // Permission handler grants video-only media while activeAcquire is live, denies audio.
+    const mediaCb = vi.fn();
+    partition().handlers.permissionRequest!(
+      window.webContents as unknown as WebContents,
+      "media",
+      mediaCb,
+      { isMainFrame: true, mediaTypes: ["video"] } as Electron.MediaAccessPermissionRequest,
+    );
+    expect(mediaCb).toHaveBeenCalledWith(true);
+    const audioCb = vi.fn();
+    partition().handlers.permissionRequest!(
+      window.webContents as unknown as WebContents,
+      "media",
+      audioCb,
+      { isMainFrame: true, mediaTypes: ["audio"] } as Electron.MediaAccessPermissionRequest,
+    );
+    expect(audioCb).toHaveBeenCalledWith(false);
+
+    // First swap fails transiently (e.g. Chromium IO thread hasn't processed unlock yet) -> retries in 150ms!
+    rendererEvent(window, {
+      type: "source-swap-failed",
+      captureId: started.payload.captureId,
+      stream: 1,
+      reason: "Could not start video source",
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    const swaps = commands(window).filter((cmd) => (cmd as EncoderMessage).type === "swap-source");
+    expect(swaps).toHaveLength(2);
+
+    // Second swap succeeds -> stops still pump and emits track-restored!
+    rendererEvent(window, {
+      type: "source-ready",
+      captureId: started.payload.captureId,
+      stream: 1,
+    });
+    expect(diagnostic).toHaveBeenCalledWith({
+      event: "media.capture.track-restored",
+      owner: "home-a",
+      stream: 1,
+    });
+    const countAfterRestore = capturePage.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(capturePage).toHaveBeenCalledTimes(countAfterRestore);
+
+    // Relays encoder-recovered diagnostic without ending the capture.
+    rendererEvent(window, {
+      type: "diagnostic",
+      kind: "encoder-recovered",
+      captureId: started.payload.captureId,
+      stream: 1,
+      reason: "encoder-queue-stalled",
+      stalledMs: 1300,
+      softwarePinned: false,
+      recoveriesInWindow: 1,
+      width: 1920,
+      height: 1200,
+    });
+    expect(leaseDiagnostic).toHaveBeenCalledWith({
+      event: "media.capture.encoder-recovered",
+      owner: "home-a",
+      stream: 1,
+      reason: "encoder-queue-stalled",
+      stalledMs: 1300,
+      softwarePinned: false,
+      recoveriesInWindow: 1,
+      width: 1920,
+      height: 1200,
+    });
+
+    // If a live track ends unexpectedly (source-lost), enter still mode without tearing down or recycling renderer!
+    rendererEvent(window, {
+      type: "source-lost",
+      captureId: started.payload.captureId,
+      stream: 1,
+      reason: "track-ended",
+    });
+    await Promise.resolve();
+    expect(capturePage.mock.calls.length).toBeGreaterThan(countAfterRestore);
+    expect(attempt.request.onEnded).not.toHaveBeenCalled();
+    expect(window.isDestroyed()).toBe(false);
+
+    await session.close();
+  });
 });
 
 it("models duplicate Electron handlers and their removal", () => {

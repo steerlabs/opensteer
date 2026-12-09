@@ -17,6 +17,11 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason:
       "The owner's list, the row an edit rewrites, token creation replay, and the row used to authenticate a token. Plugin publication copies a prior binding's stored grant and compares the locked previous rows for version handover. It admits the publisher through the standing read before writing.",
   },
+  "packages/database/src/device-driver-store.ts": {
+    count: 2,
+    reason:
+      "Folding an iPhone screen into its phone: the connections whose grants name the screen are locked, then each grant is rewritten to name the phone's row. A rewrite of what the person already allowed, never an admission.",
+  },
 };
 
 it("reads a connection's grant for its standing in one statement only", () => {

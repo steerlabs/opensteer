@@ -5,6 +5,218 @@
 
 /* ---- Settings › Devices ---- */
 
+/* Which computer is the main one: a single summary line under the page title. It is quieter
+   than the cards below it (no rim, no lift) so it reads as a fact about the list, not a row of
+   it; its computer is listed again under Computers, tagged Main. */
+.devices-main {
+  margin: 0;
+}
+
+.devices-main__inner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-md);
+  background: var(--fill-match);
+  color: inherit;
+  text-decoration: none;
+}
+
+/* The name opens its device page; Change… sits beside it, never inside the link. */
+.devices-main__open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  margin: calc(-1 * var(--space-4)) 0;
+  padding: var(--space-4) 0;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  text-decoration: none;
+}
+
+.devices-main__inner:has(> a.devices-main__open:hover) {
+  background: var(--fill-quiet);
+}
+
+a.devices-main__open:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: 2px;
+}
+
+.devices-main__change {
+  flex: none;
+}
+
+/* Moving or paused: where the main computer was, and above the composer. */
+.main-hold {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-10);
+  min-width: 0;
+  padding: var(--space-12) var(--space-14);
+  border: 1px solid var(--amber-line);
+  border-radius: var(--radius-md);
+  background: var(--amber-wash);
+}
+
+.main-hold--compact {
+  margin-bottom: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+}
+
+.main-hold__glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 1lh;
+  color: var(--amber-text);
+}
+
+.main-hold__glyph .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.main-hold__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.main-hold__title {
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.main-hold__detail {
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+.main-hold--compact .main-hold__title {
+  font-size: var(--text-lg);
+}
+
+.main-hold--compact .main-hold__detail {
+  font-size: var(--text-md);
+}
+
+.main-hold__stop {
+  flex: none;
+  align-self: center;
+}
+
+.main-moved {
+  align-items: center;
+  margin-bottom: var(--space-12);
+}
+
+.main-change {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.main-change__lead {
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.main-change__choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.main-change__happens {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.main-change__happens-title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+}
+
+.main-change__happens ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+  padding-left: var(--space-16);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+}
+
+@media (max-width: 560px) {
+  .devices-main__inner {
+    flex-wrap: wrap;
+  }
+}
+
+.devices-main__glyph {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.devices-main__glyph .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* One line when it fits; the status drops under the name when it doesn't. */
+.devices-main__text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-12);
+  min-width: 0;
+}
+
+.devices-main__heading {
+  min-width: 0;
+  font-size: var(--text-2xl);
+  overflow-wrap: anywhere;
+}
+
+.devices-main__label {
+  color: var(--muted);
+}
+
+.devices-main__name {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.devices-main__status {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-6);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+.devices-main__chevron {
+  flex: none;
+  color: var(--muted);
+}
+
 .devices-list,
 .settings-content__inner > .devices-list {
   margin: 0;
@@ -68,14 +280,35 @@ a.devices-row:focus-visible {
   flex: none;
 }
 
+.devices-row__tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px var(--space-8);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--line-strong);
+  background: var(--fill-plate);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
 .devices-row__uses {
   color: var(--muted);
 }
 
 .devices-row__status {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-6);
+}
+
+/* A status that wraps keeps its dot on the first line, not halfway down. */
+.devices-row__status > .status-dot,
+.devices-main__status > .status-dot {
+  margin-top: calc((1lh - 7px) / 2);
 }
 
 .devices-row__chevron {
@@ -106,6 +339,42 @@ a.devices-row:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
+}
+
+/* Advanced, in a dialog: the same quiet label settings pages use, with the app's chevron in place
+   of the text glyph, turned a quarter when open. */
+.add-device__advanced > .add-device__advanced-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--control-height);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  list-style: none;
+  cursor: pointer;
+}
+
+.add-device__advanced > .add-device__advanced-summary::before {
+  content: none;
+}
+
+.add-device__advanced > .add-device__advanced-summary:hover {
+  color: var(--text-soft);
+}
+
+.add-device__advanced-chevron {
+  width: 14px;
+  height: 14px;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.add-device__advanced[open] .add-device__advanced-chevron {
+  transform: rotate(90deg);
+}
+
+.add-device__advanced > .add-device__choices {
+  margin-top: var(--space-8);
 }
 
 .add-device__panel > p {
@@ -157,85 +426,6 @@ a.devices-row:focus-visible {
   margin-top: var(--space-8);
 }
 
-.add-device__pairing {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-6);
-  padding-top: var(--space-12);
-  border-top: 1px solid var(--line);
-}
-
-.add-device__pairing p {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.add-device__label {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-}
-
-.add-device__checkbox {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-8);
-  cursor: pointer;
-}
-
-.add-device__checkbox input {
-  flex: none;
-  margin-top: 3px;
-}
-
-.add-device__checkbox-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.add-device__checkbox-title {
-  color: var(--text);
-  font-size: var(--text-md);
-  line-height: 1.4;
-}
-
-.add-device__checkbox-detail {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.add-device__command {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  min-width: 0;
-}
-
-.add-device__command-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
-}
-
-.add-device__command pre {
-  margin: 0;
-  max-height: 12rem;
-  overflow: auto;
-  padding: var(--space-10) var(--space-12);
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-sm);
-  background: var(--surface-code);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 /* ---- One device ---- */
 
 .device-page__content {
@@ -273,6 +463,10 @@ a.devices-row:focus-visible {
 
 .device-uses__card {
   overflow: hidden;
+}
+
+.device-uses__card + .device-uses__subtitle {
+  margin-top: var(--space-16);
 }
 
 .device-uses__item + .device-uses__item {
@@ -519,6 +713,36 @@ a.devices-row:focus-visible {
   margin: calc(var(--space-4) * -1) 0 0;
   color: var(--muted);
   font-size: var(--text-sm);
+}
+
+/* "Let agents use this Mac": the one choice adding a Mac asks, on the plate it is made on. */
+.desktop-entry__switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-16);
+}
+
+.desktop-entry__switch-words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.desktop-entry__switch-label {
+  font-weight: var(--weight-strong);
+}
+
+.desktop-entry__switch-detail {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.desktop-entry__switch .switch {
+  flex: none;
 }
 
 .desktop-entry__form {
@@ -819,4 +1043,88 @@ a.devices-row:focus-visible {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-8);
+}
+
+/* ---- On the New task page of a computer with no phone yet: one code to scan ---- */
+.phone-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+  margin-top: var(--space-16);
+  padding: var(--space-14) var(--space-16);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.phone-card .setup-scan__svg {
+  flex: none;
+  width: 96px;
+  height: 96px;
+  border-radius: var(--radius-sm);
+}
+
+.phone-card__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.phone-card__title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.phone-card__body {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.phone-card__dismiss {
+  align-self: flex-start;
+}
+
+/* Opensteer moving onto this Mac: the steps in order, the one under way marked. */
+.moving-here__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.moving-here__step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+}
+
+.moving-here__step::before {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border: 1px solid var(--rim-control);
+  border-radius: 50%;
+  content: "";
+}
+
+.moving-here__step--done::before {
+  border-color: var(--muted);
+  background: var(--muted);
+}
+
+.moving-here__step--now {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.moving-here__step--now::before {
+  border-color: var(--ember);
+  background: var(--ember);
 }

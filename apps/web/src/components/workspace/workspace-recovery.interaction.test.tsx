@@ -70,7 +70,9 @@ describe("the review's findings", () => {
             phase: "recovering",
             showInterruption: true,
             trying: false,
-            issue: { code: "connection", reason: "unreachable" },
+            // Opensteer on this computer not answering keeps Retry; an asleep main computer has none.
+            route: "same-computer",
+            issue: { code: "connection", reason: "unreachable", route: "same-computer" },
           };
           unreachable.set(real, shown);
         }
@@ -79,7 +81,7 @@ describe("the review's findings", () => {
       return `/tasks/${thread.id}`;
     });
     const retry = vi.spyOn(client.connection, "retry");
-    expect(element(".connection-pill__label").textContent).toMatch(/^Can't reach /u);
+    expect(element(".connection-pill__label").textContent).toBe("Opensteer isn't responding");
     expect(document.querySelector(".thread__connection")).toBeNull();
     await click(element(".connection-pill__action"));
     expect(retry).toHaveBeenCalledExactlyOnceWith();
@@ -1183,7 +1185,7 @@ describe("a computer that can't show its apps, on the start page", () => {
     ).toBe("Needs update");
 
     await click(line);
-    expect(history.at(-1)!.path).toBe(`/settings/devices/${encodeURIComponent(mini.id)}`);
+    expect(history.at(-1)!.path).toBe(`/devices/${encodeURIComponent(mini.id)}`);
   });
 
   it("typed, an app whose computer waits on its owner says so, the keyboard reaches it, and Enter opens the computer's page", async () => {
@@ -1205,7 +1207,7 @@ describe("a computer that can't show its apps, on the start page", () => {
     expect(element(".start-result__action", notes).textContent).toBe("Needs permission");
     expect(notes.getAttribute("aria-disabled")).toBeNull();
     await pressEnter(field);
-    expect(history.at(-1)!.path).toBe(`/settings/devices/${encodeURIComponent(mini.id)}`);
+    expect(history.at(-1)!.path).toBe(`/devices/${encodeURIComponent(mini.id)}`);
   });
 
   it("a line that stops needing its owner and is only away hands the keyboard to the search field", async () => {

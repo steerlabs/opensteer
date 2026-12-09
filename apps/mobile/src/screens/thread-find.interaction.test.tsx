@@ -129,7 +129,7 @@ describe("Find in conversation", () => {
   it("says a computer no longer open under the sheet's bar, with Close its one way out", () => {
     harness.selection = { deploymentId: "other", hostClient: null };
     const container = render();
-    expect(container.textContent).toContain("This Home is no longer open.");
+    expect(container.textContent).toContain("This Opensteer is no longer open.");
     expect(container.querySelector('[data-testid="sheet-bar"] h1')?.textContent).toBe("Find");
     expect(controls(container)).toEqual(["Close"]);
     act(() => container.querySelector<HTMLElement>('[aria-label="Close"]')!.click());

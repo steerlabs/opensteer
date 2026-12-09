@@ -130,6 +130,25 @@ export class PasswordsService {
     await this.#call("window.open", {});
   }
 
+  /**
+   * Erases all saved passwords, cards, grants and keys stored on this Mac.
+   * Called when this Mac is removed from Opensteer.
+   */
+  async eraseVault(): Promise<void> {
+    if (this.#unsupported()) return;
+    try {
+      await this.#call("vault.erase", {});
+    } catch (error) {
+      if (
+        error instanceof PasswordsBrokerFailure &&
+        error.message === passwordsBrokerNotBuiltMessage
+      ) {
+        return;
+      }
+      throw error;
+    }
+  }
+
   /** The narrow surface the login authority uses. */
   broker(
     protocolVersion: PasswordsBrokerProtocolVersion = this.#options.protocolVersion ??

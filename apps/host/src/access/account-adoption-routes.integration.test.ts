@@ -31,8 +31,6 @@ integration("Host Account adoption routes", () => {
   beforeEach(async () => {
     await sql`
       truncate table
-        account_directory_projections,
-        account_directory_provider,
         host_account_adoption_proofs,
         security_audit,
         auth_accounts,

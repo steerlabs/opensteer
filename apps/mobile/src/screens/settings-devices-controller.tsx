@@ -1,16 +1,19 @@
 import { useUnreadableResources } from "@opensteer/client/react";
-import { SettingsComputerEnrollment } from "./settings-computer-enrollment.js";
 import { Sheet } from "../ui/sheet.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
-import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import {
+  mutationIdempotencyKey,
+  unwrapRpcResult,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import {
   computerAppDefinitions,
   computerAppPlatformRequirementLabel,
   type IntegrationDefinitionSummaryView,
 } from "@opensteer/client/integrations";
 import { pluginChangeAffects } from "@opensteer/client/plugins";
-import { connectDeviceDraftText } from "@opensteer/client/settings";
 import { useNavigation } from "@react-navigation/native";
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -42,7 +45,10 @@ import {
   type DeviceListRow,
   type PhoneHere,
 } from "./devices-model.js";
-import type { NativeSettingsSection } from "./native-settings-page.types.js";
+import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import { ChangeMainComputer } from "./change-main-computer.js";
+import { mainComputerRows } from "./main-computer-model.js";
+import { mainComputerWords } from "@opensteer/client/computers";
 import { otherDevicesSettingsRows } from "./settings-model.js";
 import { useSettingsHost } from "./use-settings-host.js";
 import { shareMacLink } from "./welcome-model.js";
@@ -52,6 +58,7 @@ const machineKinds = ["machine"] as const;
 export function DevicesSettingsController(): ReactNode {
   const [adding, setAdding] = useState(false);
   const [settingUp, setSettingUp] = useState<IntegrationDefinitionSummaryView | null>(null);
+  const [changing, setChanging] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const navigation = useNavigation();
   const client = useMobileClient();
@@ -121,11 +128,26 @@ export function DevicesSettingsController(): ReactNode {
   const waiting = useHostValue(host, selectWaitingThreads, "");
   const iphoneAppsAvailable = useHostValue(host, (value) => value.iphoneAppsAvailable, false);
   const devicesAvailable = useHostValue(host, selectDevicesAvailable, false);
-  const homeKind = usePhoneHome({
+  const home = usePhoneHome({
     exposure: useHostValue(host, selectHomeExposure, undefined),
     homeKind: useHostValue(host, selectHomeKind, undefined),
     deploymentId: useHostValue(host, selectHomeDeploymentId, null),
-  }).kind;
+  });
+  const homeKind = home.kind;
+  const lastBackupAt = home.computer?.lastBackupAt ?? null;
+  const mainComputer = useHostValue(host, selectMainComputer, undefined);
+  const stopMove = useScreenAction(host, "main-computer-change-cancel", {
+    label: "stop moving Opensteer",
+    done: "stopped",
+    happened: "the move stopped",
+    execute: () =>
+      host === null
+        ? Promise.reject(new Error("No Opensteer is open."))
+        : host.dispatch({
+            idempotencyKey: mutationIdempotencyKey("main-computer-change-cancel"),
+            type: "mainComputer.change.cancel",
+          }),
+  });
   const deploymentName = rows.find((row) => row.deploymentId === deploymentId)?.name ?? "";
 
   useLayoutEffect(() => {
@@ -159,8 +181,19 @@ export function DevicesSettingsController(): ReactNode {
         home: homeKind,
         deploymentName,
         devicesAvailable,
+        lastBackupAt,
+        mainComputer,
       }),
-    [deploymentName, devicesAvailable, here, homeKind, sessions.data, snapshot?.machines],
+    [
+      deploymentName,
+      devicesAvailable,
+      here,
+      homeKind,
+      lastBackupAt,
+      mainComputer,
+      sessions.data,
+      snapshot?.machines,
+    ],
   );
   const pluginRows = useMemo(
     () =>
@@ -222,8 +255,17 @@ export function DevicesSettingsController(): ReactNode {
 
   const answer =
     failure === null
-      ? settingsFooter(signOutDevice.line)
+      ? settingsFooter(signOutDevice.line ?? stopMove.line)
       : { text: failure, tone: "danger" as const };
+  const mainName =
+    snapshot?.machines.find((machine) => machine.kind === "home")?.name ?? deploymentName;
+  const stop = (): void =>
+    confirmDestructive({
+      title: mainComputerWords("move.stopTitle"),
+      message: mainComputerWords("move.stopDetail", { name: mainName }),
+      confirm: mainComputerWords("move.stop"),
+      onConfirm: () => void stopMove.run(undefined),
+    });
   const missing = settingsFooter(readLine(sessions, sessions.refresh));
   const dataToolsFooter = settingsFooter(readLine(dataTools, dataTools.refresh));
   // Devices that could not be read are said so, with Try again, never listed empty or stale.
@@ -251,7 +293,7 @@ export function DevicesSettingsController(): ReactNode {
       key: section.key,
       title: section.title,
       ...(section.footer === null ? {} : { footer: { text: section.footer } }),
-      rows: section.rows.flatMap((row) => [
+      rows: section.rows.flatMap((row): NativeSettingsRow[] => [
         {
           key: row.key,
           kind: "button" as const,
@@ -337,9 +379,23 @@ export function DevicesSettingsController(): ReactNode {
       ...(dataToolsFooter ? { footer: dataToolsFooter } : {}),
     });
 
+  // The main computer's own rows: Change…, or the move or pause in their place.
+  const shownSections = nativeSections.map((section) =>
+    section.key === "main" && section.rows[0]
+      ? {
+          ...section,
+          rows: mainComputerRows({
+            status: mainComputer,
+            computer: section.rows[0],
+            onChange: () => setChanging(true),
+            onStop: stop,
+          }),
+        }
+      : section,
+  );
   return (
     <>
-      <NativeSettingsPage sections={nativeSections} />
+      <NativeSettingsPage sections={shownSections} />
       {settingUp && dataTools.data && host && deploymentId ? (
         <DeviceAppSetupSheet
           connections={dataTools.data.connections}
@@ -352,23 +408,38 @@ export function DevicesSettingsController(): ReactNode {
           }}
         />
       ) : null}
-      <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
-        {adding && selection.hostClient ? (
-          <SettingsComputerEnrollment host={selection.hostClient} />
+      <Sheet
+        open={changing}
+        title={mainComputerWords("change.title")}
+        onClose={() => setChanging(false)}
+      >
+        {changing && host ? (
+          <ChangeMainComputer
+            from={mainName}
+            host={host}
+            mainMachineId={
+              snapshot?.machines.find((machine) => machine.kind === "home")?.id ?? null
+            }
+            onCloudComputer={homeKind.kind === "cloud"}
+            onGetCloudComputer={() => {
+              setChanging(false);
+              navigation.navigate("CloudComputer");
+            }}
+            onStarted={() => setChanging(false)}
+          />
         ) : null}
+      </Sheet>
+      <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
         <AddDeviceGuide
           sections={addDeviceGuideSections({
             mac: {
-              homeName:
-                selection.hostClient?.getSnapshot().identityConfig?.deployment.name ??
-                deploymentName,
               portalOrigin:
                 selection.hostClient?.getSnapshot().identityConfig?.portalOrigin ?? null,
+              publicOrigin:
+                selection.hostClient?.getSnapshot().identityConfig?.exposure === "networked"
+                  ? (selection.hostClient?.getSnapshot().identityConfig?.publicOrigin ?? null)
+                  : null,
               onShareLink: shareMacLink,
-            },
-            onConnectSomethingElse: () => {
-              setAdding(false);
-              void tasks.openNewTask(connectDeviceDraftText);
             },
           })}
         />
@@ -376,6 +447,8 @@ export function DevicesSettingsController(): ReactNode {
     </>
   );
 }
+
+const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;
 
 const selectDevicesAvailable = (snapshot: HostSnapshot): boolean =>
   snapshot.devicesAvailable === true;

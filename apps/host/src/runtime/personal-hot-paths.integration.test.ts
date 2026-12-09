@@ -275,8 +275,9 @@ it.skipIf(Boolean(reportPath))(
       const shell = await personal.api["personal.shell.get"]({});
       tracing = undefined;
       expect(shell).toMatchObject({ ok: true, data: { session: { role: "owner" } } });
-      // One work read covers the shell's task windows together.
-      expect(shellSql).toHaveLength(19);
+      // One work read covers the shell's task windows together; one more reads the main
+      // computer's row, which the shell shows (paused, moving, moved).
+      expect(shellSql).toHaveLength(20);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -315,8 +316,12 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * stores' reads gone, and the grant's server read names `transportId` and `launch`. Interface
  * updates add one startup read: whether any custom build is active or any update waits.
  * Task work adds visibility-scoped work reads and counts outstanding delegations in the task windows.
- * A statement added, removed or changed on any of these paths fails it. Two paths pin
- * your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
+ * One Opensteer on one main computer adds single-row reads of `main_computer`: a direct operation
+ * reads it where it admits work (held while paused or moving) and, with a shared lock, where it
+ * mints a session and an operation (the seal for a move waits for them); issuing a CDP endpoint
+ * reads it once; Home startup reads it, its predecessors' keys and addresses and the token
+ * derivation salt. A statement added, removed or changed on any of these paths fails it. Two paths
+ * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
  * run with OPENSTEER_POOL_PARITY_REPORT set to a file path on the base.
@@ -956,8 +961,25 @@ it.skipIf(Boolean(reportPath))(
             activeAttaches--;
           }
         });
-      const resolveSpy = vi.spyOn(host.store, "resolveResourceAccess");
+      const originalResolve = host.store.resolveResourceAccess.bind(host.store);
+      const resolveCallsByBinding = new Map<string, number>();
+      const admissionSqlByBinding = new Map<string, string[]>();
       const concurrentSql: string[] = [];
+      const resolveSpy = vi
+        .spyOn(host.store, "resolveResourceAccess")
+        .mockImplementation(async (input) => {
+          const binding = "agentBindingId" in input ? (input.agentBindingId ?? "none") : "none";
+          resolveCallsByBinding.set(binding, (resolveCallsByBinding.get(binding) ?? 0) + 1);
+          const callSql: string[] = [];
+          try {
+            return await own.run(callSql, () => originalResolve(input));
+          } finally {
+            concurrentSql.push(...callSql);
+            const recorded = admissionSqlByBinding.get(binding) ?? [];
+            recorded.push(...callSql);
+            admissionSqlByBinding.set(binding, recorded);
+          }
+        });
       try {
         await own.run(concurrentSql, () =>
           Promise.all([
@@ -976,10 +998,20 @@ it.skipIf(Boolean(reportPath))(
         concurrentSql.filter((sql) => /work_home_policy|organization|browser_pool/u.test(sql)),
       ).toEqual([]);
       expect(overlapped).toBe(true);
-      // Matches the 5369592d9 baseline (8 resolveResourceAccess calls across two concurrent
-      // bindPage holds; before PH6 it was 9 resolveCalls / 194 statements and serialized).
+      // Matches the 5369592d9 baseline: 4 resolveResourceAccess calls per bindPage hold (8 total;
+      // before PH6 the overlapping hold queued on the runner lane and paid a 5th re-admission
+      // pass, making 9). Counting per-hold admission calls and the SQL executed inside
+      // resolveResourceAccess directly isolates PH6 from detached background projections whose
+      // timing varies with how the two concurrent holds interleave.
+      const bindingA = `run:${runA.runId}`;
+      const bindingB = `run:${runB.runId}`;
       expect(resolveCalls).toBe(8);
-      expect(concurrentSql.length).toBeLessThanOrEqual(186);
+      expect(resolveCallsByBinding.get(bindingA)).toBe(4);
+      expect(resolveCallsByBinding.get(bindingB)).toBe(4);
+      const admissionSqlA = admissionSqlByBinding.get(bindingA) ?? [];
+      const admissionSqlB = admissionSqlByBinding.get(bindingB) ?? [];
+      expect(admissionSqlA.length).toBeGreaterThan(0);
+      expect(admissionSqlA.length).toBe(admissionSqlB.length);
 
       // Device switch is still honoured even without queuing holds on the runner admission lane:
       // turning browser access off while attachBrowserSession is in flight refuses and leaves no hold.

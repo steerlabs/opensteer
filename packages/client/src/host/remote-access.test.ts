@@ -9,8 +9,11 @@ import {
   RemoteAccessPortError,
   RemoteAccessRunner,
   remoteAccessActionGoal,
+  remoteAccessStallMs,
   remoteAccessView,
+  type RemoteAccessActionId,
   type RemoteAccessFacts,
+  type RemoteAccessGoal,
   type RemoteAccessPort,
   type RemoteAccessRunState,
 } from "./remote-access.js";
@@ -65,7 +68,11 @@ function facts(overrides: Partial<RemoteAccessFacts> = {}): RemoteAccessFacts {
   };
 }
 
-const on = status({ mode: "connect", route: route("https://studio.connect.test") });
+const live = { since: "2026-12-01T00:00:00.000Z", state: "live" } as const;
+const on = status(
+  { mode: "connect", route: route("https://studio.connect.test") },
+  { reach: live },
+);
 const running = (goal: "turn-on", step: "sign-in" | "link"): RemoteAccessRunState => ({
   goal,
   kind: "running",
@@ -92,66 +99,118 @@ describe("remoteAccessView", () => {
     {
       name: "Connect unavailable in this build",
       facts: facts({ status: status({ accountLink: null }, { accountIssuer: null }) }),
-      expected: { state: "connect-unavailable", primary: null, privateNetwork: true },
-    },
-    {
-      name: "off",
-      facts: facts(),
       expected: {
-        state: "off",
-        title: "Off",
-        sentence: "Only Studio Mac can use Opensteer.",
-        primary: { id: "turn-on", label: "Turn on", confirm: null },
-        on: false,
+        state: "connect-unavailable",
+        primary: null,
+        advanced: [],
+        sentence: "Opening Opensteer from anywhere isn’t available in this version.",
       },
     },
     {
-      name: "off, without a name",
-      facts: facts({ computerName: null }),
-      expected: { sentence: "Only this computer can use Opensteer." },
+      // The Mac app turns it on by itself: there is no switch to press.
+      name: "signed in and not reachable yet",
+      facts: facts(),
+      expected: {
+        state: "connecting",
+        tone: "busy",
+        title: "Connecting…",
+        sentence: "Your other devices will be able to reach Studio Mac in a moment.",
+        primary: null,
+        advanced: [],
+      },
     },
     {
-      name: "off and signed out: Turn on signs in first, and a private network needs no account",
+      name: "signed in on the computer's own app, not yet in the account",
+      facts: facts({ link: "unlinked", signedIn: true, status: status({ accountLink: null }) }),
+      expected: { state: "connecting", primary: null },
+    },
+    {
+      // "Connecting…" never stands forever: its own app knows when it is offline.
+      name: "signed in on the computer's own app, offline",
+      facts: facts({
+        link: "unlinked",
+        online: false,
+        signedIn: true,
+        status: status({ accountLink: null }),
+      }),
+      expected: {
+        state: "offline",
+        tone: "attention",
+        title: "Offline",
+        sentence:
+          "Studio Mac isn’t connected to the internet. Your other devices can reach it once it’s back online.",
+        primary: null,
+      },
+    },
+    {
+      // Nor when it has been connecting too long: Try again runs the missing step and its
+      // refusal (another computer is main, say) is what the screen says next.
+      name: "signed in on the computer's own app, connecting too long",
+      facts: facts({
+        connectingStalled: true,
+        link: "unlinked",
+        signedIn: true,
+        status: status({ accountLink: null }),
+      }),
+      expected: {
+        state: "connect-stalled",
+        tone: "attention",
+        title: "Couldn’t connect",
+        sentence: "Your other devices can’t reach Studio Mac yet. Try again to see why.",
+        primary: { id: "try-again", label: "Try again" },
+      },
+    },
+    {
+      // A phone can't know why: it keeps the calm line.
+      name: "connecting too long, seen from another device",
+      facts: facts({ connectingStalled: true }),
+      expected: { state: "connecting", primary: null },
+    },
+    {
+      // A phone signed in says nothing about the computer Opensteer runs on.
+      name: "signed in on another device only",
+      facts: facts({ signedIn: true, status: status({ accountLink: null }) }),
+      expected: { state: "off-signed-out", primary: { id: "sign-in" } },
+    },
+    {
+      name: "signed out: Sign in",
       facts: facts({ signedIn: false, status: status({ accountLink: null }) }),
       expected: {
         state: "off-signed-out",
-        primary: { id: "turn-on" },
+        title: "Signed out",
+        sentence: "Sign in to reach Studio Mac from your other devices.",
+        primary: { id: "sign-in", label: "Sign in", confirm: null },
         advanced: [],
-        privateNetwork: true,
       },
     },
     {
-      name: "turning on, on this device",
+      name: "signed out, where only the Host is known",
+      facts: facts({ computerName: null, status: status({ accountLink: null }) }),
+      expected: {
+        state: "off-signed-out",
+        sentence: "Sign in to reach this computer from your other devices.",
+      },
+    },
+    {
+      name: "signing in, on this device",
       facts: facts({ signedIn: false, status: status({ accountLink: null }) }),
       run: running("turn-on", "sign-in"),
       expected: {
-        state: "turning-on",
+        state: "connecting",
         tone: "busy",
-        sentence: "Finish signing in to your Opensteer account.",
-        secondary: [{ id: "cancel", label: "Cancel", confirm: null }],
-        steps: [
-          { label: "Sign in to your Opensteer account", state: "active" },
-          { label: "Add Studio Mac to your account", state: "todo" },
-          { label: "Turn on the connection", state: "todo" },
-        ],
+        sentence: "Finish signing in in your browser.",
+        primary: null,
       },
     },
     {
-      name: "turning on, started on another device",
+      name: "connecting, started on another device",
       facts: facts({
         status: status(
           {},
           { operation: operation(connect, "running", "Setting up the connection…") },
         ),
       }),
-      expected: {
-        state: "turning-on",
-        sentence: "Setting up the connection…",
-        steps: [
-          { label: "Add Studio Mac to your account", state: "done" },
-          { label: "Turn on the connection", state: "active" },
-        ],
-      },
+      expected: { state: "connecting", title: "Connecting…", primary: null },
     },
     {
       name: "waiting for the computer's app while a change is outstanding",
@@ -160,80 +219,45 @@ describe("remoteAccessView", () => {
       }),
       expected: {
         state: "waiting-for-app",
-        sentence: "Open Opensteer on Studio Mac to finish this change.",
-        secondary: [{ id: "cancel" }],
+        sentence: "Open Opensteer on Studio Mac to finish.",
+        primary: null,
       },
     },
     {
-      name: "no executor and nothing outstanding is just the state",
-      facts: facts({ status: status({}, { executorConnected: false }) }),
-      expected: { state: "off" },
-    },
-    {
-      name: "on via Connect",
+      name: "connected",
       facts: facts({ status: on }),
       expected: {
         state: "on-connect",
         tone: "on",
+        title: "Connected",
         on: true,
         address: "https://studio.connect.test",
         sentence: "Your phone and signed-in computers can open Studio Mac from anywhere.",
-        primary: { id: "turn-off", label: "Turn off" },
-        secondary: [],
-        advanced: [{ id: "reset-key" }, { id: "remove-link" }],
-        privateNetwork: true,
+        primary: null,
+        advanced: [{ id: "reset-key" }],
       },
     },
     {
-      name: "on via private network",
+      // An earlier app's private address: the Mac app moves it to the account by itself.
+      name: "an earlier private address, signed in",
       facts: facts({
         status: status({ mode: "private", route: route("https://studio.tailnet.test") }),
       }),
-      expected: {
-        state: "on-private",
-        address: "https://studio.tailnet.test",
-        primary: { id: "add-device", label: "Add a device" },
-        secondary: [{ id: "turn-off" }],
-        // Switching straight to the Account signs devices out, so it asks first.
-        advanced: [
-          { id: "use-account", confirm: expect.any(String) },
-          { id: "remove-link", confirm: expect.any(String) },
-        ],
-        privateNetwork: true,
-      },
+      expected: { state: "connecting", primary: null, advanced: [] },
     },
     {
-      name: "on via private network, with nothing linked and no Account in this build",
+      name: "an earlier private address, signed out",
       facts: facts({
-        status: status(
-          { accountLink: null, mode: "private", route: route("https://studio.tailnet.test") },
-          { accountIssuer: null },
-        ),
+        status: status({
+          accountLink: null,
+          mode: "private",
+          route: route("https://studio.tailnet.test"),
+        }),
       }),
-      expected: { state: "on-private", advanced: [], privateNetwork: true },
+      expected: { state: "off-signed-out", primary: { id: "sign-in" } },
     },
     {
-      name: "Add a device that failed says so and offers it again, while status stays readable",
-      facts: facts({
-        pairingError: "Pairing isn’t available right now.",
-        status: status({ mode: "private", route: route("https://studio.tailnet.test") }),
-      }),
-      expected: {
-        state: "add-device-failed",
-        tone: "attention",
-        sentence: "Pairing isn’t available right now.",
-        address: "https://studio.tailnet.test",
-        primary: { id: "add-device", label: "Try again" },
-        secondary: [{ id: "turn-off" }],
-      },
-    },
-    {
-      name: "off and linked: removing the link is under Advanced",
-      facts: facts(),
-      expected: { state: "off", advanced: [{ id: "remove-link" }], privateNetwork: true },
-    },
-    {
-      name: "failed turn-on",
+      name: "failed to connect",
       facts: facts({
         status: status(
           {},
@@ -242,107 +266,83 @@ describe("remoteAccessView", () => {
       }),
       expected: {
         state: "turn-on-failed",
-        title: "Couldn’t turn on",
+        title: "Couldn’t connect",
         sentence: "Couldn’t reach Opensteer.",
         primary: { id: "try-again", label: "Try again" },
       },
     },
     {
-      name: "failed turn-off while access is still on",
-      facts: facts({
-        status: { ...on, operation: operation(off, "failed", "Couldn’t reach Opensteer.") },
-      }),
-      expected: {
-        state: "change-failed",
-        title: "Couldn’t turn off",
-        on: true,
-        sentence: "Couldn’t reach Opensteer. Studio Mac can still be opened from anywhere.",
-        primary: { id: "try-again" },
-        secondary: [],
-      },
-    },
-    {
-      name: "failed key reset while on",
+      name: "failed key reset while connected",
       facts: facts({ status: { ...on, operation: operation({ action: "rotate" }, "failed") } }),
-      expected: {
-        state: "change-failed",
-        title: "Couldn’t reset",
-        secondary: [{ id: "turn-off" }],
-      },
+      expected: { state: "change-failed", title: "Couldn’t reset", primary: { id: "try-again" } },
     },
     {
-      name: "failed link removal while on",
+      name: "failed removal while connected",
       facts: facts({ status: { ...on, operation: operation({ action: "unlink" }, "failed") } }),
-      expected: { state: "change-failed", title: "Couldn’t remove" },
+      expected: { state: "change-failed", title: "Couldn’t sign out" },
     },
     {
-      // Turning on commits the route before the Account publishes it.
-      name: "a turn-on that failed after the mode changed still stands",
+      // Connecting commits the route before the Account publishes it.
+      name: "a connect that failed after the mode changed still stands",
       facts: facts({
         status: { ...on, operation: operation(connect, "failed", "Couldn’t reach Opensteer.") },
       }),
       expected: {
         state: "change-failed",
-        title: "Couldn’t finish",
+        title: "Couldn’t connect",
         on: true,
         sentence: "Couldn’t reach Opensteer.",
         primary: { id: "try-again" },
-        secondary: [{ id: "turn-off" }],
       },
     },
     {
-      // Turning off commits Off before cleaning up.
-      name: "a turn-off that failed after the mode changed still stands",
+      name: "a disconnect that failed",
       facts: facts({ status: status({}, { operation: operation(off, "failed", "No cleanup.") }) }),
       expected: {
         state: "change-failed",
-        title: "Couldn’t turn off",
+        title: "Couldn’t disconnect",
         on: false,
         sentence: "No cleanup.",
         primary: { id: "try-again" },
       },
     },
     {
-      name: "a link left activating",
+      name: "an account entry still being added",
       facts: facts({ status: status({ accountLink: activating }) }),
+      expected: { state: "connecting", primary: null },
+    },
+    {
+      name: "needs repair",
+      facts: facts({ link: "needs-repair" }),
       expected: {
-        state: "link-activating",
-        primary: { id: "finish-adding", label: "Finish adding" },
-        secondary: [{ id: "remove-link" }],
-        privateNetwork: true,
+        state: "link-needs-repair",
+        sentence: "Opensteer on Studio Mac needs repair before your other devices can reach it.",
+        primary: { id: "repair-link" },
       },
     },
     {
-      name: "a link that needs repair",
-      facts: facts({ link: "needs-repair" }),
-      expected: { state: "link-needs-repair", primary: { id: "repair-link" } },
-    },
-    {
-      name: "linked to another account",
+      name: "in another account",
       facts: facts({ link: "linked-elsewhere" }),
-      expected: { state: "linked-elsewhere", primary: { id: "remove-link", label: "Remove link" } },
+      expected: {
+        state: "linked-elsewhere",
+        primary: { id: "remove-link", label: "Sign out of that account" },
+      },
     },
     {
-      name: "removing the link",
+      name: "removing from the account",
       facts: facts({
         status: status({}, { operation: operation({ action: "unlink" }, "running") }),
       }),
-      expected: {
-        state: "removing-link",
-        tone: "busy",
-        primary: null,
-        advanced: [],
-        privateNetwork: false,
-      },
+      expected: { state: "removing-link", tone: "busy", primary: null, advanced: [] },
     },
     {
-      name: "turning off keeps no other action",
+      name: "disconnecting keeps no action",
       facts: facts({ status: { ...on, operation: operation(off, "running") } }),
-      expected: { state: "turning-off", primary: null, secondary: [] },
+      expected: { state: "turning-off", title: "Disconnecting…", primary: null },
     },
     {
       name: "a local failure before anything was sent",
-      facts: facts(),
+      facts: facts({ signedIn: false, status: status({ accountLink: null }) }),
       run: { goal: "turn-on", kind: "failed", message: "Signing in didn’t finish. Try again." },
       expected: { state: "turn-on-failed", sentence: "Signing in didn’t finish. Try again." },
     },
@@ -350,24 +350,86 @@ describe("remoteAccessView", () => {
     expect(remoteAccessView(input, run)).toMatchObject(expected);
   });
 
+  it("never says a word a person shouldn't see", () => {
+    const words = /remote access|\blink|private network|\bturn (on|off)\b/iu;
+    for (const input of [
+      facts(),
+      facts({ signedIn: false, status: status({ accountLink: null }) }),
+      facts({ status: on }),
+      facts({ link: "needs-repair" }),
+      facts({ link: "linked-elsewhere" }),
+      facts({ status: status({ mode: "private", route: route("https://a.test") }) }),
+    ]) {
+      const shown = remoteAccessView(input);
+      const text = [shown.title, shown.sentence, shown.primary?.label, shown.primary?.detail]
+        .concat(shown.advanced.flatMap((each) => [each.label, each.detail]))
+        .join(" ");
+      expect(text).not.toMatch(words);
+    }
+  });
+
   it("asks before every action that signs devices out, and only those", () => {
     const view = remoteAccessView(facts({ status: on }));
+    expect(view.advanced.map((action) => action.confirm !== null)).toEqual([true]);
     expect(
-      [view.primary, ...view.secondary, ...view.advanced].map((action) => action?.confirm !== null),
-    ).toEqual([true, true, true]);
-    expect(remoteAccessView(facts()).primary?.confirm).toBeNull();
+      remoteAccessView(facts({ signedIn: false, status: status({ accountLink: null }) })).primary
+        ?.confirm,
+    ).toBeNull();
+  });
+
+  it("says Connected only once the Host says other devices can reach it", () => {
+    const now = Date.parse("2026-12-01T00:10:00.000Z");
+    const reach = (state: "connecting" | "down" | "live", ago: number) => ({
+      since: new Date(now - ago).toISOString(),
+      state,
+    });
+    const at = (report: ReturnType<typeof reach> | null, more: Partial<RemoteAccessFacts> = {}) =>
+      facts({
+        now,
+        status: status(
+          { mode: "connect", route: route("https://studio.connect.test") },
+          { reach: report },
+        ),
+        ...more,
+      });
+    // On, but the Host has no report yet or is still connecting: nothing says Connected.
+    expect(remoteAccessView(at(null))).toMatchObject({ state: "connecting", primary: null });
+    expect(remoteAccessView(at(reach("connecting", 5_000)))).toMatchObject({
+      state: "connecting",
+      title: "Connecting…",
+    });
+    // The Host says it is down, or it has been connecting too long: every device says so.
+    for (const report of [reach("down", 1_000), reach("connecting", remoteAccessStallMs)])
+      expect(remoteAccessView(at(report))).toMatchObject({
+        state: "connect-stalled",
+        tone: "attention",
+        title: "Couldn’t connect",
+        primary: { id: "try-again" },
+      });
+    // A Mac that lost its internet says that, not a green Connected.
+    expect(remoteAccessView(at(reach("down", 1_000), { online: false }))).toMatchObject({
+      state: "offline",
+      title: "Offline",
+    });
+    expect(remoteAccessView(at(reach("live", 1_000)))).toMatchObject({
+      state: "on-connect",
+      title: "Connected",
+    });
   });
 
   it("tries a failed change again as the change that failed", () => {
     const failedOff = facts({ status: { ...on, operation: operation(off, "failed") } });
-    expect(remoteAccessActionGoal("try-again", failedOff, { kind: "idle" })?.goal).toBe("turn-off");
+    expect(remoteAccessActionGoal("try-again", failedOff, { kind: "idle" })).toBe("turn-off");
     expect(
       remoteAccessActionGoal("try-again", facts(), {
         goal: "remove-link",
         kind: "failed",
         message: "x",
-      })?.goal,
+      }),
     ).toBe("remove-link");
+    expect(remoteAccessActionGoal("sign-in", facts(), { kind: "idle" })).toBe("turn-on");
+    const stalled = facts({ connectingStalled: true, link: "unlinked", signedIn: true });
+    expect(remoteAccessActionGoal("try-again", stalled, { kind: "idle" })).toBe("turn-on");
   });
 });
 
@@ -494,33 +556,17 @@ describe("RemoteAccessRunner", () => {
     expect(test.requests).toEqual([{ action: "recover", operationId: failed.id }]);
   });
 
-  it("tries again only the private address that failed, never another device's change", async () => {
-    const privateA = {
-      action: "configure" as const,
-      mode: "private" as const,
-      privateOrigin: "https://a.example",
-    };
-    const failed = operation(privateA, "failed");
+  it("tries an earlier release's failed private address again by turning on through the account", () => {
+    const failed = operation(
+      { action: "configure", mode: "private", privateOrigin: "https://a.example" },
+      "failed",
+    );
     const seen = facts({ status: status({}, { operation: failed }) });
-    const test = harness(seen);
-    const choice = remoteAccessActionGoal("try-again", seen, { kind: "idle" });
-    expect(choice).toEqual({ goal: "use-private", privateOrigin: "https://a.example" });
-    test.request.mockImplementationOnce(async (intent) => {
-      test.requests.push(intent);
-      // Another device's Off failed after this one saw the failed address.
-      queueMicrotask(() =>
-        test.set({ status: status({}, { operation: operation(off, "failed") }) }),
-      );
-      throw new HostClientRequestError({
-        code: "conflict",
-        message: "This changed on another device. Check it and try again.",
-        reason: "remote-access-changed",
-        status: 409,
-      });
+    expect(remoteAccessActionGoal("try-again", seen, { kind: "idle" })).toBe("turn-on");
+    expect(remoteAccessView(seen)).toMatchObject({
+      state: "turn-on-failed",
+      primary: { id: "try-again" },
     });
-    test.runner.start(choice!.goal, choice!.privateOrigin);
-    await expect(test.settled()).resolves.toEqual({ kind: "idle" });
-    expect(test.requests).toEqual([{ action: "recover", operationId: failed.id }]);
   });
 
   it("lets Off supersede a pending turn-on rather than failing", async () => {
@@ -613,9 +659,7 @@ describe("RemoteAccessRunner", () => {
     const failedOn = operation(connect, "failed");
     const unpublished = facts({ status: { ...on, operation: failedOn } });
     const published = harness(unpublished);
-    published.runner.start(
-      remoteAccessActionGoal("try-again", unpublished, { kind: "idle" })!.goal,
-    );
+    published.runner.start(remoteAccessActionGoal("try-again", unpublished, { kind: "idle" })!);
     await published.settled();
     expect(published.requests).toEqual([{ action: "recover", operationId: failedOn.id }]);
 
@@ -624,39 +668,6 @@ describe("RemoteAccessRunner", () => {
     cleaned.runner.start("turn-off");
     await cleaned.settled();
     expect(cleaned.requests).toEqual([{ action: "recover", operationId: failedOff.id }]);
-  });
-
-  it("shows a refused private network address and sends the same one again", async () => {
-    const test = harness(facts());
-    test.request.mockRejectedValueOnce(
-      new HostClientRequestError({
-        code: "bad_request",
-        message: "Use an HTTPS address.",
-        provenance: "host",
-        status: 400,
-      }),
-    );
-    test.runner.start("use-private", "https://studio.tailnet.test");
-    const failed = await test.settled();
-    expect(failed).toEqual({
-      goal: "use-private",
-      kind: "failed",
-      message: "Use an HTTPS address.",
-      privateOrigin: "https://studio.tailnet.test",
-    });
-    expect(remoteAccessView(facts(), failed)).toMatchObject({
-      state: "turn-on-failed",
-      sentence: "Use an HTTPS address.",
-      primary: { id: "try-again" },
-    });
-    test.runner.start("use-private", "https://studio.tailnet.test");
-    await test.settled();
-    const sent = {
-      action: "configure",
-      mode: "private",
-      privateOrigin: "https://studio.tailnet.test",
-    };
-    expect(test.request.mock.calls.map(([intent]) => intent)).toEqual([sent, sent]);
   });
 
   it("reports a step that never shows up instead of repeating it", async () => {
@@ -728,5 +739,165 @@ describe("RemoteAccessRunner", () => {
     await expect(test.settled()).resolves.toMatchObject({ kind: "failed" });
     test.set({ status: on });
     expect(test.runner.getSnapshot()).toEqual({ kind: "idle" });
+  });
+
+  it("repairs a route the Host says is down, and shows it working until the Host settles it", async () => {
+    const down = facts({
+      status: { ...on, reach: { since: "2026-12-01T00:00:00.000Z", state: "down" } },
+    });
+    expect(remoteAccessView(down).state).toBe("connect-stalled");
+    const goal = remoteAccessActionGoal("try-again", down, { kind: "idle" });
+    expect(goal).toBe("repair-route");
+    const test = harness(down);
+    test.runner.start(goal!);
+    await expect(test.settled()).resolves.toEqual({ kind: "idle" });
+    expect(test.requests).toEqual([{ action: "repair" }]);
+    // The Host holds the repair now: the screen says it is connecting, with nothing to press.
+    const sent = test.request.mock.results[0]!
+      .value as Promise<PersonalRemoteAdministrationOperation>;
+    const holding = { ...down, status: { ...down.status!, operation: await sent } };
+    expect(remoteAccessView(holding)).toMatchObject({ state: "connecting", primary: null });
+  });
+
+  it("tries a failed repair again as recover of the operation the person saw", async () => {
+    const failed = operation({ action: "repair" }, "failed", "Couldn’t reach Opensteer.");
+    const seen = facts({
+      status: {
+        ...on,
+        operation: failed,
+        reach: { since: "2026-12-01T00:00:00.000Z", state: "down" },
+      },
+    });
+    expect(remoteAccessView(seen)).toMatchObject({
+      title: "Couldn’t connect",
+      sentence: "Couldn’t reach Opensteer.",
+      primary: { id: "try-again" },
+    });
+    const test = harness(seen);
+    test.runner.start(remoteAccessActionGoal("try-again", seen, { kind: "idle" })!);
+    await test.settled();
+    expect(test.requests).toEqual([{ action: "recover", operationId: failed.id }]);
+  });
+
+  it("shows no failure whose Try again could do nothing, and says what is true instead", () => {
+    // An earlier release's bare recover can't be tried again.
+    const bare = facts({
+      status: { ...on, operation: operation({ action: "recover" } as never, "failed") },
+    });
+    expect(remoteAccessView(bare).state).toBe("on-connect");
+    expect(remoteAccessActionGoal("try-again", bare, { kind: "idle" })).toBeNull();
+    // An earlier private address that failed, once Opensteer is on through the account anyway.
+    const privateFailed = facts({
+      status: {
+        ...on,
+        operation: operation(
+          { action: "configure", mode: "private", privateOrigin: "https://a.example" },
+          "failed",
+        ),
+      },
+    });
+    expect(remoteAccessView(privateFailed).state).toBe("on-connect");
+  });
+
+  /**
+   * Every state that shows Try again: pressing it shows the run working and ends in a request
+   * to the Host, a step on this device, or a sentence saying what is wrong; never nothing.
+   */
+  describe("every Try again does something", () => {
+    const downReach = { since: "2026-12-01T00:00:00.000Z", state: "down" } as const;
+    const onDown = { ...on, reach: downReach };
+    const failedRun = (goal: RemoteAccessGoal): RemoteAccessRunState => ({
+      goal,
+      kind: "failed",
+      message: "That didn’t work. Try again.",
+    });
+    it.each<{
+      readonly name: string;
+      readonly facts: RemoteAccessFacts;
+      readonly run?: RemoteAccessRunState;
+    }>([
+      {
+        name: "failed to connect, still off",
+        facts: facts({ status: status({}, { operation: operation(connect, "failed") }) }),
+      },
+      {
+        name: "failed to connect after the mode changed",
+        facts: facts({ status: { ...on, operation: operation(connect, "failed") } }),
+      },
+      {
+        name: "failed to disconnect",
+        facts: facts({ status: status({}, { operation: operation(off, "failed") }) }),
+      },
+      {
+        name: "failed key reset",
+        facts: facts({ status: { ...on, operation: operation({ action: "rotate" }, "failed") } }),
+      },
+      {
+        name: "failed sign out",
+        facts: facts({ status: { ...on, operation: operation({ action: "unlink" }, "failed") } }),
+      },
+      {
+        name: "failed repair",
+        facts: facts({
+          status: { ...onDown, operation: operation({ action: "repair" }, "failed") },
+        }),
+      },
+      {
+        name: "stalled while turning on, on the computer's own app",
+        facts: facts({
+          connectingStalled: true,
+          link: "unlinked",
+          signedIn: true,
+          status: status({ accountLink: null }),
+        }),
+      },
+      {
+        name: "on, and the Host says it is down",
+        facts: facts({ status: onDown }),
+      },
+      {
+        name: "signing in didn't finish",
+        facts: facts({ signedIn: false, status: status({ accountLink: null }) }),
+        run: failedRun("turn-on"),
+      },
+      {
+        name: "a key reset this device sent was refused",
+        facts: facts({ status: on }),
+        run: failedRun("reset-key"),
+      },
+      {
+        name: "a sign out this device sent was refused",
+        facts: facts({ status: on }),
+        run: failedRun("remove-link"),
+      },
+      {
+        name: "a repair this device sent was refused",
+        facts: facts({ status: onDown }),
+        run: failedRun("repair-route"),
+      },
+      {
+        name: "this computer's repair didn't finish",
+        facts: facts({ link: "needs-repair", status: status() }),
+        run: failedRun("repair-link"),
+      },
+    ])("$name", async ({ facts: seen, run = { kind: "idle" } }) => {
+      const shown = remoteAccessView(seen, run);
+      expect(shown.primary?.id).toBe("try-again" satisfies RemoteAccessActionId);
+      const goal = remoteAccessActionGoal("try-again", seen, run);
+      expect(goal).not.toBeNull();
+      const signIn = vi.fn(async () => {});
+      const repair = vi.fn(async () => {});
+      const test = harness(seen, { repair, signIn }, 20);
+      test.runner.start(goal!);
+      const ended = await test.settled();
+      const acted =
+        test.requests.length > 0 ||
+        vi.mocked(test.port.link).mock.calls.length > 0 ||
+        signIn.mock.calls.length > 0 ||
+        repair.mock.calls.length > 0;
+      // It did something and showed that it was working, or it says what is wrong.
+      if (acted) expect(test.states[0]).toMatchObject({ kind: "running" });
+      else expect(ended).toMatchObject({ kind: "failed", message: expect.any(String) });
+    });
   });
 });

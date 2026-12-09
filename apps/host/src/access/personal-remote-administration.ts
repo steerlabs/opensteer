@@ -42,7 +42,7 @@ export async function refuseManagedAccountUnlink(
   if (link && CloudComputerIdSchema.safeParse(link.challengeId).success)
     throw new OpensteerError({
       code: "conflict",
-      message: "A Cloud Computer stays linked to the Opensteer account that owns it.",
+      message: "A Cloud Computer always stays in the Opensteer account that owns it.",
       reason: "managed-home-unlink-refused",
     });
 }
@@ -138,7 +138,7 @@ export class PersonalRemoteAdministration {
     ) {
       throw new OpensteerError({
         code: "not_found",
-        message: "Opensteer Connect is unavailable in this build",
+        message: "Reaching Opensteer from anywhere isn’t available in this version.",
       });
     }
     const id = randomUUID();
@@ -192,7 +192,7 @@ export class PersonalRemoteAdministration {
             .updateTable("personalRemoteAdministration")
             .set({
               state: "failed",
-              detail: "Replaced by turning remote access off.",
+              detail: "Replaced when Opensteer disconnected.",
               updatedAt: new Date(),
             })
             .where("id", "=", active.id)
@@ -200,15 +200,15 @@ export class PersonalRemoteAdministration {
         } else if (active)
           throw new OpensteerError({
             code: "conflict",
-            message:
-              "Another change is still in progress. Wait for it to finish, or turn this off.",
+            message: "Another change is still in progress. Wait for it to finish, then try again.",
           });
         const previous = intent.action === "recover" ? latest : undefined;
         const effective = previous ? previous.intent : intent;
         if (effective.action === "repair" && accessRow.mode !== "connect")
           throw new OpensteerError({
             code: "conflict",
-            message: "Remote access is off. Turn it on first.",
+            message:
+              "Opensteer isn’t reachable from your other devices. Sign in on its computer first.",
           });
         if (
           effective.action === "rotate" ||

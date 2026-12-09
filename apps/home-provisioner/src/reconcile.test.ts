@@ -2193,3 +2193,155 @@ describe("a read inside a write, and a step shared by every computer (Q3)", () =
     expect(failures(h)).toContainEqual(refusedByCompute);
   });
 });
+
+describe("adopting Cloud Computers", () => {
+  it("keeps an adopting computer that booted and is waiting healthy past the readiness deadline, even across VM reboots", async () => {
+    const h = harness();
+    h.status.identity = undefined;
+    const { bootstrapToken: _, ...tokenless } = home;
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null, providerServerId: 1 });
+
+    // The VM called /boot and is now waiting for the owner's Opensteer to move onto it.
+    h.status.desired = [
+      {
+        ...tokenless,
+        providerServerId: 1,
+        bootCompleted: false,
+        waitingToAdopt: true,
+      },
+    ];
+    // Way past the 1000ms readiness deadline (hours/days later).
+    h.status.now += 24 * 60 * 60_000;
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null, providerServerId: 1 });
+    expect(h.records.get(home.hostname)).toEqual({ ipv4: "192.0.2.1", ipv6: null });
+
+    // Survives a VM stop/reboot past the deadline (briefly off -> transitioning -> running).
+    const server = h.servers.get(1)!;
+    h.servers.set(1, { ...server, status: "off" });
+    h.provider.describe.mockImplementationOnce(async () => ({
+      ...server,
+      status: "transitioning",
+    }));
+    h.status.now += 60_000;
+    await h.pass();
+    expect(h.last()).toMatchObject({
+      phase: "provisioning",
+      lastError: null,
+      providerServerId: 1,
+    });
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null, providerServerId: 1 });
+
+    // An unobserved DNS write while waiting to adopt never fails by the deadline either.
+    vi.mocked(h.dns.ensureRecords).mockRejectedValueOnce(new ProviderOutcomeUnknown("dns timeout"));
+    await h.pass();
+    expect(h.reports.filter(({ phase }) => phase === "failed")).toEqual([]);
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null });
+
+    // Real failures (e.g. provider/DNS 4xx refusal or missing VM with no bootstrap token) still fail.
+    vi.mocked(h.dns.ensureRecords).mockRejectedValueOnce(
+      new ProviderWriteRejected(new RemoteRequestError("Cloudflare", 400)),
+    );
+    await h.pass();
+    expect(h.last()).toMatchObject({
+      phase: "failed",
+      lastError: "The Cloud Computer DNS operation failed.",
+    });
+
+    // Once the DNS issue clears, a later reconcile heals back to booting.
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null });
+
+    // If the VM disappears after bootstrap expired, that is a real failure.
+    h.servers.delete(1);
+    await h.pass();
+    expect(h.last()).toMatchObject({
+      phase: "failed",
+      lastError: "A bootstrap token is required to create this Cloud Computer.",
+    });
+  });
+
+  it("still fails an adopting computer by the readiness deadline if it never booted", async () => {
+    const h = harness();
+    h.status.identity = undefined;
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null });
+    // Still not waitingToAdopt (never called /boot) and not bootCompleted.
+    h.status.now += 1000;
+    await h.pass();
+    expect(h.last()).toMatchObject({
+      phase: "failed",
+      lastError: "The Cloud Computer did not become ready before its deadline.",
+      judgedReadinessStartedAt: home.readinessStartedAt,
+    });
+  });
+
+  it("becomes ready once adoption completes and enforces the readiness deadline again afterwards", async () => {
+    const h = harness();
+    h.status.identity = undefined;
+    const { bootstrapToken: _, ...tokenless } = home;
+    await h.pass();
+    h.status.desired = [
+      {
+        ...tokenless,
+        providerServerId: 1,
+        bootCompleted: false,
+        waitingToAdopt: true,
+      },
+    ];
+    h.status.now += 10_000;
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null });
+
+    // Adoption completes at Account: waitingToAdopt clears, bootCompleted and observedIdentity are set,
+    // and readinessStartedAt resets to flip time.
+    const flippedAt = new Date(h.status.now).toISOString();
+    h.status.desired = [
+      {
+        ...tokenless,
+        revision: 2,
+        providerServerId: 1,
+        bootCompleted: true,
+        observedIdentity: identity,
+        readinessStartedAt: flippedAt,
+      },
+    ];
+    h.status.identity = identity;
+    await h.pass();
+    expect(h.last()).toMatchObject({
+      phase: "ready",
+      observedIdentity: identity,
+      lastError: null,
+      providerServerId: 1,
+    });
+
+    // After adoption, if the Host stops answering discovery past the deadline, normal rules apply.
+    h.status.identity = undefined;
+    h.status.now += 1000;
+    await h.pass();
+    expect(h.last()).toMatchObject({
+      phase: "failed",
+      lastError: "The Cloud Computer did not become ready before its deadline.",
+      judgedReadinessStartedAt: flippedAt,
+    });
+  });
+
+  it("keeps normal fresh computer readiness deadline behaviour unchanged", async () => {
+    const h = harness();
+    h.status.identity = undefined;
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null });
+    h.status.now += 999;
+    await h.pass();
+    expect(h.last()).toMatchObject({ phase: "booting", lastError: null });
+    h.status.now += 1;
+    await h.pass();
+    expect(h.last()).toMatchObject({
+      phase: "failed",
+      lastError: "The Cloud Computer did not become ready before its deadline.",
+      judgedReadinessStartedAt: home.readinessStartedAt,
+    });
+  });
+});

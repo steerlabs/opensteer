@@ -10,7 +10,6 @@ import { searchText, type SearchField } from "./search.js";
 import type { HostSnapshot } from "./client.js";
 import type { TabDestination } from "./surfaces.js";
 import type { TabStrip } from "./tab-strip.js";
-import { chromeTabTitle } from "./tab-list.js";
 
 export type { PlaceOccupant } from "@opensteer/protocol";
 
@@ -129,7 +128,7 @@ export function placeOf(tab: Tab, profiles: HostSnapshot["browserProfiles"]): Pl
       : undefined;
   if (held && held.profiles === profile) return held.place;
   let identity: PlaceBrowserIdentity | null = null;
-  if (tab.kind === "page" && !tab.sharedByPerson) {
+  if (tab.kind === "page") {
     identity = browserIdentity(tab.profile?.profileId ?? null, profiles);
     // A deleted or unread profile keeps the name the tab recorded.
     if (identity.kind === "profile" && !profile && tab.profile)
@@ -143,7 +142,7 @@ export function placeOf(tab: Tab, profiles: HostSnapshot["browserProfiles"]): Pl
     kind: tab.kind,
     destination: { kind: "tab", tabId: tab.tabId },
     identity,
-    title: tab.sharedByPerson ? chromeTabTitle(title) : title,
+    title,
     site: tab.kind === "page" ? siteOf(tab.url) : null,
     icon: iconOf(tab),
     device: { machineId: tab.computer.computerId, name: tab.computer.name },

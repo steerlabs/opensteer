@@ -1,4 +1,4 @@
-import { hostsDeployment, type ComputerGlyph } from "@opensteer/client/computers";
+import type { ComputerGlyph } from "@opensteer/client/computers";
 import {
   passwordsElsewhere,
   passwordsCardsFact,
@@ -8,7 +8,7 @@ import {
 } from "@opensteer/client/host";
 import { otherDeviceLine, type OtherDeviceLine } from "@opensteer/client/settings";
 import { maximumNotificationDevicesPerAccount } from "@opensteer/core";
-import type { HarnessInstallation, MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { HarnessInstallation, OtherDevice } from "@opensteer/protocol";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { deploymentStatusLabel, type DeploymentRow } from "../client/deployment-rows.js";
 import type {
@@ -31,15 +31,9 @@ export interface NotificationSettingsActionModel extends SettingsActionBase {
   readonly kind: "open-settings" | "request-permission" | "retry-notifications";
 }
 
-export interface DeploymentSettingsActionModel extends SettingsActionBase {
-  readonly kind: "switch-deployment";
-}
-
-export type SettingsActionModel =
-  AccountSettingsActionModel | DeploymentSettingsActionModel | NotificationSettingsActionModel;
+export type SettingsActionModel = AccountSettingsActionModel | NotificationSettingsActionModel;
 
 export interface DeploymentSettingsModel {
-  readonly action: DeploymentSettingsActionModel;
   /** The deployment's identity mark, or null when none is selected to draw. */
   readonly mark: DeploymentMark | null;
   readonly status: string;
@@ -115,14 +109,12 @@ type AccountState = DesktopAccountAuthState["account"];
 export function deploymentSettingsModel(row: DeploymentRow | null): DeploymentSettingsModel {
   if (row === null) {
     return {
-      action: { disabled: false, kind: "switch-deployment", label: "Choose" },
       mark: null,
       status: "Choose where your work is running.",
-      title: "No Home selected",
+      title: "No main computer selected",
     };
   }
   return {
-    action: { disabled: false, kind: "switch-deployment", label: "Switch" },
     mark: deploymentMark(row),
     status: deploymentStatusLabel(row.status),
     title: row.name,
@@ -144,10 +136,10 @@ export function accountSettingsModel(
         destructive: true,
         disabled: working,
         kind: "sign-out",
-        label: working ? "Signing out…" : "Sign out of Account",
+        label: working ? "Signing out…" : "Sign out",
       },
       detail:
-        "Account sign-out removes deployments listed by your Account from this phone. Deployments you added yourself stay signed in.",
+        "Signing out removes this phone from your Opensteer. Your tasks and files stay where Opensteer runs.",
       initial: accountInitial(identity.email ?? identity.subject),
       subtitle: identity.issuer,
       title: identity.email ?? identity.subject,
@@ -164,11 +156,10 @@ export function accountSettingsModel(
         working || authorizing
           ? "Signing in…"
           : account.status === "error"
-            ? "Try Account sign-in again"
-            : "Sign in with Opensteer",
+            ? "Sign in again"
+            : "Sign in",
     },
-    detail:
-      account.detail ?? "Sign in to sync the deployments your Account lists and get notifications.",
+    detail: account.detail ?? "Sign in to use Opensteer on this phone and get notifications.",
     initial: null,
     subtitle: null,
     title: authorizing ? "Finish signing in in your browser" : "No Opensteer account",
@@ -193,7 +184,7 @@ function accountInitial(identity: string): string | null {
  * than repeated in every state above it: the Account is the only thing that
  * can reach this phone, so a deployment it does not list cannot notify at all.
  */
-const notificationFooter = "Only deployments your Opensteer account lists can notify this phone.";
+const notificationFooter = "Only an Opensteer in your account can notify this phone.";
 
 /**
  * The notification state machine translated into the one useful next action,
@@ -304,8 +295,8 @@ export const quietTasksFooter =
   "Finished tasks you’ve read, with nothing waiting on you, move to Done after this long.";
 
 /**
- * Passwords live in the Opensteer app on the Mac that runs a Personal
- * Opensteer. A phone is never that Mac, so the row only says where they are,
+ * Each Mac keeps its own Passwords in its Opensteer app. A phone is never one
+ * of them, so the row only says where they are,
  * while approval uses the phone’s own device-owner authentication.
  */
 export interface PasswordsSettingsModel {
@@ -315,30 +306,17 @@ export interface PasswordsSettingsModel {
   readonly title: string;
 }
 
-export function passwordsSettingsModel(input: {
-  /** A Personal Opensteer is named after its Mac until that Mac reports itself. */
-  readonly deploymentName: string;
-  readonly machines: readonly MachineSummary[];
-  /** What the Home says it is, and how it is reached: only a Home on a Mac has Passwords. */
-  readonly homeKind?: "mac" | "server" | "cloud-computer" | undefined;
-  readonly exposure?: "loopback" | "networked" | undefined;
-}): PasswordsSettingsModel {
-  const personal = true;
-  const onMac = input.homeKind ? input.homeKind === "mac" : input.exposure !== "networked";
-  const homeName = input.machines.find(hostsDeployment)?.name ?? input.deploymentName;
+export function passwordsSettingsModel(): PasswordsSettingsModel {
   return {
-    body: passwordsElsewhere({ homeName, personal, onMac }),
-    detail: passwordsSettingsSubtitle({ homeName, personal, onMac }),
-    facts:
-      personal && onMac
-        ? [
-            passwordsHowItWorks[0],
-            passwordsCardsFact,
-            "You can allow or decline a sign-in from this phone. Allowing first confirms it’s you on this device.",
-            `In Opensteer’s browser, tap a sign-in field to fill your own saved login. ${homeName} types it; it never comes to this phone.`,
-            `When you sign in by hand there, Opensteer offers to save that login on ${homeName}. The password stays there.`,
-          ]
-        : [],
+    body: passwordsElsewhere,
+    detail: passwordsSettingsSubtitle,
+    facts: [
+      passwordsHowItWorks[0],
+      passwordsCardsFact,
+      "You can allow or decline a sign-in from this phone. Allowing first confirms it’s you on this device.",
+      "In Opensteer’s browser on a Mac, tap a sign-in field to fill your own saved login. That Mac types it; it never comes to this phone.",
+      "When you sign in by hand there, Opensteer offers to save that login on that Mac. The password stays there.",
+    ],
     title: passwordsSettingsLabel,
   };
 }

@@ -66,7 +66,7 @@ describe("what a remote computer's updates offer", () => {
     for (const action of [shown.action, shown.channelAction]) {
       if (action?.kind !== "request") throw new Error("Expected a confirmed action.");
       expect(action.confirm.body).toContain("Opensteer on Studio Mac restarts");
-      expect(action.confirm.body).toContain("Host and Runner");
+      expect(action.confirm.body).toContain("restarts. Agents running there are interrupted");
       expect(action.confirm.body).toContain("interrupted and can resume");
     }
   });

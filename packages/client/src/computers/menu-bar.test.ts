@@ -69,20 +69,20 @@ describe("menu bar header", () => {
     const status = menuBarStatus(base);
     expect(status.title).toBe("Opensteer");
     expect(status.homes).toEqual([]);
-    expect(status.noHome).toBe("This Mac isn’t connected to a Home yet.");
+    expect(status.noHome).toBe("This Mac isn’t added to Opensteer yet.");
     expect(status.icon).toEqual({ attention: false, unreachable: false, stopped: false });
     expect(status.thisMacNote).toBeNull();
   });
 
   it.each([
-    ["ready", "This Mac is your Home · Running", true],
-    ["starting", "This Mac is your Home · Starting…", true],
-    ["degraded", "This Mac is your Home · Needs attention", false],
-    ["stopped", "This Mac is your Home · Stopped", false],
+    ["ready", "This Mac is your main computer · Running", true],
+    ["starting", "This Mac is your main computer · Starting…", true],
+    ["degraded", "This Mac is your main computer · Needs attention", false],
+    ["stopped", "This Mac is your main computer · Stopped", false],
   ] as const)("says a local Home that is %s", (state, line, reachable) => {
     const status = menuBarStatus({ ...base, hostedHome: studio(state) });
     expect(status.homes).toEqual([
-      expect.objectContaining({ line: "Home: MacBook Pro", status: line, reachable }),
+      expect.objectContaining({ line: "Main computer: MacBook Pro", status: line, reachable }),
     ]);
     expect(status.icon.unreachable).toBe(!reachable);
   });
@@ -90,16 +90,14 @@ describe("menu bar header", () => {
   it.each([
     ["running", false, "Connected", true],
     ["starting", false, "Reconnecting…", false],
-    ["failed", false, "Can’t reach Office Mini", false],
+    ["failed", false, "Office Mini is asleep", false],
     ["running", true, "Sign in to Office Mini again", false],
   ] as const)("says a remote Home whose Runner is %s", (runner, signedOut, line, reachable) => {
     const status = menuBarStatus({ ...base, deviceHomes: [office(runner, signedOut)] });
     expect(status.homes).toEqual([
-      expect.objectContaining({ line: "Home: Office Mini", status: line, reachable }),
+      expect.objectContaining({ line: "Main computer: Office Mini", status: line, reachable }),
     ]);
-    expect(status.stop.offline).toBe(
-      reachable ? null : "Works even while Office Mini is unreachable.",
-    );
+    expect(status.stop.offline).toBe(reachable ? null : "Works even while Office Mini is asleep.");
   });
 
   it("shows both Homes when this Mac hosts one and serves another, without a list", () => {
@@ -109,11 +107,11 @@ describe("menu bar header", () => {
       deviceHomes: [{ ...office(), deploymentId: "dep_home" }, office("failed")],
     });
     expect(status.homes.map((home) => [home.line, home.status])).toEqual([
-      ["Home: MacBook Pro", "This Mac is your Home · Running"],
-      ["Home: Office Mini", "Can’t reach Office Mini"],
+      ["Main computer: MacBook Pro", "This Mac is your main computer · Running"],
+      ["Main computer: Office Mini", "Office Mini is asleep"],
     ]);
     expect(status.icon.unreachable).toBe(false);
-    expect(status.stop.offline).toBe("Works even while Office Mini is unreachable.");
+    expect(status.stop.offline).toBe("Works even while Office Mini is asleep.");
   });
 
   it("folds Homes past three into a count", () => {
@@ -429,7 +427,7 @@ describe("Right now", () => {
 });
 
 describe("This Mac and Stop everything", () => {
-  it("shows this Mac's switches as Devices does, with the revision they were read at", () => {
+  it("shows this Mac's one switch as Devices does, with the revision it was read at", () => {
     const status = menuBarStatus({
       ...base,
       deviceHomes: [office()],
@@ -441,15 +439,19 @@ describe("This Mac and Stop everything", () => {
       editable: true,
       revision: 3,
       switches: [
-        { capability: "browser", label: "Browser", on: true, detail: "Open and use tabs" },
-        { capability: "apps", label: "Apps", on: true, detail: "See and control apps" },
-        { capability: "files", label: "Files and commands", on: false },
+        {
+          capability: "use",
+          label: "Let agents use this Mac",
+          on: true,
+          fixed: false,
+          detail: "Agents can use Browser, Screen & apps",
+        },
       ],
     });
     expect(status.thisMacNote).toBeNull();
   });
 
-  it("keeps the Home's own switches fixed where Devices does", () => {
+  it("keeps the main computer always in use, as Devices does", () => {
     const status = menuBarStatus({
       ...base,
       hostedHome: studio(),
@@ -461,9 +463,7 @@ describe("This Mac and Stop everything", () => {
     });
     const fixed = status.thisMac?.switches.filter((item) => item.fixed);
     expect(fixed?.map((item) => [item.capability, item.detail])).toEqual([
-      ["browser", "Always on. Opensteer lives on this computer."],
-      ["files", "Always on. Opensteer lives on this computer."],
-      ["agents", "Always on. Opensteer lives on this computer."],
+      ["use", "Always on. Opensteer lives on this computer."],
     ]);
   });
 
@@ -527,7 +527,7 @@ describe("This Mac and Stop everything", () => {
       });
       expect(status.homes[0]?.reachable).toBe(false);
       expect(status.icon.unreachable).toBe(true);
-      expect(status.stop.offline).toBe("Works even while Office Mini is unreachable.");
+      expect(status.stop.offline).toBe("Works even while Office Mini is asleep.");
     }
   });
 
@@ -551,7 +551,7 @@ describe("This Mac and Stop everything", () => {
     expect(checking.stop.stoppedAt).toBeNull();
     expect(checking.stop.problem).toBeNull();
     expect(checking.stop.waiting).toBe(
-      "Agents on this Mac are stopped. Checking that this Mac’s Home stopped everything too…",
+      "Agents on this Mac are stopped. Checking that your main computer stopped everything too…",
     );
     expect(checking.stop.waitingOverdue).toBeUndefined();
 
@@ -569,7 +569,7 @@ describe("This Mac and Stop everything", () => {
     expect(overdue.stop.stoppedAt).toBeNull();
     expect(overdue.stop.problem).toBeNull();
     expect(overdue.stop.waiting).toBe(
-      "Agents on this Mac are stopped. Couldn’t confirm yet that this Mac’s Home stopped everything. Still checking.",
+      "Agents on this Mac are stopped. Couldn’t confirm yet that your main computer stopped everything. Still checking.",
     );
     expect(overdue.stop.waitingOverdue).toBe(true);
   });

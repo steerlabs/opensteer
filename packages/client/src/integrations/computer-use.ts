@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "../host/agent-ask.js";
 import type {
   ComputerAppIdentity,
   ComputerUseAppApproval,
@@ -162,9 +163,9 @@ export const computerUseGrantOrder: readonly ComputerUseGrant[] = [
  * next step.
  */
 export const computerUseNoMac = {
-  action: "Go to Computers",
+  action: "Go to Devices",
   detail:
-    "Install and open the Opensteer desktop app on the Mac agents should use, then add that Mac to this deployment from Computers.",
+    "Install Opensteer on the Mac agents should use and sign in with the same account. Then choose Add this Mac there.",
   title: "No Mac is set up for computer use yet.",
 } as const;
 
@@ -265,7 +266,7 @@ export function computerUseView(input: {
   // connected without the Opensteer app).
   if (
     machine.capabilities &&
-    (!machine.capabilities.apps.supported ||
+    (!machine.capabilities.some((entry) => entry.id === "apps") ||
       (machine.kind === "unknown" && machine.device?.platform !== "macos"))
   )
     return null;
@@ -466,7 +467,7 @@ export function computerUsePendingAction(pending: Pick<ComputerUsePendingApp, "r
   readonly label: string;
 } {
   return pending.request.threadId
-    ? { busyLabel: "Declining…", label: "Decline" }
+    ? { busyLabel: "Declining…", label: agentAskAnswers.notNow }
     : { busyLabel: "Cancelling…", label: "Cancel" };
 }
 
@@ -638,7 +639,7 @@ export function phoneUseState(machine: MachineSummary): PhoneUseState {
         detail:
           machine.detail ??
           (machine.status === "updating"
-            ? `Updating Agent Phone on ${machine.name}…`
+            ? `Updating Opensteer on ${machine.name}…`
             : `Tap Update on ${machine.name}.`),
       };
     return {
@@ -677,7 +678,7 @@ export function phoneUseState(machine: MachineSummary): PhoneUseState {
 export function phoneUseStatusLine(view: PhoneUseView, phoneName: string): string {
   switch (view.state.kind) {
     case "needs-update":
-      return view.state.detail ?? `Update Agent Phone on ${phoneName}.`;
+      return view.state.detail ?? `Update Opensteer on ${phoneName}.`;
     case "offline":
       return `${phoneName} is offline.`;
     case "unavailable":
@@ -715,7 +716,7 @@ export function addPhoneSteps(phone: string): string {
 
 /** No phone in this deployment can be used by agents yet. */
 export const phoneUseNoPhone = {
-  action: "Go to Computers",
+  action: "Go to Devices",
   detail: addPhoneSteps("a spare phone with Android 11 or later"),
   title: "No phone is set up yet.",
 } as const;
@@ -729,7 +730,7 @@ function phoneUseMachineLine(machine: MachineSummary): string {
   const state = phoneUseState(machine);
   switch (state.kind) {
     case "needs-update":
-      return state.detail ?? `Update Agent Phone on ${machine.name}.`;
+      return state.detail ?? `Update Opensteer on ${machine.name}.`;
     case "offline":
       return "Offline";
     case "unavailable":

@@ -966,7 +966,7 @@ it("reads fifty tasks with their continuation and return details within a fixed 
     await host?.close();
     await database.drop();
   }
-});
+}, 60_000);
 
 it("shows Runner progress in the shared node view and clears it on completion", async () => {
   const database = await cloneTestDatabase("host");

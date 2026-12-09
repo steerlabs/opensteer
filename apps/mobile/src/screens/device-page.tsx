@@ -1,5 +1,10 @@
 import { personalHomeShape } from "@opensteer/client/computers";
-import { cancelDeviceSetup, withDeviceSwitch } from "@opensteer/client/computers";
+import {
+  cancelDeviceSetup,
+  revokeDeviceCapability,
+  withDeviceSwitch,
+  type DeviceAllowedRow,
+} from "@opensteer/client/computers";
 import {
   computerUseAccessLabel,
   computerUseSessionTitle,
@@ -32,6 +37,7 @@ import {
   canRespondToRequests,
   computerTargetId,
   mutationIdempotencyKey,
+  removeOtherDevice,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -66,14 +72,10 @@ import {
   deviceAsleepDetail,
   deviceReachChoices,
   deviceRemoval,
-  deviceSwitches,
-  deviceSwitchesFooter,
+  deviceAgents,
   deviceTemporaryDetail,
   isHome,
-  type DeviceSwitchKey,
-  type DeviceSwitchRow,
 } from "./device-page-model.js";
-import { deviceKindLabel } from "./devices-model.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { useOpenTask } from "./open-task.js";
 import { SettingsDeviceCapabilities } from "./settings-device-capabilities.js";
@@ -91,7 +93,7 @@ type Props = StaticScreenProps<{ readonly deploymentId: string; readonly machine
 /**
  * One device, its one page, the same shape for every device and wherever it is opened from: what
  * it is and whether it is there; what is using it now, each with its Stop and the way to its task;
- * what agents may use on it (its switches, browser profiles, apps and approvals, Terminal and
+ * what agents may use on it (its switches, browser profiles, apps and approvals, Run commands and
  * folders, an iPhone's data apps, a phone's screen); how it is reached and told; then Remove,
  * once, last. A tab it opens, such as a phone's screen, is pushed over it.
  */
@@ -106,6 +108,46 @@ export function DevicePageScreen({ route }: Props): ReactNode {
       machineId={route.params.machineId}
     />
   );
+}
+
+export function isThisPhoneDevice(
+  enrollment:
+    | { readonly state: string; readonly deploymentId: string; readonly runnerId?: string }
+    | null
+    | undefined,
+  deploymentId: string,
+  machineId: string,
+): boolean {
+  return (
+    enrollment?.state === "enrolled" &&
+    enrollment.runnerId === machineId &&
+    enrollment.deploymentId === deploymentId
+  );
+}
+
+/** Shared remove confirmation + command for removing another device on mobile. */
+export function confirmRemoveOtherDevice(input: {
+  readonly hostClient: HostClient;
+  readonly machine: Parameters<typeof deviceRemoval>[0];
+  readonly profiles: Parameters<typeof deviceRemoval>[1]["profiles"];
+  readonly run: (work: () => Promise<unknown>) => void;
+  readonly onRemoved?: () => void;
+}): void {
+  const removal = deviceRemoval(input.machine, {
+    noun: thisPhoneNoun,
+    profiles: input.profiles,
+    thisDevice: false,
+  });
+  if (!removal) return;
+  confirmDestructive({
+    title: removal.title,
+    message: removal.message,
+    confirm: "Remove",
+    onConfirm: () =>
+      input.run(() =>
+        removeOtherDevice(input.hostClient, input.machine.id).then(() => input.onRemoved?.()),
+      ),
+  });
 }
 
 function DevicePage(props: {
@@ -123,16 +165,12 @@ function DevicePage(props: {
   });
   const homeKind = home.kind.kind;
   const machines = useHostSelector(props.hostClient, selectMachines);
-  const devicesAvailable = useHostSelector(props.hostClient, selectDevices);
   const profiles = useHostSelector(props.hostClient, selectProfiles);
   const machine = machines.find(({ id }) => id === props.machineId) ?? null;
   const iphoneController = useIphoneApps();
   const iphone = useIphoneAppsState(iphoneController);
   const enrollment = iphone.snapshot.enrollment;
-  const thisDevice =
-    enrollment?.state === "enrolled" &&
-    enrollment.runnerId === props.machineId &&
-    enrollment.deploymentId === props.deploymentId;
+  const thisDevice = isThisPhoneDevice(enrollment, props.deploymentId, props.machineId);
   const screenMac = machine === null ? null : phoneScreenMac(machine);
   const canRespond = useHostSelector(props.hostClient, canRespondToRequests);
   const apps = useComputerUseData(props.hostClient);
@@ -143,10 +181,12 @@ function DevicePage(props: {
   /** A fact about the device an action found, such as a change made elsewhere. */
   const [note, setNote] = useState<string | null>(null);
   const [signOutFailed, setSignOutFailed] = useState(false);
-  const [pendingSwitch, setPendingSwitch] = useState<{
-    readonly key: DeviceSwitchKey;
-    readonly on: boolean;
-  } | null>(null);
+  /** "Let agents use" while its change is saving, or the capability being revoked. */
+  const [pendingSwitch, setPendingSwitch] = useState<
+    | { readonly key: "use"; readonly on: boolean }
+    | { readonly key: string; readonly on: null }
+    | null
+  >(null);
   const busy = useRef(false);
   const change = useScreenAction<DeviceChange, void>(
     props.hostClient,
@@ -274,20 +314,17 @@ function DevicePage(props: {
       />
     );
   }
-  const switchContext = {
-    devicesAvailable,
-    homeKind,
-    ...(thisDevice ? { noun: thisPhoneNoun } : {}),
-  };
-  const toggle = (key: DeviceSwitchKey, on: boolean): void => {
+  const machineNow = () =>
+    props.hostClient.getSnapshot().machines.find(({ id }) => id === machine.id);
+  const setUse = (on: boolean): void => {
     const access = machine.access;
     if (access === null || busy.current) return;
-    setPendingSwitch({ key, on });
+    setPendingSwitch({ key: "use", on });
     run(
       async () => {
         const result = await props.hostClient.updateMachineAccess({
           expectedRevision: access.revision,
-          policy: withDeviceSwitch(access.policy, key, on),
+          policy: withDeviceSwitch(access.policy, "use", on),
           deviceId: machine.id,
         });
         if (result.outcome === "conflict")
@@ -295,25 +332,25 @@ function DevicePage(props: {
       },
       true,
       () => {
-        const now = props.hostClient.getSnapshot().machines.find(({ id }) => id === machine.id);
-        return now === undefined
-          ? false
-          : deviceSwitches(now, switchContext).rows.find((row) => row.key === key)?.value === on;
+        const now = machineNow();
+        return now !== undefined && deviceAgents(now).use?.value === on;
       },
       () => setPendingSwitch(null),
     );
   };
-  const switchRow = (row: DeviceSwitchRow, detail = row.detail): NativeSettingsRow => {
-    const saving = pendingSwitch?.key === row.key;
-    return {
-      key: row.key,
-      kind: "toggle",
-      label: row.title,
-      detail: saving ? "Saving…" : detail,
-      disabled: pendingSwitch !== null || row.disabled,
-      value: saving ? pendingSwitch.on : row.value,
-      onChange: (on) => toggle(row.key, on),
-    };
+  const revoke = (row: DeviceAllowedRow): void => {
+    const revoking = row.revoke;
+    if (revoking === null || busy.current) return;
+    setPendingSwitch({ key: row.id, on: null });
+    run(
+      () => revokeDeviceCapability(props.hostClient, machine.id, revoking),
+      true,
+      () => {
+        const now = machineNow();
+        return now !== undefined && !deviceAgents(now).allowed.some(({ id }) => id === row.id);
+      },
+      () => setPendingSwitch(null),
+    );
   };
 
   const draft = name ?? machine.name;
@@ -334,7 +371,7 @@ function DevicePage(props: {
     );
   };
 
-  const switches = deviceSwitches(machine, switchContext);
+  const agents = deviceAgents(machine, { homeKind });
   const opensteer = opensteerOn(
     rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer",
   );
@@ -346,7 +383,6 @@ function DevicePage(props: {
     apps.data === null ? null : phoneUseView({ ...apps.data, hostConnected: canRespond, machine });
   const sessions = view?.sessions ?? (phone?.session ? [phone.session] : []);
   const removal = deviceRemoval(machine, { noun: thisPhoneNoun, profiles, thisDevice });
-  const kind = isHome(machine) ? null : deviceKindLabel(machine);
   const temporaryDetail = deviceTemporaryDetail(machine);
   const temporary = temporaryDetail ? deviceWords("devices.temporary.badge") : null;
   const state =
@@ -354,11 +390,11 @@ function DevicePage(props: {
     (thisDevice
       ? iphoneStatusLine(iphone.snapshot, opensteer, deviceLendsApps(machine), thisPhoneNoun).text
       : isHome(machine)
-        ? "Home · Opensteer lives here"
-        : [kind, temporary, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
+        ? deviceWords("devices.section.main")
+        : [temporary, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
             .filter(Boolean)
             .join(" · "));
-  const status = thisDevice ? `This ${thisPhoneNoun} · ${state}` : state;
+  const status = thisDevice ? `${deviceWords("devices.tag.thisDevice")} · ${state}` : state;
   const nameFooter = temporaryDetail ? `${status}\n${temporaryDetail}` : status;
   const notificationsOn = push.status === "registered" && wantsAlerts(push.preferences);
   const browser = deviceBrowser(machine, profiles);
@@ -402,11 +438,6 @@ function DevicePage(props: {
     const appsOn = deviceSwitchOn(machine, "apps") !== false;
     const setup = screenMac === null ? null : phoneScreenSetupLine(machine);
     const rows: NativeSettingsRow[] = [
-      ...(screenMac === null
-        ? []
-        : switches.rows
-            .filter(({ key }) => key === "apps")
-            .map((row) => switchRow(row, "See and control its screen"))),
       ...(phone !== null && (screenMac === null || (appsOn && hasAttachedMac))
         ? [
             {
@@ -505,9 +536,9 @@ function DevicePage(props: {
     if (attachedMacs.length <= 1) return null;
     return {
       key: "paired-macs",
-      title: "Paired Macs",
+      title: "Macs it connects through",
       footer: {
-        text: "Automatically connects through whichever paired Mac is plugged in or on the same Wi‑Fi. To add another Mac, open this iPhone’s page in Opensteer on that Mac.",
+        text: "Automatically connects through whichever of these Macs is plugged in or on the same Wi‑Fi. To add another Mac, open this iPhone’s page in Opensteer on that Mac.",
       },
       rows: attachedMacs.map((driver): NativeSettingsRow => {
         const macMachine = machines.find(
@@ -588,13 +619,7 @@ function DevicePage(props: {
           destructive: true,
           onPress: () =>
             way(removeCopy, () =>
-              props.hostClient
-                .dispatch({
-                  idempotencyKey: mutationIdempotencyKey("device-remove"),
-                  machineId: machine.id,
-                  type: "machine.revoke",
-                })
-                .then(() => navigation.goBack()),
+              removeOtherDevice(props.hostClient, machine.id).then(() => navigation.goBack()),
             ),
         },
       ],
@@ -658,7 +683,7 @@ function DevicePage(props: {
         };
   }
 
-  /** Who may use Terminal and shared folders on it, as chips, then what they reach. */
+  /** Who may use Run commands and shared folders on it, as chips, then what they reach. */
   const access = machine.access;
   const reachRows: NativeSettingsRow[] =
     access === null || screenMac !== null || thisDevice
@@ -675,7 +700,7 @@ function DevicePage(props: {
               if (next === undefined || next.value === access.policy.reach) return;
               Alert.alert(
                 "Change device access?",
-                "This changes which agents may use Terminal and shared folders on this computer.",
+                "This changes which agents may use Run commands and shared folders on this computer.",
                 [
                   { text: "Cancel", style: "cancel" },
                   {
@@ -706,7 +731,7 @@ function DevicePage(props: {
           {
             key: "capabilities",
             kind: "content",
-            label: "Terminal and folders",
+            label: "Run commands and folders",
             content: (
               <SettingsDeviceCapabilities
                 deploymentId={props.deploymentId}
@@ -850,39 +875,72 @@ function DevicePage(props: {
             })),
           },
         ]),
-    ...(screenMac !== null
-      ? []
-      : [
-          {
-            key: "agent",
-            title: "Agents can use",
-            ...(footer
-              ? { footer }
-              : deviceSwitchesFooter(switches) !== null
-                ? { footer: { text: deviceSwitchesFooter(switches)! } }
-                : {}),
-            rows: switches.rows.flatMap((row): NativeSettingsRow[] => [
-              row.fixed
-                ? { key: row.key, kind: "text", label: row.title, detail: row.detail }
-                : switchRow(row),
-              ...(row.key === "browser" && browser !== null && browser.kind !== "not-offered"
-                ? [
-                    {
-                      key: "profiles",
-                      kind: "button" as const,
-                      label: "Browser profiles",
-                      detail: deviceBrowserDetail(browser),
-                      opens: true,
-                      onPress: () =>
-                        navigation.navigate("BrowserProfiles", {
-                          deploymentId: props.deploymentId,
-                        }),
-                    },
-                  ]
-                : []),
+    {
+      key: "agent",
+      title: "Agents",
+      ...(footer && screenMac === null
+        ? { footer }
+        : agents.footer !== null
+          ? { footer: { text: agents.footer } }
+          : {}),
+      rows: [
+        ...(agents.use === null
+          ? []
+          : [
+              {
+                key: "use",
+                kind: "toggle" as const,
+                label: agents.use.title,
+                detail: pendingSwitch?.key === "use" ? "Saving…" : agents.use.detail,
+                disabled: pendingSwitch !== null || machine.access === null,
+                value:
+                  pendingSwitch?.key === "use" && pendingSwitch.on !== null
+                    ? pendingSwitch.on
+                    : agents.use.value,
+                onChange: setUse,
+              },
             ]),
-          } satisfies NativeSettingsSection,
+        ...agents.allowed.flatMap((row): NativeSettingsRow[] => [
+          row.revoke === null
+            ? {
+                key: `allowed:${row.id}`,
+                kind: "text",
+                label: row.name,
+                ...(row.detail ? { detail: row.detail } : {}),
+              }
+            : {
+                key: `allowed:${row.id}`,
+                kind: "button",
+                label: row.name,
+                detail: pendingSwitch?.key === row.id ? "Revoking…" : (row.detail ?? "Allowed"),
+                disabled: pendingSwitch !== null,
+                onPress: () => undefined,
+                actions: [{ label: "Revoke", destructive: true, onPress: () => revoke(row) }],
+              },
+          ...(row.id === "browser" && browser !== null && browser.kind !== "not-offered"
+            ? [
+                {
+                  key: "profiles",
+                  kind: "button" as const,
+                  label: "Browser profiles",
+                  detail: deviceBrowserDetail(browser),
+                  opens: true,
+                  onPress: () =>
+                    navigation.navigate("BrowserProfiles", {
+                      deploymentId: props.deploymentId,
+                    }),
+                },
+              ]
+            : []),
         ]),
+        ...agents.setUp.map((row): NativeSettingsRow => ({
+          key: `set-up:${row.id}`,
+          kind: "text",
+          label: row.name,
+          detail: row.detail,
+        })),
+      ],
+    } satisfies NativeSettingsSection,
     ...(phoneCard === null
       ? []
       : [screenMac !== null && footer ? { ...phoneCard, footer } : phoneCard]),
@@ -969,30 +1027,29 @@ function DevicePage(props: {
                   kind: "button" as const,
                   label: removal.label,
                   destructive: true,
-                  onPress: () =>
+                  onPress: () => {
+                    if (!thisDevice) {
+                      confirmRemoveOtherDevice({
+                        hostClient: props.hostClient,
+                        machine,
+                        profiles,
+                        run,
+                        onRemoved: () => navigation.goBack(),
+                      });
+                      return;
+                    }
                     confirmDestructive({
                       title: removal.title,
                       message: removal.message,
-                      confirm: thisDevice ? "Sign out and remove" : "Remove",
+                      confirm: "Sign out and remove",
                       onConfirm: () => {
-                        if (thisDevice) {
-                          void client
-                            .signOut(props.deploymentId)
-                            .then(resetToDeployments)
-                            .catch(() => setSignOutFailed(true));
-                          return;
-                        }
-                        run(() =>
-                          props.hostClient
-                            .dispatch({
-                              idempotencyKey: mutationIdempotencyKey("device-remove"),
-                              machineId: machine.id,
-                              type: "machine.revoke",
-                            })
-                            .then(() => navigation.goBack()),
-                        );
+                        void client
+                          .signOut(props.deploymentId)
+                          .then(resetToDeployments)
+                          .catch(() => setSignOutFailed(true));
                       },
-                    }),
+                    });
+                  },
                 },
               ],
             },
@@ -1009,10 +1066,9 @@ interface DeviceChange {
 }
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-const selectDevices = (snapshot: HostSnapshot) => snapshot.devicesAvailable === true;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 
-/** Where Remote access is set: the Account page, by the name the app uses for it. */
-const remoteAccessLabel = deviceWords("home.remoteAccess");
+/** The Account page, where this Opensteer's sign-in lives, by the name the app uses for it. */
+const remoteAccessLabel = deviceWords("home.account");
 
 const styles = StyleSheet.create({ apps: { gap: space[20], width: "100%" } });

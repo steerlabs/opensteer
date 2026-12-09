@@ -6,7 +6,6 @@ import {
   type TabId,
 } from "@opensteer/core";
 import { executionAccess, selectedGrantOf, type OpensteerStore } from "@opensteer/database";
-import type { ChromeSharedTabs } from "../browser/chrome-shared-tabs.js";
 import type { PooledBrowserSend } from "../agent-sessions/agent-session-service.js";
 import type { BrowserService } from "../browser/browser-service.js";
 import type { CdpAuthority } from "../browser/standard-cdp-tickets.js";
@@ -20,7 +19,6 @@ import {
 import { createBrowserUsePort, type BrowserUseTabAccess } from "./browser-use-port.js";
 
 type Services = {
-  sharedChromeTabs?: Pick<ChromeSharedTabs, "browserUsePort">;
   browser: Pick<
     BrowserService,
     | "attachCdpForAgent"
@@ -40,10 +38,7 @@ type Services = {
    */
   workingIn?: (agentBindingId: string, tabId: TabId) => void;
 };
-type ManagedTarget = Awaited<ReturnType<ReturnType<typeof createBrowserUsePort>["openPage"]>>;
-type SharedTarget = Awaited<ReturnType<ReturnType<ChromeSharedTabs["browserUsePort"]>["openPage"]>>;
-type Target = ManagedTarget | (SharedTarget & { port: BrowserUsePort<SharedTarget> });
-
+type Target = Awaited<ReturnType<ReturnType<typeof createBrowserUsePort>["openPage"]>>;
 function tabAccess(
   { browser, store, tabs }: Services,
   authority: CdpAuthority,
@@ -142,10 +137,7 @@ export class BrowserScriptService {
     string,
     { ownerId: CdpAuthority["ownerId"]; lifetime: AbortController; contexts: Set<string> }
   >();
-  readonly #ports = new Map<
-    string,
-    BrowserUsePort<ManagedTarget> | { shared: true; value: BrowserUsePort<SharedTarget> }
-  >();
+  readonly #ports = new Map<string, BrowserUsePort<Target>>();
   readonly #repl: BrowserReplService<Target>;
   /** The binding each context's port acts for. */
   readonly #bindingOf = new Map<string, string>();
@@ -169,16 +161,9 @@ export class BrowserScriptService {
     this.#repl = new BrowserReplService({
       ...(services.workerEntry ? { workerEntry: services.workerEntry } : {}),
       port: {
-        listPages: (call) => {
-          const port = byContext(call.contextKey);
-          return ("shared" in port ? port.value : port).listPages(call);
-        },
+        listPages: (call) => byContext(call.contextKey).listPages(call),
         openPage: async (tabId, call) => {
-          const port = byContext(call.contextKey);
-          const target =
-            "shared" in port
-              ? { ...(await port.value.openPage(tabId, call)), port: port.value }
-              : await port.openPage(tabId, call);
+          const target = await byContext(call.contextKey).openPage(tabId, call);
           working(call, target.tabId);
           return target;
         },
@@ -186,12 +171,10 @@ export class BrowserScriptService {
         tookUp: (tabId, call) => {
           const port = this.#ports.get(call.contextKey);
           if (!port || !working(call, tabId)) return;
-          if (!("shared" in port)) port.tookUp?.(tabId, call);
+          port.tookUp?.(tabId, call);
         },
         newPage: async (input, call) => {
           const port = byContext(call.contextKey);
-          if ("shared" in port)
-            throw refused("forbidden", "A shared Chrome tab cannot create a new tab.");
           const target = await port.newPage(input, call);
           working(call, target.tabId);
           return target;
@@ -200,31 +183,22 @@ export class BrowserScriptService {
         command: (target, method, params, sessionId, call) => {
           byContext(call.contextKey);
           if (!working(call, target.tabId)) call.signal.throwIfAborted();
-          if ("share" in target)
-            return target.port.command(target, method, params, sessionId, call);
           return target.port.command(target, method, params, sessionId, call);
         },
         rebind: (target, call) => {
           byContext(call.contextKey);
-          if ("share" in target || !target.port.rebind)
-            throw refused("conflict", "This browser page is stale.");
+          if (!target.port.rebind) throw refused("conflict", "This browser page is stale.");
           return target.port.rebind(target, call);
         },
-        release: (target) => {
-          if ("share" in target) target.port.release?.(target);
-          else target.port.release?.(target);
-        },
+        release: (target) => target.port.release?.(target),
         subscribe: (target, onEvent, onEnd, budget) =>
-          "share" in target
-            ? target.port.subscribe(target, onEvent, onEnd, budget)
-            : target.port.subscribe(target, onEvent, onEnd, budget),
+          target.port.subscribe(target, onEvent, onEnd, budget),
       },
     });
   }
 
   async runBrowserScript({
     authority,
-    sharedChromeTabId,
     contextKey,
     code,
     signal,
@@ -232,7 +206,6 @@ export class BrowserScriptService {
     browserSend,
   }: {
     authority: CdpAuthority;
-    sharedChromeTabId?: string;
     contextKey: string;
     code: string;
     signal?: AbortSignal;
@@ -275,28 +248,18 @@ export class BrowserScriptService {
       contextKey,
       authority.environmentId,
       authority.expiresAt,
-      sharedChromeTabId,
     ]);
     if (!this.#ports.has(key)) {
       if (binding.contexts.size >= 16)
         throw refused("resource_exhausted", "Too many browser contexts for this task.");
-      if (sharedChromeTabId === undefined) {
-        this.#ports.set(
-          key,
-          createBrowserUsePort({
-            authority,
-            browser: this.#services.browser,
-            tabs: tabAccess(this.#services, authority),
-          }),
-        );
-      } else {
-        const port = this.#services.sharedChromeTabs?.browserUsePort(
-          async () => authority,
-          sharedChromeTabId,
-        );
-        if (!port) throw refused("forbidden", "This Chrome tab is no longer shared.");
-        this.#ports.set(key, { shared: true, value: port });
-      }
+      this.#ports.set(
+        key,
+        createBrowserUsePort({
+          authority,
+          browser: this.#services.browser,
+          tabs: tabAccess(this.#services, authority),
+        }),
+      );
       binding.contexts.add(key);
       // Only a connected agent's session says where it works; a Run's binding is never kept.
       if (agentBindingId.startsWith("session:")) this.#bindingOf.set(key, agentBindingId);

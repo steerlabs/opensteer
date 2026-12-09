@@ -39,6 +39,7 @@ import {
 import { bridgeConnectionsMigrationName } from "../packages/database/src/bridge-connections-migration.js";
 import { chatRoutesEndMigrationName } from "../packages/database/src/chat-routes-end-migration.js";
 import { appUnifiedHostedPublishingMigrationName } from "../packages/database/src/app-unified-hosted-migration.js";
+import { removeChromeTabsMigrationName } from "../packages/database/src/remove-chrome-tabs-migration.js";
 import { taskWorkMigrationName } from "../packages/database/src/task-work-migration.js";
 import { OpensteerStore } from "../packages/database/src/store.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
@@ -313,24 +314,40 @@ test("carries a person's work from a database the released Home last migrated th
       "0146_sidebar_is_parentless_task_contract",
       appUnifiedHostedPublishingMigrationName,
       "0148_tab_previews",
-      "0148_ui_builds_contract",
-      "0149_plugin_registry",
       "0149_strip_retired_harness_config_keys",
       "0150_agent_home_instructions",
-      "0150_plugin_server_cutover",
-      pluginConnectionsMigrationName,
       taskWorkMigrationName,
       assignmentCancellationMigrationName,
-      "0152_hosted_plugin_versions_contract",
-      "0153_plugin_final_cutover_contract",
-      "0154_plugin_access_off_or_all",
-      "0155_plugin_parts_contract",
-      "0156_plugin_workflow_authority",
-      "0157_ui_build_connections",
-      "0158_plugin_server_admission",
-      "0159_default_plugins",
-      "0160_ui_updates",
-      "0161_phone_layouts_contract",
+      removeChromeTabsMigrationName,
+      "0154_deployment_transfer",
+      "0155_device_use_switch",
+      "0156_remove_personal_pairing_codes_contract",
+      "0157_drop_account_directory_contract",
+      "0159_main_computer",
+      "0160_auth_session_signed_in_at",
+      "0161_device_connected_notices",
+      "0162_iphone_device_kind",
+      "0165_restore_signs_in_again",
+      "0167_main_computer_auto_move_declined",
+      "0169_predecessor_public_origin",
+      "0171_main_computer_lease_fence",
+      "0180_main_computer_pending_backups",
+      "0182_deployment_token_derivation_salt",
+      "0183_main_computer_lease_taken",
+      "0184_ui_builds_contract",
+      "0185_plugin_registry",
+      "0186_plugin_server_cutover",
+      pluginConnectionsMigrationName,
+      "0188_hosted_plugin_versions_contract",
+      "0189_plugin_final_cutover_contract",
+      "0190_plugin_access_off_or_all",
+      "0191_plugin_parts_contract",
+      "0192_plugin_workflow_authority",
+      "0193_ui_build_connections",
+      "0194_plugin_server_admission",
+      "0195_default_plugins",
+      "0196_ui_updates",
+      "0197_phone_layouts_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

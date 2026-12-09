@@ -7,15 +7,11 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { zipSync } from "fflate";
 import lockfile from "proper-lockfile";
-import {
-  opensteerChromeExtensionId,
-  opensteerChromeLiveTabsExtensionId,
-} from "../../../packages/protocol/src/browser-sources.ts";
+import { opensteerChromeExtensionId } from "../../../packages/browser-source-wire/src/native.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const liveTabs = process.argv.includes("--live-tabs");
-const output = path.join(root, liveTabs ? "dist-live-tabs" : "dist");
-const expectedId = liveTabs ? opensteerChromeLiveTabsExtensionId : opensteerChromeExtensionId;
+const output = path.join(root, "dist");
+const expectedId = opensteerChromeExtensionId;
 const require = createRequire(import.meta.url);
 
 /** Chrome derives an unpacked extension's ID from the SHA-256 of its public key. */
@@ -137,7 +133,7 @@ const installText = `Opensteer for Chrome
 2. In Chrome, open chrome://extensions.
 3. Turn on Developer mode (top right).
 4. Choose Load unpacked and select the unzipped folder.
-5. In Opensteer, open Settings > Chrome and choose Connect Chrome.
+5. Open Opensteer on this Mac and sign in. Chrome connects by itself.
 
 Opensteer uses your sign-in for a website only after you allow that site in
 Opensteer. Chrome shows a notification each time a new site is shared, and the
@@ -161,12 +157,7 @@ try {
   }
   staging = await mkdtemp(path.join(root, ".browser-extension-stage-"));
 
-  const manifest = JSON.parse(
-    await readFile(
-      path.join(root, liveTabs ? "src/manifest.live-tabs.json" : "src/manifest.json"),
-      "utf8",
-    ),
-  );
+  const manifest = JSON.parse(await readFile(path.join(root, "src/manifest.json"), "utf8"));
   const derivedId = extensionIdFromKey(manifest.key);
   if (derivedId !== expectedId) {
     throw new Error(
@@ -184,16 +175,14 @@ try {
   }
   manifest.version = releasePackage.version;
 
-  const entryDirectory = liveTabs ? "src/live-tabs" : "src";
+  const entryDirectory = "src";
   await build({
     absWorkingDir: root,
     bundle: true,
     entryPoints: {
-      connect: `${entryDirectory}/connect.ts`,
       popup: `${entryDirectory}/popup.ts`,
       worker: `${entryDirectory}/worker.ts`,
     },
-    define: { OPENSTEER_LIVE_TABS: JSON.stringify(liveTabs) },
     format: "esm",
     legalComments: "none",
     minify: true,
@@ -201,23 +190,11 @@ try {
     platform: "browser",
     target: "chrome130",
   });
-  for (const filename of ["connect.html", "connect.css", "popup.html", "popup.css", "ui.css"]) {
+  for (const filename of ["popup.html", "popup.css", "ui.css"]) {
     await cp(path.join(root, "src", filename), path.join(staging, filename));
   }
 
-  await writeFile(
-    path.join(staging, "INSTALL.txt"),
-    liveTabs
-      ? `Opensteer tab sharing
-
-Load this folder from chrome://extensions using Developer mode and Load unpacked.
-Open an Opensteer Chrome pairing link in this Chrome and choose Pair Chrome tab sharing.
-
-An agent can act as you, in a tab you share, on any site this Chrome is signed in
-to, until you stop. Chrome shows a debugging bar while a tab is in use.
-`
-      : installText,
-  );
+  await writeFile(path.join(staging, "INSTALL.txt"), installText);
 
   await mkdir(path.join(staging, "icons"));
   for (const [file, size, coverage] of icons) {
@@ -239,14 +216,12 @@ to, until you stop. Chrome shows a debugging bar while a tab is in use.
   };
   await walk(staging, "");
   files.sort();
-  const payloadFiles = files.filter(
-    (file) => !["connect.html", "icons/probe.png", "INSTALL.txt"].includes(file),
-  );
+  const payloadFiles = files.filter((file) => !["icons/probe.png", "INSTALL.txt"].includes(file));
   // Everything Chrome loads names the build, so any change gets a new worker
   // path: that path is what installed copies compare to adopt an update.
   const hash = createHash("sha256");
   hash.update(JSON.stringify(manifest));
-  for (const file of [...payloadFiles, "connect.html", "icons/probe.png"]) {
+  for (const file of [...payloadFiles, "icons/probe.png"]) {
     hash.update(file);
     hash.update(await readFile(path.join(staging, file)));
   }
@@ -256,14 +231,6 @@ to, until you stop. Chrome shows a debugging bar while a tab is in use.
     await mkdir(path.dirname(path.join(staging, prefix, file)), { recursive: true });
     await rename(path.join(staging, file), path.join(staging, prefix, file));
   }
-  const connectPath = path.join(staging, "connect.html");
-  await writeFile(
-    connectPath,
-    (await readFile(connectPath, "utf8")).replace(
-      /(href|src)="(?!https?:)([^"#]+)"/gu,
-      (_, attr, file) => `${attr}="${prefix}${file}"`,
-    ),
-  );
   manifest.background.service_worker = `${prefix}worker.js`;
   manifest.action.default_popup = `${prefix}popup.html`;
   for (const icons of [manifest.icons, manifest.action.default_icon])
@@ -279,10 +246,7 @@ to, until you stop. Chrome shows a debugging bar while a tab is in use.
   }
   const webPublic = path.resolve(root, "../web/public");
   await mkdir(webPublic, { recursive: true });
-  const zipPath = path.join(
-    webPublic,
-    liveTabs ? "browser-live-tabs-extension.zip" : "browser-extension.zip",
-  );
+  const zipPath = path.join(webPublic, "browser-extension.zip");
   const stagedZip = `${zipPath}.${process.pid}.tmp`;
   try {
     await writeFile(stagedZip, zipSync(archive, { level: 6 }));

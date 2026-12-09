@@ -19,6 +19,9 @@ import WebSocket from "ws";
 import { parseHostConfig, type HostConfig } from "../packages/config/src/index.js";
 import {
   BrowserPoolSlotIdSchema,
+  HostLeaseRequestSchema,
+  hostLeaseLifetimeMilliseconds,
+  hostLeasePath,
   ManagedBrowserPoolRegistrationRequestSchema,
   managedBrowserPoolRegistrationPath,
   managedBrowserPoolRegistrationSigningBytes,
@@ -461,6 +464,27 @@ function jwksFetch(): typeof globalThis.fetch {
       keys: [
         { ...accountKeys.publicKey.export({ format: "jwk" }), alg: "EdDSA", kid: "account-key" },
       ],
+    });
+  };
+}
+
+/**
+ * The Account's answer to the claimed Cloud Computer's lease renewals: it is the current main
+ * computer. Its Host starts no work until one renewal succeeds, so a test that starts work hands
+ * its fake Account this; every other request goes to `fetch` as before.
+ */
+function answeringLease(fetch: typeof globalThis.fetch): typeof globalThis.fetch {
+  let generation = 0;
+  return async (input, init) => {
+    if (new URL(String(input)).pathname !== hostLeasePath || init?.method !== "POST")
+      return fetch(input, init);
+    const request = HostLeaseRequestSchema.parse(JSON.parse(String(init.body)));
+    return Response.json({
+      status: "current",
+      epoch: request.epoch,
+      leaseSeconds: hostLeaseLifetimeMilliseconds / 1_000,
+      leaseGeneration: request.leaseGeneration ?? ++generation,
+      transfer: null,
     });
   };
 }
@@ -1129,7 +1153,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
       const started = await ownTestDatabaseProducer(database.url, async () => {
         const runtime = await createHostRuntime(config, {
           personalAccountGrantFetch: jwksFetch(),
-          accountControlFetch,
+          accountControlFetch: answeringLease(accountControlFetch),
           managedBrowserPoolTiming: {
             firstDelayMs: 50,
             maxDelayMs: 150,
@@ -3534,7 +3558,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
       const started = await ownTestDatabaseProducer(database.url, async () => {
         const runtime = await createHostRuntime(config, {
           personalAccountGrantFetch: jwksFetch(),
-          accountControlFetch,
+          accountControlFetch: answeringLease(accountControlFetch),
           managedBrowserPoolTiming: {
             firstDelayMs: 40,
             maxDelayMs: 120,
@@ -3965,7 +3989,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
       const started = await ownTestDatabaseProducer(database.url, async () => {
         const runtime = await createHostRuntime(config, {
           personalAccountGrantFetch: jwksFetch(),
-          accountControlFetch,
+          accountControlFetch: answeringLease(accountControlFetch),
           managedBrowserPoolTiming: {
             firstDelayMs: 40,
             maxDelayMs: 120,
@@ -4569,7 +4593,7 @@ async function wiredPooledHome(key: string, options: { readonly chromium?: boole
     const started = await ownTestDatabaseProducer(database.url, async () => {
       const runtime = await createHostRuntime(config, {
         personalAccountGrantFetch: jwksFetch(),
-        accountControlFetch,
+        accountControlFetch: answeringLease(accountControlFetch),
         managedBrowserPoolTiming: {
           firstDelayMs: 40,
           maxDelayMs: 120,

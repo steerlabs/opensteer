@@ -95,3 +95,36 @@ export async function requirePersonalOwner(database: Kysely<DatabaseSchema>, use
   if ((await personalDeploymentOwner(database)) !== userId)
     throw new OpensteerError({ code: "forbidden", message: "The personal owner is required." });
 }
+
+/** Whether an adoption left the Agent home to move to the new main computer. */
+export async function personalAgentHomeRebindPending(
+  database: Kysely<DatabaseSchema>,
+): Promise<boolean> {
+  const row = await database
+    .selectFrom("personalSettings")
+    .select("agentHomeRebind")
+    .where("singletonKey", "=", "personal")
+    .executeTakeFirst();
+  return row?.agentHomeRebind === true;
+}
+
+/**
+ * After an adoption, the Agent home is the new main computer's: its folder there, which the
+ * archive's Agent home was unpacked into. Only once, and only while the adoption asked for it.
+ */
+export async function rebindPersonalAgentHome(
+  transaction: Kysely<DatabaseSchema>,
+  agentHome: ComputerFolder,
+): Promise<boolean> {
+  const result = await transaction
+    .updateTable("personalSettings")
+    .set({
+      agentHomeComputerId: agentHome.computerId,
+      agentHomePath: agentHome.path,
+      agentHomeRebind: false,
+    })
+    .where("singletonKey", "=", "personal")
+    .where("agentHomeRebind", "=", true)
+    .executeTakeFirst();
+  return result.numUpdatedRows > 0n;
+}

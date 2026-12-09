@@ -7,7 +7,11 @@ import {
   wakeExecutionCommands,
 } from "./personal-mutation.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
-import { assertRequestOriginMayContinue } from "./resource-access.js";
+import {
+  assertRequestOriginMayContinue,
+  homeWorkHeld,
+  homeWorkHeldAtClaim,
+} from "./resource-access.js";
 import { environmentAgentsOff } from "./device-store.js";
 import { failNodeStop } from "./node-control.js";
 import {
@@ -1346,6 +1350,12 @@ export async function claimNextCommand(
       .where((expression) => expression.not(chatWorkHeld()))
       .where((expression) =>
         expression.or([
+          expression("commands.type", "not in", homeHeldCommandTypes),
+          expression.not(homeWorkHeld()),
+        ]),
+      )
+      .where((expression) =>
+        expression.or([
           expression("commands.type", "!=", "run.execute"),
           expression.and([
             expression("threads.inputQueuePaused", "=", false),
@@ -1656,11 +1666,24 @@ export async function listPendingCommands(
       )
       // A paused chat's work waits for the chat, not for time: it is not listed until it is back.
       .where((expression) => expression.not(chatWorkHeld()))
+      // Work this Home may not start now (lease, seal, moved) waits until it may; controls go on.
+      .where((expression) =>
+        expression.or([
+          expression("commands.type", "not in", homeHeldCommandTypes),
+          expression.not(homeWorkHeld()),
+        ]),
+      )
       .orderBy("commands.createdAt", "asc")
       .limit(Math.min(Math.max(limit, 1), 20_000))
       .execute()
   );
 }
+/** The commands that start or steer work, which wait while this Home may not start work. */
+const homeHeldCommandTypes: readonly CommandRow["type"][] = [
+  "run.execute",
+  "run.steer",
+  "trigger.execute",
+];
 /**
  * The command is a paused chat's work, held until the chat is back (asked of the one state
  * function): a Run in the chat's lineage or a message steered into one, or an automation's run
@@ -1740,6 +1763,10 @@ export async function claimCommand(
       .where("commands.status", "=", "pending")
       .executeTakeFirst();
     if (!observed) return null;
+    // This Home may not start work now: the work stays queued, held, not failed. The row is read
+    // shared so a seal waits for this claim to commit, and every claim after it sees the seal.
+    if (homeHeldCommandTypes.includes(observed.type) && (await homeWorkHeldAtClaim(transaction)))
+      return null;
     // Switched off since it was listed: the Run or automation program stays queued there, held,
     // not failed.
     if (

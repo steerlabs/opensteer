@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
+import type { PresenceWidensCheck } from "../commands/presence.js";
 import { ownerManagementResults, EngineWorkflowRunSchema } from "./engine-feature-schemas.js";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import {
@@ -375,7 +376,16 @@ export class PluginOwnerApi {
   }
 
   /** `commands.dispatch` for plugin commands; the caller has already parsed the command. */
-  async command(command: PluginCommand, context: HostApiServerContext, proposal?: CommandProposal) {
+  /**
+   * `widens`: the person's door asking them present, called only by a change that lets agents
+   * do more (raising a plugin's access), under that setting's row lock.
+   */
+  async command(
+    command: PluginCommand,
+    context: HostApiServerContext,
+    proposal?: CommandProposal,
+    widens?: PresenceWidensCheck,
+  ) {
     const session = await this.#owner(context);
     const key =
       command.type === "plugins.workflow.start"
@@ -383,7 +393,7 @@ export class PluginOwnerApi {
         : `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const run = () => this.#run(command, session.user.id, session.id, proposal);
+    const run = () => this.#run(command, session.user.id, session.id, proposal, undefined, widens);
     // One change at a time per plugin; a new plugin's publish is alone under its own key.
     const queueKey =
       queuedForPerson.has(command.type) &&
@@ -487,6 +497,7 @@ export class PluginOwnerApi {
     sessionId: string | null,
     proposal?: CommandProposal,
     authority?: CommandAuthority,
+    widens?: PresenceWidensCheck,
   ): Promise<PluginCommandResult> {
     const { service, settings, publisher, hosting, server } = this.#options;
     const context = this.#context(userId, authority, proposal);
@@ -614,7 +625,7 @@ export class PluginOwnerApi {
             )?.summary.id
           : command.pluginId;
         if (!pluginId) throw notFound();
-        await settings.setAccess(userId, pluginId, command.access);
+        await settings.setAccess(userId, pluginId, command.access, widens);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, pluginId);
         // Off takes the page away, and On brings it back.
         this.#options.changed(userId, pageChange(pluginId));

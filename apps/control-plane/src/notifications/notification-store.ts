@@ -315,21 +315,28 @@ export class ControlPlaneNotificationStore {
       readonly accountId: ControlPlaneAccountId;
       readonly installationId: string;
     }[] = [];
+    const excluded = new Set(publication.excludeInstallationIds ?? []);
     for (let index = 0; index < reachable.length; index += fanOutRecipientChunkSize) {
       const chunk = reachable.slice(index, index + fanOutRecipientChunkSize);
-      devices.push(
-        ...(await transaction
-          .selectFrom("notificationDevices")
-          .select(["id", "accountId", "installationId"])
-          .where("accountId", "in", chunk)
-          .where("disabledAt", "is", null)
-          .where(
-            publication.kind === "request-opened" ? "approvalsEnabled" : "runOutcomesEnabled",
-            "=",
-            true,
-          )
-          .execute()),
-      );
+      let query = transaction
+        .selectFrom("notificationDevices")
+        .select(["id", "accountId", "installationId"])
+        .where("accountId", "in", chunk)
+        .where("disabledAt", "is", null);
+      if (excluded.size > 0) {
+        query = query.where("installationId", "not in", [...excluded]);
+      }
+      query =
+        publication.kind === "device-connected"
+          ? query.where((eb) =>
+              eb.or([eb("approvalsEnabled", "=", true), eb("runOutcomesEnabled", "=", true)]),
+            )
+          : query.where(
+              publication.kind === "request-opened" ? "approvalsEnabled" : "runOutcomesEnabled",
+              "=",
+              true,
+            );
+      devices.push(...(await query.execute()));
     }
     if (devices.length === 0) return 0;
     const deviceIds = devices.map((device) => device.id);
@@ -420,6 +427,7 @@ export class ControlPlaneNotificationStore {
           "notificationDevices.id",
           "notificationDeliveries.deviceId",
         )
+        .innerJoin("deployments", "deployments.id", "notificationDeliveries.deploymentId")
         .select([
           "notificationDeliveries.preview as preview",
           "notificationDevices.installationId as installationId",
@@ -442,6 +450,7 @@ export class ControlPlaneNotificationStore {
         .where("notificationDeliveries.expiresAt", ">", now)
         .where("notificationDeliveries.nextAttemptAt", "<=", now)
         .where("notificationDevices.disabledAt", "is", null)
+        .whereRef("notificationDevices.accountId", "=", "deployments.ownerAccountId")
         // A delivery of a kind this release no longer sends (a team's) is left pending, unread.
         .where("notificationDeliveries.kind", "in", AccountNotificationKindSchema.options)
         .where((expression) =>
@@ -624,34 +633,20 @@ export class ControlPlaneNotificationStore {
   }
 }
 
-/**
- * The Accounts this Deployment currently reaches: its owner, plus whoever its
- * Host has projected into the directory as present. A Host naming anybody else
- * is naming somebody it has no relationship with, and they are dropped.
- */
+/** The one Account this Deployment reaches: its owner. A Host naming anybody else is dropped. */
 async function reachableAccounts(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   deploymentId: DeploymentId,
   requested: readonly ControlPlaneAccountId[],
 ): Promise<readonly ControlPlaneAccountId[]> {
-  const candidates = [...new Set(requested)];
-  if (candidates.length === 0) return [];
-  const owner = await transaction
+  const deployment = await transaction
     .selectFrom("deployments")
-    .select(["ownerAccountId", "authorityEnvelope"])
+    .select("ownerAccountId")
     .where("id", "=", deploymentId)
     .executeTakeFirst();
-  if (!owner) return [];
-  const members = await transaction
-    .selectFrom("deploymentDirectoryEntries")
-    .select("accountId")
-    .where("deploymentId", "=", deploymentId)
-    .where("present", "=", true)
-    .where("accountId", "in", candidates)
-    .execute();
-  const reachable = new Set(members.map((row) => row.accountId));
-  if (candidates.includes(owner.ownerAccountId)) reachable.add(owner.ownerAccountId);
-  return candidates.filter((accountId) => reachable.has(accountId));
+  return deployment && requested.includes(deployment.ownerAccountId)
+    ? [deployment.ownerAccountId]
+    : [];
 }
 
 function deviceFromRow(row: {

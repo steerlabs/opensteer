@@ -10,6 +10,7 @@ import {
   HostAccountAdoptionCompletionGrantClaimsSchema,
   HostAccountAdoptionProofCredentialSchema,
   HostAccountAdoptionProofIdSchema,
+  accountOpensteerCapacity,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import {
@@ -304,9 +305,9 @@ integration("control-plane PostgreSQL boundary", () => {
     });
   });
 
-  it("enforces the 100-Deployment catalog quota before Host adoption", async ({ storeFixture }) => {
+  it("enforces the one-Opensteer capacity before Host adoption", async ({ storeFixture }) => {
     const { database, ownerId } = storeFixture;
-    await insertQuotaDeployments(database, ownerId, 100);
+    await insertQuotaDeployments(database, ownerId, accountOpensteerCapacity);
     const verify = vi.fn();
     const auth = createControlPlaneAuth(database, config);
     const adoptionStore = new ControlPlaneStore(database, publicOrigin, {
@@ -322,43 +323,6 @@ integration("control-plane PostgreSQL boundary", () => {
       adoptionStore.adoptExistingDeployment(ownerId, adoptionRequest()),
     ).rejects.toMatchObject({ code: "conflict" });
     expect(verify).not.toHaveBeenCalled();
-  });
-
-  it("applies the same catalog quota before adding a shared directory membership", async ({
-    storeFixture,
-  }) => {
-    const { database, ownerId, memberId, store } = storeFixture;
-    const first = await registerFixture(database, ownerId);
-    const second = await registerFixture(database, ownerId);
-    await insertQuotaDeployments(database, memberId, 99);
-    const firstAuthority = await store.authenticateHostCredential(
-      `Bearer ${first.registration.hostCredential}`,
-    );
-    const secondAuthority = await store.authenticateHostCredential(
-      `Bearer ${second.registration.hostCredential}`,
-    );
-    const projection = (hostInstanceId: HostInstanceId) => ({
-      generation: 1,
-      hostInstanceId,
-      observedAt: new Date().toISOString(),
-      present: true,
-    });
-    await expect(
-      store.projectDirectoryEntry(firstAuthority, memberId, projection(first.hostInstanceId)),
-    ).resolves.toMatchObject({ present: true });
-    await expect(
-      store.projectDirectoryEntry(secondAuthority, memberId, projection(second.hostInstanceId)),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(store.listDeployments(memberId)).resolves.toMatchObject([
-      { id: first.deploymentId },
-    ]);
-    await expect(
-      database
-        .selectFrom("deployments")
-        .select(({ fn }) => fn.countAll<number>().as("count"))
-        .where("ownerAccountId", "=", memberId)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toMatchObject({ count: "99" });
   });
 
   it("exposes no public route that could rotate, delete, or transfer Host authority", async ({
@@ -643,6 +607,11 @@ integration("control-plane PostgreSQL boundary", () => {
       code: "conflict",
     });
 
+    // One Account has one Opensteer: the first adopted Home leaves before the next is adopted.
+    await database
+      .deleteFrom("deployments")
+      .where("id", "=", request.authority.deploymentId)
+      .executeTakeFirstOrThrow();
     const expiringRequest = adoptionRequest({
       authority: {
         canonicalOrigin: "https://expiring-self-host.example",
@@ -675,162 +644,28 @@ integration("control-plane PostgreSQL boundary", () => {
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("accepts monotonic Host projections and exposes only present membership", async ({
-    storeFixture,
-  }) => {
-    const { database, ownerId, store, memberId } = storeFixture;
-    const fixture = await registerFixture(database, ownerId);
-    const authority = await store.authenticateHostCredential(
-      `Bearer ${fixture.registration.hostCredential}`,
-    );
-    const observedAt = new Date().toISOString();
-    await store.projectDirectoryEntry(authority, memberId, {
-      hostInstanceId: fixture.hostInstanceId,
-      generation: 2,
-      present: true,
-      observedAt,
-    });
-    expect(await store.listDeployments(memberId)).toMatchObject([
-      { access: "member", id: fixture.deploymentId },
-    ]);
-
-    await expect(
-      store.projectDirectoryEntry(authority, memberId, {
-        hostInstanceId: fixture.hostInstanceId,
-        generation: 2,
-        present: false,
-        observedAt,
-      }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      store.projectDirectoryEntry(authority, memberId, {
-        hostInstanceId: fixture.hostInstanceId,
-        generation: 1,
-        present: false,
-        observedAt,
-      }),
-    ).rejects.toMatchObject({ code: "stale_projection" });
-  });
-
   it("treats a team server a previous release registered as a deployment that does not exist", async ({
     storeFixture,
   }) => {
-    const { database, ownerId, store, memberId } = storeFixture;
+    const { database, ownerId, store } = storeFixture;
     const home = await registerFixture(database, ownerId);
     const team = await registerFixture(database, ownerId);
-    for (const fixture of [home, team]) {
-      const authority = await store.authenticateHostCredential(
-        `Bearer ${fixture.registration.hostCredential}`,
-      );
-      await store.projectDirectoryEntry(authority, memberId, {
-        hostInstanceId: fixture.hostInstanceId,
-        generation: 2,
-        present: true,
-        observedAt: new Date().toISOString(),
-      });
-    }
     // As the previous release stored a team server: its signed shape says "team".
     await sql`update deployments
       set authority_envelope=jsonb_set(authority_envelope,'{document,deploymentShape,kind}','"team"')
       where id=${team.deploymentId}`.execute(database);
 
-    for (const [account, access] of [
-      [ownerId, "owner"],
-      [memberId, "member"],
-    ] as const) {
-      expect((await store.listDeployments(account)).map(({ id, access }) => [id, access])).toEqual([
-        [home.deploymentId, access],
-      ]);
-      await expect(store.deploymentForAccount(account, team.deploymentId)).resolves.toBeNull();
-      await expect(store.deploymentForAccount(account, home.deploymentId)).resolves.toMatchObject({
-        access,
-      });
-    }
+    expect((await store.listDeployments(ownerId)).map(({ id }) => id)).toEqual([home.deploymentId]);
+    await expect(store.deploymentForAccount(ownerId, team.deploymentId)).resolves.toBeNull();
+    await expect(store.deploymentForAccount(ownerId, home.deploymentId)).resolves.toMatchObject({
+      id: home.deploymentId,
+    });
     await expect(
       store.authenticateHostCredential(`Bearer ${team.registration.hostCredential}`),
     ).rejects.toMatchObject({ code: "unauthorized" });
     await expect(
       store.authenticateHostCredential(`Bearer ${home.registration.hostCredential}`),
     ).resolves.toMatchObject({ deploymentId: home.deploymentId });
-  });
-
-  it("keeps per-Account listing removal across projections without changing authority", async ({
-    storeFixture,
-  }) => {
-    const { database, ownerId, store, memberId } = storeFixture;
-    const fixture = await registerFixture(database, ownerId);
-    const authority = await store.authenticateHostCredential(
-      `Bearer ${fixture.registration.hostCredential}`,
-    );
-    const projection = {
-      hostInstanceId: fixture.hostInstanceId,
-      generation: 2,
-      present: true,
-      observedAt: new Date().toISOString(),
-    } as const;
-    await store.projectDirectoryEntry(authority, memberId, projection);
-
-    await expect(
-      store.removeDeploymentFromDirectory(memberId, fixture.deploymentId),
-    ).resolves.toBeUndefined();
-    await expect(
-      store.removeDeploymentFromDirectory(memberId, fixture.deploymentId),
-    ).resolves.toBeUndefined();
-    await expect(store.listDeployments(memberId)).resolves.toEqual([]);
-    await expect(store.deploymentForAccount(memberId, fixture.deploymentId)).resolves.toMatchObject(
-      {
-        access: "member",
-        id: fixture.deploymentId,
-      },
-    );
-
-    await store.projectDirectoryEntry(authority, memberId, { ...projection, generation: 3 });
-    await expect(store.listDeployments(memberId)).resolves.toEqual([]);
-    await expect(store.listDeployments(ownerId)).resolves.toMatchObject([
-      { access: "owner", id: fixture.deploymentId },
-    ]);
-    await expect(
-      store.authenticateHostCredential(`Bearer ${fixture.registration.hostCredential}`),
-    ).resolves.toMatchObject({ deploymentId: fixture.deploymentId });
-
-    await expect(
-      store.removeDeploymentFromDirectory(accountId(), fixture.deploymentId),
-    ).rejects.toMatchObject({ code: "not_found" });
-    // The owner's row is not a preference: it leaves through unlink, never a hide.
-    await expect(
-      store.removeDeploymentFromDirectory(ownerId, fixture.deploymentId),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(store.listDeployments(ownerId)).resolves.toMatchObject([
-      { access: "owner", id: fixture.deploymentId },
-    ]);
-  });
-
-  it("refuses membership projection until the Host has published its authority", async ({
-    storeFixture,
-  }) => {
-    const { database, ownerId, store, memberId } = storeFixture;
-    const fixture = await registerFixture(database, ownerId);
-    await database
-      .updateTable("deployments")
-      .set({ authorityEnvelope: null })
-      .where("id", "=", fixture.deploymentId)
-      .executeTakeFirstOrThrow();
-    const authority = await store.authenticateHostCredential(
-      `Bearer ${fixture.registration.hostCredential}`,
-    );
-    const projection = {
-      generation: 2,
-      hostInstanceId: fixture.hostInstanceId,
-      observedAt: new Date().toISOString(),
-      present: true,
-    };
-    await expect(
-      store.projectDirectoryEntry(authority, memberId, projection),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await store.publishHostAuthority(authority, { authorityEnvelope: fixture.authorityEnvelope });
-    await expect(
-      store.projectDirectoryEntry(authority, memberId, projection),
-    ).resolves.toMatchObject({ present: true });
   });
 
   it("lets only the exact Host replace the Account's copy of its signed authority", async ({
@@ -866,7 +701,6 @@ integration("control-plane PostgreSQL boundary", () => {
     expect(republished.authorityEnvelope).toEqual(fixture.authorityEnvelope);
     expect(republished.updatedAt.getTime()).toBeGreaterThan(Date.parse("2026-08-25T00:00:00.000Z"));
     await expect(store.deploymentForAccount(ownerId, fixture.deploymentId)).resolves.toMatchObject({
-      access: "owner",
       authorityEnvelope: fixture.authorityEnvelope,
     });
 
@@ -920,7 +754,7 @@ integration("control-plane PostgreSQL boundary", () => {
       [historical.deploymentId, current.deploymentId].sort(),
     );
     const historicalEntry = directory.find(({ id }) => id === historical.deploymentId);
-    expect(historicalEntry).toMatchObject({ lifecycle: "active" });
+    expect(historicalEntry).toMatchObject({ access: "owner", lifecycle: "active" });
     if (!historicalEntry || historicalEntry.lifecycle !== "active") {
       throw new Error("Historical directory entry was not returned");
     }
@@ -975,26 +809,6 @@ integration("control-plane PostgreSQL boundary", () => {
         origin: fixture.registration.deployment.canonicalOrigin,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
-  });
-
-  it("fences an in-flight Host authority after credential rotation", async ({ storeFixture }) => {
-    const { database, ownerId, store, memberId } = storeFixture;
-    const fixture = await registerFixture(database, ownerId);
-    const oldAuthority = await store.authenticateHostCredential(
-      `Bearer ${fixture.registration.hostCredential}`,
-    );
-    const rotated = await store.rotateHostCredential(ownerId, fixture.deploymentId);
-    await expect(
-      store.projectDirectoryEntry(oldAuthority, memberId, {
-        hostInstanceId: fixture.hostInstanceId,
-        generation: 1,
-        present: true,
-        observedAt: new Date().toISOString(),
-      }),
-    ).rejects.toMatchObject({ code: "forbidden" });
-    await expect(
-      store.authenticateHostCredential(`Bearer ${rotated.hostCredential}`),
-    ).resolves.toMatchObject({ deploymentId: fixture.deploymentId });
   });
 
   const liveConnectResource = async (
@@ -1323,7 +1137,13 @@ integration("control-plane PostgreSQL boundary", () => {
         new Headers({ authorization: `Bearer ${signed.token}` }),
         { scope: "deployments:read" },
       ),
-    ).resolves.toEqual({ accountId: ownerId, application: null, kind: "bearer" });
+    ).resolves.toEqual({
+      accountId: ownerId,
+      application: null,
+      kind: "bearer",
+      sessionId: accountSession.id,
+      signInProvider: null,
+    });
     await database.deleteFrom("authSessions").where("id", "=", accountSession.id).execute();
     await expect(
       new ControlPlaneAuthenticator(auth, database, publicOrigin).authenticate(
@@ -1385,6 +1205,7 @@ integration("control-plane PostgreSQL boundary", () => {
       });
       expect(unauthenticatedPublish.statusCode).toBe(401);
 
+      // A Home publishes no list of who may reach it: only its owner ever does.
       const projection = await server.inject({
         method: "PUT",
         url: `/v1/host/directory/${memberId}`,
@@ -1396,26 +1217,7 @@ integration("control-plane PostgreSQL boundary", () => {
           observedAt: new Date().toISOString(),
         },
       });
-      expect(projection.statusCode).toBe(200);
-      expect(projection.json()).toMatchObject({
-        accountId: memberId,
-        generation: 1,
-        present: true,
-      });
-
-      const unknownField = await server.inject({
-        method: "PUT",
-        url: `/v1/host/directory/${memberId}`,
-        headers: { authorization: `Bearer ${fixture.registration.hostCredential}` },
-        payload: {
-          hostInstanceId: fixture.hostInstanceId,
-          generation: 2,
-          present: true,
-          observedAt: new Date().toISOString(),
-          workspaceIds: ["must-not-enter-the-control-plane"],
-        },
-      });
-      expect(unknownField.statusCode).toBe(400);
+      expect(projection.statusCode).toBe(404);
     } finally {
       await server.close();
     }

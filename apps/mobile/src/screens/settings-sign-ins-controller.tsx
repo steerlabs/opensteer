@@ -10,22 +10,12 @@ import { SignInsSettingsForm } from "./settings-sign-ins-form.js";
 import { useSettingsHost } from "./use-settings-host.js";
 export function SignInsSettingsController(): ReactNode {
   const navigation = useNavigation();
-  const { rows, selection } = useMobileState();
+  const { selection } = useMobileState();
   const [passwordsShown, setPasswordsShown] = useState(false);
   const snapshot = useSettingsHost(selection.hostClient);
-  const selectedRow = rows.find((row) => row.deploymentId === selection.deploymentId) ?? null;
   const passwords = useMemo(
-    () =>
-      snapshot === null
-        ? null
-        : passwordsSettingsModel({
-            deploymentName:
-              selectedRow?.name ?? snapshot.identityConfig?.deployment.name ?? "your Mac",
-            machines: snapshot.machines,
-            homeKind: snapshot.identityConfig?.homeKind,
-            exposure: snapshot.identityConfig?.exposure,
-          }),
-    [selectedRow?.name, snapshot],
+    () => (snapshot === null ? null : passwordsSettingsModel()),
+    [snapshot],
   );
   const { deploymentId } = selection;
   const signIns = useMemo(

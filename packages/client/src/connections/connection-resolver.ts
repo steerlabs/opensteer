@@ -35,6 +35,8 @@ export interface ConnectionAccess {
   readonly hasSignedRoute: boolean;
   /** The signed route was verified live and selected. */
   readonly hasVerifiedRoute: boolean;
+  /** True when the Account listing says the person signed out on the main computer. */
+  readonly mainComputerSignedOut?: boolean;
   /** The single attachment/fence key. Null exactly when `access` is null. */
   readonly key: string | null;
   /**
@@ -80,6 +82,7 @@ export function describeConnectionAccess(
     canonicalOrigin,
     deploymentId: document.deploymentId,
     hasSignedRoute: route !== null,
+    ...(connection.mainComputerSignedOut ? { mainComputerSignedOut: true } : {}),
   };
 
   if (
@@ -151,7 +154,7 @@ export function connectionOrigins(connection: AttachmentConnection): readonly Co
 
 export class HostRouteUnavailableError extends Error {
   constructor() {
-    super("That computer has no live remote access route right now.");
+    super("That computer can’t be reached from here right now.");
     this.name = "HostRouteUnavailableError";
   }
 }

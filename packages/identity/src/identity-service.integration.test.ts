@@ -1,6 +1,7 @@
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { delay } from "@opensteer/shared/delay";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
+import { SignJWT, exportJWK } from "jose";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -65,10 +66,7 @@ integration("IdentityService", () => {
       truncate table
         personal_remote_session_grant_uses,
         personal_remote_sessions,
-        personal_remote_pairing_codes,
         personal_remote_account_link,
-        account_directory_projections,
-        account_directory_provider,
         host_account_adoption_proofs,
         host_oauth_consents,
         host_oauth_access_tokens,
@@ -738,6 +736,9 @@ integration("IdentityService", () => {
   it("signs a managed Home's owner in with their Account, and nobody else", async () => {
     let subject = "acct_bound_subject";
     let expectedCodeChallenge: string | null = null;
+    // The Account's signing key, and when it says the person last authenticated there.
+    const signing = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const authenticatedAt = new Date(Math.floor(Date.now() / 1_000 - 90) * 1_000);
     const issuer = createServer((request, response) => {
       void (async () => {
         const origin = `http://127.0.0.1:${(issuer.address() as AddressInfo).port}`;
@@ -766,11 +767,35 @@ integration("IdentityService", () => {
             response.end(JSON.stringify({ error: "invalid_grant" }));
             return;
           }
+          const idToken = await new SignJWT({ auth_time: authenticatedAt.getTime() / 1_000 })
+            .setProtectedHeader({ alg: "ES256", kid: "account-key" })
+            .setIssuer(origin)
+            .setAudience(accountProvider(origin).clientId)
+            .setSubject(subject)
+            .setIssuedAt()
+            .setExpirationTime("10m")
+            .sign(signing.privateKey);
           response.end(
             JSON.stringify({
               access_token: "account-access",
               expires_in: 600,
+              id_token: idToken,
               token_type: "Bearer",
+            }),
+          );
+          return;
+        }
+        if (request.url === "/jwks") {
+          response.end(
+            JSON.stringify({
+              keys: [
+                {
+                  ...(await exportJWK(signing.publicKey)),
+                  alg: "ES256",
+                  kid: "account-key",
+                  use: "sig",
+                },
+              ],
             }),
           );
           return;
@@ -843,7 +868,19 @@ integration("IdentityService", () => {
       };
 
       // The bound subject is the owner, even under an Account email the Home never saw.
-      await expect(signIn()).resolves.toMatchObject({ user: { email: "pat@example.test" } });
+      const owner = await signIn();
+      expect(owner).toMatchObject({ user: { email: "pat@example.test" } });
+      // The session carries when the Account says the person authenticated, so signing in again
+      // counts as presence on this Home.
+      expect(
+        (
+          await database
+            .selectFrom("authSessions")
+            .select("signedInAt")
+            .where("id", "=", owner!.id)
+            .executeTakeFirstOrThrow()
+        ).signedInAt,
+      ).toEqual(authenticatedAt);
 
       // Anyone else the Account vouches for is not admitted, and no account is created.
       subject = "acct_someone_else";
@@ -2285,6 +2322,14 @@ integration("IdentityService", () => {
       email: "owner@personal.opensteer.invalid",
     });
     await expect(identity.configuration()).resolves.toMatchObject({ setupState: "complete" });
+    // The machine claiming its own owner is no person signing in: it is never presence.
+    await expect(
+      database
+        .selectFrom("authSessions")
+        .select("signedInAt")
+        .where("id", "=", first.data.session.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ signedInAt: null });
     await expect(
       identity.signInPassword(
         { email: "owner@personal.opensteer.invalid", password: "not exposed" },
@@ -2303,6 +2348,28 @@ integration("IdentityService", () => {
     );
     expect(restarted.data.session.id).toBe(first.data.session.id);
     expect(restarted.headers.getSetCookie()).toEqual([]);
+    await expect(
+      database
+        .selectFrom("authSessions")
+        .select("signedInAt")
+        .where("id", "=", first.data.session.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ signedInAt: null });
+    // The Mac saw the person sign in to their account again: the session it holds, and only it,
+    // reads as signed in just now ("Confirm it's you" on a Mac without Touch ID).
+    const before = Date.now();
+    const reverified = await identity.claimLocalMachineOwner(
+      token,
+      new Headers({ cookie: cookieHeader(first.headers), origin }),
+      { present: true },
+    );
+    expect(reverified.data.session.id).toBe(first.data.session.id);
+    const { signedInAt } = await database
+      .selectFrom("authSessions")
+      .select("signedInAt")
+      .where("id", "=", first.data.session.id)
+      .executeTakeFirstOrThrow();
+    expect(signedInAt?.getTime()).toBeGreaterThanOrEqual(before - 1_000);
     await expect(database.selectFrom("authSessions").select("id").execute()).resolves.toEqual([
       { id: first.data.session.id },
     ]);
@@ -2664,6 +2731,20 @@ integration("IdentityService", () => {
     await expect(database.selectFrom("users").select("id").execute()).resolves.toEqual([
       { id: claimed.data.session.user.id },
     ]);
+    // The person typed their password moments ago: that counts as presence, here and on the
+    // next password sign-in, where no device can prompt.
+    const signedIn = await identity.signInPassword(
+      { email: "owner@example.com", password: "correct horse battery staple" },
+      new Headers({ origin }),
+    );
+    for (const id of [claimed.data.session.id, signedIn.data.session.id]) {
+      const { signedInAt } = await database
+        .selectFrom("authSessions")
+        .select("signedInAt")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      expect(Date.now() - signedInAt!.getTime()).toBeLessThan(60_000);
+    }
   });
 });
 

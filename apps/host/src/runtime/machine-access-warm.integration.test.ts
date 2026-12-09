@@ -841,6 +841,14 @@ async function startRig(
       origin: stack.hostOrigin,
       api: stack.api,
       ownerHeaders: { cookie: stack.sessionCookie, origin: stack.hostOrigin.origin },
+      // So adding a computer and widening its policy can stand in for the person signing in.
+      store: stack.host.store,
+      ownerId: (
+        await stack.host.store.database
+          .selectFrom("personalSettings")
+          .select("ownerId")
+          .executeTakeFirstOrThrow()
+      ).ownerId,
     };
     const revisions = new Map<RunnerId, number>();
     const runs: RunRecord[] = [];

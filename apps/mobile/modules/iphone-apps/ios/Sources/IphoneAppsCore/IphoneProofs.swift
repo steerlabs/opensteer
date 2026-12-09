@@ -141,4 +141,13 @@ public enum IphoneProofs {
   public static func deviceLeave(_ key: Curve25519.Signing.PrivateKey, deploymentId: String, runnerId: String, issuedAt: String) throws -> String {
     base64url(try key.signature(for: deviceLeaveTranscript(deploymentId: deploymentId, runnerId: runnerId, issuedAt: issuedAt)))
   }
+
+  /// The person present for one command, in one session: signed only after Face ID or the passcode.
+  public static func presenceTranscript(deploymentId: String, sessionId: String, command: String, inputDigest: String, issuedAt: String) throws -> Data {
+    try canonicalJSON(["opensteer-presence-v1", deploymentId, sessionId, command, inputDigest, issuedAt])
+  }
+
+  public static func presence(_ key: Curve25519.Signing.PrivateKey, deploymentId: String, sessionId: String, command: String, inputDigest: String, issuedAt: String) throws -> String {
+    base64url(try key.signature(for: presenceTranscript(deploymentId: deploymentId, sessionId: sessionId, command: command, inputDigest: inputDigest, issuedAt: issuedAt)))
+  }
 }

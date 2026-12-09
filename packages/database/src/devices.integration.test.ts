@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createId, type AuthSessionId, type RunnerId, type UserId } from "@opensteer/core";
 import {
   deviceAccess,
+  deviceAllowed,
   machineAccessPolicyDefault,
   type DeviceInitialAccess,
 } from "@opensteer/protocol";
@@ -11,8 +12,8 @@ import {
   createDeviceSessionBindingSignature,
 } from "@opensteer/runner-auth";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { type Kysely } from "kysely";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { sql, type Kysely } from "kysely";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDatabase } from "./connection.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
@@ -21,7 +22,10 @@ import type { DatabaseSchema } from "./schema.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
-import { readMachineResourceKeys } from "./device-inventory-store.js";
+import {
+  readMachineResourceKeys,
+  upsertSelfDeviceInTransaction,
+} from "./device-inventory-store.js";
 
 let clone: TestDatabase;
 let db: Kysely<DatabaseSchema>;
@@ -164,6 +168,28 @@ async function policy(runnerId: RunnerId) {
     .executeTakeFirstOrThrow();
 }
 
+it("starts a device added without choices with every capability not yet allowed", async () => {
+  const target = await device();
+  const stored = (await policy(target.runnerId)).accessPolicy;
+  expect(stored).toMatchObject({
+    use: false,
+    browser: false,
+    apps: false,
+    agents: false,
+    reach: "nobody",
+    commands: false,
+  });
+  // Turning the device on allows nothing nobody chose: agents ask first.
+  expect(deviceAllowed({ ...stored, use: true })).toEqual({
+    use: true,
+    browser: false,
+    apps: false,
+    files: false,
+    commands: false,
+    agents: false,
+  });
+});
+
 it("preserves false switches in old-shaped updates and fingerprints stale retry intent", async () => {
   const target = await device({ browser: false, apps: false, files: true });
   const request = {
@@ -180,10 +206,13 @@ it("preserves false switches in old-shaped updates and fingerprints stale retry 
     revision: 2,
     changed: { shell: true, browser: false, apps: false, agents: false },
   });
-  expect(deviceAccess((await policy(target.runnerId)).accessPolicy)).toEqual({
+  // What the person allowed, kept as stored; "Let agents use this device" is still off.
+  expect(deviceAllowed((await policy(target.runnerId)).accessPolicy)).toEqual({
+    use: false,
     browser: false,
     apps: false,
     files: true,
+    commands: true,
     agents: true,
   });
   expect(await store.updateMachineAccessPolicy(request)).toMatchObject({
@@ -206,6 +235,7 @@ it("preserves false switches in old-shaped updates and fingerprints stale retry 
 it("applies initial access only on first redemption and conflicts when replayed with different switches", async () => {
   const target = await device({ browser: false, apps: true, files: true });
   expect((await policy(target.runnerId)).accessPolicy).toEqual({
+    use: false,
     browser: false,
     apps: true,
     reach: "owner",
@@ -221,10 +251,12 @@ it("applies initial access only on first redemption and conflicts when replayed 
     policy: { ...machineAccessPolicyDefault, browser: true, apps: false },
   });
   await store.enrollRunnerConnection(target.connection);
-  expect(deviceAccess((await policy(target.runnerId)).accessPolicy)).toEqual({
+  expect(deviceAllowed((await policy(target.runnerId)).accessPolicy)).toEqual({
+    use: false,
     browser: true,
     apps: false,
     files: false,
+    commands: false,
     agents: true,
   });
   await expect(
@@ -236,7 +268,7 @@ it("applies initial access only on first redemption and conflicts when replayed 
 });
 
 it("stores a computer's Agents switch at enrollment and keeps it across old-shaped updates", async () => {
-  const target = await device({ browser: true, apps: true, files: true, agents: false });
+  const target = await device({ use: true, browser: true, apps: true, files: true, agents: false });
   expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(false);
   const kept = await store.updateMachineAccessPolicy({
     allowDeployment: true,
@@ -259,10 +291,11 @@ it("stores a computer's Agents switch at enrollment and keeps it across old-shap
   expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(true);
 });
 
-it("retains usable shell defaults when Files starts off and its master switch turns on", async () => {
+it("keeps Run commands with Files when Files starts off and its master switch turns on", async () => {
   const target = await device({ browser: true, apps: true, files: false });
   const saved = (await policy(target.runnerId)).accessPolicy;
-  expect(saved).toMatchObject({ reach: "nobody", commands: true, forwarding: true, shares: [] });
+  // Run commands, omitted, follows Files: off with it.
+  expect(saved).toMatchObject({ reach: "nobody", commands: false, forwarding: true, shares: [] });
   await store.updateMachineAccessPolicy({
     allowDeployment: true,
     ownerId: fixture.userId,
@@ -272,7 +305,7 @@ it("retains usable shell defaults when Files starts off and its master switch tu
   });
   expect((await policy(target.runnerId)).accessPolicy).toMatchObject({
     reach: "owner",
-    commands: true,
+    commands: false,
     forwarding: true,
     shares: [],
   });
@@ -321,6 +354,39 @@ it("tombstones and deletes every bound session atomically; session revoke uses t
   await expect(
     store.revokeDeviceSession({ sessionId: one, userId: fixture.userId }),
   ).resolves.toMatchObject({ runnerId: null });
+});
+
+it("signing out a device's session removes it only when the removal check allows it", async () => {
+  const target = await device();
+  const one = await session();
+  await bind(target, one);
+  const deviceId = (
+    await db
+      .selectFrom("authSessions")
+      .select("deviceId")
+      .where("id", "=", one)
+      .executeTakeFirstOrThrow()
+  ).deviceId;
+  const refused = new Error("Confirm it's you");
+  const removesDevice = vi.fn(async () => {
+    throw refused;
+  });
+  await expect(
+    store.revokeDeviceSession({ sessionId: one, userId: fixture.userId, removesDevice }),
+  ).rejects.toBe(refused);
+  expect(removesDevice).toHaveBeenCalledWith(deviceId, expect.anything());
+  expect((await policy(target.runnerId)).revokedAt).toBeNull();
+  expect(
+    await db.selectFrom("authSessions").select("id").where("id", "=", one).executeTakeFirst(),
+  ).toBeDefined();
+  const allowed = vi.fn(async () => {});
+  await store.revokeDeviceSession({
+    sessionId: one,
+    userId: fixture.userId,
+    removesDevice: allowed,
+  });
+  expect(allowed).toHaveBeenCalledWith(deviceId, expect.anything());
+  expect((await policy(target.runnerId)).revokedAt).not.toBeNull();
 });
 
 it("Home sign-out deletes only its session", async () => {
@@ -546,6 +612,26 @@ it.each(["cancel", "redeem"] as const)(
   },
 );
 
+it("a main computer's handshake holds its policy to what a main computer's must", async () => {
+  const deviceId = DeviceIdSchema.parse(fixture.runnerId);
+  // As a computer promoted from a device might have stored it before this rule.
+  await db
+    .updateTable("devices")
+    .set({
+      accessPolicy: sql`access_policy || '{"use": false, "browser": false, "agents": false, "apps": false}'::jsonb`,
+    })
+    .where("id", "=", deviceId)
+    .execute();
+  const before = await policy(fixture.runnerId);
+  await upsertSelfDeviceInTransaction(db, fixture.runnerId);
+  const after = await policy(fixture.runnerId);
+  expect(after.accessPolicy).toMatchObject({ use: true, browser: true, agents: true, apps: false });
+  expect(after.accessPolicyRevision).toBe(before.accessPolicyRevision + 1);
+  // A handshake that changes nothing leaves the revision where it is.
+  await upsertSelfDeviceInTransaction(db, fixture.runnerId);
+  expect((await policy(fixture.runnerId)).accessPolicyRevision).toBe(after.accessPolicyRevision);
+});
+
 it("keeps Home Browser fixed while allowing its Apps switch to change", async () => {
   const home = await policy(fixture.runnerId);
   const input = {
@@ -561,7 +647,10 @@ it("keeps Home Browser fixed while allowing its Apps switch to change", async ()
   // Tasks always run on the Home's own computer.
   await expect(
     store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, agents: false } }),
-  ).rejects.toMatchObject({ code: "bad_request", message: "Tasks can always run on your Home." });
+  ).rejects.toMatchObject({
+    code: "bad_request",
+    message: "Tasks can always run on your main computer.",
+  });
   await expect(
     store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, apps: false } }),
   ).resolves.toMatchObject({ outcome: "updated" });

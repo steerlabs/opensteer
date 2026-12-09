@@ -3,7 +3,6 @@
 import { act } from "react";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
-import { createId } from "@opensteer/core";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { mockConnectedAgents } from "@opensteer/client/mock";
 import { HostClientRequestError, type HostSnapshot } from "@opensteer/client/host";
@@ -233,88 +232,45 @@ function turn(target: NativeSettingsRow, on: boolean) {
 }
 
 describe("agent consent on the phone", () => {
-  it.each([390, 1440])(
-    "keeps the name as a claim and grants a paired Chrome at %d px",
-    async (width) => {
-      const sourceId = createId("browserSource");
-      vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
-      const client = consentHost({
-        homes: [],
-        consent: {
-          // The preview, as the Home, cleans the name where the client registers it.
-          clientName: "Grok\u202e\nVerified",
-          chromeTabs: [{ sourceId, computerName: "Work Mac", paired: true }],
-          chromeTabsNeedPairing: true,
-          chromeTabsRepairNames: ["Home Mac"],
-        },
-      });
-      const dispatch = vi.spyOn(client, "dispatch");
-      await open(client);
-      expect(ready()).toMatchObject({
-        title: "An agent wants to connect",
-        mark: null,
-        label: "Grok Verified",
-        who: { heading: "It calls itself: “Grok Verified”" },
-      });
-      const choice = row("chrome", sourceId);
-      expect(choice).toMatchObject({
-        label: "Tabs you share from Chrome on Work Mac",
-        detail: expect.stringContaining("only while you share it from Chrome’s toolbar"),
-      });
-      expect(section("chrome").footer?.text).toBe(
-        "To share tabs from Chrome on Home Mac, pair it again.",
-      );
-      expect(
-        section("chrome").rows.some(
-          ({ label }) => label === "Tabs you share from Chrome on Home Mac",
-        ),
-      ).toBe(false);
-      if (choice.kind !== "toggle") throw new Error("Expected a Chrome toggle");
-      await act(async () => choice.onChange(true));
-      await allow();
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          decision: expect.objectContaining({
-            grant: {
-              scope: "selected",
-              resources: [{ kind: "chrome-tabs", sourceId }],
-              tasks: false,
-            },
-          }),
-        }),
-      );
-    },
-  );
+  it.each([390, 1440])("keeps the name as a claim at %d px", async (width) => {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
+    const client = consentHost({
+      homes: [],
+      consent: {
+        // The preview, as the Home, cleans the name where the client registers it.
+        clientName: "Grok\u202e\nVerified",
+      },
+    });
+    await open(client);
+    expect(ready()).toMatchObject({
+      title: "An agent wants to connect",
+      mark: null,
+      label: "Grok Verified",
+      who: { heading: "It calls itself: “Grok Verified”" },
+    });
+  });
 
-  it.each([390, 1440])(
-    "renders both verified origins and a pairing hint at %d px",
-    async (width) => {
-      vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
-      const { identity, identityAtConsent } = mockConnectedAgents("seeded").connections.find(
-        ({ label }) => label === "Errand",
-      )!;
-      await open(
-        consentHost({
-          consent: {
-            clientName: "Client-supplied name",
-            ...(identity ? { identity } : {}),
-            ...(identityAtConsent ? { identityAtConsent } : {}),
-            chromeTabs: [],
-            chromeTabsNeedPairing: true,
-          },
-        }),
-      );
-      expect(ready()).toMatchObject({
-        title: "AgentPay",
-        who: {
-          origins: ["Holds the access: “AgentPay” · https://agentpay.example"],
+  it.each([390, 1440])("renders both verified origins at %d px", async (width) => {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
+    const { identity, identityAtConsent } = mockConnectedAgents("seeded").connections.find(
+      ({ label }) => label === "Errand",
+    )!;
+    await open(
+      consentHost({
+        consent: {
+          clientName: "Client-supplied name",
+          ...(identity ? { identity } : {}),
+          ...(identityAtConsent ? { identityAtConsent } : {}),
         },
-      });
-      expect(section("chrome").footer?.text).toBe(
-        "To share tabs with a connected agent, pair Chrome again.",
-      );
-    },
-  );
+      }),
+    );
+    expect(ready()).toMatchObject({
+      title: "AgentPay",
+      who: {
+        origins: ["Holds the access: “AgentPay” · https://agentpay.example"],
+      },
+    });
+  });
 
   it("opens on Choose what it can use, with a new dedicated profile on the Home", async () => {
     await open(consentHost());
@@ -607,8 +563,7 @@ describe("agent consent on the phone", () => {
     expect(state.form).not.toHaveProperty("onClose");
   });
 
-  it("reads the consent again when its verification changed, keeping the choices still offered", async () => {
-    const [workMac, homeMac] = [createId("browserSource"), createId("browserSource")];
+  it("reads the consent again when its verification changed, keeping the person’s choices", async () => {
     const claude = mockConnectedAgents("seeded").connections.find(
       ({ label }) => label === "Claude",
     )!;
@@ -627,16 +582,11 @@ describe("agent consent on the phone", () => {
         identity: claude.identity!,
         identityAtConsent: claude.identityAtConsent!,
         verificationSnapshot: "a".repeat(64),
-        chromeTabs: [
-          { sourceId: workMac, computerName: "Work Mac", paired: true },
-          { sourceId: homeMac, computerName: "Home Mac", paired: true },
-        ],
       },
-      // Read again: no longer verified, and one Chrome is no longer paired.
+      // Read again: no longer verified.
       {
         ...consent,
         verificationSnapshot: "b".repeat(64),
-        chromeTabs: [{ sourceId: workMac, computerName: "Work Mac", paired: true }],
       },
     ];
     let read = 0;
@@ -666,11 +616,6 @@ describe("agent consent on the phone", () => {
       who: { heading: "Verified", verified: true },
     });
     await act(async () => ready().onLabel("Mine"));
-    for (const source of [workMac, homeMac]) {
-      const toggle = row("chrome", source);
-      if (toggle.kind !== "toggle") throw new Error("Expected a Chrome toggle");
-      await act(async () => toggle.onChange(true));
-    }
     const tasks = row("tasks", "tasks");
     if (tasks.kind !== "toggle") throw new Error("Tasks is a switch");
     await act(async () => tasks.onChange(true));
@@ -689,8 +634,6 @@ describe("agent consent on the phone", () => {
       mode: "auto",
       busy: null,
     });
-    expect(row("chrome", workMac)).toMatchObject({ kind: "toggle", value: true });
-    expect(() => row("chrome", homeMac)).toThrow();
     expect(row("tasks", "tasks")).toMatchObject({ kind: "toggle", value: true });
 
     await allow();
@@ -714,12 +657,9 @@ describe("agent consent on the phone", () => {
     });
     const { resources } = (authorizations[1] as { decision: { grant: { resources: unknown[] } } })
       .decision.grant;
-    expect(resources).toHaveLength(2);
+    expect(resources).toHaveLength(1);
     expect(resources).toEqual(
-      expect.arrayContaining([
-        { kind: "chrome-tabs", sourceId: workMac },
-        { kind: "browser-profile", profileId: created },
-      ]),
+      expect.arrayContaining([{ kind: "browser-profile", profileId: created }]),
     );
     expect(
       dispatch.mock.calls.filter(([command]) => command.type === "browser.profile.create"),

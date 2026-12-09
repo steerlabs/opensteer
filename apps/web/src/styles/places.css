@@ -23,6 +23,10 @@
   flex: 1;
 }
 
+.place-row {
+  flex: 1;
+}
+
 .place-row__more {
   display: grid;
   place-items: center;
@@ -239,12 +243,8 @@
   font: inherit;
 }
 
-/* The sidebar's place button marks an Account sign-in that ended on its own. */
-.sidebar__place-mark {
-  position: relative;
-}
-
-.sidebar__place-alert {
+/* The sidebar's button marks an Account sign-in that ended on its own. */
+.sidebar__me-alert {
   position: absolute;
   top: -2px;
   right: -2px;

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   PersonalRuntimeReleaseError,
   PersonalRuntimeReleaseManifestSchema,
+  personalRuntimePostgresBinDirectory,
   readPersonalRuntimeRelease,
 } from "./personal-runtime-release.js";
 
@@ -52,13 +53,22 @@ describe("Personal runtime release", () => {
       architecture: "arm64",
       hostVersion: "1.2.3",
       operatingSystem: "linux",
-      postgresMajor: 17,
-      postgresVersion: "17.4.0",
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
       runnerVersion: "2.3.4",
     });
     expect(release.entrypoints.browserHarness).toBe(path.join(directory, "bin", "browser-harness"));
     expect(release.entrypoints.host).toBe(path.join(directory, "bin", "host"));
     expect(release.entrypoints.node).toBe(path.join(directory, "bin", "node"));
+    expect(release.entrypoints.pgDump).toBe(path.join(directory, "bin", "pg-dump"));
+    expect(release.entrypoints.pgRestore).toBe(path.join(directory, "bin", "pg-restore"));
+    expect(release.entrypoints.psql).toBe(path.join(directory, "bin", "psql"));
+    expect(personalRuntimePostgresBinDirectory(release)).toBe(path.join(directory, "bin"));
+    expect(release.legacyPostgres).toEqual({
+      major: 17,
+      postgres: path.join(directory, "postgres-legacy-17", "bin", "postgres"),
+      version: "17.11.0",
+    });
     expect(release.assets.agentSkills).toBe(path.join(directory, "agent-skills"));
     for (const entry of shippedHarnesses) {
       expect(release.harnesses[entry.kind]).toBe(
@@ -216,18 +226,21 @@ describe("Personal runtime release", () => {
         initdb: "bin/initdb",
         nativeFsHelper: "bin/native-fs",
         node: "bin/node",
+        pgDump: "bin/pg-dump",
         pgIsReady: "bin/pg-isready",
+        pgRestore: "bin/pg-restore",
         postgres: "bin/postgres",
+        psql: "bin/psql",
         runner: "bin/runner",
       },
       files: [],
       harnesses: harnessArtifacts,
       hostVersion: "1.2.3",
       operatingSystem: "linux",
-      postgresMajor: 17,
-      postgresVersion: "17.4.0",
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
       runnerVersion: "2.3.4",
-      schemaVersion: 7,
+      schemaVersion: 8,
     };
     const firstKind = shippedHarnesses[0];
     if (!firstKind) throw new Error("The catalog ships no harness runtimes");
@@ -254,6 +267,7 @@ async function releaseDirectory(
   const directory = await mkdtemp(path.join(tmpdir(), "opensteer-personal-release-"));
   temporaryDirectories.push(directory);
   await mkdir(path.join(directory, "bin"), { recursive: true });
+  await mkdir(path.join(directory, "postgres-legacy-17", "bin"), { recursive: true });
   const harnesses = harnessArtifacts;
   for (const relative of Object.values(harnesses)) {
     await mkdir(path.dirname(path.join(directory, ...relative.split("/"))), { recursive: true });
@@ -269,10 +283,14 @@ async function releaseDirectory(
     initdb: "bin/initdb",
     nativeFsHelper: "bin/native-fs",
     node: "bin/node",
+    pgDump: "bin/pg-dump",
     pgIsReady: "bin/pg-isready",
+    pgRestore: "bin/pg-restore",
     postgres: "bin/postgres",
+    psql: "bin/psql",
     runner: "bin/runner",
   } as const;
+  const legacyPostgresPath = "postgres-legacy-17/bin/postgres";
   const files: Array<{
     mode: "code" | "data" | "executable";
     path: string;
@@ -284,6 +302,7 @@ async function releaseDirectory(
         name,
         relative,
       })),
+      { mode: "executable" as const, name: "legacy-postgres", relative: legacyPostgresPath },
       ...Object.entries(harnesses).map(([kind, relative]) => ({
         mode: harnessArtifactModes[kind as ShippedHarnessKind],
         name: kind,
@@ -370,11 +389,16 @@ async function releaseDirectory(
     files,
     harnesses,
     hostVersion: "1.2.3",
+    legacyPostgres: {
+      major: 17,
+      postgres: legacyPostgresPath,
+      version: "17.11.0",
+    },
     operatingSystem: "linux",
-    postgresMajor: 17,
-    postgresVersion: "17.4.0",
+    postgresMajor: 18,
+    postgresVersion: "18.7.0",
     runnerVersion: "2.3.4",
-    schemaVersion: 7,
+    schemaVersion: 8,
   });
   await writeFile(path.join(directory, "release.json"), `${JSON.stringify(manifest)}\n`, {
     mode: 0o444,

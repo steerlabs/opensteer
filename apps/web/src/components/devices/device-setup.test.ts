@@ -2,7 +2,7 @@ import { RunnerIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { MockHostClient, mockDeviceMachine } from "@opensteer/client/mock";
 import { finishSetupLine, setUpThisDevice, type DeviceSetupPorts } from "./device-setup.js";
-import { appliedSetupAccess, deviceSwitchDetail, deviceSwitches } from "./device-access.js";
+import { appliedSetupAccess, capabilityName, waitingForMacos } from "./device-access.js";
 import { deviceRemovalCopy } from "./device-page.js";
 
 const access = { browser: true, apps: false, files: true };
@@ -123,71 +123,38 @@ describe("access switches", () => {
     return machine;
   };
 
-  it("fixes Home's browser, files and agents, and marks a switch waiting on macOS", () => {
-    const client = new MockHostClient({ latencyMs: 0 });
-    const home = client.getSnapshot().machines.find((entry) => entry.kind === "home")!;
-    client.dispose();
-    expect(deviceSwitches(home, true).map((item) => [item.capability, item.kind])).toEqual([
-      ["browser", "fixed"],
-      ["apps", "switch"],
-      ["files", "fixed"],
-      ["agents", "fixed"],
-    ]);
+  it("marks an allowed capability waiting on macOS, only on a Mac", () => {
     const mac = laptop();
-    const waiting = deviceSwitches(
-      {
-        ...mac,
-        allowedModules: ["browser", "integrations", "shell"],
-        fullDiskAccess: false,
-        access: { ...mac.access!, policy: { ...mac.access!.policy, apps: true, reach: "owner" } },
-      },
-      true,
-    );
-    expect(waiting).toContainEqual({
-      capability: "files",
-      kind: "switch",
-      needsMacos: true,
-      on: true,
-    });
-  });
-
-  it("offers Apps wherever the Host granted integrations, with macOS remedies only on a Mac", () => {
-    const { capabilities: _capabilities, ...mac } = laptop();
+    const waiting = { ...mac, fullDiskAccess: false };
+    expect(waitingForMacos(waiting, "files")).toBe(true);
+    expect(waitingForMacos(waiting, "browser")).toBe(false);
     const server = mockDeviceMachine({
-      ...mac,
+      ...waiting,
       kind: "server",
-      allowedModules: ["agents", "integrations", "shell"],
       device: { form: "server", platform: "linux" },
-      computerUse: null,
-      fullDiskAccess: false,
-      access: { ...mac.access!, policy: { ...mac.access!.policy, apps: true, reach: "owner" } },
     });
-    const switches = deviceSwitches(server, true);
-    expect(switches).toEqual([
-      { capability: "apps", kind: "switch", needsMacos: false, on: true },
-      { capability: "files", kind: "switch", needsMacos: false, on: true },
-      { capability: "agents", kind: "switch", needsMacos: false, on: true },
-    ]);
-    expect(deviceSwitchDetail(switches[0]!, server, false)).toBe("Apps and tools it hosts");
+    expect(waitingForMacos(server, "files")).toBe(false);
   });
 
-  it("shows an older Host's Browser, Apps and Agents as always on, keeping only Files a switch", () => {
-    const { capabilities: _capabilities, ...laptopFacts } = laptop();
-    const mac = mockDeviceMachine({
-      ...laptopFacts,
-      allowedModules: ["agents", "browser", "integrations", "shell"],
-    });
+  it("names any capability a device reports, by its list's name or its id", () => {
+    const mac = laptop();
+    expect(capabilityName("commands")).toBe("Run commands");
+    expect(capabilityName("acme-sensor")).toBe("acme-sensor");
     expect(
-      deviceSwitches(mac, false).map((item) => [
-        item.capability,
-        item.kind === "fixed" ? item.reason : "switch",
-      ]),
-    ).toEqual([
-      ["browser", "older-host"],
-      ["apps", "older-host"],
-      ["files", "switch"],
-      ["agents", "older-host"],
-    ]);
+      capabilityName("apple-calendar", {
+        ...mac,
+        capabilities: [
+          {
+            id: "apple-calendar",
+            name: "Calendar",
+            allowed: false,
+            revocable: false,
+            state: "ready",
+            reason: null,
+          },
+        ],
+      }),
+    ).toBe("Calendar");
   });
 
   it("reads Ready from what the Host stored, never from choices it couldn't take", () => {
@@ -202,9 +169,11 @@ describe("access switches", () => {
     };
     // A policy with no Agents switch stored reads as on.
     expect(appliedSetupAccess({ machine: legacy, chosen, devicesAvailable: false })).toEqual({
+      use: true,
       browser: true,
       apps: true,
       files: false,
+      commands: false,
       agents: true,
     });
     expect(appliedSetupAccess({ machine: null, chosen, devicesAvailable: false })).toBeNull();

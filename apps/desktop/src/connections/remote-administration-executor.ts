@@ -31,14 +31,14 @@ export function remoteAccessProgressDetail(phase: DesktopPersonalRemoteAccessPha
     case "provisioning":
       return "Setting up the connection…";
     case "revoking":
-      return "Turning off the connection…";
+      return "Disconnecting…";
     default:
       return null;
   }
 }
 
 export function accountLinkProgressDetail(status: DesktopPersonalAccountLinkStatus): string | null {
-  if (status.status === "unlinking") return "Removing this computer from your account…";
+  if (status.status === "unlinking") return "Signing this computer out of your account…";
   if (status.status === "activating") return "Adding this computer to your account…";
   return null;
 }

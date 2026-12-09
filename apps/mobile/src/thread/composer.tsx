@@ -20,7 +20,7 @@ import {
 import { useCompactionOffer } from "@opensteer/client/react";
 import { commandRequestView, compactionOfferText } from "@opensteer/client/host";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import { useHostSelector } from "@opensteer/client/react";
+import { useHostSelector, useMainComputerAway } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
@@ -278,6 +278,8 @@ export const Composer = memo(function Composer(props: {
     staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading;
 
   // A Host with quiet-tasks-v1 reopens a Done task when it is written to.
+  // While the main computer is asleep, messages still queue, but nothing can stop or answer.
+  const away = useMainComputerAway(hostClient.connection);
   const done = useHostSelector(hostClient, (snapshot) =>
     snapshot.threads.find((thread) => thread.id === threadId)?.doneAt != null
       ? snapshot.quietTasksAvailable === true
@@ -524,7 +526,7 @@ export const Composer = memo(function Composer(props: {
   };
 
   const stop = async (): Promise<void> => {
-    if (stopping || props.runStopping || !props.running) return;
+    if (stopping || props.runStopping || !props.running || away !== null) return;
     await stopAction.run(props.replyStopRunId);
   };
 
@@ -536,9 +538,11 @@ export const Composer = memo(function Composer(props: {
     ? "This thread is archived."
     : props.disabledReason !== null
       ? props.disabledReason
-      : sending
-        ? "Finish sending your message before responding."
-        : null;
+      : away !== null
+        ? away.title
+        : sending
+          ? "Finish sending your message before responding."
+          : null;
 
   const hold = useCallback(() => setPresenting(true), []);
   const settle = useCallback(() => setPresenting(false), []);
@@ -577,6 +581,7 @@ export const Composer = memo(function Composer(props: {
               destructive: true,
               icon: "stop.fill" as const,
               id: "stop",
+              disabled: away !== null,
               label: props.stopLabel ?? "Stop run",
               onPress: () => void stop(),
             } satisfies NativeMenuOption,
@@ -758,7 +763,8 @@ export const Composer = memo(function Composer(props: {
       <VoiceDock />
       {answering ? (
         <AnswerBar
-          canRespond={props.canRespond}
+          awayReason={away?.title ?? null}
+          canRespond={props.canRespond && away === null}
           canStartResponse={canStartRequestResponse}
           gate={props.mutationGate}
           hostClient={hostClient}
@@ -904,7 +910,7 @@ export const Composer = memo(function Composer(props: {
                         ) : view.action === "stop" ? (
                           <ComposerAction
                             busy={stopping || props.runStopping}
-                            disabled={stopping || props.runStopping}
+                            disabled={stopping || props.runStopping || away !== null}
                             kind="stop"
                             label={props.stopLabel ?? "Stop this run"}
                             onPress={() => void stop()}

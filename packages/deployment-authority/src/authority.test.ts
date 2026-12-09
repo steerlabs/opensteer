@@ -155,7 +155,7 @@ function preimageOf(envelope: PersonalHostAccessRouteEnvelope): Uint8Array<Array
 
 describe("Personal Host access authority", () => {
   it.each([
-    { canonicalOrigin: "https://personal.example.test" },
+    { canonicalOrigin: "http://personal.example.test" },
     { canonicalOrigin: "http://127.0.0.1" },
     { canonicalOrigin: "http://192.168.1.2:4310" },
     {
@@ -175,8 +175,8 @@ describe("Personal Host access authority", () => {
     expect(PersonalHostAccountAuthoritySchema.safeParse(networked).success).toBe(true);
     expect(isNetworkedPersonalAuthority(networked)).toBe(true);
     expect(isNetworkedPersonalAuthority(fixedAuthority)).toBe(false);
-    // Routes stay a Mac Home's alone.
-    expect(PersonalHostAccessAuthoritySchema.safeParse(networked).success).toBe(false);
+    // A Cloud Computer's Home has a Connect route too: every main computer is reached at one.
+    expect(PersonalHostAccessAuthoritySchema.safeParse(networked).success).toBe(true);
     for (const override of [
       { canonicalOrigin: "http://home.example.test" },
       { canonicalOrigin: "https://127.0.0.1:4310" },

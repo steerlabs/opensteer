@@ -152,9 +152,6 @@ export async function applyWorkHome(db: Kysely<unknown>): Promise<void> {
             when 'browser-profile' then
               tool_family := 'browser';
               target_id := new.target#>>'{grant,profileId}';
-            when 'chrome-tabs' then
-              tool_family := 'browser';
-              target_id := new.target#>>'{grant,sourceId}';
             when 'device' then
               tool_family := 'computer';
               target_id := new.target#>>'{device,id}';

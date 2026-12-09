@@ -16,7 +16,7 @@ export interface ThreadDestination {
  * sheet has nothing left to change, and deferring would leave it standing over
  * another Host's Home.
  */
-const modalWorkRoutes: ReadonlySet<string> = new Set(["Add", "NotificationsIntro", "SetupAi"]);
+const modalWorkRoutes: ReadonlySet<string> = new Set(["NotificationsIntro", "SetupAi"]);
 
 /**
  * What a newly published client selection means for the visible root.
@@ -84,6 +84,16 @@ export function needsYouRoot(deploymentId: string): InitialState {
   };
 }
 
+export function devicesRoot(deploymentId: string): InitialState {
+  return {
+    index: 1,
+    routes: [
+      { name: "Home", params: { deploymentId } },
+      { name: "SettingsDevices", params: { deploymentId } },
+    ],
+  };
+}
+
 /** An agent's connection request, reviewed over Home so closing it lands somewhere useful. */
 export function agentAuthorizationRoot(deploymentId: string, requestId: string): InitialState {
   return {
@@ -126,30 +136,20 @@ export function applicationLinkState(
     readonly select: (deploymentId: string) => Promise<void>;
   },
 ): InitialState {
-  if (outcome.kind === "pairing") {
-    const deploymentId = ports.selectedDeploymentId;
-    const base = deploymentId === null ? deploymentsRoot() : deploymentRoot(deploymentId);
-    // The Add flow opens at the pairing form, its first and only step, over the root it began on.
-    return {
-      index: base.routes.length,
-      routes: [
-        ...base.routes,
-        { name: "Add", params: { screen: "AddPersonal", params: outcome.offer } },
-      ],
-    };
-  }
   const deploymentId = outcome.deploymentId;
   const state =
     outcome.kind === "authorize-agent"
       ? agentAuthorizationRoot(deploymentId, outcome.requestId)
-      : outcome.kind === "needs-you"
-        ? needsYouRoot(deploymentId)
-        : threadRoot({
-            deploymentId,
-            threadId: outcome.threadId,
-            ...(outcome.messageId === undefined ? {} : { messageId: outcome.messageId }),
-            ...(outcome.requestId === null ? {} : { requestId: outcome.requestId }),
-          });
+      : outcome.kind === "devices"
+        ? devicesRoot(deploymentId)
+        : outcome.kind === "needs-you"
+          ? needsYouRoot(deploymentId)
+          : threadRoot({
+              deploymentId,
+              threadId: outcome.threadId,
+              ...(outcome.messageId === undefined ? {} : { messageId: outcome.messageId }),
+              ...(outcome.requestId === null ? {} : { requestId: outcome.requestId }),
+            });
   // The destination's gate shows connection failures; a dead Host cannot delay navigation.
   void ports.select(deploymentId).catch(() => undefined);
   return state;

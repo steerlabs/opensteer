@@ -1,28 +1,9 @@
-import {
-  Button,
-  HStack,
-  LabeledContent,
-  Picker,
-  Section,
-  Spacer,
-  Text,
-  Toggle,
-} from "@expo/ui/swift-ui";
-import {
-  accessibilityLabel,
-  contentShape,
-  disabled,
-  font,
-  foregroundStyle,
-  pickerStyle,
-  shapes,
-  tag,
-} from "@expo/ui/swift-ui/modifiers";
+import { Button, HStack, LabeledContent, Picker, Section, Text, Toggle } from "@expo/ui/swift-ui";
+import { disabled, font, foregroundStyle, pickerStyle, tag } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
 import { Linking } from "react-native";
 import {
   ActionButton,
-  Chevron,
   ErrorText,
   Footer,
   IdentityMark,
@@ -47,7 +28,6 @@ export function GeneralSettingsForm(
     | "desktopUpdate"
     | "notifications"
     | "notificationError"
-    | "onDeploymentAction"
     | "onNotificationAction"
     | "onPreferenceChange"
     | "storageError"
@@ -63,28 +43,12 @@ export function GeneralSettingsForm(
   const ui = props.interface ?? null;
   return (
     <>
-      {
-        <Section title="Home">
-          <Button
-            modifiers={[
-              accessibilityLabel(
-                `${props.deployment.title}, ${props.deployment.status}. ${props.deployment.action.label}`,
-              ),
-            ]}
-            onPress={props.onDeploymentAction}
-          >
-            <HStack alignment="center" modifiers={[contentShape(shapes.rectangle())]} spacing={12}>
-              <IdentityMark mark={props.deployment.mark} />
-              <Lines detail={props.deployment.status} title={props.deployment.title} />
-              <Spacer />
-              <Text modifiers={[secondary, font({ textStyle: "subheadline" })]}>
-                {props.deployment.action.label}
-              </Text>
-              <Chevron />
-            </HStack>
-          </Button>
-        </Section>
-      }
+      <Section title="Main computer">
+        <HStack alignment="center" spacing={12}>
+          <IdentityMark mark={props.deployment.mark} />
+          <Lines detail={props.deployment.status} title={props.deployment.title} />
+        </HStack>
+      </Section>
       {update === null ? null : (
         <Section title={update.view.title}>
           <Lines detail={update.view.statusLine} title={update.view.headline} />

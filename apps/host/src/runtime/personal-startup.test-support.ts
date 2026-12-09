@@ -98,10 +98,13 @@ export async function startPersonalRuntime(input: {
   readonly browser?: NonNullable<VerticalStackOptions["browser"]>;
   /** Read at each Host start: a test changes the release, then restarts the Host. */
   readonly uiRelease?: import("../ui/ui-updates.js").UiRelease;
+  /** The Opensteer Account this Home is linked to; omitted, it is linked to none. */
+  readonly personalAccountIssuer?: URL;
 }): Promise<PersonalRuntime> {
   const vertical = input.vertical;
   const browser = vertical?.browser ?? input.browser;
   const hostLog = vertical?.hostLog ?? input.hostLog;
+  const personalAccountIssuer = vertical?.personalAccountIssuer ?? input.personalAccountIssuer;
   const lifetime = new AbortController();
   const changes = new Set<() => void>();
   const directory = await mkdtemp(join(tmpdir(), "personal-runtime-"));
@@ -129,9 +132,7 @@ export async function startPersonalRuntime(input: {
         : {}),
       OPENSTEER_NATIVE_FS_HELPER: resolve("apps/runner/native-fs-helper/opensteer-native-fs"),
     }),
-    ...(vertical?.personalAccountIssuer
-      ? { personalAccountIssuer: vertical.personalAccountIssuer }
-      : {}),
+    ...(personalAccountIssuer ? { personalAccountIssuer } : {}),
     ...(input.webDistribution
       ? { mode: "production" as const, webDistribution: input.webDistribution }
       : {}),

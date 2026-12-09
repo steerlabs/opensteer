@@ -19,6 +19,7 @@ import {
   type HostCapabilityReader,
   type BrowserPreferencesStorage,
   type PersonalStreamCache,
+  type PresenceProver,
 } from "@opensteer/client/host";
 import { DeploymentIdSchema, type DeploymentId, type MessageOrigin } from "@opensteer/core";
 import type { HostCapability } from "@opensteer/deployment-authority";
@@ -88,11 +89,15 @@ export type MobileHostPortFactory = (input: {
   readonly oauth: NativeOAuthManager;
   readonly sessions: PersonalSessionStore;
   readonly sessionExchange: HostSessionExchange;
+  /** A Host said Opensteer moved to another computer. */
+  readonly onMoved?: () => void;
 }) => MobileHostPort;
 
 export function createNetworkHostPort(options: {
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
   readonly streamCache?: (deploymentId: DeploymentId) => PersonalStreamCache;
+  /** How this phone proves the person present for one Opensteer, when the Home asks. */
+  readonly presence?: (deploymentId: DeploymentId) => PresenceProver;
   readonly fetch: HostFetch;
   readonly lifecycle: ClientLifecycle;
   readonly now: () => Date;
@@ -103,7 +108,7 @@ export function createNetworkHostPort(options: {
   ) => WebSocketClient;
 }): MobileHostPortFactory {
   const maintenanceNetwork = createMaintenanceNetwork(options);
-  return ({ oauth, sessions, sessionExchange }) => ({
+  return ({ oauth, sessions, sessionExchange, onMoved }) => ({
     credentials: createDeploymentCredentials({ now: options.now, oauth, sessions }),
     clearPersonalStreamCache: async (deploymentId) => {
       await options.streamCache?.(deploymentId).removeDeployment(deploymentId);
@@ -164,7 +169,9 @@ export function createNetworkHostPort(options: {
         ...(cache ? { streamCache: cache, cacheDeploymentId } : {}),
         ...(connectionController ? { connectionController } : {}),
         ...(clientScope ? { clientScope } : {}),
+        ...(options.presence ? { presence: options.presence(cacheDeploymentId) } : {}),
         baseUrl: origin,
+        ...(onMoved ? { onMoved } : {}),
         authorizationHeader: () => authorization.cached(),
         ...(options.browserPreferencesStorage
           ? { browserPreferencesStorage: options.browserPreferencesStorage }

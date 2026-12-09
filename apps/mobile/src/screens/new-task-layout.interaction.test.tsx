@@ -422,8 +422,9 @@ describe("a message that couldn't start a task", () => {
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const dock = byTestId(container, "composer-dock-stack");
-        const line = [...container.querySelectorAll('[data-rn="Text"]')].find((text) =>
-          /^Not started\b|^Couldn/u.test(text.textContent ?? ""),
+        // While the main computer is asleep, the composer says so in the one shared line.
+        const line = [...container.querySelectorAll('[data-rn="Text"]')].findLast((text) =>
+          /^Not started\b|^Couldn| is asleep$/u.test(text.textContent ?? ""),
         );
         if (!line) throw new Error(`No failure line: ${container.textContent ?? ""}`);
         expect(frames.shown(line), "the failure is cut").toBe(line.textContent);

@@ -73,7 +73,6 @@ async function usable(directory: string): Promise<string | null> {
     const id = buildId(manifest);
     const worker = Manifest.parse(JSON.parse(manifest.toString())).background.service_worker;
     if (!(await stat(path.join(directory, worker))).isFile()) return null;
-    await readFile(path.join(directory, "connect.html"));
     await readFile(path.join(directory, "icons/probe.png"));
     return id;
   } catch {
@@ -102,11 +101,10 @@ async function sync(options: BrowserExtensionDirectoryOptions): Promise<string |
     const id = buildId(manifest);
     const worker = Manifest.parse(JSON.parse(Buffer.from(manifest).toString())).background
       .service_worker;
-    if (!files[worker] || !files["connect.html"] || !files["icons/probe.png"])
-      throw new Error("Incomplete extension zip");
+    if (!files[worker] || !files["icons/probe.png"]) throw new Error("Incomplete extension zip");
     for (const name of Object.keys(files)) {
       if (
-        !["manifest.json", "connect.html", "icons/probe.png", "INSTALL.txt"].includes(name) &&
+        !["manifest.json", "icons/probe.png", "INSTALL.txt"].includes(name) &&
         !name.startsWith(`b/${id}/`)
       )
         throw new Error("Unexpected extension zip entry");
@@ -132,7 +130,7 @@ async function sync(options: BrowserExtensionDirectoryOptions): Promise<string |
       }
     }
     options.afterPublish?.(`b/${id}`);
-    for (const name of ["connect.html", "icons/probe.png", "manifest.json"]) {
+    for (const name of ["icons/probe.png", "manifest.json"]) {
       const destination = path.join(directory, name);
       await mkdir(path.dirname(destination), { recursive: true });
       const temporary = `${destination}.${randomUUID()}.tmp`;

@@ -113,7 +113,7 @@ export function AppFrame(props: {
 
 /** What the Home answers for a page on a Home with no separate address for pages. */
 const appAddressUnavailable = "app-address-unavailable";
-const noAppAddress = "Pages can’t open on this Home: it has no separate address for them.";
+const noAppAddress = "Pages can’t open in this Opensteer: it has no separate address for them.";
 
 function AppFailure(props: {
   /** Why it can't load, when retrying won't change it. */

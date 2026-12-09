@@ -67,7 +67,8 @@ copy signing material, and keep device IDs/tokens out of evidence):
   `$MOBILE_VERSION` and Account origin is in the bundle, and export with `method=app-store-connect`,
   `destination=upload`, `signingStyle=automatic`. Privacy manifests and export compliance are
   answered only by Tim in App Store Connect. Send to external TestFlight before App Review.
-- **App Review demo**: reviewers use "Sign in with email" with the App Review account linked to a
+- **App Review demo**: reviewers sign in at `/sign-in/app-review` on the Account (never offered on
+  the ordinary sign-in page) with the App Review account linked to a
   dedicated disposable personal Opensteer with a funded test engine account and sample data
   (snapshot the disposable stack for post-review restore).
 

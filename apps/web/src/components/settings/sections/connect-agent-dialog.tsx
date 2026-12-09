@@ -63,8 +63,8 @@ type Picked = null | "more" | ConnectAgentId;
  * Connect an agent, in one dialog: pick how (an agent's own setup, a prompt, a command, the
  * address, or an access token), and watch it arrive. The first action of a setup card tells the
  * Home that agent's sign-in is expected; that sign-in then opens its consent right here, and
- * the dialog ends on the agent connected. Nothing here offers an address while Remote access
- * isn't live, since a dead one would only fail later.
+ * the dialog ends on the agent connected. Nothing here offers an address while Opensteer isn't
+ * reachable from elsewhere, since a dead one would only fail later.
  */
 export function ConnectAgentDialog({
   client,
@@ -232,7 +232,7 @@ export function ConnectAgentDialog({
     ) : reach.kind === "unavailable" ? (
       <SettingsError message={reach.detail} />
     ) : reach.kind === "off" && reach.thisComputer === null ? (
-      <TurnOnPanel remoteAccess={remoteAccess} />
+      <ReachPanel remoteAccess={remoteAccess} />
     ) : (
       <>
         <div
@@ -265,13 +265,12 @@ export function ConnectAgentDialog({
           {reach.kind === "connecting" ? (
             <Reconnecting client={client} reach={reach} repairRunning={repairRunning} />
           ) : reach.kind === "off" ? (
-            <TurnOnBanner remoteAccess={remoteAccess} />
+            <ReachBanner remoteAccess={remoteAccess} />
           ) : null}
           {tab === "agent" ? (
             <AgentTab
               onExpect={expect}
               onPick={setPicked}
-              onSwitch={() => remoteAccess.act("use-account")}
               onUseToken={() => switchToToken(null)}
               picked={picked}
               reach={reach}
@@ -359,7 +358,6 @@ export function ConnectAgentDialog({
 function AgentTab({
   onExpect,
   onPick,
-  onSwitch,
   onUseToken,
   picked,
   reach,
@@ -367,7 +365,6 @@ function AgentTab({
 }: {
   readonly onExpect: (card: SetupCard, id: string) => void;
   readonly onPick: (picked: Picked) => void;
-  readonly onSwitch: () => void;
   readonly onUseToken: () => void;
   readonly picked: Picked;
   readonly reach: ExternalAgentsReach;
@@ -422,29 +419,13 @@ function AgentTab({
         </span>
         <h2 className="connect-setup__title">{agent.name}</h2>
       </div>
-      {blocked === "remote-off" ? (
+      {blocked !== null ? (
         <div className="connect-setup__body">
           <p className="connect-setup__locked">
             <Icon name="lock" />
             <span>{agentWords("agents.connect.lockedOff", { product: agent.name })}</span>
           </p>
-          <TurnOnButton
-            label={agentWords("remoteAccess.panel.title")}
-            remoteAccess={remoteAccess}
-            small
-          />
-        </div>
-      ) : blocked === "private-network" ? (
-        <div className="connect-setup__body">
-          <p className="connect-setup__locked">
-            <Icon name="lock" />
-            <span>{agentWords("agents.connect.lockedCloud", { product: agent.name })}</span>
-          </p>
-          <div>
-            <button className="btn btn--primary btn--small" onClick={onSwitch} type="button">
-              {agentWords("agents.connect.switch")}
-            </button>
-          </div>
+          <ReachButton remoteAccess={remoteAccess} small />
         </div>
       ) : (
         <SetupSteps
@@ -512,7 +493,7 @@ function SetupSteps({
           <div className="connect-steps__stack">
             <CopyBlock
               className="connect-copy"
-              label={agentWords("agents.connect.installLink")}
+              label={agentWords("agents.connect.installLink", { product: agent.name })}
               onCopy={expect}
               value={action.value}
             />
@@ -723,7 +704,7 @@ function RepairButton({
   );
 }
 
-/** Remote access is on but not reachable yet: nothing to copy until it is. */
+/** Opensteer is connecting but not reachable yet: nothing to copy until it is. */
 function Reconnecting({
   client,
   reach,
@@ -757,7 +738,7 @@ function Reconnecting({
 
 /**
  * The one line Connected agents shows about where agents reach Opensteer, and only when they
- * can't: Remote access off (with Turn on, right here), or on and healing.
+ * can't: signed out (with Sign in, right here), or connecting.
  */
 export function ReachStrip({
   client,
@@ -771,18 +752,18 @@ export function ReachStrip({
   /** A Try again the Home admitted is still being carried out (`remoteRepairRunning`). */
   readonly repairRunning: boolean;
 }) {
-  const [pressed, setPressed] = useState(false);
+  const reachAction = useReachAction(remoteAccess);
   const { error, repair, trying } = useRepair(client, repairRunning);
   if (reach.kind !== "off" && reach.kind !== "connecting") return null;
-  const view = remoteAccess.view;
-  const busy = view.tone === "busy";
+  // Off while signed in is the computer connecting it by itself: the same calm line as healing.
+  const off = reach.kind === "off" && !reachAction.busy;
   const stalled = reach.kind === "connecting" && reach.stalled;
   return (
     <>
       <div className="card reach-strip">
         <div className="card__row">
           <span aria-hidden className="card__row-glyph">
-            {reach.kind === "off" ? (
+            {off ? (
               <Icon name="globe" />
             ) : stalled ? (
               <Icon name="cloud-off" />
@@ -792,34 +773,28 @@ export function ReachStrip({
           </span>
           <span className="card__row-body" role="status">
             <span className="card__row-title">
-              {reach.kind === "off"
-                ? agentWords("remoteAccess.strip.off")
+              {off
+                ? agentWords("reach.strip.off")
                 : stalled
                   ? agentWords("remoteAccess.strip.stalled")
                   : agentWords("remoteAccess.strip.healing")}
             </span>
-            {reach.kind === "off" ? (
+            {off ? (
               <span className="card__row-detail">
-                {view.primary || busy ? agentWords("remoteAccess.strip.offDetail") : view.sentence}
+                {reachAction.signedOut
+                  ? agentWords("remoteAccess.strip.offDetail")
+                  : reachAction.sentence}
               </span>
             ) : null}
           </span>
-          {reach.kind === "off" && (view.primary || busy) ? (
+          {off && reachAction.primary ? (
             <span className="card__row-actions">
               <button
                 className="btn btn--primary btn--small"
-                disabled={busy}
-                onClick={() => {
-                  setPressed(true);
-                  remoteAccess.act(view.primary?.id ?? "turn-on");
-                }}
+                onClick={reachAction.press}
                 type="button"
               >
-                {busy
-                  ? agentWords("remoteAccess.strip.turningOn")
-                  : view.state === "off-signed-out"
-                    ? agentWords("remoteAccess.strip.signIn")
-                    : agentWords("remoteAccess.strip.on")}
+                {reachAction.primary.label}
               </button>
             </span>
           ) : stalled ? (
@@ -829,9 +804,7 @@ export function ReachStrip({
           ) : null}
         </div>
       </div>
-      <SettingsError
-        message={error ?? (pressed && view.tone === "attention" ? view.sentence : null)}
-      />
+      <SettingsError message={error ?? reachAction.error} />
     </>
   );
 }
@@ -870,98 +843,92 @@ export function ConnectHero({ onConnect }: { readonly onConnect: (agent: string 
   );
 }
 
-/** Turn on Remote access (or sign in to), as the Remote access view offers it right now. */
-function useTurnOn(remoteAccess: RemoteAccessController) {
+/**
+ * What a screen can do about Opensteer not being reachable from elsewhere, as the shared view
+ * offers it right now: Sign in when signed out (or Try again, Repair), nothing while the computer
+ * it runs on is connecting it by itself.
+ */
+function useReachAction(remoteAccess: RemoteAccessController) {
   const [pressed, setPressed] = useState(false);
   const view = remoteAccess.view;
-  const busy = view.tone === "busy";
+  const primary = view.primary;
   return {
-    busy,
-    /** Null when the view offers no way to turn it on from here; its sentence says why. */
-    offered: view.primary !== null || busy,
-    signedOut: view.state === "off-signed-out",
+    busy: view.tone === "busy",
+    primary,
+    signedOut: view.state === "off-signed-out" || primary?.id === "sign-in",
     sentence: view.sentence,
     press: () => {
+      if (!primary) return;
       setPressed(true);
-      remoteAccess.act(view.primary?.id ?? "turn-on");
+      remoteAccess.act(primary.id);
     },
     error: pressed && view.tone === "attention" ? view.sentence : null,
   };
 }
 
-/** The one button that turns Remote access on, with what went wrong under it. */
-function TurnOnButton({
-  label,
+/** Sign in (or what else the view offers), "Connecting…" while it connects by itself. */
+function ReachButton({
   remoteAccess,
   small = false,
 }: {
-  /** What it says when it turns Remote access on; signing in first always says so. */
-  readonly label?: string;
   readonly remoteAccess: RemoteAccessController;
   readonly small?: boolean;
 }) {
-  const turnOn = useTurnOn(remoteAccess);
+  const reach = useReachAction(remoteAccess);
+  const className = small ? "btn btn--primary btn--small" : "btn btn--primary";
   return (
     <>
-      {turnOn.offered ? (
+      {reach.primary ? (
         <div>
-          <button
-            className={small ? "btn btn--primary btn--small" : "btn btn--primary"}
-            disabled={turnOn.busy}
-            onClick={turnOn.press}
-            type="button"
-          >
-            {turnOn.busy
-              ? agentWords("remoteAccess.strip.turningOn")
-              : turnOn.signedOut
-                ? agentWords("remoteAccess.strip.signIn")
-                : (label ?? agentWords("remoteAccess.strip.on"))}
+          <button className={className} onClick={reach.press} type="button">
+            {reach.primary.label}
+          </button>
+        </div>
+      ) : reach.busy ? (
+        <div>
+          <button className={className} disabled type="button">
+            {agentWords("remoteAccess.strip.turningOn")}
           </button>
         </div>
       ) : (
-        <p className="settings-footnote">{turnOn.sentence}</p>
+        <p className="settings-footnote">{reach.sentence}</p>
       )}
-      <SettingsError message={turnOn.error} />
+      <SettingsError message={reach.error} />
     </>
   );
 }
 
 /**
- * Remote access is off and this app runs on the Home's computer: apps here connect through its
- * loopback address now, and one line above the tabs turns Remote access on for the rest.
+ * Opensteer isn't reachable from elsewhere and this app runs on its computer: apps here connect
+ * through its loopback address now, and one line above the tabs says how the rest can.
  */
-function TurnOnBanner({ remoteAccess }: { readonly remoteAccess: RemoteAccessController }) {
-  const turnOn = useTurnOn(remoteAccess);
+function ReachBanner({ remoteAccess }: { readonly remoteAccess: RemoteAccessController }) {
+  const reach = useReachAction(remoteAccess);
   return (
     <>
       <p className="connect-reach connect-reach--off" role="status">
         <Icon name="globe" />
         <span className="connect-status__text">{agentWords("agents.connect.offLocal")}</span>
-        {turnOn.offered ? (
-          <button
-            className="btn btn--small btn--primary"
-            disabled={turnOn.busy}
-            onClick={turnOn.press}
-            type="button"
-          >
-            {turnOn.busy
-              ? agentWords("remoteAccess.strip.turningOn")
-              : turnOn.signedOut
-                ? agentWords("remoteAccess.strip.signIn")
-                : agentWords("remoteAccess.strip.on")}
+        {reach.primary ? (
+          <button className="btn btn--small btn--primary" onClick={reach.press} type="button">
+            {reach.primary.label}
+          </button>
+        ) : reach.busy ? (
+          <button className="btn btn--small btn--primary" disabled type="button">
+            {agentWords("remoteAccess.strip.turningOn")}
           </button>
         ) : null}
       </p>
-      <SettingsError message={turnOn.error} />
+      <SettingsError message={reach.error} />
     </>
   );
 }
 
 /**
- * Remote access is off and this app is away from the Home's computer, so nothing here can be
- * given an address: one button turns it on, here, without leaving Connect.
+ * Opensteer isn't reachable from elsewhere and this app is away from its computer, so nothing
+ * here can be given an address: Sign in, here, without leaving Connect.
  */
-function TurnOnPanel({ remoteAccess }: { readonly remoteAccess: RemoteAccessController }) {
+function ReachPanel({ remoteAccess }: { readonly remoteAccess: RemoteAccessController }) {
   return (
     <div className="connect-turn-on">
       <span className="connect-turn-on__glyph">
@@ -969,7 +936,7 @@ function TurnOnPanel({ remoteAccess }: { readonly remoteAccess: RemoteAccessCont
       </span>
       <h2 className="connect-turn-on__title">{agentWords("remoteAccess.panel.title")}</h2>
       <p className="connect-lead">{agentWords("remoteAccess.panel.detail")}</p>
-      <TurnOnButton remoteAccess={remoteAccess} />
+      <ReachButton remoteAccess={remoteAccess} />
     </div>
   );
 }

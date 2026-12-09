@@ -24,10 +24,8 @@ import {
 } from "./agent-grant-coverage.js";
 import { agentWords } from "./connected-agents-copy.js";
 import {
-  chromeTabGrantOptions,
   type AppOption,
   type BrowserOptions,
-  type ChromeTabGrantCatalog,
   type PluginOption,
   type PluginOptions,
 } from "./connected-agent-options.js";
@@ -45,7 +43,7 @@ import {
  * What a connected agent may use, device first: one model the web editor and the phone's
  * Settings sections both draw, built only from reads the clients already make (the device list
  * and profiles from the snapshot, approved apps, installed plugins and local tools, shared
- * Chrome tabs). Each row says whether it is shared now and returns the draft that turning it on
+ * services). Each row says whether it is shared now and returns the draft that turning it on
  * or off makes; nothing here decides authority (the Home does, `agentGrantAccess`).
  */
 
@@ -146,11 +144,6 @@ export interface AgentGrantDevicesView {
   readonly offersAccounts: boolean;
   /** No device can keep a browser profile yet: where to turn Browser on, said once. */
   readonly browserHint: string | null;
-  /** Tabs shared from Chrome; null where this connection may not hold them. */
-  readonly chrome: {
-    readonly rows: readonly GrantSwitchRow[];
-    readonly repair: string | null;
-  } | null;
 }
 
 export interface AgentGrantDevicesInput {
@@ -161,7 +154,6 @@ export interface AgentGrantDevicesInput {
   readonly apps: readonly AppOption[] | null;
   /** Installed plugins and local tools; null while being read. */
   readonly plugins: PluginOptions | null;
-  readonly chromeTabs?: ChromeTabGrantCatalog | undefined;
   /** A chat's grant as the Home says it may be: only that is offered. */
   readonly chat?: ChatGrantShape | undefined;
   readonly now?: Date;
@@ -445,7 +437,6 @@ export function agentGrantDevicesView(input: AgentGrantDevicesInput): AgentGrant
         .map((option) => levelRow(option, option.detail))
     : [];
 
-  const chromeOptions = chromeTabGrantOptions(input.chromeTabs);
   const defaultOpen =
     devices.length === 1
       ? [devices[0]!.id]
@@ -475,18 +466,5 @@ export function agentGrantDevicesView(input: AgentGrantDevicesInput): AgentGrant
       offers("browser-profile") && homes !== null && homes.length === 0
         ? agentWords("consent.edge.noBrowser.title")
         : null,
-    chrome: offers("chrome-tabs")
-      ? {
-          rows: chromeOptions.options.map((option) =>
-            switchRow(
-              option.resource.sourceId,
-              option.resource,
-              option.name,
-              agentWords("consent.chromeTabs.detail"),
-            ),
-          ),
-          repair: chromeOptions.repair,
-        }
-      : null,
   };
 }

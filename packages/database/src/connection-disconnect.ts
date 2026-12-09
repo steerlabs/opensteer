@@ -86,7 +86,7 @@ export type LineageAttempt =
   | (ConnectionAttempt<"standard-cdp"> & {
       readonly standardCdpRecovery?: StandardCdpAttemptReconciliation;
     })
-  | ConnectionAttempt<"plugin" | "shared-chrome">
+  | ConnectionAttempt<"plugin">
   | ConnectionAttempt<"plugin-server">
   | ConnectionAttempt<"plugin-connection">
   /** A message to a bridge's chat: written before it is sent, its status is its evidence. */
@@ -323,12 +323,6 @@ export async function connectionAttempts(
         null, true, (c.witness->>'terminalEvidenceAt')::timestamptz,
         (c.witness->>'contactLostAt')::timestamptz, null
       from cdp_attempts c
-      union all
-      select 'shared-chrome', c.id, null, c.witness->>'threadId', null, null,
-        null, true, (c.witness->>'terminalEvidenceAt')::timestamptz,
-        (c.witness->>'contactLostAt')::timestamptz, null
-      from floor f cross join lateral jsonb_each(f.shared_chrome_attempts) c(id, witness)
-      where ${belowFloor(sql`(c.witness->>'grantRevision')::integer`, sql`c.witness->>'mode'`)}
       union all
       -- A reply or notice to a disconnected bridge's chat: unsent ones are cancelled; one that
       -- may have left is unknown and counts as ended with contact lost, never sent again.

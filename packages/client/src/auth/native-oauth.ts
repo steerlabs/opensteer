@@ -5,12 +5,14 @@ import { encodeBase64Url, decodeBase64Url } from "@opensteer/shared/base64url";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import {
+  AccountSignInProviderSchema,
   IdentityEmailSchema,
   bareServiceOrigin,
   isSecureOrLoopbackOrigin,
   opensteerAccountDeleteOAuthScopes,
   opensteerAccountOAuthScopes,
   opensteerHostOAuthScopes,
+  type AccountSignInProvider,
   type DeploymentId,
 } from "@opensteer/core";
 import {
@@ -79,12 +81,11 @@ const accountUnreachableDetail =
   "Your Opensteer account couldn’t be reached. Check your connection and try again.";
 const accountRenewalFailedDetail =
   "Your Opensteer account couldn’t renew your sign-in. Try again in a moment.";
-const hostUnreachableDetail =
-  "This server couldn’t be reached. Check your connection and try again.";
-const hostRenewalFailedDetail = "This server couldn’t renew your sign-in. Try again in a moment.";
+const hostUnreachableDetail = "Opensteer couldn’t be reached. Check your connection and try again.";
+const hostRenewalFailedDetail = "Opensteer couldn’t renew your sign-in. Try again in a moment.";
 export const differentHomeDetail = "This address now answers as a different Opensteer.";
 const revocationUnconfirmedDetail =
-  "Signed out locally; server-side revocation could not be confirmed.";
+  "Signed out on this device. Opensteer couldn’t confirm the sign-in ended there too.";
 const hostAuthorizationTimedOutDetail = "Authorization timed out. Sign in again.";
 
 type NativeOAuthFlow =
@@ -94,12 +95,18 @@ type NativeOAuthFlow =
       readonly issuerOrigin: string;
       readonly generation: number;
       readonly kind: "account";
+      /** Optional advice for the sign-in screen (`apple` or `google`); never identity. */
+      readonly loginHint?: AccountSignInProvider;
       /**
        * Present only when the flow re-verifies one already signed-in subject.
        * The pinned subject is what the callback must return; the issuer is
        * already pinned by the flow's own `issuerOrigin`.
        */
-      readonly reauthorization: { readonly subject: ControlPlaneAccountId } | null;
+      readonly reauthorization: {
+        readonly subject: ControlPlaneAccountId;
+        /** For "Confirm it's you" (`reverifyAccount`): the account's ordinary scopes. */
+        readonly presence?: true;
+      } | null;
       readonly state: string;
       readonly verifier: string;
     }
@@ -191,15 +198,19 @@ export class NativeOAuthManager implements HostCredentialProvider {
   readonly #oauth: NativeOAuthIdentity;
   readonly #openExternal: (url: string, callback?: string) => Promise<void>;
   readonly #pending = new Map<string, NativeOAuthFlow>();
+  /** `reverifyAccount` waiters, by flow state: true once that fresh sign-in committed. */
+  readonly #reverifying = new Map<string, (committed: boolean) => void>();
   readonly #randomBytes: (size: number) => Uint8Array;
   readonly #refreshes = new Map<string, Promise<string | null>>();
   readonly #scheduleExpiry: (callback: () => void, delayMilliseconds: number) => () => void;
   readonly #store: ProtectedAuthStore;
   #accountDetail: string | null = null;
+  #accountCredentialRetained = false;
   /** The last account sign-in's failure to save what the account answered, as it was thrown. */
   #accountStorageFailure: ClientOperationError | null = null;
   #accountFlowGeneration = 0;
   #accountSession: AccountSession | null = null;
+  #accountSignInProvider: AccountSignInProvider | null = null;
   #accountRuntime = new AccountRuntimeOwner(null);
 
   readonly accountRuntime = (): AccountRuntimeOwner => this.#accountRuntime;
@@ -293,7 +304,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#assertInitialized();
     this.#expirePendingFlows();
     const accountPending = [...this.#pending.values()].some(({ kind }) => kind === "account");
-    const accountIdentity = accountIdentityOf(this.#accountSession);
+    const accountIdentity = accountIdentityOf(this.#accountSession, this.#accountSignInProvider);
     const accountSignedIn = accountIdentity !== null;
     const storageDetail = this.#storageError?.message;
     return DesktopAccountAuthStateSchema.parse({
@@ -342,10 +353,10 @@ export class NativeOAuthManager implements HostCredentialProvider {
       this.#storageError?.message ??
       this.#hostDetails.get(key) ??
       (this.#accountChangedHosts.has(connection.authority.document.deploymentId)
-        ? "Changing your Account signed this device out of this Home."
+        ? "Changing your account signed this device out of Opensteer."
         : null) ??
       (credential && !credentialMatchesConnection(credential, connection)
-        ? "Saved authorization no longer matches this Host identity."
+        ? "Sign in again to keep using Opensteer here."
         : null);
     return {
       connection: structuredClone(connection),
@@ -388,8 +399,11 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return this.#accountStorageFailure;
   }
 
-  async beginAccountSignIn(): Promise<DesktopAccountAuthState> {
-    return this.#beginAccountAuthorization(null);
+  async beginAccountSignIn(options?: {
+    readonly loginHint?: AccountSignInProvider;
+  }): Promise<DesktopAccountAuthState> {
+    const parsedHint = AccountSignInProviderSchema.safeParse(options?.loginHint);
+    return this.#beginAccountAuthorization(null, parsedHint.success ? parsedHint.data : undefined);
   }
 
   async beginAccountReauthorization(): Promise<DesktopAccountAuthState> {
@@ -405,11 +419,42 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   /**
+   * "Confirm it's you" where this computer cannot prompt (a Mac without Touch ID): the person
+   * signs in to the same Opensteer account again in the system browser (`prompt=login`,
+   * `max_age=0`, its `auth_time` checked), with the account's ordinary scopes. Resolves true once
+   * that fresh sign-in committed; false when it ended any other way (failed, replaced by another
+   * sign-in, expired) or no account is signed in here.
+   */
+  async reverifyAccount(): Promise<boolean> {
+    await this.#ensureStorageReady();
+    const session = this.#accountSession;
+    if (this.#accountOrigin === null || !session) return false;
+    let committed: Promise<boolean> = Promise.resolve(false);
+    await this.#beginAccountAuthorization(
+      { subject: session.credential.subject, presence: true },
+      undefined,
+      (state) => {
+        committed = new Promise((resolve) => this.#reverifying.set(state, resolve));
+      },
+    );
+    return committed;
+  }
+
+  #settleReverify(state: string, committed: boolean): void {
+    const settle = this.#reverifying.get(state);
+    this.#reverifying.delete(state);
+    settle?.(committed);
+  }
+
+  /**
    * Opens a browser flow. Only the flow fence advances here: the live Account
    * session keeps working until a callback actually commits a new identity.
    */
   async #beginAccountAuthorization(
-    reauthorization: { readonly subject: ControlPlaneAccountId } | null,
+    reauthorization: Extract<NativeOAuthFlow, { readonly kind: "account" }>["reauthorization"],
+    loginHint?: AccountSignInProvider,
+    /** Told the flow's state before the browser opens, so its answer cannot arrive first. */
+    started?: (state: string) => void,
   ): Promise<DesktopAccountAuthState> {
     await this.#beforeAccountChange();
     await this.#ensureStorageReady();
@@ -425,10 +470,12 @@ export class NativeOAuthManager implements HostCredentialProvider {
       generation: this.#advanceAccountFlowGeneration(),
       issuerOrigin: this.#accountOrigin,
       kind: "account",
+      ...(loginHint ? { loginHint } : {}),
       reauthorization,
       state: this.#newState(),
       verifier: this.#randomValue(64),
     };
+    started?.(flow.state);
     await this.#begin(
       flow,
       accountEndpoints(this.#accountOrigin),
@@ -551,7 +598,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       ]);
       if (final.status !== "signed-in")
         throw new ClientOperationError(
-          final.detail ?? "Signing in to your Home didn’t finish. Try again.",
+          final.detail ?? "Signing in didn’t finish. Try again.",
           "blocked",
         );
       return final;
@@ -587,6 +634,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     if (!flow || flow.callback !== callback.callback) return true;
     this.#pending.delete(callback.state); // Consume before any network work: codes are single-use.
     this.#clearFlowExpiry(callback.state);
+    let committedAccount = false;
     let uncommittedCredential:
       | {
           readonly endpoints: OAuthEndpoints;
@@ -681,6 +729,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
           uncommittedCredential = undefined;
         } else {
           uncommittedCredential = undefined;
+          committedAccount = true;
           if (
             previousCredential &&
             previousCredential.issuerOrigin === flow.issuerOrigin &&
@@ -758,8 +807,11 @@ export class NativeOAuthManager implements HostCredentialProvider {
         } else this.#hostDetails.set(hostAttachmentKey(flow.connection), detail);
       }
     }
-    if (flow.kind === "account") await this.#emitAccount();
-    else this.#emitHost(flow.connection);
+    if (flow.kind === "account") {
+      // Committed only if this flow's sign-in is now the account's session.
+      this.#settleReverify(callback.state, committedAccount);
+      await this.#emitAccount();
+    } else this.#emitHost(flow.connection);
     return true;
   }
 
@@ -975,10 +1027,33 @@ export class NativeOAuthManager implements HostCredentialProvider {
   accountIdentity(): {
     readonly email?: string;
     readonly issuer: string;
+    readonly signInProvider?: AccountSignInProvider;
     readonly subject: ControlPlaneAccountId;
   } | null {
     this.#assertInitialized();
-    return accountIdentityOf(this.#accountSession);
+    return accountIdentityOf(this.#accountSession, this.#accountSignInProvider);
+  }
+
+  /** Records the sign-in provider reported by `/v1/account/profile` for the live session. */
+  async setAccountSignInProvider(
+    identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId },
+    provider: AccountSignInProvider | null,
+  ): Promise<void> {
+    this.#assertInitialized();
+    const session = this.#accountSession;
+    if (
+      !session ||
+      session.controller.signal.aborted ||
+      session.credential.issuerOrigin !== identity.issuer ||
+      session.credential.subject !== identity.subject
+    ) {
+      return;
+    }
+    const parsed =
+      provider === null ? null : (AccountSignInProviderSchema.safeParse(provider).data ?? null);
+    if (this.#accountSignInProvider === parsed) return;
+    this.#accountSignInProvider = parsed;
+    await this.#emitAccount();
   }
 
   /**
@@ -1097,6 +1172,14 @@ export class NativeOAuthManager implements HostCredentialProvider {
       throw new Error("Sign in to this Account before connecting this Mac.");
   }
 
+  /**
+   * Whether the last {@link signOutAccount} left the Account credential saved, so the next
+   * launch would restore the Account it signed out.
+   */
+  get accountCredentialRetained(): boolean {
+    return this.#accountCredentialRetained;
+  }
+
   async signOutAccount(): Promise<DesktopAccountAuthState> {
     this.#assertStorageReady();
     this.#removePending((flow) => flow.kind === "account");
@@ -1113,8 +1196,10 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#accountDetail = null;
     await this.#emitAccount();
     let detail: string | null = null;
+    this.#accountCredentialRetained = true;
     try {
       await this.#clearPersistedAccount();
+      this.#accountCredentialRetained = false;
     } catch (error) {
       detail = publicError(error, "Signed out locally; the saved credential could not be removed.");
     }
@@ -1123,7 +1208,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     } catch (error) {
       detail ??= publicError(
         error,
-        "Signed out locally; connected deployments could not be released.",
+        "Signed out on this device. Some computers couldn’t confirm it yet.",
       );
     }
     if (credential) {
@@ -1241,6 +1326,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#hostControllers.clear();
     for (const cancel of this.#flowExpiries.values()) cancel();
     this.#flowExpiries.clear();
+    for (const state of this.#reverifying.keys()) this.#settleReverify(state, false);
     this.#pending.clear();
     this.#refreshes.clear();
     this.#hostCredentials = [];
@@ -1265,6 +1351,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     } catch (error) {
       this.#clearFlowExpiry(flow.state);
       this.#pending.delete(flow.state);
+      this.#settleReverify(flow.state, false);
       const detail = publicError(error, "The system browser could not be opened.");
       if (this.#isFlowCurrent(flow)) {
         if (flow.kind === "account") this.#accountDetail = detail;
@@ -1507,6 +1594,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     if (this.#pendingAccountWrite !== next?.credential) this.#pendingAccountWrite = null;
     if (previous && previous.controller !== next?.controller)
       previous.controller.abort(new Error("The Account authorization changed."));
+    if (previous?.controller !== next?.controller) this.#accountSignInProvider = null;
     const identityChanged =
       previous?.credential.issuerOrigin !== next?.credential.issuerOrigin ||
       previous?.credential.subject !== next?.credential.subject;
@@ -1656,6 +1744,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       if (!predicate(flow)) continue;
       this.#pending.delete(state);
       this.#clearFlowExpiry(state);
+      this.#settleReverify(state, false);
     }
   }
 
@@ -1666,6 +1755,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       if (flow.createdAt >= threshold) continue;
       this.#pending.delete(state);
       this.#clearFlowExpiry(state);
+      this.#settleReverify(state, false);
       if (flow.kind === "host") expired.push(flow);
     }
     for (const flow of expired) this.#expireHostFlow(flow);
@@ -1777,6 +1867,7 @@ function authorizationUrl(
   const accountAuthorization = flow.kind === "account";
   const reauthorization = accountAuthorization && flow.reauthorization;
   if (accountAuthorization) url.searchParams.set("prompt", "login");
+  if (accountAuthorization && flow.loginHint) url.searchParams.set("login_hint", flow.loginHint);
   if (reauthorization) url.searchParams.set("max_age", "0");
   url.searchParams.set("redirect_uri", flow.callback);
   url.searchParams.set("resource", resource);
@@ -1840,7 +1931,9 @@ function parseOAuthCallback(
 function accountAuthorizationScopes(
   flow: Extract<NativeOAuthFlow, { readonly kind: "account" }>,
 ): readonly string[] {
-  return flow.reauthorization ? opensteerAccountDeleteOAuthScopes : opensteerAccountOAuthScopes;
+  return flow.reauthorization && !flow.reauthorization.presence
+    ? opensteerAccountDeleteOAuthScopes
+    : opensteerAccountOAuthScopes;
 }
 
 function nativeCallbackIdentity(url: URL): string {
@@ -1896,14 +1989,23 @@ function newAccountSession(credential: AccountCredential): AccountSession {
   return { controller: new AbortController(), credential };
 }
 
-function accountIdentityOf(session: AccountSession | null): {
+function accountIdentityOf(
+  session: AccountSession | null,
+  signInProvider: AccountSignInProvider | null,
+): {
   readonly email?: string;
   readonly issuer: string;
+  readonly signInProvider?: AccountSignInProvider;
   readonly subject: ControlPlaneAccountId;
 } | null {
   if (!session || session.controller.signal.aborted) return null;
   const { email, issuerOrigin, subject } = session.credential;
-  return { ...(email ? { email } : {}), issuer: issuerOrigin, subject };
+  return {
+    ...(email ? { email } : {}),
+    issuer: issuerOrigin,
+    ...(signInProvider ? { signInProvider } : {}),
+    subject,
+  };
 }
 
 function accountSource(credential: AccountCredential): AccountDeploymentConnectionSource {

@@ -1,4 +1,5 @@
 import type { ComputerInventoryAuthority } from "../computer-use/computer-use-service.js";
+import type { PresenceWidensCheck } from "../commands/presence.js";
 import type { RemovedComputerApp as RemovedDeviceComputerApp } from "@opensteer/database";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import {
@@ -155,6 +156,11 @@ type ComputerConnectionChange =
 /** The session is revalidated inside admission after any queued wait. */
 interface ComputerApprovalAuthorization {
   readonly authorize?: () => Promise<void>;
+  /**
+   * The person's door asking them present, called by the store under the approval's row lock
+   * only when the change lets agents do more (a new or raised approval, "Allow any app" on).
+   */
+  readonly widens?: PresenceWidensCheck;
 }
 
 export interface ComputerAppApprovalServiceOptions {
@@ -292,6 +298,8 @@ export class ComputerAppApprovalService {
     readonly actorUserId: UserId;
     readonly requestId: string;
     readonly authorize: () => Promise<void>;
+    /** Allowing lets agents do more: the person's door asks them present (`widens`). */
+    readonly widens?: PresenceWidensCheck;
   }): Promise<void> {
     await this.#store.connections.assertOwner(input.actorUserId);
     const request = await this.#store.getDeviceComputerAppSetupRequest({
@@ -346,9 +354,13 @@ export class ComputerAppApprovalService {
         requestId: input.requestId,
       },
       {
+        ...(input.widens ? { widens: input.widens } : {}),
         authorize: async () => {
           await input.authorize();
-          if (request.app && !(await this.#computerApps.attached(request.deviceId)))
+          if (
+            request.app &&
+            !(await this.#computerApps.attached(request.deviceId, request.definitionId))
+          )
             throw new OpensteerError({
               code: "conflict",
               reason: "device-offline",
@@ -375,7 +387,7 @@ export class ComputerAppApprovalService {
       if (!definition)
         throw new OpensteerError({
           code: "not_found",
-          message: "Computer use is unavailable on this Deployment.",
+          message: "Computer use isn’t available in this Opensteer.",
         });
       const { request } = await this.#store.requestDeviceComputerAppSetup({
         ...input,
@@ -427,7 +439,10 @@ export class ComputerAppApprovalService {
       });
     }
     const createRequest = async () => {
-      const incompatibility = await this.#computerApps.compatibilityReason(input.deviceId);
+      const incompatibility = await this.#computerApps.compatibilityReason(
+        input.deviceId,
+        definition.id,
+      );
       if (incompatibility) throw new OpensteerError({ code: "conflict", message: incompatibility });
       if (iphone) {
         const report = await this.#computerApps.reportsApp(input.deviceId, definition.id);
@@ -544,6 +559,7 @@ export class ComputerAppApprovalService {
           appApproval: "automatic",
           setupRequestId: input.setupRequestId,
           definitionDigest: digest,
+          ...(options.widens ? { widens: options.widens } : {}),
         });
       });
       this.#onConnectionsChanged();
@@ -565,6 +581,7 @@ export class ComputerAppApprovalService {
           requestId: input.requestId,
           deviceId: input.deviceId,
           tools: (connectionId) => computerAppTools(definition, input.access, connectionId),
+          ...(options.widens ? { widens: options.widens } : {}),
         });
         if (isPhoneDisplayDefinitionId(input.definitionId) && input.access !== "read-write")
           await this.#onInputAccessWithdrawn(input.deviceId);
@@ -817,7 +834,7 @@ export class ComputerAppApprovalService {
     if (!computerUse)
       throw new OpensteerError({
         code: "conflict",
-        message: "Computer use is unavailable on this Deployment.",
+        message: "Computer use isn’t available in this Opensteer.",
       });
     try {
       // The Runner named the target (`#target` resolved it to `deviceId`); it is not a
@@ -934,7 +951,7 @@ export class ComputerAppApprovalService {
     if (!computerUse) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Computer use is unavailable on this Deployment.",
+        message: "Computer use isn’t available in this Opensteer.",
       });
     }
     return input.app === null
@@ -955,7 +972,7 @@ export class ComputerAppApprovalService {
     if (!definition || !isComputerAppDefinition(definition)) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Computer use is unavailable on this Deployment.",
+        message: "Computer use isn’t available in this Opensteer.",
       });
     }
     const machine = (
@@ -973,8 +990,11 @@ export class ComputerAppApprovalService {
           : unknownComputerUseMac(input.deviceId),
       });
     }
-    if (!(await this.#computerApps.attached(input.deviceId)))
+    if (!(await this.#computerApps.attached(input.deviceId, computerUseDefinitionId)))
       throw new ComputerUseError("offline", `${machine.name} is offline.`);
+    // The Mac answers whether an app is installed only while agents may use it: the device's own
+    // refusal is read before the app is resolved there (and again in `#decide`).
+    await this.#computerApps.requireAgentAccess(input.deviceId, undefined, computerUseDefinitionId);
     let resolved;
     try {
       resolved = await computerUse.resolveApp({
@@ -1051,7 +1071,7 @@ export class ComputerAppApprovalService {
     if (phone && (!definition || !isComputerAppDefinition(definition)))
       throw new OpensteerError({
         code: "conflict",
-        message: "Phone displays are unavailable on this Deployment.",
+        message: "Phone screens aren’t available in this Opensteer.",
       });
     if (!phone) {
       const mac = (
@@ -1064,7 +1084,7 @@ export class ComputerAppApprovalService {
           : unknownPhone(input.deviceId),
       });
     }
-    if (!(await this.#computerApps.attached(input.deviceId)))
+    if (!(await this.#computerApps.attached(input.deviceId, phone.definitionId)))
       throw new ComputerUseError("offline", `${phone.name} is offline.`);
     const connection = (await this.#listConnections(input.ownerUserId)).find(
       (candidate) =>
@@ -1121,9 +1141,9 @@ export class ComputerAppApprovalService {
     // should wait on this Thread's name.
     const threadTitle = await computerUse.threadTitle(input.threadId, input.ownerUserId);
     const decision = await this.#computerApps.withAdmission(input.deviceId, async () => {
-      if (!(await this.#computerApps.attached(input.deviceId)))
+      if (!(await this.#computerApps.attached(input.deviceId, definitionId)))
         throw new ComputerUseError("offline", `${ask.computer} is offline.`);
-      await this.#computerApps.requireAgentAccess(input.deviceId);
+      await this.#computerApps.requireAgentAccess(input.deviceId, undefined, definitionId);
       return this.#store.requestDeviceComputerAppAccess({
         access: input.access,
         app: ask.app,

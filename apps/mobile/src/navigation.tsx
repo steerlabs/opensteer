@@ -1,4 +1,4 @@
-import { isFirstStep, screenPresentations } from "./navigation-presentations.js";
+import { screenPresentations } from "./navigation-presentations.js";
 import type { ReactNode } from "react";
 import { SheetAnchor } from "./ui/sheet.js";
 import { SheetWindowTop } from "./ui/fit-sheet.js";
@@ -14,7 +14,6 @@ import {
   createStaticNavigation,
   DarkTheme,
   useIsFocused,
-  type NavigatorScreenParams,
   type Theme,
 } from "@react-navigation/native";
 import {
@@ -25,15 +24,7 @@ import { Platform } from "react-native";
 import type { TabRoute } from "./browser/surface-route.js";
 import type { TabId } from "@opensteer/core";
 import { SetUpPhoneScreen } from "./phone-setup/setup-screen.js";
-import {
-  headerActions,
-  rootScreenOptions,
-  stackScreenOptions,
-  TopLevelMenu,
-} from "./navigation-header.js";
-import { AddDeploymentScreen } from "./screens/add-deployment.js";
-import { AddPersonalScreen } from "./screens/add-personal.js";
-import { AddServerScreen } from "./screens/add-server.js";
+import { headerActions, rootScreenOptions, TopLevelMenu } from "./navigation-header.js";
 import { BrowserHistoryScreen, type BrowserHistoryDestination } from "./screens/browser-history.js";
 import {
   BrowserProfilesScreen,
@@ -223,30 +214,6 @@ function RouteReferences(props: {
   );
 }
 
-/**
- * Adding a Home: a task with an end, not a place in the app, so it is one flow presented once,
- * and its steps are its own stack inside it with the root's bar. The step it opens at carries
- * Cancel, the flow's one way out: choosing a door, or a computer's pairing form alone when the
- * first run, an entered address, a scanned code or a pairing link opens it there. A step pushed
- * after it has the platform's own Back, and Android's Back steps back inside the flow before it
- * cancels it. A step that adds a Home resets the root stack onto it, which ends the whole flow.
- */
-const AddFlow = createNativeStackNavigator({
-  screenOptions: ({ navigation, route }) => ({
-    ...stackScreenOptions,
-    ...(isFirstStep(navigation.getState(), route.key)
-      ? headerActions({
-          left: { label: "Cancel", onPress: () => navigation.getParent()?.goBack() },
-        })
-      : {}),
-  }),
-  screens: {
-    AddDeployment: { screen: AddDeploymentScreen, options: { title: "Add a Home" } },
-    AddServer: { screen: AddServerScreen, options: { title: "Server" } },
-    AddPersonal: { screen: AddPersonalScreen, options: { title: "Computer" } },
-  },
-});
-
 const RootStack = createNativeStackNavigator({
   layout: ({ children, navigation, state }) => (
     <SidebarShell navigation={navigation} state={state}>
@@ -273,10 +240,9 @@ const RootStack = createNativeStackNavigator({
     // The root every top-level screen of a Deployment stands on. Its bar shows no title (its
     // question says what it is); "Home" is what Back and a screen reader name it.
     Home: { screen: HomeScreen, options: { headerTitle: "", title: "Home" } },
-    // One Home's own page, from the sidebar's last row: its devices, what agents may reach
-    // through it and its settings. A form like the pages it opens, it has their compact
-    // title, the Home's name, set by the screen.
-    Deployment: { screen: DeploymentScreen, options: { title: "" } },
+    // Account: the signed-in person, Devices, Settings, the legacy chooser when it applies,
+    // and Sign out. Opened from the sidebar footer.
+    Deployment: { screen: DeploymentScreen, options: { title: "Account" } },
     // Everything waiting on the person, from the sidebar's pill or Home's card.
     NeedsYou: { screen: NeedsYouScreen, options: { headerLargeTitle: true, title: "Needs you" } },
     // Every task in Done, newest Done first, from the last line of the drawer's Tasks.
@@ -509,34 +475,14 @@ const RootStack = createNativeStackNavigator({
       screen: NotificationsIntroScreen,
       options: sheet("NotificationsIntro", "Notifications", "fit"),
     },
-    // Adding a Home, presented once; its steps draw their own bars (`AddFlow`).
-    Add: {
-      screen: AddFlow,
-      options: { headerShown: false, presentation: screenPresentations.Add },
-    },
   },
 });
-
-/** The steps of adding a Home, inside its one flow. */
-export type AddParamList = {
-  readonly AddDeployment: undefined;
-  /** A pairing link or scanned code fills the form; the person still confirms it. */
-  readonly AddPersonal:
-    | {
-        readonly code?: string | undefined;
-        readonly origin?: string | undefined;
-      }
-    | undefined;
-  readonly AddServer: undefined;
-};
 
 type OpensteerRootParamList = {
   readonly DoneTasks: { readonly deploymentId: string };
   readonly QuietlyMoved: { readonly deploymentId: string };
   /** "tasks", the open computer. */
   readonly ConnectionDetails: { readonly session: string };
-  /** Opens at choosing a door unless it names the step to open at. */
-  readonly Add: NavigatorScreenParams<AddParamList> | undefined;
   readonly SetUpPhone: { readonly deploymentId: string };
   readonly AgentAuthorization: { readonly deploymentId: string; readonly requestId: string };
   readonly Chrome: ChromeDestination;
@@ -607,7 +553,7 @@ type OpensteerRootParamList = {
   readonly SettingsDeviceDataTools: { readonly deploymentId: string; readonly id: string };
   readonly LayoutPage: LayoutPageParams;
   readonly SettingsSignIns: { readonly deploymentId: string };
-  readonly Settings: undefined;
+  readonly Settings: { readonly deploymentId?: string } | undefined;
   readonly Tabs: { readonly deploymentId: string };
   readonly Apps: { readonly deploymentId: string };
   readonly TaskSearch: { readonly deploymentId: string };

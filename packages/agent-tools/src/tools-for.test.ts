@@ -11,15 +11,6 @@ it("offers discovery for both browser grants and reserves saved fills for profil
     })
       .map(({ name }) => name)
       .sort();
-  expect(offered({ kind: "chrome-tabs", sourceId: createId("browserSource") })).toEqual([
-    "ask_person",
-    "browser_connect",
-    "browser_use",
-    "discover",
-    "opensteer_command",
-    "opensteer_commands",
-    "opensteer_state",
-  ]);
   expect(offered({ kind: "browser-profile", profileId: createId("browserProfile") })).toEqual([
     "ask_person",
     "browser_connect",

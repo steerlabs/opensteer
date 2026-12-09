@@ -103,10 +103,7 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
             key: "computer",
             kind: "button" as const,
             label: `Through ${computer.name}`,
-            detail:
-              computer.status === "online"
-                ? "Its server runs there"
-                : `Waiting for ${computer.name}`,
+            detail: computer.status === "online" ? "Online" : `Waiting for ${computer.name}`,
             opens: true,
             onPress: () =>
               navigation.navigate("SettingsDeviceDetail", { deploymentId, machineId: computer.id }),
@@ -147,7 +144,7 @@ function OtherDevice(props: { deploymentId: string; host: HostClient; pluginId: 
                         confirmDestructive({
                           title: `Remove ${device.name}?`,
                           message:
-                            "Agents can no longer use it. What it saved on its computer, such as a pairing, is deleted.",
+                            "Agents can no longer use it. What it saved on its computer, such as a sign-in, is deleted.",
                           confirm: "Remove",
                           onConfirm: () =>
                             removal.run("remove", async () => {

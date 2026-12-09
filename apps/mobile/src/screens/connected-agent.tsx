@@ -36,7 +36,6 @@ import {
 import {
   useAgentAppOptions,
   useAgentPluginOptions,
-  useChromeTabGrantCatalog,
   useConnectedAgentHistory,
   useConnectedAgentWork,
   useConnectedAgents,
@@ -97,7 +96,6 @@ export function ConnectedAgentController(props: {
     ? connectedAgentActivity({ ...history.page, operations: direct ? [] : history.page.operations })
     : undefined;
   const liveTasks = useLiveTasks(host);
-  const chromeTabs = useChromeTabGrantCatalog(host, true);
   const [sheet, setSheet] = useState<{
     readonly which: AgentGrantSheet;
     readonly draft: AgentGrantDraft;
@@ -188,7 +186,6 @@ export function ConnectedAgentController(props: {
     ...(chatShape ? { chat: chatShape } : {}),
     agent: agentPart,
     home: agentHomeName(snapshot),
-    chromeTabs,
     browser,
     machines: snapshot.machines,
     apps,

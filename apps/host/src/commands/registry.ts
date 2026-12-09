@@ -33,6 +33,7 @@ import type { TriggerService } from "../triggers/trigger-service.js";
 import type { UiBuildService, UiCommand } from "../ui/ui-build-service.js";
 import type { Actor, CommandProposal, PersonActor } from "./actor.js";
 import type { CommandAuthority } from "./dispatch.js";
+import { presenceFor, type PresenceCheck } from "./presence.js";
 
 /**
  * A handler written for the person: it reaches the store with the session's user as authority, so
@@ -107,6 +108,8 @@ export interface CommandFamilies {
   readonly pluginOAuth?: PluginOAuthService | undefined;
   readonly secretDigestKey: Buffer;
   readonly ui?: Pick<UiBuildService, "command"> | undefined;
+  /** The one presence check, for a handler that asks only when its change widens. */
+  readonly presence?: PresenceCheck;
 }
 
 /** One entry per command type: the family handler the person's `commands.dispatch` used. */
@@ -114,7 +117,7 @@ export function createCommandRegistry(families: CommandFamilies): CommandRegistr
   const registry: Partial<Record<CommandType, CommandHandler<CommandType>>> = {};
   for (const type of Object.keys(commandTable) as CommandType[])
     registry[type] = uiCommandHandler(type, families.ui) ??
-      pluginCommandHandler(type, families.plugins) ?? {
+      pluginCommandHandler(type, families.plugins, families.presence) ?? {
         accepts: "person",
         run: familyHandler(type, families),
       };
@@ -125,6 +128,7 @@ export function createCommandRegistry(families: CommandFamilies): CommandRegistr
 export function pluginCommandHandler(
   type: CommandType,
   plugins: PluginOwnerApi | undefined,
+  presence?: PresenceCheck,
 ): ActorCommandHandler<CommandType> | undefined {
   if (!isPluginCommand({ type })) return;
   return {
@@ -136,7 +140,12 @@ export function pluginCommandHandler(
       const plugin = command as PluginCommand;
       return authority
         ? plugins.agentCommand(plugin, authority)
-        : plugins.command(plugin, context!, actor.kind === "person" ? actor.proposal : undefined);
+        : plugins.command(
+            plugin,
+            context!,
+            actor.kind === "person" ? actor.proposal : undefined,
+            context?.session ? presenceFor(presence, context.session, command, context) : undefined,
+          );
     },
   };
 }

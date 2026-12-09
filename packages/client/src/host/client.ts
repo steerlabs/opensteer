@@ -60,6 +60,7 @@ import type {
   BrowserTabStillResult,
   ComputerView,
   ComputerViewTarget,
+  DeviceConnectedNotice,
   DurableWindow,
   HarnessAuthenticationState,
   HarnessInstanceCatalogView,
@@ -70,6 +71,7 @@ import type {
   HostEnvironmentStatus,
   MachineSummary,
   OwnerWindowInfo,
+  RemovedDeviceSummary,
   ShellSessionHistoryEntry,
   ThreadMessagePage,
   ThreadMessageWindow,
@@ -957,6 +959,11 @@ export interface HostSnapshot {
   >["attention"][number][];
   pendingRequestCount?: number;
   needsYouCount?: number;
+  /**
+   * The main computer as the Home publishes it: backups, a move, or paused. Absent until the shell
+   * arrives, and from a Home the Opensteer account does not manage.
+   */
+  mainComputer?: import("@opensteer/protocol/personal-sync").MainComputerStatus | undefined;
   environments: EnvironmentSummary[];
   /**
    * What this person chose last, as the Host remembers it for them in this
@@ -980,6 +987,10 @@ export interface HostSnapshot {
   quietTaskDays: QuietTaskDays | null;
   identityConfig: IdentityConfig | null;
   machines: MachineSummary[];
+  /** Active "new device connected" notices, ordered newest first. */
+  deviceConnectedNotices?: readonly DeviceConnectedNotice[];
+  /** Removed devices' names for historical tasks/runs, never listed under Devices. */
+  removedDevices?: readonly RemovedDeviceSummary[];
   /** Bumped when a machine's access sessions change, so readers refetch. */
   machineRevision: number;
   /** The personal owner's name; null before bootstrap or from a Host that has none. */
@@ -1176,6 +1187,11 @@ export interface WaitingMessageEditor {
 
 export interface HostClient extends TabsClient {
   readonly connection: import("../connections/connection-controller.js").ClientConnection;
+  /**
+   * The person's own copy of everything in this Opensteer, as one file: the Home's export, for
+   * the owner only. Absent where this client can't download it.
+   */
+  exportEverything?(): Promise<{ readonly blob: Blob; readonly filename: string }>;
   openConnection(
     attempt: import("../connections/connection-controller.js").ConnectionAttempt,
   ): Promise<import("../connections/connection-controller.js").ConnectionLease>;
@@ -1643,6 +1659,8 @@ export const resourceBackedFields = {
   ownerProfile: ["owner-profile"],
   environments: ["environment", "harness-catalog"],
   machines: ["machine"],
+  deviceConnectedNotices: ["machine"],
+  removedDevices: ["machine"],
   machineRevision: ["machine"],
   harnesses: ["harness"],
   tabs: ["tab", "tab-layout"],

@@ -394,10 +394,8 @@ export function OperationRequestPanel({
  * waits on the person, Answer back to the Request in the task stands beside that Stop.
  */
 export function TabAgentStatus({
-  tabId,
   occupant,
 }: {
-  readonly tabId: string;
   readonly occupant: { readonly threadId: string; readonly title: string } | null;
 }) {
   const { snapshot } = useShell();
@@ -406,7 +404,6 @@ export function TabAgentStatus({
   const line = tabAgentLine({
     occupant,
     slot,
-    sharedFromChrome: snapshot.tabs.get(tabId)?.sharedByPerson !== undefined,
   });
   const stop = useStopSession(occupant?.threadId ?? "", line?.stop?.sessionId ?? null);
   if (!line) return null;

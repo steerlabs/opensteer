@@ -2,6 +2,7 @@ import { OpensteerError, type EnvironmentId, type RunnerId } from "@opensteer/co
 import {
   personalDeploymentOwner,
   initializePersonalSettings,
+  rebindPersonalAgentHome,
   personalSettings,
   requirePersonalOwner,
   type DatabaseSchema,
@@ -57,20 +58,22 @@ export async function initializePersonalState(
     config.reportedAgentHome?.computerId === hosting.id ? config.reportedAgentHome.path : undefined;
   const existing = await database
     .selectFrom("personalSettings")
-    .select("singletonKey")
+    .select(["singletonKey", "agentHomeRebind"])
     .where("singletonKey", "=", "personal")
     .executeTakeFirst();
-  if (!existing) {
+  // A first start, or the first start after Opensteer moved here: the Agent home is the hosting
+  // computer's once it reports where it is.
+  if (!existing || existing.agentHomeRebind) {
     if (!reportedPath && hosting.capabilities.includes(agentHomeFilesCapability)) return null;
     config.signal?.throwIfAborted();
     const initialPath = reportedPath ?? config.agentHome;
     await commitPersonalMutation(database, async (tx, mutation) => {
       config.signal?.throwIfAborted();
+      const folder = { computerId: hosting.id, path: initialPath };
       if (
-        await initializePersonalSettings(tx, ownerId, {
-          computerId: hosting.id,
-          path: initialPath,
-        })
+        existing
+          ? await rebindPersonalAgentHome(tx, folder)
+          : await initializePersonalSettings(tx, ownerId, folder)
       ) {
         // The browser kinds answered "not ready" until now, so their readers read again.
         for (const kind of [

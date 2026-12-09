@@ -65,7 +65,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
       "Replies over internal Electron IPC to the desktop main process for preload RPC calls, never drawn on screen.",
   },
   "apps/desktop/src/browser/capture/encoder-page.ts": {
-    count: 4,
+    count: 2,
     reason:
       "Sends internal media encoder renderer diagnostic reasons over Electron IPC to the desktop main process, never drawn on screen.",
   },
@@ -97,6 +97,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     count: 1,
     reason: "Structured stderr log when loading a profile's extensions fails, never drawn.",
   },
+  "apps/desktop/src/chrome-native-host/server.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/computer-app-setup-guide.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/computer-use/computer-use-bridge-server.ts": {
     count: 5,
@@ -161,10 +162,6 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: reasons.presenter,
   },
   "apps/web/src/components/devices/add-iphone-dialog.tsx": { count: 1, reason: reasons.desktop },
-  "apps/web/src/components/first-run/private-phone-setup.ts": {
-    count: 1,
-    reason: reasons.remoteAccess,
-  },
   "apps/web/src/components/image-actions.tsx": { count: 1, reason: reasons.local },
   "apps/web/src/components/plugins/plugin-sharing.tsx": {
     count: 1,
@@ -209,7 +206,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "packages/client/src/host/browser-editing.ts": { count: 1, reason: reasons.local },
   "packages/client/src/host/harness-authentication.ts": { count: 1, reason: reasons.desktop },
   "packages/client/src/host/host-api-client.ts": { count: 4, reason: reasons.wire },
-  "packages/client/src/host/host-session-client.ts": { count: 1, reason: reasons.wire },
+  "packages/client/src/host/host-session-client.ts": { count: 2, reason: reasons.wire },
   "packages/client/src/host/remote-access.ts": { count: 1, reason: reasons.local },
   "packages/client/src/mock/chat-parity.ts": { count: 2, reason: reasons.mock },
   "packages/client/src/mock/mock-host-client.ts": { count: 3, reason: reasons.mock },

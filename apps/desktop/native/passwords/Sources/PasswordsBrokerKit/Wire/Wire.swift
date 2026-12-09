@@ -20,6 +20,7 @@ public enum Wire {
     case saveCommit = "save.commit"
     case saveCancel = "save.cancel"
     case status
+    case vaultErase = "vault.erase"
     case windowOpen = "window.open"
     case signInProbe = "signin.probe"
     case signInRequest = "signin.request"

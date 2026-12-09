@@ -1241,6 +1241,29 @@
       }
     },
     {
+      "type": "machine.notice.dismiss",
+      "family": "devices",
+      "governs": "dismisses a connected-device notice ← `machineId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person-only notice dismissal (`server.ts`)",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2791: one store write dismissing the notice",
+        "ongoing": false
+      }
+    },
+    {
       "type": "iphone.screen.attach",
       "family": "devices",
       "governs": "an iPhone screen driver ← `machineId`",
@@ -1779,29 +1802,6 @@
       }
     },
     {
-      "type": "personal.remoteAccess.pairing.create",
-      "family": "home",
-      "governs": "a pairing code for another client",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-other + secret",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "code never returned to an agent",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2426: Remote access pairing",
-        "ongoing": false
-      }
-    },
-    {
       "type": "personal.accountLink.approve",
       "family": "home",
       "governs": "the Home's link to the Opensteer account",
@@ -1890,6 +1890,77 @@
       "effect": {
         "where": "outside",
         "why": "server.ts:2435: the Opensteer account service",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "backup.run",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer's backups (backups.ts), to the Opensteer account",
+        "ongoing": true,
+        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
+      }
+    },
+    {
+      "type": "mainComputer.change.start",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer change (main-computer-change.ts), at the Opensteer account",
+        "ongoing": true,
+        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
+      }
+    },
+    {
+      "type": "mainComputer.change.cancel",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer change (main-computer-change.ts), at the Opensteer account",
         "ongoing": false
       }
     },
@@ -3246,7 +3317,7 @@
     {
       "type": "browser.source.pair",
       "family": "browser",
-      "governs": "pairing the tab-sharing extension",
+      "governs": "pairing the Chrome sign-in extension",
       "faces": [
         {
           "when": null,
@@ -4073,6 +4144,12 @@
     "plugins.hosted.deploy version": "same class (widen-self, Full access); omitted: the plugin's active version",
     "plugins.hosted.deploy persistentData": "same class (widen-self, Full access); omitted: uses the version's persistentData declaration or keeps the existing persistent volume setting",
     "plugins.hosted.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps the existing hosted runtime env",
-    "plugins.hosted.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel"
+    "plugins.hosted.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
+    "machine.access.update policy.use": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed` from what is usable, use included, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
+    "runner.enrollment.createLocal access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
+    "runner.enrollment.createLocal access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
+    "runner.enrollment.createPhone access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
+    "runner.enrollment.createPhone access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
+    "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)"
   }
 }

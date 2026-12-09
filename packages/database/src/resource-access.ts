@@ -31,6 +31,7 @@ import {
   isExtensionUrl,
   minThreadAccessMode,
   OpensteerError,
+  raisedBeforeEffect,
   type AgentGrant,
   type AgentGrantResource,
   type RequestId,
@@ -44,7 +45,6 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { deviceAccess } from "@opensteer/protocol";
 import {
   commandFace,
   commandGovernedKinds,
@@ -58,11 +58,13 @@ import {
   type CommandScope,
   type EffectClass,
 } from "@opensteer/protocol/command-table";
+import { deviceAccess, isDevicePolicyCapability } from "@opensteer/protocol";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
+import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 
@@ -1131,6 +1133,67 @@ async function bindingFacts(
 }
 
 /**
+ * Whether this Home may start work now: the one fact every starter reads (the dispatch of queued
+ * Runs, automation programs and messages steered into a Run, the schedule claim, channel ingress,
+ * a connected agent's direct effects). A Home the Account manages holds a `main_computer` row and
+ * may start work only while it is not superseded, not sealed and its lease has not run out; a Home
+ * without the row (one on its own server) always may. Held work waits, never fails: it stays
+ * queued and goes on when the lease is renewed or the Home is unsealed. Reads never ask this.
+ *
+ * `lease_until` is written only by the lease keeper, which clears it at every Host start before
+ * anything runs and again when its monotonic deadline passes: the wall-clock comparison here can
+ * only end admission sooner (a clock set forward), never extend it past the keeper's clearing.
+ */
+export function homeWorkHeld(): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from main_computer held_home
+    where held_home.superseded_epoch is not null
+      or held_home.pending_completion_transfer_id is not null
+      or held_home.sealed_at is not null
+      or held_home.lease_until is null
+      or held_home.lease_until <= statement_timestamp())`;
+}
+
+/**
+ * `homeWorkHeld`, read inside the transaction that claims work: the row is held shared so a seal
+ * waits for this claim to commit, and every claim after it sees the seal.
+ */
+export async function homeWorkHeldAtClaim(transaction: Kysely<DatabaseSchema>): Promise<boolean> {
+  await sql`select 1 from main_computer where singleton_key = 'primary' for share`.execute(
+    transaction,
+  );
+  const held = await sql<{ held: boolean }>`select ${homeWorkHeld()} as held`.execute(transaction);
+  return held.rows[0]?.held === true;
+}
+
+/**
+ * A change that does not come through the Host's HTTP edge (a message from a chat, a Runner
+ * redeeming its enrollment over its own connection, an agent's call minting a session or an
+ * operation) is refused before it is kept while this Home is sealed for a move or has moved:
+ * the other computer adopts the snapshot, which would not have it. The row is held shared, in the
+ * transaction that writes, so a seal waits for the change being kept and every change after it
+ * sees the seal. One kept while only the lease is out is fine: the data here is still the only
+ * copy (a message waits unclaimed, as other held work does).
+ */
+export async function assertHomeTakesChanges(transaction: Kysely<DatabaseSchema>): Promise<void> {
+  const row = await transaction
+    .selectFrom("mainComputer")
+    .select(["sealedAt", "supersededEpoch"])
+    .where("singletonKey", "=", "primary")
+    .forShare()
+    .executeTakeFirst();
+  if (row?.supersededEpoch != null) throw raisedBeforeEffect(new HomeWorkWaiting("moved"));
+  if (row?.sealedAt != null) throw raisedBeforeEffect(new HomeWorkWaiting("moving"));
+}
+
+/** Refuses, before any effect, work this Home may not start now (`homeWorkHeld`). */
+export async function assertHomeMayStartWork(database: Kysely<DatabaseSchema>): Promise<void> {
+  const row = await readMainComputer(database);
+  const standing = mainComputerStanding(row, new Date());
+  if (standing !== "ok") throw raisedBeforeEffect(new HomeWorkWaiting(standing));
+}
+
+/**
  * Is this execution still allowed at all? Resolves the subject server-side and intersects every
  * live mode in its lineage; when nothing resolves the answer is a refusal, never `full-access`.
  * A supplied thread must be the binding's own. A supplied target must be in the live grant.
@@ -1141,8 +1204,11 @@ export async function admitExecution(
     readonly ownerUserId: UserId;
     readonly subject: AuthoritySubject;
     readonly threadId?: ThreadId | undefined;
+    /** Pure reads and receipt lookups pass true so reading keeps working while the Home waits. */
+    readonly allowWhileHomeHeld?: boolean | undefined;
   },
 ): Promise<ExecutionAuthority> {
+  if (!input.allowWhileHomeHeld) await assertHomeMayStartWork(database);
   return admitExecutionWith(database, input, undefined);
 }
 
@@ -1306,6 +1372,64 @@ export function authorizeTarget(
       ? executionGrantAccess(execution.agentConnection.grant, target)
       : null;
   return execution.actor === "person" || execution.actor === "native" ? "read-write" : null;
+}
+
+/**
+ * The device's term of an admission: "Let agents use this device" is on and the person allowed
+ * this capability there (`deviceAccess`). Off reads as off for every capability, the ones the
+ * person allowed included; a capability the policy does not back (an app, allowed by its own
+ * approval) is the master switch alone. Its SQL twin for where tasks run is `environmentAgentsOff`.
+ */
+export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): boolean {
+  if (typeof accessPolicy !== "object" || accessPolicy === null) return false;
+  const access = deviceAccess(accessPolicy as Parameters<typeof deviceAccess>[0]);
+  return isDevicePolicyCapability(capability) ? access[capability] : access.use;
+}
+
+/**
+ * What one approval on a device (a Mac app, a phone screen) lets a grant of it do now, as the
+ * admission of an app or a screen reads it: nothing while the approval is not in force (paused,
+ * blocked, no level) or the device's switch does not admit apps ("Let agents use" off, or Screen &
+ * apps not on its Allowed list); otherwise the approval's own level.
+ */
+export function deviceApprovalStanding(
+  approval: DeviceApprovalTerms,
+  accessPolicy: unknown,
+): ResourceAccessLevel | null {
+  return deviceSwitchAdmits(accessPolicy, "apps") ? deviceApprovalInForce(approval) : null;
+}
+
+interface DeviceApprovalTerms {
+  readonly status: string;
+  readonly computerBlockedAt: Date | null;
+  readonly computerAccess: ResourceAccessLevel | null;
+}
+
+/**
+ * The level one approval gives by its own terms, whatever its device's switch says now: nothing
+ * while it is paused, blocked or has no level. The switch can be turned back on without asking
+ * about each approval, so a grant must never come to name an approval that gives more by its own
+ * terms than the one it named.
+ */
+export function deviceApprovalInForce(approval: DeviceApprovalTerms): ResourceAccessLevel | null {
+  if (approval.status !== "connected" || approval.computerBlockedAt !== null) return null;
+  return approval.computerAccess;
+}
+
+/**
+ * The device term of what a device lends an agent that is not a task place (a Chrome sign-in
+ * connected on it), as SQL over a device id: the device is still a device of this Opensteer,
+ * and it is the main computer or its "Let agents use this device" switch is on
+ * (`deviceSwitchAdmits` with no capability). A source with no device lends nothing. The Home
+ * reads it before such a source is inspected for an agent and again right before its effect.
+ */
+export function deviceLendsToAgents(deviceId: RawBuilder<unknown>): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from devices lending_device
+    where lending_device.id = ${deviceId}
+      and lending_device.removed_at is null
+      and (lending_device.kind = 'home'
+        or coalesce(lending_device.access_policy->>'use', 'true') <> 'false'))`;
 }
 
 /**
@@ -1721,9 +1845,7 @@ export async function reachesTarget(
  *   (`agent`) or a Run of the person's own agents (`native`): a tab an agent drives may not be on
  *   it, so it is neither listed, opened nor reached there, and reads exactly as an absent page or
  *   a refused address.
- *   `home` is the set the Host holds now, where an agent works in the person's own browser (a
- *   shared Chrome tab, G3); none where no page of the Home loads at all (a browser the Home owns,
- *   G1) or for a recorded place, which keeps a site and never a page of this Home.
+ *   `home` is the set of Home addresses to check. A recorded place keeps only a site.
  * The person sees every page.
  */
 export function authorizePageAddress(
@@ -1825,6 +1947,11 @@ export type ResourceAccessInput = AuthorityScope & {
   readonly connectionCeiling?: ResourceAccessLevel | null;
   /** The concrete thing the effect touches. Without one, a `selected` grant is refused. */
   readonly grantTarget?: ExecutionGrantTarget;
+  /**
+   * A listing of what the caller may use: it starts nothing, so it is answered while this Home
+   * waits (`assertHomeMayStartWork` is for starting work; reads never ask it).
+   */
+  readonly listing?: true;
 };
 
 export function authoritySubject(input: AuthorityScope): AuthoritySubject {
@@ -1847,6 +1974,7 @@ export async function resolveResourceAccess(
     ...(input.threadId && (input.agentBindingId || input.agentConnectionId)
       ? { threadId: input.threadId }
       : {}),
+    ...(input.explicitAccess === "read" || input.listing ? { allowWhileHomeHeld: true } : {}),
   });
   const runAccess = executionAccessCeiling(execution);
   const grantAccess = input.grantTarget
@@ -1900,7 +2028,15 @@ function executionAccessCeiling(execution: Pick<ExecutionAuthority, "mode" | "su
 export type CommandAnswer = "now" | "ask" | "not_found";
 /** Why an agent is asked rather than let through; nothing here is shown to a connection. */
 export type CommandAskReason =
-  "widens-other" | "grant" | "approval" | "secret" | "identity" | "mode" | "lineage";
+  | "widens-other"
+  | "grant"
+  | "approval"
+  | "secret"
+  | "identity"
+  | "mode"
+  | "lineage"
+  /** It needs the person present: an agent never proves that, so the person's approval does. */
+  | "presence";
 
 /** A caller as the command rule reads it. The person never reaches the rule. */
 export interface CommandRuleCaller {
@@ -1993,8 +2129,9 @@ function classRule(
   caller: CommandRuleCaller,
 ): CommandRuleAnswer {
   const notFound = { answer: "not_found" } as const;
-  // The person's own screen and device state: never an agent's, not even to ask about.
-  if (effect === "person-view") return notFound;
+  // The person's own screen and device state, and what only the person runs: never an agent's,
+  // not even to ask about.
+  if (effect === "person-view" || face.personOnly) return notFound;
   // Outside reach, or not there at all, reads the same: a Home-wide thing has no reach to miss.
   if (!caller.reach && scope !== "home") return notFound;
   const connection = caller.connection;
@@ -2439,7 +2576,11 @@ export async function commandCallerHolder(
   subject: AuthoritySubject,
 ): Promise<CommandHolder | "gone"> {
   try {
-    const execution = await admitExecution(database, { ownerUserId, subject });
+    const execution = await admitExecution(database, {
+      ownerUserId,
+      subject,
+      allowWhileHomeHeld: true,
+    });
     const connection = execution.agentConnection;
     return {
       scope: connection?.grant.scope ?? null,
@@ -3218,10 +3359,6 @@ const grantNamed = {
   "browser-profile": {
     target: (id: string): AgentGrantTarget => ({ kind: "browser-profile", profileId: id }),
     holds: (entry: AgentGrantResource) => entry.kind === "browser-profile",
-  },
-  chrome: {
-    target: (id: string): AgentGrantTarget => ({ kind: "chrome-tabs", sourceId: id }),
-    holds: (entry: AgentGrantResource) => entry.kind === "chrome-tabs",
   },
   plugin: {
     target: (id: string): AgentGrantTarget => ({

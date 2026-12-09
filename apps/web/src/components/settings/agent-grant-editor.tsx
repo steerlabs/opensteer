@@ -13,7 +13,6 @@ import {
   profileTint,
   type AgentGrantDraft,
   type BrowserOptions,
-  type ChromeTabGrantCatalog,
   type GrantAppRow,
   type GrantDeviceView,
   type GrantLevel,
@@ -37,7 +36,7 @@ import { IntegrationIcon } from "../integration-icon.js";
 import { ProfileAvatar } from "../workspace/identity.js";
 import { SentenceText } from "../../ui/address-text.js";
 
-const devicesPath = "/settings/devices";
+const devicesPath = "/devices";
 /** A device lists its apps whole up to this many; past it, a search and Show all. */
 const appsShownAtOnce = 8;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
@@ -53,14 +52,13 @@ const toneDots: Readonly<Record<GrantDeviceView["status"]["tone"], string>> = {
 
 /**
  * What a connected agent can use: everything, or what the person chooses, device by device,
- * then their accounts, shared Chrome tabs and Tasks. Consent and an agent's page draw this same
+ * then their accounts and Tasks. Consent and an agent's page draw this same
  * editor; each device opens in place, and turning on everything on a device (or all its apps)
  * stands one line in for what it covers, which stays chosen underneath.
  */
 export function AgentGrantEditor({
   agent,
   browser,
-  chromeTabs,
   client,
   disabled,
   draft,
@@ -71,7 +69,6 @@ export function AgentGrantEditor({
   /** Its name (a `{ name }`), or Opensteer's words for an agent with none. */
   readonly agent: SentencePart;
   readonly browser: BrowserOptions;
-  readonly chromeTabs?: ChromeTabGrantCatalog | undefined;
   readonly client: HostClient;
   readonly disabled: boolean;
   readonly draft: AgentGrantDraft;
@@ -96,7 +93,6 @@ export function AgentGrantEditor({
     browser,
     apps: apps.status === "ready" ? apps.data : null,
     plugins: plugins.status === "ready" ? plugins.data : null,
-    chromeTabs,
     chat,
   });
   // The devices the person opened; until they open or close one, the view's own choice.
@@ -240,28 +236,6 @@ export function AgentGrantEditor({
                   }
                 </ReadState>
               </div>
-            </GrantGroup>
-          ) : null}
-          {view.chrome && (view.chrome.rows.length || view.chrome.repair) ? (
-            <GrantGroup
-              caption={agentWords("grant.chromeTabs.caption")}
-              id="agent-grant-chrome"
-              note={view.chrome.repair}
-              title={agentWords("grant.chromeTabs.title")}
-            >
-              {view.chrome.rows.length ? (
-                <div className="card">
-                  {view.chrome.rows.map((row) => (
-                    <SwitchRow
-                      disabled={disabled}
-                      glyph={<Glyph icon="browser" />}
-                      key={row.key}
-                      onChange={set}
-                      row={row}
-                    />
-                  ))}
-                </div>
-              ) : null}
             </GrantGroup>
           ) : null}
           <GrantGroup id="agent-grant-tasks-group" title={agentWords("grant.tasks.title")}>

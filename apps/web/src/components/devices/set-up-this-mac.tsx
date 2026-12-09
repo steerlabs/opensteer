@@ -112,14 +112,14 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
               onClick={() => submit({ name: trimmed, access, notifications })}
               type="button"
             >
-              {working ? "Connecting…" : "Connect"}
+              {working ? "Adding…" : "Add this Mac"}
             </button>
           }
         />
       }
       progress={{ count: 2, index: 0 }}
       stepKey="device-choose"
-      title={`Connect this Mac to ${device.opensteerName}`}
+      title={`Add this Mac to ${device.opensteerName}`}
     >
       <label className="field" htmlFor={nameId}>
         <span className="field__label">Name</span>
@@ -161,7 +161,7 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
           onChange={setNotifications}
         />
         <SetupRow
-          detail="Install the Chrome extension to share tabs and sign-ins from Chrome."
+          detail="Install the Chrome extension to use your Chrome sign-ins in Opensteer."
           title="Connect your Chrome"
           trailing={
             <button
@@ -335,24 +335,12 @@ function applied(device: ThisDevice): DeviceSetupChoice["access"] | null {
 }
 
 /** Setup that couldn't finish never blocks work: the workspace opens under this bar. */
-export function FinishSetupBar({
-  device,
-  homeId,
-  onNavigate,
-}: {
-  readonly device: ThisDevice;
-  readonly homeId: string | null;
-  readonly onNavigate: (path: string) => void;
-}) {
+export function FinishSetupBar({ device }: { readonly device: ThisDevice }) {
   const [pending, setPending] = useState(false);
   if (!device.cause || device.step !== null) return null;
   const cause = device.cause;
   const line = finishSetupLine(cause);
   const act = () => {
-    if (cause.kind === "use-from-anywhere") {
-      onNavigate(homeId ? `${deviceRoute(homeId)}#use-from-anywhere` : "/settings/account");
-      return;
-    }
     if (cause.kind === "bind") {
       setPending(true);
       void device.retryBind().finally(() => setPending(false));
@@ -378,11 +366,6 @@ export function FinishSetupBar({
         {line.text}
       </span>
       <span className="device-finish-bar__actions">
-        {cause.kind === "use-from-anywhere" ? (
-          <button className="link-btn" onClick={device.openSetup} type="button">
-            Try again
-          </button>
-        ) : null}
         <button
           className="btn btn--small btn--primary"
           disabled={pending}

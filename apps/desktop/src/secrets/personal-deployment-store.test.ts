@@ -143,7 +143,7 @@ describe("NativePersonalDeploymentFilesystem", () => {
     ).rejects.toThrow(/environmentId is immutable/u);
   });
 
-  it("commits only forward, same-platform, same-PostgreSQL-major runtime updates", async () => {
+  it("commits forward same-major updates and the supported PostgreSQL 17 -> 18 upgrade, rejecting other major changes", async () => {
     const root = await temporaryDirectory();
     const files = new NativePersonalDeploymentFilesystem({
       dataDirectory: path.join(root, "data"),
@@ -184,10 +184,45 @@ describe("NativePersonalDeploymentFilesystem", () => {
         {
           ...updated.release,
           manifestSha256: "c".repeat(64),
-          postgresMajor: 18,
-          postgresVersion: "18.1.0",
+          postgresMajor: 19,
+          postgresVersion: "19.0.0",
         },
         "2026-08-12T12:00:02.000Z",
+      ),
+    ).rejects.toThrow(/PostgreSQL major/u);
+    const upgraded = await files.commitCompatibleRelease(
+      updated,
+      {
+        ...updated.release,
+        manifestSha256: "d".repeat(64),
+        postgresMajor: 18,
+        postgresVersion: "18.7.0",
+      },
+      "2026-08-12T12:00:03.000Z",
+    );
+    expect(upgraded.release).toMatchObject({ postgresMajor: 18, postgresVersion: "18.7.0" });
+    await expect(
+      files.commitCompatibleRelease(
+        upgraded,
+        {
+          ...upgraded.release,
+          manifestSha256: "e".repeat(64),
+          postgresMajor: 17,
+          postgresVersion: "17.11.0",
+        },
+        "2026-08-12T12:00:04.000Z",
+      ),
+    ).rejects.toThrow(/PostgreSQL major/u);
+    await expect(
+      files.commitCompatibleRelease(
+        upgraded,
+        {
+          ...upgraded.release,
+          manifestSha256: "f".repeat(64),
+          postgresMajor: 19,
+          postgresVersion: "19.0.0",
+        },
+        "2026-08-12T12:00:04.000Z",
       ),
     ).rejects.toThrow(/PostgreSQL major/u);
   });

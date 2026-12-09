@@ -387,61 +387,65 @@ html.sidebar-drawer-open body {
 
 /* A reader with no task yet: what tasks are, and requests to try in Chat. */
 
-/* Where the work runs and whether this app reaches it; it opens Settings. */
+/* The person, at the foot of the sidebar: one button that opens the menu of
+   the app's other places. Connection trouble is the pill's, never this row's. */
 .sidebar__footer {
   border-top: 1px solid var(--line);
   padding: var(--space-8) var(--space-8) var(--space-10);
 }
 
-.sidebar__place {
+.sidebar__me {
   display: flex;
   align-items: center;
   gap: var(--space-10);
   padding: calc(var(--space-6) - 1px) calc(var(--space-8) - 1px);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text);
-  transition: background-color var(--duration-fast) var(--ease-out);
-  border: 1px solid transparent;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
 }
 
-.sidebar__place:hover {
-  text-decoration: none;
+.sidebar__me:hover {
   background-color: var(--fill-quiet);
 }
 
-.sidebar__place[aria-current="page"] {
-  background: var(--sheen) var(--fill-plate-hover);
-  border-color: var(--rim-selected);
-  box-shadow: var(--edge-plate);
+.sidebar__me[aria-expanded="true"] {
+  background-color: var(--fill-quiet);
+  border-color: var(--line-strong);
 }
 
-.sidebar__place-mark {
+.sidebar__me-mark {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   flex: none;
+}
+
+/* Nobody signed in: Opensteer's own mark, on the plate the old place mark used. */
+.sidebar__me-brand {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--rim-plate);
   border-radius: var(--radius-sm);
   background: var(--sheen) var(--fill-plate);
-  color: var(--text-soft);
-  border: 1px solid transparent;
-  border-color: var(--rim-plate);
   box-shadow: var(--edge-plate);
 }
 
-.sidebar__place-mark svg {
+.sidebar__me-brand img {
   width: 15px;
   height: 15px;
+  object-fit: contain;
 }
 
-.sidebar__place-text {
-  display: flex;
+.sidebar__me-name {
   flex: 1;
-  flex-direction: column;
   min-width: 0;
-}
-
-.sidebar__place-name {
   overflow: hidden;
   font-size: var(--text-lg);
   font-weight: var(--weight-medium);
@@ -450,42 +454,31 @@ html.sidebar-drawer-open body {
   white-space: nowrap;
 }
 
-.sidebar__place-text.sidebar__place-line {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-8);
-}
-
-.sidebar__status-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: var(--radius-full);
-  background: var(--muted-dim);
-}
-
-.sidebar__status-dot--green {
-  background: var(--green);
-}
-
-.sidebar__status-dot--amber {
-  background: var(--amber);
-}
-
-.sidebar__status-dot--red {
-  background: var(--red);
-}
-
-.sidebar__place-settings {
+.sidebar__me-chevron {
   width: 16px;
   height: 16px;
   flex: none;
   color: var(--muted);
-  transition: color var(--duration-fast) var(--ease-out);
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    rotate var(--duration-fast) var(--ease-out);
 }
 
-.sidebar__place:hover .sidebar__place-settings {
+.sidebar__me:hover .sidebar__me-chevron {
   color: var(--text);
+}
+
+/* The menu stands on the button it opens from, exactly as wide (the panel takes the button's
+   width when it opens), so it never reaches past the sidebar. */
+.popover.sidebar__me-menu {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: none;
+}
+
+/* The menu opens above the button, so its chevron points up while it is open. */
+.sidebar__me[aria-expanded="true"] .sidebar__me-chevron {
+  rotate: 180deg;
 }
 
 /* The ember dot for news the reader has not opened. */
@@ -534,6 +527,29 @@ html.sidebar-drawer-open body {
   color: var(--ember-bright);
   font-size: var(--text-3xs);
   font-weight: var(--weight-bold);
+}
+
+.account-avatar--medium {
+  width: 26px;
+  height: 26px;
+  font-size: var(--text-2xs);
+}
+
+.account-avatar--large {
+  width: 56px;
+  height: 56px;
+  font-size: var(--text-xl);
+}
+
+.account-avatar--image {
+  overflow: hidden;
+  background: var(--fill-plate);
+}
+
+.account-avatar--image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .link-btn {

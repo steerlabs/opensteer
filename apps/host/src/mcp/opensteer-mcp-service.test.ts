@@ -2203,29 +2203,16 @@ describe("stateless connected-agent calls", () => {
     }
   });
 
-  it("lists tools again when the grant, the mode, the consent or the passwords switch changes, and never shares a list between connections", async () => {
-    let passwords = true;
-    // Read once per server to key its list, and once more only when the list is built anew.
-    const switchRead = vi.fn(() => passwords);
-    const f = await httpFixture(undefined, { connectionPasswords: switchRead });
+  it("lists tools again when the grant, the mode or the consent changes, and never shares a list between connections", async () => {
+    const f = await httpFixture();
     const base = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
-    let reads = 0;
-    const names = async (token = "connection") => {
-      switchRead.mockClear();
+    const listed = async (token = "connection") => {
       const client = await connect(f.url, token);
       try {
         return (await client.listTools()).tools.map(({ name }) => name).sort();
       } finally {
         await client.close();
-        reads = switchRead.mock.calls.length;
       }
-    };
-    let reused = 0;
-    let built = false;
-    const listed = async (token?: string) => {
-      const result = await names(token);
-      built = reads === reused + 1;
-      return result;
     };
     const set = (changes: Partial<typeof base>) =>
       f.callers.set("connection", {
@@ -2234,23 +2221,15 @@ describe("stateless connected-agent calls", () => {
         agentConnection: { ...base.agentConnection!, ...changes.agentConnection },
       });
     try {
-      const everything = await names();
-      const first = reads;
+      const everything = await listed();
+      // Saved logins and cards belong to each Mac; the tools are offered on every Home.
       expect(everything).toContain("saved_login_request");
+      expect(everything).toContain("card_request");
       expect(everything).toContain("browser_use");
-      // The same authority again: every server of it reuses the list, one read each.
-      expect(await names()).toEqual(everything);
-      reused = reads;
-      expect(first).toBe(reused + 1);
-
-      passwords = false;
-      expect(await listed()).not.toContain("saved_login_request");
-      expect(built).toBe(true);
-      passwords = true;
+      expect(await listed()).toEqual(everything);
 
       set({ agentConnection: { ...base.agentConnection!, consentVersion: 1 } });
       expect(await listed()).not.toContain("browser_use");
-      expect(built).toBe(true);
 
       const grant = { scope: "selected", tasks: true, resources: [] } as const;
       set({
@@ -2259,7 +2238,6 @@ describe("stateless connected-agent calls", () => {
         agentConnection: { ...base.agentConnection!, grant, grantRevision: 2 },
       });
       const selected = await listed();
-      expect(built).toBe(true);
       expect(selected).not.toContain("browser_use");
 
       // A connection's list does not depend on its mode, but a list is only reused for the mode
@@ -2269,13 +2247,11 @@ describe("stateless connected-agent calls", () => {
         agentConnection: { ...base.agentConnection!, accessMode: "full-access" },
       });
       expect(await listed()).toEqual(everything);
-      expect(built).toBe(true);
 
       // Another connection with the same grant, revision, mode and consent: its own list.
       set({});
       const twin = addConnection(f, "twin");
       expect(await listed(twin)).toEqual(everything);
-      expect(built).toBe(true);
       const narrow = { scope: "selected", tasks: true, resources: [] } as const;
       const other = addConnection(f, "other", {
         grant: narrow,

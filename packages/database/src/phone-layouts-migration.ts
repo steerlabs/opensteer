@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const phoneLayoutsMigrationName = "0161_phone_layouts_contract";
+export const phoneLayoutsMigrationName = "0197_phone_layouts_contract";
 
 /**
  * A phone interface becomes a layout: data the Home keeps on the build's row, not an Expo export

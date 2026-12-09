@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const uiBuildConnectionsMigrationName = "0157_ui_build_connections";
+export const uiBuildConnectionsMigrationName = "0193_ui_build_connections";
 
 /**
  * Records the connection behind each interface build: the one that published it and, while it is

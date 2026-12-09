@@ -56,14 +56,12 @@ function Settings(props: { readonly client: HostClient | null }): ReactNode {
   const setting = useInterfaceSetting(props.client);
   const form: SettingsFormProps = {
     deployment: {
-      action: { disabled: false, kind: "switch-deployment", label: "Switch" },
       mark: null,
       status: "Connected",
       title: "Mac mini",
     },
     notificationError: null,
     notifications: null,
-    onDeploymentAction: vi.fn(),
     onNotificationAction: vi.fn(),
     onPasswordsAction: vi.fn(),
     onPreferenceChange: vi.fn(),
@@ -158,7 +156,9 @@ describe("Settings → Interface", () => {
       (mobile["active"] as Record<string, unknown>)["compatible"] = false;
     });
     await render(unread);
-    await vi.waitFor(() => expect(text()).toContain("This Home doesn’t read its layout’s version"));
+    await vi.waitFor(() =>
+      expect(text()).toContain("This Opensteer doesn’t read its layout’s version"),
+    );
     expect(button("Use standard interface")).not.toBeNull();
   });
 

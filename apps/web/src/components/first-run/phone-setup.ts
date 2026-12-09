@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AuthSessionSummary } from "@opensteer/core";
+import type { AccountSignInProvider, AuthSessionSummary } from "@opensteer/core";
 import { unwrapRpcResult, type HostClient, type RemoteAccessView } from "@opensteer/client/host";
 
 /**
@@ -10,18 +10,25 @@ export function phoneConnectUrl(
   view: Pick<RemoteAccessView, "state">,
   portalOrigin: string | null,
   deploymentId: string | null,
+  signInProvider?: AccountSignInProvider | null,
 ): string | null {
   if (view.state !== "on-connect" || !portalOrigin || !deploymentId) return null;
-  return phoneOpenUrl(portalOrigin, deploymentId);
+  return phoneOpenUrl(portalOrigin, deploymentId, signInProvider);
 }
 
 /**
- * The address the code carries: only this computer's id, in the fragment, so
- * it never reaches a server log. The phone still signs in to the Account to
- * get in; the id only says which computer to open.
+ * The address the code carries: this computer's id (and optionally the person's
+ * sign-in provider as a hint), in the fragment, so it never reaches a server log.
+ * The phone still signs in to the Account to get in; the id only says which
+ * computer to open, and the provider is advice only.
  */
-export function phoneOpenUrl(portalOrigin: string, deploymentId: string): string {
-  return `${new URL(portalOrigin).origin}/open#d=${encodeURIComponent(deploymentId)}`;
+export function phoneOpenUrl(
+  portalOrigin: string,
+  deploymentId: string,
+  signInProvider?: AccountSignInProvider | null,
+): string {
+  const provider = signInProvider ? `&p=${encodeURIComponent(signInProvider)}` : "";
+  return `${new URL(portalOrigin).origin}/open#d=${encodeURIComponent(deploymentId)}${provider}`;
 }
 
 /** How often a visible code checks whether a phone has signed in. */

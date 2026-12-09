@@ -16,13 +16,13 @@ import {
   genericConnectAddress,
   quietAttempt,
   quietAttemptTwoStepMs,
-  reachStallMs,
   reachStallsAt,
   readConnectionAttempts,
   remoteRepairRunning,
   tokenConnectAddress,
 } from "./connected-agents.js";
 import { connectAgent, connectTiles } from "./agent-setup.js";
+import { remoteAccessStallMs } from "./remote-access.js";
 
 const personal = { exposure: "loopback", publicOrigin: "http://127.0.0.1:4310" } as const;
 function remote(
@@ -74,15 +74,20 @@ describe("where agents reach this Deployment", () => {
       stalled: true,
     });
     expect(connecting({ state: "down", since: ago(1_000) })).toMatchObject({ stalled: true });
-    // Live, or a Home that says nothing of reach, gives the address.
-    for (const reach of [{ state: "live", since: ago(1_000) } as const, null])
-      expect(connecting(reach)).toEqual({
-        kind: "ready",
-        personal: true,
-        reach: "internet",
-        url: "https://mac.connect.example/mcp",
-        thisComputer: null,
-      });
+    // Only the Host's own "live" gives the address: no report yet is still connecting.
+    expect(connecting(null)).toEqual({
+      kind: "connecting",
+      since: null,
+      stalled: false,
+      thisComputer: null,
+    });
+    expect(connecting({ state: "live", since: ago(1_000) })).toEqual({
+      kind: "ready",
+      personal: true,
+      reach: "internet",
+      url: "https://mac.connect.example/mcp",
+      thisComputer: null,
+    });
   });
 
   it("locks cloud agents on a private network, and still gives it to local ones", () => {
@@ -162,7 +167,9 @@ describe("where agents reach this Deployment", () => {
         ),
         now,
       });
-    expect(reachStallsAt(connecting(ago(30_000)))).toBe(Date.parse(ago(30_000)) + reachStallMs);
+    expect(reachStallsAt(connecting(ago(30_000)))).toBe(
+      Date.parse(ago(30_000)) + remoteAccessStallMs,
+    );
     // Already stalled, refused, or with no moment to count from: nothing to wait for.
     expect(reachStallsAt(connecting(ago(3 * 60_000)))).toBeNull();
     expect(reachStallsAt(connecting(ago(1_000), "down"))).toBeNull();

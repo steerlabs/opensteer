@@ -115,6 +115,87 @@ integration("Account profiles", () => {
     expect(await profiles.read(bea)).toMatchObject({ name: "Bea", revision: 1 });
   });
 
+  it("reports the session sign-in provider, falling back only to a sole provider and never guessing", async () => {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 3_600_000);
+    // No providers at all -> omitted.
+    expect((await profiles.read(ada)).signInProvider).toBeUndefined();
+
+    // Sole provider in authAccounts -> used when the session itself does not record one.
+    await database
+      .insertInto("authAccounts")
+      .values({
+        id: `aca_${crypto.randomUUID()}`,
+        accountId: "google-sub-ada",
+        providerId: "google",
+        userId: ada,
+        accessToken: null,
+        refreshToken: null,
+        idToken: null,
+        accessTokenExpiresAt: null,
+        refreshTokenExpiresAt: null,
+        scope: null,
+        password: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    const legacySession = `acs_${crypto.randomUUID()}`;
+    await database
+      .insertInto("authSessions")
+      .values({
+        id: legacySession,
+        userId: ada,
+        token: `tok_${crypto.randomUUID()}`,
+        expiresAt,
+        ipAddress: null,
+        userAgent: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    expect((await profiles.read(ada, { sessionId: legacySession })).signInProvider).toBe("google");
+
+    // Once the user has both Apple and Google, a session that did not record a provider omits it.
+    await database
+      .insertInto("authAccounts")
+      .values({
+        id: `aca_${crypto.randomUUID()}`,
+        accountId: "apple-sub-ada",
+        providerId: "apple",
+        userId: ada,
+        accessToken: null,
+        refreshToken: null,
+        idToken: null,
+        accessTokenExpiresAt: null,
+        refreshTokenExpiresAt: null,
+        scope: null,
+        password: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    expect((await profiles.read(ada, { sessionId: legacySession })).signInProvider).toBeUndefined();
+
+    // A session that records its own provider reports it even when the account has both.
+    const appleSession = `acs_${crypto.randomUUID()}`;
+    await database
+      .insertInto("authSessions")
+      .values({
+        id: appleSession,
+        userId: ada,
+        token: `tok_${crypto.randomUUID()}`,
+        expiresAt,
+        ipAddress: null,
+        userAgent: null,
+        signInProvider: "apple",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    expect((await profiles.read(ada, { sessionId: appleSession })).signInProvider).toBe("apple");
+  });
+
   async function deployment(input: {
     readonly owner: ControlPlaneAccountId;
     readonly linked: { readonly issuer: string; readonly subject: string } | null;
@@ -135,7 +216,16 @@ integration("Account profiles", () => {
         canonicalOrigin: "https://host.profiles.test.invalid",
         lifecycle: "active",
         oidcClientId: null,
-        authorityEnvelope: null,
+        // A linked Home is a Personal Host: its row carries the authority it signed.
+        authorityEnvelope: input.linked
+          ? {
+              canonicalOrigin: "http://127.0.0.1:4310",
+              deploymentId,
+              hostInstanceId,
+              hostKey: { algorithm: "Ed25519" },
+              deploymentShape: { kind: "personal" },
+            }
+          : null,
         accountLink: input.linked ? { generation: "g".repeat(43), ...input.linked } : null,
         createdAt: now,
         updatedAt: now,

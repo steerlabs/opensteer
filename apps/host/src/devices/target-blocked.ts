@@ -1,14 +1,8 @@
 import { normalizeToolError } from "@opensteer/agent-tools";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
+import { deviceCapabilityName } from "./device-capabilities.js";
 import type { Blocked } from "@opensteer/core";
 import type { IntegrationReadiness } from "@opensteer/integration-core";
-
-const deviceCapabilityLabel = {
-  agents: "Agents",
-  apps: "Apps",
-  browser: "Browser",
-  files: "Files",
-} as const;
 
 /**
  * The sentence a connected agent reads for a device's refusal, or null where it reads the same as
@@ -20,8 +14,10 @@ export function deviceRefusalSentence(
   connection: boolean,
 ): string | null {
   if (!connection) return null;
+  if (error.reason === "device-access-off" && !error.useOn)
+    return `Agents can't use ${error.machineName ?? "this device"}. The person can turn it on in Opensteer.`;
   if (error.reason === "device-access-off")
-    return `${deviceCapabilityLabel[error.capability ?? "agents"]} access is off on ${error.machineName ?? "this device"}. The person can turn it on in Opensteer.`;
+    return `${deviceCapabilityName(error.capability ?? "agents")} access is off on ${error.machineName ?? "this device"}. The person can turn it on in Opensteer.`;
   if (error.reason === "device-offline") return `${error.machineName ?? "This device"} is offline.`;
   if (error.reason === "device-asleep") return `${error.machineName ?? "This device"} is asleep.`;
   if (error.reason === "device-stopped")
@@ -39,15 +35,19 @@ export function deviceAccessBlocked(error: unknown, connection = false): Blocked
     reason: error.reason,
     computerId: error.machineId,
     capability: error.capability,
-    ...(error.reason === "device-stopped"
+    ...(error.reason === "device-access-off" && !error.useOn
       ? {
-          next: "Tell the person agents are stopped on it; work there can continue once they resume them on that computer.",
+          next: "Do not request access. Tell the person agents can't use that device; they can turn it on in Opensteer.",
         }
-      : error.reason === "device-asleep"
-        ? { next: "Tell the person it is asleep; work can continue once it wakes." }
-        : error.reason === "device-offline"
-          ? { next: "Continue without it and tell the person what the message says." }
-          : {}),
+      : error.reason === "device-stopped"
+        ? {
+            next: "Tell the person agents are stopped on it; work there can continue once they resume them on that computer.",
+          }
+        : error.reason === "device-asleep"
+          ? { next: "Tell the person it is asleep; work can continue once it wakes." }
+          : error.reason === "device-offline"
+            ? { next: "Continue without it and tell the person what the message says." }
+            : {}),
   });
   return sentence
     ? {

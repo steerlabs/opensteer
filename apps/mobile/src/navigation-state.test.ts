@@ -4,8 +4,6 @@ import {
   StackActions,
   StackRouter,
   type NavigationAction,
-  type ParamListBase,
-  type StackNavigationState,
 } from "@react-navigation/native";
 import { PendingDestination } from "./pending-destination.js";
 import { SideMemory } from "./side-memory.js";
@@ -24,7 +22,6 @@ vi.mock("@react-navigation/native", async () => {
 });
 
 import { describe, expect, it, vi } from "vitest";
-import { isFirstStep } from "./navigation-presentations.js";
 import {
   applicationLinkState,
   deploymentRoot,
@@ -99,7 +96,7 @@ describe("mobile root navigation", () => {
   });
 
   it("defers a selection change while modal work is open", () => {
-    for (const activeRouteName of ["Add", "NotificationsIntro", "SetupAi"])
+    for (const activeRouteName of ["NotificationsIntro", "SetupAi"])
       expect(
         selectionRootTransition({
           activeRouteName,
@@ -551,28 +548,6 @@ describe("pending external destinations", () => {
 });
 
 describe("external link stacks", () => {
-  it.each([null, "personal"])(
-    "offers pairing over the hydrated startup root (%s)",
-    (selectedDeploymentId) => {
-      const offer = { origin: "https://mac.example", code: `osp_${"a".repeat(43)}` };
-      const select = vi.fn(async () => undefined);
-      const state = applicationLinkState(
-        { kind: "pairing", offer },
-        { selectedDeploymentId, select },
-      );
-      expect(state).toEqual({
-        index: 1,
-        routes: [
-          selectedDeploymentId === null
-            ? { name: "Deployments" }
-            : { name: "Home", params: { deploymentId: selectedDeploymentId } },
-          { name: "Add", params: { screen: "AddPersonal", params: offer } },
-        ],
-      });
-      expect(select).not.toHaveBeenCalled();
-    },
-  );
-
   it("replaces the old Deployment and leaves a useful Back destination", () => {
     const select = vi.fn(async () => undefined);
     const state = applicationLinkState(
@@ -600,103 +575,16 @@ describe("external link stacks", () => {
   });
 });
 
-/*
- * Adding a Home is one flow: one route on the root stack whose steps are its own stack. What can
- * go wrong: a step is presented as a second modal over the first; the flow opened at the pairing
- * form offers Back to a step it never had; Back (Android's included) leaves the whole flow from a
- * pushed step instead of stepping back inside it; completing it leaves part of the flow standing.
- */
-describe("the Add flow", () => {
-  const steps = ["AddDeployment", "AddServer", "AddPersonal"];
-  const rootOptions = {
-    routeNames: ["Deployments", "Home", "Add"],
-    routeParamList: {},
-    routeGetIdList: {},
-  };
-  const root = StackRouter({ initialRouteName: "Home" });
-
-  /** The flow's own stack as React Navigation opens it from the root route's params. */
-  function openFlow(params: { readonly screen?: string; readonly params?: object } | undefined) {
-    const router = StackRouter({ initialRouteName: params?.screen ?? steps[0]! });
-    const options = {
-      routeNames: steps,
-      routeParamList: params?.screen === undefined ? {} : { [params.screen]: params.params },
-      routeGetIdList: {},
-    };
-    type Flow = StackNavigationState<ParamListBase>;
-    return {
-      act: (from: Flow, action: Parameters<typeof router.getStateForAction>[1]) =>
-        router.getStateForAction(from, action, options) as Flow | null,
-      state: router.getInitialState(options),
-    };
-  }
-
-  /** The flow's way out on each step, as its bar shows it: Cancel first, the native Back after. */
-  const exits = (state: { readonly routes: readonly { readonly key: string }[] }) =>
-    state.routes.map((route) => (isFirstStep(state, route.key) ? "Cancel" : "Back"));
-
-  it("opens at choosing a door with Cancel, and a door pushes its step with Back", () => {
-    const flow = openFlow(undefined);
-    expect(flow.state.routes.map(({ name }) => name)).toEqual(["AddDeployment"]);
-    expect(exits(flow.state)).toEqual(["Cancel"]);
-    const server = flow.act(flow.state, CommonActions.navigate("AddServer"));
-    expect(server?.routes.map(({ name }) => name)).toEqual(["AddDeployment", "AddServer"]);
-    expect(exits(server!)).toEqual(["Cancel", "Back"]);
-  });
-
-  it("opens a pairing link at the pairing form, alone and with Cancel, over the right root", () => {
-    const offer = { origin: "https://mac.example", code: `osp_${"a".repeat(43)}` };
-    for (const selectedDeploymentId of [null, "personal"]) {
-      const state = applicationLinkState(
-        { kind: "pairing", offer },
-        { selectedDeploymentId, select: vi.fn(async () => undefined) },
-      );
-      const opened = root.getRehydratedState(
-        { index: state.index ?? 0, routes: state.routes },
-        rootOptions,
-      );
-      expect(opened.routes.map(({ name }) => name)).toEqual([
-        selectedDeploymentId === null ? "Deployments" : "Home",
-        "Add",
-      ]);
-      expect(opened.index).toBe(1);
-      const flow = openFlow(opened.routes[1]!.params as { screen: string; params: object });
-      expect(flow.state.routes.map(({ name, params }) => ({ name, params }))).toEqual([
-        { name: "AddPersonal", params: offer },
-      ]);
-      expect(exits(flow.state)).toEqual(["Cancel"]);
-    }
-  });
-
-  it("steps back inside the flow, then leaves it whole from its first step", () => {
-    const flow = openFlow({ screen: "AddPersonal" });
-    const server = flow.act(flow.state, CommonActions.navigate("AddServer"))!;
-    expect(exits(server)).toEqual(["Cancel", "Back"]);
-    const back = flow.act(server, CommonActions.goBack())!;
-    expect(back.routes.map(({ name }) => name)).toEqual(["AddPersonal"]);
-    // The first step's Back is not the flow's to take: it goes to the root, which closes the flow.
-    expect(flow.act(back, CommonActions.goBack())).toBeNull();
-    const overHome = root.getRehydratedState(
-      {
-        index: 1,
-        routes: [{ name: "Home", params: { deploymentId: "dep_one" } }, { name: "Add" }],
-      },
-      rootOptions,
-    );
-    const closed = root.getStateForAction(overHome, CommonActions.goBack(), rootOptions);
-    expect(closed?.routes.map(({ name }) => name)).toEqual(["Home"]);
-  });
-
-  it("holds a selection change until the flow is done, and leaves no step of it once done", () => {
+describe("modal work deferral", () => {
+  it("holds a selection change while modal work is open, and resets once done", () => {
     expect(
       selectionRootTransition({
-        activeRouteName: "Add",
+        activeRouteName: "SetupAi",
         baseDeploymentId: null,
         baseRouteName: "Deployments",
         deploymentId: "dep_new",
       }),
     ).toBe("defer");
-    // Adding a Home resets the root onto it: the flow and every step in it are gone.
     expect(deploymentRoot("dep_new").routes).toEqual([
       { name: "Home", params: { deploymentId: "dep_new" } },
     ]);

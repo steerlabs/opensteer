@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const pluginFinalCutoverMigrationName = "0153_plugin_final_cutover_contract";
+export const pluginFinalCutoverMigrationName = "0189_plugin_final_cutover_contract";
 
 export async function applyPluginFinalCutover(database: Kysely<unknown>) {
   // A retained direct launch may name a package that was already removed.

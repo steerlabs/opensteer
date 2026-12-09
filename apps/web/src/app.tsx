@@ -60,11 +60,13 @@ import {
   pluginAuthorizationCompletionPath,
   subscribePluginSignInReturns,
 } from "./integrations/plugin-sign-in-surface.js";
-import { hostsDeployment } from "@opensteer/client/computers";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
 import { DeviceDataToolsPage } from "./components/devices/device-data-tools.js";
 import { DevicePage } from "./components/devices/device-page.js";
 import { OtherDevicePage } from "./components/devices/other-device-page.js";
+import { DevicesListPage } from "./components/devices/devices-list-page.js";
+import { AccountPage } from "./components/account/account-page.js";
+import { PageArea } from "./components/page-area.js";
 
 const McpAuthorization = lazy(() =>
   import("./components/mcp-authorization.js").then((module) => ({
@@ -165,14 +167,11 @@ export function App({
         desktopBridge={desktopBridge}
         home={() => {
           const identity = snapshot.identityConfig;
-          const name =
-            snapshot.machines.find(hostsDeployment)?.name ?? identity?.deployment.name ?? null;
-          return identity && snapshot.deploymentId && name
+          return identity && snapshot.deploymentId
             ? {
                 exposure: identity.exposure,
                 deploymentId: snapshot.deploymentId,
                 hostedHere: false,
-                macName: name,
                 portalOrigin: identity.portalOrigin,
               }
             : null;
@@ -357,7 +356,7 @@ export function App({
       <OnboardingCard
         description={
           screen.action === "sign-in-as-owner"
-            ? "The Opensteer account signed in to this browser doesn’t own this Home."
+            ? "The Opensteer account signed in to this browser doesn’t own this Opensteer."
             : "Go back to the Opensteer app you were signing in from and start again."
         }
         eyebrow="Authorization"
@@ -421,7 +420,7 @@ export function App({
   }
   if (snapshot.session === "authentication-required") {
     if (!snapshot.identityConfig) {
-      return <Splash detail="Unable to load this deployment’s sign-in configuration." />;
+      return <Splash detail="Opensteer couldn’t load its sign-in. Reload to try again." />;
     }
     // A setup code is still being exchanged, so hold the screen rather than
     // flashing a sign-in form that is about to become a claim form.
@@ -430,7 +429,7 @@ export function App({
       setupAdmission === "exchanging" &&
       snapshot.identityConfig.setupState === "required"
     ) {
-      return <Splash detail="Preparing this deployment…" quiet />;
+      return <Splash detail="Getting Opensteer ready…" quiet />;
     }
     if (
       setupToken &&
@@ -537,7 +536,7 @@ export function App({
             />
             <Route
               path="computers/*"
-              element={<SettingsRedirect from="/computers" to="/settings/devices" />}
+              element={<SettingsRedirect from="/computers" to="/devices" />}
             />
             <Route
               path="triggers"
@@ -545,6 +544,16 @@ export function App({
             />
             <Route path="automations" element={<AutomationsPage />} />
             <Route path="apps" element={<AppsPage />} />
+            <Route element={<PageArea />}>
+              <Route path="devices" element={<DevicesListPage />} />
+              <Route path="devices/:deviceId" element={<DevicePage />} />
+              <Route
+                path="devices/:deviceId/tools/:connectionId"
+                element={<DeviceDataToolsPage />}
+              />
+              <Route path="devices/other/:pluginId" element={<OtherDevicePage />} />
+              <Route path="account" element={<AccountPage />} />
+            </Route>
             <Route path="automations/:triggerId" element={<AutomationDetailPage />} />
             <Route path="automations/:triggerId/edit" element={<AutomationEditorPage />} />
             <Route path="settings" element={<SettingsShell />}>
@@ -567,13 +576,6 @@ export function App({
                   element={<SettingsSectionRoute section={section} />}
                 />
               ))}
-              <Route path="devices" element={<SettingsSectionRoute section="devices" />} />
-              <Route path="devices/:deviceId" element={<DevicePage />} />
-              <Route
-                path="devices/:deviceId/tools/:connectionId"
-                element={<DeviceDataToolsPage />}
-              />
-              <Route path="devices/other/:pluginId" element={<OtherDevicePage />} />
               <Route path="sign-ins/chrome/*" element={<SettingsSectionRoute section="chrome" />} />
               <Route
                 path="sign-ins/browsers/*"

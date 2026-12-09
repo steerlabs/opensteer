@@ -3,6 +3,7 @@ import { z } from "zod";
 import { hostApi } from "./host-api.js";
 import {
   commandAgentOutput,
+  commandMayNarrow,
   commandEffect,
   commandFamilies,
   commandResourceKey,
@@ -82,7 +83,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(155);
+    expect(types).toHaveLength(158);
   });
 
   it("says what the data file says, row by row and face by face", () => {
@@ -99,6 +100,29 @@ describe("the command table", () => {
       // Two faces are told apart by the input or, failing that, by the store.
       expect(table.faces.length > 1, row.type).toBe(table.face !== undefined);
     }
+  });
+
+  it("moves Opensteer only with the person present, and never on an agent's word", () => {
+    const start = commandTable["mainComputer.change.start"];
+    expect(start.presence).toBe(true);
+    expect(start.faces.every((face) => face.personOnly === true)).toBe(true);
+    // Stopping a move only narrows what happens: it needs no proof.
+    expect(commandTable["mainComputer.change.cancel"].presence).toBeUndefined();
+  });
+
+  it("tells a command that may only take authority away from one that gives or changes", () => {
+    const may = (input: Record<string, unknown>) =>
+      commandMayNarrow({ idempotencyKey: "k", ...input } as never);
+    expect(may({ type: "connection.revoke", connectionId: "c" })).toBe(true);
+    expect(may({ type: "session.revoke", sessionId: "s" })).toBe(true);
+    expect(may({ type: "machine.revoke", machineId: "m" })).toBe(true);
+    expect(may({ type: "connection.authorize", decision: { kind: "deny" } })).toBe(true);
+    // Only the stored policy can tell a switch turned off from one turned on: it may narrow.
+    expect(may({ type: "machine.access.update", machineId: "m", policy: {} })).toBe(true);
+    expect(may({ type: "connection.authorize", decision: { kind: "approve" } })).toBe(false);
+    expect(may({ type: "thread.rename", threadId: "t", title: "x" })).toBe(false);
+    expect(may({ type: "thread.sendMessage", threadId: "t" })).toBe(false);
+    expect(may({ type: "connection.token.create" })).toBe(false);
   });
 
   it("uses only known families and classes", () => {

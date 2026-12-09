@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { IphoneAppsApproval } from "../platform/iphone-apps.js";
@@ -25,12 +26,11 @@ export function IphoneApprovalCard(props: {
       ))}
       <View style={styles.actions}>
         <SecondaryButton
-          accessibilityLabel="Don't allow"
           disabled={props.busy}
-          label="Don't allow"
+          label={agentAskAnswers.notNow}
           onPress={props.onDeny}
         />
-        <PrimaryButton busy={props.busy} label="Allow" onPress={props.onAllow} />
+        <PrimaryButton busy={props.busy} label={agentAskAnswers.allow} onPress={props.onAllow} />
       </View>
       <FailureText detail={props.failure} />
     </View>

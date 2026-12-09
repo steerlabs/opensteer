@@ -5,7 +5,8 @@ import {
   testReadyHarnessCatalog,
   personalBrowserRepository,
 } from "@opensteer/database/test-support/store";
-import { createId, DeviceIdSchema, type UserId } from "@opensteer/core";
+import { createId, DeviceIdSchema, type DeviceId, type UserId } from "@opensteer/core";
+import { sql } from "kysely";
 import {
   AgentConnectionStore,
   BrowserSourceStore,
@@ -630,6 +631,8 @@ describeStore("MCP administration", (it) => {
         tokenHash: "a".repeat(64),
         revokedAt: null,
         lastSeenAt: null,
+        // A live connection belongs to a device: here the main computer's.
+        deviceId: sql<DeviceId>`(select id from devices where kind = 'home' and removed_at is null)`,
       })
       .execute();
     const site = {
@@ -845,18 +848,23 @@ describeStore("MCP administration", (it) => {
       .executeTakeFirstOrThrow();
     const agent = await mcp(deps as unknown as AdministrationDependencies, run);
     try {
-      await retryAfterPersonChange(
-        agent,
-        "computer_remove",
-        { target: "computer", computerId: targetRunnerId },
-        () => f.store.rememberExecutionChoice(run.userId, { accessMode: "approval-required" }),
-        () =>
-          f.database
-            .selectFrom("runners")
-            .select(["revokedAt", "connectionGeneration"])
-            .where("id", "=", targetRunnerId)
-            .executeTakeFirstOrThrow(),
-        { computerId: createId("runner") },
+      // Removing another device needs the person there, so an agent's removal waits for them
+      // and nothing is removed.
+      await expect(
+        agent.call("computer_remove", { target: "computer", computerId: targetRunnerId }),
+      ).rejects.toMatchObject({ code: "conflict", reason: "asks-person" });
+      expect(revoked).not.toHaveBeenCalled();
+      expect(await f.store.effectiveMachineOwner(targetRunnerId)).not.toBeNull();
+      await new AdministrationService(
+        deps as unknown as AdministrationDependencies,
+        vi.fn(),
+      ).execute(
+        { kind: "person", userId: run.userId },
+        {
+          type: "machine.revoke",
+          machineId: DeviceIdSchema.parse(targetRunnerId),
+          idempotencyKey: randomUUID(),
+        },
       );
       expect(revoked).toHaveBeenCalledOnce();
       expect(abandonSession).toHaveBeenCalledWith(session.id);

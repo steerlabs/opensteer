@@ -501,7 +501,9 @@ async function finalReplyOfRun(
  * Called by Run finalization after the Run became terminal. A completed or
  * failed Run with nothing left to wait for finishes its open Assignment with
  * its own final reply; otherwise the Assignment stays open and the Run's end
- * only changes its summary.
+ * only changes its summary. A Run whose end is `unknown` (its stop could not be
+ * proven: it may have finished what it was doing) never finishes it as failed:
+ * it stays open, as after an interruption, while the task is held.
  */
 export async function settleAssignmentAfterRun(
   transaction: Transaction<DatabaseSchema>,
@@ -513,7 +515,7 @@ export async function settleAssignmentAfterRun(
       readonly id: RunId;
       readonly threadId: ThreadId;
     };
-    readonly status: "completed" | "failed" | "interrupted";
+    readonly status: "completed" | "failed" | "interrupted" | "unknown";
   },
 ): Promise<void> {
   const row = await transaction
@@ -525,6 +527,7 @@ export async function settleAssignmentAfterRun(
   const outcome = input.status;
   if (
     outcome === "interrupted" ||
+    outcome === "unknown" ||
     row.status !== "open" ||
     (await threadOrAssignmentHasPendingWork(transaction, {
       assignmentId: input.assignmentId,

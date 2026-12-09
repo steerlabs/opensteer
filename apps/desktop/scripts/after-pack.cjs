@@ -73,12 +73,14 @@ async function verifyPackagedDesktopContents(context) {
   verifyPersonalRuntime(resources, context.electronPlatformName);
   verifyAgentPhone(resources, isDesktopRelease());
   if (context.electronPlatformName === "darwin") {
+    const personalArchitecture = JSON.parse(
+      regularFile(join(resources, "personal-runtime", "release.json")).content.toString("utf8"),
+    ).architecture;
+    verifyChromeNativeHostBinary(resources, personalArchitecture);
     require("./iphone-bridge-release.cjs").verifyIphoneBridgeRelease(
       join(resources, "iphone-bridge"),
       {
-        architecture: JSON.parse(
-          regularFile(join(resources, "personal-runtime", "release.json")).content.toString("utf8"),
-        ).architecture,
+        architecture: personalArchitecture,
         release: isDesktopRelease(),
         teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
       },
@@ -111,6 +113,20 @@ async function verifyPackagedDesktopContents(context) {
  * with, and the bundle's `CFBundleVersion` is the version pinned beside it,
  * so nothing between staging and packaging swapped a helper's code.
  */
+function verifyChromeNativeHostBinary(resources, architecture) {
+  const binary = join(resources, "chrome-native-host", "opensteer-chrome-native-host");
+  const bytes = regularFile(binary, true).content;
+  const expectedCpu = architecture === "arm64" ? 0x0100000c : 0x01000007;
+  if (
+    !["arm64", "amd64"].includes(architecture) ||
+    bytes.length < 32 ||
+    bytes.readUInt32LE(0) !== 0xfeedfacf ||
+    bytes.readUInt32LE(4) !== expectedCpu
+  ) {
+    throw new Error("Packaged chrome-native-host binary or architecture is invalid.");
+  }
+}
+
 function verifyHelperBundleRelease(resources, directoryName, appName, programs) {
   const directory = join(resources, directoryName);
   const bundle = join(directory, appName);
@@ -465,16 +481,20 @@ function verifyPersonalRuntime(resources, operatingSystem) {
     "runnerVersion",
     "schemaVersion",
   ];
+  const manifestKeys =
+    manifest && typeof manifest === "object" && !Array.isArray(manifest)
+      ? Object.keys(manifest).filter((key) => key !== "legacyPostgres")
+      : [];
   if (
     !manifest ||
     typeof manifest !== "object" ||
     Array.isArray(manifest) ||
-    JSON.stringify(Object.keys(manifest).sort()) !== JSON.stringify(keys.sort()) ||
-    manifest.schemaVersion !== 7 ||
+    JSON.stringify(manifestKeys.sort()) !== JSON.stringify(keys.sort()) ||
+    manifest.schemaVersion !== 8 ||
     manifest.operatingSystem !== operatingSystem ||
     !Array.isArray(manifest.files) ||
     manifest.files.length < 6 ||
-    manifest.files.length > 2_048
+    manifest.files.length > 4_096
   ) {
     throw new Error("Packaged Personal runtime manifest is invalid.");
   }
@@ -527,8 +547,11 @@ function verifyPersonalRuntime(resources, operatingSystem) {
     "initdb",
     "nativeFsHelper",
     "node",
+    "pgDump",
     "pgIsReady",
+    "pgRestore",
     "postgres",
+    "psql",
     "runner",
   ];
   if (
@@ -584,9 +607,27 @@ function verifyPersonalRuntime(resources, operatingSystem) {
   ) {
     throw new Error("Packaged Personal runtime harnesses are invalid.");
   }
+  if (manifest.legacyPostgres !== undefined) {
+    const legacy = manifest.legacyPostgres;
+    if (
+      !legacy ||
+      typeof legacy !== "object" ||
+      Array.isArray(legacy) ||
+      JSON.stringify(Object.keys(legacy).sort()) !==
+        JSON.stringify(["major", "postgres", "version"]) ||
+      !Number.isInteger(legacy.major) ||
+      legacy.major >= manifest.postgresMajor ||
+      typeof legacy.version !== "string" ||
+      typeof legacy.postgres !== "string" ||
+      fileModes.get(legacy.postgres) !== "executable"
+    ) {
+      throw new Error("Packaged Personal runtime legacy PostgreSQL entry is invalid.");
+    }
+  }
   if (operatingSystem === "linux" || operatingSystem === "win32") {
     for (const program of [
       ...Object.values(manifest.entrypoints),
+      ...(manifest.legacyPostgres ? [manifest.legacyPostgres.postgres] : []),
       ...manifest.files
         .filter(
           ({ path, mode }) =>

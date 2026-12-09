@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { connectionComputerKinds } from "@opensteer/agent-tools";
 import type { AppAccessRequestInputSchema } from "@opensteer/agent-tools/tools";
 import type { IntegrationRequester } from "@opensteer/database";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { isPhoneDisplayDefinitionId, type PhoneDisplayDefinitionId } from "@opensteer/core";
 import {
   OpensteerError,
   refused,
@@ -68,6 +68,7 @@ type DeviceToolDevices = Pick<
   | "runSessionComputerCode"
   | "sessionComputerTarget"
   | "runSessionInventory"
+  | "runInventoryAuthority"
   | "store"
 >;
 
@@ -603,7 +604,7 @@ export class DeviceToolHandlers {
     const phone = access.phones.find((candidate) => candidate.deviceId === deviceId);
     if (phone && isPhoneDisplayDefinitionId(phone.definitionId)) {
       const definitionId = phone.definitionId;
-      return this.#liveInventory(call, deviceId, phone.name, true, async (authority) => {
+      return this.#liveInventory(call, deviceId, phone.name, definitionId, async (authority) => {
         const installed = await approvals.installedComputerApps(
           {
             actorUserId: requester.ownerUserId,
@@ -650,7 +651,7 @@ export class DeviceToolHandlers {
         nextCursor: nextCursor(granted.length, apps.length),
       };
     }
-    return this.#liveInventory(call, deviceId, machine.name, false, async (authority) => {
+    return this.#liveInventory(call, deviceId, machine.name, undefined, async (authority) => {
       const installed = await approvals.installedComputerApps(
         { actorUserId: requester.ownerUserId, deviceId, query, limit, offset, icons: false },
         access.machines,
@@ -673,12 +674,16 @@ export class DeviceToolHandlers {
     call: ToolCall<"computer_apps">,
     deviceId: DeviceId,
     name: string,
-    phone: boolean,
+    /** The phone's display definition, or undefined for a Mac. */
+    definitionId: PhoneDisplayDefinitionId | undefined,
     read: (authority?: ComputerInventoryAuthority) => Promise<Result>,
   ) {
     const caller = call.caller;
-    if (caller.kind !== "connection") return read();
-    const named = phone
+    if (caller.kind !== "connection")
+      return read(
+        this.#devices.runInventoryAuthority(deviceId, definitionId, call.signal, call.checkLive),
+      );
+    const named = definitionId
       ? await this.#devices.sessionComputerTarget(
           { ownerUserId: caller.userId, connectionId: caller.connectionId },
           deviceId,

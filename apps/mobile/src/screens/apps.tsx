@@ -5,6 +5,7 @@ import {
   appOrigin,
   appStatus,
   markColorPaint,
+  resolveDeviceDisplayName,
   sameAppOrigin,
   type AppStatus,
   type HostClient,
@@ -227,13 +228,22 @@ const AppCard = memo(function AppCard(props: {
 }): ReactNode {
   const { app, hostClient, list, opening } = props;
   const computerId = app.server?.computerId ?? null;
-  // Which computer runs it is worth saying only once there is more than one.
+  // Which computer runs it is worth saying only once there is more than one, or if removed.
   const selectComputer = useCallback(
-    (snapshot: HostSnapshot) =>
-      computerId !== null && snapshot.machines.length > 1
-        ? (snapshot.machines.find((machine) => machine.id === computerId)?.name ??
-          "Removed computer")
-        : null,
+    (snapshot: HostSnapshot) => {
+      if (computerId === null) return null;
+      const deviceId =
+        snapshot.machines.find(
+          (machine) => machine.id === computerId || machine.selfRunnerId === computerId,
+        )?.id ?? computerId;
+      const name = resolveDeviceDisplayName({
+        deviceId,
+        machines: snapshot.machines,
+        removedDevices: snapshot.removedDevices,
+      });
+      if (name && name.endsWith(" (removed)")) return name;
+      return snapshot.machines.length > 1 ? (name ?? "Removed computer") : null;
+    },
     [computerId],
   );
   const computer = useHostSelector(hostClient, selectComputer);

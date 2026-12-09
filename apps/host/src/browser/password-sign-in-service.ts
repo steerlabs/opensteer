@@ -90,6 +90,11 @@ interface CallFields {
   readonly reason: string;
   readonly threadId: ThreadId;
   readonly deploymentId: DeploymentId;
+  /**
+   * The Mac whose vault releases this login or card: for a browser page, the Mac whose
+   * browser shows it. Every operation, lease and wait is that vault's alone.
+   */
+  readonly vaultRunnerId: RunnerId;
 }
 type Call = CallFields &
   (
@@ -154,7 +159,7 @@ export interface PasswordLoginLease {
 /** Authorization settles once; the resulting lease lives until its authority ends. */
 export class PasswordSignInService {
   readonly #authority: PasswordSignInServiceOptions["authority"];
-  readonly #resolveAuthority: PasswordSignInServiceOptions["resolveAuthority"];
+  readonly #resolveVault: PasswordSignInServiceOptions["resolveVault"];
   readonly #agentWaitMs: number;
   readonly #declineAnswerMs: number;
   readonly #describe: PasswordSignInServiceOptions["describe"];
@@ -177,7 +182,7 @@ export class PasswordSignInService {
 
   constructor(options: PasswordSignInServiceOptions) {
     this.#authority = options.authority;
-    this.#resolveAuthority = options.resolveAuthority;
+    this.#resolveVault = options.resolveVault;
     this.#agentWaitMs = options.agentWaitMs ?? passwordSignInAgentWaitMs;
     this.#declineAnswerMs = options.declineAnswerMs ?? defaultDeclineAnswerMs;
     this.#describe = async (input) => {
@@ -278,8 +283,11 @@ export class PasswordSignInService {
     }
   }
 
-  async probeCard(ownerId: UserId): Promise<CardAvailability | "unsupported" | "runtime-outdated"> {
-    const target = await this.#resolveAuthority(ownerId);
+  async probeCard(
+    ownerId: UserId,
+    vaultRunnerId: RunnerId,
+  ): Promise<CardAvailability | "unsupported" | "runtime-outdated"> {
+    const target = await this.#resolveVault(ownerId, vaultRunnerId);
     if (!target) return "unsupported";
     if (!this.#authority.cardUseSupported?.(target.runnerId)) return "runtime-outdated";
     const result = await this.#authority.sendPasswordSignIn(target.runnerId, {
@@ -298,22 +306,26 @@ export class PasswordSignInService {
     input: CallFields & {
       readonly direct: SessionSignInScope;
       readonly site: string;
-      readonly cardRunnerId?: RunnerId;
       readonly admitStart: () => boolean;
     },
   ): Promise<SavedLoginResult | UseCardResult> {
     input.direct.signal.throwIfAborted();
     const result =
-      input.credential === "card" && input.cardRunnerId
-        ? await this.requestCard({ ...input, cardRunnerId: input.cardRunnerId })
-        : await this.request(input);
+      input.credential === "card" ? await this.requestCard(input) : await this.request(input);
     if (result.status !== "pending") return result;
     const operation = this.#calls.get(callKey(input));
     if (!operation || !result.requestId) return unavailable(input.site, "interrupted");
     const { signal } = input.direct;
     const { promise, resolve } = Promise.withResolvers<void>();
+    // The person's Not now ends the Mac's side before the Request records it: the call waits
+    // for that record, so a decline reads as declined, never as interrupted.
     const wake = () => {
-      if (signal.aborted || operation.settled || operation.authorityEnded) resolve();
+      if (
+        signal.aborted ||
+        operation.settled ||
+        (operation.authorityEnded && operation.cancelSent !== "declined")
+      )
+        resolve();
     };
     operation.waiters.add(wake);
     signal.addEventListener("abort", wake, { once: true });
@@ -348,13 +360,11 @@ export class PasswordSignInService {
   }
 
   async requestCard(
-    input: Call & { site: string; cardRunnerId: RunnerId; admitStart: () => boolean },
+    input: Call & { site: string; admitStart: () => boolean },
   ): Promise<UseCardResult> {
     if (!(await this.#hasAuthority(input)))
       return { status: "unavailable", site: input.site, reason: "stopped" };
-    const target = await this.#resolveAuthority(input.ownerId);
-    if (target && target.runnerId !== input.cardRunnerId)
-      return { status: "unavailable", site: input.site, reason: "main-browser-required" };
+    const target = await this.#resolveVault(input.ownerId, input.vaultRunnerId);
     if (!target) return { status: "unavailable", site: input.site, reason: "unsupported" };
     if (!this.#authority.cardUseSupported?.(target.runnerId))
       return { status: "unavailable", site: input.site, reason: "runtime-outdated" };
@@ -382,8 +392,12 @@ export class PasswordSignInService {
     return { status: "unavailable", site: input.site, reason: "interrupted" };
   }
 
-  async probe(ownerId: UserId, site: string): Promise<PasswordSignInAvailability> {
-    const target = await this.#resolveAuthority(ownerId);
+  async probe(
+    ownerId: UserId,
+    vaultRunnerId: RunnerId,
+    site: string,
+  ): Promise<PasswordSignInAvailability> {
+    const target = await this.#resolveVault(ownerId, vaultRunnerId);
     if (!target || !this.#authority.passwordSignInSupported(target.runnerId)) return "unavailable";
     const result = await this.#authority.sendPasswordSignIn(target.runnerId, {
       type: "signin.probe",
@@ -445,7 +459,13 @@ export class PasswordSignInService {
       request.payload.kind !== "browser.password-sign-in"
     )
       return result;
-    return this.#ready(deploymentId, result.site, request.payload.credential, scope) ?? result;
+    return (
+      this.#ready(
+        { deploymentId, vaultRunnerId: request.payload.runnerId, site: result.site },
+        request.payload.credential,
+        scope,
+      ) ?? result
+    );
   }
 
   leaseForOperation(operationId: string): PasswordLoginLease | null {
@@ -487,6 +507,8 @@ export class PasswordSignInService {
     sessionId: string;
     profileId: BrowserProfileId | null;
     tabId?: import("@opensteer/protocol").BrowserSurfaceId;
+    /** The Mac whose browser fills: only its own vault's lease fills there. */
+    vaultRunnerId: RunnerId | null;
   }): Promise<boolean> {
     const lease = this.#liveLease(input.loginRef);
     const call = lease && this.#operations.get(lease.operationId)?.starter;
@@ -494,6 +516,7 @@ export class PasswordSignInService {
       lease &&
       call?.direct &&
       lease.deploymentId === input.deploymentId &&
+      call.vaultRunnerId === input.vaultRunnerId &&
       call.direct.bindingId === input.bindingId &&
       input.sessionId === call.sessionId &&
       input.profileId === call.direct.profileId &&
@@ -503,12 +526,26 @@ export class PasswordSignInService {
     );
   }
 
-  validateLease(input: { loginRef: string; deploymentId: DeploymentId }): boolean {
+  /**
+   * A browser fill names its Mac (`vaultRunnerId`), and only that Mac's vault's lease fills
+   * there. An app fill names none: its vault seals the login for the app's device.
+   */
+  validateLease(input: {
+    loginRef: string;
+    deploymentId: DeploymentId;
+    /** The Mac that fills: only its own vault's lease fills there (null: no Mac, no lease). */
+    vaultRunnerId?: RunnerId | null;
+    /** A phone app fills only from a lease the person approved for an app, never a browser tab's. */
+    approvedForApp?: boolean;
+  }): boolean {
     const lease = this.#liveLease(input.loginRef);
+    const starter = lease && this.#operations.get(lease.operationId)?.starter;
     return (
       lease !== null &&
       lease.deploymentId === input.deploymentId &&
-      !this.#operations.get(lease.operationId)?.starter.direct
+      !starter?.direct &&
+      (input.vaultRunnerId === undefined || starter?.vaultRunnerId === input.vaultRunnerId) &&
+      (input.approvedForApp !== true || starter?.surfaceId === undefined)
     );
   }
 
@@ -538,14 +575,16 @@ export class PasswordSignInService {
   }
 
   #ready(
-    deploymentId: DeploymentId,
-    site: string,
+    { deploymentId, vaultRunnerId, site }: VaultSite,
     credential: "card" | undefined,
     scope: string | undefined,
   ): SavedLoginResult | null {
     for (const lease of this.#leases.values()) {
+      const starter = this.#operations.get(lease.operationId)?.starter;
       if (
-        this.#operations.get(lease.operationId)?.starter.scope === scope &&
+        starter !== undefined &&
+        starter.scope === scope &&
+        starter.vaultRunnerId === vaultRunnerId &&
         lease.deploymentId === deploymentId &&
         lease.site === site &&
         Boolean(lease.publicCard) === (credential === "card") &&
@@ -579,15 +618,14 @@ export class PasswordSignInService {
     if (this.#closed) return Promise.resolve(unavailable(input.site, "unsupported"));
     const own = this.#calls.get(callKey(input));
     if (own) this.#assertScope(own, input);
-    const ready = this.#ready(input.deploymentId, input.site, input.credential, input.scope);
+    const ready = this.#ready(input, input.credential, input.scope);
     if (ready) {
       this.#bindToLease(ready, input);
       return Promise.resolve(ready);
     }
     if (own?.settlement?.status === "fulfilled" && own.settlement.response.outcome === "authorized")
       return null;
-    const operation =
-      own ?? this.#bySite.get(siteKey(input.deploymentId, input.site, input.credential));
+    const operation = own ?? this.#bySite.get(siteKey(input, input.credential));
     if (!operation) return null;
     this.#assertScope(operation, input);
     if (
@@ -606,16 +644,15 @@ export class PasswordSignInService {
     input: Call & {
       readonly site: string;
       readonly admitStart: () => boolean;
-      readonly cardRunnerId?: RunnerId;
     },
   ): Promise<SavedLoginResult> {
     if (this.#closed) return unavailable(input.site, "unsupported");
-    const key = siteKey(input.deploymentId, input.site, input.credential);
+    const key = siteKey(input, input.credential);
     const prior = this.#admissions.get(key) ?? Promise.resolve();
     const admitted = prior.then(async (): Promise<Operation | SavedLoginResult> => {
       const own = this.#calls.get(callKey(input));
       if (own) this.#assertScope(own, input);
-      const ready = this.#ready(input.deploymentId, input.site, input.credential, input.scope);
+      const ready = this.#ready(input, input.credential, input.scope);
       if (ready) {
         this.#bindToLease(ready, input);
         return ready;
@@ -634,11 +671,14 @@ export class PasswordSignInService {
         this.#recordCall(existing, input);
         return existing;
       }
-      const target = await this.#resolveAuthority(input.ownerId);
-      if (this.#closed || !target || !this.#authority.passwordSignInSupported(target.runnerId))
+      const target = await this.#resolveVault(input.ownerId, input.vaultRunnerId);
+      if (
+        this.#closed ||
+        !target ||
+        target.runnerId !== input.vaultRunnerId ||
+        !this.#authority.passwordSignInSupported(target.runnerId)
+      )
         return unavailable(input.site, "unsupported");
-      if (input.credential === "card" && input.cardRunnerId !== target.runnerId)
-        return unavailable(input.site, "main-browser-required");
       if (input.credential === "card" && !this.#authority.cardUseSupported?.(target.runnerId))
         return unavailable(input.site, "runtime-outdated");
       // A connected agent's fill always asks the person; a Runner that cannot read `alwaysAsk`
@@ -1051,7 +1091,7 @@ export class PasswordSignInService {
       operation.settlement.response.outcome === "authorized"
     )
       return (
-        this.#ready(call.deploymentId, operation.site, call.credential, call.scope) ??
+        this.#ready({ ...call, site: operation.site }, call.credential, call.scope) ??
         unavailable(operation.site, "expired")
       );
     return operation.result ?? directResult(operation.site, operation.settlement ?? interrupted());
@@ -1341,8 +1381,7 @@ export class PasswordSignInService {
     const mine = operation.settlement === null || operation.settlement === settlement;
     operation.settlement ??= settlement;
     const key = siteKey(
-      operation.starter.deploymentId,
-      operation.site,
+      { ...operation.starter, site: operation.site },
       operation.starter.credential,
     );
     if (this.#bySite.get(key) === operation) this.#bySite.delete(key);
@@ -1524,13 +1563,14 @@ export class PasswordSignInService {
   #assertScope(operation: Operation, input: Call & { readonly site: string }): void {
     if (
       operation.starter.deploymentId !== input.deploymentId ||
+      operation.starter.vaultRunnerId !== input.vaultRunnerId ||
       operation.site !== input.site ||
       operation.starter.credential !== input.credential ||
       operation.starter.ownerId !== input.ownerId
     ) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Sign-in call identity belongs to another deployment or site.",
+        message: "Sign-in call identity belongs to another deployment, computer or site.",
       });
     }
   }
@@ -1546,7 +1586,14 @@ export interface PasswordSignInServiceOptions {
     | "refuseOutdatedForAgentSession"
   > &
     Partial<Pick<ComputerAppHub, "cardUseSupported">>;
-  readonly resolveAuthority: (ownerId: UserId) => Promise<PasswordSignInComputer | null>;
+  /**
+   * The Mac `runnerId` names, when it is the owner's, not removed, and its vault answers
+   * sign-ins; null otherwise.
+   */
+  readonly resolveVault: (
+    ownerId: UserId,
+    runnerId: RunnerId,
+  ) => Promise<PasswordSignInComputer | null>;
   readonly agentWaitMs?: number;
   readonly declineAnswerMs?: number;
   readonly describe: (input: {
@@ -1573,8 +1620,14 @@ export interface PasswordSignInServiceOptions {
   readonly requests: PasswordSignInRequests;
 }
 
-function siteKey(deploymentId: DeploymentId, site: string, credential?: "card"): string {
-  return `${credential ?? "login"}\0${deploymentId}\0${site}`;
+/** Which vault, for which deployment, holds the site's logins or cards. */
+interface VaultSite {
+  readonly deploymentId: DeploymentId;
+  readonly vaultRunnerId: RunnerId;
+  readonly site: string;
+}
+function siteKey({ deploymentId, vaultRunnerId, site }: VaultSite, credential?: "card"): string {
+  return `${credential ?? "login"}\0${deploymentId}\0${vaultRunnerId}\0${site}`;
 }
 function callKey(call: Call): string {
   return `${call.runId ?? call.direct?.sessionId}\0${call.callId}`;

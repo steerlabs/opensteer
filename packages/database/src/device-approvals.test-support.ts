@@ -30,7 +30,7 @@ export async function seedDevice(
       kind: phone ? "phone" : "computer",
       platform: phone ? "ios" : "macos",
       form: phone ? "phone" : "laptop",
-      accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, apps: true })}::jsonb`,
+      accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, use: true, apps: true })}::jsonb`,
       accessPolicyRevision: 1,
       removedAt: input.removedAt ?? null,
     } as never)

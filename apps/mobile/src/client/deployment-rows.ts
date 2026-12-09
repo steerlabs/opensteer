@@ -52,10 +52,10 @@ export type DeploymentStatus =
  * A Home at its own address runs its own authorization server, so the person
  * signs in through the system browser. A Personal computer reached over Opensteer
  * Connect needs nobody: the Account signs a grant for the route and the Host
- * exchanges it. A Personal computer on its own private route needs the one-use
- * pairing code the operator carries off it, which only the Add door can take.
+ * exchanges it. A legacy private-route entry without a live session asks the
+ * person to sign in with their Opensteer account.
  */
-export type DeploymentSignIn = "account-grant" | "host-oauth" | "pairing-code";
+export type DeploymentSignIn = "account-grant" | "account-sign-in" | "host-oauth";
 
 export interface DeploymentFacts {
   /** The open attachment's state, or null for every row that is not attached. */
@@ -113,13 +113,11 @@ export function describeDeploymentRow(
         ? null
         : sessionFailure === "account-required"
           ? "account-grant"
-          : sessionFailure === "pairing-required"
-            ? "pairing-code"
-            : usesHostNativeOAuth(connection)
-              ? "host-oauth"
-              : access.access === "connect"
-                ? "account-grant"
-                : "pairing-code",
+          : usesHostNativeOAuth(connection)
+            ? "host-oauth"
+            : access.access === "connect"
+              ? "account-grant"
+              : "account-sign-in",
     sessionFailure,
     status,
     verification: facts.verification,
@@ -151,7 +149,7 @@ function deploymentStatusOf(reachable: boolean, facts: DeploymentFacts): Deploym
 
 /** What the action on a row that needs a credential is called. */
 export function deploymentSignInLabel(signIn: DeploymentSignIn): string {
-  return signIn === "pairing-code" ? "Enter a pairing code" : "Sign in";
+  return signIn === "account-sign-in" ? "Sign in with Opensteer" : "Sign in";
 }
 
 /**
@@ -228,22 +226,22 @@ export function deploymentStatusDetail(row: DeploymentRow): string | null {
       return "This phone cannot reach it right now.";
     case "needs-sign-in":
       if (row.sessionFailure === "account-required") {
-        return "Sign in to your Opensteer account again to reconnect this Home.";
+        return "Sign in to your Opensteer account again to reconnect.";
       }
       if (row.sessionFailure === "blocked") {
-        return "This Home no longer accepts sign-in with your Opensteer account.";
+        return "Opensteer on this computer no longer accepts sign-in with your Opensteer account.";
       }
-      return row.signIn === "pairing-code"
-        ? "Enter a new pairing code from the computer that hosts it."
-        : "Sign in to this Opensteer to see your work.";
+      return row.signIn === "account-sign-in"
+        ? "Sign in with your Opensteer account to reconnect."
+        : "Sign in to Opensteer to see your work.";
     case "unavailable":
       return isMacHomeRow(row)
         ? row.remoteAccessOff === true
-          ? "Remote access is off. Turn it on in Opensteer on that Mac."
+          ? "Sign in to Opensteer on that Mac to use it from here."
           : "That computer is asleep or off its network."
-        : "This Opensteer has no address this app can reach.";
+        : "Opensteer on this computer can’t be reached right now.";
     case "unverified":
-      return "The address this phone uses answers as a different Opensteer.";
+      return "This computer answers as a different Opensteer.";
     case "update-required":
       // The Home by name needs the update, in the Mac's words.
       return row.verification === "host-too-old"

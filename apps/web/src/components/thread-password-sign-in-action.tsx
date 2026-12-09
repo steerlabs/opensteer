@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import {
   useEffect,
   useId,
@@ -14,6 +14,7 @@ import {
   mutationIdempotencyKey,
   passwordSignInAccountFilterLabel,
   passwordSignInAccountList,
+  passwordSignInAddLogin,
   passwordSignInAllowRemembers,
   passwordSignInExpiry,
   passwordSignInNoAccount,
@@ -22,6 +23,7 @@ import {
   passwordSignInOutcome,
   passwordSignInConsent,
   passwordSignInPrivacy,
+  passwordsSavedOn,
   unwrapRpcResult,
   type HostClient,
   type RequestView,
@@ -33,7 +35,7 @@ import type { PasswordSignInCard } from "@opensteer/protocol";
 import { CardUseRequestBody } from "./thread-card-use-action.js";
 import { outcomeWords, runAction } from "./use-action.js";
 import { ActionNote } from "./action-rows.js";
-import { useShell } from "./app-shell.js";
+import { useOptionalShell, useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 
 export type PasswordSignInRequestClient = Pick<HostClient, "connection" | "dispatch" | "rpc">;
@@ -78,6 +80,30 @@ function CredentialRequestBody(props: Parameters<typeof PasswordSignInRequestBod
 
 type Busy = "allow" | "decline" | "once" | null;
 
+/**
+ * Each Mac keeps its own passwords: a sign-in names the Mac whose saved login or card it
+ * uses, unless the person is on that Mac.
+ */
+export function VaultMac({
+  payload,
+}: {
+  readonly payload: { readonly computerName: string; readonly runnerId: string };
+}) {
+  const here = useOptionalShell()?.thisMachineId ?? null;
+  return payload.runnerId === here ? null : (
+    <p className="sign-in-card__vault">{passwordsSavedOn(payload.computerName)}</p>
+  );
+}
+
+/** The Mac whose saved passwords a sign-in uses, as the person reads it from where they are. */
+export function useVaultMacName(payload: {
+  readonly computerName: string;
+  readonly runnerId: string;
+}): string {
+  const here = useOptionalShell()?.thisMachineId ?? null;
+  return payload.runnerId === here ? "this Mac" : payload.computerName;
+}
+
 export function PasswordSignInRequestBody({
   client,
   disabled,
@@ -103,6 +129,7 @@ export function PasswordSignInRequestBody({
   const [now, setNow] = useState(() => new Date());
   const { state } = signIn;
   const stage = state?.stage ?? null;
+  const mac = useVaultMacName(payload ?? { computerName: "", runnerId: "" });
 
   useEffect(() => {
     if (!pending) return;
@@ -211,6 +238,8 @@ export function PasswordSignInRequestBody({
   }
 
   const offer = !expired && state?.stage === "approval" && accounts.length > 0;
+  // Asked with nothing saved on the Mac: the card says so and offers only Not now.
+  const nothingSaved = state?.stage === "approval" && accounts.length === 0;
   const forward = offer && chosen !== null ? () => approve(!oneTime) : null;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -240,10 +269,11 @@ export function PasswordSignInRequestBody({
         <span className="eyebrow eyebrow--micro">{reasonLabel}</span>
         <span>{payload.reason}</span>
       </div>
+      {nothingSaved ? null : <VaultMac payload={payload} />}
       <div aria-live="polite" className="sign-in-card__state">
         {state === null ? null : state.stage === "approval" ? (
           accounts.length === 0 ? (
-            <p className="sign-in-card__lead">{passwordSignInNoAccount(payload.site)}</p>
+            <p className="sign-in-card__lead">{passwordSignInNoAccount(payload.site, mac)}</p>
           ) : accounts.length === 1 && chosen ? (
             <p className="sign-in-card__lead">
               Sign in as <strong className="sign-in-card__account">{chosen.username}</strong>
@@ -276,7 +306,9 @@ export function PasswordSignInRequestBody({
         <p>
           {chosen !== null
             ? passwordSignInConsent(payload.site, chosen.username)
-            : passwordSignInPrivacy(payload.site)}
+            : nothingSaved
+              ? passwordSignInAddLogin(payload.site, mac)
+              : passwordSignInPrivacy(payload.site)}
         </p>
         {!oneTime && offer && chosen !== null ? (
           <p>{passwordSignInAllowRemembers(chosen.username)}</p>
@@ -311,7 +343,7 @@ export function PasswordSignInRequestBody({
         )}
         <div className="sign-in-card__answers">
           <button className="btn" disabled={locked} onClick={decline} type="button">
-            {busy === "decline" ? "Declining…" : oneTime ? "Don't allow" : "Don’t allow"}
+            {busy === "decline" ? "Declining…" : agentAskAnswers.notNow}
           </button>
           {offer ? (
             <>
@@ -333,7 +365,7 @@ export function PasswordSignInRequestBody({
                 type="button"
               >
                 <Icon name="key" />
-                {oneTime ? "Allow once" : "Allow"}
+                {agentAskAnswers.allow}
               </button>
             </>
           ) : null}

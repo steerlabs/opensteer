@@ -27,17 +27,18 @@ async function mount(
   overrides: Partial<DeploymentAccessDeployment> = {},
   expired = false,
   options: {
-    readonly severalOnly?: boolean;
     readonly second?: boolean;
     /** The screen that asks which Opensteer to open, instead of the sidebar's menu. */
     readonly chooser?: boolean;
+    /** A build with no Opensteer account to sign in to. */
+    readonly noAccount?: boolean;
   } = {},
 ) {
   const id = createId("deployment");
   const snapshot = DeploymentAccessSnapshotSchema.parse({
     account: {
-      available: true,
-      status: expired ? "error" : "signed-in",
+      available: !options.noAccount,
+      status: options.noAccount ? "signed-out" : expired ? "error" : "signed-in",
       detail: expired ? "Your Opensteer account authorization expired. Sign in again." : undefined,
     },
     deployments: [
@@ -51,7 +52,6 @@ async function mount(
         routes: [{ kind: "canonical", origin: "https://lab.example.test", selected: true }],
         lastUsedAt: null,
         onThisComputer: false,
-        accountAccess: null,
         availableActions: ["select"],
         failure: null,
         source: "manual",
@@ -73,7 +73,6 @@ async function mount(
               ],
               lastUsedAt: null,
               onThisComputer: false,
-              accountAccess: null,
               availableActions: ["select"],
               failure: null,
               source: "manual",
@@ -107,18 +106,9 @@ async function mount(
   await act(async () =>
     root?.render(
       options.chooser ? (
-        <DesktopChooser
-          error={null}
-          onConnect={() => undefined}
-          onSetUpHere={null}
-          places={places}
-        />
+        <DesktopChooser error={null} places={places} />
       ) : (
-        <PlaceMenuPlaces
-          onClose={onClose}
-          places={places}
-          severalOnly={options.severalOnly ?? false}
-        />
+        <PlaceMenuPlaces onClose={onClose} places={places} />
       ),
     ),
   );
@@ -192,10 +182,19 @@ it("the current place expands its problem without closing or selecting and offer
   expect(fixture.checkDeployments).toHaveBeenCalledTimes(2);
 });
 
-it("adding a computer closes the chooser before opening the add screen", async () => {
-  const fixture = await mount();
+it("offers no address or pairing door while an account can be signed in to", async () => {
+  await mount();
+  expect(
+    [...document.querySelectorAll<HTMLButtonElement>("button")].some(
+      (button) => button.textContent === "Add a computer",
+    ),
+  ).toBe(false);
+});
+
+it("adding a computer closes the chooser before opening the add screen, in a build without an account", async () => {
+  const fixture = await mount({}, false, { noAccount: true });
   const add = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-    (button) => button.textContent === "Add a computer or server",
+    (button) => button.textContent === "Add a computer",
   );
   expect(add).toBeDefined();
   await act(async () => add!.click());
@@ -206,25 +205,13 @@ it("adding a computer closes the chooser before opening the add screen", async (
   );
 });
 
-it("is a switcher in the sidebar only when there is more than one Opensteer to switch between", async () => {
-  await mount({}, false, { severalOnly: true });
-  expect(document.querySelector(".place-menu__places")).toBeNull();
-  act(() => root?.unmount());
-  root = null;
-  document.body.replaceChildren();
-
-  await mount({}, false, { severalOnly: true, second: true });
-  expect(document.querySelector(".place-menu__heading")?.textContent).toContain("Your Opensteers");
-  expect(document.querySelectorAll(".place-row")).toHaveLength(2);
-});
-
-it("asks which Opensteer to open over the same list the sidebar calls Your Opensteers", async () => {
+it("asks which Opensteer to open over the same list the sidebar calls Computers you can open", async () => {
   // Signing in on a Mac whose account holds two Homes: the screen asks a question, and what it
   // asks about is the one list of a person's Opensteers, named as the sidebar names it.
   await mount({}, false, { chooser: true, second: true });
   expect(document.querySelector("h1")?.textContent).toBe("Choose an Opensteer");
   const list = document.querySelector("ul.place-list");
-  expect(list?.getAttribute("aria-label")).toBe("Your Opensteers");
+  expect(list?.getAttribute("aria-label")).toBe("Computers you can open");
   const chooserRows = [...document.querySelectorAll("ul.place-list .place-row__name")].map(
     (name) => name.textContent,
   );
@@ -232,10 +219,12 @@ it("asks which Opensteer to open over the same list the sidebar calls Your Opens
   root = null;
   document.body.replaceChildren();
 
-  await mount({}, false, { severalOnly: true, second: true });
-  expect(document.querySelector(".place-menu__heading")?.textContent).toContain("Your Opensteers");
+  await mount({}, false, { second: true });
+  expect(document.querySelector(".place-menu__heading")?.textContent).toContain(
+    "Computers you can open",
+  );
   const menuList = document.querySelector("ul.place-list");
-  expect(menuList?.getAttribute("aria-label")).toBe("Your Opensteers");
+  expect(menuList?.getAttribute("aria-label")).toBe("Computers you can open");
   expect(
     [...menuList!.querySelectorAll(".place-row__name")].map((name) => name.textContent),
   ).toEqual(chooserRows);

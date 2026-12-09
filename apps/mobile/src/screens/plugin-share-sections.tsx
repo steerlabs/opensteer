@@ -131,7 +131,7 @@ export function usePluginShareSections(input: {
           // A cloud copy keeps its links when the page can no longer be shared: they still work.
           text: rows.length
             ? "Each link opens the page without signing in. Turn one off to end it."
-            : "People outside this Home can't reach it, so its page can't be shared from here.",
+            : "People outside this Opensteer can't reach it, so its page can't be shared from here.",
         },
       });
   }

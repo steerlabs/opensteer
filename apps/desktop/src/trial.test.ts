@@ -187,7 +187,7 @@ function hostEnvironment(agentHome: string | null): Readonly<Record<string, stri
           manifestPath: "/runtime/web/manifest.json",
         },
       },
-      entrypoints: { host: "/runtime/host" },
+      entrypoints: { host: "/runtime/host", postgres: "/runtime/postgresql/bin/postgres" },
     } as never,
     {
       deploymentId: createId("deployment"),

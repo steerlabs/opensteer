@@ -155,6 +155,7 @@ import {
 } from "@opensteer/core";
 import {
   BrowserPoolAdmissionClosed,
+  homeWaitingReason,
   OpensteerStore,
   withDatabaseOperationSignal,
   withoutDatabaseOperationSignal,
@@ -260,7 +261,7 @@ import { browserViewerEditingVersion, browserViewerMessage } from "./browser-vie
 import { BrowserRuntimeProtocolFailure } from "./runner-browser-runtime.js";
 import type { ShadowCatalog, ShadowInventory } from "./shadow-comparison.js";
 import { ShadowHostSession, ShadowReader } from "./shadow-host.js";
-import { PasskeyService, type PasskeyViewer } from "./passkey-service.js";
+import { PasskeyService, passkeyRefused, type PasskeyViewer } from "./passkey-service.js";
 
 const olderBrowserDialogSchema = BrowserDialogSchema.omit({ id: true });
 
@@ -470,6 +471,25 @@ function browserActionFailure(reason: BrowserActionErrorCode, message: string): 
  * CDP, and state export and import in particular — is identity material or
  * control only the Host itself issues, so it is never relayed from a consumer.
  */
+/** What a viewer sends on its own (a size, a release, a hint): no act of the person's. */
+const viewerUpkeep: ReadonlySet<BrowserClientMessage["type"]> = new Set([
+  "input.cancel",
+  "viewport.follow",
+  "viewport.set",
+  "cursor.reset",
+  "surface.activate",
+]);
+
+/** A viewer's act refused while this Home is sealed for a move. */
+function viewerHeldWhileMoving(): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    reason: homeWaitingReason,
+    message: "Opensteer is moving to another computer. Try again in a moment.",
+    retryable: true,
+  });
+}
+
 const consumerMessageTypes: ReadonlySet<BrowserClientMessage["type"]> = new Set([
   "autofill.fill",
   "passwordSave.answer",
@@ -798,7 +818,6 @@ export interface BrowserRuntimeTarget {
   readonly personFill?: PersonFillVersion | undefined;
   readonly placementKey: string;
   readonly runtimeId: string;
-  readonly main?: boolean;
   readonly localProfileStorage?: { storageInstanceId: string; engine: BrowserEngine };
   /** The Runtime accepts `state.import`; one that predates it is never sent the frame. */
   readonly stateImport?: boolean;
@@ -915,6 +934,8 @@ type LoginLeaseValidator = (input: {
   bindingId?: string;
   profileId?: BrowserProfileId | null;
   tabId?: BrowserSurfaceId;
+  /** The Mac whose browser fills; null when no Runner relays it. */
+  vaultRunnerId: RunnerId | null;
 }) => boolean | Promise<boolean>;
 
 export interface BrowserSignInTarget {
@@ -929,9 +950,8 @@ export interface BrowserSignInTarget {
   readonly profileName: string | null;
   readonly live: boolean;
   readonly stateImport: boolean;
-  readonly main: boolean;
   readonly engine?: BrowserEngine;
-  /** The session's browser runs saved-password sign-ins on its computer. */
+  /** The session's browser fills saved logins and cards from its own Mac's vault. */
   readonly cardFill?: boolean;
   readonly signIn: boolean;
   /** The computer that runs the session's browser, when a Runner relays it. */
@@ -988,6 +1008,11 @@ export interface TabPlaceHooks {
 }
 
 interface BrowserServiceOptions {
+  /**
+   * A viewer's input leaving the Home: counted until it is handed to the browser, or refused
+   * (undefined) while this Home is sealed for a move (`SealedHome.admit`).
+   */
+  readonly admitViewerSend?: () => (() => void) | undefined;
   readonly requireAgentAccess?: (
     runnerId: RunnerId,
     database: TabDatabase | undefined,
@@ -1143,6 +1168,7 @@ export class BrowserService {
   readonly #readWindowStill: BrowserServiceOptions["readWindowStill"];
   /** Every picture of this service's tabs reaches viewers through this hub (`/v1/media`). */
   readonly #media: MediaHub | undefined;
+  readonly #admitViewerSend: BrowserServiceOptions["admitViewerSend"];
 
   get media(): MediaHub {
     if (!this.#media) throw new Error("Browser service has no Home media hub.");
@@ -1373,6 +1399,7 @@ export class BrowserService {
 
   constructor(options: BrowserServiceOptions) {
     this.#media = options.media;
+    this.#admitViewerSend = options.admitViewerSend;
     this.#tabStills = options.tabStills ?? new TabStills();
     this.#readWindowStill = options.readWindowStill;
     this.#pools = new Map(options.pools ?? []);
@@ -2151,6 +2178,7 @@ export class BrowserService {
         onViewerInput: (userId, surfaceId) => {
           this.#media?.markViewerInput(userId, sessionId, surfaceId);
         },
+        ...(this.#admitViewerSend ? { admitViewerSend: this.#admitViewerSend } : {}),
         onTabDialog: (surfaceId, open) =>
           this.#media?.notifyTargetDialog(sessionId, surfaceId, open),
         onTabsChanged: (structural) => {
@@ -7916,9 +7944,17 @@ export class BrowserService {
                       : command.parameters,
                   )
                 : null;
-            if (lease && broker.live && this.#resolveTarget(placementOf(record))?.main !== true)
+            // A browser on no Mac with Passwords has no vault to fill from.
+            if (
+              lease &&
+              broker.live &&
+              !(command.method === "Opensteer.fillCard" ? broker.cardFill : broker.signIn)
+            )
               return {
-                result: Promise.resolve({ status: "unavailable", reason: "main-browser-required" }),
+                result: Promise.resolve({
+                  status: "unavailable",
+                  reason: "no-passwords-in-this-browser",
+                }),
               };
             const fillAllowed = async () =>
               lease?.success &&
@@ -7929,6 +7965,7 @@ export class BrowserService {
                 loginRef: lease.data.loginRef,
                 sessionId: record.id,
                 deploymentId: this.#deploymentId,
+                vaultRunnerId: broker.computer?.runnerId ?? null,
                 ...(input.agentBindingId.startsWith("session:")
                   ? {
                       bindingId: input.agentBindingId,
@@ -8551,7 +8588,6 @@ export class BrowserService {
       signIn: broker?.signIn ?? false,
       computer: broker?.computer ?? null,
       stateImport: broker?.stateImport ?? false,
-      main: target?.main === true,
       ...(target?.localProfileStorage ? { engine: target.localProfileStorage.engine } : {}),
     };
   }
@@ -8754,7 +8790,6 @@ export class BrowserService {
       (sessionId, tabId, holder) =>
         held.get(sessionId)?.get(tabId) === holder && !allowed.has(tabId),
     );
-    // A shared Chrome tab is outside the workspace tab store and has its own cleanup.
     return (
       watchedTab !== null &&
       !allowed.has(watchedTab) &&
@@ -9897,9 +9932,7 @@ export class BrowserService {
         ...(poolFence ? { pool: poolFence } : {}),
         access: "read-write",
         ...(target.passkeys && this.#passkeys ? { passkeys: 1 } : {}),
-        ...(target.personFill && target.main === true && this.#personal
-          ? { personFillVersion: target.personFill }
-          : {}),
+        ...(target.personFill && this.#personal ? { personFillVersion: target.personFill } : {}),
         ...(target.navigationVersion ? { navigationVersion: 1 } : {}),
         ...(target.navigationAttributionVersion ? { navigationAttributionVersion: 1 } : {}),
         ...(target.popupFollowVersion ? { popupFollowVersion: 1 } : {}),
@@ -10061,6 +10094,7 @@ export class BrowserService {
             onViewerInput: (userId, surfaceId) => {
               this.#media?.markViewerInput(userId, sessionId, surfaceId);
             },
+            ...(this.#admitViewerSend ? { admitViewerSend: this.#admitViewerSend } : {}),
             onTabDialog: (surfaceId, open) =>
               this.#media?.notifyTargetDialog(sessionId, surfaceId, open),
             ...(this.#workspaceTabs
@@ -10095,8 +10129,8 @@ export class BrowserService {
             computer: target.computer ?? null,
             connectTimeoutMs: this.#connectTimeoutMs,
             fileStaging: target.fileStaging === true,
-            cardFill: target.main === true && target.cardFill === true,
-            signIn: target.main === true && target.signIn === true,
+            cardFill: target.cardFill === true,
+            signIn: target.signIn === true,
             stateImport: target.stateImport === true,
             onState: (state) => {
               // Abort waits on the ready frame, so a held row lock must not outlive the attach deadline.
@@ -11418,6 +11452,8 @@ interface HostedBrowserBrokerOptions {
     state?: "live" | "asleep" | "removed",
   ) => void;
   readonly onViewerInput?: (userId: UserId, surfaceId: string) => void;
+  /** `BrowserServiceOptions.admitViewerSend`. */
+  readonly admitViewerSend?: () => (() => void) | undefined;
   /** A JavaScript dialog opened or closed on a tab, for whoever owes its picture. */
   readonly onTabDialog?: (surfaceId: string, open: boolean) => void;
   readonly onActivity: (activity: BrowserRuntimeActivity) => void;
@@ -11614,6 +11650,7 @@ export class HostedBrowserBroker {
   readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
   readonly #onTabDialog: HostedBrowserBrokerOptions["onTabDialog"];
   readonly #onViewerInput: HostedBrowserBrokerOptions["onViewerInput"];
+  readonly #admitViewerSend: HostedBrowserBrokerOptions["admitViewerSend"];
   #pageNoticeTimer: NodeJS.Timeout | null = null;
   readonly #cdpListeners = new Set<
     (event: Extract<BrowserServerMessage, { type: "cdp.event" }>["event"]) => void
@@ -11757,7 +11794,28 @@ export class HostedBrowserBroker {
               },
             })),
           result: (message) => {
-            void this.#sendCommand(message).catch(() => undefined);
+            // A website's passkey answered in the viewer signs that site in: the person's act,
+            // admitted like any other viewer send and counted until handed to the browser, so
+            // while this Home is sealed for a move it is refused instead. A refusal changes
+            // nothing and always goes.
+            const answers = message.outcome.kind !== "refused";
+            const release = answers ? this.#admitViewerSend?.() : undefined;
+            const outgoing =
+              answers && this.#admitViewerSend && !release
+                ? { ...message, outcome: passkeyRefused }
+                : message;
+            let pending = release;
+            const handedOff = () => {
+              pending?.();
+              pending = undefined;
+            };
+            try {
+              void this.#sendCommand(outgoing, undefined, handedOff)
+                .catch(() => undefined)
+                .finally(handedOff);
+            } catch {
+              handedOff();
+            }
           },
         })
       : undefined;
@@ -11771,6 +11829,7 @@ export class HostedBrowserBroker {
     this.#onTabDocument = options.onTabDocument;
     this.#onTabDialog = options.onTabDialog;
     this.#onViewerInput = options.onViewerInput;
+    this.#admitViewerSend = options.admitViewerSend;
     this.cdpBoundary = options.cdpBoundary;
     this.agentActions = options.agentActions;
     this.basicInput = options.basicInput;
@@ -14198,6 +14257,33 @@ export class HostedBrowserBroker {
         this.#onViewerInput?.(outlet.userId, addressedSurface);
       }
     }
+    // While this Home is sealed for a move nothing the person does here leaves it: the other
+    // computer takes over from the snapshot. Upkeep the viewer sends on its own is no act and
+    // passes. A send admitted before the seal is counted until it is handed to the browser.
+    const upkeep = viewerUpkeep.has(message.type);
+    const admitted = upkeep ? undefined : this.#admitViewerSend?.();
+    if (!upkeep && this.#admitViewerSend && !admitted)
+      return this.#refuseViewer(outlet, message, viewerHeldWhileMoving());
+    let release = admitted;
+    const handedOff = () => {
+      release?.();
+      release = undefined;
+    };
+    // Released on every path, once handed off or refused: a count never released holds every
+    // later seal's drain.
+    try {
+      return this.#sendAdmittedViewerMessage(outlet, message, handedOff).finally(handedOff);
+    } catch (error) {
+      handedOff();
+      throw error;
+    }
+  }
+
+  #sendAdmittedViewerMessage(
+    outlet: BrowserConsumerOutlet,
+    message: BrowserClientMessage,
+    handedOff: () => void,
+  ): Promise<void> {
     // The Host is the one source of a viewer's identity, sequence and generation: a viewer says
     // none of them, and anything it says is replaced. Its generation advances on its cancel and
     // on each re-target, here and nowhere else.
@@ -14256,6 +14342,7 @@ export class HostedBrowserBroker {
       undefined,
       () => {
         submitted = true;
+        handedOff();
       },
       undefined,
       () => !outlet.closed,
@@ -14278,14 +14365,7 @@ export class HostedBrowserBroker {
     error: unknown,
   ): Promise<void> {
     // Upkeep the viewer sends on its own (a size, a release, a hint) is no act of the person's.
-    if (
-      message.type === "input.cancel" ||
-      message.type === "viewport.follow" ||
-      message.type === "viewport.set" ||
-      message.type === "cursor.reset" ||
-      message.type === "surface.activate"
-    )
-      return Promise.resolve();
+    if (viewerUpkeep.has(message.type)) return Promise.resolve();
     const failure =
       error instanceof OpensteerError
         ? error

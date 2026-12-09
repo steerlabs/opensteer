@@ -46,7 +46,7 @@ export function registerDesktopUpdateMaintenance(
         throw new OpensteerError({
           code: "conflict",
           message:
-            "Remote desktop updates are unsupported on server Deployments. Update on that computer.",
+            "This Opensteer can’t be updated from another device. Update it on its own computer.",
         });
       void reply.header("cache-control", "no-store");
       return updates.request(session, DesktopUpdateRequestSchema.parse(request.body));

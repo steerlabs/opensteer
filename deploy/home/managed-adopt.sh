@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Thin Docker/Compose operations wrapper invoked by managed-adopt.py.
+# All adoption decisions and state transitions live in managed-adopt.py; this
+# script only executes container, database, and Host probes under Compose.
+set -euo pipefail
+umask 077
+
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=deploy/home/common.sh
+source "$source_dir/common.sh"
+# shellcheck source=deploy/home/backup.sh
+source "$source_dir/backup.sh"
+
+action=${1:-}
+shift || true
+
+case "$action" in
+  adopt)
+    [[ $# == 6 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID KIND FROM_EPOCH"
+    archive_path=$1
+    data_key_file=$2
+    token_file=$3
+    transfer_id=$4
+    kind=$5
+    from_epoch=$6
+    [[ -f $archive_path && ! -L $archive_path ]] || fail "Missing archive file."
+    [[ -f $data_key_file && ! -L $data_key_file ]] || fail "Missing data key file."
+    [[ -f $token_file && ! -L $token_file ]] || fail "Missing completion token file."
+    [[ $kind == change || $kind == restore ]] || fail "Invalid adoption kind."
+    [[ $from_epoch =~ ^[1-9][0-9]{0,8}$ ]] || fail "Invalid from-epoch."
+
+    # Copies of the two secrets owned by uid 10001 (the Host container user), mode 0600, so the
+    # tool can read them without loosening the root-owned originals. They live in one fixed
+    # private folder beside the originals, which the controller also removes on resume, after
+    # every adopt and on completion: a power loss that skips this trap leaves no other copy.
+    stage="$(dirname -- "$data_key_file")/run"
+    rm -rf -- "$stage"
+    trap 'rm -rf -- "$stage"' EXIT
+    install -d -m 0700 "$stage"
+    install -o 10001 -g 10001 -m 0600 "$data_key_file" "$stage/data.key"
+    install -o 10001 -g 10001 -m 0600 "$token_file" "$stage/completion.token"
+
+    write_caddyfile
+    compose up -d --wait --wait-timeout 240 --pull never postgres
+    status=0
+    # The sealed archive goes to the Host's own adopt tool, which places nothing until the whole
+    # archive has authenticated under the data key the account issued for it. It runs with no
+    # network (compose.adopt.yaml): PostgreSQL is its socket volume, the archive its stdin.
+    compose_adopt=true compose run --rm -T --no-deps \
+      -v "$stage/data.key:/run/adopt/data.key:ro" \
+      -v "$stage/completion.token:/run/adopt/completion.token:ro" \
+      host node dist/deployment-transfer.js adopt \
+        --input - \
+        --data-key-file /run/adopt/data.key \
+        --kind "$kind" \
+        --transfer-id "$transfer_id" \
+        --completion-token-file /run/adopt/completion.token \
+        --from-epoch "$from_epoch" \
+      < "$archive_path" || status=$?
+    exit "$status"
+    ;;
+
+  start)
+    [[ $# == 0 ]] || fail "Usage: managed-adopt.sh start"
+    snapshot=$(pod_snapshot 2>/dev/null) || snapshot=''
+    if [[ -n $snapshot ]] && pod_healthy "$snapshot"; then
+      exit 0
+    fi
+    start_pod
+    ;;
+
+  host-status)
+    [[ $# == 1 ]] || fail "Usage: managed-adopt.sh host-status EXPECTED_DEPLOYMENT_ID"
+    expected_deployment_id=$1
+    snapshot=$(pod_snapshot 2>/dev/null) || snapshot=''
+    if [[ -z $snapshot ]] || ! snapshot_host_pid "$snapshot" >/dev/null 2>&1; then
+      echo down
+      exit 0
+    fi
+    health=$(host_healthz 2>/dev/null) || { echo down; exit 0; }
+    if jq -e '.superseded == true' <<< "$health" >/dev/null 2>&1; then
+      echo superseded
+      exit 0
+    fi
+    if ! jq -e '.ok == true' <<< "$health" >/dev/null 2>&1; then
+      echo waiting
+      exit 0
+    fi
+    standing=$(postgres_tool psql -tAc "
+      select case
+        when superseded_epoch is not null then 'superseded'
+        when pending_completion_transfer_id is not null then 'waiting'
+        when lease_until is not null and lease_until > now() then 'ok'
+        else 'waiting'
+      end
+      from main_computer
+      where singleton_key = 'primary'
+    " 2>/dev/null | tr -d '[:space:]') || standing='waiting'
+    case "$standing" in
+      superseded)
+        echo superseded
+        ;;
+      ok)
+        # Confirm the live Host serves the expected Deployment and the pod is healthy.
+        discovery=$(local_discovery 2>/dev/null) || { echo waiting; exit 0; }
+        actual=$(jq -r '.deploymentId // empty' <<< "$discovery" 2>/dev/null) || actual=''
+        if [[ $actual == "$expected_deployment_id" ]] && pod_healthy "$snapshot"; then
+          echo ok
+        else
+          echo waiting
+        fi
+        ;;
+      *)
+        echo waiting
+        ;;
+    esac
+    ;;
+
+  reset-attempt)
+    [[ $# == 0 ]] || fail "Usage: managed-adopt.sh reset-attempt"
+    # Dropping every volume is safe here, unlike on a Mac: a Cloud Computer's volumes are its own,
+    # made fresh for this adoption, and nothing of the person's reaches them before the adopted
+    # Host completes the move (no one has a shell here, and that Host starts no work until then).
+    # --remove-orphans takes the adopt tool's one-off container too: one a power loss left
+    # behind would keep its volumes in use, and `down` would leave them (and still succeed).
+    compose down --volumes --remove-orphans
+    ;;
+
+  *)
+    fail "Usage: managed-adopt.sh {adopt|start|host-status|reset-attempt}"
+    ;;
+esac

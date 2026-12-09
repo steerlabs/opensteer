@@ -198,7 +198,7 @@ describe("ComputerAppsSection", () => {
 
     await click(button(container, "Review request"));
     expect(labelledInput(container, "Read and send").checked).toBe(true);
-    await click(button(container, "Allow and continue"));
+    await click(button(container, "Allow"));
 
     expect(approveAccess).toHaveBeenCalledWith({
       access: "read-write",
@@ -220,9 +220,9 @@ describe("ComputerAppsSection", () => {
 
     await click(button(container, "Finish setup"));
     expect(container.textContent).not.toContain("is ready");
-    await click(button(container, "Allow and continue"));
-    expect(button(container, "Allow and continue")).not.toBeNull();
-    await click(button(container, "Allow and continue"));
+    await click(button(container, "Allow"));
+    expect(button(container, "Allow")).not.toBeNull();
+    await click(button(container, "Allow"));
     expect(approveAccess).toHaveBeenCalledTimes(2);
     expect(approveAccess).toHaveBeenLastCalledWith({
       access: "read-write",
@@ -245,7 +245,7 @@ describe("ComputerAppsSection", () => {
       });
 
       await click(button(container, "Finish setup"));
-      await click(button(container, "Allow and continue"));
+      await click(button(container, "Allow"));
       expect(approveAccess).toHaveBeenCalledWith(
         expect.objectContaining({ access, request, runnerId: macMini }),
       );
@@ -261,7 +261,7 @@ describe("ComputerAppsSection", () => {
     });
 
     await click(button(container, "Finish setup"));
-    await click(button(container, "Allow and continue"));
+    await click(button(container, "Allow"));
     expect(container.textContent).toContain("Checking setup…");
     expect(container.textContent).not.toContain("is ready");
   });
@@ -275,7 +275,7 @@ describe("ComputerAppsSection", () => {
     });
 
     await click(button(container, "Finish setup"));
-    await click(button(container, "Allow and continue"));
+    await click(button(container, "Allow"));
     expect(container.textContent).toContain("Allow Messages on this Mac");
     expect(container.textContent).not.toContain("is ready");
   });
@@ -295,7 +295,7 @@ describe("ComputerAppsSection", () => {
     });
 
     await click(button(container, "Finish setup"));
-    await click(button(container, "Allow and continue"));
+    await click(button(container, "Allow"));
     expect(container.textContent).toContain("Setup is unavailable");
     expect(container.textContent).not.toContain("is ready");
   });
@@ -326,14 +326,14 @@ describe("ComputerAppsSection", () => {
     };
     const { container, render } = await mount(input);
     await click(button(container, "Finish setup"));
-    await click(button(container, "Allow and continue"));
+    await click(button(container, "Allow"));
     expect(container.textContent).toContain("is ready");
 
     await render({
       ...input,
       setupRequests: [{ ...request, id: "00000000-0000-4000-8000-000000000005" }],
     });
-    expect(button(container, "Allow and continue")).not.toBeNull();
+    expect(button(container, "Allow")).not.toBeNull();
     expect(container.textContent).not.toContain("is ready");
   });
 
@@ -349,11 +349,11 @@ describe("ComputerAppsSection", () => {
       };
       const { container, render } = await mount(input);
       await click(button(container, "Finish setup"));
-      await click(button(container, "Allow and continue"));
+      await click(button(container, "Allow"));
       expect(container.textContent).toContain("is ready");
 
       await render({ ...input, connections: access ? [connection(access)] : [] });
-      expect(button(container, "Allow and continue")).not.toBeNull();
+      expect(button(container, "Allow")).not.toBeNull();
       expect(container.textContent).not.toContain("is ready");
     },
   );
@@ -368,9 +368,9 @@ describe("ComputerAppsSection", () => {
     });
 
     await click(button(container, "Finish setup"));
-    await click(button(container, "Allow and continue"));
+    await click(button(container, "Allow"));
     expect(container.textContent).toContain("Couldn't confirm this app changed.");
-    expect(button(container, "Allow and continue").disabled).toBe(false);
+    expect(button(container, "Allow").disabled).toBe(false);
   });
 
   it("opens this Mac's setup at the reading step, disclosing what Full Disk Access opens", async () => {
@@ -630,7 +630,7 @@ describe("ComputerAppsSection on an iPhone seen from another device", () => {
 
     expect(rowStatus(container)).toBe("Off · Waiting for approval on Alex's iPhone");
     expect(container.textContent).not.toContain("Mac");
-    await click(button(container, "Decline"));
+    await click(button(container, "Not now"));
     expect(onCancelSetupRequest).toHaveBeenCalledWith(request);
   });
 
@@ -650,7 +650,7 @@ describe("ComputerAppsSection on an iPhone seen from another device", () => {
     expect(rowStatus(container)).toBe(
       "Paused · Can read · Alex's iPhone is offline · More access waiting for approval",
     );
-    expect(buttonTexts(container)).toEqual(expect.arrayContaining(["Decline", "Manage"]));
+    expect(buttonTexts(container)).toEqual(expect.arrayContaining(["Not now", "Manage"]));
     await click(button(container, "Manage"));
     expect(buttonTexts(container)).toContain("Turn off Calendar");
   });

@@ -398,7 +398,11 @@ export function createFakeIphoneApps(
     raise(issue, message) {
       set({
         connection:
-          issue === "host-unreachable" || issue === "remote-access-off" ? "retrying" : "stopped",
+          issue === "host-unreachable" ||
+          issue === "remote-access-off" ||
+          issue === "sign-in-required"
+            ? "retrying"
+            : "stopped",
         issue,
         issueMessage: message ?? null,
       });

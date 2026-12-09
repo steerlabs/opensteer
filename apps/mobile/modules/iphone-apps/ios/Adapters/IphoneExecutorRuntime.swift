@@ -131,6 +131,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     case .needsUpdate: "needs-update"
     case .profileMismatch: "profile-mismatch"
     case .protocolError: "protocol-error"
+    case .signInRequired: "sign-in-required"
     case .failed: "failed"
     }
   }
@@ -375,6 +376,15 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     let issuedAt = ISO8601DateFormatter.leave.string(from: Date())
     let signed = try storage.signSessionBinding(deploymentId: deploymentId, sessionId: sessionId, issuedAt: issuedAt)
     return ["runnerId": signed.runnerId, "issuedAt": issuedAt, "signature": signed.signature]
+  }
+
+  func signPresence(deploymentId: String, sessionId: String, command: String, inputDigest: String) throws -> [String: String] {
+    lock.lock(); defer { lock.unlock() }
+    guard let storage else { throw IdentityStoreError.missingIdentity }
+    let issuedAt = ISO8601DateFormatter.leave.string(from: Date())
+    let signature = try storage.signPresence(deploymentId: deploymentId, sessionId: sessionId,
+      command: command, inputDigest: inputDigest, issuedAt: issuedAt)
+    return ["issuedAt": issuedAt, "signature": signature]
   }
 
   func disconnect() -> [String: String?] {

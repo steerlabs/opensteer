@@ -1,13 +1,15 @@
 import type { AuthSessionSummary } from "@opensteer/core";
 import {
   computerGlyph,
-  deviceStoppedLabel,
   deviceWords,
   devicesScreen,
+  isPhoneMachine,
   type DeviceRowTone,
+  type DeviceScreenRow,
   type HomeKindFact,
 } from "@opensteer/client/computers";
 import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { IphoneAppsState } from "../iphone-apps/controller.js";
 import { phoneMembership } from "../phone-setup/phone-setup.js";
 import type { SFSymbolName } from "../ui/symbol.js";
@@ -31,7 +33,7 @@ export interface DeviceListRow {
 }
 
 interface DeviceListSection {
-  readonly key: "home" | "devices" | "signed-in";
+  readonly key: "main" | "computers" | "phones" | "signed-in";
   readonly title: string;
   readonly footer: string | null;
   readonly rows: readonly DeviceListRow[];
@@ -44,15 +46,15 @@ export type PhoneHere =
   | { readonly state: "none" };
 
 /**
- * Where this phone stands with the Home `deploymentId`: one of its devices, set up with another
- * Home (named as this phone lists it, else as it was set up), still being set up, or none of these.
- * Only a phone the Home lists as ready is one of its devices.
+ * Where this phone stands with the Opensteer `deploymentId`: one of its devices, set up with
+ * another Opensteer (named as this phone lists it, else as it was set up), still being set up, or
+ * none of these. Only a phone listed as ready is one of its devices.
  */
 export function phoneHere(input: {
   readonly deploymentId: string;
   readonly iphoneAppsAvailable: boolean;
   readonly iphone: IphoneAppsState;
-  /** How this phone lists another Home, where it does. */
+  /** How this phone lists another Opensteer, where it does. */
   readonly deploymentName?: (deploymentId: string) => string | undefined;
 }): PhoneHere {
   const membership = phoneMembership({
@@ -76,7 +78,7 @@ export function phoneHere(input: {
 
 const homeSymbols = { server: "server.rack", cloud: "cloud" } as const;
 
-/** The phone's Devices screen: the Home, then every Device with this phone first, then sessions. */
+/** The phone's Devices screen: Main computer, Computers, Phones, then Also signed in. */
 export function deviceListSections(input: {
   readonly machines: readonly MachineSummary[];
   readonly sessions: readonly AuthSessionSummary[];
@@ -85,6 +87,8 @@ export function deviceListSections(input: {
   readonly home: HomeKindFact;
   readonly deploymentName: string;
   readonly devicesAvailable: boolean;
+  readonly lastBackupAt?: string | null | undefined;
+  readonly mainComputer?: MainComputerStatus | null | undefined;
   readonly otherDevices?: readonly OtherDevice[];
   readonly now?: Date;
 }): readonly DeviceListSection[] {
@@ -96,69 +100,69 @@ export function deviceListSections(input: {
     home: input.home,
     deploymentName: input.deploymentName,
     devicesAvailable: input.devicesAvailable,
+    ...(input.lastBackupAt !== undefined ? { lastBackupAt: input.lastBackupAt } : {}),
+    mainComputer: input.mainComputer,
     ...(input.now ? { now: input.now } : {}),
   });
-  const homeMachine = input.machines.find(({ id }) => id === screen.home.machineId) ?? null;
-  const homeRow: DeviceListRow = {
-    key: screen.home.machineId ?? "home",
-    title: screen.home.title,
-    // The person's Stop on the Home Mac itself, in the Mac's own words, says more than its kind.
-    detail:
-      (homeMachine === null ? null : deviceStoppedLabel(homeMachine, input.now)) ??
-      screen.home.detail,
+  const homeMachine = input.machines.find(({ id }) => id === screen.main.machineId) ?? null;
+  const mainRow: DeviceListRow = {
+    key: screen.main.machineId ?? "main",
+    title: screen.main.title,
+    detail: [screen.main.detail, screen.main.backedUp].filter(Boolean).join(" · "),
     symbol:
-      screen.home.symbol === "laptop"
+      screen.main.symbol === "laptop"
         ? homeMachine === null
           ? "laptopcomputer"
           : computerSymbols[computerGlyph(homeMachine)]
-        : homeSymbols[screen.home.symbol],
+        : homeSymbols[screen.main.symbol],
     opens:
-      screen.home.machineId === null ? null : { kind: "device", machineId: screen.home.machineId },
+      screen.main.machineId === null ? null : { kind: "device", machineId: screen.main.machineId },
   };
-  const row = (device: (typeof screen.devices)[number]): DeviceListRow => {
-    const kind = device.thisDevice ? null : deviceKindLabel(device.machine);
-    const temporary = device.temporary ? deviceWords("devices.temporary.badge") : null;
+  const row = (device: DeviceScreenRow): DeviceListRow => {
+    const tags = [
+      device.main ? deviceWords("devices.tag.main") : null,
+      device.thisDevice ? deviceWords("devices.tag.thisDevice") : null,
+      device.temporary ? deviceWords("devices.temporary.badge") : null,
+    ];
     return {
       key: device.machine.id,
       title: device.title,
-      detail: device.thisDevice
-        ? `This ${input.noun} · ${device.detail}`
-        : [kind, temporary, device.detail].filter(Boolean).join(" · "),
+      detail: [...tags, device.detail].filter(Boolean).join(" · "),
       symbol: deviceSymbol(device.machine, device.thisDevice),
       opens: { kind: "device", machineId: device.machine.id },
       ...(attention(device.tone) ? { tone: "attention" as const } : {}),
     };
   };
-  const thisDevice = screen.devices.find((device) => device.thisDevice);
-  const first: DeviceListRow[] =
-    thisDevice !== undefined
-      ? [row(thisDevice)]
-      : input.here.state === "elsewhere"
+  const computerRows = screen.computers.map(row);
+  const thisPhoneInList = screen.phones.some((device) => device.thisDevice);
+  const syntheticHere: DeviceListRow[] = thisPhoneInList
+    ? []
+    : input.here.state === "elsewhere"
+      ? [
+          {
+            key: "this-phone",
+            title: `This ${input.noun}`,
+            detail: `Set up with ${input.here.deploymentName}`,
+            symbol: "smartphone",
+            opens: {
+              kind: "use-here",
+              elsewhere: input.here.deploymentId,
+              elsewhereName: input.here.deploymentName,
+            },
+          },
+        ]
+      : input.here.state === "needs-setup"
         ? [
             {
               key: "this-phone",
-              title: `This ${input.noun}`,
-              detail: `Set up with ${input.here.deploymentName}`,
+              title: input.here.deviceName,
+              detail: `${deviceWords("devices.tag.thisDevice")} · Finish setting up`,
               symbol: "smartphone",
-              opens: {
-                kind: "use-here",
-                elsewhere: input.here.deploymentId,
-                elsewhereName: input.here.deploymentName,
-              },
+              opens: { kind: "set-up" },
             },
           ]
-        : input.here.state === "needs-setup"
-          ? [
-              {
-                key: "this-phone",
-                title: input.here.deviceName,
-                detail: `This ${input.noun} · Finish setting up`,
-                symbol: "smartphone",
-                opens: { kind: "set-up" },
-              },
-            ]
-          : [];
-  const others = screen.devices.filter((device) => !device.thisDevice).map(row);
+        : [];
+  const phoneRows = [...syntheticHere, ...screen.phones.map(row)];
   // This phone's own unbound session is the phone itself, never "also signed in".
   const signedIn = screen.alsoSignedIn
     .filter(({ session }) => !session.current)
@@ -171,40 +175,54 @@ export function deviceListSections(input: {
     }));
   const sections: DeviceListSection[] = [
     {
-      key: "home",
-      title: deviceWords("devices.section.home"),
+      key: "main",
+      title: deviceWords("devices.section.main"),
       footer: screen.lead,
-      rows: [homeRow],
+      rows: [mainRow],
     },
-    {
-      key: "devices",
-      title: deviceWords("devices.section.devices"),
-      footer: null,
-      rows: [...first, ...others],
-    },
-    {
-      key: "signed-in",
-      title: deviceWords("devices.section.alsoSignedIn"),
-      footer: screen.alsoSignedInCaption,
-      rows: signedIn,
-    },
+    ...(computerRows.length > 0
+      ? [
+          {
+            key: "computers" as const,
+            title: deviceWords("devices.section.computers"),
+            footer: null,
+            rows: computerRows,
+          },
+        ]
+      : []),
+    phoneRows.length > 0
+      ? {
+          key: "phones",
+          title: deviceWords("devices.section.phones"),
+          footer: null,
+          rows: phoneRows,
+        }
+      : {
+          key: "phones",
+          title: "",
+          footer: deviceWords("devices.phones.empty"),
+          rows: [],
+        },
+    ...(signedIn.length > 0
+      ? [
+          {
+            key: "signed-in" as const,
+            title: deviceWords("devices.section.alsoSignedIn"),
+            footer: screen.alsoSignedInCaption,
+            rows: signedIn,
+          },
+        ]
+      : []),
   ];
-  return sections.filter((section) => section.rows.length > 0);
+  return sections;
 }
 
 function attention(tone: DeviceRowTone): boolean {
   return tone === "asleep" || tone === "attention";
 }
 
-/** What kind of device it is, where its name alone doesn't say: from the Host's kind only. */
-export function deviceKindLabel(machine: Pick<MachineSummary, "kind">): string | null {
-  if (machine.kind === "agent-phone") return "Agent Phone";
-  if (machine.kind === "server") return "Server";
-  return null;
-}
-
 function deviceSymbol(machine: MachineSummary, thisDevice: boolean): SFSymbolName {
-  if (thisDevice || machine.kind === "phone" || machine.kind === "agent-phone") return "smartphone";
+  if (thisDevice || isPhoneMachine(machine)) return "smartphone";
   if (machine.kind === "server") return "server.rack";
   return computerSymbols[computerGlyph(machine)];
 }

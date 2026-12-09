@@ -109,6 +109,8 @@ import type {
   DesktopLocalExecutionStatus,
   DesktopLocalExecutionInput,
   DesktopDeviceSessionBinding,
+  DesktopPresenceProveInput,
+  DesktopPresenceProveResult,
   DesktopLoopbackAuthCallbackInput,
   DesktopLoopbackAuthCallbackResult,
   DesktopOpenExternalUrlInput,
@@ -122,7 +124,8 @@ import type {
   DesktopPrepareIntegrationAuthorizationReturnResult,
   DesktopPickFolderResult,
   DesktopRequestFullDiskAccessResult,
-  DesktopRemoveAccountDeploymentInput,
+  DesktopAddThisMacInput,
+  DesktopMainComputerChoiceInput,
   DesktopBadgeCountInput,
   DesktopNotificationResult,
   DesktopNotificationSupport,
@@ -186,7 +189,11 @@ import {
   DesktopPrepareIntegrationAuthorizationReturnInputSchema,
   DesktopPrepareIntegrationAuthorizationReturnResultSchema,
   DesktopRequestFullDiskAccessResultSchema,
-  DesktopRemoveAccountDeploymentInputSchema,
+  DesktopAddThisMacInputSchema,
+  DesktopAddThisMacResultSchema,
+  DesktopMainComputerChoiceInputSchema,
+  DesktopRestoreHereResultSchema,
+  DesktopStartNewHereResultSchema,
   DesktopBadgeCountInputSchema,
   DesktopNotificationPreferenceInputSchema,
   DesktopNotificationResultSchema,
@@ -410,8 +417,39 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       DesktopPersonalOldDataStateSchema.nullable().parse(
         await invoke(desktopBridgeChannels.personalOldData),
       ),
-    startFresh: () => invoke<void>(desktopBridgeChannels.personalStartFresh),
+    prepareErase: async () =>
+      DesktopPersonalOldDataStateSchema.parse(
+        await invoke(desktopBridgeChannels.personalPrepareErase),
+      ),
+    cancelErase: () => invoke<void>(desktopBridgeChannels.personalCancelErase),
+    startFresh: () => invoke<void | "cancelled">(desktopBridgeChannels.personalStartFresh),
   },
+  addThisMac: async (input: DesktopAddThisMacInput) => {
+    const answer = await invoke(
+      desktopBridgeChannels.addThisMac,
+      DesktopAddThisMacInputSchema.parse(input),
+    );
+    settleDesktopAccessAnswer(answer);
+    return DesktopAddThisMacResultSchema.parse(answer);
+  },
+  restoreHere: async (input: DesktopMainComputerChoiceInput) =>
+    DesktopRestoreHereResultSchema.parse(
+      await invoke(
+        desktopBridgeChannels.restoreHere,
+        DesktopMainComputerChoiceInputSchema.parse(input),
+      ),
+    ),
+  startNewHere: async (input: DesktopMainComputerChoiceInput) =>
+    DesktopStartNewHereResultSchema.parse(
+      await invoke(
+        desktopBridgeChannels.startNewHere,
+        DesktopMainComputerChoiceInputSchema.parse(input),
+      ),
+    ),
+  cancelRestoreWait: () => invoke<void>(desktopBridgeChannels.cancelRestoreWait),
+  retryMoveHere: () => invoke<void>(desktopBridgeChannels.retryMoveHere),
+  cancelMoveHere: () => invoke<void>(desktopBridgeChannels.cancelMoveHere),
+  dismissMainComputerNotice: () => invoke<void>(desktopBridgeChannels.dismissMainComputerNotice),
   cloudComputerRead: async () =>
     DesktopCloudComputerReadResultSchema.parse(
       await invoke(desktopBridgeChannels.cloudComputerRead),
@@ -1133,11 +1171,6 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
   reauthorize: () => invokeAccess(desktopBridgeChannels.reauthorize),
   checkDeployments: () => invokeAccess(desktopBridgeChannels.checkDeployments),
   refreshDirectory: () => invokeAccess(desktopBridgeChannels.refreshDirectory),
-  removeFromAccount: (input: DesktopRemoveAccountDeploymentInput) =>
-    invokeAccess(
-      desktopBridgeChannels.removeFromAccount,
-      DesktopRemoveAccountDeploymentInputSchema.parse(input),
-    ),
   linkPersonal: () => invokeAccess(desktopBridgeChannels.linkPersonal),
   retry: () => invokeAccess(desktopBridgeChannels.retry),
   requestFullDiskAccess: async () =>
@@ -1155,6 +1188,8 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
   signOut: () => invokeAccess(desktopBridgeChannels.signOut),
   bindDeviceSession: (input: DesktopLocalExecutionInput) =>
     invoke<DesktopDeviceSessionBinding>(desktopBridgeChannels.bindDeviceSession, input),
+  provePresence: (input: DesktopPresenceProveInput) =>
+    invoke<DesktopPresenceProveResult>(desktopBridgeChannels.provePresence, input),
   retryDeviceConnection: (input: DesktopLocalExecutionInput) =>
     invoke<void>(desktopBridgeChannels.retryDeviceConnection, input),
   leaveDeployment: (input: DesktopLocalExecutionInput) =>

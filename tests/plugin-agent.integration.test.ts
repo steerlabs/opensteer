@@ -81,8 +81,14 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { NativeFsHelper } from "@opensteer/shared/files/native-fs-helper";
 
-const deadline = <T>(promise: Promise<T>, message: string) =>
-  withTimeout(promise, 15000, { timeoutError: () => new Error(message) });
+const deadline = <T>(promise: Promise<T>, message: string, ms = 15000) =>
+  withTimeout(promise, ms, { timeoutError: () => new Error(message) });
+/**
+ * How long a plugin's open question waits for its answer and resumption. Long enough that a
+ * handoff to a later Run (the person answers, the task wakes, a new Run resumes) fits on a loaded
+ * machine; the expiry test waits it out.
+ */
+const interactionTtlMs = 10_000;
 const ownerContext = { caller: "personal", mode: "automatic" as const };
 let directory: string;
 let databaseUrl: string;
@@ -231,7 +237,7 @@ async function answer(
 }
 function createPluginService(dataDirectory = directory) {
   return new PluginService({
-    limits: { interactionTtlMs: 5000 },
+    limits: { interactionTtlMs },
     databaseUrl,
     dataDirectory,
     owner: "personal",
@@ -340,9 +346,7 @@ function createPluginMcp(pluginService = service) {
       }),
   };
   const discover = discoverHandler(lookups, {
-    store,
     tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
-    browserSources: { grantableChromeTabs: async () => [] },
   });
   return new OpensteerMcpService({
     callers: { authenticate: async () => current },
@@ -3308,7 +3312,7 @@ test("engine interaction expiry ends both the execution and its Request with tha
   };
   events.on("requestChanged", listener);
   try {
-    await deadline(expired.promise, "Engine interaction did not expire");
+    await deadline(expired.promise, "Engine interaction did not expire", interactionTtlMs + 15000);
   } finally {
     events.off("requestChanged", listener);
   }

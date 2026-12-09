@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  cloudComputerAdoptionCancelledError,
+  cloudComputerAdoptionReplacedError,
+  cloudComputerOpensteerStaysError,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   cloudComputerSetupIssue,
@@ -34,7 +37,24 @@ describe("Cloud Computer reason codes", () => {
     expect(cloudComputerReasonNext("cloud-computer-deleted")).toBeNull();
   });
 
+  it("says in one plain sentence why an Account with Opensteer elsewhere cannot buy one", () => {
+    expect(
+      `${cloudComputerReasonSentence("account-opensteer-exists")} ${cloudComputerReasonNext("account-opensteer-exists")}`,
+    ).toBe(
+      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+    );
+  });
+
   it("gives a customer safe explanation for provisioning failures", () => {
+    expect(cloudComputerSetupIssue(cloudComputerOpensteerStaysError)).toBe(
+      "Opensteer already runs on another computer of yours and stays there, unchanged. Delete this Cloud Computer, or contact support.",
+    );
+    expect(cloudComputerSetupIssue(cloudComputerAdoptionReplacedError)).toBe(
+      "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Delete this Cloud Computer, or contact support.",
+    );
+    expect(cloudComputerSetupIssue(cloudComputerAdoptionCancelledError)).toBe(
+      "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
+    );
     expect(
       cloudComputerSetupIssue("A bootstrap token is required to create this Cloud Computer."),
     ).toBe("Opensteer couldn’t finish setting up this Cloud Computer. Contact support.");

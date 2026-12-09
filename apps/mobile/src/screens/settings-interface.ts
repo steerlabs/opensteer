@@ -29,7 +29,7 @@ export function interfaceSettingModel(phone: PhoneInterface): {
     };
   }
   const why = {
-    home: "This Home doesn’t read its layout’s version",
+    home: "This Opensteer doesn’t read its layout’s version",
     app: "Its layout needs a newer version of this app",
     invalid: "This app can’t read its layout",
   }[phone.reason];

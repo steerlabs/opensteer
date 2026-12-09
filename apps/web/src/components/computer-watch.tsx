@@ -116,7 +116,7 @@ export function ComputerWatchView({
     source?.machine ??
     null;
   const phone = appKey === null;
-  const machineName = machine?.name ?? (phone ? "your phone" : "your Mac");
+  const machineName = machine?.name ?? (phone ? "your phone" : "the computer");
   const shownApp =
     source?.session.apps.find((candidate) => computerAppIdentityKey(candidate) === appKey) ?? app;
   const windowTitle = source?.session.windows?.find((window) => window.appKey === appKey)?.title;

@@ -89,7 +89,7 @@ it("says only a connection's own trying in a bar, with Retry only where asking a
       reason: "unreachable",
       target: "computer",
     }),
-  ).toMatchObject({ label: "Can't reach Mac mini", offline: false, retry: true });
+  ).toMatchObject({ label: "Mac mini is asleep", offline: false, retry: false });
   expect(barConnectionStatus({ code: "connection", reason: "offline" })).toMatchObject({
     label: "Offline",
     offline: true,
@@ -108,7 +108,7 @@ it("leaves the connection's own trying to a focused bar that says it, and still 
   act(() => root.render(<ConnectionPill />));
   expect(harness.pill.at(-1)).toMatchObject({
     inBar: false,
-    notice: { label: "Can't reach Mac mini" },
+    notice: { label: "Mac mini is asleep" },
   });
 
   // A focused bar says it: the pill keeps the notice (it is still announced) but floats nothing.
@@ -122,7 +122,7 @@ it("leaves the connection's own trying to a focused bar that says it, and still 
   );
   expect(harness.pill.at(-1)).toMatchObject({
     inBar: true,
-    notice: { label: "Can't reach Mac mini" },
+    notice: { label: "Mac mini is asleep" },
   });
 
   // A bar saying another connection leaves this one's to the pill.

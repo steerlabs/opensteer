@@ -7,16 +7,18 @@ export async function callMcpTool(
   token: string,
   name: string,
   args: Record<string, unknown>,
+  options?: { readonly timeoutMs?: number },
 ) {
+  const timeout = options?.timeoutMs ?? 10000;
   const client = new Client({ name: "host-tool-integration", version: "1" });
   try {
     await client.connect(
       new StreamableHTTPClientTransport(new URL("/internal/v1/mcp", origin), {
         requestInit: { headers: { authorization: `Bearer ${token}` } },
       }) as unknown as Transport,
-      { timeout: 10000 },
+      { timeout },
     );
-    return await client.callTool({ name, arguments: args }, undefined, { timeout: 10000 });
+    return await client.callTool({ name, arguments: args }, undefined, { timeout });
   } finally {
     await client.close();
   }

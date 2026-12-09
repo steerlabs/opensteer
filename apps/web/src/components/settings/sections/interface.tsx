@@ -23,8 +23,8 @@ function interfaceDetail(platform: UiPlatform, active: UiBuild | null): string {
   if (!active) return "Standard";
   if (!active.compatible)
     return platform === "mobile"
-      ? "Standard is active. This Home doesn't read the selected layout's version."
-      : "Standard is active. The selected build needs to be rebuilt for this Home.";
+      ? "Standard is active. This Opensteer doesn't read the selected layout's version."
+      : "Standard is active. The selected build needs to be rebuilt for this Opensteer.";
   return active.behind
     ? `Active: ${buildTitle(active)}, built for an earlier Opensteer.`
     : `Active: ${buildTitle(active)}`;

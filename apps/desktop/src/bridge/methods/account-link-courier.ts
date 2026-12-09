@@ -14,7 +14,10 @@ export const handleIssuePersonalAccountLinkChallenge =
   async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     if (!context.options.accountLinkCourier)
-      throw new OpensteerError({ code: "not_found", message: "Account linking is unavailable" });
+      throw new OpensteerError({
+        code: "not_found",
+        message: "Signing in to an Opensteer account isn’t available here",
+      });
     return context.options.accountLinkCourier.issuePersonalHostAccountLinkChallenge(
       IssuePersonalHostAccountLinkChallengeRequestSchema.parse(envelope.input),
     );
@@ -24,7 +27,10 @@ export const handleCompletePersonalAccountLink =
   async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     if (!context.options.accountLinkCourier)
-      throw new OpensteerError({ code: "not_found", message: "Account linking is unavailable" });
+      throw new OpensteerError({
+        code: "not_found",
+        message: "Signing in to an Opensteer account isn’t available here",
+      });
     const input = CompletePersonalHostAccountLinkRequestSchema.parse(envelope.input);
     return context.options.accountLinkCourier.completePersonalHostAccountLink(
       input.proof.document.challenge.id,

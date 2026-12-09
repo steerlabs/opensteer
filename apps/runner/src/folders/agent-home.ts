@@ -363,7 +363,7 @@ async function resolveAwayTaskFolder(taskFolder: string, signal: AbortSignal): P
   const normalized = normalizeThreadFolder(taskFolder);
   if (!normalized) throw new Error(`Task folder "${taskFolder}" is not a valid path`);
   if (!isAbsoluteThreadFolder(normalized)) {
-    throw new Error("Relative task folders are only supported on the Home computer");
+    throw new Error("A folder given by a relative path works only on the main computer");
   }
   const canonical = await realpath(normalized).catch((cause: unknown) => {
     throw new Error(`Task folder ${normalized} does not exist`, { cause });

@@ -41,17 +41,6 @@ class AccountDirectoryClient extends NativeAccountDirectoryClient {
     super({ authorityEnvelope, ...options });
   }
 }
-const accountId = "acct_00000000-0000-4000-8000-000000000123";
-const projection = {
-  accountId,
-  attempts: 1,
-  generation: 4,
-  leaseToken: "lease-token",
-  observedAt: "2026-08-11T19:00:00.000Z",
-  present: true,
-  providerId: "official-provider",
-  userId: createId("user"),
-} as const;
 const personalAccessRoute = PersonalHostAccessRouteEnvelopeSchema.parse({
   document: {
     authority: {
@@ -209,42 +198,6 @@ describe("AccountDirectoryClient", () => {
       else await expect(request).rejects.toMatchObject({ status: 409 });
     },
   );
-
-  it("publishes a fenced idempotent projection and validates its acknowledgement", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-      expect(input.toString()).toBe(
-        `https://control.opensteer.test/v1/host/directory/${accountId}`,
-      );
-      expect(init).toMatchObject({
-        headers: expect.objectContaining({ authorization: `Bearer osc_${"a".repeat(43)}` }),
-        method: "PUT",
-        redirect: "manual",
-      });
-      // Identity has exactly one publication path, and it is not this one.
-      expect(JSON.parse(String(init?.body))).toEqual({
-        generation: 4,
-        hostInstanceId: deployment.activeHostInstanceId,
-        observedAt: projection.observedAt,
-        present: true,
-      });
-      expect(String(init?.body)).not.toContain(projection.userId);
-      return Response.json({
-        accountId: projection.accountId,
-        generation: projection.generation,
-        present: projection.present,
-      });
-    });
-    const client = new AccountDirectoryClient({
-      authorityEnvelope,
-      controlApiOrigin: new URL("https://control.opensteer.test"),
-      deployment,
-      fetch,
-      hostCredential: `osc_${"a".repeat(43)}`,
-    });
-
-    await expect(client.publish(projection)).resolves.toBeUndefined();
-    expect(fetch).toHaveBeenCalledOnce();
-  });
 
   it("rejects a Host authority acknowledgement for another Deployment", async () => {
     const client = new AccountDirectoryClient({
@@ -458,22 +411,7 @@ describe("AccountDirectoryClient", () => {
         new Response(JSON.stringify({ content: "x".repeat(20_000) }), { status: 200 }),
       hostCredential: `osc_${"a".repeat(43)}`,
     });
-    await expect(client.publish(projection)).rejects.toThrow(/size limit/);
-  });
-
-  it("rejects an invalid Account identity before making a network request", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>();
-    const client = new AccountDirectoryClient({
-      controlApiOrigin: new URL("https://control.opensteer.test"),
-      deployment,
-      fetch,
-      hostCredential: `osc_${"a".repeat(43)}`,
-    });
-
-    await expect(
-      client.publish({ ...projection, accountId: "not-an-account-id" }),
-    ).rejects.toThrow();
-    expect(fetch).not.toHaveBeenCalled();
+    await expect(client.publishAuthority()).rejects.toThrow(/size limit/);
   });
 
   it("does not expose its Host credential when the network layer fails", async () => {
@@ -489,7 +427,7 @@ describe("AccountDirectoryClient", () => {
 
     let failure: unknown;
     try {
-      await client.publish(projection);
+      await client.publishAuthority();
     } catch (error) {
       failure = error;
     }

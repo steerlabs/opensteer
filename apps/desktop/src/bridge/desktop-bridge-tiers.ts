@@ -111,7 +111,13 @@ export const desktopBridgeChannelTiers = {
   addDirect: "system",
   connectPrivate: "system",
   createPersonalDeployment: "system",
-  removeFromAccount: "system",
+  addThisMac: "system",
+  restoreHere: "system",
+  startNewHere: "system",
+  cancelRestoreWait: "system",
+  retryMoveHere: "system",
+  cancelMoveHere: "system",
+  dismissMainComputerNotice: "system",
   checkDeployments: "system",
   refreshDirectory: "system",
   retry: "system",
@@ -136,6 +142,7 @@ export const desktopBridgeChannelTiers = {
   setUpDevice: "system",
   prepareDeviceSetup: "system",
   bindDeviceSession: "system",
+  provePresence: "system",
   retryDeviceConnection: "system",
   leaveDeployment: "system",
   accountSignOutPreview: "system",
@@ -149,6 +156,8 @@ export const desktopBridgeChannelTiers = {
   // Starting fresh.
   personalOldData: "system",
   personalStartFresh: "system",
+  personalPrepareErase: "system",
+  personalCancelErase: "system",
   // OS grants and their panels.
   useComputerViewOnThisMac: "system",
   getComputerUsePermissions: "system",
@@ -225,7 +234,7 @@ export function desktopBridgeTier(channel: string): DesktopBridgeTier {
 export class DesktopSystemUiRequiredError extends Error {
   readonly code = desktopSystemUiRequiredCode;
   constructor() {
-    super(`${desktopSystemUiRequiredCode}: Opensteer's own UI does this, not the Home's UI.`);
+    super(`${desktopSystemUiRequiredCode}: Opensteer's own UI does this, not a custom UI.`);
     this.name = "DesktopSystemUiRequiredError";
   }
 }

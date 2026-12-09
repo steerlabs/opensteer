@@ -348,28 +348,15 @@ describe("one connected agent on the phone", () => {
   });
 
   it.each([390, 1440])(
-    "saves a paired Chrome on an active connection after verification is withdrawn at %d px",
+    "shows an active connection after verification is withdrawn at %d px",
     async (width) => {
       vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
-      const sourceId = createId("browserSource");
       const connections = mockConnectedAgents("seeded").connections;
       const connection = connections.find(({ label }) => label === "ChatGPT")!;
       const client = new MockHostClient({
         latencyMs: 0,
         connections: [{ ...connection, verificationWithdrawnAt: "2026-11-20T11:00:00.000Z" }],
       });
-      const read = vi.fn(async () => ({
-        ok: true,
-        data: {
-          extensionDirectory: null,
-          sources: [],
-          sites: [],
-          chromeTabs: [{ paired: true, sourceId, computerName: "Work Mac" }],
-          chromeTabsRepairNames: ["Home Mac"],
-        },
-      }));
-      Object.defineProperty(client.rpc, "browser.sources.get", { value: read, configurable: true });
-      const dispatch = vi.spyOn(client, "dispatch");
       await open(connection.id, client);
       expect(row("withdrawn", "withdrawn").label).toMatch(/^No longer verified since /u);
       // Its name is the title; the who rows add only where its access goes.
@@ -383,23 +370,6 @@ describe("one connected agent on the phone", () => {
       ]);
       expect(section("withdrawn")?.footer?.text).toBe("Check its last action or disconnect it.");
       expect(readAsDrawn(row("withdrawn", "disconnect").label)).toBe("Disconnect “ChatGPT”");
-      const option = row("chrome", sourceId);
-      expect(option.label).toBe("Tabs you share from Chrome on Work Mac");
-      expect(section("chrome")?.footer?.text).toBe(
-        "To share tabs from Chrome on Home Mac, pair it again.",
-      );
-      if (option.kind !== "toggle") throw new Error("Expected a Chrome toggle");
-      await act(async () => option.onChange(true));
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: "connection.update",
-          grant: {
-            scope: "selected",
-            tasks: false,
-            resources: [{ kind: "chrome-tabs", sourceId }],
-          },
-        }),
-      );
     },
   );
 
@@ -661,7 +631,7 @@ describe("one connected agent on the phone", () => {
       }),
     );
     expect(section("legacy")?.footer?.text).toBe(
-      "Update Opensteer on your Home to choose what this agent can use. Until then it can do everything Opensteer can.",
+      "Update Opensteer on your main computer to choose what this agent can use. Until then it can do everything Opensteer can.",
     );
     expect(section("scope")).toBeUndefined();
     expect(readAsDrawn(row("end", "disconnect").label)).toBe("Disconnect “Grok”");
@@ -705,7 +675,7 @@ describe("a chat on the phone", () => {
     expect(row("chat-speakers", "speakers")).toMatchObject({
       label: "You, as “Tim”",
       detail:
-        "Only messages you send as “Tim” give this agent work. To use another account, link it on Messaging: the new one replaces this one.",
+        "Only messages you send as “Tim” give this agent work. To use another account, add it on Messaging: the new one replaces this one.",
     });
     expect(section("chat-speakers")?.footer?.text).toBe(
       "This is chosen when the chat is added and can’t be changed. To change it, disconnect this chat and add it again.",
@@ -833,7 +803,6 @@ describe("a chat on the phone", () => {
     const labels = (state.page?.sections ?? []).flatMap((s) => s.rows.map((r) => r.label));
     expect(labels).not.toContain(agentWords("consent.scope.everything.label"));
     expect(state.page?.sections.map(({ key }) => key)).toContain("accounts");
-    expect(section("chrome")).toBeUndefined();
     // A device holds only its data for it: no whole device, no profiles, no apps. The Mac mini
     // has no device data now that its local server is a plugin, so it isn't offered at all.
     expect(section("devices")?.rows.some(({ key }) => key === macMini) ?? false).toBe(false);
@@ -979,9 +948,9 @@ describe("a chat on the phone", () => {
   it("says who can give a chat work when nobody is linked as you yet", async () => {
     await open(chat(4), chats());
     expect(row("chat-speakers", "speakers")).toMatchObject({
-      label: "You, once you link your account",
+      label: "You, once you add your account",
       detail:
-        "No Slack account is linked as you yet. Link yours on Messaging; until then, nothing sent here gives this agent work.",
+        "Opensteer doesn’t know which Slack account is yours yet. Add yours on Messaging; until then, nothing sent here gives this agent work.",
     });
   });
 
@@ -1068,12 +1037,11 @@ describe("a chat on the phone", () => {
     expect(state.alerts).toEqual([]);
   });
 
-  it("offers no Chrome pairing note and no Plugins where the chat's shape does not", async () => {
+  it("offers no Plugins where the chat's shape does not", async () => {
     const scene = mockConnectedAgents("chats");
     const client = new MockHostClient({
       latencyMs: 0,
       ...scene,
-      chromeTabs: { chromeTabs: [], chromeTabsNeedPairing: true },
       connections: scene.connections.map((row) =>
         row.id === chat(3)
           ? {
@@ -1087,13 +1055,7 @@ describe("a chat on the phone", () => {
       ),
     });
     await open(chat(2), client);
-    const texts = () =>
-      (state.page?.sections ?? []).flatMap((s) => [
-        ...s.rows.map((r) => r.label),
-        s.footer?.text ?? "",
-      ]);
     await vi.waitFor(() => expect(section("accounts")).toBeDefined());
-    expect(texts()).not.toContain(agentWords("consent.chromeTabs.repair"));
     act(() => root?.unmount());
     await open(chat(3), client);
     expect(section("accounts")).toBeUndefined();

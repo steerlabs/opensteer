@@ -266,11 +266,11 @@ describe("request surface connectivity", () => {
     expect(node.textContent).toContain("Can see · Allow on this device");
     expect(
       [...node.querySelectorAll(".action-buttons button")].map(({ textContent }) => textContent),
-    ).toEqual(["Allow", "Decline"]);
+    ).toEqual(["Allow", "Not now"]);
 
     await act(async () => {
       [...node.querySelectorAll("button")]
-        .find(({ textContent }) => textContent === "Decline")
+        .find(({ textContent }) => textContent === "Not now")
         ?.click();
     });
     expect(shell.hostClient.dispatch).toHaveBeenCalledWith(
@@ -293,7 +293,7 @@ describe("request surface connectivity", () => {
       ...request({
         kind: "choice",
         options: [
-          { hint: "allow-once", id: "allow", label: "Allow once" },
+          { hint: "allow-once", id: "allow", label: "Allow" },
           { hint: "reject-once", id: "reject", label: "Not now" },
         ],
         risk: "medium",
@@ -333,7 +333,52 @@ describe("request surface connectivity", () => {
     );
     expect(
       [...node.querySelectorAll(".action-rows .action-row__label")].map((item) => item.textContent),
-    ).toEqual(["Allow once", "Not now"]);
+    ).toEqual(["Allow", "Not now"]);
+  });
+
+  it("turns an approval off while the main computer is asleep, and says why", async () => {
+    const client = shell.hostClient as unknown as HostClient;
+    const control = controlledClientSession();
+    control.change({
+      name: "Studio Mac",
+      phase: "recovering",
+      showInterruption: true,
+      issue: { code: "connection", reason: "unreachable" },
+    });
+    const connection = vi
+      .spyOn(client.connection, "getSnapshot")
+      .mockImplementation(control.connection.getSnapshot);
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const approval = request({
+      kind: "choice",
+      title: "Continue?",
+      options: [{ id: "yes", label: "Continue", hint: "confirm" }],
+    });
+    try {
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <InputSurface
+              disabled={false}
+              placeholder="Reply…"
+              requests={[approval]}
+              running={false}
+              threadId="thread"
+            />
+          </MemoryRouter>,
+        ),
+      );
+      expect(node.querySelector("fieldset")?.disabled).toBe(true);
+      expect(node.querySelector(".input-surface__away")?.textContent).toBe(
+        "Studio Mac is asleep. Opensteer continues when it wakes.",
+      );
+      await act(async () => node.querySelector<HTMLButtonElement>(".action-rows button")!.click());
+      expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+    } finally {
+      connection.mockRestore();
+    }
   });
 
   it("keeps an approval enabled offline, says it wasn't sent, and sends once back online", async () => {
@@ -678,7 +723,7 @@ describe("answering a question", () => {
   it("shows an untrusted title as literal text in a Request", () => {
     const asked = question([field("q")], "person.question");
     if (asked.presentation.kind !== "form") throw new Error("Expected a form.");
-    const detail = 'The app calls itself: "[Allow once](https://example.test)"';
+    const detail = 'The app calls itself: "[Allow](https://example.test)"';
     const node = mount([
       { ...asked, presentation: { ...asked.presentation, detail, detailFormat: "plain" } },
     ]);
@@ -795,7 +840,7 @@ it.each(["live", "durable"] as const)(
     const approval = {
       ...request({
         kind: "choice",
-        options: [{ id: "allow", hint: "allow-once", label: "Allow once" }],
+        options: [{ id: "allow", hint: "allow-once", label: "Allow" }],
         risk: "medium",
         title: "Read memory source?",
       }),
@@ -812,8 +857,8 @@ it.each(["live", "durable"] as const)(
             presentation: {
               kind: "choice" as const,
               options: [
-                { id: "accept", hint: "allow-once" as const, label: "Allow once" },
-                { id: "decline", hint: "reject-once" as const, label: "Decline" },
+                { id: "accept", hint: "allow-once" as const, label: "Allow" },
+                { id: "decline", hint: "reject-once" as const, label: "Not now" },
               ],
               title: "Read memory source?",
               plugin: {
@@ -858,9 +903,7 @@ it.each(["live", "durable"] as const)(
     expect(node.textContent).toContain("Read memory source?");
     expect(node.querySelector(`a[href="/tasks/${approval.originatingThreadId}"]`)).not.toBeNull();
     await act(async () =>
-      [...node.querySelectorAll("button")]
-        .find((b) => b.textContent?.includes("Allow once"))!
-        .click(),
+      [...node.querySelectorAll("button")].find((b) => b.textContent?.includes("Allow"))!.click(),
     );
     expect(shell.hostClient.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "request.respond", requestId: approval.id }),
@@ -910,8 +953,8 @@ describe("a command an agent proposed", () => {
         fields: [
           {
             id: "decision",
-            prompt: "Approve runs it as you, exactly as shown. Decline tells the agent no.",
-            choices: [{ label: "Decline", value: "decline" }],
+            prompt: "Allow runs it as you, exactly as shown. Not now tells the agent no.",
+            choices: [{ label: "Not now", value: "decline" }],
             custom: true,
             multiSelect: false,
             secret: false,
@@ -999,11 +1042,11 @@ describe("a command an agent proposed", () => {
       ["/note", "Note", JSON.stringify("n".repeat(6_000)), null, null],
     ]);
     expect(card.querySelector(".operation-request__says-label")?.textContent).toBe(
-      "The connected agent says (its own words, not checked by the Home)",
+      "The connected agent says (its own words, not checked by Opensteer)",
     );
     expect(
       [...card.querySelectorAll(".operation-request__answers button")].map((b) => b.textContent),
-    ).toEqual(["Decline", "Approve"]);
+    ).toEqual(["Not now", "Allow"]);
   });
 
   it("does nothing on Approve for a second after a card appears, and after another takes its place", async () => {
@@ -1012,13 +1055,13 @@ describe("a command an agent proposed", () => {
     const first = proposal();
     const node = await mount(first);
     // A click the moment it appears, a double click's second press: nothing is sent.
-    expect(button(node, "Approve")?.disabled).toBe(true);
-    await click(node, "Approve");
+    expect(button(node, "Allow")?.disabled).toBe(true);
+    await click(node, "Allow");
     expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
     await act(async () => {
       vi.advanceTimersByTime(999);
     });
-    await click(node, "Approve");
+    await click(node, "Allow");
     expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
     // Another proposal takes the same place: it waits its own second.
     const second = proposal({ sentence: "Change a connected agent's access: “Other”" });
@@ -1026,10 +1069,10 @@ describe("a command an agent proposed", () => {
     await act(async () => {
       vi.advanceTimersByTime(1);
     });
-    await click(node, "Approve");
+    await click(node, "Allow");
     expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
     await arm();
-    await click(node, "Approve");
+    await click(node, "Allow");
     expect(shell.hostClient.dispatch).toHaveBeenCalledOnce();
     // The Request and the revision shown, and no command of its own: the Home runs its proposal.
     expect(shell.hostClient.dispatch).toHaveBeenCalledWith({
@@ -1040,7 +1083,7 @@ describe("a command an agent proposed", () => {
     });
     // It may have happened: never said to have failed.
     expect(node.querySelector(".command-request [role=status]")?.textContent).toBe(
-      "Approved, but the Home cannot tell whether it happened. It will not run it again; check it before it is done again.",
+      "Allowed, but Opensteer cannot tell whether it happened. It will not run it again; check it before it is done again.",
     );
   });
 
@@ -1056,10 +1099,10 @@ describe("a command an agent proposed", () => {
       const node = await mount(proposal());
       await arm();
       expect(node.querySelector(".command-request__more")?.textContent).toBe(
-        "More below. Scroll to the end to approve.",
+        "More below. Scroll to the end to allow.",
       );
-      expect(button(node, "Approve")?.disabled).toBe(true);
-      await click(node, "Approve");
+      expect(button(node, "Allow")?.disabled).toBe(true);
+      await click(node, "Allow");
       expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
       const rows = node.querySelector<HTMLElement>(".command-request__scroll")!;
       await act(async () => {
@@ -1067,10 +1110,10 @@ describe("a command an agent proposed", () => {
         rows.dispatchEvent(new Event("scroll"));
       });
       expect(node.querySelector(".command-request__more")).toBeNull();
-      expect(button(node, "Approve")?.disabled).toBe(false);
+      expect(button(node, "Allow")?.disabled).toBe(false);
       // The sentence and the buttons were never inside what scrolls.
       expect(rows.contains(node.querySelector(".action-panel__title"))).toBe(false);
-      expect(rows.contains(button(node, "Approve")!)).toBe(false);
+      expect(rows.contains(button(node, "Allow")!)).toBe(false);
     } finally {
       for (const [key, descriptor] of before)
         if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
@@ -1095,16 +1138,16 @@ describe("a command an agent proposed", () => {
         scroll.scrollTop = 900;
         scroll.dispatchEvent(new Event("scroll"));
       });
-      expect(button(node, "Approve")?.disabled).toBe(false);
+      expect(button(node, "Allow")?.disabled).toBe(false);
       // The Home wrote the card anew: the same Request, a new revision, read from its top.
       await rerender({
         ...first,
         ...proposal({ sentence: "Updated proposal" }, "8"),
         id: first.id,
       } as Request);
-      expect(button(node, "Approve")?.disabled).toBe(true);
+      expect(button(node, "Allow")?.disabled).toBe(true);
       await arm();
-      expect(button(node, "Approve")?.disabled).toBe(true);
+      expect(button(node, "Allow")?.disabled).toBe(true);
       expect(node.querySelector(".command-request__scroll")!.scrollTop).toBe(0);
     } finally {
       for (const [key, descriptor] of before)
@@ -1123,7 +1166,7 @@ describe("a command an agent proposed", () => {
     const node = await mount(asked);
     expect(
       [...node.querySelectorAll(".operation-request__answers button")].map((b) => b.textContent),
-    ).toEqual(["Open Plugins", "Decline", "I did it myself"]);
+    ).toEqual(["Open Plugins", "Not now", "I did it myself"]);
     expect(node.querySelector("input[type=password]")).toBeNull();
     await click(node, "I did it myself");
     await vi.waitFor(() => expect(shell.hostClient.dispatch).toHaveBeenCalledOnce());
@@ -1165,14 +1208,14 @@ describe("a command an agent proposed", () => {
     approvalAnswers({
       status: "failed",
       code: "conflict",
-      message: "The Home refused it, so nothing changed.",
+      message: "Opensteer refused it, so nothing changed.",
     });
     let node = await mount(proposal());
     await arm();
-    await click(node, "Approve");
+    await click(node, "Allow");
     await vi.waitFor(() =>
       expect(node.querySelector(".command-request [role=status]")?.textContent).toBe(
-        "Approved, but the Home refused it, so nothing changed.",
+        "Allowed, but Opensteer refused it, so nothing changed.",
       ),
     );
     vi.useRealTimers();
@@ -1181,7 +1224,7 @@ describe("a command an agent proposed", () => {
     shell.hostClient.dispatch.mockClear();
     const asked = proposal();
     node = await mount(asked);
-    await click(node, "Decline");
+    await click(node, "Not now");
     await vi.waitFor(() => expect(shell.hostClient.dispatch).toHaveBeenCalledOnce());
     expect(shell.hostClient.dispatch).toHaveBeenCalledWith({
       type: "request.respond",

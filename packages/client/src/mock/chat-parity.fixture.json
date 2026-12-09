@@ -213,7 +213,6 @@
             "everything": true,
             "resources": [
               "browser-profile",
-              "chrome-tabs",
               "computer-app",
               "plugin",
               "device",
@@ -306,7 +305,6 @@
           "everything": true,
           "resources": [
             "browser-profile",
-            "chrome-tabs",
             "computer-app",
             "plugin",
             "device",
@@ -432,7 +430,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -561,7 +558,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -687,7 +683,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -814,7 +809,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -943,7 +937,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1030,7 +1023,6 @@
             "tasks": "required",
             "resources": [
               "browser-profile",
-              "chrome-tabs",
               "computer-app",
               "plugin",
               "device",
@@ -1099,7 +1091,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1132,7 +1123,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1219,7 +1209,6 @@
             "tasks": "required",
             "resources": [
               "browser-profile",
-              "chrome-tabs",
               "computer-app",
               "plugin",
               "device",
@@ -1288,7 +1277,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1321,7 +1309,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1354,7 +1341,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1441,7 +1427,6 @@
             "tasks": "required",
             "resources": [
               "browser-profile",
-              "chrome-tabs",
               "computer-app",
               "plugin",
               "device",
@@ -1510,7 +1495,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1543,7 +1527,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1576,7 +1559,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1609,7 +1591,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1725,7 +1706,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1758,7 +1738,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1791,7 +1770,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1824,7 +1802,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1940,7 +1917,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -1973,7 +1949,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2006,7 +1981,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2039,7 +2013,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2147,7 +2120,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2180,7 +2152,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2213,7 +2184,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2246,7 +2216,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2367,7 +2336,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2400,7 +2368,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2433,7 +2400,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2466,7 +2432,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2576,7 +2541,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2609,7 +2573,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2642,7 +2605,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2675,7 +2637,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2788,7 +2749,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2821,7 +2781,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2854,7 +2813,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -2887,7 +2845,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3045,7 +3002,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3078,7 +3034,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3111,7 +3066,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3144,7 +3098,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3268,7 +3221,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3301,7 +3253,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3334,7 +3285,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3367,7 +3317,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3489,7 +3438,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3522,7 +3470,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3555,7 +3502,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3588,7 +3534,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3741,7 +3686,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3774,7 +3718,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3807,7 +3750,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3840,7 +3782,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3962,7 +3903,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -3995,7 +3935,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4028,7 +3967,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4061,7 +3999,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4181,7 +4118,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4214,7 +4150,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4247,7 +4182,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4280,7 +4214,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4397,7 +4330,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4430,7 +4362,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4463,7 +4394,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4496,7 +4426,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4613,7 +4542,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4646,7 +4574,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4679,7 +4606,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4712,7 +4638,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4829,7 +4754,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4862,7 +4786,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -4895,7 +4818,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5014,7 +4936,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5047,7 +4968,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5080,7 +5000,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5199,7 +5118,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5232,7 +5150,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5265,7 +5182,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5384,7 +5300,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5417,7 +5332,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5450,7 +5364,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5566,7 +5479,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5599,7 +5511,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5632,7 +5543,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5748,7 +5658,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5781,7 +5690,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5814,7 +5722,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5934,7 +5841,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -5967,7 +5873,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6000,7 +5905,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6120,7 +6024,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6153,7 +6056,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6186,7 +6088,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6311,7 +6212,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6344,7 +6244,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6377,7 +6276,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6505,7 +6403,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6538,7 +6435,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6571,7 +6467,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6698,7 +6593,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6731,7 +6625,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6764,7 +6657,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6891,7 +6783,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6924,7 +6815,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -6957,7 +6847,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7085,7 +6974,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7118,7 +7006,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7151,7 +7038,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7276,7 +7162,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7309,7 +7194,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7342,7 +7226,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7470,7 +7353,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7503,7 +7385,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",
@@ -7536,7 +7417,6 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "chrome-tabs",
                 "computer-app",
                 "plugin",
                 "device",

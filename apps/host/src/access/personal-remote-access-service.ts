@@ -11,19 +11,18 @@ import {
   requirePersonalAdministrator,
 } from "./personal-remote-administration.js";
 import { isDeepStrictEqual } from "node:util";
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { digestSecret } from "@opensteer/shared/secretDigest";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   createId,
   OpensteerError,
   type AuthenticatedSession,
   type AuthSessionId,
-  type PersonalRemoteSessionDelivery,
 } from "@opensteer/core";
 import { requestSettlementActor, type DatabaseSchema } from "@opensteer/database";
 import {
-  AccountHostSessionGrantClaimsSchema,
+  LeasedAccountHostSessionGrantClaimsSchema,
   AccountLinkGenerationSchema,
+  ConnectOperationIdSchema,
   type AccountHostSessionClientSurface,
   PersonalHostAccountLinkCompletionGrantClaimsSchema,
   PersonalHostAccountLinkCompletionPayloadSchema,
@@ -48,16 +47,11 @@ import {
   ConfigurePersonalRemoteAccessRequestSchema,
   ApprovePersonalHostAccountLinkRequestSchema,
   ConsumePersonalHostAccountLinkRequestSchema,
-  IssuePersonalPairingCodeResponseSchema,
-  PersonalPairingCodeCredentialSchema,
-  PersonalPairingCodeSchema,
   PersonalRemoteAccessStatusSchema,
   PublishPersonalConnectProjectionRequestSchema,
   sessionExchangeDeliveryForClientSurface,
   ResumePersonalHostAccountLinkRequestSchema,
   type ConfigurePersonalRemoteAccessRequest,
-  type IssuePersonalPairingCodeResponse,
-  type PersonalPairingCodeCredential,
   type PersonalRemoteAccessStatus,
   type PersonalRemoteConnectorReport,
   type PersonalRemoteReach,
@@ -96,8 +90,6 @@ type AccountOperationInput = AccountOperation extends infer Operation
     : never
   : never;
 
-const pairingCodeLifetimeMilliseconds = 10 * 60 * 1_000;
-const maximumPendingPairingCodes = 64;
 const sessionGrantReplayRetentionMilliseconds = 10 * 60 * 1_000;
 const maximumSessionExchangesPerAccount = 30;
 const maximumSessionExchangesPerIp = 60;
@@ -114,9 +106,12 @@ export interface PersonalRemoteSessionAuthenticator {
 
 /**
  * Durable Personal reachability authority and the Opensteer Account link.
- * A Mac Home stays loopback-only and this service signs and fences its
- * optional HTTPS access routes. A Home on its own server has no routes — its
- * canonical origin is its route — so only the Account link is used there.
+ * Every main computer is reached at one stable Connect route this service
+ * signs and fences: a Mac Home (loopback-only, its route turned on by the
+ * person through the Mac app) and a Cloud Computer's Home (`managed`: its
+ * route is always on, held by the Home itself, see `ensureManagedConnect`).
+ * A Home on its own server has no routes — its canonical origin is its route —
+ * so only the Account link is used there.
  */
 export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthenticator {
   readonly desktopUpdates: PersonalDesktopUpdate;
@@ -132,6 +127,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   readonly #disconnectRunners: () => Promise<void>;
   readonly #accountLinkChanged: () => void;
   readonly #routeChanged: (routeOrigin: string | null) => void;
+  readonly #managed: boolean;
   #connectProjection: {
     readonly state: "ready" | "offline" | "disabled";
     readonly connector: PersonalRemoteConnectorReport | undefined;
@@ -167,6 +163,12 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
      * Remote access is off): this Home's addresses are published from it, never read again.
      */
     readonly onRouteChanged?: (routeOrigin: string | null) => void;
+    /**
+     * A Cloud Computer's Home: its Connect route is part of what the Account provides, kept on
+     * by the Home itself (the person's purchase is the consent the Mac app asks for), and nobody
+     * configures it by hand.
+     */
+    readonly managed?: boolean;
   }) {
     this.desktopUpdates = new PersonalDesktopUpdate(
       new PersonalDesktopUpdateStore(options.database),
@@ -190,6 +192,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     this.#disconnectRunners = options.disconnectRunners ?? (async () => undefined);
     this.#accountLinkChanged = options.onAccountLinkChanged ?? (() => undefined);
     this.#routeChanged = options.onRouteChanged ?? (() => undefined);
+    this.#managed = options.managed ?? false;
   }
 
   status(): Promise<PersonalRemoteAccessStatus> {
@@ -352,7 +355,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (isNetworkedPersonalAuthority(this.#authority))
       throw new OpensteerError({
         code: "not_found",
-        message: "Remote access is for a Home on a Mac; this Home is reached at its own address",
+        message: "This Opensteer is reached at its own address",
       });
     await requirePersonalAdministrator(this.#database, caller.session);
     const request = ConfigurePersonalRemoteAccessRequestSchema.parse(input);
@@ -379,7 +382,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Link an Opensteer Account before enabling Connect",
+          message: "Sign in to your Opensteer account first.",
         });
       }
       const unchanged =
@@ -406,14 +409,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       // Revocation and the generation change commit together. A stale cookie
       // cannot outlive this transaction even if connector shutdown is delayed.
       ended = await revokeRemoteSessions(transaction, caller.session);
-      await transaction
-        .selectFrom("personalRemotePairingCodes")
-        .select("id")
-        .orderBy("id", "asc")
-        // FOR UPDATE: the following statements delete these rows.
-        .forUpdate()
-        .execute();
-      await transaction.deleteFrom("personalRemotePairingCodes").execute();
       await transaction
         .selectFrom("personalRemoteSessionGrantUses")
         .select("grantId")
@@ -469,140 +464,107 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     return this.status();
   }
 
-  async issuePairingCode(caller: {
-    readonly session: AuthenticatedSession;
-  }): Promise<IssuePersonalPairingCodeResponse> {
-    await requirePersonalAdministrator(this.#database, caller.session);
-    const now = this.#now();
-    const code = PersonalPairingCodeSchema.parse(`osp_${randomBytes(32).toString("base64url")}`);
-    const expiresAt = new Date(now.getTime() + pairingCodeLifetimeMilliseconds);
-    const result = await this.#database.transaction().execute(async (transaction) => {
+  /**
+   * A Cloud Computer's Home keeps its Connect route on by itself: it asks the Account for the
+   * connector credential with its own deployment credential (exactly the call the Mac app makes
+   * through `connectCredentialForExecutor`), and commits the route the Account answers. The
+   * address is the Deployment's, so a Home that arrived from a Mac (or from another Cloud
+   * Computer) finds its route already committed at the same origin and keeps its generation: every
+   * app session, device and agent made before the move goes on working. Only a different origin
+   * (a domain the Account moved) starts a new generation, as on a Mac. Returns the credential for
+   * the connector beside the Host, or null while the Account link is not active yet.
+   */
+  async ensureManagedConnect(localOrigin: string) {
+    if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
+    const link = await this.#database
+      .selectFrom("personalRemoteAccountLink")
+      .selectAll()
+      .where("singletonKey", "=", "opensteer-account")
+      .where("state", "=", "active")
+      .executeTakeFirst();
+    if (!link || link.accountOperation?.kind === "unlink") return null;
+    const credential = await this.#accountClient(link).connectCredential(
+      {
+        hostInstanceId: this.#authority.hostInstanceId,
+        localOrigin,
+        operationId: ConnectOperationIdSchema.parse(`cop_${randomUUID()}`),
+      },
+      false,
+    );
+    let ended: readonly AuthSessionId[] = [];
+    const changed = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
-      const state = await transaction
+      const current = await transaction
         .selectFrom("personalRemoteAccess")
         .selectAll()
         .where("singletonKey", "=", "personal")
-        .forShare()
+        .forNoKeyUpdate()
         .executeTakeFirstOrThrow();
-      if (state.mode !== "private" || state.routeOrigin === null) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Enable Private network access before creating a pairing code",
-        });
-      }
-      await requestSettlementActor(transaction, caller.session.user.id, caller.session.id);
+      if (current.mode === "connect" && current.routeOrigin === credential.routeOrigin)
+        return false;
+      const generation = Number(current.generation) + 1;
+      if (!Number.isSafeInteger(generation))
+        throw new OpensteerError({ code: "conflict", message: "Route generation is exhausted" });
+      ended = await revokeRemoteSessions(transaction, undefined);
       await transaction
-        .deleteFrom("personalRemotePairingCodes")
-        .where((expression) =>
-          expression.or([
-            expression("expiresAt", "<=", now),
-            expression("issuedBySessionId", "=", caller.session.id),
-          ]),
-        )
+        .selectFrom("personalRemoteSessionGrantUses")
+        .select("grantId")
+        .orderBy("grantId", "asc")
+        // FOR UPDATE: the following statement deletes these rows.
+        .forUpdate()
         .execute();
-      const pending = await transaction
-        .selectFrom("personalRemotePairingCodes")
-        .select((expression) => expression.fn.countAll<string>().as("count"))
-        .where("consumedAt", "is", null)
-        .where("expiresAt", ">", now)
-        .executeTakeFirstOrThrow();
-      if (Number(pending.count) >= maximumPendingPairingCodes) {
-        throw new OpensteerError({
-          code: "timeout",
-          message: "Too many pairing attempts; try again shortly",
-          retryable: true,
-        });
-      }
+      await transaction.deleteFrom("personalRemoteSessionGrantUses").execute();
       await transaction
-        .insertInto("personalRemotePairingCodes")
-        .values({
-          consumedAt: null,
-          createdAt: now,
-          credentialHash: digestSecret(code),
-          expiresAt,
-          generation: state.generation,
-          id: `prp_${randomUUID()}`,
-          issuedBySessionId: caller.session.id,
+        .updateTable("personalRemoteAccess")
+        .set({
+          generation,
+          mode: "connect",
+          pendingRehomeOrigin: null,
+          routeOrigin: credential.routeOrigin,
+          legacyRouteOrigins: JSON.stringify([]),
+          legacyRouteOriginsExpiresAt: null,
+          updatedAt: this.#now(),
         })
+        .where("singletonKey", "=", "personal")
         .executeTakeFirstOrThrow();
-      return Number(state.generation);
+      return true;
     });
-    return IssuePersonalPairingCodeResponseSchema.parse({
-      code,
-      expiresAt: expiresAt.toISOString(),
-      generation: result,
-      schemaVersion: 1,
-    });
+    if (changed) {
+      this.#identity.announceSessionsEnded(ended);
+      this.#connectingSince = this.#now();
+      this.administration.changed();
+      this.#routeChanged(credential.routeOrigin);
+      await this.#disconnectRunners();
+    }
+    return credential;
   }
 
   /**
-   * A pairing code has no Account grant behind it, so there is no signed
-   * surface to derive delivery from: the operator carried the code to a client
-   * only they chose, and that client says which presentation it can hold.
+   * Tells the Account whether a Cloud Computer's connector is up, as the Mac app's heartbeat does:
+   * the route the Home committed, with a liveness the Account lists for two minutes.
    */
-  async exchangePairingCode(
-    input: PersonalPairingCodeCredential | unknown,
-    context: {
-      readonly delivery: PersonalRemoteSessionDelivery;
-      readonly routeOrigin: string | undefined;
-      readonly userAgent: string | null;
-    },
-  ): Promise<PersonalRemoteSessionExchange> {
-    const request = PersonalPairingCodeCredentialSchema.parse(input);
-    const now = this.#now();
-    const result = await this.#database.transaction().execute(async (transaction) => {
+  async publishManagedProjection(state: "ready" | "offline"): Promise<void> {
+    if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
+    await this.#resumeAccountOperation();
+    const admitted = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
-      const state = await transaction
-        .selectFrom("personalRemoteAccess")
+      const status = await this.#readStatus(transaction);
+      if (status.mode !== "connect" || !status.route) return undefined;
+      const linked = await transaction
+        .selectFrom("personalRemoteAccountLink")
         .selectAll()
-        .where("singletonKey", "=", "personal")
-        .forShare()
-        .executeTakeFirstOrThrow();
-      this.#assertCurrentRoute(state, request.expectedRoute, "private");
-      if (state.routeOrigin !== context.routeOrigin) {
-        throw new OpensteerError({
-          code: "forbidden",
-          message: "Pairing must be completed through the signed Personal access route",
-        });
-      }
-      await transaction
-        .selectFrom("users")
-        .select("id")
-        .where("disabledAt", "is", null)
-        .orderBy("id", "asc")
-        .forShare()
-        .execute();
-      const code = await transaction
-        .selectFrom("personalRemotePairingCodes")
-        .selectAll()
-        .where("credentialHash", "=", digestSecret(request.code))
+        .where("singletonKey", "=", "opensteer-account")
+        .where("state", "=", "active")
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (
-        !code ||
-        code.consumedAt !== null ||
-        code.expiresAt <= now ||
-        Number(code.generation) !== Number(state.generation)
-      ) {
-        throw invalidPairingCode();
-      }
-      const consumed = await transaction
-        .updateTable("personalRemotePairingCodes")
-        .set({ consumedAt: now })
-        .where("id", "=", code.id)
-        .where("consumedAt", "is", null)
-        .executeTakeFirst();
-      if (consumed.numUpdatedRows !== 1n) throw invalidPairingCode();
-      return this.#identity.issuePersonalRemoteSession(transaction, {
-        delivery: context.delivery,
-        now,
-        routeGeneration: state.generation,
-        routeKind: "private",
-        routeOrigin: state.routeOrigin!,
-        userAgent: context.userAgent,
+      if (!linked || linked.accountOperation?.kind === "unlink") return undefined;
+      return this.#admitAccountOperation(transaction, linked, {
+        kind: "projection",
+        projection: { accessRoute: status.route, generation: status.generation, state },
       });
     });
-    return { headers: result.headers, issued: result.data };
+    this.#recordConnectProjection(state, undefined);
+    if (admitted) await this.#executeAccountOperation(admitted);
   }
 
   async approveAccountLink(
@@ -614,11 +576,14 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!this.#grantVerifier || challenge.account.issuer !== this.#grantVerifier.issuer) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Account-link issuer does not match this Personal Host",
+        message: "That Opensteer account can’t hold this Opensteer.",
       });
     }
     if (!constantTimeJsonEqual(challenge.authorityEnvelope.document, this.#authority)) {
-      throw new OpensteerError({ code: "forbidden", message: "Account-link authority mismatch" });
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "That sign-in is for a different Opensteer.",
+      });
     }
     const issuedAt = this.#now();
     await this.purgeExpiredAccountLinkKeys();
@@ -637,7 +602,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (linked) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Personal Host already holds an Opensteer Account link",
+          message: "Opensteer is already in an Opensteer account.",
         });
       }
       await requestSettlementActor(transaction, caller.session.user.id, caller.session.id);
@@ -692,7 +657,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!grantVerifier)
       throw new OpensteerError({
         code: "not_found",
-        message: "Personal Account linking is unavailable",
+        message: "Adding Opensteer to an account isn’t available here.",
       });
     await this.purgeExpiredAccountLinkKeys();
     // Reading and decrypting does not consume the key. JWKS can require a network
@@ -733,7 +698,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       } catch {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account-link sealed completion is invalid",
+          message: "Adding Opensteer to your account didn’t finish. Try again.",
         });
       }
       let claims;
@@ -744,7 +709,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       } catch {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account-link completion grant is invalid or expired",
+          message: "Adding Opensteer to your account took too long. Try again.",
           reason: "personal-account-link-grant-expired",
         });
       }
@@ -758,7 +723,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account-link completion binding is invalid or expired",
+          message: "Adding Opensteer to your account took too long. Try again.",
         });
       }
       completion = { payload, claims };
@@ -843,7 +808,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!stored)
         throw new OpensteerError({
           code: "not_found",
-          message: "Personal Account link was not found",
+          message: "Opensteer isn’t in an Opensteer account.",
         });
       return this.#admitAccountOperation(transaction, stored, { kind: "activate" });
     });
@@ -949,10 +914,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!this.#grantVerifier) {
       throw new OpensteerError({
         code: "not_found",
-        message: "Personal Account sessions are unavailable",
+        message: "Signing in with an Opensteer account isn’t available here.",
       });
     }
-    const claims = AccountHostSessionGrantClaimsSchema.parse(
+    const claims = LeasedAccountHostSessionGrantClaimsSchema.parse(
       await this.#grantVerifier.verifySession(input.grant),
     );
     if (
@@ -965,7 +930,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     ) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Account Host session grant purpose or surface is invalid",
+        message: "That sign-in can’t be used here. Sign in again.",
       });
     }
     if (
@@ -974,7 +939,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     ) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Account session exchange must use the signed Connect route",
+        message: "Open Opensteer at its usual address, then sign in again.",
       });
     }
     const now = this.#now();
@@ -1005,7 +970,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
           personalHostAccessRouteEnvelopeSha256(currentRoute) ||
         (input.expectedRoute && !constantTimeJsonEqual(currentRoute, input.expectedRoute))
       ) {
-        throw new OpensteerError({ code: "forbidden", message: "Connect route changed" });
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Opensteer’s address changed. Try again.",
+        });
       }
       const linked = await transaction
         .selectFrom("personalRemoteAccountLink")
@@ -1021,7 +989,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Account is not linked to this Host",
+          message: "Your Opensteer account doesn’t hold this Opensteer.",
         });
       }
       await transaction
@@ -1066,6 +1034,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         routeGeneration: state.generation,
         routeKind: "connect",
         routeOrigin: state.routeOrigin!,
+        // When the person last signed in, as the Account signed it: a recent one is presence.
+        ...(claims.signedInAt !== undefined
+          ? { signedInAt: new Date(claims.signedInAt * 1_000) }
+          : {}),
         userAgent: input.userAgent,
       });
     });
@@ -1107,7 +1079,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!linked) {
         throw new OpensteerError({
           code: "forbidden",
-          message: "Connect projection requires a linked Opensteer Account",
+          message: "Sign in to your Opensteer account first.",
         });
       }
       // Publishing Connect as on is the step of the person's Connect (or rotate) operation;
@@ -1124,13 +1096,13 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (request.state === "disabled" && status.mode === "connect") {
         throw new OpensteerError({
           code: "conflict",
-          message: "Disable the Connect route before publishing Connect as disabled",
+          message: "Disconnect Opensteer first.",
         });
       }
       if (request.state !== "disabled" && (status.mode !== "connect" || !status.route)) {
         throw new OpensteerError({
           code: "conflict",
-          message: "A signed Connect route is required",
+          message: "Opensteer’s address isn’t ready yet. Try again.",
         });
       }
       if (
@@ -1139,7 +1111,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       ) {
         throw new OpensteerError({
           code: "conflict",
-          message: "The Personal Connect route changed before it could be published",
+          message: "Opensteer’s address changed before it could be saved. Try again.",
         });
       }
       // Publishing Connect as off takes Remote access away only: it needs no operation (the Mac
@@ -1221,7 +1193,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       throw new OpensteerError({
         code: "conflict",
         message:
-          "This computer is now linked to another Opensteer Account. Check your name, then try again.",
+          "This computer is now in another Opensteer account. Check your name, then try again.",
       });
     return { account: link.account, ...(await link.client.updateOwnerProfile(request)) };
   }
@@ -1267,7 +1239,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (request.hostInstanceId !== this.#authority.hostInstanceId) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Personal Host authority changed before Connect could be revoked",
+        message: "Opensteer changed before it could disconnect. Try again.",
       });
     }
     const admitted = await this.#database.transaction().execute(async (transaction) => {
@@ -1283,7 +1255,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!linked) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Link an Opensteer Account before revoking Connect",
+          message: "Sign in to your Opensteer account first.",
         });
       }
       // Revoking the Connect resource takes Remote access away only: no operation is needed, and
@@ -1315,7 +1287,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!link || link.accountOperation?.kind === "unlink")
       throw new OpensteerError({
         code: "conflict",
-        message: "Link an Opensteer Account before enabling Connect",
+        message: "Sign in to your Opensteer account first.",
       });
     // A Connect credential is the step of the person's Connect, rotate, or repair operation,
     // or a self-heal reconnect of an already-committed Connect route (which widens nothing).
@@ -1342,7 +1314,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (admission.committedOrigin === null) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Connect route changed unexpectedly while reconnecting.",
+          message: "Opensteer’s address changed while reconnecting. Try again.",
         });
       }
       const sameOrigin = credential.routeOrigin === admission.committedOrigin;
@@ -1351,7 +1323,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       if (!sameOrigin && !rehomeFromCommitted) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Connect route changed unexpectedly while reconnecting.",
+          message: "Opensteer’s address changed while reconnecting. Try again.",
         });
       }
       if (rehomeFromCommitted && !sameOrigin) {
@@ -1385,7 +1357,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
             metadata: JSON.stringify({
               repair: true,
               by: admission.via === "operation" ? "person" : "app-reconnect",
-              detail: "Opensteer reconnected Remote access",
+              detail: "Opensteer reconnected",
               rehomed:
                 admission.committedOrigin !== null &&
                 credential.routeOrigin !== admission.committedOrigin,
@@ -1401,7 +1373,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!this.#grantVerifier || link.issuer !== this.#grantVerifier.issuer) {
       throw new OpensteerError({
         code: "not_found",
-        message: "Opensteer Account isn’t available for this deployment.",
+        message: "Opensteer accounts aren’t available here.",
       });
     }
     return new AccountDirectoryClient({
@@ -1610,7 +1582,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (staleProjection)
       throw new OpensteerError({
         code: "conflict",
-        message: "The Personal Connect route changed while it was being published",
+        message: "Opensteer’s address changed while it was being saved. Try again.",
       });
     return result;
   }
@@ -1642,7 +1614,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         throw new OpensteerError({
           cause: error,
           code: "conflict",
-          message: "The Opensteer Account link expired before it was activated",
+          message: "Adding Opensteer to your account took too long. Try again.",
           reason: "personal-account-link-reservation-expired",
         });
       }
@@ -1650,7 +1622,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         throw new OpensteerError({
           cause: error,
           code: "conflict",
-          message: "The Opensteer Account link was cancelled",
+          message: "Adding Opensteer to your account was cancelled.",
           reason: "personal-account-link-cancelled",
         });
       }
@@ -1658,7 +1630,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         throw new OpensteerError({
           cause: error,
           code: "not_found",
-          message: "Opensteer Account holds no link for this Personal Host",
+          message: "Your Opensteer account doesn’t list this Opensteer.",
           reason: "personal-account-link-not-found",
         });
       }
@@ -1718,7 +1690,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (state.mode !== kind || state.routeOrigin === null) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Personal access route is stale or invalid",
+        message: "Opensteer’s address changed. Try again.",
       });
     }
     const current = this.#signedRoute(state).document;
@@ -1726,7 +1698,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (!constantTimeJsonEqual(current, parsed)) {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Personal access route is stale or invalid",
+        message: "Opensteer’s address changed. Try again.",
       });
     }
   }
@@ -1735,8 +1707,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
 function expiredAccountCompletion(): OpensteerError {
   return new OpensteerError({
     code: "forbidden",
-    message:
-      "Account-link completion has expired or was already consumed. Start Account linking again.",
+    message: "Adding Opensteer to your account took too long. Try again.",
   });
 }
 
@@ -1768,7 +1739,7 @@ async function linkEnded(
 function accountLinkChanged(): OpensteerError {
   return new OpensteerError({
     code: "conflict",
-    message: "Personal Account link changed while its Account operation was running",
+    message: "Your account changed while this was running. Try again.",
   });
 }
 
@@ -1782,7 +1753,7 @@ function assertStoredAccountLinkConsume(
   ) {
     throw new OpensteerError({
       code: "conflict",
-      message: "Personal Host is linked to another Account",
+      message: "Opensteer belongs to a different Opensteer account.",
     });
   }
 }
@@ -1846,7 +1817,7 @@ export async function requireRemoteAccessOperation(
       if (access.mode !== "connect" || access.routeOrigin === null) {
         throw new OpensteerError({
           code: "conflict",
-          message: "Remote access changes only as part of a change you asked for in Opensteer.",
+          message: "This changes only as part of a change you asked for in Opensteer.",
         });
       }
       return { via: "operation", action: "repair", committedOrigin: access.routeOrigin };
@@ -1865,7 +1836,7 @@ export async function requireRemoteAccessOperation(
   }
   throw new OpensteerError({
     code: "conflict",
-    message: "Remote access changes only as part of a change you asked for in Opensteer.",
+    message: "This changes only as part of a change you asked for in Opensteer.",
   });
 }
 
@@ -1951,13 +1922,9 @@ async function requireConnectDisabled(transaction: Transaction<DatabaseSchema>):
   if (state.mode === "connect") {
     throw new OpensteerError({
       code: "conflict",
-      message: "Disable the Connect route before unlinking the Opensteer Account",
+      message: "Disconnect Opensteer before removing it from its account.",
     });
   }
-}
-
-function invalidPairingCode(): OpensteerError {
-  return new OpensteerError({ code: "forbidden", message: "Pairing code is invalid or expired" });
 }
 
 function constantTimeJsonEqual(left: unknown, right: unknown): boolean {

@@ -80,6 +80,7 @@ const erasureTimeoutMs = 120_000;
 const maxPendingRequests = 64;
 const maxQueuedControlBytes = 2 * 1_024 * 1_024;
 const maxQueuedControlItems = 256;
+const maxControlsPerPumpTurn = 64;
 /**
  * How long a person's own tab keeps reconnecting after an eligible stream loss,
  * measured from the first loss across any replacement streams.
@@ -326,7 +327,6 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     const placementKey = runnerPlacementKey(placement.runnerId, browser.runtimeId);
     return {
       placementKey,
-      main: stream.identity.runnerKind === "main",
       ...(browser.localProfileStorage ? { localProfileStorage: browser.localProfileStorage } : {}),
       runtimeId: browser.runtimeId,
       stateImport: browser.stateImport === true,
@@ -1586,13 +1586,18 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
     this.#pumpScheduled = true;
     setImmediate(() => {
       this.#pumpScheduled = false;
-      if (this.readyState !== WebSocket.OPEN) return;
-      const control = this.#controls.shift();
-      if (control) {
+      let drained = 0;
+      while (
+        drained < maxControlsPerPumpTurn &&
+        this.readyState === WebSocket.OPEN &&
+        this.#controls.length > 0
+      ) {
+        const control = this.#controls.shift()!;
         this.#controlBytes -= control.byteLength;
+        drained += 1;
         this.emit("message", control as RawData, false);
       }
-      if (this.#controls.length > 0) this.#schedulePump();
+      if (this.readyState === WebSocket.OPEN && this.#controls.length > 0) this.#schedulePump();
     });
   }
 }

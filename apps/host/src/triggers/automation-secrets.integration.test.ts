@@ -2106,9 +2106,9 @@ describeStore("automation secrets through the one door", (it) => {
       key: `automation:${triggerId}`,
     });
     const view = commandRequestView(req);
-    expect(view?.next).toBe("Approving it does this now; nothing else follows from it.");
+    expect(view?.next).toBe("Allowing it does this now; nothing else follows from it.");
     expect(view?.next).toBe(commandRequestWords.firingOwn);
-    expect(view?.approve).toEqual({ label: "Approve" });
+    expect(view?.approve).toEqual({ label: "Allow" });
 
     // 2. One-shot archives itself on completion (`pausedBy: "system"`): ask stays pending and
     // approving it runs the secret removal.

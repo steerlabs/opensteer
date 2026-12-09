@@ -203,7 +203,7 @@ export class ThreadService {
     if (!environment) {
       throw new OpensteerError({
         code: "not_found",
-        message: "The selected place to run this work no longer exists",
+        message: "The computer chosen for this work no longer exists",
       });
     }
     if (
@@ -213,13 +213,13 @@ export class ThreadService {
     ) {
       throw new OpensteerError({
         code: "bad_request",
-        message: "Relative task folders are only supported on the Home computer",
+        message: "A folder given by a relative path works only on the main computer",
       });
     }
     if (!this.options.runners.isAvailable(command.environmentId)) {
       throw new OpensteerError({
         code: "conflict",
-        message: "The selected place to run this work is not connected",
+        message: "The computer chosen for this work isn’t connected",
         retryable: true,
       });
     }
@@ -348,7 +348,7 @@ export class ThreadService {
     ) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Connect an updated Runner before changing this conversation's AI engine",
+        message: "Update Opensteer on that computer before changing this conversation’s AI engine",
       });
     }
     const harness = await this.options.store.getHarnessInstance(command.harnessInstanceId);

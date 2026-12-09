@@ -57,7 +57,7 @@ export interface SessionExchangeDependencies {
   readonly personalRemoteAccess?:
     | Pick<
         PersonalRemoteAccessService,
-        "accountSessionExchangeEnabled" | "exchangeAccountSessionGrant" | "exchangePairingCode"
+        "accountSessionExchangeEnabled" | "exchangeAccountSessionGrant"
       >
     | undefined;
 }
@@ -66,37 +66,25 @@ export interface SessionExchangeDependencies {
  * Every credential arm this Deployment can actually honour.
  *
  * Availability is derived from the services that exist, never from a flag a
- * caller can influence. A Personal Deployment has two arms, and a self-hosted
- * Deployment that signs its own users in has neither.
+ * caller can influence. A Personal Deployment linked to an Account issuer has
+ * the Connect grant arm; a self-hosted Deployment that signs its own users in
+ * has none.
  */
 export function availableSessionExchangeArms(
   dependencies: SessionExchangeDependencies,
 ): ReadonlyMap<SessionExchangeCredentialKind, SessionExchangeArm> {
   const arms = new Map<SessionExchangeCredentialKind, SessionExchangeArm>();
   const personal = dependencies.personalRemoteAccess;
-  if (personal) {
-    // The Connect arm needs the Account grant verifier, which only exists once
-    // the Personal Deployment is linked to an Account issuer — an unlinked
-    // Deployment must not advertise an arm it cannot honour.
-    if (personal.accountSessionExchangeEnabled()) {
-      arms.set("account-connect-grant", async (credential, context) => {
-        if (credential.kind !== "account-connect-grant") throw armMismatch();
-        return personal.exchangeAccountSessionGrant({
-          clientAddress: context.clientAddress,
-          expectedRoute: "expectedRoute" in credential ? credential.expectedRoute : undefined,
-          grant: credential.grant,
-          portalOrigin: context.surface === "browser" ? context.requestOrigin : undefined,
-          routeOrigin: context.routeOrigin,
-          surface: context.surface,
-          userAgent: context.userAgent,
-        });
-      });
-    }
-    arms.set("personal-pairing-code", async (credential, context) => {
-      if (credential.kind !== "personal-pairing-code") throw armMismatch();
-      return personal.exchangePairingCode(credential, {
-        delivery: context.delivery,
+  if (personal?.accountSessionExchangeEnabled()) {
+    arms.set("account-connect-grant", async (credential, context) => {
+      if (credential.kind !== "account-connect-grant") throw armMismatch();
+      return personal.exchangeAccountSessionGrant({
+        clientAddress: context.clientAddress,
+        expectedRoute: "expectedRoute" in credential ? credential.expectedRoute : undefined,
+        grant: credential.grant,
+        portalOrigin: context.surface === "browser" ? context.requestOrigin : undefined,
         routeOrigin: context.routeOrigin,
+        surface: context.surface,
         userAgent: context.userAgent,
       });
     });
@@ -268,7 +256,7 @@ function invalidSessionExchangeForm(): OpensteerError {
  * **This is not peer authentication, and must not be read as any.** `Host` and
  * `X-Forwarded-Proto` are request headers: anything that can reach the
  * loopback listener at all can write them, so a caller already holding a valid
- * grant or pairing code can redeem it without having traversed the HTTPS route.
+ * grant can redeem it without having traversed the HTTPS route.
  * Enforcing otherwise needs an authenticated ingress the Host does not have.
  * The forwarded protocol is believed only from the configured proxy on this
  * computer's loopback interface; from anywhere else the socket's own protocol
@@ -278,7 +266,7 @@ function invalidSessionExchangeForm(): OpensteerError {
  * pinned to one signed route origin and generation, so the session it mints
  * carries that fence into `personalRemoteSessions` and dies with the next
  * rotation. The proofs themselves — the Account's signature over the grant, the
- * one-use `jti` tombstone, the pairing code's single consumption, the envelope
+ * one-use `jti` tombstone, the envelope
  * hash and the generation equality — are what authorise the exchange, and none
  * of them depends on these headers.
  */

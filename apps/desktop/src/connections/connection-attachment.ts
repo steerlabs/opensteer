@@ -217,7 +217,10 @@ export class ConnectionAttachment {
         const classified = classifyClientFailure(error);
         const failure: DeploymentAccessFailure = {
           code: failureCode(classified.reason),
-          detail: presentActionFailure(error, "This deployment is temporarily unavailable."),
+          detail: presentActionFailure(
+            error,
+            "This Opensteer is unavailable for the moment. Try again shortly.",
+          ),
           retryable: classified.classification === "transient",
         };
         this.#attachment = { failure, status: "offline" };
@@ -249,7 +252,7 @@ function attachmentFromObservation(observation: HostSessionObservation): Attachm
     return {
       failure: {
         code: "host-sign-in-required",
-        detail: observation.detail ?? "Sign in to this server to continue.",
+        detail: observation.detail ?? "Sign in to this Opensteer to continue.",
         retryable: true,
       },
       status: "needs-sign-in",

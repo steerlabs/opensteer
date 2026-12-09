@@ -7,7 +7,7 @@ import { fulfillDeviceAccessRequestsInTransaction } from "./request-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { type CommandRow, type DatabaseSchema, type DeploymentRow } from "./schema.js";
 import { liveConnection } from "./connection-liveness.js";
-import { lineageEndedMessage } from "./resource-access.js";
+import { deviceSwitchAdmits, lineageEndedMessage } from "./resource-access.js";
 import {
   idempotencyConflict,
   principalIdForUser,
@@ -29,6 +29,10 @@ import {
 } from "@opensteer/core";
 import {
   deviceAccess,
+  deviceAllowed,
+  machineAccessWidens,
+  mainComputerPolicyRefusal,
+  isDevicePolicyCapability,
   type MachineAccessPolicy,
   type RunnerShellModule,
   type MachineAccessShare,
@@ -295,6 +299,12 @@ export async function updateDeviceAccessPolicy(
     readonly deviceId: DeviceId;
     readonly legacyRunnerId?: RunnerId;
     readonly requestReview?: { readonly requestId: RequestId; readonly revision: string };
+    /**
+     * Called inside this transaction, against the stored policy at the revision this write
+     * commits against, when the change lets agents use more than it does; throws to refuse
+     * (the presence rule). A change that only narrows never calls it.
+     */
+    readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
   },
 ): Promise<
   | { readonly outcome: "conflict"; readonly replayed: boolean }
@@ -340,7 +350,7 @@ export async function updateDeviceAccessPolicy(
     }
     const stored = await transaction
       .selectFrom("devices")
-      .select(["accessPolicy", "kind", "ownerKind"])
+      .select(["accessPolicy", "accessPolicyRevision", "kind", "ownerKind"])
       .where("id", "=", input.deviceId)
       .where("removedAt", "is", null)
       .forNoKeyUpdate()
@@ -361,29 +371,15 @@ export async function updateDeviceAccessPolicy(
     }
     if (!stored)
       throw new OpensteerError({ code: "not_found", message: "Active computer not found" });
-    if (
-      stored.kind === "home" &&
-      stored.ownerKind === "deployment" &&
-      !deviceAccess(input.policy).browser
-    )
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Home's browser is always available to your agent.",
-      });
-    if (
-      stored.kind === "home" &&
-      stored.ownerKind === "deployment" &&
-      !deviceAccess(input.policy).agents
-    )
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Tasks can always run on your Home.",
-      });
-    const previous = deviceAccess(stored.accessPolicy);
+    // A main computer's policy always holds `mainComputerPolicyFixed`.
+    const mainRefusal = stored.kind === "home" ? mainComputerPolicyRefusal(input.policy) : null;
+    if (mainRefusal) throw new OpensteerError({ code: "bad_request", message: mainRefusal });
+    const previous = deviceAllowed(stored.accessPolicy);
     const keepAwakeWhilePluggedIn =
       input.policy.keepAwakeWhilePluggedIn ?? stored.accessPolicy.keepAwakeWhilePluggedIn;
     const policy = {
       ...input.policy,
+      use: stored.kind === "home" ? true : (input.policy.use ?? previous.use),
       browser: input.policy.browser ?? previous.browser,
       apps: input.policy.apps ?? previous.apps,
       agents: input.policy.agents ?? previous.agents,
@@ -400,6 +396,7 @@ export async function updateDeviceAccessPolicy(
       if (
         request?.payload.kind !== "device.access" ||
         request.payload.machineId !== input.deviceId ||
+        !isDevicePolicyCapability(request.payload.access) ||
         !deviceAccess(policy)[request.payload.access]
       )
         throw new OpensteerError({
@@ -417,7 +414,7 @@ export async function updateDeviceAccessPolicy(
       .executeTakeFirst();
     if (
       !self &&
-      (deviceAccess(policy).browser ||
+      (deviceAllowed(policy).browser ||
         policy.reach !== "nobody" ||
         policy.commands ||
         policy.forwarding ||
@@ -428,6 +425,7 @@ export async function updateDeviceAccessPolicy(
         message: "This device supports Apps access only",
       });
     const {
+      use: _oldUse,
       browser: _oldBrowser,
       apps: _oldApps,
       agents: _oldAgents,
@@ -435,18 +433,28 @@ export async function updateDeviceAccessPolicy(
       ...oldShell
     } = stored.accessPolicy;
     const {
+      use: _use,
       browser: _browser,
       apps: _apps,
       agents: _agents,
       keepAwakeWhilePluggedIn: _keepAwake,
       ...newShell
     } = policy;
+    const before = deviceAccess(stored.accessPolicy);
+    const after = deviceAccess(policy);
     const changed = {
-      shell: !isDeepStrictEqual(oldShell, newShell),
-      browser: previous.browser !== deviceAccess(policy).browser,
-      apps: previous.apps !== deviceAccess(policy).apps,
-      agents: previous.agents !== deviceAccess(policy).agents,
+      // Effective access: the master switch moves every capability with it.
+      shell: !isDeepStrictEqual(oldShell, newShell) || before.files !== after.files,
+      browser: before.browser !== after.browser,
+      apps: before.apps !== after.apps,
+      agents: before.agents !== after.agents,
     };
+    if (
+      input.widens &&
+      stored.accessPolicyRevision === input.expectedRevision &&
+      machineAccessWidens(stored.accessPolicy, policy)
+    )
+      await input.widens(transaction);
     const updated = await transaction
       .updateTable("devices")
       .set({
@@ -721,6 +729,8 @@ export async function listReachableMachines(
     const shell = row.moduleDescriptors.shell;
     // The filter above reads the raw descriptor; this is the parsed one.
     if (!shell) return [];
+    // Files, as the one rule reads it: "Let agents use this device" off reaches nothing there.
+    if (!deviceSwitchAdmits(row.accessPolicy, "files")) return [];
     return [
       {
         commands: row.accessPolicy.commands,

@@ -402,7 +402,7 @@ integration("iPhone screen routing on an authenticated Mac", () => {
           type: "machine.access.update",
           deviceId: phone.deviceId,
           expectedRevision: 1,
-          policy: { ...machineAccessPolicyDefault, browser: false, apps: true },
+          policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: true },
           idempotencyKey: randomUUID(),
         },
         { headers: host.ownerHeaders },
@@ -448,7 +448,8 @@ integration("iPhone screen routing on an authenticated Mac", () => {
       selfRunnerId: null,
       allowedModules: [],
       modules: {},
-      capabilities: { apps: { state: "ready", enabled: true }, browser: { supported: false } },
+      // Its screen, ready and allowed; an iPhone screen reports no browser.
+      capabilities: [expect.objectContaining({ id: "apps", state: "ready", allowed: true })],
       phoneDisplay: {
         definitionId: "iphone-screen",
         driver: { runnerId: macId },
@@ -880,7 +881,7 @@ integration("iPhone screen routing on an authenticated Mac", () => {
         },
         { headers: host.ownerHeaders },
       ),
-    ).rejects.toThrow(/already-paired Mac/i);
+    ).rejects.toThrow(/Mac this iPhone already works with/i);
 
     // Mac A emits device-status with its identityHash -> Host backfills screen_identity_hash in DB.
     await macA.port.status(first.deviceId, { state: "ready", reason: null }, 1, 1, "wifi", hashA);
@@ -976,7 +977,7 @@ integration("iPhone screen routing on an authenticated Mac", () => {
         type: "machine.access.update",
         deviceId: first.deviceId,
         expectedRevision: 1,
-        policy: { ...machineAccessPolicyDefault, browser: false, apps: true },
+        policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: true },
         idempotencyKey: randomUUID(),
       },
       { headers: host.ownerHeaders },

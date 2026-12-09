@@ -1,3 +1,4 @@
+import type { TabId } from "@opensteer/core";
 import {
   standardCdpBufferedMaxBytes,
   standardCdpMaxPending,
@@ -10,7 +11,6 @@ import type { FastifyInstance } from "fastify";
 import { WebSocket, type RawData } from "ws";
 import { z } from "zod";
 import { unversionedRoute } from "../server/unversioned-route.js";
-import { OpensteerError, type TabId } from "@opensteer/core";
 import { browserGrantKey, type AgentLiveWork } from "../agent-sessions/agent-live-work.js";
 import {
   cdpCommandRefusal,
@@ -28,7 +28,6 @@ import {
   standardCdpUnconfirmedRetryMs as unconfirmedRetryMs,
   type BrowserService,
 } from "./browser-service.js";
-import type { ChromeSharedTabs } from "./chrome-shared-tabs.js";
 import {
   standardCdpConnectPrefix,
   type StandardCdpTicketClaims,
@@ -66,8 +65,12 @@ export interface StandardCdpLiveWork extends Pick<AgentLiveWork, "note"> {
 export function registerStandardCdpRoute(
   app: FastifyInstance,
   browser: StandardCdpBrowser,
-  chromeTabs?: ChromeSharedTabs,
   liveWork?: StandardCdpLiveWork,
+  /**
+   * A command leaving the Home for the browser: counted until the browser took it, or refused
+   * (undefined) while this Home is sealed for a move (`SealedHome.admit`).
+   */
+  admitSend?: () => (() => void) | undefined,
 ): void {
   const upgrades = new WeakMap<object, { upgrade: StandardCdpUpgrade; transferred?: () => void }>();
   const liveByBinding = new Map<string, number>();
@@ -83,8 +86,7 @@ export function registerStandardCdpRoute(
         }
         const params = ticketParams.safeParse(request.params);
         const upgrade = params.success
-          ? (browser.standardCdpTickets?.consumeForUpgrade(params.data.ticket) ??
-            chromeTabs?.standardCdpTickets.consumeForUpgrade(params.data.ticket))
+          ? browser.standardCdpTickets?.consumeForUpgrade(params.data.ticket)
           : undefined;
         if (!upgrade) {
           void reply
@@ -134,13 +136,7 @@ export function registerStandardCdpRoute(
         if (remaining) liveByBinding.set(binding, remaining);
         else liveByBinding.delete(binding);
       });
-      relayStandardCdp(
-        socket,
-        claims,
-        claims.sharedChromeTab && chromeTabs ? chromeTabs : browser,
-        pool,
-        liveWork,
-      );
+      relayStandardCdp(socket, claims, browser, pool, liveWork, admitSend);
     },
   );
 }
@@ -151,18 +147,14 @@ function relayStandardCdp(
   browser: StandardCdpBrowser,
   pool?: StandardCdpPoolReservation,
   liveWork?: StandardCdpLiveWork,
+  admitSend?: () => (() => void) | undefined,
 ): void {
   const stopping = new AbortController();
   // The agent's work while the browser holds this attachment: counted once the browser admits
   // it, released once as the relay ends, whichever way it ends.
   let attachedWork: (() => void) | undefined;
-  // Where its frames work, when the ticket reaches one tab only (a shared Chrome tab, a session
-  // ticket). A whole-context client may address any page of its context, and this route does not
-  // know which tab a frame's target is: it names none.
-  const tabId =
-    claims.mode === "session"
-      ? (claims.sharedChromeTab?.tabId ?? claims.facts.seed?.surfaceId)
-      : undefined;
+  // A session ticket reaches one tab. A whole-context client can address any page.
+  const tabId = claims.mode === "session" ? claims.facts.seed?.surfaceId : undefined;
   // Settled when the ticket was issued, from the one authority rule's resolution of its binding.
   const connectionWork = claims.facts.agentConnectionId !== null;
   const pending = new Map<string, number>();
@@ -287,11 +279,9 @@ function relayStandardCdp(
       attachedWork = liveWork?.connectionOpened(
         claims.authority.agentBindingId,
         browserGrantKey(
-          claims.sharedChromeTab
-            ? { kind: "chrome-tabs", sourceId: claims.sharedChromeTab.sourceId }
-            : claims.facts.profileId
-              ? { kind: "browser-profile", profileId: claims.facts.profileId }
-              : { kind: "none" },
+          claims.facts.profileId
+            ? { kind: "browser-profile", profileId: claims.facts.profileId }
+            : { kind: "none" },
         ),
       );
       attached.onFrame((frame) => {
@@ -349,8 +339,7 @@ function relayStandardCdp(
       if (stopping.signal.aborted) return undefined;
       refusalTimer = setTimeout(() => end(1008, "Browser attachment refused"), 10_000);
       refusalTimer.unref();
-      return error instanceof BrowserCdpConnectionEnded ||
-        (claims.sharedChromeTab && error instanceof OpensteerError)
+      return error instanceof BrowserCdpConnectionEnded
         ? error.message
         : "Browser attachment refused.";
     },
@@ -423,48 +412,58 @@ function relayStandardCdp(
         // The method list itself is the runtime router's, whose standard client also admits the
         // whole-context branch; a connection's page auto-attach is limited here as well, so a
         // runtime of any version receives it limited.
-        const refusal =
-          cdpCommandRefusal(request.method, request.params, connectionWork) ??
-          (connectionWork && nestsAutoAttach(request.method, request.params)
-            ? connectionNestedAutoAttachRefusal
-            : undefined);
-        if (refusal) {
-          await send(
-            Buffer.from(
-              JSON.stringify({
-                id: request.id,
-                sessionId: request.sessionId,
-                error: { code: -32000, message: refusal },
-              }),
-            ),
-          );
-          if (pending.has(key)) {
-            inBytes -= pending.get(key)!;
-            pending.delete(key);
-          }
-          return;
-        }
-        await confirm(attached.reauthorize);
-        // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
-        if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
-        const sent =
-          connectionWork &&
-          request.method === "Target.setAutoAttach" &&
-          request.sessionId &&
-          !rootAliases.has(request.sessionId)
-            ? Buffer.from(
+        const release = admitSend ? admitSend() : () => undefined;
+        // Released on every path once the frame is sent or refused.
+        try {
+          const refusal =
+            (release ? undefined : movingRefusal) ??
+            cdpCommandRefusal(request.method, request.params, connectionWork) ??
+            (connectionWork && nestsAutoAttach(request.method, request.params)
+              ? connectionNestedAutoAttachRefusal
+              : undefined);
+          if (refusal) {
+            await send(
+              Buffer.from(
                 JSON.stringify({
-                  ...request,
-                  params: connectionAutoAttachParameters(request.params),
+                  id: request.id,
+                  sessionId: request.sessionId,
+                  error: { code: -32000, message: refusal },
                 }),
-                "utf8",
-              )
-            : frame;
-        if (!stopping.signal.aborted) await attached.send(sent);
+              ),
+            );
+            if (pending.has(key)) {
+              inBytes -= pending.get(key)!;
+              pending.delete(key);
+            }
+            return;
+          }
+          await confirm(attached.reauthorize);
+          // Rechecked: the connection's work is in its tab now (in memory; a Run's is ignored).
+          if (tabId !== undefined) liveWork?.note(claims.authority.agentBindingId, tabId as TabId);
+          const sent =
+            connectionWork &&
+            request.method === "Target.setAutoAttach" &&
+            request.sessionId &&
+            !rootAliases.has(request.sessionId)
+              ? Buffer.from(
+                  JSON.stringify({
+                    ...request,
+                    params: connectionAutoAttachParameters(request.params),
+                  }),
+                  "utf8",
+                )
+              : frame;
+          if (!stopping.signal.aborted) await attached.send(sent);
+        } finally {
+          release?.();
+        }
       })
       .catch((error: unknown) => endForAuthority(error, "Browser authority or runtime ended"));
   });
 }
+
+/** While this Home is sealed for a move nothing an agent does here reaches the browser. */
+const movingRefusal = "Opensteer is moving to another computer. Try again in a moment.";
 
 function closeStandardSocket(socket: WebSocket, code: number, reason: string): void {
   if (socket.readyState === WebSocket.OPEN) socket.close(code, reason);
