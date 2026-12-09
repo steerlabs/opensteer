@@ -833,9 +833,11 @@ export class UiBuildService {
   }
 
   #invalidate() {
+    // Read at once, so screens no longer active are revoked now, not at their next request. A
+    // Home that has served none and is reading none has nothing to revoke: its first request reads.
+    const revocable = this.#served !== null || this.#screens !== undefined;
     this.#screens = undefined;
-    // Read at once, so screens no longer active are revoked now, not at their next request.
-    void this.#activeScreens().catch(() => undefined);
+    if (revocable) void this.#activeScreens().catch(() => undefined);
     this.#web = undefined;
     this.#manifests = new Map();
   }

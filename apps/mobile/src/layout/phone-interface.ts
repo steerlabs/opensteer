@@ -1,6 +1,7 @@
 import { classifyClientFailure } from "@opensteer/client/connections";
 import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import { callPluginTool } from "@opensteer/client/plugins";
+import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import {
   phoneScreensAppId,
   readPhoneLayout,
@@ -71,9 +72,12 @@ export function usePhoneInterface(hostClient: HostClient | null) {
               unwrapRpcResult(await hostClient.rpc["ui.get"]({}, { signal })).platforms.mobile,
             ),
     subscribeInvalidation: (invalidate) =>
-      hostClient?.watchPersonalResource("settings", invalidate) ?? (() => undefined),
+      hostClient?.watchPersonalResource(interfaceStaleWith, invalidate) ?? (() => undefined),
   });
 }
+
+/** The resource whose change makes the interface read stale, as Settings → Interface on web reads it. */
+const interfaceStaleWith: PersonalResourceKind = "settings";
 
 /** How long a section's tool may take before the section says it could not load. */
 export const sectionTimeoutMs = 15_000;

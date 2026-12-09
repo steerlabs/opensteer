@@ -409,6 +409,7 @@
     "apps/host/src/notifications/notification-preview-service.ts",
     "apps/host/src/notifications/notification-preview.ts",
     "apps/host/src/notifications/notification-publication-client.ts",
+    "apps/host/src/plugins/app-event-streams.ts",
     "apps/host/src/plugins/default-plugin-source.ts",
     "apps/host/src/plugins/default-plugins.ts",
     "apps/host/src/plugins/default-plugins/suggestions.ts",
