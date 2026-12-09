@@ -1,7 +1,7 @@
 /**
  * H.264 Annex B SPS normalization for zero-reorder low-latency hardware decoding.
  *
- * OpenSteer's H.264 encoders all run with frame reordering disabled (no B-frames),
+ * Opensteer's H.264 encoders all run with frame reordering disabled (no B-frames),
  * yet hardware encoders (notably Apple VideoToolbox) often omit SPS VUI
  * `bitstream_restriction_flag` / `max_num_reorder_frames`. Without an explicit
  * `max_num_reorder_frames = 0`, WebCodecs hardware decoders (e.g. Chromium
