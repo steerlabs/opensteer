@@ -782,7 +782,7 @@ export function desktopPreviewBridge(
               },
             }),
           );
-        } catch (error) {
+        } catch {
           updateLocalExecution(
             DesktopLocalExecutionStatusSchema.parse({
               ...current,
@@ -792,7 +792,7 @@ export function desktopPreviewBridge(
                 state: "active",
                 enrolled: current.membership.enrolled,
                 sessionState: "bind-failed",
-                sessionDetail: error instanceof Error ? error.message : "Bind failed.",
+                sessionDetail: "Couldn’t confirm this Mac connected.",
               },
             }),
           );
@@ -915,9 +915,9 @@ export function desktopPreviewBridge(
             });
             if (!bound.ok) throw new Error(bound.error.message);
           }
-        } catch (error) {
+        } catch {
           sessionState = "bind-failed";
-          sessionDetail = error instanceof Error ? error.message : "Bind failed.";
+          sessionDetail = "Couldn’t confirm this Mac connected.";
         }
       }
       const joined = DesktopLocalExecutionStatusSchema.parse({
